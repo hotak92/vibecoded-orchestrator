@@ -177,9 +177,6 @@ fn read_cargo_package_version(path: &Path) -> Option<String> {
     None
 }
 
-
-
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -288,11 +285,7 @@ mod tests {
         let p = tmp();
         let tauri_dir = p.join("launcher").join("src-tauri");
         fs::create_dir_all(&tauri_dir).unwrap();
-        fs::write(
-            tauri_dir.join("tauri.conf.json"),
-            r#"{"version":"7.8.9"}"#,
-        )
-        .unwrap();
+        fs::write(tauri_dir.join("tauri.conf.json"), r#"{"version":"7.8.9"}"#).unwrap();
         assert_eq!(
             read_version_from_install_files(&p),
             Some("7.8.9".to_string())
@@ -345,7 +338,4 @@ mod tests {
     }
 
     // -------- refresh_install_manifest --------
-
-
-
 }

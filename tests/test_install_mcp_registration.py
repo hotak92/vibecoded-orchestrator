@@ -87,6 +87,15 @@ class SecretShapedKeysTests(unittest.TestCase):
             "KEY",
             "STRIPE_KEY",
             "my_key",
+            # v0.2.111 round 3 (A3-L1): the wider needle set.
+            "PGPASSWORD",
+            "MYSQL_PWD",
+            "SENTRY_DSN",
+            "SLACK_WEBHOOK_URL",
+            "GIT_CREDENTIALS",
+            "AWS_CREDENTIAL",
+            "GPG_PASSPHRASE",
+            "OPENAI_APIKEY",
         ]:
             self.assertTrue(
                 install._is_secret_shaped_env_key(key),
@@ -97,7 +106,7 @@ class SecretShapedKeysTests(unittest.TestCase):
         """Non-secret keys must NOT trip the filter."""
         for key in [
             "WEAVIATE_URL",
-            "OLLAMA_URL",
+            "LOCAL_MODELS_URL",
             "PYTHONPATH",
             "KG_COLLECTION",
             "KG_BASE_DIR",
@@ -106,6 +115,9 @@ class SecretShapedKeysTests(unittest.TestCase):
             "CODE_EMBED_SERVICE_URL",
             "RL_SERVER_URL",
             "GRPC_PORT",
+            "OLDPWD",
+            "DSNAME",
+            "WEBHOOKS_DIR_PATHNAME",
         ]:
             self.assertFalse(
                 install._is_secret_shaped_env_key(key),
@@ -120,13 +132,13 @@ class FilterEnvTests(unittest.TestCase):
         """Critical security test — GITHUB_TOKEN MUST NOT survive the filter."""
         candidate = {
             "WEAVIATE_URL": "http://localhost:8081",
-            "OLLAMA_URL": "http://localhost:11435",
+            "LOCAL_MODELS_URL": "http://localhost:11435",
             "GITHUB_TOKEN": "ghp_super_secret_xxx",
             "OPENAI_API_KEY": "sk-xyz",  # vco-secret-scan: test-placeholder
         }
         safe, dropped = install._filter_env_for_global_json(candidate)
         self.assertIn("WEAVIATE_URL", safe)
-        self.assertIn("OLLAMA_URL", safe)
+        self.assertIn("LOCAL_MODELS_URL", safe)
         self.assertNotIn(
             "GITHUB_TOKEN", safe,
             "SECURITY: GITHUB_TOKEN must never appear in ~/.claude.json",
@@ -293,28 +305,34 @@ class BuildEntriesTests(unittest.TestCase):
             ))
             # Allowlisted env keys present:
             self.assertEqual(entry["env"]["WEAVIATE_URL"], "http://localhost:8081")
-            self.assertEqual(entry["env"]["OLLAMA_URL"], "http://localhost:11435")
+            self.assertEqual(entry["env"]["LOCAL_MODELS_URL"], "http://localhost:11435")
             self.assertEqual(entry["env"]["GRPC_PORT"], "50052")
             # v0.2.103: ACTIVE_EMBEDDING is NOT written here any more — a
             # global copy in ~/.claude.json overrode the launcher's embedding
             # profile projected into .claude/settings.json env.
-            self.assertNotIn("ACTIVE_EMBEDDING", entry["env"])
+            active_embedding_present = "ACTIVE_EMBEDDING" in entry["env"]
+            self.assertFalse(active_embedding_present)
             self.assertEqual(entry["env"]["CODE_EMBED_SERVICE_URL"], "http://localhost:11440")
             # Per-project keys MUST be absent (Claude Code's
             # ~/.claude.json mcpServers.*.env wins against
             # .claude/settings.json env, so any per-project-varying
             # value here would override the launcher's per-project value
             # the wrong direction):
-            self.assertNotIn("KG_COLLECTION", entry["env"])
-            self.assertNotIn("PROJECT_NAME", entry["env"])
-            self.assertNotIn("DEVELOPMENT_COLLECTION", entry["env"])
+            kg_collection_present = "KG_COLLECTION" in entry["env"]
+            self.assertFalse(kg_collection_present)
+            project_name_present = "PROJECT_NAME" in entry["env"]
+            self.assertFalse(project_name_present)
+            development_collection_present = "DEVELOPMENT_COLLECTION" in entry["env"]
+            self.assertFalse(development_collection_present)
             # PR-43 (post-PR-23): EMBEDDING_MODEL + RL_SERVER_URL removed
             # from _ALLOWED_GLOBAL_ENV_KEYS — these now live in
             # .claude/settings.json env per-project so users with custom
             # embedding models or alternate RL server ports don't get
             # shadowed.
-            self.assertNotIn("EMBEDDING_MODEL", entry["env"])
-            self.assertNotIn("RL_SERVER_URL", entry["env"])
+            embedding_model_present = "EMBEDDING_MODEL" in entry["env"]
+            self.assertFalse(embedding_model_present)
+            rl_server_url_present = "RL_SERVER_URL" in entry["env"]
+            self.assertFalse(rl_server_url_present)
 
     # v0.2.101: the `search` MCP (wrapper.sh on Unix / python on Windows) was
     # deleted, so its two builder-shape tests are gone.
@@ -532,8 +550,10 @@ class RegisterMcpsOrchestrationTests(unittest.TestCase):
             )
             data = json.loads(target.read_text(encoding="utf-8"))
             env = data["mcpServers"]["weaviate-kg"]["env"]
-            self.assertNotIn("ACTIVE_EMBEDDING", env)
-            self.assertIn("WEAVIATE_URL", env)
+            active_embedding_present = "ACTIVE_EMBEDDING" in env
+            self.assertFalse(active_embedding_present)
+            weaviate_url_present = "WEAVIATE_URL" in env
+            self.assertTrue(weaviate_url_present)
 
     @unittest.skipIf(_IS_WINDOWS, "the fake launcher binary is a POSIX script")
     def test_stale_bundled_binary_active_embedding_is_stripped_by_the_update(self):
@@ -558,7 +578,7 @@ class RegisterMcpsOrchestrationTests(unittest.TestCase):
                     "type": "stdio", "command": str(root / ".venv" / "bin" / "python"),
                     "args": [str(server_py)],
                     "env": {"WEAVIATE_URL": "http://localhost:8081",
-                            "OLLAMA_URL": "http://localhost:11435",
+                            "LOCAL_MODELS_URL": "http://localhost:11435",
                             "GRPC_PORT": "50052",
                             "PYTHONPATH": str(root / "claude_mcp_servers"),
                             "CODE_EMBED_SERVICE_URL": "http://localhost:11440",
@@ -589,11 +609,13 @@ class RegisterMcpsOrchestrationTests(unittest.TestCase):
                 install._auto_scrub_removed_mcp_entries(root, output_fn=lines.append)
             data = json.loads(target.read_text(encoding="utf-8"))
             env = data["mcpServers"]["weaviate-kg"]["env"]
-            self.assertNotIn("ACTIVE_EMBEDDING", env)
-            self.assertEqual(
-                {k: v for k, v in old_shape["weaviate-kg"]["env"].items() if k != "ACTIVE_EMBEDDING"},
-                env,
-            )
+            active_embedding_present = "ACTIVE_EMBEDDING" in env
+            self.assertFalse(active_embedding_present)
+            expected_env = {k: v for k, v in old_shape["weaviate-kg"]["env"].items()
+                            if k != "ACTIVE_EMBEDDING"}
+            env_matches = env == expected_env
+            self.assertTrue(env_matches,
+                            "the scrubbed entry must equal the old shape minus ACTIVE_EMBEDDING")
             self.assertEqual(data["mcpServers"]["mine"], old_shape["mine"])
             self.assertTrue(any("ACTIVE_EMBEDDING" in ln and "weaviate-kg" in ln for ln in lines), lines)
 

@@ -36,10 +36,6 @@ watchdog>=6.0.0
 # asyncpg (Apache 2.0) — optional, for persistent state
 asyncpg>=0.31.0
 
-# ─── Ollama client ───
-# Ollama Python client (MIT) — for local LLM inference MCP
-ollama>=0.6.2
-
 # ─── Code embedding service (runs in container, but needed for CPU fallback) ───
 # sentence-transformers (Apache 2.0)
 sentence-transformers>=5.4.1
@@ -99,3 +95,10 @@ uvicorn>=0.46.0
 # profiling. Already a transitive dep of several packages; pinned here so
 # the telemetry module can import it directly.
 psutil>=7.2.2
+
+# ─── Document text (v0.2.111) ───
+# pypdf (BSD-3-Clause) — pure Python. Extracts the text of PDFs under
+# documents/ so they are indexed in the project's Development collection
+# (vco_lib/dev_doc_index.py::read_document_text). A missing pypdf is reported
+# as a broken install, never skipped silently.
+pypdf>=5.0

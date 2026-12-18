@@ -14,8 +14,8 @@ unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_A
 
 # VCO-CENTRALIZED-KG: reference provider only (PR #171 / 0.1.7).
 #   Prints paths to KG resources (kg-search, kg-info wrappers); does NOT
-#   query Weaviate KG or codegraph collections itself. May launch the
-#   optional Pro-tier RL retrieval server via start-rl-server.{sh,ps1}.
+#   query Weaviate KG or codegraph collections itself, and starts no
+#   server (v0.2.111: see the note after the interpreter lookup).
 #   The access matrix (VCT_KG_ACCESS_LIST / VCT_CODE_GRAPH_ACCESS_LIST)
 #   is N/A — no collections are touched. No centralization possible or needed.
 
@@ -44,24 +44,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib/find-python.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/find-python.sh" ] && . "$SCRIPT_DIR/_lib/find-python.sh"
 
-# Optional RL retrieval server (Pro tier). Auto-launches if installed,
-# otherwise silently no-ops — free tier ships with KG + code graph only.
-# The launcher script (`~/.claude/scripts/start-rl-server.sh`, or
-# $RL_SERVER_LAUNCHER) is NOT part of the OSS bundle: it is provided by
-# the paid RL module when that module is installed. Nothing in this repo
-# creates it, and the guard below keeps its absence a silent no-op.
-# Resolve $HOME via Python if the env var is unset (cmd.exe on Windows
-# doesn't expose $HOME — see audit finding F5).
-USER_HOME="${HOME:-}"
-if [ -z "$USER_HOME" ] && [ -n "${PY:-}" ]; then
-    USER_HOME=$("$PY" -c "from pathlib import Path; print(Path.home())" 2>/dev/null || echo "")
-fi
-RL_LAUNCHER="${RL_SERVER_LAUNCHER:-$USER_HOME/.claude/scripts/start-rl-server.sh}"
-if [ -n "$USER_HOME" ] && [ -x "$RL_LAUNCHER" ]; then
-    export RL_SERVER_PORT="${RL_SERVER_PORT:-11439}"
-    export RL_PROJECT_ROOT="${RL_PROJECT_ROOT:-$PROJECT_DIR}"
-    bash "$RL_LAUNCHER" 2>/dev/null || true
-fi
+# v0.2.111: no RL server is started here. Until v0.2.110 this hook ran a
+# user-provided launcher script from the user's ~/.claude folder (or the one
+# an env override named) as an optional paid RL server. SUPERSEDED by the global
+# `vct-rl-reranker` container: RL is a free, bundled part of VCO, and vct-hub
+# starts and keeps that container running (module supervisor,
+# resume_containers_on_startup). Nothing VCO ships created that script; where
+# one existed it started a server outside the VCO root that the RL client
+# refuses (pre-protocol-2). A VCO hook never starts a process outside the VCO
+# root. `vco doctor` names leftover RL units and project RL_SERVER_* pins.
+# PARITY: session-start-kg-loader.ps1 carries the same retirement.
 
 # Display available resources (paths only, no content loading)
 cat << EOF

@@ -241,19 +241,20 @@
   },
   "knowledge/concepts/kg-summary-three-tier-pipeline.md": {
     "title": "KG-Summary Generation Pipeline — Backend Ladder",
-    "description": "The KG-Summary Generation Pipeline automatically generates 2–3 sentence summaries for every knowledge graph node, storing them in `.node_formats.json` for consumption by KG retrieval clients. The pipeline is triggered by a PostToolUse hook on knowledge file edits and uses a seven-tier backend selection ladder prioritizing Claude CLI, then GLM, QwenCloud, Ollama, OpenAI, and Anthropic API, with fallback to skip. Each tier has specific activation conditions—availability probes, key resolution, resource constraints—and circuit breaker logic to automatically move down the ladder when a tier fails or hits rate limits. This enables automatic, intelligent summary generation without manual backend configuration while respecting API costs, consent gates, and local resource availability.",
-    "summary": "Auto-generates 2-3 sentence summaries for every KG node, cached in `knowledge/.node_formats.json`, using a tiered backend selection ladder prioritizing local (claude CLI) then cloud options (GLM, QwenCloud, Ollama, OpenAI, Anthropic). Circuit breaker logic latches failed tiers with cooldowns—900s for rate limits, 120s for auth, 18000s for quota exhaustion, 60s for capacity after 3 consecutive strikes—to prevent retry storms and descend to the next tier.",
-    "generated_at": "2026-10-18T08:34:46.723045+00:00",
-    "backend": "cli",
-    "content_hash": "0f8fc9ae797a0a37",
+    "description": "Generates automatic 2-3 sentence summaries for every KG node, written to `knowledge/.node_formats.json",
+    "summary": "Auto-generates 2–3 sentence summaries for every KG node into `knowledge/.node_formats.json` (triggered by a PostToolUse hook on `knowledge/**/*.md` edits and `store_knowledge_node` MCP calls) by descending a seven-rung backend ladder: `claude` CLI (smoke-tested, not just `--version`-checked",
+    "generated_at": "2026-12-17T01:43:16.451091+00:00",
+    "backend": "zai",
+    "content_hash": "905ff37592095835",
     "total_chunks": 1
   },
   "knowledge/concepts/knowledge-graph.md": {
     "title": "Knowledge Graph",
-    "description": "A knowledge graph is a structured data model representing real-world entities and their relationships as nodes and edges.\nIt encodes semantic meaning directly in its structure to enable multi-hop reasoning and inference over interconnected facts.\nThis technology supports enterprise AI, RAG systems, and multi-agent coordination by providing explicit, typed relationships unlike flat document stores.\nIt matters because it allows complex queries and deep insights that relational databases and vector databases cannot natively support.",
-    "summary": "A knowledge graph is a structured data model representing real-world entities (nodes) and their semantic relationships (edges), enabling multi-hop reasoning and inference unlike flat document or vector stores. Core components include typed entities with properties, directed relationships carrying semantics, and schemas defining constraints via property graphs, RDF triples, or hybrid models. While relational databases offer ACID compliance and document stores provide flexibility, knowledge graphs excel at explicit relationships and complex queries despite higher schema complexity. Construction methods range from manual curation to LLM-powered extraction, with hybrid approaches offering the best quality-cost balance. In RAG systems, they enhance retrieval through graph traversal, community detection, and explainable, relationship-specific queries. This project utilizes Weaviate for storage, stores nodes as Markdown files with YAML frontmatter, defines relationships via typed WikiLinks, and employs a hybrid search combining semantic and keyword methods using `qwen3-embedding:0.6b`.",
-    "generated_at": "2026-07-20T18:51:28.127347+00:00",
-    "content_hash": "d0771f40b8ff4b10",
+    "description": "A knowledge graph is a structured representation of real-world entities as nodes connected by typed, directed edges (relationships), encoding semantic meaning in the graph structure to enable traversal, inference, and multi-hop reasoning over interconnected facts. Core components include uniquely identified entities with properties and types, semantically meaningful relationships that can carry",
+    "summary": "A knowledge graph is a structured representation of real-world entities as nodes and typed, directed relationships as edges — encoding semantic meaning in the graph structure itself to enable multi-hop traversal, inference, and explainable queries that relational DBs, document stores, and vector DBs (which lack first-class relationships) cannot natively support. Implemented via property graph models (Neo4j), RDF subject-predicate-object triples (SPARQL), or WikiLink-based markdown graphs indexed into Weaviate, and constructed through manual curation, LLM-powered extraction (GraphRAG, Graphiti), or hybrid approaches to enhance RAG with structured context beyond flat chunk retrieval.",
+    "generated_at": "2026-12-17T01:41:33.468755+00:00",
+    "backend": "zai",
+    "content_hash": "383913d2658148a4",
     "total_chunks": 1
   },
   "knowledge/concepts/kubernetes-manifest-review-discipline.md": {
@@ -277,8 +278,9 @@
     "description": "The `profiles.paid_modules` schema extends the `profiles` table with a JSONB column to track user entitlements for specific add-on modules like Telegram or Discord. This design utilizes a single column keyed by module slug rather than individual columns, allowing flexible storage of activation metadata such as license keys and expiration dates without requiring database migrations for new modules. A GIN index is created on the column to enable efficient querying of these entitlements. While the runtime validation flow has evolved to use separate endpoints and server-side checks, this schema remains relevant for persisting ownership data triggered by Lemon Squeezy webhooks.",
     "summary": "This schema extends the `profiles` table with a `paid_modules` JSONB column to track per-user entitlements for add-on modules like Telegram via a GIN-indexed structure, protected by triggers that restrict mutations to service-role RPCs (`upsert_paid_module`, `remove_paid_module`) called by the `lemon-squeezy-webhook` edge function; the single `validate-module` runtime check it was designed for was never deployed (runtime licensing uses `validate-tier` + `module-catalog`, kept as infrastructure for future paid modules).",
     "generated_at": "2026-11-12T14:10:48.968454+00:00",
+    "backend": "ollama",
     "content_hash": "8ffb3f1a0e66402b",
-    "backend": "ollama"
+    "total_chunks": 1
   },
   "knowledge/concepts/merchant-of-record-vs-stripe-for-indies.md": {
     "title": "Merchant of Record vs Stripe for Indies",
@@ -339,56 +341,65 @@
   },
   "knowledge/concepts/orchestrator-code-graph.md": {
     "title": "Orchestrator Code Graph",
-    "description": "The Orchestrator Code Graph is a semantic index that extracts structural entities from source code to enable purpose-based and structural queries via Weaviate. Its analysis pipeline detects programming languages, parses ASTs or uses regex for extraction, and embeds entities using specialized models before upserting them into project-specific collections. The graph follows the committed state of the main checkout: each HEAD move is indexed by one analyzer run over the changed files, worktree edits are never indexed, and a daily path reconciliation removes rows of deleted code and captures detailed properties for modules, classes, functions, and API endpoints. This capability allows developers to locate code by intent, such as finding authentication middleware, and answer structural questions like identifying function callers without manually reading files.",
-    "summary": "The Orchestrator Code Graph is a semantic index that extracts structural entities (modules, classes, functions, APIs, interactions) from source code using AST parsing for Python or regex for other languages, embeds them via CodeSage-Large-v2 or jina-embeddings-v2-base-code, and stores them in Weaviate to enable purpose-based semantic queries and structural navigation.",
-    "generated_at": "2026-11-19T23:15:12.883584+00:00",
-    "backend": "manual",
-    "content_hash": "059639280ca46a4b",
+    "description": "The Orchestrator Code Graph is a semantic index of a project's source code that extracts structural entities (modules, classes, functions, API endpoints, cross-service interactions) and stores them in Weaviate with code-specialized embeddings to support both purpose-based search (\"find authentication middleware\") and structural queries (\"who calls this function?\"). The analysis pipeline is driven by the `code-graph-analyze` script, which performs language detection, then uses Python's `ast` module for Python files and regex-based extraction for 10+ other languages, producing entities like CodeModule, CodeClass, CodeFunction, CodeAPI, and CodeInteraction. An `--incremental` mode uses git",
+    "summary": "The Orchestrator Code Graph is a semantic index of project source code that extracts entities (CodeModule, CodeClass, CodeFunction, CodeAPI, CodeInteraction) via a `code-graph-analyze` pipeline—full AST parsing for Python, regex extraction for 10+ other languages—then embeds them with code-specialized models (CodeSage-Large-v2, 2048-dim on GPU; jina-embeddings-v2-base-code, 768-dim CPU fallback) and upserts them into per-project Weaviate collections. This enables purpose-based code retrieval (\"authentication middleware\") and structural queries (callers, imports, composition) without file reads, with incremental re-analysis limited to git-diff-changed files.",
+    "generated_at": "2026-12-17T01:44:05.643616+00:00",
+    "backend": "zai",
+    "content_hash": "6d83ef740e405842",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-context-management.md": {
     "title": "Orchestrator Context Management",
-    "description": "Context management is the discipline of keeping Claude's working state coherent across compaction events, session restarts, and long multi-phase tasks through a two-layer memory architecture and save/restore pipeline. The system uses Layer 1 (MEMORY.md: stable, auto-loaded first 200 lines at session start, machine-local) for long-term facts, and Layer 2 (CONTEXT_STATE.md: in-git, 250-350 line target) for active task state, modified files, and recent decisions. A save/restore pipeline preserves state before context compaction and rehydrates it after using Lost-In-The-Middle ordering to prioritize critical information. This prevents automatic context compaction—which normally discards task state, git status, and active plans—from breaking multi-phase workflows and session continuity.",
-    "summary": "The orchestrator preserves working state across Claude Code's automatic context compaction using a two-layer memory architecture: MEMORY.md (stable 200-line facts loaded at session start) and CONTEXT_STATE.md (active 250-350 line task state updated during work). A save/restore pipeline fires on PreCompact/PostCompact events, capturing git status and modified files, then reinjecting them with Lost-In-The-Middle ordering to place critical information at the reinject payload's start and end.",
-    "generated_at": "2026-10-15T09:36:58.539006+00:00",
-    "backend": "cli",
-    "content_hash": "5cacd4e0d5843e67",
+    "description": "Orchestrator context management is the discipline of keeping Claude's working state coherent across compaction events, session",
+    "summary": "Orchestrator context management uses a two-layer memory split — `~/.claude/projects/<project-hash>/memory/MEMORY.md` (stable, machine-local, silently truncated after 200 auto-loaded lines) and git-tracked `.claude/CONTEXT_STATE.md` (task-scoped, 250–350 line target, 500-line soft-warn only) — to preserve working state across Claude Code's automatic compaction. A PreCompact hook (`pre-compact-save.sh`) snapshots `git status`, `git diff --stat`, and recently modified files to `.claude/context/pre-compact-snapshot.md",
+    "generated_at": "2026-12-17T01:45:27.181543+00:00",
+    "backend": "qwen",
+    "content_hash": "c4a2c72961b9448d",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-hook-system.md": {
     "title": "Orchestrator Hook System",
-    "description": "The Orchestrator Hook System is the orchestrator's automation layer: shell scripts, with some Python helpers, registered in `.claude/settings.json` to bind to Claude Code lifecycle events such as session start, tool use, file edits, compaction, and stop. Each hook can optionally filter by tool-name matcher, and blocking hooks (non-zero exit) can abort an operation while non-blocking hooks run in the background or fire-and-forget. The inventory covers security enforcement (command scanning, credential scrubbing), knowledge-graph sync to Weaviate, context preservation through PreCompact saves and SessionStart reinjection, and quality gates with developer-experience checks. It is the reference for changing how the orchestrator enforces security, syncs knowledge, or preserves context across compaction.",
-    "summary": "The orchestrator's lifecycle hooks are shell scripts (with Python helpers) registered in `.claude/settings.json` and bound to Claude Code events such as SessionStart, PreToolUse, PostToolUse, PreCompact, and Stop, where a non-zero exit from a blocking hook aborts the operation. They handle security scanning, Weaviate knowledge-graph sync, and context preservation across compaction.",
-    "generated_at": "2026-11-19T23:15:12.883584+00:00",
-    "backend": "manual",
-    "content_hash": "1514a6efd5564280",
+    "description": "The Orchestrator Hook System is a collection of shell scripts (with Python helpers) registered in `.claude/settings.json` that intercept Claude Code lifecycle events to automate security enforcement, knowledge-graph sync, and context preservation. Hooks bind to ~20 lifecycle events with optional tool-name matchers; blocking hooks (non-zero exit) can abort operations while non-blocking ones run in the background. Key implementations include PreToolUse security scanning and credential scrubbing, PostToolUse Weaviate sync and linting, PreCompact state saving with PostCompact/SessionStart reinjection of context state, plus container health checks for",
+    "summary": "Hooks are shell scripts registered in `.claude/settings.json` that bind to Claude Code lifecycle events (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Pre/PostCompact, Stop), where blocking hooks (non-zero exit) can abort operations and non-blocking hooks run in background—turning Claude Code into an automated workflow engine providing PreToolUse security scanning/credential scrubbing, PostToolUse Weaviate knowledge-graph sync, and compaction-aware context preservation, while token accounting lives in the model gateway (`gateway-usage.jsonl`, served at `/usage`) since the Stop-hook cost tracker was removed in v0.2.95.",
+    "generated_at": "2026-12-17T01:41:50.172246+00:00",
+    "backend": "zai",
+    "content_hash": "700d96f69fec590a",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-knowledge-graph.md": {
     "title": "Orchestrator Knowledge Graph",
-    "description": "The Knowledge Graph is the orchestrator's long-term memory that stores architectural decisions, patterns, and research findings as Obsidian-compatible markdown files, synchronized to a Weaviate vector database for semantic search. Each node uses YAML frontmatter with required fields (title, type, tags, created, updated, status) and supports typed WikiLinks for unidirectional relationships across a hierarchical folder structure (projects, concepts, tools, models, hardware, research, coordination). Searchable via MCP tools (hybrid_search, semantic_graph_search), the KG follows a \"write once, search everywhere\" principle so that architectural decisions and patterns are documented once and accessible to future sessions. Use it to share cross-project insights, prevent knowledge rediscovery, and maintain a searchable audit trail of technical decisions.",
-    "summary": "The Knowledge Graph stores the orchestrator's long-term memory as Obsidian markdown with YAML frontmatter and typed WikiLinks, automatically syncing to Weaviate via a PostToolUse hook that tokenizes, embeds with Ollama, and indexes for semantic cross-project search. The core principle is \"write once, search everywhere\"—every architectural decision, gotcha, and pattern persists for future sessions to retrieve semantically rather than rediscover.",
-    "generated_at": "2026-10-15T09:37:16.441257+00:00",
-    "backend": "cli",
-    "content_hash": "878be04eb690bea7",
+    "description": "The Orchestrator Knowledge Graph is the orchestrator's long-term memory, storing cross-project patterns, architectural decisions, tool documentation, and research findings as Obsidian-compatible markdown files that sync automatically to a Weaviate vector database for semantic search. Each node uses YAML frontmatter with required fields (`title`, `type`, `tags`, `created`, `updated`, `status`) plus optional temporal markers (`valid_from`/`valid_until`), and relationships are expressed through typed WikiLinks (`uses::`, `implements::`, `extends::`, `buildsOn::`, `relatedTo::`) that remain unidirectional—project nodes link to concepts, never the reverse—to keep the graph acyclic. Content is organized into seven folders (projects, concepts, tools, models, hardware, research, coordination), serving humans who browse `.md` files directly and MCP-aware clients that query via `hybrid_search` and `semantic_graph_search` tools. Its core value is \"write once, search everywhere\": capturing decisions and gotchas in the KG prevents future sessions from rediscovering the same ground, making it the first stop before implementing any feature.",
+    "summary": "The Orchestrator Knowledge Graph serves as the orchestrator's long-term memory, storing cross-project patterns, architectural decisions, and tool documentation as Obsidian-style markdown files with YAML frontmatter and typed WikiLinks (e.g., `[[uses::]]`, `[[implements::]]`), organized into folders like `projects/`, `concepts/`, and `tools/`. Its core mechanism: a PostToolUse hook triggers `sync_knowledge_graph.py`, which parses frontmatter, extracts WikiLinks as graph edges, chunks files (1500/2000 token limits), embeds via qwen3-embedding:0.6b (1024-dim), and up",
+    "generated_at": "2026-12-17T01:39:53.035394+00:00",
+    "backend": "zai",
+    "content_hash": "5df450c3a90511bd",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-mcp-servers.md": {
     "title": "Orchestrator MCP Servers",
-    "description": "Orchestrator MCP Servers are native Python processes that extend Claude Code with semantic search capabilities by leveraging the Model Context Protocol. The primary server, `weaviate-kg`, manages Knowledge Graphs and code structures within Weaviate using hybrid search and semantic graph queries, while a separate HTTP service handles code embeddings. Although Ollama and web search tools are included in the infrastructure, they are not exposed as MCP tools because their functions are already covered by Claude's native reasoning and built-in vision features. These servers are essential for integrating external knowledge bases and code graphs into the development workflow, allowing users to enable or disable specific project-level servers via configuration files.",
-    "summary": "The Orchestrator ships Python-backed MCP servers, primarily `weaviate-kg`, which manages semantic search and Knowledge Graph operations in Weaviate by fusing BM25 and vector similarity with an optional RL reranker.",
-    "generated_at": "2026-10-30T05:54:18.603406+00:00",
-    "backend": "ollama",
-    "content_hash": "78bd4dba9b4bfefc",
+    "description": "The orchestrator ships MCP servers that extend Claude Code with semantic search via the Model Context Protocol, running as native Python processes registered in the user's MCP config and sharing the orchestrator root's venv. The primary server, `weaviate-kg`, manages Knowledge Graph, Code Graph, and development-doc collections in Weaviate (",
+    "summary": "The Orchestrator ships MCP servers that extend Claude Code with semantic search, chiefly `weaviate-kg` (a Python server sharing `<orchestrator-root>/.venv` and registered in the user's MCP config) which manages per-project and shared Knowledge Graph/Code Graph collections in Weaviate and exposes tools like `hybrid_search` (BM25 +",
+    "generated_at": "2026-12-17T01:43:35.495119+00:00",
+    "backend": "zai",
+    "content_hash": "412779016837cba1",
+    "total_chunks": 1
+  },
+  "knowledge/concepts/orchestrator-rl-retrieval.md": {
+    "title": "Orchestrator RL Retrieval",
+    "description": "Orchestrator RL Retrieval is a reinforcement-learning reranking layer that wraps Weaviate searches in the VCO knowledge graph—over-fetching candidates, sending them with their vectors to an RL server for learned relevance ordering, and returning reordered results. Since v0.2.106 it ships free in the public AGPL-3.0 repo under `claude_mcp_servers/rl_reranker/`, with the image built locally from the checkout's Dockerfile (no registry pull, pull token, or licence check) and weights bundled via `weights/manifest.json`. One global container runs per machine (default port 11450) serving all projects via the `X-VCT-Project-ID` header, with each project training its own model under `state/projects/<project_id>/` so cross-project leakage is structurally impossible; the MCP resolves the address via env override then the hub-resolved `rl_server_port`, matching `rl_doctor`. Retrieval and citation events are always logged regardless of scoring state, while scoring itself is gated first by the shipped `vco_lib/rl_scoring_lock.toml` (lifted to `locked = false` in v0.",
+    "summary": "As of v0.2.106, the Orchestrator RL reranker ships in the public AGPL-3.0 repo under `claude_mcp_servers/rl_reranker/` and is built locally from its Dockerfile as `localhost/vco-rl-reranker:<version>-<variant>` (`install.method = \"container_build\"`), with no registry pull",
+    "generated_at": "2026-12-17T01:45:00.722747+00:00",
+    "backend": "qwen",
+    "content_hash": "d38edec7b3695618",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-security.md": {
     "title": "Orchestrator Security Model",
-    "description": "The Orchestrator Security Model enforces a defense-in-depth strategy using automated hooks to mitigate distinct threat vectors without relying on user memory. This system operates primarily through PreToolUse hooks for blocking and PostToolUse hooks for detection, ensuring that failing one security layer leaves the others active. Key implementation details include an environment variable scrubbing mechanism that unsets sensitive keys before subprocess execution and an SSRF guard that validates WebFetch URLs against internal and private address ranges. This model is critical for preventing credential leakage, server-side request forgery, and command injection attacks during automated tool usage.",
-    "summary": "The Orchestrator Security Model enforces a defense-in-depth strategy via seven layers, mostly automated hooks, that block or detect distinct threat vectors like credential leakage, SSRF, and command injection. Layer 1 specifically prevents credential exfiltration by unsetting sensitive environment variables (e.g., `AWS_ACCESS_KEY_ID`, `GITHUB_TOKEN`) in every subprocess via inline scrubbing headers in shell hooks.",
-    "generated_at": "2026-10-30T05:54:22.457917+00:00",
-    "backend": "ollama",
-    "content_hash": "dce63f96641c89bc",
+    "description": "The Orchestrator Security Model is a defense-in-depth security architecture enforced automatically through hooks, so users need not remember security rules. It comprises seven layers targeting distinct threats—env scrubbing (credential leakage to subprocesses), SSRF guard (WebFetch requests to internal/private IPs), shell-command scanning (injection and supply chain attacks), build anchor protocol (blind file overwrites), file backup (destructive edit recovery), credential scanning of edits, and settings-based tool allowlists—implemented mostly as PreToolUse (blocking) or PostToolUse (detection) hooks, with failover between layers. Notable implementations include `scrub-env.sh` (inline secret-unset lists in every shell hook, tested for parity via `test_scrub_env_parity_v0273.py`) and a single Python SSRF decision module (`vco_lib/ssrf_url.py`) returning `allow`/`block`/`pass` based on IP ranges (localhost, 169.254/16, RFC1918, etc.). Failure of any single layer leaves the remaining six active, making it suitable whenever the orchestrator executes shell commands, fetches URLs, or writes files with access to sensitive credentials.",
+    "summary": "A 7-layer defense-in-depth security model in which distinct threat vectors (credential leakage, SSRF, command injection, blind file overwrites, destructive edits, credential exfiltration, tool misuse) are each enforced by independent PreToolUse (blocking) or PostToolUse (detecting) hooks—including env-variable scrubbing in every subprocess-spawning hook and a fail-closed SSRF guard that blocks RFC 1918/link-local/IPv6-internal addresses for WebFetch—so that no layer's failure disables the others and users need not remember any rules.",
+    "generated_at": "2026-12-17T01:40:12.412464+00:00",
+    "backend": "zai",
+    "content_hash": "9192d889bdb78917",
     "total_chunks": 1
   },
   "knowledge/concepts/parallel-agent-worktree-isolation-discipline.md": {
@@ -441,11 +452,11 @@
   },
   "knowledge/concepts/project-extra-codegraph-paths-2026-06-05.md": {
     "title": "Project-extra codegraph paths",
-    "description": "Project-extra codegraph paths allow users to index additional filesystem folders into a project's codegraph collection without registering them as full launcher projects. This feature persists configuration in the `project_codegraph_extra_paths` database table and supports lane reservations to create isolated subagent worktrees within these enabled folders. Implementation involves coordinated changes across the database, Tauri launcher commands, Svelte GUI components, and a Stop-hook refresh that re-indexes an enabled folder when its own HEAD moves (edits queue nothing since v0.2.107). This capability is critical for users who need to include external repository clones in search queries while preventing those directories from becoming write targets or accumulating local state.",
-    "summary": "Since v0.2.105, the `project_codegraph_extra_paths` table enables isolated subagent worktrees in enabled code folders while enforcing a critical invariant where `--prune-stale` runs must visit all source roots in a single invocation to prevent UUID deletion across passes. The system now scopes pruning to only rows whose `project_source` matches the walked root or an extra folder walked in the same run, preventing primary root resyncs from deleting unrelated extra folder rows.",
-    "generated_at": "2026-11-19T23:15:12.883584+00:00",
-    "backend": "manual",
-    "content_hash": "4a9b9557b64781f0",
+    "description": "Project-extra codegraph paths (called \"code folders\" since v0.2.102) let users index additional filesystem folders into a project's codegraph collection from the launcher's Identity tab without registering them as launcher projects, preserving access to external repos (e.g., a public-repo clone alongside a private fork) without creating `.claude/` state or write targets in those folders. The feature spans five co-evolving layers: a `project_codegraph_extra_paths` DB table (migration 026), six Tauri launcher commands with per-project mutex serialization, an additive `code_graph_extra_paths` field on the hub config API, Svelte GUI panels with auto-sync and purge-on-remove behavior, and hooks/analyzer CLI support (`--extra-path`, `--since-commit`) that re-indexes enabled folders incrementally when their HEAD commit or file-list fingerprint changes. Since v0.2.107 folders are no longer read-only references—lane reservations may create isolated subagent worktrees in them—and the analyzer walks all source roots in one pass with a union `visited_uuids` across primary repo and extras. The critical invariant is that `--prune-stale` runs must visit every file intended for the project's codegraph in a single invocation, since multi-pass runs would delete entries from other passes' sources.",
+    "summary": "Project-extra codegraph paths (renamed \"code folders\" in v0.2.102) index additional filesystem folders into a project's codegraph collection—persisted in the `project_codegraph_extra_paths` table and passed to the analyzer via repeatable `--extra-path <DIR>` flags—without registering them as launcher projects. The critical invariant is that `--prune-stale` runs must visit every file in a single invocation (since `visited_uuids` is re-initialized per run, multi-pass would cross-delete UUIDs), enforced by the launcher building one `code-graph-analyze` invocation covering primary + all enabled extras and, since v0.2.105, by pruning scoped",
+    "generated_at": "2026-12-17T01:42:08.467085+00:00",
+    "backend": "zai",
+    "content_hash": "fdac2657e8822020",
     "total_chunks": 1
   },
   "knowledge/concepts/prompt-engineering-fundamentals.md": {
@@ -494,15 +505,6 @@
     "summary": "The RAG (Retrieval-Augmented Generation) Pattern is an architectural solution for LLM applications requiring access to dynamic, private, or domain-specific knowledge. It decouples the knowledge base from the model to enable cheap updates without retraining. The core intent is to ground responses in retrieved documents rather than relying solely on parametric weights, addressing limitations like static knowledge cutoffs and hallucination. The standard structure involves embedding documents into a vector store, retrieving top-k results for a query, building a prompt, and generating a final answer via an LLM. Key variants include Standard (single retrieval), Iterative (multi-round with reasoning), Fusion (query expansion), Corrective (quality evaluation with fallback), and Speculative (parallel verification). Critical implementation practices include managing chunk overlap (10–20%), filtering metadata, using re-ranking, ensuring context fits the window, tracking citations, and caching embeddings. Common anti-patterns involve improper chunk sizing, stale indices, and mismatched embedding models.",
     "generated_at": "2026-07-20T18:53:43.493126+00:00",
     "content_hash": "799ef4821d2dee54",
-    "total_chunks": 1
-  },
-  "knowledge/concepts/read-image-memory-aware-gating.md": {
-    "title": "read_image — Memory-Aware Vision-Model Gating",
-    "description": "The `read_image` MCP tool (removed in v0.2.11) was an Ollama-based vision system that returned images as base64 data URLs with optional on-device vision model descriptions, using memory-aware gating to fit models to available VRAM/RAM. It maintained per-model VRAM/RAM thresholds (e.g., qwen3.5:9b needed 7.5 GB VRAM / 12 GB RAM), tiered image resize budgets (1024²/720²/512²/256² pixels based on free VRAM), and auto-fallback logic to select smaller models when larger ones exceeded available memory. System-level probing occurred once at module load via GPU detection (nvidia-smi, system_profiler, psutil) and cached results without re-probing during sessions. Though removed as an MCP, this memory-aware gating pattern serves as a design reference for local vision model implementations; current users should employ Claude's native vision through the Read tool instead.",
-    "summary": "The `read_image` MCP tool (Ollama MCP) was removed in v0.2.11 and no longer exists — use Claude's native vision via the `Read` tool on image paths instead. This node documents the memory-aware gating design (VRAM-tiered resize budgets, per-model thresholds for q4_K_M quants, auto-fallback to smaller installed models) that remains a reference if a local vision tier is rebuilt.",
-    "generated_at": "2026-09-25T00:28:54.845466+00:00",
-    "backend": "cli",
-    "content_hash": "3706a92a34b067cc",
     "total_chunks": 1
   },
   "knowledge/concepts/reinforcement-learning.md": {
@@ -555,11 +557,11 @@
   },
   "knowledge/concepts/safe-install.md": {
     "title": "Safe-Install — Content-Based Service Detection",
-    "description": "Safe-Install is a content-based service detection mechanism that allows an orchestrator to safely coexist with existing services on canonical ports by inspecting response fingerprints rather than container names. The system probes specific endpoints for Weaviate, Ollama, and code-embed to classify services into four states: not running, vct-managed, foreign, or incompatible. Implementation relies on HTTP requests to schema or health endpoints, where decisions to start, auto-adopt, or defer adoption are driven by the presence of specific data markers or schema prefixes. This approach matters because it enables unattended deployment in shared environments without disrupting foreign services or requiring manual intervention for every port conflict.",
-    "summary": "Safe-Install detects backing services like Weaviate, Ollama, and code-embed by fingerprinting HTTP response content (e.g., schema prefixes, model tags) on canonical ports rather than inspecting container names. This content-based approach allows the orchestrator to coexist with foreign services on the same ports without modification, automatically adopting VCO-managed instances or deferring adoption of foreign ones unless explicitly configured via the `--on-conflict` flag.",
-    "generated_at": "2026-10-06T03:22:09.350669+00:00",
-    "backend": "ollama",
-    "content_hash": "a5fad1d098747257",
+    "description": "Safe-Install is the install-time mechanism in which `install.py` fingerprints each backing service (Weaviate on 8081, local model server on 11435, code-embed on 11440) by inspecting HTTP response content rather than container names, letting the orchestrator coexist with foreign services on canonical ports without modifying them. Probe logic lives in `vco_lib/service_detection.py` and decisions in `vco_lib/service_reconcile.py`, driven by install.py step [5b]; Weaviate is checked via `GET /v1/.well-known/ready` plus `/v1/schema` (vct-prefixed collections indicate vct",
+    "summary": "Safe-Install detects backing services on canonical ports by HTTP response fingerprinting—Weaviate via `/v1/schema` vct-prefixed collections, model server via `/v1/models`, code-embed via `/health`—not by container names, classifying each as not running,",
+    "generated_at": "2026-12-17T01:45:07.022936+00:00",
+    "backend": "qwen",
+    "content_hash": "6e4e22d63a7a15a2",
     "total_chunks": 1
   },
   "knowledge/concepts/saga-pattern-distributed-workflows.md": {
@@ -588,18 +590,20 @@
   },
   "knowledge/concepts/score-driven-retrieval-tiers.md": {
     "title": "Score-Driven Retrieval Tiers",
-    "description": "Score-Driven Retrieval Tiers is a per-result verbosity policy that dynamically adjusts the content returned for each search hit based on its relevance score. This approach replaces the previous uniform detail parameter to ensure highly relevant nodes receive rich content while marginal nodes are limited to brief summaries or filtered out entirely. The system categorizes results into five tiers ranging from `discard` for scores below 0.42 to `full` for scores at or above 0.75, with specific thresholds for summary, single chunk, and multi-chunk outputs. Implemented in the Weaviate MCP server and applied across hybrid search, semantic graph search, and code graph search hooks, this mechanism optimizes token usage and prevents agents from wasting context budget on low-value results.",
-    "summary": "Score-Driven Retrieval Tiers dynamically adjusts search result verbosity based on normalized relevance scores (0–1), filtering out hits below 0.42 and scaling content from summaries to full nodes (up to 7 chunks) for scores ≥0.75. This policy, implemented in the Weaviate MCP server via `hybrid_search` and `semantic_graph_search`, optimizes token usage by replacing uniform `detail` parameters with score-calibrated tiers defined in `_TIER_THRESHOLDS`.",
-    "generated_at": "2026-11-12T07:26:40.527400+00:00",
-    "content_hash": "793f73dec1a81ef9",
-    "backend": "ollama"
+    "description": "Score-Driven Retrieval Tiers is a per-result verbosity policy in the Weaviate MCP server that scales content depth of each search hit to its normalized relevance score (0–1), replacing the uniform `detail` parameter that gave every result the same budget. It defines five tiers calibrated on 18 relevant + 20 irrelevant queries: `",
+    "summary": "Score-Driven Retrieval Tiers is a per-result verbosity policy in the Weaviate MCP server that replaces the uniform `detail` parameter, assigning each search hit one of five calibrated score bands—`discard` (<0.42), `summary` (0.42–0.55), `single_chunk` (0.55–0.65), `three_chunks` (0.65–0.75), `full` (≥0.75)—so top hits return rich content while noise is filtered. It is the new default (`detail=\"auto\"`) for `hybrid_search`, `semantic_graph_search`, and `search_code_graph` (with separate lower code-cosine thresholds), reads tier bodies from the `knowledge/.node_formats.json` LLM sidecar, and is env-tunable",
+    "generated_at": "2026-12-17T01:40:32.985246+00:00",
+    "backend": "zai",
+    "content_hash": "23ede6485ed795dd",
+    "total_chunks": 1
   },
   "knowledge/concepts/semantic-search.md": {
     "title": "Semantic Search",
-    "description": "Semantic search retrieves documents based on meaning by encoding queries and content as dense vectors in a shared embedding space.\nIt uses embedding models like qwen3-embedding or BGE-M3 to convert text into numerical representations for similarity comparison.\nThe technology enables finding conceptually related content even when query terms differ significantly from the document's vocabulary.\nHybrid search implementations combine dense vector retrieval with sparse keyword matching to capture both semantic and exact matches.\nThis approach is essential for building intelligent RAG systems that understand user intent beyond simple keyword matching.\nPerformance is optimized using Approximate Nearest Neighbor algorithms like HNSW to balance speed and recall in large datasets.",
-    "summary": "**Semantic Search** retrieves documents based on meaning by encoding queries and documents as dense vectors in a shared embedding space, enabling the discovery of conceptually related content beyond exact keyword matches. The process involves an **Embedding Phase** (processing documents into vectors stored in a database) and a **Query Phase** (embedding the user query and performing nearest neighbor search using metrics like Cosine similarity or Dot product). While pure semantic search captures meaning, **Hybrid Search** combines dense vector retrieval with sparse keyword matching (BM25) via Reciprocal Rank Fusion to ensure exact matches are not missed.\n\n**Implementation** typically utilizes **Approximate Nearest Neighbor (ANN)** algorithms like HNSW for performance, with optimal chunking strategies (256–512 tokens with 20–50 token overlap) balancing precision and recall. This technique serves as the retrieval backbone for **RAG** systems. Key considerations include selecting appropriate embedding models (e.g., `qwen3-embedding:0.6b` for text, `CodeSage-Large-v2` for code), managing the trade-off between chunk size and retrieval quality, and following production best practices such as batch encoding, normalization, and monitoring for embedding drift. Fine-tuning is recommended when generic models fail to capture specific domain nuances.",
-    "generated_at": "2026-07-20T18:54:48.138597+00:00",
-    "content_hash": "886f00d620c2f07b",
+    "description": "Semantic search is an information retrieval technique that finds documents by meaning rather than exact keyword matches, encoding both queries and documents as dense vectors (e.g., 768–3072 dimensions) in a shared embedding space. Documents and queries must be embedded with the same model, then retrieval uses nearest-neighbor search ranked by cosine similarity or dot product, with approximate nearest neighbor algorithms like HNSW providing 10–100× speedup at ~99% recall for large datasets. Because pure semantic search can miss exact identifiers, hybrid search combines dense retrieval with sparse keyword matching (BM25) via fusion methods like Reciprocal Rank Fusion, supported natively by vector databases such as Weaviate, Pinecone, and Qdr",
+    "summary": "Semantic search retrieves documents by encoding queries and documents as dense vectors (e.g., 1024-dim via qwen3-embedding:0.6b in this project) in a shared embedding space and ranking by vector distance (cosine similarity or dot product), enabling retrieval of conceptually related content even with no keyword overlap. The single most important fact: it replaces lexical keyword matching with nearest-neighbor search over embeddings, making it the retrieval backbone of RAG pipelines and requiring the same embedding model for both documents and queries.",
+    "generated_at": "2026-12-17T01:42:25.286124+00:00",
+    "backend": "zai",
+    "content_hash": "855adf644fcd8746",
     "total_chunks": 1
   },
   "knowledge/concepts/shared-knowledge-graph.md": {
@@ -780,36 +784,38 @@
   },
   "knowledge/models/gemma4-e4b.md": {
     "title": "Gemma 4 E4B",
-    "description": "Gemma 4 E4B is an edge-optimized variant of the Gemma 4 family designed for laptop and mobile deployment while maintaining full multimodal capabilities. It utilizes a dense architecture with a 9.6 GB footprint and 128K context window, requiring approximately 5 GB of VRAM and 8 GB of system RAM for practical operation. The orchestrator deploys this model as a fallback for KG-summary generation on hosts lacking GPUs or with limited resources, specifically when a non-Qwen stack is preferred. Its significance lies in filling the low-power niche for instruction-tuned, multimodal tasks where standard GPU resources are unavailable.",
-    "summary": "Gemma 4 E4B is a 9.6 GB effective 4B parameter multimodal model featuring 128K context, dense architecture, and native function-calling capabilities designed for edge deployment on systems with no GPU and ≥12 GB RAM. It serves as a non-Qwen fallback for knowledge graph summary generation via Ollama's REST API under Google's open-but-restricted Gemma Terms of Use.",
-    "generated_at": "2026-10-15T14:07:43.613272+00:00",
-    "backend": "ollama",
-    "content_hash": "21b913a6f9be5c5e",
+    "description": "Gemma 4 E4B is the \"effective 4B\" edge variant of Google DeepMind's Gemma 4 family, sized for laptop and mobile use while keeping text and image input, configurable thinking, native function-calling, and a system-prompt role. It is published as `gemma4:e4b` at 9.6 GB with a 128K context window, and the orchestrator assumes about 5 GB VRAM and 8 GB system RAM as practical floors at q4_K_M. In VCO it is the KG-summary fallback for hosts with no GPU, at least 12 GB RAM and 6 cores, and `install.py` bundles it as the low-power summary model where `qwen3.5:9b` cannot run. It matters as a non-Qwen option for low-power summary generation, but its Gemma Terms of Use are not an OSI-approved license, so check them before redistribution.",
+    "summary": "Gemma 4 E4B is the edge-sized \"effective 4B\" variant of Google DeepMind's Gemma 4 family, shipped as Ollama `gemma4:e4b` (9.6 GB, 128K context, text and image input), and the orchestrator uses it as the CPU-only KG-summary fallback on hosts with ≥12 GB RAM and ≥6 cores. It is licensed under the Gemma Terms of Use, not an OSI-approved license.",
+    "generated_at": "2026-12-17T01:46:04.477256+00:00",
+    "backend": "cli",
+    "content_hash": "bb7a9b50309f938b",
     "total_chunks": 1
   },
   "knowledge/models/jina-embeddings-v2-base-code.md": {
     "title": "Jina Embeddings v2 Base Code",
-    "description": "It is a 161M-parameter code-and-English embedding model from Jina AI designed as a CPU fallback for hosts without CUDA GPUs.\nKey features include support for 8192-token sequences, training on over 150M code question-answer pairs, and Apache 2.0 licensing.\nThe model enables incremental code-graph indexing on CPU-only machines by serving as the default fallback when no GPU is available.\nIt matters because it provides a fast, code-aware embedding solution that avoids the need for building heavy CUDA images while maintaining useful performance.",
-    "summary": "`jina-embeddings-v2-base-code` is a 161M-parameter JinaBert variant serving as the CPU fallback for code embeddings on hosts lacking CUDA GPUs. Trained on GitHub code and 150M+ code Q&A/docstring pairs across 30 languages, it supports 8192-token contexts and 768-dimensional embeddings. Deployed via the Ollama community tag `unclemusclez/jina-embeddings-v2-base-code:latest`, it is configured in the orchestrator by setting `CODE_EMBED_BACKEND=ollama` and `CODE_EMBED_MODEL` to the specific tag, enabling incremental code-graph indexing on CPU-only machines. The model operates within a dual-vector Weaviate setup alongside the `codesage_embed` slot and is released under the Apache 2.0 license.",
-    "generated_at": "2026-07-20T18:56:44.211211+00:00",
-    "content_hash": "577a6ca3df8da951",
+    "description": "`jina-embeddings-v2-base-code` is a code-and-English embedding model from Jina AI used as the orchestrator's CPU fallback for code embeddings on hosts without a usable CUDA GPU. It is a JinaBert variant with ~161M parameters, 768-dimensional embeddings, and an 8192-token context, trained on github-code plus 150M+ code question/answer and docstring pairs across English and 30 programming languages. The orchestrator selects it for GPUs with 2–6 GB VRAM and for CPU hosts that do not meet the qwen3 threshold (>24 GB RAM and ≥8 physical cores), running it through the `ollama` backend with `CODE",
+    "summary": "`jina-embeddings-v2-base-code` is a 161M-parameter JinaBert code/English embedder (768-dim, 8192-token context, Apache 2.0) that `vco_lib/embedding_selection.py::select_code_embedding_backend` selects as the orchestrator's CPU fallback for code embeddings on hosts lacking a CUDA GPU (or with only 2–6 GB VRAM) that fail the qwen3 bar of >24 GB RAM and ≥8 physical cores. It is pulled as the community Ollama tag `unclemusclez/jina-embeddings-v2-base-code:latest`, embedded through the local model server under `CODE_EMBED_BACKEND=ollama` with no `code_embed` container running, and its vectors register in Weaviate under the 768",
+    "generated_at": "2026-12-17T01:45:36.064778+00:00",
+    "backend": "qwen",
+    "content_hash": "110762310e58abac",
     "total_chunks": 1
   },
   "knowledge/models/qwen3-embedding.md": {
     "title": "Qwen3 Embedding",
-    "description": "Qwen3 Embedding is Alibaba's text-embedding family built on dense Qwen3 foundation models and distributed via Ollama and Hugging Face.\nIt offers multiple variants ranging from 0.6B to 8B parameters with context windows up to 40K and support for user-defined output dimensions.\nThe model serves as the default active text embedder for knowledge-graph and document indexing flows within the orchestrator system.\nIt matters because it achieves top rankings on the MTEB multilingual leaderboard while maintaining schema compatibility with legacy embedding slots.",
-    "summary": "Qwen3 Embedding is Alibaba's text-embedding family built on dense Qwen3 foundation models, released in June 2025 with the 8B variant ranking #1 on the MTEB multilingual leaderboard (score 70.58). The family includes three variants: `qwen3-embedding:0.6b` (0.6B params, 1024 dims, 639 MB, 32K context), `qwen3-embedding:4b` (4B params, 2560 dims, 2.5 GB, 40K context), and `qwen3-embedding:8b` (8B params, 4096 dims, 4.7 GB, 40K context). All variants support user-defined output dimensions via Matryoshka-style truncation. The orchestrator defaults to the 0.6b variant, pinning it to 1024 dimensions to maintain schema compatibility with legacy `snowflake-arctic-embed2` (stored in the `ollama_embed` slot), while the new model occupies the `qwen3_embed` slot. The 0.6b variant requires an explicitly set context window to achieve full embedding quality. Deployment involves pulling the model via Ollama during bootstrap, using it as the active text embedder for knowledge-graph and document indexing, and migrating existing collections from legacy vectors to the new `qwen3_embed` slot. The model is licensed under Apache 2.0 and available on Ollama and Hugging Face.",
-    "generated_at": "2026-09-16T01:16:18.099677+00:00",
-    "content_hash": "2687c2fcee9e551f",
+    "description": "Qwen3 Embedding is Alibaba's family of text-embedding models built on the dense Qwen3 foundation models, serving as the orchestrator's primary embedder via the smallest variant, `qwen3-embedding:0.6b`. It comes in three sizes (0.6B/1024-dim, 4B/2560-dim, 8B/4096-dim, with 32K–40K context), supports Matryoshka-style user-defined output dimensions, and its 8B variant reportedly ranked #1 on the MTEB",
+    "summary": "Qwen3 Embedding is Alibaba's Apache-2.0 embedding family (0.6B/4B/8B variants, up to 32K/40K context) whose 8B variant topped the MTEB multilingual leaderboard at release (70.58, June 5, 2025); the orchestrator uses `qwen3-embedding:0.6b` as its default text embedder via `EMBEDDING_MODEL`, pinned to 1024-dim Matryoshka truncation in the `qwen3_embed",
+    "generated_at": "2026-12-17T01:42:44.182768+00:00",
+    "backend": "zai",
+    "content_hash": "ed603ed2a6a48d37",
     "total_chunks": 1
   },
   "knowledge/models/qwen3.5.md": {
     "title": "Qwen3.5",
-    "description": "Qwen3.5 is a unified open-source multimodal foundation model family that integrates text and vision capabilities into a single checkpoint, replacing the previous separate Qwen3-VL line. The family offers dense and sparse Mixture-of-Experts variants ranging from 0.8B to 122B parameters, all supporting a 256K context window with file sizes from 1.0 GB to 81 GB. Implementation specifics include hardware-tiered selection logic that assigns the 9B model to GPUs with ~9.1 GB free VRAM, the 4B model for smaller cards, and the 0.8B model for CPU-only environments, while explicitly excluding MCP tool exposure. This unified approach halves disk footprints for projects requiring both modalities and provides a 256K context suitable for long documents without complex RAG plumbing under an Apache 2.0 license.",
-    "summary": "Qwen3.5 is a unified text-vision foundation model family released under Apache 2.0 licensing that consolidates Qwen3 and Qwen3-VL into a single early-fusion architecture with a 256K context window. The default orchestrator variant, `qwen3.5:9b`, occupies approximately 6.6 GB on disk and requires ~9 GB of VRAM at q4_K_M quantization to handle both modalities, replacing the separate Qwen3-VL line to cut disk footprint in half.",
-    "generated_at": "2026-10-15T14:07:37.816245+00:00",
-    "backend": "ollama",
-    "content_hash": "06ac87ae1ae6b821",
+    "description": "Qwen3.5 is a family of open-source, Apache 2.0 multimodal foundation models from Alibaba's Qwen team that unifies text and vision in a single early-fusion checkpoint, replacing the separate Qwen3 + Qwen3-VL pair. It ships in dense and sparse Mixture-of-Experts variants from 0.8B to 122B parameters, all with",
+    "summary": "Qwen3.5 is Alibaba's Apache 2.0 open-source family of unified text+vision foundation models (0.8B–122B, dense and sparse MoE), replacing the separate Qwen3/Qwen3-VL checkpoints with a single early-fusion multimodal checkpoint sharing a 256K context window. The orchestrator uses `qwen3.5:9b` (6.6 GB at q4_K_M, ~9.1 GB VRAM floor) as its default local summary/KG model, falling back to `qwen3.5:4b` (~4.9 GB) on smaller GPUs.",
+    "generated_at": "2026-12-17T01:45:17.616283+00:00",
+    "backend": "qwen",
+    "content_hash": "d23cb44bb83cd0e3",
     "total_chunks": 1
   },
   "knowledge/models/snowflake-arctic-embed2.md": {
@@ -838,11 +844,11 @@
   },
   "knowledge/tools/claude-code-mcp-configuration.md": {
     "title": "Claude Code MCP Configuration Pattern",
-    "description": "Claude Code MCP Configuration Pattern defines the correct surface for per-project MCP server environment (KG collection names, embedding profiles, service URLs) without leaking settings across projects on the same machine. Per-project env goes in the Claude Code settings `env` split across `.claude/settings.json` (portable keys like collection names, committable) and `.claude/settings.local.json` (machine-specific paths/URLs, per-machine only)—Claude Code merges them key-by-key with the local file winning, and both reach MCP subprocesses. The `.vscode/settings.json` `claude-code.env` key does NOT propagate to MCP subprocesses on Linux, making it a common misconfiguration footgun. Use the project's settings `env` to ensure MCP servers receive the right configuration for code graphs, embeddings, and knowledge graph routing.",
-    "summary": "Per-project MCP environment resolves from `.claude/settings.json` overlaid by `.claude/settings.local.json` (local wins over portable keys), following precedence: vct-hub → project settings → `.claude/env` → ~/.claude.json → bundled defaults. The `.vscode/settings.json` `claude-code.env` key does not propagate to MCP subprocesses on Linux—this is the single most common misconfiguration.",
-    "generated_at": "2026-10-18T08:35:08.289308+00:00",
-    "backend": "cli",
-    "content_hash": "ffbc2ba32c2b413a",
+    "description": "Defines the canonical configuration surface for per-project MCP server environment variables (KG collection names, paths, service URLs) that must reach MCP subprocesses without leaking across projects. Per-project env is split between committable `.claude/settings.json` (portable keys like `KG_COLLECTION`) and git-ignored `.claude/settings.local.json` (machine-specific values like `KG_BASE_DIR`, `WEAVIATE_URL`), merged key-by-key with local winning; MCP server registrations (command, args) live separately in `~/.claude.json` `mcpServers`, which intentionally drops per-project env keys via `ALLOWED_ENV_KEYS`. VCO's",
+    "summary": "Per-project MCP subprocess environment must be placed in the project's Claude Code settings `env` (`.claude/settings.json` for committable keys, `.claude/settings.local.json` for machine-specific keys, with local winning on merge), which propagates to MCP subprocesses — verified on Claude Code 2.1.285. The critical footgun: `.vscode/settings.json` `claude-code.env` does NOT propagate to MCP subprocesses on Linux (verified on 2.1.143), making it the most common misconfiguration despite values appearing correct there.",
+    "generated_at": "2026-12-17T01:42:55.526998+00:00",
+    "backend": "zai",
+    "content_hash": "7a6d15f59a918a78",
     "total_chunks": 1
   },
   "knowledge/tools/comfyui.md": {
@@ -887,10 +893,11 @@
   },
   "knowledge/tools/ollama.md": {
     "title": "Ollama",
-    "description": "Ollama is a local LLM inference server that wraps llama.cpp with a Go-based REST API for running open-weight models on consumer hardware. It supports GPU backends like CUDA, Metal, and ROCm while offering Docker-like model management via Modelfile workflows. The system enables sequential processing of tasks including text generation, multi-turn chat, embeddings, and structured JSON outputs. It matters because it allows users to run powerful models like qwen3-coder and llama3.2 locally without API keys or cloud dependencies.",
-    "summary": "Ollama is a local LLM inference server built in Go that wraps the llama.cpp engine, providing Docker-like model management for open-weight models on consumer hardware. It supports GPU backends (CUDA, Metal, ROCm) and uses the GGUF format. The default API endpoint is `http://localhost:11434` (mapped to `11435` in containerized environments). Key REST endpoints include `/api/generate`, `/api/chat`, `/api/embeddings`, and `/api/tags`. Model management follows a Docker-inspired workflow using `Modelfile` commands (`pull`, `create`, `push`, `cp`). Supported models (as of 2026) include `qwen3-coder`, `qwen3.5:35b-a3b`, `llama3.2:3b`, and various embedding models. Capabilities include streaming, tool calling, vision, embeddings, and structured JSON output, with Anthropic Messages API compatibility from v0.14+. Embedding integration uses the `text2vec-ollama` module without API keys, though context windows are silently truncated if KV cache exceeds VRAM. Performance is sequential with ~62 tok/s for Llama 3.1 8B (Q4_K_M), lacking native concurrency or request batching. Production strengths include zero-cost local inference and ease of setup, while limitations involve no load balancing, metrics, RBAC, or real-time model updates. Use vLLM for multi-user scenarios requiring request batching and high throughput. Context length can be configured via environment variables or Modelfile, but effective context may be reduced if VRAM is insufficient.",
-    "generated_at": "2026-07-20T18:57:36.861381+00:00",
-    "content_hash": "8cd37dff56200392",
+    "description": "Ollama is a local LLM inference server that wraps the llama.cpp engine with a Go-based REST API, providing Docker-like model management for running open-weight language models on consumer hardware. It serves GGUF-format models (quantized like Q4_K_M or Q8_0) via endpoints such as `/api/generate`, `/api/chat`, and `/api/embeddings` on `localhost:11434`, with GPU acceleration through CUDA, Metal, and ROCm backends and sequential request processing optimized for single users. It supports streaming, tool calling (llama3.2+/qwen2",
+    "summary": "Ollama is a local LLM inference server wrapping the llama.cpp engine with a Go-based REST API (default `http://localhost:11434`), managing quantized GGUF models (e.g., Q4_K_M) Docker-style via `Modelfile`, `pull`/`create`/`push` commands, with support for streaming, tool calling, vision, and structured JSON output. Its defining limitation is sequential request processing with no batching—yielding ~62 tok/s single-user on Llama 3.1 8B but 16.6x lower throughput than vLLM under multi-user load—making it the de facto single-user local LLM tool (52M monthly downloads, Q1 2026).",
+    "generated_at": "2026-12-17T01:41:09.124747+00:00",
+    "backend": "zai",
+    "content_hash": "98f37bc23edc9008",
     "total_chunks": 1
   },
   "knowledge/tools/scientific-python-stack-2026.md": {
@@ -909,28 +916,13 @@
     "content_hash": "99912f3fbb04bab3",
     "total_chunks": 1
   },
-  "knowledge/tools/weaviate-usage-patterns.md": {
-    "title": "Weaviate Usage Patterns",
-    "description": "This node outlines practical usage patterns for Weaviate when paired with Ollama embeddings.\nIt defines strict token budgets for models like qwen3-embedding and snowflake-arctic-embed2 to prevent silent truncation.\nThe guide provides implementation strategies for storing small documents as single objects versus chunking large documents.\nIt establishes query protocols that truncate inputs to respect the active embedding model's context limits.",
-    "summary": "**Weaviate Usage Patterns Summary**\n\n**Core Constraints**\n- **Embedding Models**: Use `qwen3-embedding:0.6b` (1024-dim, ~10k token budget) or `snowflake-arctic-embed2` (~4k token budget).\n- **Token Budgets**: Both storage and queries must respect the active model's limit; Ollama silently truncates excess input.\n- **Dynamic Resolution**: Resolve budgets via `Chunker.for_model(active_model)` instead of hardcoding.\n\n**Storage Patterns**\n1.  **Small Documents**: Store as single objects if content fits within the token budget.\n2.  **Large Documents**: Chunk text exceeding the budget. Each chunk must include:\n    -   `source_node_id` (UUID) to link all parts of the original document.\n    -   `chunk_num` (1-indexed) and `total_chunks` for ordering.\n    -   Shared metadata (title, tags, links) across all chunks.\n\n**Query Patterns**\n1.  **Basic Semantic Search**: Use `near_vector` with manually generated embeddings. Truncate queries exceeding the token budget.\n2.  **Deduplication**: Increase search limits (e.g., 5x) and filter results by `source_node_id` to return unique documents rather than individual chunks.\n3.  **Chunk Reassembly**: Fetch all chunks sharing a `source_node_id`, sort by `chunk_num`, and concatenate content.\n4.  **Filtered Search**: Combine `near_vector` with metadata filters (e.g., `node_type`, `tags`).\n\n**Schema Requirements**\n-   Properties: `title`, `content`, `file_path`, `node_type`, `tags` (array), `links` (array), timestamps, and chunking metadata (`chunk_num`, `total_chunks`, `source_node_id`).\n-   Vectorizer: Configure as `none()` to use manual embeddings.\n\n**Anti-Patterns to Avoid**\n-   Using `near_text` without a configured vectorizer.\n-   Ignoring token limits, causing embedding failures.\n-   Storing chunks without a `source_node_id`, preventing reassembly.\n-   Returning duplicate chunks in search results without deduplication.",
-    "generated_at": "2026-07-20T18:57:56.876483+00:00",
-    "content_hash": "72f4031692e2fb5b",
-    "total_chunks": 1
-  },
   "knowledge/tools/weaviate.md": {
-    "title": "\"Weaviate\"",
-    "description": "Weaviate is an open-source vector database designed for semantic search and AI applications.\nIt enables efficient sub-100ms similarity searches using the HNSW algorithm and various distance metrics.\nThe system supports complex queries by combining vector similarity with metadata filtering and boolean logic.\nBuilt-in knowledge graph capabilities allow for cross-referencing objects and modeling relationships between data points.\nMulti-tenancy features provide namespace isolation and fine-grained access control for collection-based organization.\nIt is ideal for building AI applications that require both semantic understanding and structured metadata retrieval.",
-    "summary": "Weaviate is an open-source vector database designed for semantic search and AI applications, utilizing the HNSW algorithm for sub-100ms approximate nearest neighbor (ANN) queries. It supports property filtering, complex boolean queries, and knowledge graph capabilities via cross-references. Key design patterns include storing document chunks with metadata (source_id, chunk_index) and knowledge nodes with links. Critical constraints require respecting per-model embedding token budgets (e.g., ~10k for qwen3-embedding:0.6b) to prevent silent truncation, necessitating chunking for large documents and deduplication of results by `source_node_id` during retrieval. Best practices emphasize using `near_vector` with manual embeddings, consistent models per collection, and batch operations, while avoiding `near_text` and ignoring token limits.",
-    "generated_at": "2026-07-20T18:58:01.192051+00:00",
-    "content_hash": "5afa0e65da462d91",
+    "title": "Weaviate",
+    "description": "Weaviate is an open-source vector database for storing and searching high-dimensional vector embeddings with metadata filtering, enabling semantic search and knowledge graph capabilities in AI applications. It uses the HNSW algorithm for approximate nearest neighbor search (sub-100ms queries), combines vector similarity with property-based filters via GraphQL/gRPC APIs, and supports cross-refer",
+    "summary": "Weaviate is an open-source vector database using HNSW-based ANN search (sub-100ms queries) that combines vector similarity with metadata property",
+    "generated_at": "2026-12-17T01:43:04.442427+00:00",
+    "backend": "zai",
+    "content_hash": "0e83e035a93c4b24",
     "total_chunks": 1
-  },
-  "knowledge/concepts/orchestrator-rl-retrieval.md": {
-    "title": "Orchestrator RL Retrieval",
-    "description": "Orchestrator RL Retrieval is a free, open-source reinforcement learning reranking system that enhances Weaviate search results by reordering candidates based on learned relevance signals. The system wraps knowledge graph queries by over-fetching vectors from Weaviate, sending them to a locally built container for reranking, and logging all retrieval events for continuous model training. Deployment involves a single global container per machine that serves multiple projects with isolated models to prevent cross-project data leakage, utilizing specific environment overrides and scoring gates to control activation. This architecture matters because it eliminates licensing barriers and paid tiers while ensuring strict data isolation, making it suitable for environments requiring transparent, self-hosted AI retrieval without external registry dependencies.",
-    "summary": "Orchestrator RL Retrieval is a free, AGPL-3.0 licensed reinforcement learning reranker that wraps Weaviate searches by over-fetching candidates and reordering them based on project-specific models trained on local citation patterns. The system enforces strict cross-project isolation by storing distinct models per project under `state/projects/<project_id>/` and builds its container locally from `claude_mcp_servers/rl_reranker/Dockerfile` without registry pulls or license gates.",
-    "generated_at": "2026-11-12T14:10:59.149077+00:00",
-    "content_hash": "5541cde7711ab01d",
-    "backend": "ollama"
   }
 }

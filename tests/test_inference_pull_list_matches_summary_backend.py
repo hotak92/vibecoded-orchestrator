@@ -215,7 +215,7 @@ class RuntimeResolverMatchesInstallPullTests(unittest.TestCase):
                          ("qwen3.5:0.8b", sm.SOURCE_HARDWARE))
 
     def test_preferences_rung_reads_the_launcher_key(self):
-        """The launcher's Preferences page writes `kg_summary_ollama_model`
+        """The launcher's Preferences page writes `kg_summary_local_model`
         (preferences/loaders.ts); before W5-D nothing read it."""
         import sqlite3
         import tempfile

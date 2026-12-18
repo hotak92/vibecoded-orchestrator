@@ -229,6 +229,8 @@ __all__ = [
     "is_git_op_block",
     "is_reviewer_commit_subject",
     "commit_subject",
+    "lock_reason",
+    "text_lock_reason",
 ]
 
 Log = Callable[[str], None]
@@ -762,6 +764,14 @@ def lock_reason(fm: Optional[dict], body: str) -> Optional[str]:
         if marker.lower() in lowered:
             return f"says {marker!r}"
     return None
+
+
+def text_lock_reason(text: str) -> Optional[str]:
+    """:func:`lock_reason` of a node's raw text (frontmatter + body) — the
+    one entry point for a caller holding a file's text (the reviewer's
+    archive requests, the document summary node and its backlinks)."""
+    block, body = _split_frontmatter(text.replace("\r\n", "\n"))
+    return lock_reason(_parse_fm(block) if block is not None else None, body)
 
 
 def _clip(text: str, width: int = 80) -> str:

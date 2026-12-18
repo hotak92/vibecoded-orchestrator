@@ -8,7 +8,8 @@
 # moves: an Edit/Write queues nothing, an edit in a linked git worktree (a
 # lane) is never indexed and reaches the graph when merged into the main
 # checkout's branch. This hook spawns, each DETACHED and at most once per its
-# interval: the extras check (vco_lib.codegraph_extras_refresh) and the HEAD
+# interval: the extras check (vco_lib.codegraph_extras_refresh: HEAD moves for
+# git extras, analyzer-list fingerprint changes for non-git extras) and the HEAD
 # catch-up (vco_lib.codegraph_head_catchup, ONE analyzer run per HEAD move,
 # plus the daily path-existence reconciliation). Registered on Stop AND
 # SessionStart, so a pull made outside a session is picked up at the next

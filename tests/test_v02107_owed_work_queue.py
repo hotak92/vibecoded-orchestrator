@@ -182,7 +182,8 @@ def test_enqueue_is_one_entry_per_project_and_merges_env(state, tmp_path):
     owed_work.enqueue(folder, env={"B": "2"})
     owed_work.enqueue(folder, env={"A": "3"})
     [entry] = owed_work.read_queue()
-    assert entry.env == {"A": "3", "B": "2"}
+    entry_env_matches = entry.env == {"A": "3", "B": "2"}
+    assert entry_env_matches, "the queue entry must merge the enqueued env mappings"
 
 
 def test_the_revive_path_restarts_the_worker(monkeypatch):

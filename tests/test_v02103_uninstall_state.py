@@ -427,6 +427,8 @@ def _ident(rows):
 def test_vco_prefixed_names_come_from_the_ssot_and_skip_generic_names():
     names = dict(containers.vco_prefixed_container_names())
     assert names["vct_code_embed"] == "code_embed"
+    assert names["vco_local_models"] == "local_models"
+    assert names["vco_ollama"] == "local_models"
     assert {"vco_weaviate", "vco_ollama", "vco_code_embed"} <= set(names)
     assert not {"weaviate", "ollama", "code_embed", "ollama_claude"} & set(names)
 
@@ -812,6 +814,31 @@ def test_stdlib_stop_never_signals_a_process_that_is_not_ours(monkeypatch):
     assert uq._terminate_if_stdlib(5, lambda: False, grace=1.0) is False and signals == []
 
 
+def test_native_windows_stdlib_stop_forces_only_after_identity(monkeypatch, tmp_path):
+    import sys
+    signals: list = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(uq, "_psutil", lambda: None)
+    monkeypatch.setattr(uq, "_gone", lambda pid: False)
+    monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: True)
+    monkeypatch.setattr(uq, "_signal_stdlib", lambda pid, force: signals.append(force) or True)
+    monkeypatch.setattr(uq, "_wait_gone", lambda pid, seconds, sleep=None: True)
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
+    assert signals == [True]
+
+    # force_immediately is Windows-only: POSIX keeps graceful SIGTERM first.
+    signals.clear()
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
+    assert signals == [False]
+
+    signals.clear()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: False)
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is False
+    assert signals == []
+
+
 def test_without_psutil_the_default_stopper_takes_the_stdlib_path(monkeypatch, tmp_path):
     seen: list = []
     monkeypatch.setattr(uq, "_psutil", lambda: None)
@@ -1152,7 +1179,7 @@ def test_a_current_stack_container_with_a_blank_working_dir_label_is_step_1s(tmp
     compose_dir = tmp_path / "vco" / "infrastructure"
     compose_dir.mkdir(parents=True)
     (compose_dir / "docker-compose.yml").write_text("services: {}\n")
-    canon = containers.canonical_name("ollama")
+    canon = containers.canonical_name("local_models")
     read, _ = _ident({canon: ("infrastructure", "", "ollama")})
     found, left = uc.find("docker", current_compose_dir=compose_dir, identity=read)
     assert canon not in [c.name for c in found] and not left

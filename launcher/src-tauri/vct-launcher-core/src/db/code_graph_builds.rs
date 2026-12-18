@@ -65,6 +65,7 @@ pub struct CodeGraphBuildRow {
     pub heartbeat_at: Option<i64>,
 }
 
+use super::log_tail::cap_log_tail;
 /// Cap stored log_tail at 4 KiB. The analyzer's stdout/stderr is mostly
 /// human-readable progress lines; we keep just the tail for debugging
 /// without bloating the SQLite row. Source code is never logged by the
@@ -73,7 +74,6 @@ pub struct CodeGraphBuildRow {
 /// `db::log_tail` module — was a per-file const triplicated across the
 /// three log-writing db modules.)
 pub use super::log_tail::LOG_TAIL_MAX_BYTES;
-use super::log_tail::cap_log_tail;
 
 /// Audit N-1 (v0.2.107): how many launcher boots may put one interrupted
 /// decided pass back to pending. Matches the three attempts of v0.2.106's
@@ -150,10 +150,8 @@ impl Db {
             return Err(format!("invalid code-graph build status: {}", status));
         }
 
-        let langs_json: Option<String> = languages.map(|l| {
-            serde_json::to_string(l)
-                .unwrap_or_else(|_| "[]".to_string())
-        });
+        let langs_json: Option<String> =
+            languages.map(|l| serde_json::to_string(l).unwrap_or_else(|_| "[]".to_string()));
         // Defensive: cap log_tail so we never write a huge blob, even if
         // a buggy caller hands us megabytes.
         let log_tail_capped: Option<String> = log_tail.map(cap_log_tail);
@@ -342,9 +340,8 @@ impl Db {
             ));
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let langs_json: Option<String> = languages.map(|l| {
-            serde_json::to_string(l).unwrap_or_else(|_| "[]".to_string())
-        });
+        let langs_json: Option<String> =
+            languages.map(|l| serde_json::to_string(l).unwrap_or_else(|_| "[]".to_string()));
         let log_tail_capped: Option<String> = log_tail.map(cap_log_tail);
         let guard = self.lock();
         let affected = guard
@@ -421,7 +418,10 @@ impl Db {
 
     /// The pass shape stored with this project's build row (v0.2.107 U-1),
     /// or `None` when the row has none or does not exist.
-    pub fn code_graph_build_pending_mode(&self, project_id: &str) -> Result<Option<String>, String> {
+    pub fn code_graph_build_pending_mode(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, String> {
         let guard = self.lock();
         guard
             .query_row(
@@ -838,8 +838,32 @@ mod tests {
     #[test]
     fn upsert_overwrites_on_state_transition() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_code_graph_build(&pid, status::PENDING, Some(1), None, None, 0, None, false, None, None).unwrap();
-        db.upsert_code_graph_build(&pid, status::RUNNING, Some(1), None, None, 5, None, false, None, None).unwrap();
+        db.upsert_code_graph_build(
+            &pid,
+            status::PENDING,
+            Some(1),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        db.upsert_code_graph_build(
+            &pid,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            5,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         db.upsert_code_graph_build(
             &pid,
             status::SUCCESS,
@@ -976,7 +1000,10 @@ mod tests {
     #[test]
     fn mark_orphaned_running_code_graph_builds_flips_to_failed() {
         let (db, ids) = fresh_db_with_mixed_build_states();
-        assert_eq!(db.list_orphaned_running_code_graph_builds().unwrap().len(), 1);
+        assert_eq!(
+            db.list_orphaned_running_code_graph_builds().unwrap().len(),
+            1
+        );
 
         let n = db
             .mark_orphaned_running_code_graph_builds_failed(
@@ -998,12 +1025,21 @@ mod tests {
         assert!(row.finished_at.is_some());
 
         // Other states left untouched.
-        let pending = db.get_code_graph_build(ids.get("pending_a").unwrap()).unwrap().unwrap();
+        let pending = db
+            .get_code_graph_build(ids.get("pending_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(pending.status, "pending");
-        let success = db.get_code_graph_build(ids.get("success_a").unwrap()).unwrap().unwrap();
+        let success = db
+            .get_code_graph_build(ids.get("success_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(success.status, "success");
         // No more orphans.
-        assert!(db.list_orphaned_running_code_graph_builds().unwrap().is_empty());
+        assert!(db
+            .list_orphaned_running_code_graph_builds()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1038,7 +1074,9 @@ mod tests {
         )
         .unwrap();
 
-        assert!(db.register_running_code_graph_build(&pid_str, 424242, |_| false).unwrap());
+        assert!(db
+            .register_running_code_graph_build(&pid_str, 424242, |_| false)
+            .unwrap());
 
         let row = db.get_code_graph_build(&pid_str).unwrap().unwrap();
         assert_eq!(row.status, "running");
@@ -1062,14 +1100,36 @@ mod tests {
         let a: u32 = 41_001;
         let b: u32 = 41_002;
         let alive_a = |p: u32| p == a;
-        assert!(db.register_running_code_graph_build(&id, a, alive_a).unwrap());
-        assert!(!db.register_running_code_graph_build(&id, b, alive_a).unwrap());
-        assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().pid, Some(i64::from(a)));
         assert!(db
-            .finalize_detached_code_graph_build(&id, a, status::SUCCESS, 3, Some(5), None, None, None)
+            .register_running_code_graph_build(&id, a, alive_a)
             .unwrap());
-        assert!(db.sweep_dead_detached_code_graph_builds(|_| false).unwrap().is_empty());
-        assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().status, status::SUCCESS);
+        assert!(!db
+            .register_running_code_graph_build(&id, b, alive_a)
+            .unwrap());
+        assert_eq!(
+            db.get_code_graph_build(&id).unwrap().unwrap().pid,
+            Some(i64::from(a))
+        );
+        assert!(db
+            .finalize_detached_code_graph_build(
+                &id,
+                a,
+                status::SUCCESS,
+                3,
+                Some(5),
+                None,
+                None,
+                None
+            )
+            .unwrap());
+        assert!(db
+            .sweep_dead_detached_code_graph_builds(|_| false)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.get_code_graph_build(&id).unwrap().unwrap().status,
+            status::SUCCESS
+        );
     }
 
     /// Act + leave-alone for the supersede decision: a running row whose pid
@@ -1079,20 +1139,50 @@ mod tests {
     #[test]
     fn registration_supersedes_only_a_dead_or_ghost_running_row() {
         let (db, id) = fresh_db_with_project();
-        assert!(db.register_running_code_graph_build(&id, 50, |_| false).unwrap());
-        assert!(db.register_running_code_graph_build(&id, 51, |_| false).unwrap());
+        assert!(db
+            .register_running_code_graph_build(&id, 50, |_| false)
+            .unwrap());
+        assert!(db
+            .register_running_code_graph_build(&id, 51, |_| false)
+            .unwrap());
         assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().pid, Some(51));
 
         let now = chrono::Utc::now().timestamp_millis();
-        db.upsert_code_graph_build(&id, status::RUNNING, Some(now), None, None, 0, None, false, None, None)
-            .unwrap();
-        assert!(!db.register_running_code_graph_build(&id, 52, |_| false).unwrap());
+        db.upsert_code_graph_build(
+            &id,
+            status::RUNNING,
+            Some(now),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!db
+            .register_running_code_graph_build(&id, 52, |_| false)
+            .unwrap());
         assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().pid, None);
 
         let old = now - (super::super::kg_syncs::HEARTBEAT_STALE_FLOOR_SECS as i64 + 60) * 1000;
-        db.upsert_code_graph_build(&id, status::RUNNING, Some(old), None, None, 0, None, false, None, None)
-            .unwrap();
-        assert!(db.register_running_code_graph_build(&id, 52, |_| false).unwrap());
+        db.upsert_code_graph_build(
+            &id,
+            status::RUNNING,
+            Some(old),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(db
+            .register_running_code_graph_build(&id, 52, |_| false)
+            .unwrap());
         assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().pid, Some(52));
     }
 
@@ -1103,7 +1193,9 @@ mod tests {
     #[test]
     fn legacy_upsert_clears_pid() {
         let (db, pid_str) = fresh_db_with_project();
-        assert!(db.register_running_code_graph_build(&pid_str, 555, |_| false).unwrap());
+        assert!(db
+            .register_running_code_graph_build(&pid_str, 555, |_| false)
+            .unwrap());
         assert_eq!(
             db.get_code_graph_build(&pid_str).unwrap().unwrap().pid,
             Some(555)
@@ -1179,7 +1271,8 @@ mod tests {
                 &slug,
             )
             .unwrap();
-            db.register_running_code_graph_build(&id, pid, |_| false).unwrap();
+            db.register_running_code_graph_build(&id, pid, |_| false)
+                .unwrap();
             id
         };
         let alive_id = mk(&db, "detached-alive", 1111);
@@ -1189,12 +1282,20 @@ mod tests {
         let failed = db
             .sweep_dead_detached_code_graph_builds(|pid| pid == 1111)
             .unwrap();
-        assert_eq!(failed, vec![dead_id.clone()], "exactly the dead pid's row flips");
+        assert_eq!(
+            failed,
+            vec![dead_id.clone()],
+            "exactly the dead pid's row flips"
+        );
 
         let dead_row = db.get_code_graph_build(&dead_id).unwrap().unwrap();
         assert_eq!(dead_row.status, "failed");
         assert!(
-            dead_row.error_message.as_deref().unwrap_or("").contains("2222"),
+            dead_row
+                .error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("2222"),
             "failure message names the dead pid: {:?}",
             dead_row.error_message
         );
@@ -1223,7 +1324,8 @@ mod tests {
     #[test]
     fn finalize_detached_finalizes_matching_running_row() {
         let (db, pid_str) = fresh_db_with_project();
-        db.register_running_code_graph_build(&pid_str, 3924749, |_| false).unwrap();
+        db.register_running_code_graph_build(&pid_str, 3924749, |_| false)
+            .unwrap();
 
         let langs = vec!["py".to_string()];
         let done = db
@@ -1260,7 +1362,8 @@ mod tests {
     #[test]
     fn finalize_detached_failed_records_error_and_duration_fallback() {
         let (db, pid_str) = fresh_db_with_project();
-        db.register_running_code_graph_build(&pid_str, 77, |_| false).unwrap();
+        db.register_running_code_graph_build(&pid_str, 77, |_| false)
+            .unwrap();
 
         let done = db
             .finalize_detached_code_graph_build(
@@ -1278,9 +1381,11 @@ mod tests {
         let row = db.get_code_graph_build(&pid_str).unwrap().unwrap();
         assert_eq!(row.status, "failed");
         assert_eq!(row.files_analyzed, 0);
-        assert!(
-            row.error_message.as_deref().unwrap_or("").contains("exited 4")
-        );
+        assert!(row
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("exited 4"));
         assert!(
             row.duration_ms.is_some(),
             "duration falls back to now - started_at"
@@ -1295,43 +1400,88 @@ mod tests {
         let (db, pid_str) = fresh_db_with_project();
 
         // Superseded: registered pid differs from the reporting pid.
-        db.register_running_code_graph_build(&pid_str, 2222, |_| false).unwrap();
+        db.register_running_code_graph_build(&pid_str, 2222, |_| false)
+            .unwrap();
         let done = db
             .finalize_detached_code_graph_build(
-                &pid_str, 1111, status::SUCCESS, 5, None, None, None, None,
+                &pid_str,
+                1111,
+                status::SUCCESS,
+                5,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
-        assert!(!done, "stale walk's report must not clobber the fresh registration");
+        assert!(
+            !done,
+            "stale walk's report must not clobber the fresh registration"
+        );
         let row = db.get_code_graph_build(&pid_str).unwrap().unwrap();
         assert_eq!(row.status, "running");
         assert_eq!(row.pid, Some(2222));
 
         // Launcher-owned running row (pid NULL): not the wire's to finalize.
         db.upsert_code_graph_build(
-            &pid_str, status::RUNNING, Some(1), None, None, 0, None, false, None, None,
+            &pid_str,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
         )
         .unwrap();
         let done = db
             .finalize_detached_code_graph_build(
-                &pid_str, 1111, status::SUCCESS, 5, None, None, None, None,
+                &pid_str,
+                1111,
+                status::SUCCESS,
+                5,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
-        assert!(!done, "pid-NULL launcher builds are not finalized via the wire");
+        assert!(
+            !done,
+            "pid-NULL launcher builds are not finalized via the wire"
+        );
         assert_eq!(
             db.get_code_graph_build(&pid_str).unwrap().unwrap().status,
             "running"
         );
 
         // Already terminal: a duplicate report is a no-op.
-        db.register_running_code_graph_build(&pid_str, 9, |_| false).unwrap();
+        db.register_running_code_graph_build(&pid_str, 9, |_| false)
+            .unwrap();
         assert!(db
             .finalize_detached_code_graph_build(
-                &pid_str, 9, status::SUCCESS, 5, None, None, None, None,
+                &pid_str,
+                9,
+                status::SUCCESS,
+                5,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap());
         let done = db
             .finalize_detached_code_graph_build(
-                &pid_str, 9, status::FAILED, 0, None, None, Some("late"), None,
+                &pid_str,
+                9,
+                status::FAILED,
+                0,
+                None,
+                None,
+                Some("late"),
+                None,
             )
             .unwrap();
         assert!(!done, "terminal rows never re-finalize");
@@ -1348,20 +1498,25 @@ mod tests {
     #[test]
     fn finalize_detached_rejects_non_terminal_status() {
         let (db, pid_str) = fresh_db_with_project();
-        db.register_running_code_graph_build(&pid_str, 5, |_| false).unwrap();
+        db.register_running_code_graph_build(&pid_str, 5, |_| false)
+            .unwrap();
         for bad in ["running", "pending", "borked"] {
             let err = db
-                .finalize_detached_code_graph_build(
-                    &pid_str, 5, bad, 0, None, None, None, None,
-                )
+                .finalize_detached_code_graph_build(&pid_str, 5, bad, 0, None, None, None, None)
                 .expect_err("must reject");
             assert!(err.contains(bad), "error names the status: {}", err);
         }
         // The skip is a NON-failure terminal state, not a rejected one.
         assert!(db
             .finalize_detached_code_graph_build(
-                &pid_str, 5, status::SKIPPED, 0, Some(0), None,
-                Some("another code-graph walk is already running"), None,
+                &pid_str,
+                5,
+                status::SKIPPED,
+                0,
+                Some(0),
+                None,
+                Some("another code-graph walk is already running"),
+                None,
             )
             .unwrap());
         assert_eq!(
@@ -1389,7 +1544,8 @@ mod tests {
                 &slug,
             )
             .unwrap();
-            db.register_running_code_graph_build(&id, pid, |_| false).unwrap();
+            db.register_running_code_graph_build(&id, pid, |_| false)
+                .unwrap();
             id
         };
         let reported = mk(&db, "detached-reported", 4001);
@@ -1398,14 +1554,19 @@ mod tests {
         // The healthy walk reports before its driver exits...
         assert!(db
             .finalize_detached_code_graph_build(
-                &reported, 4001, status::SUCCESS, 1784, Some(1), None, None, None,
+                &reported,
+                4001,
+                status::SUCCESS,
+                1784,
+                Some(1),
+                None,
+                None,
+                None,
             )
             .unwrap());
 
         // ...then BOTH pids are dead by the time the sweep runs.
-        let failed = db
-            .sweep_dead_detached_code_graph_builds(|_| false)
-            .unwrap();
+        let failed = db.sweep_dead_detached_code_graph_builds(|_| false).unwrap();
         assert_eq!(
             failed,
             vec![silent_death.clone()],
@@ -1417,7 +1578,10 @@ mod tests {
             "a terminal-reported walk must never be false-failed by the sweep"
         );
         assert_eq!(
-            db.get_code_graph_build(&silent_death).unwrap().unwrap().status,
+            db.get_code_graph_build(&silent_death)
+                .unwrap()
+                .unwrap()
+                .status,
             "failed"
         );
     }
@@ -1440,8 +1604,12 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(db.get_code_graph_build(&pid_str).unwrap().unwrap().pid, None);
-        db.register_running_code_graph_build(&pid_str, 7, |_| false).unwrap();
+        assert_eq!(
+            db.get_code_graph_build(&pid_str).unwrap().unwrap().pid,
+            None
+        );
+        db.register_running_code_graph_build(&pid_str, 7, |_| false)
+            .unwrap();
         assert_eq!(
             db.get_code_graph_build(&pid_str).unwrap().unwrap().pid,
             Some(7)
@@ -1457,18 +1625,47 @@ mod tests {
     #[test]
     fn pending_mode_is_kept_through_running_and_cleared_at_the_end() {
         let (db, id) = fresh_db_with_project();
-        db.queue_code_graph_build_with_mode(&id, 5, Some(FORCED)).unwrap();
+        db.queue_code_graph_build_with_mode(&id, 5, Some(FORCED))
+            .unwrap();
         let row = db.get_code_graph_build(&id).unwrap().unwrap();
         assert_eq!(row.status, "pending");
         assert_eq!(row.started_at, Some(5));
-        assert_eq!(db.code_graph_build_pending_mode(&id).unwrap().as_deref(), Some(FORCED));
+        assert_eq!(
+            db.code_graph_build_pending_mode(&id).unwrap().as_deref(),
+            Some(FORCED)
+        );
 
-        db.upsert_code_graph_build(&id, status::RUNNING, Some(6), None, None, 0, None, false, None, None)
-            .unwrap();
-        assert_eq!(db.code_graph_build_pending_mode(&id).unwrap().as_deref(), Some(FORCED));
+        db.upsert_code_graph_build(
+            &id,
+            status::RUNNING,
+            Some(6),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            db.code_graph_build_pending_mode(&id).unwrap().as_deref(),
+            Some(FORCED)
+        );
 
-        db.upsert_code_graph_build(&id, status::SUCCESS, Some(6), Some(7), Some(1), 3, None, false, None, None)
-            .unwrap();
+        db.upsert_code_graph_build(
+            &id,
+            status::SUCCESS,
+            Some(6),
+            Some(7),
+            Some(1),
+            3,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(db.code_graph_build_pending_mode(&id).unwrap(), None);
     }
 
@@ -1478,15 +1675,33 @@ mod tests {
     #[test]
     fn other_writers_clear_a_stale_pending_mode() {
         let (db, id) = fresh_db_with_project();
-        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED)).unwrap();
-        db.upsert_code_graph_build(&id, status::PENDING, Some(2), None, None, 0, None, false, None, None)
+        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED))
             .unwrap();
+        db.upsert_code_graph_build(
+            &id,
+            status::PENDING,
+            Some(2),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(db.code_graph_build_pending_mode(&id).unwrap(), None);
 
-        db.queue_code_graph_build_with_mode(&id, 3, Some(FORCED)).unwrap();
-        assert!(db.register_running_code_graph_build(&id, 4242, |_| false).unwrap());
+        db.queue_code_graph_build_with_mode(&id, 3, Some(FORCED))
+            .unwrap();
+        assert!(db
+            .register_running_code_graph_build(&id, 4242, |_| false)
+            .unwrap());
         assert_eq!(db.code_graph_build_pending_mode(&id).unwrap(), None);
-        assert_eq!(db.code_graph_build_pending_mode("no-such-project").unwrap(), None);
+        assert_eq!(
+            db.code_graph_build_pending_mode("no-such-project").unwrap(),
+            None
+        );
     }
 
     /// Act + leave-alone for the boot requeue: only a launcher-run RUNNING
@@ -1496,26 +1711,60 @@ mod tests {
     fn boot_requeues_only_interrupted_decided_builds() {
         let db = Db::open_in_memory().unwrap();
         let decided = insert_build_project(&db, "u1-decided", status::PENDING);
-        db.queue_code_graph_build_with_mode(&decided, 1, Some(FORCED)).unwrap();
-        db.upsert_code_graph_build(&decided, status::RUNNING, Some(1), None, None, 0, None, false, None, None)
+        db.queue_code_graph_build_with_mode(&decided, 1, Some(FORCED))
             .unwrap();
+        db.upsert_code_graph_build(
+            &decided,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         db.touch_code_graph_build_heartbeat(&decided).unwrap();
         let plain = insert_build_project(&db, "u1-plain", status::RUNNING);
         let detached = insert_build_project(&db, "u1-detached", status::SUCCESS);
-        db.register_running_code_graph_build(&detached, 999, |_| false).unwrap();
+        db.register_running_code_graph_build(&detached, 999, |_| false)
+            .unwrap();
 
         let requeued = db.requeue_interrupted_decided_code_graph_builds().unwrap();
         assert_eq!(requeued, vec![decided.clone()]);
         let row = db.get_code_graph_build(&decided).unwrap().unwrap();
         assert_eq!(row.status, "pending");
         assert_eq!(row.heartbeat_at, None);
-        assert_eq!(db.code_graph_build_pending_mode(&decided).unwrap().as_deref(), Some(FORCED));
-        assert_eq!(db.list_pending_code_graph_builds().unwrap(), vec![decided.clone()]);
+        assert_eq!(
+            db.code_graph_build_pending_mode(&decided)
+                .unwrap()
+                .as_deref(),
+            Some(FORCED)
+        );
+        assert_eq!(
+            db.list_pending_code_graph_builds().unwrap(),
+            vec![decided.clone()]
+        );
 
-        assert_eq!(db.mark_orphaned_running_code_graph_builds_failed("crashed").unwrap(), 1);
-        assert_eq!(db.get_code_graph_build(&plain).unwrap().unwrap().status, "failed");
-        assert_eq!(db.get_code_graph_build(&detached).unwrap().unwrap().status, "running");
-        assert!(db.requeue_interrupted_decided_code_graph_builds().unwrap().is_empty());
+        assert_eq!(
+            db.mark_orphaned_running_code_graph_builds_failed("crashed")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.get_code_graph_build(&plain).unwrap().unwrap().status,
+            "failed"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&detached).unwrap().unwrap().status,
+            "running"
+        );
+        assert!(db
+            .requeue_interrupted_decided_code_graph_builds()
+            .unwrap()
+            .is_empty());
     }
 
     // ─── v0.2.107 N-1: the boot requeue is bounded ──────────────────────
@@ -1533,8 +1782,19 @@ mod tests {
     /// Queue a decided pass and walk it to RUNNING, as the launcher would
     /// just before it died.
     fn running_decided(db: &Db, id: &str) {
-        db.upsert_code_graph_build(id, status::RUNNING, Some(1), None, None, 0, None, false, None, None)
-            .unwrap();
+        db.upsert_code_graph_build(
+            id,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
     }
 
     /// Pure decision: counts 0, 1, 2 requeue; 3 and above do not; an
@@ -1557,7 +1817,8 @@ mod tests {
     #[test]
     fn fourth_boot_leaves_the_decided_build_to_the_sweep() {
         let (db, id) = fresh_db_with_project();
-        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED)).unwrap();
+        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED))
+            .unwrap();
         assert_eq!(requeue_count(&db, &id), 0);
         for boot in 1..=3_i64 {
             running_decided(&db, &id);
@@ -1567,17 +1828,33 @@ mod tests {
                 "boot {boot}"
             );
             assert_eq!(requeue_count(&db, &id), boot);
-            assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().status, "pending");
+            assert_eq!(
+                db.get_code_graph_build(&id).unwrap().unwrap().status,
+                "pending"
+            );
         }
         running_decided(&db, &id);
-        assert!(db.requeue_interrupted_decided_code_graph_builds().unwrap().is_empty());
-        assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().status, "running");
+        assert!(db
+            .requeue_interrupted_decided_code_graph_builds()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.get_code_graph_build(&id).unwrap().unwrap().status,
+            "running"
+        );
         assert_eq!(requeue_count(&db, &id), 3);
-        assert_eq!(db.mark_orphaned_running_code_graph_builds_failed("crashed").unwrap(), 1);
+        assert_eq!(
+            db.mark_orphaned_running_code_graph_builds_failed("crashed")
+                .unwrap(),
+            1
+        );
         let row = db.get_code_graph_build(&id).unwrap().unwrap();
         assert_eq!(row.status, "failed");
         assert_eq!(row.error_message.as_deref(), Some("crashed"));
-        assert_eq!(db.code_graph_build_pending_mode(&id).unwrap().as_deref(), Some(FORCED));
+        assert_eq!(
+            db.code_graph_build_pending_mode(&id).unwrap().as_deref(),
+            Some(FORCED)
+        );
         assert!(db.list_pending_code_graph_builds().unwrap().is_empty());
     }
 
@@ -1585,7 +1862,8 @@ mod tests {
     #[test]
     fn unreadable_requeue_count_is_not_requeued() {
         let (db, id) = fresh_db_with_project();
-        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED)).unwrap();
+        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED))
+            .unwrap();
         running_decided(&db, &id);
         for bad in ["'not-a-number'", "-1"] {
             db.lock()
@@ -1597,10 +1875,15 @@ mod tests {
                 )
                 .unwrap();
             assert!(
-                db.requeue_interrupted_decided_code_graph_builds().unwrap().is_empty(),
+                db.requeue_interrupted_decided_code_graph_builds()
+                    .unwrap()
+                    .is_empty(),
                 "{bad}"
             );
-            assert_eq!(db.get_code_graph_build(&id).unwrap().unwrap().status, "running");
+            assert_eq!(
+                db.get_code_graph_build(&id).unwrap().unwrap().status,
+                "running"
+            );
         }
     }
 
@@ -1610,32 +1893,61 @@ mod tests {
     fn completion_and_new_decision_reset_the_requeue_count() {
         let (db, id) = fresh_db_with_project();
         for terminal in [status::SUCCESS, status::FAILED] {
-            db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED)).unwrap();
+            db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED))
+                .unwrap();
             running_decided(&db, &id);
             db.requeue_interrupted_decided_code_graph_builds().unwrap();
             running_decided(&db, &id);
             db.requeue_interrupted_decided_code_graph_builds().unwrap();
             assert_eq!(requeue_count(&db, &id), 2);
             running_decided(&db, &id);
-            db.upsert_code_graph_build(&id, terminal, Some(1), Some(2), Some(1), 0, None, false, None, None)
-                .unwrap();
+            db.upsert_code_graph_build(
+                &id,
+                terminal,
+                Some(1),
+                Some(2),
+                Some(1),
+                0,
+                None,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
             assert_eq!(requeue_count(&db, &id), 0, "{terminal}");
-            assert_eq!(db.code_graph_build_pending_mode(&id).unwrap(), None, "{terminal}");
+            assert_eq!(
+                db.code_graph_build_pending_mode(&id).unwrap(),
+                None,
+                "{terminal}"
+            );
         }
 
-        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED)).unwrap();
+        db.queue_code_graph_build_with_mode(&id, 1, Some(FORCED))
+            .unwrap();
         running_decided(&db, &id);
         db.requeue_interrupted_decided_code_graph_builds().unwrap();
         assert_eq!(requeue_count(&db, &id), 1);
-        db.queue_code_graph_build_with_mode(&id, 2, Some(FORCED)).unwrap();
+        db.queue_code_graph_build_with_mode(&id, 2, Some(FORCED))
+            .unwrap();
         assert_eq!(requeue_count(&db, &id), 0);
     }
 
     #[test]
     fn cascade_delete_removes_build_row() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_code_graph_build(&pid, status::PENDING, None, None, None, 0, None, false, None, None)
-            .unwrap();
+        db.upsert_code_graph_build(
+            &pid,
+            status::PENDING,
+            None,
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         db.delete_project(&pid).unwrap();
         let got = db.get_code_graph_build(&pid).unwrap();
         assert!(got.is_none(), "row should cascade-delete with project");
@@ -1664,7 +1976,10 @@ mod tests {
         .expect("PARTIAL must be a valid status for the legacy upsert");
         let row = db.get_code_graph_build(&pid).unwrap().unwrap();
         assert_eq!(row.status, "partial");
-        assert_eq!(row.files_analyzed, 5, "files count survives a partial build");
+        assert_eq!(
+            row.files_analyzed, 5,
+            "files count survives a partial build"
+        );
     }
 
     // ─── BUG 2 (v0.2.89): heartbeat liveness (kg_syncs twin) ────────────
@@ -1710,11 +2025,27 @@ mod tests {
     #[test]
     fn touch_build_heartbeat_stamps_running_and_noops_post_terminal_and_detached() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_code_graph_build(&pid, status::RUNNING, Some(1), None, None, 0, None, false, None, None)
-            .unwrap();
+        db.upsert_code_graph_build(
+            &pid,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(db.touch_code_graph_build_heartbeat(&pid).unwrap(), 1);
-        assert!(db.get_code_graph_build(&pid).unwrap().unwrap().heartbeat_at.is_some());
+        assert!(db
+            .get_code_graph_build(&pid)
+            .unwrap()
+            .unwrap()
+            .heartbeat_at
+            .is_some());
 
         // Terminal transition clears the stamp; a late tick is a no-op.
         db.upsert_code_graph_build(
@@ -1730,7 +2061,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(db.get_code_graph_build(&pid).unwrap().unwrap().heartbeat_at, None);
+        assert_eq!(
+            db.get_code_graph_build(&pid).unwrap().unwrap().heartbeat_at,
+            None
+        );
         assert_eq!(
             db.touch_code_graph_build_heartbeat(&pid).unwrap(),
             0,
@@ -1739,7 +2073,8 @@ mod tests {
 
         // Detached re-registration: the launcher ticker must not stamp a
         // row a detached walk now owns.
-        db.register_running_code_graph_build(&pid, 4242, |_| false).unwrap();
+        db.register_running_code_graph_build(&pid, 4242, |_| false)
+            .unwrap();
         assert_eq!(
             db.touch_code_graph_build_heartbeat(&pid).unwrap(),
             0,
@@ -1760,10 +2095,20 @@ mod tests {
         let window_ms = (STALE_SECS as i64) * 1000;
 
         let stale_hb = insert_build_project(&db, "cg-stale-hb", status::RUNNING);
-        backdate_build(&db, &stale_hb, Some(now - 2 * window_ms), Some(now - 3 * window_ms));
+        backdate_build(
+            &db,
+            &stale_hb,
+            Some(now - 2 * window_ms),
+            Some(now - 3 * window_ms),
+        );
 
         let fresh_hb = insert_build_project(&db, "cg-fresh-hb", status::RUNNING);
-        backdate_build(&db, &fresh_hb, Some(now - 60_000), Some(now - 3 * window_ms));
+        backdate_build(
+            &db,
+            &fresh_hb,
+            Some(now - 60_000),
+            Some(now - 3 * window_ms),
+        );
 
         let legacy_stale = insert_build_project(&db, "cg-legacy-stale", status::RUNNING);
         backdate_build(&db, &legacy_stale, None, Some(now - 2 * window_ms));
@@ -1783,7 +2128,8 @@ mod tests {
             &slug,
         )
         .unwrap();
-        db.register_running_code_graph_build(&detached, 999, |_| false).unwrap();
+        db.register_running_code_graph_build(&detached, 999, |_| false)
+            .unwrap();
         backdate_build(&db, &detached, None, Some(now - 10 * window_ms));
 
         // Terminal + pending rows with ancient stamps.
@@ -1801,27 +2147,64 @@ mod tests {
         let n = db
             .mark_stale_running_code_graph_builds_failed(STALE_SECS, STALE_MSG, None)
             .unwrap();
-        assert_eq!(n, 2, "exactly the two stale launcher-spawned RUNNING rows flip");
+        assert_eq!(
+            n, 2,
+            "exactly the two stale launcher-spawned RUNNING rows flip"
+        );
 
         let flipped = db.get_code_graph_build(&stale_hb).unwrap().unwrap();
         assert_eq!(flipped.status, "failed");
-        assert!(flipped.error_message.as_deref().unwrap_or("").contains("heartbeat stale"));
+        assert!(flipped
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("heartbeat stale"));
         assert!(flipped.finished_at.is_some());
-        assert_eq!(db.get_code_graph_build(&legacy_stale).unwrap().unwrap().status, "failed");
+        assert_eq!(
+            db.get_code_graph_build(&legacy_stale)
+                .unwrap()
+                .unwrap()
+                .status,
+            "failed"
+        );
 
         // Leave-alone legs.
-        assert_eq!(db.get_code_graph_build(&fresh_hb).unwrap().unwrap().status, "running");
-        assert_eq!(db.get_code_graph_build(&legacy_fresh).unwrap().unwrap().status, "running");
+        assert_eq!(
+            db.get_code_graph_build(&fresh_hb).unwrap().unwrap().status,
+            "running"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&legacy_fresh)
+                .unwrap()
+                .unwrap()
+                .status,
+            "running"
+        );
         assert_eq!(
             db.get_code_graph_build(&detached).unwrap().unwrap().status,
             "running",
             "detached (pid-bearing) walks are the pid sweep's job, not the heartbeat sweep's"
         );
-        assert_eq!(db.get_code_graph_build(&pending).unwrap().unwrap().status, "pending");
-        assert_eq!(db.get_code_graph_build(&success).unwrap().unwrap().status, "success");
-        assert_eq!(db.get_code_graph_build(&partial).unwrap().unwrap().status, "partial");
-        assert_eq!(db.get_code_graph_build(&failed).unwrap().unwrap().status, "failed");
-        assert_eq!(db.get_code_graph_build(&skipped).unwrap().unwrap().status, "skipped");
+        assert_eq!(
+            db.get_code_graph_build(&pending).unwrap().unwrap().status,
+            "pending"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&success).unwrap().unwrap().status,
+            "success"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&partial).unwrap().unwrap().status,
+            "partial"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&failed).unwrap().unwrap().status,
+            "failed"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&skipped).unwrap().unwrap().status,
+            "skipped"
+        );
     }
 
     /// Read-time guard scoping: only the filtered project's stale row flips.
@@ -1840,7 +2223,13 @@ mod tests {
             .mark_stale_running_code_graph_builds_failed(STALE_SECS, STALE_MSG, Some(&a))
             .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(db.get_code_graph_build(&a).unwrap().unwrap().status, "failed");
-        assert_eq!(db.get_code_graph_build(&b).unwrap().unwrap().status, "running");
+        assert_eq!(
+            db.get_code_graph_build(&a).unwrap().unwrap().status,
+            "failed"
+        );
+        assert_eq!(
+            db.get_code_graph_build(&b).unwrap().unwrap().status,
+            "running"
+        );
     }
 }

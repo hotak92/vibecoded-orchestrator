@@ -238,6 +238,17 @@ jobs:
       - name: Run cross-language parse + diff
         run: bash .github/scripts/check_managed_paths_cross_language.sh
 
+  supabase-edge-functions:
+    name: Supabase edge functions (Deno)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: "2.9.8"
+      - name: Test every Supabase edge function
+        run: deno test --no-check --allow-env launcher/supabase/functions/
+
   python:
     name: Python (pytest)
     runs-on: ubuntu-latest

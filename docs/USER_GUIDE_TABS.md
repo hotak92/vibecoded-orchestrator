@@ -286,7 +286,7 @@ per-project `enabled` flag and a `source` label.
 |---|---|
 | `agent_name` | Logical name. Unique per `(project_id, agent_name)`. From frontmatter `name:` or file stem. |
 | `source` | One of `bundled`, `user`, `paid-module`, `project`. The validator (`VALID_SOURCE`) rejects anything else. `bundled` = shipped with the orchestrator; `user` = user-scope `~/.claude/agents/`; `paid-module` = installed by a paid module; `project` = manually added in this project only. |
-| `source_module` | Optional module slug if `source = paid-module` (e.g. `vct-rl-reranker`). |
+| `source_module` | Optional module slug if `source = paid-module` (the paid module's manifest id). |
 | `model` | Frontmatter `model:` value: `sonnet`, `opus`, `haiku`, `inherit`, or full model id. Display-only — the harness reads this from the `.md` itself. |
 | `enabled` | User-owned toggle. The harness loads whatever is in `.claude/agents/`, so the toggle MOVES the `.md` between `.claude/agents/` and `.claude/agents.disabled/` (see Gotchas below); the column records which side the file is on. Nothing is deleted. |
 | `file_path` | Absolute path to the `.md`. `null` for rows manually registered without a file. |
@@ -698,7 +698,7 @@ same function as KG bindings.
 | Column | Meaning |
 |---|---|
 | `collection_prefix` | Prefix prepended to `_CodeFunction` etc. Must be alphanumeric, starting with a letter. |
-| `embedding_model` | `codesage-large-v2` default (2048-dim, served by the code embedding service on port 11440). Legacy alternative: `unclemusclez/jina-embeddings-v2-base-code` (768-dim, CPU-only Ollama fallback). |
+| `embedding_model` | `codesage-large-v2` default (2048-dim, served by the code embedding service on port 11440). Legacy alternative: `unclemusclez/jina-embeddings-v2-base-code` (768-dim, CPU-only fallback, served by the local model server on the `ollama` code-embed backend). |
 | `embedding_dim` | 2048 (CodeSage) or 768 (Jina). Must match the model. |
 | `last_analyzed_commit` | Git SHA of the last `code-graph-analyze` run. Used to decide whether re-analysis is needed. |
 | `last_analyzed_at` | Unix-millis of the last analysis. |

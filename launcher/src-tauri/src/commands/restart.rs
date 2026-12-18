@@ -426,7 +426,10 @@ fn restart_to_dist_args(
         Ok(_) | Err(RelaunchError::Refused(RelaunchRefusal::NotNewer { .. }))
     ) {
         if let Err(e) = clear_restart_deferral(install_root) {
-            tracing::warn!("[restart_launcher] failed to clear deferral (non-fatal): {}", e);
+            tracing::warn!(
+                "[restart_launcher] failed to clear deferral (non-fatal): {}",
+                e
+            );
         }
     }
     result
@@ -468,8 +471,7 @@ fn clear_restart_deferral(install_root: &Path) -> Result<(), String> {
     // and drop entries / resurrect the banner. Best-effort: on POSIX this is a
     // real flock; on Windows it degrades to no-lock (symmetric with the Python
     // side). Held for the function's whole lifetime via `_deferral_lock`.
-    let _deferral_lock =
-        vct_launcher_core::services::deferral_lock::lock_folder(install_root);
+    let _deferral_lock = vct_launcher_core::services::deferral_lock::lock_folder(install_root);
 
     let target = install_root
         .join(".claude")
@@ -479,8 +481,8 @@ fn clear_restart_deferral(install_root: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    let content =
-        std::fs::read_to_string(&target).map_err(|e| format!("read {}: {}", target.display(), e))?;
+    let content = std::fs::read_to_string(&target)
+        .map_err(|e| format!("read {}: {}", target.display(), e))?;
 
     // Find and strip the launcher_restart_required section. The section
     // header pattern matches `## launcher_restart_required (<severity>)`
@@ -516,8 +518,7 @@ fn clear_restart_deferral(install_root: &Path) -> Result<(), String> {
         // via _strip_claude_md_reminder. Acceptable lag: the reminder
         // says "go read UPDATE_DEFERRED.md" but the file is gone — the
         // user sees the stale block at most once.
-        std::fs::remove_file(&target)
-            .map_err(|e| format!("unlink {}: {}", target.display(), e))?;
+        std::fs::remove_file(&target).map_err(|e| format!("unlink {}: {}", target.display(), e))?;
         // v0.2.73 Stage-1 DESIGN F2 (resurrection): A-3 made the JSON sidecar
         // AUTHORITATIVE — `deferral_report.read()` prefers UPDATE_DEFERRED.json
         // and falls back to the Markdown only when the JSON is absent. If we
@@ -631,7 +632,11 @@ impl std::fmt::Display for RelaunchRefusal {
                 binary.display()
             ),
             RelaunchRefusal::VersionUnreadable { detail } => {
-                write!(f, "cannot order launcher versions ({}) — not relaunching", detail)
+                write!(
+                    f,
+                    "cannot order launcher versions ({}) — not relaunching",
+                    detail
+                )
             }
             RelaunchRefusal::NotNewer { running, dist } => write!(
                 f,
@@ -640,7 +645,11 @@ impl std::fmt::Display for RelaunchRefusal {
                 dist, running
             ),
             RelaunchRefusal::BinaryMissing { binary } => {
-                write!(f, "no launcher binary at {} — not relaunching", binary.display())
+                write!(
+                    f,
+                    "no launcher binary at {} — not relaunching",
+                    binary.display()
+                )
             }
         }
     }
@@ -787,9 +796,17 @@ pub(crate) async fn relaunch<R: Runtime>(
     }
 
     before_spawn();
-    let exe = spawn_guarded(install_root, running, &DetachedSpawner, &[relaunch_parent_arg()])?;
+    let exe = spawn_guarded(
+        install_root,
+        running,
+        &DetachedSpawner,
+        &[relaunch_parent_arg()],
+    )?;
     if let Err(e) = clear_restart_deferral(install_root) {
-        tracing::warn!("[restart] relaunch: could not clear the restart deferral: {}", e);
+        tracing::warn!(
+            "[restart] relaunch: could not clear the restart deferral: {}",
+            e
+        );
     }
     crate::quit_dialog::force_quit();
     app.exit(0);
@@ -826,8 +843,7 @@ pub(crate) async fn relaunch<R: Runtime>(
 /// Default cadence of the hidden-idle stale check. Generous by design: the
 /// condition it heals (a tray-only launcher running yesterday's binary) is
 /// wrong for hours, not seconds, and each tick reads a few small files.
-pub(crate) const DEFAULT_STALE_IDLE_CHECK_INTERVAL: Duration =
-    Duration::from_secs(10 * 60);
+pub(crate) const DEFAULT_STALE_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// Env knob for [`DEFAULT_STALE_IDLE_CHECK_INTERVAL`], in seconds.
 pub(crate) const ENV_STALE_IDLE_CHECK_SECS: &str = "VCT_LAUNCHER_STALE_IDLE_CHECK_SECS";
@@ -912,8 +928,11 @@ fn binary_stale_recorded(install_root: &Path) -> bool {
         .join("UPDATE_DEFERRED.md");
     std::fs::read_to_string(&target)
         .map(|content| {
-            extract_section(&content, crate::services::binary_freshness::CID_BINARY_STALE)
-                .is_some()
+            extract_section(
+                &content,
+                crate::services::binary_freshness::CID_BINARY_STALE,
+            )
+            .is_some()
         })
         .unwrap_or(false)
 }
@@ -926,8 +945,11 @@ fn binary_stale_recorded(install_root: &Path) -> bool {
 /// updater left them behind moments ago — leave-alone.
 fn update_handoff_modal_pending() -> bool {
     let root = vct_launcher_core::paths::vct_root_dir();
-    root.join(crate::commands::update_handoff::UPDATE_LOCK_FILE).is_file()
-        || root.join(crate::commands::update_handoff::UPDATE_RESULT_FILE).is_file()
+    root.join(crate::commands::update_handoff::UPDATE_LOCK_FILE)
+        .is_file()
+        || root
+            .join(crate::commands::update_handoff::UPDATE_RESULT_FILE)
+            .is_file()
 }
 
 /// PURE visibility decision over a set of per-window visibility answers:
@@ -935,9 +957,7 @@ fn update_handoff_modal_pending() -> bool {
 /// `is_visible()` call failed). Unknown counts as VISIBLE — the
 /// conservative direction: a false leave-alone is recoverable (the next
 /// tick retries), relaunching under a window we could not inspect is not.
-pub(crate) fn visible_window_among(
-    visibilities: impl IntoIterator<Item = Option<bool>>,
-) -> bool {
+pub(crate) fn visible_window_among(visibilities: impl IntoIterator<Item = Option<bool>>) -> bool {
     visibilities.into_iter().any(|v| v.unwrap_or(true))
 }
 
@@ -1184,13 +1204,9 @@ pub(crate) fn wait_for_relaunch_parent_before_lock(parent_pid: u32) {
         budget,
         parent_pid
     );
-    match wait_for_parent_exit(
-        parent_pid,
-        budget,
-        RELAUNCH_LOCK_POLL,
-        process_alive,
-        |d| std::thread::sleep(d),
-    ) {
+    match wait_for_parent_exit(parent_pid, budget, RELAUNCH_LOCK_POLL, process_alive, |d| {
+        std::thread::sleep(d)
+    }) {
         ParentWaitOutcome::ParentGone => {}
         ParentWaitOutcome::TimedOut(_) => {
             tracing::warn!(
@@ -1236,11 +1252,8 @@ const STALE_IDLE_POLL: Duration = Duration::from_secs(5);
 /// freshly booted launcher is by definition on its own binary. Pure over
 /// its inputs: the production loop feeds `Instant::now()` wakes on a
 /// [`STALE_IDLE_POLL`] sleep, tests feed synthetic clocks — no source scan.
-pub(crate) async fn drive_stale_idle_checks<I, T, TF>(
-    wakes: I,
-    interval: Duration,
-    mut tick: T,
-) where
+pub(crate) async fn drive_stale_idle_checks<I, T, TF>(wakes: I, interval: Duration, mut tick: T)
+where
     I: IntoIterator<Item = Instant>,
     T: FnMut() -> TF,
     TF: Future<Output = ()>,
@@ -1264,11 +1277,9 @@ pub(crate) fn spawn_stale_idle_checks<R: Runtime + 'static>(app: AppHandle<R>) {
         loop {
             tokio::time::sleep(STALE_IDLE_POLL).await;
             let now = Instant::now();
-            drive_stale_idle_checks(
-                [now],
-                stale_idle_check_interval(),
-                || hidden_idle_stale_relaunch_tick(&app),
-            )
+            drive_stale_idle_checks([now], stale_idle_check_interval(), || {
+                hidden_idle_stale_relaunch_tick(&app)
+            })
             .await;
         }
     });
@@ -1366,14 +1377,26 @@ echo restart
         // gone, but the frontmatter still mentions the condition_id in
         // its `condition_ids:` list (we don't regenerate frontmatter — the
         // next install.py run will rewrite the whole file fresh).
-        assert!(!out.contains("## launcher_restart_required"),
-                "section header still present: {}", out);
-        assert!(!out.contains("Launcher binary updated to 0.2.15"),
-                "section body still present: {}", out);
-        assert!(out.contains("schema_drift_rebuild_required"),
-                "other entry must be preserved: {}", out);
-        assert!(out.contains("## schema_drift_rebuild_required"),
-                "other section header must remain: {}", out);
+        assert!(
+            !out.contains("## launcher_restart_required"),
+            "section header still present: {}",
+            out
+        );
+        assert!(
+            !out.contains("Launcher binary updated to 0.2.15"),
+            "section body still present: {}",
+            out
+        );
+        assert!(
+            out.contains("schema_drift_rebuild_required"),
+            "other entry must be preserved: {}",
+            out
+        );
+        assert!(
+            out.contains("## schema_drift_rebuild_required"),
+            "other section header must remain: {}",
+            out
+        );
     }
 
     #[test]
@@ -1507,7 +1530,10 @@ condition_ids: [launcher_restart_required]
         .expect("write");
 
         clear_restart_deferral(tmp.path()).expect("clear");
-        assert!(!target.exists(), "file should be removed when no entries remain");
+        assert!(
+            !target.exists(),
+            "file should be removed when no entries remain"
+        );
     }
 
     #[test]
@@ -1566,7 +1592,10 @@ condition_ids: [launcher_restart_required]
         std::fs::write(&target, original).expect("write");
 
         clear_restart_deferral(tmp.path()).expect("clear");
-        assert!(target.exists(), "file should remain when other entries exist");
+        assert!(
+            target.exists(),
+            "file should remain when other entries exist"
+        );
         let new_content = std::fs::read_to_string(&target).expect("read");
         // The launcher_restart_required SECTION must be gone (header + body);
         // the frontmatter still lists the condition_id but that's regenerated
@@ -1603,7 +1632,10 @@ condition_ids: [launcher_restart_required]
         .expect("write");
 
         clear_restart_deferral(tmp.path()).expect("clear");
-        assert!(!target.exists(), "a zero-entry ledger must not survive, stub or not");
+        assert!(
+            !target.exists(),
+            "a zero-entry ledger must not survive, stub or not"
+        );
     }
 
     /// A normal file is deleted when its last entry is cleared.
@@ -1705,7 +1737,9 @@ condition_ids: [launcher_restart_required]
 
     impl Spawner for RecordingSpawner {
         fn spawn_detached(&self, exe: &Path, args: &[String]) -> Result<(), String> {
-            self.spawned.borrow_mut().push((exe.to_path_buf(), args.to_vec()));
+            self.spawned
+                .borrow_mut()
+                .push((exe.to_path_buf(), args.to_vec()));
             Ok(())
         }
     }
@@ -1732,8 +1766,7 @@ condition_ids: [launcher_restart_required]
     fn relaunch_proceeds_for_a_newer_dist_binary() {
         let td = root_with_dist(Some("0.2.100"));
         let spawner = RecordingSpawner::default();
-        let exe =
-            spawn_guarded(td.path(), "0.2.99", &spawner, &[]).expect("newer dist relaunches");
+        let exe = spawn_guarded(td.path(), "0.2.99", &spawner, &[]).expect("newer dist relaunches");
         assert_eq!(exe, dist_launcher_path(td.path()));
         assert_eq!(
             *spawner.spawned.borrow(),
@@ -1748,8 +1781,7 @@ condition_ids: [launcher_restart_required]
         for dist in ["0.2.99", "0.2.98", "0.2.9"] {
             let td = root_with_dist(Some(dist));
             let spawner = RecordingSpawner::default();
-            let err = spawn_guarded(td.path(), "0.2.99", &spawner, &[])
-                .expect_err(dist);
+            let err = spawn_guarded(td.path(), "0.2.99", &spawner, &[]).expect_err(dist);
             assert_eq!(
                 err,
                 RelaunchError::Refused(RelaunchRefusal::NotNewer {
@@ -1757,7 +1789,10 @@ condition_ids: [launcher_restart_required]
                     dist: dist.into(),
                 })
             );
-            assert!(spawner.spawned.borrow().is_empty(), "{dist}: nothing may be spawned");
+            assert!(
+                spawner.spawned.borrow().is_empty(),
+                "{dist}: nothing may be spawned"
+            );
         }
     }
 
@@ -1771,7 +1806,10 @@ condition_ids: [launcher_restart_required]
         let spawner = RecordingSpawner::default();
         let err = restart_to_dist(td.path(), "0.2.100", &spawner).expect_err("older dist");
         assert!(err.to_string().contains("not newer"), "{err}");
-        assert!(spawner.spawned.borrow().is_empty(), "nothing may be spawned");
+        assert!(
+            spawner.spawned.borrow().is_empty(),
+            "nothing may be spawned"
+        );
 
         let td = root_with_dist(Some("0.2.101"));
         let exe = restart_to_dist(td.path(), "0.2.100", &spawner).expect("newer dist");
@@ -1794,12 +1832,16 @@ condition_ids: [launcher_restart_required]
         let td = root_with_dist(None);
         assert!(matches!(
             spawn_guarded(td.path(), "0.2.99", &spawner, &[]),
-            Err(RelaunchError::Refused(RelaunchRefusal::DistVersionUnknown { .. }))
+            Err(RelaunchError::Refused(
+                RelaunchRefusal::DistVersionUnknown { .. }
+            ))
         ));
         let td = root_with_dist(Some("0.2.100-rc1"));
         assert!(matches!(
             spawn_guarded(td.path(), "0.2.99", &spawner, &[]),
-            Err(RelaunchError::Refused(RelaunchRefusal::VersionUnreadable { .. }))
+            Err(RelaunchError::Refused(
+                RelaunchRefusal::VersionUnreadable { .. }
+            ))
         ));
         assert!(spawner.spawned.borrow().is_empty());
         // A missing binary with a newer sidecar is refused too.
@@ -1822,7 +1864,11 @@ condition_ids: [launcher_restart_required]
         let fname = crate::commands::installer::launcher_binary_filename();
         assert_eq!(
             dist_launcher_path(Path::new("root")),
-            Path::new("root").join("launcher").join("dist").join(subdir).join(fname)
+            Path::new("root")
+                .join("launcher")
+                .join("dist")
+                .join(subdir)
+                .join(fname)
         );
         #[cfg(target_os = "windows")]
         {
@@ -1876,8 +1922,7 @@ condition_ids: [launcher_restart_required]
 
         // Background thread grabs the shared lock, signals ready, holds it, releases.
         let holder = std::thread::spawn(move || {
-            let guard =
-                vct_launcher_core::services::deferral_lock::lock_folder(&folder);
+            let guard = vct_launcher_core::services::deferral_lock::lock_folder(&folder);
             ready_tx.send(()).expect("signal ready");
             std::thread::sleep(HOLD);
             drop(guard); // release → the main thread's blocked flock returns.
@@ -1900,7 +1945,10 @@ condition_ids: [launcher_restart_required]
              (waited {waited:?}, expected >= ~{HOLD:?}) — the flock is not held \
              across the read-modify-write cycle",
         );
-        assert!(!target.exists(), "clear should have unlinked the solo entry");
+        assert!(
+            !target.exists(),
+            "clear should have unlinked the solo entry"
+        );
         holder.join().expect("holder joins");
     }
 
@@ -1945,7 +1993,10 @@ condition_ids: [launcher_restart_required]
         );
         // And the other arm: the same guards WITH the flag relaunch (pinned
         // above, restated so the pair reads as one decision).
-        assert_eq!(decide_hidden_idle_relaunch(&idle_guards()), IdleStaleDecision::Relaunch);
+        assert_eq!(
+            decide_hidden_idle_relaunch(&idle_guards()),
+            IdleStaleDecision::Relaunch
+        );
     }
 
     /// LEAVE-ALONE (the point of OD-7): a visible window means the modal's
@@ -2030,10 +2081,7 @@ condition_ids: [launcher_restart_required]
             *spawner.spawned.borrow(),
             vec![(
                 dist_launcher_path(td.path()),
-                vec![
-                    crate::HIDDEN_START_FLAG.to_string(),
-                    relaunch_parent_arg(),
-                ],
+                vec![crate::HIDDEN_START_FLAG.to_string(), relaunch_parent_arg(),],
             )],
             "the hidden idle relaunch must spawn the dist binary --start-hidden \
              and carrying the relaunch-parent flag",
@@ -2049,8 +2097,7 @@ condition_ids: [launcher_restart_required]
     fn hidden_idle_act_leaves_the_stale_record_to_its_probe() {
         let td = root_with_dist_and_stale_record("0.2.102");
         let spawner = RecordingSpawner::default();
-        restart_to_dist_hidden(td.path(), "0.2.101", &spawner)
-            .expect("newer dist relaunches");
+        restart_to_dist_hidden(td.path(), "0.2.101", &spawner).expect("newer dist relaunches");
         let target = td
             .path()
             .join(".claude")
@@ -2080,7 +2127,10 @@ condition_ids: [launcher_restart_required]
         let ctx = td.path().join(".claude").join("context");
         std::fs::create_dir_all(&ctx).unwrap();
         std::fs::write(ctx.join("UPDATE_DEFERRED.md"), stale_doc()).unwrap();
-        assert!(binary_stale_recorded(td.path()), "a recorded entry is found");
+        assert!(
+            binary_stale_recorded(td.path()),
+            "a recorded entry is found"
+        );
 
         std::fs::write(
             ctx.join("UPDATE_DEFERRED.md"),
@@ -2113,14 +2163,16 @@ condition_ids: [launcher_restart_required]
             !update_handoff_modal_pending(),
             "a clean state dir has no pending modal",
         );
-        std::fs::write(dir.join(crate::commands::update_handoff::UPDATE_LOCK_FILE), "{}")
-            .unwrap();
+        std::fs::write(
+            dir.join(crate::commands::update_handoff::UPDATE_LOCK_FILE),
+            "{}",
+        )
+        .unwrap();
         assert!(
             update_handoff_modal_pending(),
             "a preserved update.lock.json means the post-update modal is still owed",
         );
-        std::fs::remove_file(dir.join(crate::commands::update_handoff::UPDATE_LOCK_FILE))
-            .unwrap();
+        std::fs::remove_file(dir.join(crate::commands::update_handoff::UPDATE_LOCK_FILE)).unwrap();
         std::fs::write(
             dir.join(crate::commands::update_handoff::UPDATE_RESULT_FILE),
             "{\"success\":true}",
@@ -2145,7 +2197,14 @@ condition_ids: [launcher_restart_required]
             Duration::from_secs(90),
             "surrounding whitespace is tolerated",
         );
-        for raw in [None, Some(""), Some("abc"), Some("0"), Some("-5"), Some("1.5")] {
+        for raw in [
+            None,
+            Some(""),
+            Some("abc"),
+            Some("0"),
+            Some("-5"),
+            Some("1.5"),
+        ] {
             assert_eq!(
                 stale_idle_check_interval_from(raw),
                 DEFAULT_STALE_IDLE_CHECK_INTERVAL,
@@ -2195,7 +2254,10 @@ condition_ids: [launcher_restart_required]
             crate::HIDDEN_START_FLAG.to_string(),
         ];
         let visible = guards_from_probe(td.path(), || true, &argv);
-        assert!(visible.window_visible, "the probe's answer must survive assembly");
+        assert!(
+            visible.window_visible,
+            "the probe's answer must survive assembly"
+        );
         let hidden = guards_from_probe(td.path(), || false, &argv);
         assert!(!hidden.window_visible);
     }
@@ -2265,7 +2327,9 @@ condition_ids: [launcher_restart_required]
         // lock wait (fix 3) to exit cleanly, and its spawn args prove the
         // flag that makes it wait is present.
         assert_eq!(spawner.count(), 1);
-        assert!((*spawner.spawned.borrow())[0].1.contains(&relaunch_parent_arg()));
+        assert!((*spawner.spawned.borrow())[0]
+            .1
+            .contains(&relaunch_parent_arg()));
     }
 
     /// Same race, the update-in-flight flip (also re-checked pre-exit).
@@ -2317,9 +2381,7 @@ condition_ids: [launcher_restart_required]
         let interval = Duration::from_secs(600);
         // Wakes every 5 s for 25 minutes: due exactly at 600 s and 1200 s
         // (the FIRST wake seeds next-due and is never due itself).
-        let wakes: Vec<Instant> = (0..=300)
-            .map(|i| t0 + Duration::from_secs(5 * i))
-            .collect();
+        let wakes: Vec<Instant> = (0..=300).map(|i| t0 + Duration::from_secs(5 * i)).collect();
         let fired = std::cell::Cell::new(0u32);
         let fired_at = std::cell::RefCell::new(Vec::<Instant>::new());
         drive_stale_idle_checks(wakes, interval, || {
@@ -2381,9 +2443,18 @@ condition_ids: [launcher_restart_required]
         );
         assert_eq!(relaunch_parent_pid::<String>(&[]), None);
         // Malformed / zero values never name a process to wait on.
-        assert_eq!(relaunch_parent_pid(&[format!("{}=", RELAUNCH_PARENT_FLAG)]), None);
-        assert_eq!(relaunch_parent_pid(&[format!("{}=abc", RELAUNCH_PARENT_FLAG)]), None);
-        assert_eq!(relaunch_parent_pid(&[format!("{}=0", RELAUNCH_PARENT_FLAG)]), None);
+        assert_eq!(
+            relaunch_parent_pid(&[format!("{}=", RELAUNCH_PARENT_FLAG)]),
+            None
+        );
+        assert_eq!(
+            relaunch_parent_pid(&[format!("{}=abc", RELAUNCH_PARENT_FLAG)]),
+            None
+        );
+        assert_eq!(
+            relaunch_parent_pid(&[format!("{}=0", RELAUNCH_PARENT_FLAG)]),
+            None
+        );
         assert_eq!(
             relaunch_parent_pid(&[RELAUNCH_PARENT_FLAG.to_string()]),
             None,
@@ -2403,7 +2474,11 @@ condition_ids: [launcher_restart_required]
             |_| slept.set(slept.get() + 1),
         );
         assert_eq!(outcome, ParentWaitOutcome::ParentGone);
-        assert_eq!(slept.get(), 0, "no sleep may happen when the parent is gone");
+        assert_eq!(
+            slept.get(),
+            0,
+            "no sleep may happen when the parent is gone"
+        );
     }
 
     /// ACT arm 2: a parent that exits mid-wait is noticed on the next poll.
@@ -2437,8 +2512,14 @@ condition_ids: [launcher_restart_required]
             |_| true, // parent never exits
             |_| slept.set(slept.get() + 1),
         );
-        assert_eq!(outcome, ParentWaitOutcome::TimedOut(Duration::from_millis(80)));
-        assert!(slept.get() >= 1, "the wait must have polled before giving up");
+        assert_eq!(
+            outcome,
+            ParentWaitOutcome::TimedOut(Duration::from_millis(80))
+        );
+        assert!(
+            slept.get() >= 1,
+            "the wait must have polled before giving up"
+        );
     }
 
     #[test]
@@ -2465,7 +2546,9 @@ condition_ids: [launcher_restart_required]
     #[test]
     fn process_alive_sees_live_and_reaped_processes() {
         assert!(process_alive(std::process::id()), "our own pid is alive");
-        let mut child = std::process::Command::new("true").spawn().expect("spawn true");
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn true");
         let pid = child.id();
         child.wait().expect("reap child");
         assert!(

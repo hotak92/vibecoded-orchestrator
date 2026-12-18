@@ -182,7 +182,11 @@ fn write_atomically(path: &PathBuf, contents: &str) -> ExitCode {
     let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     if let Err(e) = std::fs::create_dir_all(parent) {
         // [vct-print-contract] CLI output, not diagnostics.
-        eprintln!("[FAIL] cannot create parent dir {}: {}", parent.display(), e);
+        eprintln!(
+            "[FAIL] cannot create parent dir {}: {}",
+            parent.display(),
+            e
+        );
         return ExitCode::FAILURE;
     }
     let tmp = parent.join(format!(

@@ -2,8 +2,8 @@
 //
 // v0.2.97 (R7b F22) — "Move to another port" on the Services page.
 //
-// VCO's OWN (`vco_managed`) Weaviate / Ollama / code-embed can be moved to
-// another host port: the Rust command `services_endpoint_action` (its `Move`
+// VCO's OWN (`vco_managed`) Weaviate / local model server / code-embed can be
+// moved to another host port: the Rust command `services_endpoint_action` (its
 // variant — the one builder of a service-endpoint verb argv) validates the
 // request and runs the rows' one writer,
 // `python -m vco_lib.service_endpoints move --service S --port N [--grpc-port G]`
@@ -15,11 +15,11 @@
 // Every decision is a pure function here so vitest can pin it; the page
 // (`routes/services/+page.svelte`) is markup and wiring.
 
-import { runEndpointAction } from '$lib/api/service_endpoints';
+import { isNative, runEndpointAction } from '$lib/api/service_endpoints';
 import type { EndpointAction, ServiceRuntimeState } from '$lib/api/service_endpoints';
 
 /** The services the page may move (Rust `CoreService`). */
-export type MovableService = 'weaviate' | 'ollama' | 'code_embed';
+export type MovableService = 'weaviate' | 'local_models' | 'code_embed';
 
 /** Must match `lifecycle::MIN_SERVICE_PORT` (the privileged range is refused). */
 export const MIN_MOVE_PORT = 1024;
@@ -35,7 +35,7 @@ export type MoveOffer =
   | { kind: 'none' };
 
 function asMovable(name: string): MovableService | null {
-  return name === 'weaviate' || name === 'ollama' || name === 'code_embed' ? name : null;
+  return name === 'weaviate' || name === 'local_models' || name === 'code_embed' ? name : null;
 }
 
 /** The move affordance for one Services-page row. */
@@ -43,6 +43,14 @@ export function moveOffer(svc: ServiceRuntimeState): MoveOffer {
   const service = asMovable(svc.name);
   const row = svc.endpoint;
   if (service === null || row === null || svc.pending_choice) return { kind: 'none' };
+  if (service === 'local_models' && row.mode !== 'vco_managed') {
+    // A foreign Ollama is never followed or moved. Update converts this
+    // legacy row to VCO-managed; until then there is no endpoint action.
+    return { kind: 'none' };
+  }
+  // A native endpoint is a hub-supervised process on a fixed port; the
+  // backend refuses to move it, so no button is offered.
+  if (isNative(row)) return { kind: 'none' };
   switch (row.mode) {
     case 'vco_managed':
       return { kind: 'move', service };

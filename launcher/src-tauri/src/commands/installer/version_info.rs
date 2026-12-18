@@ -37,9 +37,7 @@ pub(crate) fn read_source_version(install_path: &Path) -> Option<String> {
 /// manifest doesn't exist (fresh install never completed) or doesn't
 /// contain a non-empty version string.
 pub(crate) fn read_manifest_version(install_path: &Path) -> Option<String> {
-    let manifest = install_path
-        .join("state")
-        .join("install-manifest.json");
+    let manifest = install_path.join("state").join("install-manifest.json");
     if let Ok(txt) = std::fs::read_to_string(&manifest) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
             if let Some(s) = val.get("version").and_then(|v| v.as_str()) {
@@ -304,7 +302,6 @@ pub(crate) fn launcher_binary_filename() -> &'static str {
     }
 }
 
-
 #[cfg(test)]
 mod v02100_floor_parser_tests {
     use super::*;
@@ -317,7 +314,13 @@ mod v02100_floor_parser_tests {
         for bad in ["0.2.100-rc1", "0.2.100.dev0", "0.2.100.1", "abc", ""] {
             assert_eq!(parse_version_tuple(bad), None, "{bad:?}");
         }
-        assert!(!version_is_below_floor("0.2.60.1", "0.2.61"), "unparseable → never below");
-        assert!(version_is_below_floor("0.2.99", "0.2.100"), "leave-alone: ordered numerically");
+        assert!(
+            !version_is_below_floor("0.2.60.1", "0.2.61"),
+            "unparseable → never below"
+        );
+        assert!(
+            version_is_below_floor("0.2.99", "0.2.100"),
+            "leave-alone: ordered numerically"
+        );
     }
 }

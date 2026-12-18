@@ -55,7 +55,11 @@ DEEP_TARGETS = [
     # one deeper directory stays a confirm-tier delete under the home.
     "~/build/*", "~/.cache/*",
 ]
-FREE_TARGETS = ["build", "./a", "/tmp/x", "/opt/thing", "$DIR/x", "$HOMEX/y",
+# v0.2.111 FINAL G11: /opt is now a system root, so /opt/thing is never-delete
+# (it used to sit here as "free" — a hole). The widened system set is judged by
+# the structural tier; the flat text backstop still covers the original core
+# set pinned by the parity test below.
+FREE_TARGETS = ["build", "./a", "/tmp/x", "$DIR/x", "$HOMEX/y",
                 "*.pyc", "../x"]
 
 

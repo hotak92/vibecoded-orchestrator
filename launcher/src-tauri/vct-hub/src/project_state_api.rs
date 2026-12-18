@@ -26,27 +26,51 @@ use vct_launcher_core::db::access::AccessLevel;
 pub fn router() -> Router<LauncherDbHandle> {
     Router::new()
         .route("/projects/{project_id}/state", get(snapshot))
-        .route("/projects/{project_id}/agents", get(list_agents).post(register_agent))
+        .route(
+            "/projects/{project_id}/agents",
+            get(list_agents).post(register_agent),
+        )
         .route(
             "/projects/{project_id}/agents/{agent_name}",
             patch(patch_agent).delete(delete_agent),
         )
-        .route("/projects/{project_id}/skills", get(list_skills).post(register_skill))
+        .route(
+            "/projects/{project_id}/skills",
+            get(list_skills).post(register_skill),
+        )
         .route(
             "/projects/{project_id}/skills/{skill_name}",
             patch(patch_skill).delete(delete_skill),
         )
-        .route("/projects/{project_id}/hooks", get(list_hooks).post(register_hook))
-        .route("/projects/{project_id}/hooks/{hook_id}", patch(patch_hook).delete(delete_hook))
+        .route(
+            "/projects/{project_id}/hooks",
+            get(list_hooks).post(register_hook),
+        )
+        .route(
+            "/projects/{project_id}/hooks/{hook_id}",
+            patch(patch_hook).delete(delete_hook),
+        )
         .route(
             "/projects/{project_id}/permissions",
             get(list_permissions).post(add_permission),
         )
-        .route("/projects/{project_id}/permissions/{perm_id}", delete(delete_permission))
-        .route("/projects/{project_id}/secrets", get(list_secrets).post(set_secret))
-        .route("/projects/{project_id}/secrets/{secret_key}", delete(delete_secret))
+        .route(
+            "/projects/{project_id}/permissions/{perm_id}",
+            delete(delete_permission),
+        )
+        .route(
+            "/projects/{project_id}/secrets",
+            get(list_secrets).post(set_secret),
+        )
+        .route(
+            "/projects/{project_id}/secrets/{secret_key}",
+            delete(delete_secret),
+        )
         .route("/projects/{project_id}/kg-binding", post(set_kg_binding))
-        .route("/projects/{project_id}/codegraph-binding", post(set_codegraph_binding))
+        .route(
+            "/projects/{project_id}/codegraph-binding",
+            post(set_codegraph_binding),
+        )
         // v0.2.100 W5R-04: record that an EXTRA code-graph path was re-indexed
         // at a given commit. The automatic Stop-drain refresh
         // (`vco_lib/codegraph_extras_refresh.py`) runs the analyzer and then
@@ -90,10 +114,18 @@ pub fn router() -> Router<LauncherDbHandle> {
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
 fn err500(e: String) -> axum::response::Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": e })),
+    )
+        .into_response()
 }
 fn err400(e: String) -> axum::response::Response {
-    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response()
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": e })),
+    )
+        .into_response()
 }
 
 // ─── Snapshot ────────────────────────────────────────────────────────────
@@ -641,19 +673,20 @@ async fn record_codegraph_extra_indexed(
 ) -> impl IntoResponse {
     let commit = body.commit.trim();
     if !is_commit_id(commit) {
-        return err400(format!("'commit' is not a git object id: {:?}", body.commit));
+        return err400(format!(
+            "'commit' is not a git object id: {:?}",
+            body.commit
+        ));
     }
     let row = match h.0.get_codegraph_extra(&project_id, &body.path) {
         Ok(Some(r)) => r,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
-                    "error": format!("no extra-path row at '{}' for project {}", body.path, project_id)
-                })),
-            )
-                .into_response()
-        }
+        Ok(None) => return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": format!("no extra-path row at '{}' for project {}", body.path, project_id)
+            })),
+        )
+            .into_response(),
         Err(e) => return err500(e),
     };
     if !row.enabled {
@@ -672,7 +705,10 @@ async fn record_codegraph_extra_indexed(
         duration_ms: body.duration_ms,
         trigger: "stop_drain",
     };
-    match h.0.record_codegraph_extra_indexed(&project_id, &row.path, &run) {
+    match h
+        .0
+        .record_codegraph_extra_indexed(&project_id, &row.path, &run)
+    {
         Ok(()) => Json(serde_json::json!({
             "recorded": true,
             "path": row.path,
@@ -715,7 +751,10 @@ async fn record_codegraph_analyzed(
 ) -> impl IntoResponse {
     let commit = body.commit.trim();
     if !is_commit_id(commit) {
-        return err400(format!("'commit' is not a git object id: {:?}", body.commit));
+        return err400(format!(
+            "'commit' is not a git object id: {:?}",
+            body.commit
+        ));
     }
     match h.0.get_project(&project_id) {
         Ok(Some(_)) => {}
@@ -731,7 +770,8 @@ async fn record_codegraph_analyzed(
         Err(e) => return err500(e),
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    match h.0
+    match h
+        .0
         .advance_codegraph_binding_analyzed(&project_id, Some(commit), now_ms)
     {
         Ok(true) => Json(serde_json::json!({
@@ -988,8 +1028,7 @@ mod tests {
     async fn spawn_project_state_hub() -> (String, LauncherDbHandle) {
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -1036,7 +1075,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
-        let row = h.0.get_codegraph_extra("p1", "/srv/clone").unwrap().unwrap();
+        let row =
+            h.0.get_codegraph_extra("p1", "/srv/clone")
+                .unwrap()
+                .unwrap();
         assert_eq!(row.last_indexed_commit.as_deref(), Some("0123456789abcdef"));
     }
 
@@ -1054,7 +1096,10 @@ mod tests {
         assert_eq!(post("/srv/off", "abcdef1").await.unwrap().status(), 409);
         assert_eq!(post("/srv/none", "abcdef1").await.unwrap().status(), 404);
         seed_extra(&h.0, "p1", "/srv/on", true);
-        assert_eq!(post("/srv/on", "not-a-sha; rm").await.unwrap().status(), 400);
+        assert_eq!(
+            post("/srv/on", "not-a-sha; rm").await.unwrap().status(),
+            400
+        );
         // Nothing recorded on any refused path.
         for p in ["/srv/off", "/srv/on"] {
             let row = h.0.get_codegraph_extra("p1", p).unwrap().unwrap();
@@ -1228,7 +1273,10 @@ mod tests {
 
         let refs = h.0.list_project_secret_refs("ps-proj-2").unwrap();
         assert_eq!(refs.len(), 1);
-        assert!(refs[0].is_set, "redeclare without is_set must not reset 1→0");
+        assert!(
+            refs[0].is_set,
+            "redeclare without is_set must not reset 1→0"
+        );
         assert_eq!(refs[0].description, "redeclared");
 
         // Explicit false still clears (the value-clear path).
@@ -1334,9 +1382,14 @@ mod tests {
             after
         );
         assert!(
-            h.0.get_parked_project_hook_entry("hook-http-1", "Stop", "", "bash .claude/hooks/notify-stop.sh")
-                .unwrap()
-                .is_some(),
+            h.0.get_parked_project_hook_entry(
+                "hook-http-1",
+                "Stop",
+                "",
+                "bash .claude/hooks/notify-stop.sh"
+            )
+            .unwrap()
+            .is_some(),
             "the removed entry must be parked for an exact re-enable"
         );
     }
@@ -1371,7 +1424,10 @@ mod tests {
         // root (`vco_lib.hooks_settings.insert_hook`).
         assert_eq!(
             after,
-            before.replace(r#""bash .claude/hooks/notify-stop.sh""#, r#""bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/notify-stop.sh\"""#),
+            before.replace(
+                r#""bash .claude/hooks/notify-stop.sh""#,
+                r#""bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/notify-stop.sh\"""#
+            ),
             "re-enable via HTTP restores the original bytes, the hook path anchored"
         );
     }
@@ -1386,7 +1442,10 @@ mod tests {
         let before = std::fs::read_to_string(&settings_path).unwrap();
 
         let resp = reqwest::Client::new()
-            .patch(format!("{}/projects/hook-http-3/hooks/{}", base, 999_999_i64))
+            .patch(format!(
+                "{}/projects/hook-http-3/hooks/{}",
+                base, 999_999_i64
+            ))
             .json(&serde_json::json!({ "enabled": false }))
             .send()
             .await
@@ -1409,7 +1468,12 @@ mod tests {
         std::fs::create_dir_all(td.path().join(".claude").join("agents")).unwrap();
         let agent_path = td.path().join(".claude").join("agents").join("demo.md");
         std::fs::write(&agent_path, "# demo agent\n").unwrap();
-        seed_project(&h.0, "hook-http-4", "hook-http-4", &td.path().to_string_lossy());
+        seed_project(
+            &h.0,
+            "hook-http-4",
+            "hook-http-4",
+            &td.path().to_string_lossy(),
+        );
         h.0.register_project_agent(
             "hook-http-4",
             "demo",
@@ -1432,6 +1496,11 @@ mod tests {
             !agent_path.exists(),
             "agent disable still moves the file (unrelated, pre-existing mechanism)"
         );
-        assert!(td.path().join(".claude").join("agents.disabled").join("demo.md").exists());
+        assert!(td
+            .path()
+            .join(".claude")
+            .join("agents.disabled")
+            .join("demo.md")
+            .exists());
     }
 }

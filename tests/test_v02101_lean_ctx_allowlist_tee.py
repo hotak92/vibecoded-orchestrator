@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -172,7 +173,10 @@ def _run_sh_hook(cmd: str, tmp_path: Path, *, env_file: str | None = None,
                  project_dir: str | None = None):
     home = tmp_path / "home"
     _make_fake_lean_ctx(home / ".cargo" / "bin")
-    env = dict(os.environ)
+    # child_env: the credential-guard hook child never inherits the
+    # developer's real credentials (v0.2.111); fake canaries planted via
+    # extra_env below are explicit and survive.
+    env = child_env()
     env.pop("VCT_DISABLE_HOOKS", None)
     # tests/conftest.py pins CLAUDE_PROJECT_DIR to a suite-wide scratch
     # project; these tests stage their OWN project cwd, so the pin must not
@@ -202,7 +206,7 @@ def _run_ps1_hook(cmd: str, tmp_path: Path, *, env_file: str | None = None,
                   project_dir: str | None = None):
     bin_dir = tmp_path / "fakebin"
     _make_fake_lean_ctx(bin_dir)
-    env = dict(os.environ)
+    env = child_env()
     env.pop("VCT_DISABLE_HOOKS", None)
     # See _run_sh_hook: the conftest scratch-project pin must not leak in.
     env.pop("CLAUDE_PROJECT_DIR", None)
@@ -350,7 +354,7 @@ class TestShAllowListGate:
     def test_binary_absent_everywhere_clean_noop(self, tmp_path):
         home = tmp_path / "home"
         _mark_project(home / "proj")
-        env = dict(os.environ)
+        env = child_env()
         env.pop("VCT_DISABLE_HOOKS", None)
         env["HOME"] = str(home)
         env["PATH"] = "/usr/bin:/bin"
@@ -373,7 +377,7 @@ def _run_wrapper_sh(cmd_text: str, tmp_path: Path, *, ttl: str = "168",
     rawdir.mkdir(parents=True, exist_ok=True)
     cmdfile = rawdir / "run.cmd"
     cmdfile.write_text(cmd_text, encoding="utf-8")
-    env = dict(os.environ)
+    env = child_env()
     env["PATH"] = "/usr/bin:/bin"
     return subprocess.run(
         ["bash", str(TEE_SH), str(fake), str(rawdir), str(cmdfile), ttl],
@@ -777,7 +781,7 @@ class TestPs1HookParity:
         shim = _make_failing_chmod_shim(tmp_path / "shim")
         bin_dir = tmp_path / "fakebin"
         _make_fake_lean_ctx(bin_dir)
-        env = dict(os.environ)
+        env = child_env()
         env.pop("VCT_DISABLE_HOOKS", None)
         env.pop("CLAUDE_PROJECT_DIR", None)
         env["PATH"] = f"{shim}{os.pathsep}{bin_dir}{os.pathsep}{env.get('PATH', '')}"
@@ -809,7 +813,7 @@ class TestTeeWrapperPs1:
         rawdir.mkdir(parents=True, exist_ok=True)
         cmdfile = rawdir / "run.cmd"
         cmdfile.write_text(cmd_text, encoding="utf-8")
-        env = dict(os.environ)
+        env = child_env()
         return subprocess.run(
             ["pwsh", *PWSH_BASE_FLAGS, "-File", str(TEE_PS1),
              str(fake), str(rawdir), str(cmdfile), ttl],
@@ -896,7 +900,7 @@ class TestTeeWrapperPs1:
         rawdir.mkdir()
         cmdfile = rawdir / "run.cmd"
         cmdfile.write_text("seq 1 5", encoding="utf-8")
-        env = dict(os.environ)
+        env = child_env()
         env["PATH"] = f"{shim}{os.pathsep}{env.get('PATH', '')}"
         res = subprocess.run(
             ["pwsh", *PWSH_BASE_FLAGS, "-File", str(TEE_PS1),
@@ -1187,7 +1191,7 @@ def _run_lib(lib: Path, cmd_text: str, tmp_path: Path):
     rawdir.mkdir(parents=True, exist_ok=True)
     cmdfile = rawdir / "run.cmd"
     cmdfile.write_text(cmd_text, encoding="utf-8")
-    env = dict(os.environ)
+    env = child_env()
     return subprocess.run(
         ["pwsh", *PWSH_BASE_FLAGS, "-File", str(lib),
          str(fake), str(rawdir), str(cmdfile), "168"],
@@ -1200,7 +1204,7 @@ def _run_harness(harness_src: str, tmp_path: Path, target: Path):
     harness = tmp_path / "s5-harness.ps1"
     harness.write_text(harness_src, encoding="utf-8")
     marker = tmp_path / "acl-marker"
-    env = dict(os.environ)
+    env = child_env()
     env["ACL_MARKER"] = str(marker)
     env["ACL_PATH"] = str(target)
     res = subprocess.run(

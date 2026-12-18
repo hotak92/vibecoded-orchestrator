@@ -67,7 +67,7 @@ from vco_lib.deferral_report import DeferralEntry, DeferralReport
 #
 # Security boundary: `~/.claude.json` is readable by every process running
 # as the user. Therefore secret-shaped env keys (TOKEN, SECRET, PAT,
-# PASSWORD, AUTH, *_KEY) are silently dropped from any written entry, AND
+# PASSWORD, AUTH, *_KEY, … — mcp_scan_rules.toml) are silently dropped from any written entry, AND
 # per-project keys (KG_COLLECTION, PROJECT_NAME, etc.) are NEVER written —
 # those live in each project's .claude/settings.json env (launcher-managed)
 # instead. Empirical verification 2026-05-16: a long-lived project's MCP
@@ -245,7 +245,7 @@ def _build_python_mcp_entries(
     case table ``tests/fixtures/mcp_registration_url_parity.json``.
     """
     weaviate_url = str(urls["weaviate_url"])
-    ollama_url = str(urls["ollama_url"])
+    local_models_url = str(urls["local_models_url"])
     code_embed_url = str(urls["code_embed_url"])
     grpc_port = int(urls["weaviate_grpc_port"])
     mcp_root = install_root / "claude_mcp_servers"
@@ -270,7 +270,7 @@ def _build_python_mcp_entries(
     # an existing registration.
     weaviate_env_raw = {
         "WEAVIATE_URL": weaviate_url,
-        "OLLAMA_URL": ollama_url,
+        "LOCAL_MODELS_URL": local_models_url,
         "GRPC_PORT": str(grpc_port),
         "PYTHONPATH": pythonpath,
         "CODE_EMBED_SERVICE_URL": code_embed_url,

@@ -270,8 +270,8 @@
       "required": ["base"],
       "properties": {
         "base": {"type": "string"},
-        "tags": {"type": "string"},
-        "pull": {"type": "string"}
+        "models": {"type": "string"},
+        "health": {"type": "string"}
       }
     },
 

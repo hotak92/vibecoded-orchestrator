@@ -34,7 +34,9 @@ The .ps1 sibling is driven end-to-end the same way when pwsh exists.
 """
 from __future__ import annotations
 
+import os
 import platform
+import shlex
 import shutil
 import subprocess
 import textwrap
@@ -42,6 +44,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+from tests.common.child_env import child_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "templates" / "hooks" / "_lib" / "kg-sync-debounce.sh"
@@ -582,6 +586,48 @@ def test_pid_reuse_genuinely_live_claim_still_parks(proj: Path, tmp_path: Path):
     assert not out.exists() or "FRESH" not in out.read_text(), (
         "no sync may start while the genuine claim is live"
     )
+
+
+# ─── v0.2.111 R4 F5: a failed/missing escaper never writes an empty row ─────
+
+
+@pytest.mark.parametrize("mode", ["failing", "missing"])
+def test_failure_row_is_skipped_when_bash_cannot_escape(tmp_path: Path, mode: str):
+    sh = shutil.which("sh")
+    assert sh is not None
+    project = tmp_path / "proj"
+    project.mkdir()
+    sync_log = tmp_path / "sync.log"
+    sync_log.write_text("kg-sync: original failure\n", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    if mode == "failing":
+        bash = bindir / "bash"
+        bash.write_text("#!/usr/bin/sh\nexit 42\n", encoding="utf-8")
+        bash.chmod(0o755)
+        path = str(bindir) + os.pathsep + os.environ.get("PATH", "")
+    else:
+        # Keep every non-Bash utility the failure recorder needs, but no bash.
+        for name in ("dirname", "mkdir", "date", "grep", "tail", "cut", "ls"):
+            target = shutil.which(name)
+            assert target
+            (bindir / name).symlink_to(target)
+        path = str(bindir)
+    env = child_env(VCT_STATE_DIR=str(tmp_path / "vct"), VCT_SESSION_ID="sess-no-bash",
+                    PATH=path)
+    lib = shlex.quote(str(LIB))
+    log = shlex.quote(str(sync_log))
+    root = shlex.quote(str(project))
+    script = (f'_KG_DEBOUNCE_LIB={lib}; . {lib}; '
+              f'_kg_debounce_record_failure {root} kg 3 {log}')
+    r = subprocess.run([sh, "-c", script], capture_output=True, text=True,
+                       env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / "vct" / "metrics" / "kg_sync_failures.jsonl").exists()
+    diagnostic = "kg_sync_failures.jsonl row skipped"
+    assert r.stderr.count(diagnostic) == 1, r.stderr
+    assert sync_log.read_text(encoding="utf-8").count(diagnostic) == 1
+    assert not list((project / ".claude" / "state").glob("kg_sync_failure_*"))
 
 
 # ─── v0.2.103 single-flight — .ps1 sibling end-to-end ──────────────────────

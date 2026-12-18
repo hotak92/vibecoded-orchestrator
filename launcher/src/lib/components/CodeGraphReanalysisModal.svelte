@@ -178,7 +178,7 @@
           <ul>
             <li>
               <code>NoEmbeddingBackendError</code>: the relevant code
-              backend (CodeEmbed / Ollama / OpenAI) isn’t reachable. Start
+              backend (CodeEmbed / local models / OpenAI) isn’t reachable. Start
               the service then re-click Re-analyze.
             </li>
             <li>

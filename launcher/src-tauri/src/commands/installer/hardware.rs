@@ -77,8 +77,10 @@ pub(crate) async fn enumerate_amd_cards() -> Vec<crate::commands::gpu_policy::Gp
             let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
             if lines.len() >= 2 {
                 // Find the "VRAM Total Memory" column from the header.
-                let header: Vec<String> =
-                    lines[0].split(',').map(|h| h.trim().to_ascii_lowercase()).collect();
+                let header: Vec<String> = lines[0]
+                    .split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .collect();
                 let vram_col = header
                     .iter()
                     .position(|h| h.contains("vram") && h.contains("total"));
@@ -87,9 +89,8 @@ pub(crate) async fn enumerate_amd_cards() -> Vec<crate::commands::gpu_policy::Gp
                         let values: Vec<&str> = row.split(',').map(|v| v.trim()).collect();
                         if let Some(cell) = values.get(col) {
                             if let Ok(bytes) = cell.parse::<f64>() {
-                                let vram_gb = (bytes / 1024.0 / 1024.0 / 1024.0 * 100.0)
-                                    .round()
-                                    / 100.0;
+                                let vram_gb =
+                                    (bytes / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0;
                                 out.push(crate::commands::gpu_policy::GpuCandidate {
                                     vendor: "amd".to_string(),
                                     name: "AMD GPU (ROCm)".to_string(),
@@ -174,7 +175,10 @@ pub(crate) async fn enumerate_gpus() -> Vec<crate::commands::gpu_policy::GpuCand
         .into_iter()
         .map(|c| {
             if amd_root && amd_discrete && c.vram_gb > 0.0 && c.vram_gb <= 2.0 {
-                GpuCandidate { is_integrated: true, ..c }
+                GpuCandidate {
+                    is_integrated: true,
+                    ..c
+                }
             } else {
                 c
             }
@@ -262,10 +266,7 @@ pub(crate) fn vendor_from_lspci(line: &str) -> &'static str {
 pub(crate) fn pci_bus_from_lspci(line: &str) -> String {
     // lspci lines start with "BB:DD.F " (hex bus:device.function).
     let trimmed = line.trim_start();
-    let token: String = trimmed
-        .chars()
-        .take_while(|c| !c.is_whitespace())
-        .collect();
+    let token: String = trimmed.chars().take_while(|c| !c.is_whitespace()).collect();
     // Validate shape "xx:yy.z" loosely; otherwise return empty.
     if token.contains(':') && token.contains('.') {
         token.to_ascii_lowercase()
@@ -299,7 +300,8 @@ pub(crate) async fn detect_runtime_version(cmd: &str) -> Option<String> {
     if !check_command_exists(cmd).await {
         return None;
     }
-    let out = tokio::process::Command::new(cmd).silent()
+    let out = tokio::process::Command::new(cmd)
+        .silent()
         .arg("--version")
         .output()
         .await
@@ -311,7 +313,12 @@ pub(crate) async fn detect_runtime_version(cmd: &str) -> Option<String> {
     // Typical: "podman version 4.7.0" / "Docker version 27.0.3, build abc"
     let version = raw
         .split_whitespace()
-        .find(|tok| tok.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+        .find(|tok| {
+            tok.chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
+        })
         .map(|s| s.trim_end_matches(',').to_string());
     Some(match version {
         Some(v) => format!("{} {}", cmd, v),
@@ -356,7 +363,8 @@ pub(crate) fn detect_ram_gb_native() -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn detect_ram_gb_native() -> Option<u64> {
-    let out = std::process::Command::new("sysctl").silent()
+    let out = std::process::Command::new("sysctl")
+        .silent()
         .args(["-n", "hw.memsize"])
         .output()
         .ok()?;
@@ -455,7 +463,8 @@ pub(crate) async fn check_command_exists(cmd: &str) -> bool {
         }
         cmd_builder.output().await
     } else {
-        tokio::process::Command::new("which").silent()
+        tokio::process::Command::new("which")
+            .silent()
             .arg(cmd)
             .output()
             .await
@@ -501,7 +510,13 @@ pub(crate) async fn detect_python() -> (bool, String, String) {
     let candidates = if cfg!(windows) {
         vec!["py", "python3", "python"]
     } else {
-        vec!["python3.13", "python3.12", "python3.11", "python3", "python"]
+        vec![
+            "python3.13",
+            "python3.12",
+            "python3.11",
+            "python3",
+            "python",
+        ]
     };
 
     for cmd in candidates {
@@ -533,4 +548,3 @@ pub(crate) async fn detect_python() -> (bool, String, String) {
 
     (false, String::new(), String::new())
 }
-

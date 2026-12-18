@@ -1240,6 +1240,21 @@ def kg_primary_still_bound_to_shared(ctx: ProbeContext) -> Optional[bool]:
         return None
 
 
+def rl_server_env_pin_still_stale(ctx: ProbeContext) -> Optional[bool]:
+    """``rl_server_env_pin_stale`` — does a project still pin RL_SERVER_URL /
+    RL_SERVER_PORT to a URL that does not reach a protocol-2 RL server? The
+    SAME reading the doctor probe emits from
+    (:func:`vco_lib.rl_legacy.still_stale`, over the registered projects plus
+    ``ctx.folder``): True while one does, False once none does, None when the
+    project list cannot be read."""
+    from vco_lib import rl_legacy
+
+    try:
+        return rl_legacy.still_stale(Path(ctx.folder))
+    except Exception:  # noqa: BLE001 — a probe defect is not a verdict
+        return None
+
+
 def playwright_browser_still_missing(ctx: ProbeContext) -> Optional[bool]:
     """``playwright_browser_missing`` — is the pinned Playwright MCP's browser
     revision still absent?
@@ -1537,6 +1552,7 @@ PROBES: dict[str, ProbeFn] = {
     "former_launcher_cli_still_on_path": former_launcher_cli_still_on_path,
     "playwright_browser_still_missing": playwright_browser_still_missing,
     "kg_primary_still_bound_to_shared": kg_primary_still_bound_to_shared,
+    "rl_server_env_pin_still_stale": rl_server_env_pin_still_stale,
     "weaviate_raft_replay_still_exposed": weaviate_raft_replay_still_exposed,
     "weaviate_collection_index_still_missing": weaviate_collection_index_still_missing,
     "weaviate_container_still_uncapped": weaviate_container_still_uncapped,

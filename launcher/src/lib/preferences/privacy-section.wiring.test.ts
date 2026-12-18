@@ -35,6 +35,9 @@ describe('Privacy Preferences section', () => {
     // "Local data collection" section (same state, one action).
     expect(block).toContain('toggleRlUploadConsent');
     expect(block).toContain('rlUploadConsent');
+    // v0.2.111: the telemetry master switch beside it, so turning uploads on
+    // never needs Advanced settings or a hand edit of the .env.
+    expect(block).toContain('<TelemetryMasterSwitch bind:master={telemetryMaster}');
     // The installed binary version (the same `appVersion` the About section shows).
     expect(block).toContain('appVersion');
     // Both lazy loaders are activated when the section is shown.

@@ -4,7 +4,7 @@
 Bug I
 -----
 ``install.py::_pull_ollama_models`` (since v0.2.100 a shim over
-``vco_lib.ollama_pull.ensure``) previously logged-then-continued on
+``vco_lib.local_models_ops.ensure``) previously logged-then-continued on
 EVERY model-pull failure. Embedding models are load-bearing — without
 the active embedding model present in the local Ollama cache, the KG
 silently cannot function (sync_knowledge_graph.py crashes downstream).
@@ -73,29 +73,16 @@ class _FakeTagsResponse:
         return False
 
 
-class _FakePullHttp:
-    """v0.2.100: the pull moved to ``vco_lib.ollama_pull`` behind an injectable
-    HTTP layer; this fake fails the pulls of ``failing_models``."""
-
-    def __init__(self, failing_models: set[str]) -> None:
-        self.failing = failing_models
-        self.present: set[str] = set()
-
-    def get_json(self, url: str, timeout: float):  # noqa: ARG002
-        return {"models": [{"name": m} for m in self.present]}
-
-    def post_lines(self, url: str, payload, timeout: float):  # noqa: ARG002
-        if payload["name"] in self.failing:
-            raise urllib.error.URLError(f"simulated failure for {payload['name']}")
-        self.present.add(payload["name"])
-        yield b'{"status":"success"}\n'
-
-
 def _pull(models, embedding_models, failing):
-    from vco_lib import ollama_pull
+    """v0.2.111: presence on the local model server, a missing model handed to
+    the provisioning step (the shared fake of tests/test_v02100_local_models_ops.py);
+    ``failing`` models fail their provisioning."""
+    from tests.test_v02100_local_models_ops import BASE, FakeOllama
+    from vco_lib import local_models_ops
 
-    return ollama_pull.ensure("http://127.0.0.1:1", models, load_bearing=embedding_models,
-                              http=_FakePullHttp(failing))
+    fake = FakeOllama(outcomes={m: f"simulated failure for {m}" for m in failing})
+    return local_models_ops.ensure(BASE, models, load_bearing=embedding_models, http=fake,
+                              provision=fake.provision)
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +93,7 @@ def _pull(models, embedding_models, failing):
 def test_bug_i_embedding_only_failure_raises():
     """Single load-bearing embedding model fails → raises OllamaPullError
     (v0.2.100 name of EmbeddingModelPullError)."""
-    from vco_lib.ollama_pull import OllamaPullError
+    from vco_lib.local_models_ops import OllamaPullError
 
     with pytest.raises(OllamaPullError) as excinfo:
         _pull(["qwen3-embedding:0.6b"], {"qwen3-embedding:0.6b"}, {"qwen3-embedding:0.6b"})
@@ -130,7 +117,7 @@ def test_bug_i_mixed_only_non_embedding_fails():
 
 def test_bug_i_mixed_only_embedding_fails():
     """Mixed list, only the embedding model fails → raises, after the rest."""
-    from vco_lib.ollama_pull import OllamaPullError
+    from vco_lib.local_models_ops import OllamaPullError
 
     with pytest.raises(OllamaPullError) as excinfo:
         _pull(["qwen3-embedding:0.6b", "gemma4:e4b"], {"qwen3-embedding:0.6b"},

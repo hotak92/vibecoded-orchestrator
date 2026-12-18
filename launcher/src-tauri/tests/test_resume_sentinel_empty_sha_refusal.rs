@@ -36,8 +36,10 @@ use std::path::PathBuf;
 const SENTINEL_REL: &str = ".claude/state/orchestrator-update-resume.json";
 
 fn tmp() -> PathBuf {
-    let p = std::env::temp_dir()
-        .join(format!("vct-sentinel-test-{}", uuid::Uuid::new_v4().simple()));
+    let p = std::env::temp_dir().join(format!(
+        "vct-sentinel-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
@@ -75,5 +77,8 @@ fn sentinel_path_matches_known_relative_layout() {
     // launcher + install.py. The path is referenced by name in:
     //   - installer.rs::UPDATE_RESUME_SENTINEL_REL (Rust writer/reader)
     //   - DeferralReport / vco_lib/deferral_report.py (Python reader)
-    assert_eq!(SENTINEL_REL, ".claude/state/orchestrator-update-resume.json");
+    assert_eq!(
+        SENTINEL_REL,
+        ".claude/state/orchestrator-update-resume.json"
+    );
 }

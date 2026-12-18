@@ -3,7 +3,7 @@ title: Knowledge Graph
 type: concept
 tags: [AI, knowledge-graph, graph-database, entities, relationships, ontology, semantic-web, high-level-plan]
 created: 2026-03-29T00:00:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -113,7 +113,7 @@ See [[GraphRAG Pattern]] for detailed implementation.
 - **Relationships**: Typed WikiLinks (`[[relatedTo::Node]]`, `[[uses::Tool]]`)
 - **Traversal**: `semantic_graph_search` MCP tool (BFS up to depth 3)
 - **Search**: `hybrid_search` combines semantic + keyword across per-project KG + shared `VibeCodedOrchestrator_KnowledgeGraph` + project docs
-- **Default embeddings**: `qwen3-embedding:0.6b` via Ollama (1024-dim). A legacy `ollama_embed` named vector is preserved in existing collections for backward compatibility, but `qwen3_embed` is the active search vector.
+- **Default embeddings**: `qwen3-embedding:0.6b` via the local model server (llama.cpp since v0.2.111; Ollama before) (1024-dim). A legacy `ollama_embed` named vector is preserved in existing collections for backward compatibility, but `qwen3_embed` is the active search vector.
 
 ## Graph Databases
 

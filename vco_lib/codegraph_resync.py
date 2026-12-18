@@ -596,8 +596,16 @@ _TRANSIENT_STATE_MARKER = _SHARED_TRANSIENT_STATE_MARKER
 # ---------------------------------------------------------------------------
 
 #: Narrowed-read paging for ``delete_file_rows_exact(narrow_filter=...)``.
+#: A FILTERED read cannot use the UUID cursor (Weaviate rejects ``after``
+#: combined with ``where``), so it pages by offset - and Weaviate refuses any
+#: page whose ``offset + limit`` exceeds QUERY_MAXIMUM_RESULTS (default
+#: 10,000; the live "query maximum results exceeded" failure on a 70k-row
+#: source purge, which asked for offset 10,000). The narrowed read therefore
+#: stays INSIDE that window and hands a larger match set to the whole-class
+#: cursor (:func:`vco_lib.codegraph_cursor.iter_class`), which has no cap.
 _NARROW_PAGE_SIZE = 1000
-_NARROW_MAX_PAGES = 20
+_NARROW_RESULT_WINDOW = 10_000
+_NARROW_MAX_PAGES = _NARROW_RESULT_WINDOW // _NARROW_PAGE_SIZE
 
 #: Above this many distinct walked paths the entity reconcile stops issuing
 #: per-path narrowed reads and pays ONE full scan per collection instead (a
@@ -644,9 +652,12 @@ def _fetch_narrowed_rows(coll, read_props, narrow_filter, return_references=None
             getattr(coll, "name", "?"), exc,
         )
         return None
-    logger.warning(
-        "codegraph delete: narrowed read hit the page cap on %s — full scan",
-        getattr(coll, "name", "?"),
+    # Not a failure: the match set is larger than Weaviate's offset window,
+    # so the whole-class cursor reads it (no row is ever missed).
+    logger.info(
+        "codegraph delete: narrowed read on %s matches more than %d rows — "
+        "cursor scan of the whole class",
+        getattr(coll, "name", "?"), _NARROW_RESULT_WINDOW,
     )
     return None
 
@@ -2703,16 +2714,18 @@ def _code_backend_down_service(
         elif serving == CODE_SERVED_BY_OPENAI:
             continue
         else:
-            from vco_lib import ollama_pull
-            from vco_lib.embedding_service import DEFAULT_OLLAMA_URL
+            from vco_lib import local_models_ops
+            from vco_lib.local_model_server.endpoint import base_url
 
-            base = (os.environ.get("OLLAMA_URL") or "").strip() or DEFAULT_OLLAMA_URL
+            base = base_url()
             try:
-                _present, missing = ollama_pull.verify_present(base, [model])
+                _present, missing = local_models_ops.verify_present(base, [model])
             except Exception:  # noqa: BLE001 — Ollama down / bad body
-                return f"Ollama at {base} (serving {model})", container_used, "ollama"
+                return (f"the local model server at {base} (serving {model})",
+                        container_used, "local_models")
             if missing:
-                return f"Ollama at {base} (model {model} not pulled)", container_used, None
+                return (f"the local model server at {base} (model {model} not present)",
+                        container_used, None)
     return None, container_used, None
 
 
@@ -2738,12 +2751,12 @@ def _backend_container_running(service: str) -> bool:
     The container is the one the machine's ``service_endpoints`` row names
     (W4R-11: an adopted/renamed container is the service, a canonical-named
     leftover beside it is not), through the shared
-    :func:`vco_lib.ollama_pull.service_container_run`; with no row (no
+    :func:`vco_lib.local_models_ops.service_container_run`; with no row (no
     launcher DB, unreadable registry) it falls back to the canonical-first
     lookup."""
     try:
         from vco_lib import containers as _containers
-        from vco_lib.ollama_pull import service_container_run
+        from vco_lib.local_models_ops import service_container_run
 
         runtime = _containers.installed_runtime()
         if not runtime:

@@ -83,4 +83,6 @@ def script_patterns() -> tuple[str, ...]:
         "detect-workflow-needs", "generate-workflow",
         # v0.2.104: the scratch-dir wrapper (vco_lib.scratch_dir).
         "vco-scratch",
+        # v0.2.111: the machine-wide RAM-sized job runner (vco_lib.heavy_run).
+        "vco-heavy-run",
     )

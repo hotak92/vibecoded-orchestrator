@@ -315,7 +315,7 @@ pub fn remove_project_disabled_mcps(
 /// compiled-copy-with-parity-test pattern, CLAUDE.md A>B>C tier B).
 const ALLOWED_ENV_KEYS: &[&str] = &[
     "WEAVIATE_URL",
-    "OLLAMA_URL",
+    "LOCAL_MODELS_URL",
     "GRPC_PORT",
     "PYTHONPATH",
     "CODE_EMBED_SERVICE_URL",
@@ -373,7 +373,7 @@ impl Default for ServicePorts {
 pub fn machine_service_ports() -> ServicePorts {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     let w = machine_row_from_disk(CoreService::Weaviate);
-    let o = machine_row_from_disk(CoreService::Ollama);
+    let o = machine_row_from_disk(CoreService::LocalModels);
     let c = machine_row_from_disk(CoreService::CodeEmbed);
     service_ports_from_rows(w.as_ref(), o.as_ref(), c.as_ref())
 }
@@ -394,11 +394,11 @@ pub fn service_ports_from_rows(
     };
     ServicePorts {
         weaviate_port: render_port(CoreService::Weaviate, w),
-        ollama_port: render_port(CoreService::Ollama, o),
+        ollama_port: render_port(CoreService::LocalModels, o),
         grpc_port: render_grpc_port(w),
         code_embed_port: render_port(CoreService::CodeEmbed, c),
         weaviate_url: render_url(CoreService::Weaviate, w),
-        ollama_url: render_url(CoreService::Ollama, o),
+        ollama_url: render_url(CoreService::LocalModels, o),
         code_embed_url: render_url(CoreService::CodeEmbed, c),
     }
 }
@@ -450,7 +450,11 @@ pub fn resolve_venv_python(install_root: &Path) -> Option<PathBuf> {
     };
     let candidates = [
         install_root.join(".venv").join(sub).join(py),
-        install_root.join("claude_mcp_servers").join(".venv").join(sub).join(py),
+        install_root
+            .join("claude_mcp_servers")
+            .join(".venv")
+            .join(sub)
+            .join(py),
     ];
     for c in candidates.iter() {
         if c.exists() {
@@ -462,7 +466,7 @@ pub fn resolve_venv_python(install_root: &Path) -> Option<PathBuf> {
 
 /// True when `key` is a secret-shaped name we MUST NOT write into
 /// ~/.claude.json. Case-insensitive. Matches the secret needles
-/// (TOKEN, SECRET, PAT, PASSWORD, PASS, AUTH) as SEGMENTS between
+/// (TOKEN, SECRET, PAT, PASSWORD, DSN, WEBHOOK, …: the table) as SEGMENTS between
 /// `_` / `-` separators, not as raw substrings, to avoid false
 /// positives like `PYTHONPATH` matching `PAT` or `COMPASS` matching
 /// `PASS`. Additionally flags exact `KEY` and `*_KEY` (catches
@@ -502,7 +506,10 @@ pub fn filter_env_for_global_json(
             dropped.push(k.clone());
             continue;
         }
-        if !ALLOWED_ENV_KEYS.iter().any(|allowed| *allowed == k.as_str()) {
+        if !ALLOWED_ENV_KEYS
+            .iter()
+            .any(|allowed| *allowed == k.as_str())
+        {
             dropped.push(k.clone());
             continue;
         }
@@ -553,7 +560,7 @@ pub fn build_default_mcp_entries(
     // vco_lib/install_mcp.py::_build_python_mcp_entries).
     let mut weaviate_env = serde_json::Map::new();
     weaviate_env.insert("WEAVIATE_URL".into(), weaviate_url.clone().into());
-    weaviate_env.insert("OLLAMA_URL".into(), ollama_url.clone().into());
+    weaviate_env.insert("LOCAL_MODELS_URL".into(), ollama_url.clone().into());
     weaviate_env.insert("GRPC_PORT".into(), ports.grpc_port.to_string().into());
     weaviate_env.insert("PYTHONPATH".into(), pythonpath.clone().into());
     weaviate_env.insert("CODE_EMBED_SERVICE_URL".into(), code_embed_url.into());
@@ -603,7 +610,8 @@ pub fn build_default_mcp_entries(
     // MCP while the ~150 MB Chromium pre-cache was spent on an MCP that
     // never reached ~/.claude.json.
     let playwright_env: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
-    let playwright_pin = vct_launcher_core::bundled_versions::playwright_mcp_pin(Some(install_root));
+    let playwright_pin =
+        vct_launcher_core::bundled_versions::playwright_mcp_pin(Some(install_root));
     let playwright_entry = serde_json::json!({
         "type": "stdio",
         "command": "npx",
@@ -622,7 +630,11 @@ pub fn build_default_mcp_entries(
 
     vec![
         ("weaviate-kg".to_string(), weaviate_entry, weaviate_dropped),
-        ("playwright".to_string(), playwright_entry, playwright_dropped),
+        (
+            "playwright".to_string(),
+            playwright_entry,
+            playwright_dropped,
+        ),
     ]
 }
 
@@ -765,9 +777,7 @@ pub fn register_default_orchestrator_mcps(
                 // Build a tiny config blob mirroring what the populate
                 // step does: top-level command + the full entry under
                 // config_json. is_user_added=false (bundled).
-                let command = entry
-                    .get("command")
-                    .and_then(|v| v.as_str());
+                let command = entry.get("command").and_then(|v| v.as_str());
                 // v0.2.91 WP-E item 3: goes through the SHARED
                 // default-disabled helper, not the raw UPSERT.
                 //
@@ -1092,12 +1102,7 @@ pub fn rewrite_stale_orchestrator_mcps(
     }
 
     if accept_bundled {
-        let reg = register_default_orchestrator_mcps(
-            install_root,
-            ports,
-            Some(&claude_json),
-            db,
-        )?;
+        let reg = register_default_orchestrator_mcps(install_root, ports, Some(&claude_json), db)?;
         report.registration = Some(reg);
     }
     Ok(report)
@@ -1134,17 +1139,19 @@ mod tests {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let _g = vct_launcher_core::test_env::state_dir_guard_with(&[
             ("WEAVIATE_PORT", Some("19999")),
-            ("OLLAMA_PORT", Some("19998")),
+            ("LOCAL_MODELS_PORT", Some("19998")),
+            ("OLLAMA_PORT", Some("19996")),
             ("CODE_EMBED_PORT", Some("19997")),
             ("WEAVIATE_GRPC_PORT", Some("50999")),
         ]);
         let db = vct_launcher_core::db::Db::open().unwrap();
         db.app_state_set("weaviate.port_override", "18083").unwrap();
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 18081);
+        let mut row =
+            ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 18081);
         row.grpc_port = Some(50061);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "gpu.lan",
             21435,
@@ -1154,7 +1161,10 @@ mod tests {
         assert_eq!(ports.weaviate_port, 18081);
         assert_eq!(ports.grpc_port, 50061);
         assert_eq!(ports.ollama_port, 21435);
-        assert_eq!(ports.ollama_url, "http://gpu.lan:21435", "the row's host reaches the entry");
+        assert_eq!(
+            ports.ollama_url, "http://gpu.lan:21435",
+            "the row's host reaches the entry"
+        );
         // No code_embed row on this harness state dir: the sentinel.
         assert_eq!(ports.code_embed_url, "http://127.0.0.1:9");
     }
@@ -1169,8 +1179,16 @@ mod tests {
         ports.ollama_url = "http://gpu.lan:11434".into();
         ports.grpc_port = 50061;
         let entries = build_default_mcp_entries(root.path(), &py, ports);
-        let weaviate = &entries.iter().find(|(n, _, _)| n == "weaviate-kg").unwrap().1;
-        assert_eq!(weaviate["env"]["OLLAMA_URL"], "http://gpu.lan:11434");
+        let weaviate = &entries
+            .iter()
+            .find(|(n, _, _)| n == "weaviate-kg")
+            .unwrap()
+            .1;
+        assert_eq!(weaviate["env"]["LOCAL_MODELS_URL"], "http://gpu.lan:11434");
+        assert!(
+            weaviate["env"].get("OLLAMA_URL").is_none(),
+            "the pre-v0.2.111 name is not written"
+        );
         assert_eq!(weaviate["env"]["GRPC_PORT"], "50061");
     }
 
@@ -1182,8 +1200,8 @@ mod tests {
         use vct_launcher_core::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/mcp_registration_url_parity.json");
-        let text = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
         let table: serde_json::Value = serde_json::from_str(&text).expect("table parses");
         let cases = table["cases"].as_array().expect("cases");
         assert!(!cases.is_empty());
@@ -1195,15 +1213,22 @@ mod tests {
             let mut row = ServiceEndpointRow::new(
                 svc,
                 mode,
-                v.get("host").and_then(|h| h.as_str()).unwrap_or("localhost"),
+                v.get("host")
+                    .and_then(|h| h.as_str())
+                    .unwrap_or("localhost"),
                 v["port"].as_u64().unwrap() as u16,
             );
             if let Some(sc) = v.get("scheme").and_then(|s| s.as_str()) {
                 row.scheme = sc.to_string();
             }
-            row.grpc_port = v.get("grpc_port").and_then(|g| g.as_u64()).map(|g| g as u16);
-            row.container_name =
-                v.get("container_name").and_then(|c| c.as_str()).map(String::from);
+            row.grpc_port = v
+                .get("grpc_port")
+                .and_then(|g| g.as_u64())
+                .map(|g| g as u16);
+            row.container_name = v
+                .get("container_name")
+                .and_then(|c| c.as_str())
+                .map(String::from);
             Some(row)
         };
         let root = tempfile::tempdir().unwrap();
@@ -1212,11 +1237,15 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let rows = &case["rows"];
             let w = row_of("weaviate", &rows["weaviate"]);
-            let o = row_of("ollama", &rows["ollama"]);
+            let o = row_of("local_models", &rows["local_models"]);
             let c = row_of("code_embed", &rows["code_embed"]);
             let ports = service_ports_from_rows(w.as_ref(), o.as_ref(), c.as_ref());
             let entries = build_default_mcp_entries(root.path(), &py, ports);
-            let env = &entries.iter().find(|(n, _, _)| n == "weaviate-kg").unwrap().1["env"];
+            let env = &entries
+                .iter()
+                .find(|(n, _, _)| n == "weaviate-kg")
+                .unwrap()
+                .1["env"];
             for (key, want) in case["expect_weaviate_kg_env"].as_object().unwrap() {
                 assert_eq!(&env[key.as_str()], want, "{name}: {key}");
             }
@@ -1344,7 +1373,7 @@ mod tests {
         // Negative cases — these are NOT secrets and must pass through.
         for k in [
             "WEAVIATE_URL",
-            "OLLAMA_URL",
+            "LOCAL_MODELS_URL",
             "PYTHONPATH",
             "KG_COLLECTION",
             "KG_BASE_DIR",
@@ -1366,6 +1395,8 @@ mod tests {
     fn filter_env_drops_secrets_and_unallowlisted() {
         let mut input = serde_json::Map::new();
         input.insert("WEAVIATE_URL".into(), "http://localhost:8081".into());
+        input.insert("LOCAL_MODELS_URL".into(), "http://localhost:11435".into());
+        // The pre-v0.2.111 name is no longer machine-global: dropped.
         input.insert("OLLAMA_URL".into(), "http://localhost:11435".into());
         input.insert("GITHUB_TOKEN".into(), "ghp_super_secret".into());
         input.insert("OPENAI_API_KEY".into(), "sk-xyz".into());
@@ -1376,16 +1407,38 @@ mod tests {
         let (safe, dropped) = filter_env_for_global_json(&input);
 
         // Allowlisted keys are kept.
-        assert_eq!(safe.get("WEAVIATE_URL").and_then(|v| v.as_str()), Some("http://localhost:8081"));
-        assert_eq!(safe.get("OLLAMA_URL").and_then(|v| v.as_str()), Some("http://localhost:11435"));
+        assert_eq!(
+            safe.get("WEAVIATE_URL").and_then(|v| v.as_str()),
+            Some("http://localhost:8081")
+        );
+        assert_eq!(
+            safe.get("LOCAL_MODELS_URL").and_then(|v| v.as_str()),
+            Some("http://localhost:11435")
+        );
+        assert!(
+            safe.get("OLLAMA_URL").is_none(),
+            "OLLAMA_URL is not on the global allowlist"
+        );
         // Secrets are dropped.
-        assert!(safe.get("GITHUB_TOKEN").is_none(), "GITHUB_TOKEN must NOT survive the filter");
-        assert!(safe.get("OPENAI_API_KEY").is_none(), "OPENAI_API_KEY must NOT survive the filter");
+        assert!(
+            safe.get("GITHUB_TOKEN").is_none(),
+            "GITHUB_TOKEN must NOT survive the filter"
+        );
+        assert!(
+            safe.get("OPENAI_API_KEY").is_none(),
+            "OPENAI_API_KEY must NOT survive the filter"
+        );
         assert!(dropped.contains(&"GITHUB_TOKEN".to_string()));
         assert!(dropped.contains(&"OPENAI_API_KEY".to_string()));
         // Per-project non-secret keys are also dropped from the global file.
-        assert!(safe.get("KG_COLLECTION").is_none(), "KG_COLLECTION belongs in .claude/settings.json env");
-        assert!(safe.get("PROJECT_NAME").is_none(), "PROJECT_NAME belongs in .claude/settings.json env");
+        assert!(
+            safe.get("KG_COLLECTION").is_none(),
+            "KG_COLLECTION belongs in .claude/settings.json env"
+        );
+        assert!(
+            safe.get("PROJECT_NAME").is_none(),
+            "PROJECT_NAME belongs in .claude/settings.json env"
+        );
         assert!(dropped.contains(&"KG_COLLECTION".to_string()));
         assert!(dropped.contains(&"PROJECT_NAME".to_string()));
     }
@@ -1427,7 +1480,10 @@ mod tests {
             weaviate["env"].get("KG_COLLECTION").is_none(),
             "KG_COLLECTION must NOT be written to ~/.claude.json — per-project keys belong in .claude/settings.json env"
         );
-        assert!(weaviate["env"].get("GITHUB_TOKEN").is_none(), "secrets MUST be absent");
+        assert!(
+            weaviate["env"].get("GITHUB_TOKEN").is_none(),
+            "secrets MUST be absent"
+        );
 
         // ── playwright shape (F-1, v0.2.73; pinned v0.2.102 W6-Z4) ───
         // `npx -y @playwright/mcp@<pin> --browser chromium` from the
@@ -1443,8 +1499,14 @@ mod tests {
         let playwright_args = playwright["args"].as_array().unwrap();
         assert_eq!(playwright_args.len(), 4);
         assert_eq!(playwright_args[0], "-y");
-        assert_eq!(playwright_args[1], format!("@playwright/mcp@{}", pin.version).as_str());
-        assert_ne!(playwright_args[1], "@playwright/mcp@latest", "never a floating tag");
+        assert_eq!(
+            playwright_args[1],
+            format!("@playwright/mcp@{}", pin.version).as_str()
+        );
+        assert_ne!(
+            playwright_args[1], "@playwright/mcp@latest",
+            "never a floating tag"
+        );
         assert_eq!(playwright_args[2], "--browser");
         assert_eq!(playwright_args[3], "chromium");
         assert!(
@@ -1514,8 +1576,10 @@ mod tests {
         );
 
         let rows = db.list_project_mcp_servers(&pid).unwrap();
-        let by_name: std::collections::HashMap<&str, bool> =
-            rows.iter().map(|r| (r.mcp_name.as_str(), r.enabled)).collect();
+        let by_name: std::collections::HashMap<&str, bool> = rows
+            .iter()
+            .map(|r| (r.mcp_name.as_str(), r.enabled))
+            .collect();
         assert_eq!(by_name.len(), DEFAULT_MCP_ENTRY_NAMES.len());
         for name in vct_launcher_core::db::project_mcp_servers::BUNDLED_MCP_DEFAULT_DISABLED {
             assert_eq!(
@@ -1575,13 +1639,24 @@ mod tests {
         .unwrap();
         let target = tmp_target();
 
-        register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), Some(&db))
-            .unwrap();
+        register_default_orchestrator_mcps(
+            &root,
+            ServicePorts::default(),
+            Some(&target),
+            Some(&db),
+        )
+        .unwrap();
         // The user silences playwright for this project via the launcher.
-        db.set_project_mcp_server_enabled(&pid, "playwright", false).unwrap();
-
-        register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), Some(&db))
+        db.set_project_mcp_server_enabled(&pid, "playwright", false)
             .unwrap();
+
+        register_default_orchestrator_mcps(
+            &root,
+            ServicePorts::default(),
+            Some(&target),
+            Some(&db),
+        )
+        .unwrap();
 
         let rows = db.list_project_mcp_servers(&pid).unwrap();
         let playwright = rows.iter().find(|r| r.mcp_name == "playwright").unwrap();
@@ -1698,10 +1773,9 @@ mod tests {
 
         // playwright routes through the same helper (no venv use, but
         // one home for entry composition).
-        let (pw, _) =
-            default_entry_for_bundled_mcp(&root, "playwright", ServicePorts::default())
-                .expect("no error")
-                .expect("playwright is bundled");
+        let (pw, _) = default_entry_for_bundled_mcp(&root, "playwright", ServicePorts::default())
+            .expect("no error")
+            .expect("playwright is bundled");
         assert_eq!(pw["command"], "npx");
 
         fs::remove_dir_all(&root).ok();
@@ -1751,7 +1825,11 @@ mod tests {
         )
         .expect("register_default_orchestrator_mcps");
 
-        assert!(report.all_succeeded(), "report.outcomes: {:?}", report.outcomes);
+        assert!(
+            report.all_succeeded(),
+            "report.outcomes: {:?}",
+            report.outcomes
+        );
         // v0.2.101: the builder registers exactly weaviate-kg + playwright.
         // `search` (module deleted) and the diagram wrappers (registration
         // retired) are no longer written; the ollama MCP was dropped in v0.2.11.
@@ -1833,11 +1911,17 @@ mod tests {
         )
         .unwrap();
 
-        let report = register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), None)
-            .expect("register_default_orchestrator_mcps");
-        assert!(report.all_succeeded(), "report.outcomes: {:?}", report.outcomes);
+        let report =
+            register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), None)
+                .expect("register_default_orchestrator_mcps");
+        assert!(
+            report.all_succeeded(),
+            "report.outcomes: {:?}",
+            report.outcomes
+        );
 
-        let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert_eq!(
             json["mcpServers"]["playwright"]["args"],
             serde_json::json!(["-y", "@playwright/mcp@0.0.77", "--browser", "chromium"])
@@ -1856,13 +1940,9 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         let target = tmp_target();
-        let err = register_default_orchestrator_mcps(
-            &root,
-            ServicePorts::default(),
-            Some(&target),
-            None,
-        )
-        .unwrap_err();
+        let err =
+            register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), None)
+                .unwrap_err();
         assert!(
             err.contains("no venv-python"),
             "expected 'no venv-python' in error, got: {}",
@@ -1891,7 +1971,10 @@ mod tests {
         let raw = fs::read_to_string(&target).unwrap();
         let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
         // User's pre-existing MCP must survive.
-        assert_eq!(json["mcpServers"]["my-user-mcp"]["command"], "/usr/bin/my-mcp");
+        assert_eq!(
+            json["mcpServers"]["my-user-mcp"]["command"],
+            "/usr/bin/my-mcp"
+        );
         // User's pre-existing top-level key must survive.
         assert_eq!(json["permissions"]["allow"][0], "Read");
         // Orchestrator MCPs were added.
@@ -1981,8 +2064,7 @@ mod tests {
             "third-party MCP entry must survive a VCO defaults write byte-for-byte"
         );
         assert_eq!(
-            json["mcpServers"]["jira"]["env"]["JIRA_API_TOKEN"],
-            "super-secret-do-not-touch",
+            json["mcpServers"]["jira"]["env"]["JIRA_API_TOKEN"], "super-secret-do-not-touch",
             "VCO must NOT strip secret-shaped env keys from entries it does not own"
         );
         // And VCO's own entries were still added alongside.
@@ -2124,8 +2206,14 @@ mod tests {
             serde_json::json!(["playwright", "weaviate-kg"]),
         );
         // Other project + unrelated top-level keys are byte-identical.
-        assert_eq!(json["projects"][other]["disabledMcpServers"], serde_json::json!(["keep"]));
-        assert_eq!(json["projects"][other]["history"], serde_json::json!([1, 2, 3]));
+        assert_eq!(
+            json["projects"][other]["disabledMcpServers"],
+            serde_json::json!(["keep"])
+        );
+        assert_eq!(
+            json["projects"][other]["history"],
+            serde_json::json!([1, 2, 3])
+        );
         assert_eq!(json["mcpServers"]["weaviate-kg"]["command"], "x");
         assert_eq!(json["numStartups"], 7);
 
@@ -2236,17 +2324,32 @@ mod tests {
         let target = tmp_target();
         let folder = std::env::temp_dir().join("vct-proj-remove-mcps");
         fs::create_dir_all(&folder).unwrap();
-        set_project_disabled_mcps(&target, &folder, &["playwright".into(), "users-own".into()]).unwrap();
-        let gone = remove_project_disabled_mcps(&target, &folder, &["playwright".to_string()]).unwrap();
+        set_project_disabled_mcps(&target, &folder, &["playwright".into(), "users-own".into()])
+            .unwrap();
+        let gone =
+            remove_project_disabled_mcps(&target, &folder, &["playwright".to_string()]).unwrap();
         assert_eq!(gone, vec!["playwright".to_string()]);
-        let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-        assert_eq!(project_entry(&json, &folder).unwrap()["disabledMcpServers"], serde_json::json!(["users-own"]));
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(
+            project_entry(&json, &folder).unwrap()["disabledMcpServers"],
+            serde_json::json!(["users-own"])
+        );
 
-        let gone = remove_project_disabled_mcps(&target, &folder, &["users-own".to_string()]).unwrap();
+        let gone =
+            remove_project_disabled_mcps(&target, &folder, &["users-own".to_string()]).unwrap();
         assert_eq!(gone, vec!["users-own".to_string()]);
-        let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-        assert!(project_entry(&json, &folder).unwrap().get("disabledMcpServers").is_none());
-        assert!(remove_project_disabled_mcps(&target, &folder, &["x".to_string()]).unwrap().is_empty());
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert!(project_entry(&json, &folder)
+            .unwrap()
+            .get("disabledMcpServers")
+            .is_none());
+        assert!(
+            remove_project_disabled_mcps(&target, &folder, &["x".to_string()])
+                .unwrap()
+                .is_empty()
+        );
         fs::remove_file(&target).ok();
         fs::remove_dir_all(&folder).ok();
     }
@@ -2274,7 +2377,8 @@ mod tests {
         fs::write(&target, serde_json::to_string(&json).unwrap()).unwrap();
         drop(held);
         assert_eq!(worker.join().unwrap(), vec!["playwright".to_string()]);
-        let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert_eq!(
             project_entry(&json, &folder).unwrap()["disabledMcpServers"],
             serde_json::json!(["added-meanwhile"])
@@ -2293,10 +2397,9 @@ mod tests {
 
         set_project_disabled_mcps(&target, &folder, &[]).unwrap();
 
-        let json: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(&target).unwrap_or_else(|_| "{}".to_string()),
-        )
-        .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap_or_else(|_| "{}".to_string()))
+                .unwrap();
         assert!(
             json.get("projects").is_none(),
             "no `projects` container may be created for an empty no-op: {}",
@@ -2354,7 +2457,10 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert!(json["mcpServers"].get("search").is_none(), "{}", json);
         // Unrelated keys survive; the defaults are still registered.
-        assert_eq!(json["mcpServers"]["my-user-mcp"]["command"], "/usr/bin/my-mcp");
+        assert_eq!(
+            json["mcpServers"]["my-user-mcp"]["command"],
+            "/usr/bin/my-mcp"
+        );
         assert_eq!(json["numStartups"], 5);
         assert!(json["mcpServers"]["weaviate-kg"].is_object());
 
@@ -2452,7 +2558,11 @@ mod tests {
         let report =
             register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), None)
                 .unwrap();
-        assert!(report.removed_deprecated.is_empty(), "{:?}", report.removed_deprecated);
+        assert!(
+            report.removed_deprecated.is_empty(),
+            "{:?}",
+            report.removed_deprecated
+        );
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert!(json["mcpServers"]["mermaid"].is_object());
@@ -2480,7 +2590,11 @@ mod tests {
         let report =
             register_default_orchestrator_mcps(&root, ServicePorts::default(), Some(&target), None)
                 .unwrap();
-        assert!(report.removed_deprecated.is_empty(), "{:?}", report.removed_deprecated);
+        assert!(
+            report.removed_deprecated.is_empty(),
+            "{:?}",
+            report.removed_deprecated
+        );
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert!(json["mcpServers"]["search"].is_object());

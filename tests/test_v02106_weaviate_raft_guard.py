@@ -561,7 +561,7 @@ def test_service_adoption_refuses_weaviate_and_still_adopts_the_rest(monkeypatch
     world = t296.World(tmp_path)
     result, _lines = world.adopt()
     assert result.refused.get("weaviate") == "test refusal"
-    assert result.adopted == ["ollama", "code_embed"]
+    assert result.adopted == ["local_models", "code_embed"]
     assert [e.condition_id for e in result.entries] == [rg.CID_UPGRADE_REFUSED]
     assert seen and seen[0]["ref"] and seen[0]["live_state"] == "present"
     assert seen[0]["target_image"] == "cr.weaviate.io/semitechnologies/weaviate:1.27.0"

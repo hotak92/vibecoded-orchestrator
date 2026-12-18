@@ -97,12 +97,10 @@ function Initialize-VcoRoute {
     $script:VcoRouteHooksDir = $HooksDir
     $script:VcoRouteProjectRoot = $ProjectRoot
     $knowledgeRoot = Join-Path $ProjectRoot "knowledge"
-    $docsDir = Join-Path $ProjectRoot "docs"
     # D-9 (v0.2.73): match on the directory WITH a trailing separator so
     # sibling dirs (knowledge_base/, docs-archive/) don't sync into the KG /
     # development collections. StartsWith on the bare root matched them.
     $script:VcoRouteKnowledgeSep = $knowledgeRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-    $script:VcoRouteDocsSep = $docsDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
     # Resolve project_id once for the access checks below. Same env-then-
     # .claude/env fallback and the SAME line rule as the bash sibling
@@ -530,6 +528,62 @@ function Test-VcoRouteReminderWanted {
     return (Test-VcoPathUnderRoot -Root $script:VcoRouteProjectRoot -Path $Path)
 }
 
+# Get-VcoRouteDocKind <Path>  (v0.2.111, context-index lane)
+# The doc_kind (doc / document / context) of a file the Development
+# collection indexes, "" for any other path, $null when the table
+# _lib/dev-doc-roots.txt is missing. The table is rendered from
+# vco_lib.dev_doc_index (the sync's own rule). MUST MATCH
+# vco_lib.dev_doc_index.classify_rel and _vco_route_doc_kind in
+# route-touched-path.sh (tests/test_v02111_context_index.py runs all three):
+# project-relative POSIX path with a `<folder>/` prefix (an override env var
+# named in the table renames the folder; an absolute value is matched
+# against the absolute path), a listed extension (case-insensitive), and an
+# exclude glob (`*` crosses `/`, case counts: -clike) wins.
+function Get-VcoRouteDocKind {
+    param([string]$Path)
+    $table = Join-Path (Join-Path $script:VcoRouteHooksDir '_lib') 'dev-doc-roots.txt'
+    if (-not (Test-Path -LiteralPath $table)) { return $null }
+    $root = $script:VcoRouteProjectRoot.TrimEnd('\', '/')
+    $abs = $Path.Replace('\', '/')
+    $rootFwd = $root.Replace('\', '/')
+    $rel = ""
+    # The project-root prefix is compared the way the filesystem compares
+    # names: case-insensitively on Windows (`c:\proj` and `C:\Proj` are one
+    # folder; `vco_lib.dev_doc_index.project_rel` agrees there), exactly on
+    # every other OS. Same rule as Find-VcoProjectRoot (_lib/project-root.ps1).
+    # The folder / exclude matching below stays case-exact (the table's rule).
+    $rootCmp = if ($IsWindows -or $env:OS -eq 'Windows_NT') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if ($abs.StartsWith($rootFwd + '/', $rootCmp)) {
+        $rel = $abs.Substring($rootFwd.Length + 1)
+    }
+    $leaf = $abs.Substring($abs.LastIndexOf('/') + 1)
+    if ($leaf.LastIndexOf('.') -lt 0) { return "" }
+    $ext = $leaf.Substring($leaf.LastIndexOf('.')).ToLowerInvariant()
+    $kind = ""
+    $excludes = @()
+    try { $lines = Get-Content -LiteralPath $table -ErrorAction Stop } catch { return $null }
+    foreach ($raw in $lines) {
+        $f = $raw.TrimEnd("`r").Split("`t")
+        if ($f[0] -eq 'exclude' -and $f.Count -ge 2) { $excludes += $f[1]; continue }
+        if ($f[0] -ne 'root' -or $f.Count -lt 5 -or $kind) { continue }
+        $folder = $f[1]
+        if ($f[4] -and $f[4] -ne '-') {
+            $override = [Environment]::GetEnvironmentVariable($f[4])
+            if ($override) { $folder = $override.Replace('\', '/').TrimEnd('/') }
+        }
+        $isAbs = $folder.StartsWith('/') -or ($folder -match '^[A-Za-z]:/')
+        $subject = if ($isAbs) { $abs } else { $rel }
+        if (-not $subject) { continue }
+        if (-not $subject.StartsWith($folder + '/', [StringComparison]::Ordinal)) { continue }
+        if ((',' + $f[3] + ',').Contains(',' + $ext + ',')) { $kind = $f[2] } else { return "" }
+    }
+    if (-not $kind) { return "" }
+    foreach ($pattern in $excludes) {
+        if ($rel -clike $pattern) { return "" }
+    }
+    return $kind
+}
+
 # Invoke-VcoRouteTouchedPath: the whole routing decision for ONE file.
 # Idempotent per file per debounce window; safe to call in a loop.
 function Invoke-VcoRouteTouchedPath {
@@ -542,7 +596,6 @@ function Invoke-VcoRouteTouchedPath {
     $PsExe = $script:VcoRoutePsExe
     $VctProjectId = $script:VcoRouteProjectId
     $KnowledgeRootSep = $script:VcoRouteKnowledgeSep
-    $DocsDirSep = $script:VcoRouteDocsSep
 
     # 1. Knowledge graph auto-sync (background side-effect).
     # D-9: require the trailing separator so knowledge_base/ etc. don't match.
@@ -665,9 +718,19 @@ try {
     # v0.2.46 post-adversarial: the shared resolver (dot-sourced once by
     # Initialize-VcoRoute) instead of the inline VCT_INSTALL_ROOT-or-ProjectRoot
     # fallback, which pointed at the USER's venv (no vco_lib + weaviate-client).
-    if ($Path.StartsWith($DocsDirSep, [StringComparison]::OrdinalIgnoreCase) -and ($Path -like "*.md")) {
+    # v0.2.111: every folder the Development collection indexes (docs/,
+    # documents/ incl. .pdf, .claude/context/ minus VCO's own files) -- the
+    # table _lib/dev-doc-roots.txt decides (Get-VcoRouteDocKind).
+    $docKind = Get-VcoRouteDocKind -Path $Path
+    if ($null -eq $docKind) {
+        if (Get-Command Emit-VcoMissingHookLibNotice -ErrorAction SilentlyContinue) {
+            $missing = Emit-VcoMissingHookLibNotice -HooksDir $ScriptDir `
+                -ProjectRoot $ProjectRoot -SessionId $SessionId -Lib "dev-doc-roots.txt"
+            if ($missing) { Add-VcoRouteNudge $missing }
+        }
+    } elseif ($docKind) {
         # v0.2.49 Phase 8: gate docs sync on access-matrix write permission
-        # against DEVELOPMENT_COLLECTION (the docs/ target).
+        # against DEVELOPMENT_COLLECTION (the docs target).
         # 2026-06-18: debounced (same coalesce semantics + sync-time gate as
         # the knowledge/ branch above).
         # v0.2.97 (promise sweep B1): this branch used to invoke the

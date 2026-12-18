@@ -7,11 +7,11 @@ Reads ``launcher.db`` (default ``~/.vct/launcher.db``, override via
 ``VCT_LAUNCHER_DB_PATH``) and computes the four trainability metrics
 that gate offline training of the RL retrieval reranker:
 
-  1. citation_pair_rate  — retrievals that have a matching answer event
+  1. citation_pair_rate  — retrievals that have a matching citation event
   2. n_emb_presence      — per-node entries with non-empty n_emb
   3. query_emb_presence  — retrieval events with non-empty query_emb
   4. cohort_uniformity   — dominance of the single largest cohort
-                            (project + embedding_model + embed_dim)
+                            (project + embedding_model + embedding_dim)
 
 Each metric is compared against the threshold in
 ``vco_lib.rl_trainability_thresholds``. Emits a PASS/FAIL verdict per
@@ -46,6 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from vco_lib.rl_event_types import CITATION, RETRIEVAL  # noqa: E402
 from vco_lib.rl_trainability_thresholds import (  # noqa: E402
     TRAINABILITY_THRESHOLDS,
 )
@@ -104,22 +105,26 @@ def _compute_metrics(conn: sqlite3.Connection) -> dict[str, float]:
         "cohort_uniformity": 0.0,
     }
 
-    # 1. citation_pair_rate: retrievals with a matching answer event.
+    # 1. citation_pair_rate: retrievals with a matching citation event — the
+    #    label the telemetry writer emits per task (`vco_lib.rl_event_types`;
+    #    until v0.2.111 this looked for an `answer` event no writer emits, so
+    #    every real corpus read 0%). Paired on the indexed `task_id` column the
+    #    hub fills from the writer's envelope, as the trainers pair.
     try:
         row = conn.execute(
             """
             SELECT
-              (SELECT COUNT(*) FROM rl_events WHERE event_type='retrieval') AS retrievals,
+              (SELECT COUNT(*) FROM rl_events WHERE event_type=:retrieval) AS retrievals,
               (SELECT COUNT(*) FROM rl_events r
-                 WHERE r.event_type='retrieval'
+                 WHERE r.event_type=:retrieval
                    AND EXISTS (
-                     SELECT 1 FROM rl_events a
-                       WHERE a.event_type='answer'
-                         AND json_extract(a.payload_json, '$.task_id')
-                             = json_extract(r.payload_json, '$.task_id')
+                     SELECT 1 FROM rl_events c
+                       WHERE c.event_type=:citation
+                         AND c.task_id = r.task_id
                    )
               ) AS paired
-            """
+            """,
+            {"retrieval": RETRIEVAL, "citation": CITATION},
         ).fetchone()
         retrievals = (row["retrievals"] or 0) if row else 0
         paired = (row["paired"] or 0) if row else 0
@@ -149,9 +154,10 @@ def _compute_metrics(conn: sqlite3.Connection) -> dict[str, float]:
               COUNT(*) AS total
             FROM rl_events,
                  json_each(json_extract(payload_json, '$.nodes')) AS node
-            WHERE event_type='retrieval'
+            WHERE event_type=?
               AND json_type(payload_json, '$.nodes') = 'array'
-            """
+            """,
+            (RETRIEVAL,),
         ).fetchone()
         total = (row["total"] or 0) if row else 0
         with_emb = (row["with_emb"] or 0) if row else 0
@@ -169,8 +175,9 @@ def _compute_metrics(conn: sqlite3.Connection) -> dict[str, float]:
                        THEN 1 ELSE 0 END) AS with_emb,
               COUNT(*) AS total
             FROM rl_events
-            WHERE event_type='retrieval'
-            """
+            WHERE event_type=?
+            """,
+            (RETRIEVAL,),
         ).fetchone()
         total = (row["total"] or 0) if row else 0
         with_emb = (row["with_emb"] or 0) if row else 0
@@ -180,19 +187,27 @@ def _compute_metrics(conn: sqlite3.Connection) -> dict[str, float]:
         pass
 
     # 4. cohort_uniformity: dominance of the largest cohort.
+    # The cohort is read from the columns the hub fills from the writer's
+    # envelope (``Db::insert_rl_event`` in rl_events.rs, schema in migration
+    # 025): ``project_id`` (``project_name`` for a free-tier row the launcher
+    # never registered), ``embedding_model`` and ``embedding_dim`` (the length
+    # of the stored query vector). Until v0.2.111 this read ``$.project_name``
+    # and ``$.embed_dim`` out of payload_json — keys no writer emits — so the
+    # metric silently collapsed to "share of the largest embedding model".
     try:
         rows = conn.execute(
             """
             SELECT
-              json_extract(payload_json, '$.project_name')        AS project,
-              json_extract(payload_json, '$.embedding_model')     AS model,
-              json_extract(payload_json, '$.embed_dim')           AS dim,
+              COALESCE(project_id, project_name) AS project,
+              embedding_model                    AS model,
+              embedding_dim                      AS dim,
               COUNT(*) AS n
             FROM rl_events
-            WHERE event_type='retrieval'
+            WHERE event_type=?
             GROUP BY project, model, dim
             ORDER BY n DESC
-            """
+            """,
+            (RETRIEVAL,),
         ).fetchall()
         total = sum(r["n"] for r in rows) if rows else 0
         if total > 0 and rows:

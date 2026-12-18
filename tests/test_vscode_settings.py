@@ -84,7 +84,8 @@ def test_point_panel_never_writes_tier_slots(settings_file: Path):
 
     block = env_block(settings_file)
     for key in vs.SLOT_OVERRIDE_KEYS:
-        assert key not in block, f"{key} must never be written by VCO"
+        slot_key_leaked = key in block
+        assert not slot_key_leaked, f"{key} must never be written by VCO"
     assert set(result["keys_written"]) == set(vs.ROUTING_KEYS)
 
 
@@ -97,12 +98,14 @@ def test_point_panel_writes_exactly_the_four_routing_keys(settings_file: Path):
     assert block["ANTHROPIC_API_KEY"] == ""
     assert block["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
     # ANTHROPIC_MODEL is NOT among them: no model was picked.
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
 
 
 def test_model_written_only_when_explicitly_picked(settings_file: Path):
     vs.point_at_gateway(settings_file, base_url=BASE_URL, token=TOKEN)
-    assert vs.MODEL_KEY not in env_block(settings_file)
+    model_key_leaked = vs.MODEL_KEY in env_block(settings_file)
+    assert not model_key_leaked
 
     vs.point_at_gateway(
         settings_file, base_url=BASE_URL, token=TOKEN, model="claude-opus-5",
@@ -126,7 +129,8 @@ def test_a_vendor_model_is_never_written_as_the_default(settings_file: Path):
         settings_file, base_url=BASE_URL, token=TOKEN, model="claude-gw/glm-5.3",
     )
     block = env_block(settings_file)
-    assert vs.MODEL_KEY not in block, "a vendor id must never become the Default"
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked, "a vendor id must never become the Default"
     assert block["ANTHROPIC_BASE_URL"] == BASE_URL, "the rest of the write proceeds"
     assert result["ok"] and result["status"] == "written"
     assert vs.MODEL_KEY not in result["keys_written"]
@@ -146,7 +150,8 @@ def test_a_namespaced_claude_id_is_not_first_party_either(settings_file: Path):
     result = vs.point_at_gateway(
         settings_file, base_url=BASE_URL, token=TOKEN, model="claude-gw/claude-opus-5",
     )
-    assert vs.MODEL_KEY not in env_block(settings_file)
+    model_key_leaked = vs.MODEL_KEY in env_block(settings_file)
+    assert not model_key_leaked
     assert result["refusal_reason"]
 
 
@@ -270,7 +275,8 @@ def test_clear_default_removes_only_the_model_key(settings_file: Path):
     assert result["keys_removed"] == [vs.MODEL_KEY]
     assert result["cleared_value"] == "claude-opus-5[1m]"
     block = env_block(settings_file)
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
     assert set(vs.ROUTING_KEYS) <= set(block), "routing keys are not its business"
     assert block["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "claude-gw/glm-5.3-flash", (
         "a slot override is the user's per-tier choice, not the restart fallback"
@@ -405,7 +411,8 @@ def test_slot_overrides_removed_only_when_asked(settings_file: Path):
     )
     block = env_block(settings_file)
     for key in vs.SLOT_OVERRIDE_KEYS:
-        assert key not in block
+        slot_key_leaked = key in block
+        assert not slot_key_leaked
     assert result["keys_removed"] == [
         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         "CLAUDE_CODE_SUBAGENT_MODEL",
@@ -1105,7 +1112,8 @@ def test_cli_point_with_a_vendor_model_exits_nonzero_with_the_reason(
     assert payload["ok"] is True and payload["status"] == "written"
     assert "claude-gw/glm-5.3" in payload["refusal_reason"]
     block = env_block(settings_file)
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
     assert block["ANTHROPIC_BASE_URL"] == BASE_URL
 
 
@@ -1140,7 +1148,8 @@ def test_cli_clear_default_emits_only_json(settings_file: Path, capsys, monkeypa
     payload = json.loads(capsys.readouterr().out)
     assert payload["action"] == "clear_default_model"
     assert payload["keys_removed"] == [vs.MODEL_KEY]
-    assert vs.MODEL_KEY not in env_block(settings_file)
+    model_key_leaked = vs.MODEL_KEY in env_block(settings_file)
+    assert not model_key_leaked
 
 
 # ---------------------------------------------------------------------------

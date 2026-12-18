@@ -87,10 +87,15 @@ fn bind_port(launcher_db: &vct_launcher_core::db::Db) -> u16 {
     let setting = launcher_db
         .get_global_setting(HUB_MODULE_ID, HUB_PORT_KEY)
         .unwrap_or_else(|e| {
-            tracing::warn!("[vct-hub] cannot read the hub port setting ({e}); treating it as unset");
+            tracing::warn!(
+                "[vct-hub] cannot read the hub port setting ({e}); treating it as unset"
+            );
             None
         });
-    resolve_bind_port(std::env::var(HUB_PORT_KEY).ok().as_deref(), setting.as_ref())
+    resolve_bind_port(
+        std::env::var(HUB_PORT_KEY).ok().as_deref(),
+        setting.as_ref(),
+    )
 }
 
 /// Start the Hub API server on a background task.
@@ -111,13 +116,22 @@ pub async fn start_hub_server() -> Result<u16, String> {
     let vct_root = vct_launcher_core::paths::vct_root_dir();
     let sync = vct_launcher_core::bundled_manifests::sync_bundled_manifests(&vct_root);
     if !sync.written.is_empty() {
-        tracing::info!("[vct-hub] bundled manifests refreshed: {}", sync.written.join(", "));
+        tracing::info!(
+            "[vct-hub] bundled manifests refreshed: {}",
+            sync.written.join(", ")
+        );
     }
     if !sync.reaped.is_empty() {
-        tracing::info!("[vct-hub] removed orphaned bundled-manifest temp files: {}", sync.reaped.join(", "));
+        tracing::info!(
+            "[vct-hub] removed orphaned bundled-manifest temp files: {}",
+            sync.reaped.join(", ")
+        );
     }
     if let Some(warning) = sync.warning() {
-        tracing::warn!("[vct-hub] could not materialize bundled manifests: {}", warning);
+        tracing::warn!(
+            "[vct-hub] could not materialize bundled manifests: {}",
+            warning
+        );
     }
 
     // Open a second connection to launcher.db for the module/project routes.
@@ -178,10 +192,9 @@ pub async fn start_hub_server() -> Result<u16, String> {
     // axum::serve below is what starts accepting). If either step fails
     // we refuse to start the server: serving secrets without auth would
     // be strictly worse than the launcher being temporarily down.
-    let auth_token = auth::generate_token()
-        .map_err(|e| format!("Failed to generate hub auth token: {}", e))?;
-    auth::write_token_file(&auth_token)
-        .map_err(|e| format!("Failed to write hub.token: {}", e))?;
+    let auth_token =
+        auth::generate_token().map_err(|e| format!("Failed to generate hub auth token: {}", e))?;
+    auth::write_token_file(&auth_token).map_err(|e| format!("Failed to write hub.token: {}", e))?;
     let auth_state = auth::AuthState::new(auth_token);
 
     // v0.2.76 Part 4 — per-project resolver tokens. Minted AFTER the
@@ -237,11 +250,14 @@ pub async fn start_hub_server() -> Result<u16, String> {
     //     serving logic. The `Extension` carries `AuthState` into
     //     the middleware closure.
     // v0.2.106: one tracker for the unloader task and its routes.
-    let ollama_lifetime_api =
-        super::ollama_lifetime::OllamaLifetimeApi::new(launcher_state.clone());
+    let local_models_lifetime_api =
+        super::local_models_lifetime::OllamaLifetimeApi::new(launcher_state.clone());
     let routes = axum::Router::new()
         .nest("/api/v1", api::router(database))
-        .nest("/api/v1", modules_api::router().with_state(launcher_state.clone()))
+        .nest(
+            "/api/v1",
+            modules_api::router().with_state(launcher_state.clone()),
+        )
         .nest(
             "/api/v1",
             project_state_api::router().with_state(launcher_state.clone()),
@@ -302,7 +318,7 @@ pub async fn start_hub_server() -> Result<u16, String> {
         // same tracker feeds the unloader task spawned below.
         .nest(
             "/api/v1",
-            super::ollama_lifetime::router().with_state(ollama_lifetime_api.clone()),
+            super::local_models_lifetime::router().with_state(local_models_lifetime_api.clone()),
         )
         // v0.2.31: module-owned DB rows. Uses its OWN bearer-scope
         // middleware (require_module_scope) — token is the per-(module,
@@ -421,7 +437,7 @@ pub async fn start_hub_server() -> Result<u16, String> {
 
     // v0.2.62: continuous infra-container watchdog. Distinct from the
     // module supervisor above (paid modules) — this one keeps the shared
-    // infra stack (vco_weaviate / vco_ollama / vco_code_embed) alive when
+    // infra stack (vco_weaviate / vco_local_models / vco_code_embed) alive when
     // a container dies or is stopped mid-session, which previously went
     // unhealed until the launcher was restarted. Self-spawns a detached
     // task (or logs + no-ops when disabled via VCT_HUB_INFRA_WATCHDOG=0),
@@ -441,17 +457,31 @@ pub async fn start_hub_server() -> Result<u16, String> {
     // point rather than a second copy of the start logic.
     gateway_watchdog::spawn_gateway_watchdog(launcher_state.clone());
 
+    // v0.2.111 PN-5: the NATIVE local model server (a `local_models` row with
+    // `backend = 'native'`, Windows / macOS) is a process this hub holds, not
+    // a container — so neither loop above touches it. Mirrors the gateway
+    // child's rules (`child_supervision`): start from `launch.json`, ONE
+    // respawn, then the `local_models_native_unsupervised` deferral; stop
+    // only the child this hub holds. Inactive for a container row.
+    super::local_models_native::spawn_local_models_native(launcher_state.clone());
+
     // v0.2.106 (owner ruling 2026-11-11): the hub is the ONE owner of how
     // long Ollama keeps a model loaded. VCO's callers send a long, bounded
     // keep_alive (the fail-safe when the hub is down); this task unloads a
     // model once no VCO request has used it for the Preferences idle time.
-    super::ollama_lifetime::spawn_ollama_lifetime(ollama_lifetime_api);
+    super::local_models_lifetime::spawn_local_models_lifetime(local_models_lifetime_api);
 
     // v0.2.97 (lane V): poll every active module's `runtime.health_check`
     // (loopback only, bounded, one task per probe) so the module tiles can
     // show up / down / unknown. Results are served on /modules/catalog and
     // /modules/{id}/status. `VCT_HUB_MODULE_HEALTH=0` disables it.
     super::module_health::spawn_module_health_poller(launcher_state.clone());
+
+    // v0.2.111: a running global module container follows the launcher.db
+    // values its manifest env names (`{active_embedding}` — the global
+    // embedding profile the RL reranker must advertise): re-spawned when
+    // they change, checked every minute.
+    super::module_env_follow::spawn_module_env_follow(launcher_state.clone());
 
     // v0.2.103 (owner ruling 2026-10-15): auto-start the container ENGINE
     // this install uses (Docker Desktop / the podman machine or socket)
@@ -678,7 +708,9 @@ fn resolve_hub_bind_ip(db: &vct_launcher_core::db::Db) -> std::net::Ipv4Addr {
 /// a debug build, a wrap to a low port in release, which the hub would then
 /// have written to `hub.port`). Pure.
 fn bind_ladder(base: u16, retries: u16) -> Vec<u16> {
-    (0..=retries).map_while(|offset| base.checked_add(offset)).collect()
+    (0..=retries)
+        .map_while(|offset| base.checked_add(offset))
+        .collect()
 }
 
 async fn try_bind(base_addr: SocketAddr, retries: u16) -> Result<tokio::net::TcpListener, String> {
@@ -695,7 +727,9 @@ async fn try_bind(base_addr: SocketAddr, retries: u16) -> Result<tokio::net::Tcp
         "Cannot bind to ports {}-{}: {}",
         base_addr.port(),
         last,
-        last_err.map(|e| e.to_string()).unwrap_or_else(|| "no port tried".into())
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "no port tried".into())
     ))
 }
 
@@ -762,7 +796,10 @@ mod tests {
 
     #[test]
     fn bind_ladder_never_steps_past_the_last_port() {
-        assert_eq!(bind_ladder(7700, 5), vec![7700, 7701, 7702, 7703, 7704, 7705]);
+        assert_eq!(
+            bind_ladder(7700, 5),
+            vec![7700, 7701, 7702, 7703, 7704, 7705]
+        );
         assert_eq!(bind_ladder(65534, 5), vec![65534, 65535]);
         assert_eq!(bind_ladder(65535, 5), vec![65535]);
     }
@@ -794,19 +831,29 @@ mod tests {
     /// `str::parse::<u16>`, which accepts `+7822` and `0`.
     #[test]
     fn bind_port_env_follows_the_shared_hub_port_table() {
-        let table: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/hub_port_cases.json")).unwrap();
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/hub_port_cases.json"
+        ))
+        .unwrap();
         let setting = serde_json::json!(8800);
         let mut checked = 0;
         for case in table["cases"].as_array().unwrap() {
-            let Some(env) = case["env_port"].as_str() else { continue };
+            let Some(env) = case["env_port"].as_str() else {
+                continue;
+            };
             let name = case["name"].as_str().unwrap();
             // The client ladder used the env pin iff its answer is not what
             // the file alone gives (every row's env and file ports differ).
-            let from_file = case["expect_file"].as_u64().unwrap_or(u64::from(DEFAULT_PORT));
+            let from_file = case["expect_file"]
+                .as_u64()
+                .unwrap_or(u64::from(DEFAULT_PORT));
             let expect = case["expect"].as_u64().unwrap();
             let env_port = (expect != from_file).then_some(expect as u16);
-            assert_eq!(resolve_bind_port(Some(env), None), env_port.unwrap_or(DEFAULT_PORT), "case `{name}`");
+            assert_eq!(
+                resolve_bind_port(Some(env), None),
+                env_port.unwrap_or(DEFAULT_PORT),
+                "case `{name}`"
+            );
             assert_eq!(
                 resolve_bind_port(Some(env), Some(&setting)),
                 env_port.unwrap_or(8800),
@@ -820,9 +867,16 @@ mod tests {
         }
         // A string setting follows the same rule (and the 1024 floor).
         for bad in ["+8800", "8_800", "88 00", "0"] {
-            assert_eq!(resolve_bind_port(None, Some(&serde_json::json!(bad))), DEFAULT_PORT, "{bad:?}");
+            assert_eq!(
+                resolve_bind_port(None, Some(&serde_json::json!(bad))),
+                DEFAULT_PORT,
+                "{bad:?}"
+            );
         }
-        assert_eq!(resolve_bind_port(None, Some(&serde_json::json!(" 8801\n"))), 8801);
+        assert_eq!(
+            resolve_bind_port(None, Some(&serde_json::json!(" 8801\n"))),
+            8801
+        );
     }
 
     #[test]
@@ -845,7 +899,8 @@ mod tests {
     #[test]
     fn bind_port_reads_the_global_row_the_manifest_declares() {
         let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../../../bundled_manifests/vct-hub-api.json")).unwrap();
+            serde_json::from_str(include_str!("../../../bundled_manifests/vct-hub-api.json"))
+                .unwrap();
         assert_eq!(manifest["id"], HUB_MODULE_ID);
         let keys: Vec<&str> = manifest["settings"]
             .as_array()
@@ -853,16 +908,28 @@ mod tests {
             .iter()
             .filter_map(|s| s["key"].as_str())
             .collect();
-        assert_eq!(keys, [HUB_PORT_KEY], "the manifest declares exactly the key the hub reads");
-        assert_eq!(manifest["settings"][0]["default"], serde_json::json!(DEFAULT_PORT));
+        assert_eq!(
+            keys,
+            [HUB_PORT_KEY],
+            "the manifest declares exactly the key the hub reads"
+        );
+        assert_eq!(
+            manifest["settings"][0]["default"],
+            serde_json::json!(DEFAULT_PORT)
+        );
 
         let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
-        assert_eq!(db.get_global_setting(HUB_MODULE_ID, HUB_PORT_KEY).unwrap(), None);
-        db.set_global_setting(HUB_MODULE_ID, HUB_PORT_KEY, &serde_json::json!(8802)).unwrap();
+        assert_eq!(
+            db.get_global_setting(HUB_MODULE_ID, HUB_PORT_KEY).unwrap(),
+            None
+        );
+        db.set_global_setting(HUB_MODULE_ID, HUB_PORT_KEY, &serde_json::json!(8802))
+            .unwrap();
         let setting = db.get_global_setting(HUB_MODULE_ID, HUB_PORT_KEY).unwrap();
         assert_eq!(resolve_bind_port(None, setting.as_ref()), 8802);
         // Rewriting replaces the one global row.
-        db.set_global_setting(HUB_MODULE_ID, HUB_PORT_KEY, &serde_json::json!(8803)).unwrap();
+        db.set_global_setting(HUB_MODULE_ID, HUB_PORT_KEY, &serde_json::json!(8803))
+            .unwrap();
         let setting = db.get_global_setting(HUB_MODULE_ID, HUB_PORT_KEY).unwrap();
         assert_eq!(resolve_bind_port(None, setting.as_ref()), 8803);
     }

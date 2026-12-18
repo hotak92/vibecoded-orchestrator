@@ -52,7 +52,11 @@ fn build_refresh_args(trigger: &str) -> Vec<OsString> {
 
 /// The argv of a status read, after the interpreter's own `-m`.
 fn build_status_args() -> Vec<OsString> {
-    vec!["vco_lib.model_guidance".into(), "status".into(), "--json".into()]
+    vec![
+        "vco_lib.model_guidance".into(),
+        "status".into(),
+        "--json".into(),
+    ]
 }
 
 /// Detached spawn of the refresh with an already-resolved interpreter and
@@ -100,7 +104,8 @@ pub(crate) fn spawn_model_guidance_refresh(db: &Db, trigger: &str) {
     if let Err(e) = spawn_refresh_with(&python, &root, trigger) {
         tracing::warn!(
             "[vct] model-guidance refresh ({}): spawn failed: {}; skipping",
-            trigger, e
+            trigger,
+            e
         );
     }
 }
@@ -128,7 +133,9 @@ mod tests {
     use super::*;
 
     fn arg_strings(args: &[OsString]) -> Vec<String> {
-        args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        args.iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
     }
 
     #[test]
@@ -136,7 +143,13 @@ mod tests {
         let args = arg_strings(&build_refresh_args("secrets"));
         assert_eq!(
             args,
-            vec!["vco_lib.model_guidance", "refresh", "--json", "--trigger", "secrets"]
+            vec![
+                "vco_lib.model_guidance",
+                "refresh",
+                "--json",
+                "--trigger",
+                "secrets"
+            ]
         );
     }
 

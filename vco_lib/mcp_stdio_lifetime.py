@@ -19,7 +19,7 @@ it, both closed here:
 2. **stdin reached EOF but the process did not exit.** The MCP SDK's stdio
    loop returns on EOF, but ``asyncio.run`` then waits for the default
    thread-pool executor, and interpreter shutdown joins its worker threads —
-   a tool call blocked in a slow Weaviate / Ollama request (shipped timeouts
+   a tool call blocked in a slow Weaviate / local model server request (shipped timeouts
    are long by design) kept a disconnected server alive for its whole
    duration. After EOF the server now gives executor work a bounded grace
    (:data:`EXIT_GRACE_SECONDS`), runs the ``atexit`` handlers (telemetry

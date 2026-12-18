@@ -30,10 +30,7 @@ pub struct AppStateGetResult {
 }
 
 #[command]
-pub async fn app_state_get(
-    key: String,
-    db: State<'_, Db>,
-) -> Result<AppStateGetResult, String> {
+pub async fn app_state_get(key: String, db: State<'_, Db>) -> Result<AppStateGetResult, String> {
     let raw = db.app_state_get(&key)?;
     Ok(AppStateGetResult {
         key,
@@ -64,7 +61,9 @@ fn maybe_reproject_after_app_state_write(
     for (name, err) in &report.failed {
         tracing::warn!(
             "[vct] warning: app_state_set({}) env re-projection failed for {}: {}",
-            key, name, err
+            key,
+            name,
+            err
         );
     }
     Some(report)
@@ -89,7 +88,8 @@ async fn reproject_after_app_state_write_blocking(app: tauri::AppHandle, key: St
         tracing::warn!(
             "[vct] warning: app_state_set({}) env re-projection: {} \
              (DB write already committed)",
-            key_for_log, e
+            key_for_log,
+            e
         );
     }
 }
@@ -112,10 +112,7 @@ pub async fn app_state_set(
 /// Boolean convenience. Returns `null` when the row is absent (so the
 /// frontend can apply default behaviour), `true`/`false` otherwise.
 #[command]
-pub async fn app_state_get_bool(
-    key: String,
-    db: State<'_, Db>,
-) -> Result<Option<bool>, String> {
+pub async fn app_state_get_bool(key: String, db: State<'_, Db>) -> Result<Option<bool>, String> {
     db.app_state_get_bool(&key)
 }
 

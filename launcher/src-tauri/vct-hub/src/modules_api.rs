@@ -257,7 +257,10 @@ async fn module_status(
         Ok(None) => error_response(
             StatusCode::NOT_FOUND,
             "module_not_installed",
-            format!("module {} not installed for project {}", module_id, q.project_id),
+            format!(
+                "module {} not installed for project {}",
+                module_id, q.project_id
+            ),
         ),
         Err(e) => db_error_response("get module install", e),
     }
@@ -289,11 +292,10 @@ async fn list_projects(State(h): State<LauncherDbHandle>) -> impl IntoResponse {
             let summaries: Vec<ProjectSummary> = rows
                 .iter()
                 .map(|r| {
-                    let count = h
-                        .0
-                        .list_module_installs_for_project(&r.id)
-                        .map(|v| v.len() as u32)
-                        .unwrap_or(0);
+                    let count =
+                        h.0.list_module_installs_for_project(&r.id)
+                            .map(|v| v.len() as u32)
+                            .unwrap_or(0);
                     ProjectSummary::from_row(r, count)
                 })
                 .collect();
@@ -309,11 +311,10 @@ async fn get_project(
 ) -> impl IntoResponse {
     match h.0.get_project(&project_id) {
         Ok(Some(row)) => {
-            let count = h
-                .0
-                .list_module_installs_for_project(&row.id)
-                .map(|v| v.len() as u32)
-                .unwrap_or(0);
+            let count =
+                h.0.list_module_installs_for_project(&row.id)
+                    .map(|v| v.len() as u32)
+                    .unwrap_or(0);
             Json(ProjectSummary::from_row(&row, count)).into_response()
         }
         Ok(None) => error_response(
@@ -331,11 +332,10 @@ async fn get_project_by_slug_route(
 ) -> impl IntoResponse {
     match h.0.get_project_by_slug(&slug) {
         Ok(Some(row)) => {
-            let count = h
-                .0
-                .list_module_installs_for_project(&row.id)
-                .map(|v| v.len() as u32)
-                .unwrap_or(0);
+            let count =
+                h.0.list_module_installs_for_project(&row.id)
+                    .map(|v| v.len() as u32)
+                    .unwrap_or(0);
             Json(ProjectSummary::from_row(&row, count)).into_response()
         }
         Ok(None) => error_response(
@@ -445,7 +445,10 @@ fn resolve_codegraph_build_project(
                 "project_not_found",
                 format!("project {} not found", path_segment),
             )),
-            Err(e) => Err(db_error_response("resolve codegraph build (slug lookup)", e)),
+            Err(e) => Err(db_error_response(
+                "resolve codegraph build (slug lookup)",
+                e,
+            )),
         },
         Err(e) => Err(db_error_response("resolve codegraph build (id lookup)", e)),
     }
@@ -582,10 +585,12 @@ async fn report_codegraph_build_terminal(
     // (v0.2.106) is the NON-failure state of a run a twin walk made
     // unnecessary: the row must not read as a red "failed".
     let status = match req.status.as_deref() {
-        Some(s @ (build_status::SUCCESS
-        | build_status::PARTIAL
-        | build_status::FAILED
-        | build_status::SKIPPED)) => s,
+        Some(
+            s @ (build_status::SUCCESS
+            | build_status::PARTIAL
+            | build_status::FAILED
+            | build_status::SKIPPED),
+        ) => s,
         other => {
             return error_response(
                 StatusCode::BAD_REQUEST,
@@ -623,7 +628,8 @@ async fn report_codegraph_build_terminal(
             "[vct-hub] codegraph terminal report for project {} (pid {}) matched \
              no running row — superseded by a newer walk, already terminal, or \
              never registered; leaving the row alone",
-            resolved_id, req.pid
+            resolved_id,
+            req.pid
         );
     }
     // Mirror the launcher-spawned path's post-build binding stamp (its
@@ -648,7 +654,8 @@ async fn report_codegraph_build_terminal(
             ),
             Err(e) => tracing::warn!(
                 "[vct-hub] warning: could not stamp codegraph binding for {}: {}",
-                resolved_id, e
+                resolved_id,
+                e
             ),
         }
         // v0.2.105 lazy-load counts: a finished build WROTE to this
@@ -660,16 +667,14 @@ async fn report_codegraph_build_terminal(
             Ok(Some(b)) => Some(b.collection_prefix),
             // No binding row: fall back to the name-derived canonical,
             // mirroring what an unbound analyzer run would write to.
-            Ok(None) => h
-                .0
-                .get_project(&resolved_id)
-                .ok()
-                .flatten()
-                .and_then(|p| vct_launcher_core::project_naming::canonical_class_prefix(&p.name).ok()),
+            Ok(None) => h.0.get_project(&resolved_id).ok().flatten().and_then(|p| {
+                vct_launcher_core::project_naming::canonical_class_prefix(&p.name).ok()
+            }),
             Err(e) => {
                 tracing::warn!(
                     "[vct-hub] warning: could not resolve codegraph prefix for {}: {}",
-                    resolved_id, e
+                    resolved_id,
+                    e
                 );
                 None
             }
@@ -688,7 +693,8 @@ async fn report_codegraph_build_terminal(
             if let Err(e) = h.0.collection_count_invalidate_many(&classes) {
                 tracing::warn!(
                     "[vct-hub] warning: could not invalidate cached counts for {}: {}",
-                    prefix, e
+                    prefix,
+                    e
                 );
             }
         }
@@ -760,11 +766,10 @@ async fn get_project_by_path_route(
 
     match matched {
         Some(row) => {
-            let count = h
-                .0
-                .list_module_installs_for_project(&row.id)
-                .map(|v| v.len() as u32)
-                .unwrap_or(0);
+            let count =
+                h.0.list_module_installs_for_project(&row.id)
+                    .map(|v| v.len() as u32)
+                    .unwrap_or(0);
             Json(ProjectSummary::from_row(row, count)).into_response()
         }
         None => error_response(
@@ -860,7 +865,10 @@ fn mark_keychain_degraded(flag: &mut bool) {
 fn slot_exclusive_keys(
     orch_manifest: &vct_launcher_core::orchestrator_manifest::OrchestratorManifest,
 ) -> std::collections::HashSet<String> {
-    orch_manifest.slot_exclusive_shared_keys().into_iter().collect()
+    orch_manifest
+        .slot_exclusive_shared_keys()
+        .into_iter()
+        .collect()
 }
 
 async fn project_env(
@@ -886,9 +894,12 @@ async fn project_env(
     // off the async workers and before the secret session opens (that one
     // must not be held across an `.await`), so the sync cascade finds it
     // cached.
-    if h.0.list_global_module_installs().unwrap_or_default().iter().any(|r| {
-        r.module_id == vct_launcher_core::db::settings::RL_RERANKER_MODULE_ID
-    }) {
+    if h.0
+        .list_global_module_installs()
+        .unwrap_or_default()
+        .iter()
+        .any(|r| r.module_id == vct_launcher_core::db::settings::RL_RERANKER_MODULE_ID)
+    {
         let _ = h.0.rl_scoring_default_async().await;
     }
 
@@ -953,9 +964,18 @@ async fn project_env(
     let wanted = |k: &str| only_key.as_deref().is_none_or(|w| w == k);
 
     let mut env = serde_json::Map::new();
-    env.insert("VCT_PROJECT_ID".into(), serde_json::Value::String(project.id.clone()));
-    env.insert("VCT_PROJECT_HOST".into(), serde_json::Value::String(project.host.as_str().into()));
-    env.insert("VCT_PROJECT_PATH".into(), serde_json::Value::String(project.folder_path.clone()));
+    env.insert(
+        "VCT_PROJECT_ID".into(),
+        serde_json::Value::String(project.id.clone()),
+    );
+    env.insert(
+        "VCT_PROJECT_HOST".into(),
+        serde_json::Value::String(project.host.as_str().into()),
+    );
+    env.insert(
+        "VCT_PROJECT_PATH".into(),
+        serde_json::Value::String(project.folder_path.clone()),
+    );
 
     // Module settings + secrets — iterate installed modules and serve EVERY
     // declared per-project setting and every declared secret. This route
@@ -967,10 +987,9 @@ async fn project_env(
     // docs/VCT_MODULE_MANIFEST_SPEC.md §8. The manifest files parsed are the
     // same set as scan_manifests.
     let manifests = scan_manifests();
-    let installs = h
-        .0
-        .list_module_installs_for_project(&project.id)
-        .unwrap_or_default();
+    let installs =
+        h.0.list_module_installs_for_project(&project.id)
+            .unwrap_or_default();
 
     // v0.2.97: the bundled core modules (`launcher/bundled_manifests/`,
     // materialized by `bundled_manifests::sync_bundled_manifests`) are
@@ -1057,7 +1076,9 @@ async fn project_env(
                 continue;
             }
             let value = if bundled {
-                h.0.get_setting(&project.id, &manifest.id, &s.key).ok().flatten()
+                h.0.get_setting(&project.id, &manifest.id, &s.key)
+                    .ok()
+                    .flatten()
             } else {
                 vct_launcher_core::module_settings_env::stored_setting_value(
                     &h.0,
@@ -1190,7 +1211,8 @@ async fn project_env(
             // slot; a read error marks the response degraded and falls
             // through.
             use vct_launcher_core::module_secrets_env::{resolve_module_secret, SecretLookup};
-            match resolve_module_secret(&h.0, &bs.module_id, &bs.key, &bs.scope, Some(&project.id)) {
+            match resolve_module_secret(&h.0, &bs.module_id, &bs.key, &bs.scope, Some(&project.id))
+            {
                 SecretLookup::Value(val) if !val.trim().is_empty() => {
                     env.insert(bs.key.clone(), serde_json::Value::String(val));
                     continue;
@@ -1204,9 +1226,7 @@ async fn project_env(
                     );
                     mark_keychain_degraded(&mut keychain_degraded);
                 }
-                SecretLookup::Value(_)
-                | SecretLookup::Missing
-                | SecretLookup::NoProject => {}
+                SecretLookup::Value(_) | SecretLookup::Missing | SecretLookup::NoProject => {}
                 // v0.2.101 (Q7): same pause record as the installed-module
                 // loop above — the bundled declaration exists; the flag
                 // refused it for this requester.
@@ -1242,7 +1262,8 @@ async fn project_env(
                     "slot-exclusive shared key: owned by the bundled shared declaration — legacy slot fallback skipped"
                 );
             } else if bs.scope == "shared" && bs.key == "github_pat" && bs.module_id == "user" {
-                match resolve_module_secret(&h.0, "installer", &bs.key, "shared", Some(&project.id)) {
+                match resolve_module_secret(&h.0, "installer", &bs.key, "shared", Some(&project.id))
+                {
                     SecretLookup::Value(val) if !val.trim().is_empty() => {
                         env.insert(bs.key.clone(), serde_json::Value::String(val));
                     }
@@ -1255,9 +1276,7 @@ async fn project_env(
                         );
                         mark_keychain_degraded(&mut keychain_degraded);
                     }
-                    SecretLookup::Value(_)
-                    | SecretLookup::Missing
-                    | SecretLookup::NoProject => {}
+                    SecretLookup::Value(_) | SecretLookup::Missing | SecretLookup::NoProject => {}
                     // v0.2.101 (Q7): same pause record — the legacy slot's
                     // OWN active flag refused it for this requester.
                     SecretLookup::Inactive => {
@@ -1381,14 +1400,15 @@ async fn project_env(
                 );
                 continue;
             }
-            let active = vct_launcher_core::db::secret_active::is_secret_active_cross_launcher_for_requester(
-                &h.0,
-                "per_project",
-                &g.owner_project_id,
-                &g.module_id,
-                &g.key,
-                &project.id,
-            );
+            let active =
+                vct_launcher_core::db::secret_active::is_secret_active_cross_launcher_for_requester(
+                    &h.0,
+                    "per_project",
+                    &g.owner_project_id,
+                    &g.module_id,
+                    &g.key,
+                    &project.id,
+                );
             if !active {
                 continue;
             }
@@ -1540,8 +1560,7 @@ async fn project_env(
             "keychain_error"
         };
         if let Ok(hv) = axum::http::HeaderValue::from_str(class) {
-            resp.headers_mut()
-                .insert("X-VCT-Secrets-Degraded", hv);
+            resp.headers_mut().insert("X-VCT-Secrets-Degraded", hv);
         }
     }
     resp
@@ -1593,17 +1612,19 @@ pub(crate) fn resolve_secret_for_subprocess_env(
 // v0.2.49 Phase 3: hoisted to `pub(crate)` so `lifecycle_api::module_start`
 // + `server.rs::start_hub_server`'s resume-on-boot manifest resolver can
 // reuse it without duplicating the filesystem walk.
-pub(crate) fn scan_manifests() -> Vec<(std::path::PathBuf, vct_launcher_core::manifest::ModuleManifest)> {
+pub(crate) fn scan_manifests() -> Vec<(
+    std::path::PathBuf,
+    vct_launcher_core::manifest::ModuleManifest,
+)> {
     let mut out = Vec::new();
     let vct_root = vct_launcher_core::paths::vct_root_dir();
-    for subdir in [
-        vct_root.join("modules"),
-        vct_root.join("bundled_manifests"),
-    ] {
+    for subdir in [vct_root.join("modules"), vct_root.join("bundled_manifests")] {
         if !subdir.is_dir() {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&subdir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&subdir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let p = entry.path();
             let candidate = if p.is_dir() {
@@ -1682,24 +1703,40 @@ mod tests {
         let guard = vct_launcher_core::test_env::state_dir_guard_with(&[]);
         vct_launcher_core::bundled_manifests::sync_bundled_manifests(guard.path());
         let target = |project: Option<&str>| ProbeTarget {
-            key: TargetKey { module_id: "vct-hub-api".into(), project_id: project.map(str::to_string) },
-            probe: Probe::Unprobed { reason: "test reason".into() },
+            key: TargetKey {
+                module_id: "vct-hub-api".into(),
+                project_id: project.map(str::to_string),
+            },
+            probe: Probe::Unprobed {
+                reason: "test reason".into(),
+            },
             interval: std::time::Duration::from_secs(30),
         };
-        registry().sync(vec![target(None), target(Some("p1"))], std::time::Instant::now());
+        registry().sync(
+            vec![target(None), target(Some("p1"))],
+            std::time::Instant::now(),
+        );
 
         let handle = LauncherDbHandle(Arc::new(Db::open_in_memory().unwrap()));
         let resp = catalog(State(handle)).await.into_response();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         registry().sync(vec![], std::time::Instant::now());
 
         let modules = body["modules"].as_array().unwrap();
-        let hub = modules.iter().find(|m| m["id"] == "vct-hub-api").expect("hub-api listed");
+        let hub = modules
+            .iter()
+            .find(|m| m["id"] == "vct-hub-api")
+            .expect("hub-api listed");
         assert_eq!(hub["health"]["state"], "unknown");
         assert_eq!(hub["health"]["last_error"], "test reason");
         assert_eq!(hub["project_health"]["p1"]["state"], "unknown");
-        let kg = modules.iter().find(|m| m["id"] == "vct-kg").expect("kg listed");
+        let kg = modules
+            .iter()
+            .find(|m| m["id"] == "vct-kg")
+            .expect("kg listed");
         assert!(kg["health"].is_null() && kg.get("project_health").is_none());
     }
 
@@ -1764,8 +1801,7 @@ mod tests {
 
         // While ACTIVE: the resolver returns the cleartext value (the
         // launcher's contract for unwrapped subprocess env vars).
-        let resolved =
-            resolve_or_skip!(&db, scope_str, project_id, module_id, &key);
+        let resolved = resolve_or_skip!(&db, scope_str, project_id, module_id, &key);
         assert_eq!(resolved.as_deref(), Some(canary.as_str()));
 
         // Unset (Lifecycle B): keychain UNTOUCHED, active flag flipped.
@@ -1783,8 +1819,7 @@ mod tests {
 
         // But the hub-side resolver MUST refuse to serve it. This is
         // the bug we're fixing in PR-3 Commit 3.
-        let resolved_paused =
-            resolve_or_skip!(&db, scope_str, project_id, module_id, &key);
+        let resolved_paused = resolve_or_skip!(&db, scope_str, project_id, module_id, &key);
         assert!(
             resolved_paused.is_none(),
             "paused secret leaked through hub resolver: {:?}",
@@ -1794,8 +1829,7 @@ mod tests {
         // Reactivate: resolver works again with no value re-entry.
         db.mark_secret_active(scope_str, project_id, module_id, &key)
             .unwrap();
-        let resolved_reactivated =
-            resolve_or_skip!(&db, scope_str, project_id, module_id, &key);
+        let resolved_reactivated = resolve_or_skip!(&db, scope_str, project_id, module_id, &key);
         assert_eq!(resolved_reactivated.as_deref(), Some(canary.as_str()));
 
         // Cleanup keychain (v0.2.97 flaky-class sweep: the delete's error
@@ -1829,13 +1863,7 @@ mod tests {
         // resolver returns None (omits the env var). Doesn't require the
         // keychain backend — `is_set` returns false on a never-written key.
         let db = Db::open_in_memory().unwrap();
-        let res = resolve_or_skip!(
-            &db,
-            "global",
-            "_global_",
-            "user",
-            "NEVER_SET_KEY_PR3_TEST"
-        );
+        let res = resolve_or_skip!(&db, "global", "_global_", "user", "NEVER_SET_KEY_PR3_TEST");
         assert!(res.is_none());
     }
 
@@ -1868,8 +1896,7 @@ mod tests {
     async fn spawn_modules_api_hub() -> (String, LauncherDbHandle) {
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -1965,12 +1992,9 @@ mod tests {
         seed_project(&h.0, "p-test-2", "Test Project Two", "/tmp/test-project-2");
 
         // Asking for a never-declared key → 404 with key_not_active envelope.
-        let resp = reqwest::get(format!(
-            "{}/projects/p-test-2/env?key=GITHUB_TOKEN",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-test-2/env?key=GITHUB_TOKEN", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 404);
         let body: serde_json::Value = resp.json().await.expect("json body");
         let err = body.get("error").expect("error envelope");
@@ -1992,14 +2016,16 @@ mod tests {
         // a 200-OK with that single key — proves the filter path works
         // end-to-end without needing a manifest declaration.
         let (base, h) = spawn_modules_api_hub().await;
-        seed_project(&h.0, "p-test-3", "Test Project Three", "/tmp/test-project-3");
+        seed_project(
+            &h.0,
+            "p-test-3",
+            "Test Project Three",
+            "/tmp/test-project-3",
+        );
 
-        let resp = reqwest::get(format!(
-            "{}/projects/p-test-3/env?key=VCT_PROJECT_ID",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-test-3/env?key=VCT_PROJECT_ID", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -2036,7 +2062,9 @@ mod tests {
         std::fs::create_dir_all(&module_dir).unwrap();
         std::fs::write(module_dir.join("vct-module.json"), manifest.to_string()).unwrap();
         assert!(
-            scan_manifests().iter().any(|(_, m)| m.id == "vct-f43-probe"),
+            scan_manifests()
+                .iter()
+                .any(|(_, m)| m.id == "vct-f43-probe"),
             "scan_manifests must see the module under the scratch state dir"
         );
         let (base, h) = spawn_modules_api_hub().await;
@@ -2053,8 +2081,13 @@ mod tests {
 
         h.0.insert_module_install("mi-1", "p-mod-1", "vct-f43-probe", "0.1.0", "/tmp/m")
             .unwrap();
-        h.0.set_setting("p-mod-1", "vct-f43-probe", "RL_RERANK_TOP_K", &serde_json::json!(25))
-            .unwrap();
+        h.0.set_setting(
+            "p-mod-1",
+            "vct-f43-probe",
+            "RL_RERANK_TOP_K",
+            &serde_json::json!(25),
+        )
+        .unwrap();
         let after: serde_json::Value = reqwest::get(format!("{}/projects/p-mod-1/env", base))
             .await
             .unwrap()
@@ -2113,29 +2146,46 @@ mod tests {
         };
         for kind in ["mcp_stdio", "mcp_http", "cli", "container", "service"] {
             let id = format!("vct-f23-{}", kind.replace('_', "-"));
-            let (per, global) = (format!("{}_PER", kind.to_uppercase()), format!("{}_GLOBAL", kind.to_uppercase()));
-            h.0.insert_global_module_install(&format!("g-{id}"), &id, "1.0.0", "/tmp/g").unwrap();
-            h.0.module_set_enabled_for_project("p-off", &id, false).unwrap();
-            h.0.set_global_setting(&id, &global, &serde_json::json!("machine")).unwrap();
-            h.0.set_global_setting(&id, &per, &serde_json::json!("machine-default")).unwrap();
-            h.0.set_setting("p-on", &id, &per, &serde_json::json!("project")).unwrap();
+            let (per, global) = (
+                format!("{}_PER", kind.to_uppercase()),
+                format!("{}_GLOBAL", kind.to_uppercase()),
+            );
+            h.0.insert_global_module_install(&format!("g-{id}"), &id, "1.0.0", "/tmp/g")
+                .unwrap();
+            h.0.module_set_enabled_for_project("p-off", &id, false)
+                .unwrap();
+            h.0.set_global_setting(&id, &global, &serde_json::json!("machine"))
+                .unwrap();
+            h.0.set_global_setting(&id, &per, &serde_json::json!("machine-default"))
+                .unwrap();
+            h.0.set_setting("p-on", &id, &per, &serde_json::json!("project"))
+                .unwrap();
 
             let on = env_of("p-on").await;
             assert_eq!(on[&global].as_str(), Some("machine"), "{kind}: {on}");
-            assert_eq!(on[&per].as_str(), Some("project"), "{kind}: the project's row wins");
+            assert_eq!(
+                on[&per].as_str(),
+                Some("project"),
+                "{kind}: the project's row wins"
+            );
             let off = env_of("p-off").await;
-            assert!(off.get(&global).is_none() && off.get(&per).is_none(), "{kind}: {off}");
+            assert!(
+                off.get(&global).is_none() && off.get(&per).is_none(),
+                "{kind}: {off}"
+            );
         }
 
         // A per-project install with only a machine-wide row: served.
         seed_project(&h.0, "p-per", "Per", "/tmp/f23-per");
-        h.0.insert_module_install("mi-f23", "p-per", "vct-f23-cli", "1.0.0", "/tmp/m").unwrap();
+        h.0.insert_module_install("mi-f23", "p-per", "vct-f23-cli", "1.0.0", "/tmp/m")
+            .unwrap();
         h.0.delete_global_module_install("vct-f23-cli").ok();
         let per = env_of("p-per").await;
         assert_eq!(per["CLI_PER"].as_str(), Some("machine-default"), "{per}");
 
         // The bundled hub module's machine-wide port is not served.
-        h.0.set_global_setting("vct-hub-api", "VCT_HUB_PORT", &serde_json::json!(7811)).unwrap();
+        h.0.set_global_setting("vct-hub-api", "VCT_HUB_PORT", &serde_json::json!(7811))
+            .unwrap();
         assert!(env_of("p-on").await.get("VCT_HUB_PORT").is_none());
     }
 
@@ -2167,11 +2217,18 @@ mod tests {
         std::fs::write(dir.join("vct-module.json"), manifest.to_string()).unwrap();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "p-g4", "G4", "/tmp/g4-project");
-        h.0.insert_global_module_install("g-g4", id, "1.0.0", "/tmp/g").unwrap();
-        h.0.set_global_setting(id, "G4_SETTING", &serde_json::json!("machine")).unwrap();
-        use vct_launcher_core::secrets::SecretScope;
-        vct_launcher_core::secrets::set(SecretScope::Global, id, "G4_GLOBAL_TOKEN", "synthetic-global")
+        h.0.insert_global_module_install("g-g4", id, "1.0.0", "/tmp/g")
             .unwrap();
+        h.0.set_global_setting(id, "G4_SETTING", &serde_json::json!("machine"))
+            .unwrap();
+        use vct_launcher_core::secrets::SecretScope;
+        vct_launcher_core::secrets::set(
+            SecretScope::Global,
+            id,
+            "G4_GLOBAL_TOKEN",
+            "synthetic-global",
+        )
+        .unwrap();
         vct_launcher_core::secrets::set(
             SecretScope::PerProject { project_id: "p-g4" },
             id,
@@ -2189,17 +2246,30 @@ mod tests {
         };
 
         let machine_wide = get().await;
-        assert_eq!(machine_wide["G4_SETTING"].as_str(), Some("machine"), "{machine_wide}");
+        assert_eq!(
+            machine_wide["G4_SETTING"].as_str(),
+            Some("machine"),
+            "{machine_wide}"
+        );
         assert!(
             machine_wide.get("G4_GLOBAL_TOKEN").is_none()
                 && machine_wide.get("G4_PROJECT_TOKEN").is_none(),
             "a machine-wide install served its secrets: {machine_wide}"
         );
 
-        h.0.insert_module_install("mi-g4", "p-g4", id, "1.0.0", "/tmp/m").unwrap();
+        h.0.insert_module_install("mi-g4", "p-g4", id, "1.0.0", "/tmp/m")
+            .unwrap();
         let installed = get().await;
-        assert_eq!(installed["G4_GLOBAL_TOKEN"].as_str(), Some("synthetic-global"), "{installed}");
-        assert_eq!(installed["G4_PROJECT_TOKEN"].as_str(), Some("synthetic-project"), "{installed}");
+        assert_eq!(
+            installed["G4_GLOBAL_TOKEN"].as_str(),
+            Some("synthetic-global"),
+            "{installed}"
+        );
+        assert_eq!(
+            installed["G4_PROJECT_TOKEN"].as_str(),
+            Some("synthetic-project"),
+            "{installed}"
+        );
     }
 
     /// v0.2.97 (lane V round 2): an installed module's declared secret is
@@ -2221,9 +2291,12 @@ mod tests {
         std::fs::write(module_dir.join("vct-module.json"), manifest.to_string()).unwrap();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "p-sec-1", "Secret Project", "/tmp/secret-project-1");
-        h.0.insert_module_install("mi-s", "p-sec-1", "vct-sec-probe", "0.1.0", "/tmp/m").unwrap();
+        h.0.insert_module_install("mi-s", "p-sec-1", "vct-sec-probe", "0.1.0", "/tmp/m")
+            .unwrap();
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "p-sec-1" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "p-sec-1",
+            },
             "vct-sec-probe",
             "PROBE_TOKEN",
             "synthetic-probe-value",
@@ -2240,11 +2313,18 @@ mod tests {
         };
         assert_eq!(get().await["PROBE_TOKEN"], "synthetic-probe-value");
         h.0.mark_secret_inactive_for_requester(
-            "per_project", "p-sec-1", "vct-sec-probe", "PROBE_TOKEN", "p-sec-1",
+            "per_project",
+            "p-sec-1",
+            "vct-sec-probe",
+            "PROBE_TOKEN",
+            "p-sec-1",
         )
         .unwrap();
         let paused = get().await;
-        assert!(paused.get("PROBE_TOKEN").is_none(), "paused secret served: {paused}");
+        assert!(
+            paused.get("PROBE_TOKEN").is_none(),
+            "paused secret served: {paused}"
+        );
     }
 
     /// v0.2.97 (lane V round 3): `/env`'s TWO secret loops — an installed
@@ -2267,7 +2347,10 @@ mod tests {
             .iter()
             .find(|b| b.key == "github_pat")
             .expect("github_pat is a bundled secret");
-        assert_eq!((pat.scope.as_str(), pat.module_id.as_str()), ("shared", "user"));
+        assert_eq!(
+            (pat.scope.as_str(), pat.module_id.as_str()),
+            ("shared", "user")
+        );
 
         let mut manifest: serde_json::Value =
             serde_json::from_str(include_str!("../../../bundled_manifests/vct-kg.json")).unwrap();
@@ -2278,8 +2361,11 @@ mod tests {
         std::fs::write(module_dir.join("vct-module.json"), manifest.to_string()).unwrap();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "p-div", "Divergence Project", "/tmp/div-project");
-        h.0.insert_module_install("mi-div", "p-div", "vct-div-probe", "0.1.0", "/tmp/m").unwrap();
-        let shared = vct_launcher_core::secrets::SecretScope::Shared { project_id: "_user_shared_" };
+        h.0.insert_module_install("mi-div", "p-div", "vct-div-probe", "0.1.0", "/tmp/m")
+            .unwrap();
+        let shared = vct_launcher_core::secrets::SecretScope::Shared {
+            project_id: "_user_shared_",
+        };
         vct_launcher_core::secrets::set(shared, "vct-div-probe", "DIV_TOKEN", "div-value").unwrap();
         vct_launcher_core::secrets::set(shared, "user", "github_pat", "pat-value").unwrap();
 
@@ -2300,8 +2386,14 @@ mod tests {
                 .unwrap();
         }
         let paused = get().await;
-        assert!(paused.get("DIV_TOKEN").is_none(), "module loop served a paused key: {paused}");
-        assert!(paused.get("github_pat").is_none(), "bundled loop served a paused key: {paused}");
+        assert!(
+            paused.get("DIV_TOKEN").is_none(),
+            "module loop served a paused key: {paused}"
+        );
+        assert!(
+            paused.get("github_pat").is_none(),
+            "bundled loop served a paused key: {paused}"
+        );
 
         // v0.2.101 (Q7): the KEYED form of the same request must classify
         // both misses as `key_paused` — the declarations exist for this
@@ -2334,7 +2426,9 @@ mod tests {
         let _guard = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "p-legacy", "Legacy Project", "/tmp/legacy-project");
-        let shared = vct_launcher_core::secrets::SecretScope::Shared { project_id: "_user_shared_" };
+        let shared = vct_launcher_core::secrets::SecretScope::Shared {
+            project_id: "_user_shared_",
+        };
         vct_launcher_core::secrets::set(shared, "installer", "github_pat", "legacy-pat").unwrap();
         let get = || async {
             reqwest::get(format!("{}/projects/p-legacy/env", base))
@@ -2347,13 +2441,26 @@ mod tests {
         assert_eq!(get().await["github_pat"], "legacy-pat");
 
         vct_launcher_core::secrets::set(shared, "user", "github_pat", "user-pat").unwrap();
-        assert_eq!(get().await["github_pat"], "user-pat", "the canonical slot wins");
+        assert_eq!(
+            get().await["github_pat"],
+            "user-pat",
+            "the canonical slot wins"
+        );
 
         vct_launcher_core::secrets::delete(shared, "user", "github_pat").unwrap();
-        h.0.mark_secret_inactive_for_requester("shared", "_user_shared_", "installer", "github_pat", "p-legacy")
-            .unwrap();
+        h.0.mark_secret_inactive_for_requester(
+            "shared",
+            "_user_shared_",
+            "installer",
+            "github_pat",
+            "p-legacy",
+        )
+        .unwrap();
         let paused = get().await;
-        assert!(paused.get("github_pat").is_none(), "paused legacy slot served: {paused}");
+        assert!(
+            paused.get("github_pat").is_none(),
+            "paused legacy slot served: {paused}"
+        );
     }
 
     /// v0.2.97: the bundled `vct-session-state` module, materialized by the
@@ -2370,7 +2477,12 @@ mod tests {
         let written = report.written;
         assert!(written.contains(&"vct-session-state.json".to_string()));
         let (base, h) = spawn_modules_api_hub().await;
-        seed_project(&h.0, "p-bundled-1", "Bundled Project", "/tmp/bundled-project-1");
+        seed_project(
+            &h.0,
+            "p-bundled-1",
+            "Bundled Project",
+            "/tmp/bundled-project-1",
+        );
 
         // No setting stored → nothing emitted (the hook applies the default).
         let before: serde_json::Value = reqwest::get(format!("{}/projects/p-bundled-1/env", base))
@@ -2379,12 +2491,26 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert!(before.get("CONTEXT_STATE_MAX_LINES").is_none(), "{}", before);
+        assert!(
+            before.get("CONTEXT_STATE_MAX_LINES").is_none(),
+            "{}",
+            before
+        );
 
-        h.0.set_setting("p-bundled-1", "vct-session-state", "CONTEXT_STATE_MAX_LINES", &serde_json::json!(800))
-            .unwrap();
-        h.0.set_setting("p-bundled-1", "vct-session-state", "MEMORY_MAX_LINES", &serde_json::json!(150))
-            .unwrap();
+        h.0.set_setting(
+            "p-bundled-1",
+            "vct-session-state",
+            "CONTEXT_STATE_MAX_LINES",
+            &serde_json::json!(800),
+        )
+        .unwrap();
+        h.0.set_setting(
+            "p-bundled-1",
+            "vct-session-state",
+            "MEMORY_MAX_LINES",
+            &serde_json::json!(150),
+        )
+        .unwrap();
         let key: serde_json::Value = reqwest::get(format!(
             "{}/projects/p-bundled-1/env?key=CONTEXT_STATE_MAX_LINES",
             base
@@ -2394,14 +2520,24 @@ mod tests {
         .json()
         .await
         .unwrap();
-        assert_eq!(key.get("CONTEXT_STATE_MAX_LINES").and_then(|v| v.as_str()), Some("800"), "{}", key);
+        assert_eq!(
+            key.get("CONTEXT_STATE_MAX_LINES").and_then(|v| v.as_str()),
+            Some("800"),
+            "{}",
+            key
+        );
         let all: serde_json::Value = reqwest::get(format!("{}/projects/p-bundled-1/env", base))
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        assert_eq!(all.get("MEMORY_MAX_LINES").and_then(|v| v.as_str()), Some("150"), "{}", all);
+        assert_eq!(
+            all.get("MEMORY_MAX_LINES").and_then(|v| v.as_str()),
+            Some("150"),
+            "{}",
+            all
+        );
     }
 
     #[tokio::test]
@@ -2413,12 +2549,9 @@ mod tests {
         let _kc_lock = h1_lock();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "p-test-4", "Test Project Four", "/tmp/test-project-4");
-        let resp = reqwest::get(format!(
-            "{}/projects/p-test-4/env?key=",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/p-test-4/env?key=", base))
+            .await
+            .expect("hub reachable");
         assert_eq!(resp.status(), 400);
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -2434,10 +2567,8 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         // Use a tempdir so canonicalize works even on macOS where
         // /tmp is a symlink to /private/tmp.
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-by-path-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-by-path-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let folder = tmp.to_string_lossy().to_string();
         seed_project(&h.0, "p-bypath", "By Path", &folder);
@@ -2634,12 +2765,9 @@ mod tests {
         // "shared", module_id = "user"`. The hub iterates that
         // list during `project_env` and looks up the keychain at the
         // SENTINEL_SHARED slot.
-        let resp = reqwest::get(format!(
-            "{}/projects/h1-proj/env?key=github_pat",
-            base
-        ))
-        .await
-        .expect("hub reachable");
+        let resp = reqwest::get(format!("{}/projects/h1-proj/env?key=github_pat", base))
+            .await
+            .expect("hub reachable");
 
         // Cleanup keychain BEFORE asserting so a failure case doesn't
         // strand a live PAT-shaped string in the user's OS keychain.
@@ -2721,7 +2849,11 @@ mod tests {
         let body: serde_json::Value = resp.json().await.expect("json body");
         delete_shared_keychain_canary("user", "github_pat");
 
-        assert_eq!(status, 200, "expected 200 with github_pat resolved; body: {}", body);
+        assert_eq!(
+            status, 200,
+            "expected 200 with github_pat resolved; body: {}",
+            body
+        );
         assert_eq!(
             body.get("github_pat").and_then(|v| v.as_str()),
             Some(canary.as_str())
@@ -2787,7 +2919,9 @@ mod tests {
             status, body
         );
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("key_paused"),
             "expected key_paused envelope; body: {}",
             body
@@ -2998,7 +3132,9 @@ mod tests {
         seed_project(&h.0, "rs-proj", "Request Scoped Project", "/tmp/rs-proj");
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "rs-proj" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "rs-proj",
+            },
             "user",
             "RS_TOKEN",
             "synthetic-not-a-real-secret",
@@ -3063,14 +3199,18 @@ mod tests {
 
         // Same key name, DIFFERENT values, each in its own per-project bucket.
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "proj-a" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "proj-a",
+            },
             "user",
             "SHARED_NAME_TOKEN",
             "value-belongs-to-A",
         )
         .unwrap();
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "proj-b" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "proj-b",
+            },
             "user",
             "SHARED_NAME_TOKEN",
             "value-belongs-to-B",
@@ -3083,9 +3223,12 @@ mod tests {
 
         // Request A → A's value. Then request B → B's value (no bleed of A's
         // cached value into B's independent session).
-        let ra = reqwest::get(format!("{}/projects/proj-a/env?key=SHARED_NAME_TOKEN", base))
-            .await
-            .expect("hub reachable");
+        let ra = reqwest::get(format!(
+            "{}/projects/proj-a/env?key=SHARED_NAME_TOKEN",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         assert_eq!(ra.status(), 200);
         let ba: serde_json::Value = ra.json().await.expect("json body A");
         assert_eq!(
@@ -3093,9 +3236,12 @@ mod tests {
             Some("value-belongs-to-A")
         );
 
-        let rb = reqwest::get(format!("{}/projects/proj-b/env?key=SHARED_NAME_TOKEN", base))
-            .await
-            .expect("hub reachable");
+        let rb = reqwest::get(format!(
+            "{}/projects/proj-b/env?key=SHARED_NAME_TOKEN",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         assert_eq!(rb.status(), 200);
         let bb: serde_json::Value = rb.json().await.expect("json body B");
         assert_eq!(
@@ -3105,9 +3251,12 @@ mod tests {
         );
 
         // And A again, to prove B's request did not corrupt A's resolution.
-        let ra2 = reqwest::get(format!("{}/projects/proj-a/env?key=SHARED_NAME_TOKEN", base))
-            .await
-            .expect("hub reachable");
+        let ra2 = reqwest::get(format!(
+            "{}/projects/proj-a/env?key=SHARED_NAME_TOKEN",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         let ba2: serde_json::Value = ra2.json().await.expect("json body A2");
         assert_eq!(
             ba2.get("SHARED_NAME_TOKEN").and_then(|v| v.as_str()),
@@ -3129,7 +3278,9 @@ mod tests {
         seed_project(&h.0, "u-proj-1", "User Secret Project", "/tmp/u-proj-1");
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "u-proj-1" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "u-proj-1",
+            },
             "user",
             "EXAMPLE_API_TOKEN",
             "synthetic-not-a-real-secret",
@@ -3140,9 +3291,12 @@ mod tests {
         h.0.mark_secret_active("per_project", "u-proj-1", "user", "EXAMPLE_API_TOKEN")
             .unwrap();
 
-        let resp = reqwest::get(format!("{}/projects/u-proj-1/env?key=EXAMPLE_API_TOKEN", base))
-            .await
-            .expect("hub reachable");
+        let resp = reqwest::get(format!(
+            "{}/projects/u-proj-1/env?key=EXAMPLE_API_TOKEN",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -3205,15 +3359,17 @@ mod tests {
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
-        // v0.2.82 CI fix: degraded is availability-gated; force "backend
-        // available" so this asserts the degraded path on headless CI too.
+                                                                                   // v0.2.82 CI fix: degraded is availability-gated; force "backend
+                                                                                   // available" so this asserts the degraded path on headless CI too.
         let _avail = vct_launcher_core::secrets::TestBackendAvailabilityGuard::new(true);
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "de-proj", "Degraded Project", "/tmp/de-proj");
 
         // An active user secret whose keychain READ is forced to error.
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "de-proj" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "de-proj",
+            },
             "user",
             "DEGRADED_KEY",
             "synthetic-not-a-real-secret",
@@ -3250,7 +3406,9 @@ mod tests {
         seed_project(&h.0, "de-proj2", "Degraded Project 2", "/tmp/de-proj2");
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "de-proj2" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "de-proj2",
+            },
             "user",
             "DEGRADED_KEY2",
             "synthetic-not-a-real-secret",
@@ -3263,7 +3421,11 @@ mod tests {
         let resp = reqwest::get(format!("{}/projects/de-proj2/env", base))
             .await
             .expect("hub reachable");
-        assert_eq!(resp.status(), 200, "full-env degraded is still 200 (additive header)");
+        assert_eq!(
+            resp.status(),
+            200,
+            "full-env degraded is still 200 (additive header)"
+        );
         assert_eq!(
             resp.headers()
                 .get("X-VCT-Secrets-Degraded")
@@ -3291,20 +3453,24 @@ mod tests {
         // An active key whose read errors (as EVERY read does with no
         // backend) → with availability=false this is NOT degradation.
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "nb-proj" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "nb-proj",
+            },
             "user",
             "NB_KEY",
             "synthetic-not-a-real-secret",
         )
         .unwrap();
-        h.0.mark_secret_active("per_project", "nb-proj", "user", "NB_KEY").unwrap();
+        h.0.mark_secret_active("per_project", "nb-proj", "user", "NB_KEY")
+            .unwrap();
         vct_launcher_core::secrets::for_tests::fail_next_get("NB_KEY");
 
         let resp = reqwest::get(format!("{}/projects/nb-proj/env?key=NB_KEY", base))
             .await
             .expect("hub reachable");
         assert_eq!(
-            resp.status(), 404,
+            resp.status(),
+            404,
             "no-backend host: errored read must fall through to the miss \
              path, never 503 keychain_error"
         );
@@ -3353,7 +3519,9 @@ mod tests {
         seed_project(&h.0, "u-proj-2", "User Pause Project", "/tmp/u-proj-2");
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "u-proj-2" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "u-proj-2",
+            },
             "user",
             "EXAMPLE_API_TOKEN",
             "synthetic-not-a-real-secret",
@@ -3369,9 +3537,12 @@ mod tests {
         )
         .unwrap();
 
-        let resp = reqwest::get(format!("{}/projects/u-proj-2/env?key=EXAMPLE_API_TOKEN", base))
-            .await
-            .expect("hub reachable");
+        let resp = reqwest::get(format!(
+            "{}/projects/u-proj-2/env?key=EXAMPLE_API_TOKEN",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -3380,7 +3551,9 @@ mod tests {
             body
         );
         assert_eq!(
-            body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+            body.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_str()),
             Some("key_paused"),
             "a key that exists but is paused for this requester must classify \
              as key_paused, not key_not_active; body: {}",
@@ -3472,10 +3645,17 @@ mod tests {
         let _kc_lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let (base, h) = spawn_modules_api_hub().await;
-        seed_project(&h.0, "u-proj-3", "Shared User Secret Project", "/tmp/u-proj-3");
+        seed_project(
+            &h.0,
+            "u-proj-3",
+            "Shared User Secret Project",
+            "/tmp/u-proj-3",
+        );
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::Shared { project_id: "_user_shared_" },
+            vct_launcher_core::secrets::SecretScope::Shared {
+                project_id: "_user_shared_",
+            },
             "user",
             "EXAMPLE_SHARED_TOKEN",
             "synthetic-shared-value",
@@ -3495,7 +3675,10 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(n_refs, 0, "test precondition: zero ref rows for the shared key");
+            assert_eq!(
+                n_refs, 0,
+                "test precondition: zero ref rows for the shared key"
+            );
         }
 
         let resp = reqwest::get(format!(
@@ -3537,7 +3720,9 @@ mod tests {
         seed_project(&h.0, "sx-proj-1", "Slot Exclusive P1", "/tmp/sx-proj-1");
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::Shared { project_id: "_user_shared_" },
+            vct_launcher_core::secrets::SecretScope::Shared {
+                project_id: "_user_shared_",
+            },
             "user",
             "openai_api_key",
             "synthetic-not-a-real-secret",
@@ -3546,9 +3731,12 @@ mod tests {
         h.0.mark_secret_active("shared", "_user_shared_", "user", "openai_api_key")
             .unwrap();
 
-        let resp = reqwest::get(format!("{}/projects/sx-proj-1/env?key=openai_api_key", base))
-            .await
-            .expect("hub reachable");
+        let resp = reqwest::get(format!(
+            "{}/projects/sx-proj-1/env?key=openai_api_key",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -3573,7 +3761,9 @@ mod tests {
 
         // NO shared-slot value — only a per-project stand-in.
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "sx-proj-2" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "sx-proj-2",
+            },
             "user",
             "openai_api_key",
             "project-stand-in-value",
@@ -3582,9 +3772,12 @@ mod tests {
         h.0.mark_secret_active("per_project", "sx-proj-2", "user", "openai_api_key")
             .unwrap();
 
-        let resp = reqwest::get(format!("{}/projects/sx-proj-2/env?key=openai_api_key", base))
-            .await
-            .expect("hub reachable");
+        let resp = reqwest::get(format!(
+            "{}/projects/sx-proj-2/env?key=openai_api_key",
+            base
+        ))
+        .await
+        .expect("hub reachable");
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
@@ -3615,19 +3808,34 @@ mod tests {
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
         let (base, h) = spawn_modules_api_hub().await;
-        seed_project(&h.0, "sx-proj-agk", "Slot Exclusive AGK", "/tmp/sx-proj-agk");
+        seed_project(
+            &h.0,
+            "sx-proj-agk",
+            "Slot Exclusive AGK",
+            "/tmp/sx-proj-agk",
+        );
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "sx-proj-agk" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "sx-proj-agk",
+            },
             "user",
             "ANTHROPIC_API_KEY_GATEWAY",
             "project-stand-in-value",
         )
         .unwrap();
-        h.0.mark_secret_active("per_project", "sx-proj-agk", "user", "ANTHROPIC_API_KEY_GATEWAY")
-            .unwrap();
+        h.0.mark_secret_active(
+            "per_project",
+            "sx-proj-agk",
+            "user",
+            "ANTHROPIC_API_KEY_GATEWAY",
+        )
+        .unwrap();
 
-        let url = format!("{}/projects/sx-proj-agk/env?key=ANTHROPIC_API_KEY_GATEWAY", base);
+        let url = format!(
+            "{}/projects/sx-proj-agk/env?key=ANTHROPIC_API_KEY_GATEWAY",
+            base
+        );
         let resp = reqwest::get(&url).await.expect("hub reachable");
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.expect("json body");
@@ -3642,19 +3850,27 @@ mod tests {
         );
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::Shared { project_id: "_user_shared_" },
+            vct_launcher_core::secrets::SecretScope::Shared {
+                project_id: "_user_shared_",
+            },
             "user",
             "ANTHROPIC_API_KEY_GATEWAY",
             "synthetic-not-a-real-secret",
         )
         .unwrap();
-        h.0.mark_secret_active("shared", "_user_shared_", "user", "ANTHROPIC_API_KEY_GATEWAY")
-            .unwrap();
+        h.0.mark_secret_active(
+            "shared",
+            "_user_shared_",
+            "user",
+            "ANTHROPIC_API_KEY_GATEWAY",
+        )
+        .unwrap();
         let resp = reqwest::get(&url).await.expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
-            body.get("ANTHROPIC_API_KEY_GATEWAY").and_then(|v| v.as_str()),
+            body.get("ANTHROPIC_API_KEY_GATEWAY")
+                .and_then(|v| v.as_str()),
             Some("synthetic-not-a-real-secret"),
             "the shared slot serves VCO's key, never the project's; body: {}",
             body
@@ -3674,7 +3890,9 @@ mod tests {
         seed_project(&h.0, "sx-proj-3", "Slot Exclusive P3", "/tmp/sx-proj-3");
 
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "sx-proj-3" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "sx-proj-3",
+            },
             "user",
             "github_pat",
             "synthetic-not-a-real-pat",
@@ -3750,13 +3968,21 @@ mod tests {
         // body. The endpoint must resolve by repo_root path (folder_path match)
         // and write a running row + pid.
         let (base, h) = spawn_modules_api_hub().await;
-        seed_project(&h.0, "proj-uuid-1", "My Real Project", "/tmp/my-real-project");
+        seed_project(
+            &h.0,
+            "proj-uuid-1",
+            "My Real Project",
+            "/tmp/my-real-project",
+        );
         let client = reqwest::Client::new();
 
         // Path segment is the CODEGRAPH NAME (not an id/slug) — resolution must
         // come from repo_root.
         let resp = client
-            .post(format!("{}/projects/MyCodegraphName/codegraph-builds", base))
+            .post(format!(
+                "{}/projects/MyCodegraphName/codegraph-builds",
+                base
+            ))
             .json(&serde_json::json!({
                 "status": "running", "pid": 424242,
                 "source": "install_resync", "repo_root": "/tmp/my-real-project",
@@ -3766,12 +3992,14 @@ mod tests {
             .expect("hub reachable");
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.expect("json");
-        assert_eq!(body.get("resolved_by").and_then(|v| v.as_str()), Some("path"));
-        let row = h
-            .0
-            .get_code_graph_build("proj-uuid-1")
-            .unwrap()
-            .expect("running row written");
+        assert_eq!(
+            body.get("resolved_by").and_then(|v| v.as_str()),
+            Some("path")
+        );
+        let row =
+            h.0.get_code_graph_build("proj-uuid-1")
+                .unwrap()
+                .expect("running row written");
         assert_eq!(row.status, "running");
         assert_eq!(row.pid, Some(424242));
     }
@@ -3809,7 +4037,10 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-twin", "Twin", "/tmp/proj-twin");
         let live = std::process::id();
-        assert!(h.0.register_running_code_graph_build("proj-twin", live, |_| false).unwrap());
+        assert!(h
+            .0
+            .register_running_code_graph_build("proj-twin", live, |_| false)
+            .unwrap());
         let resp = reqwest::Client::new()
             .post(format!("{}/projects/proj-twin/codegraph-builds", base))
             .json(&serde_json::json!({"pid": 4_000_001u32, "repo_root": "/tmp/proj-twin"}))
@@ -3818,8 +4049,14 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body.get("registered").and_then(|v| v.as_bool()), Some(false));
-        assert_eq!(h.0.get_code_graph_build("proj-twin").unwrap().unwrap().pid, Some(live as i64));
+        assert_eq!(
+            body.get("registered").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            h.0.get_code_graph_build("proj-twin").unwrap().unwrap().pid,
+            Some(live as i64)
+        );
     }
 
     // ─── v0.2.91 (#31): terminal report on the same route ───────────────
@@ -3852,7 +4089,10 @@ mod tests {
         // Register (spawn half), then report terminal (driver half) — the
         // same wire contract, extended payload.
         let reg = client
-            .post(format!("{}/projects/TerminalOneCodegraph/codegraph-builds", base))
+            .post(format!(
+                "{}/projects/TerminalOneCodegraph/codegraph-builds",
+                base
+            ))
             .json(&serde_json::json!({
                 "status": "running", "pid": 3924749,
                 "source": "install_resync", "repo_root": "/tmp/proj-t1",
@@ -3880,7 +4120,10 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body.get("finalized").and_then(|v| v.as_bool()), Some(true));
-        assert_eq!(body.get("resolved_by").and_then(|v| v.as_str()), Some("path"));
+        assert_eq!(
+            body.get("resolved_by").and_then(|v| v.as_str()),
+            Some("path")
+        );
 
         let row = h.0.get_code_graph_build("proj-t1").unwrap().unwrap();
         assert_eq!(row.status, "success");
@@ -3889,15 +4132,23 @@ mod tests {
         assert!(row.finished_at.is_some());
         assert!(row.log_tail.as_deref().unwrap().contains("converged"));
 
-        let binding = h.0.get_project_codegraph_binding("proj-t1").unwrap().unwrap();
+        let binding =
+            h.0.get_project_codegraph_binding("proj-t1")
+                .unwrap()
+                .unwrap();
         assert_eq!(
             binding.last_analyzed_commit.as_deref(),
             Some("abc123def"),
             "success finalize must stamp the binding like the launcher path"
         );
-        assert!(binding.last_analyzed_at.is_some_and(|t| t > 1_600_000_000_000));
+        assert!(binding
+            .last_analyzed_at
+            .is_some_and(|t| t > 1_600_000_000_000));
         // The stored space stays launcher-owned.
-        assert_eq!(binding.embedding_model.as_deref(), Some("CodeSage-Large-v2"));
+        assert_eq!(
+            binding.embedding_model.as_deref(),
+            Some("CodeSage-Large-v2")
+        );
         assert_eq!(binding.embedding_dim, Some(2048));
     }
 
@@ -3908,15 +4159,25 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t2", "Terminal Two", "/tmp/proj-t2");
         h.0.set_project_codegraph_binding(
-            "proj-t2", "TerminalTwo", None, None, None, None, true,
+            "proj-t2",
+            "TerminalTwo",
+            None,
+            None,
+            None,
+            None,
+            true,
             &serde_json::Value::Null,
         )
         .unwrap();
-        h.0.register_running_code_graph_build("proj-t2", 555, |_| false).unwrap();
+        h.0.register_running_code_graph_build("proj-t2", 555, |_| false)
+            .unwrap();
         let client = reqwest::Client::new();
 
         let resp = client
-            .post(format!("{}/projects/proj-t2/codegraph-builds/terminal", base))
+            .post(format!(
+                "{}/projects/proj-t2/codegraph-builds/terminal",
+                base
+            ))
             .json(&serde_json::json!({
                 "status": "failed", "pid": 555,
                 "error_message": "analyzer exited 4; see the resync log for details",
@@ -3931,7 +4192,10 @@ mod tests {
         let row = h.0.get_code_graph_build("proj-t2").unwrap().unwrap();
         assert_eq!(row.status, "failed");
         assert!(row.error_message.as_deref().unwrap().contains("exited 4"));
-        let binding = h.0.get_project_codegraph_binding("proj-t2").unwrap().unwrap();
+        let binding =
+            h.0.get_project_codegraph_binding("proj-t2")
+                .unwrap()
+                .unwrap();
         assert_eq!(
             binding.last_analyzed_at, None,
             "failed walks must not advance the binding stamp"
@@ -3947,15 +4211,25 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t2s", "Terminal Two Skip", "/tmp/proj-t2s");
         h.0.set_project_codegraph_binding(
-            "proj-t2s", "TerminalTwoSkip", None, None, None, None, true,
+            "proj-t2s",
+            "TerminalTwoSkip",
+            None,
+            None,
+            None,
+            None,
+            true,
             &serde_json::Value::Null,
         )
         .unwrap();
-        h.0.register_running_code_graph_build("proj-t2s", 556, |_| false).unwrap();
+        h.0.register_running_code_graph_build("proj-t2s", 556, |_| false)
+            .unwrap();
         let client = reqwest::Client::new();
 
         let resp = client
-            .post(format!("{}/projects/proj-t2s/codegraph-builds/terminal", base))
+            .post(format!(
+                "{}/projects/proj-t2s/codegraph-builds/terminal",
+                base
+            ))
             .json(&serde_json::json!({
                 "status": "skipped", "pid": 556,
                 "error_message": "another code-graph walk is already running for this project",
@@ -3969,7 +4243,10 @@ mod tests {
 
         let row = h.0.get_code_graph_build("proj-t2s").unwrap().unwrap();
         assert_eq!(row.status, "skipped");
-        let binding = h.0.get_project_codegraph_binding("proj-t2s").unwrap().unwrap();
+        let binding =
+            h.0.get_project_codegraph_binding("proj-t2s")
+                .unwrap()
+                .unwrap();
         assert_eq!(
             binding.last_analyzed_at, None,
             "a skipped walk analyzed nothing — it must not advance the binding stamp"
@@ -3989,25 +4266,43 @@ mod tests {
 
         for bad_status in ["running", "borked"] {
             let bad = client
-                .post(format!("{}/projects/proj-t3/codegraph-builds/terminal", base))
+                .post(format!(
+                    "{}/projects/proj-t3/codegraph-builds/terminal",
+                    base
+                ))
                 .json(&serde_json::json!({"status": bad_status, "pid": 7}))
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(bad.status(), 400, "non-terminal status {:?} rejected", bad_status);
+            assert_eq!(
+                bad.status(),
+                400,
+                "non-terminal status {:?} rejected",
+                bad_status
+            );
         }
         // Absent status on the terminal route is a caller bug, not a default.
         let absent = client
-            .post(format!("{}/projects/proj-t3/codegraph-builds/terminal", base))
+            .post(format!(
+                "{}/projects/proj-t3/codegraph-builds/terminal",
+                base
+            ))
             .json(&serde_json::json!({"pid": 7}))
             .send()
             .await
             .unwrap();
-        assert_eq!(absent.status(), 400, "terminal route requires an explicit status");
+        assert_eq!(
+            absent.status(),
+            400,
+            "terminal route requires an explicit status"
+        );
 
         // Never registered → no row to finalize; leave-alone.
         let resp = client
-            .post(format!("{}/projects/proj-t3/codegraph-builds/terminal", base))
+            .post(format!(
+                "{}/projects/proj-t3/codegraph-builds/terminal",
+                base
+            ))
             .json(&serde_json::json!({"status": "success", "pid": 7, "files_analyzed": 3}))
             .send()
             .await
@@ -4018,9 +4313,13 @@ mod tests {
         assert!(h.0.get_code_graph_build("proj-t3").unwrap().is_none());
 
         // Superseded pid: a newer walk re-registered; the stale report noops.
-        h.0.register_running_code_graph_build("proj-t3", 9001, |_| false).unwrap();
+        h.0.register_running_code_graph_build("proj-t3", 9001, |_| false)
+            .unwrap();
         let stale = client
-            .post(format!("{}/projects/proj-t3/codegraph-builds/terminal", base))
+            .post(format!(
+                "{}/projects/proj-t3/codegraph-builds/terminal",
+                base
+            ))
             .json(&serde_json::json!({"status": "success", "pid": 7}))
             .send()
             .await
@@ -4042,7 +4341,8 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t4", "Terminal Four", "/tmp/proj-t4");
         // Walk B's fresh registration — the row M4's hazard would clobber.
-        h.0.register_running_code_graph_build("proj-t4", 9002, |_| false).unwrap();
+        h.0.register_running_code_graph_build("proj-t4", 9002, |_| false)
+            .unwrap();
         let client = reqwest::Client::new();
 
         for terminal in ["success", "partial", "failed", "skipped"] {
@@ -4064,7 +4364,9 @@ mod tests {
             );
             let body: serde_json::Value = resp.json().await.unwrap();
             assert_eq!(
-                body.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_str()),
+                body.get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(|v| v.as_str()),
                 Some("invalid_status")
             );
         }
@@ -4089,7 +4391,9 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "un-proj", "Unavailable Project", "/tmp/un-proj");
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "un-proj" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "un-proj",
+            },
             "user",
             "UNAVAILABLE_KEY",
             "synthetic-not-a-real-secret",
@@ -4104,7 +4408,9 @@ mod tests {
             .expect("hub reachable");
         assert_eq!(resp.status(), 503, "unavailable ?key= must be 503");
         assert_eq!(
-            resp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
             Some(KEYCHAIN_UNAVAILABLE_RETRY_AFTER_SECS),
             "503 keychain_unavailable must carry Retry-After"
         );
@@ -4133,7 +4439,9 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "un-proj2", "Unavailable Project 2", "/tmp/un-proj2");
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "un-proj2" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "un-proj2",
+            },
             "user",
             "UNAVAILABLE_KEY2",
             "synthetic-not-a-real-secret",
@@ -4171,7 +4479,9 @@ mod tests {
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "one-proj", "Single Key Project", "/tmp/one-proj");
         vct_launcher_core::secrets::set(
-            vct_launcher_core::secrets::SecretScope::PerProject { project_id: "one-proj" },
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "one-proj",
+            },
             "user",
             "OTHER_KEY_B",
             "synthetic-not-a-real-secret",
@@ -4181,10 +4491,17 @@ mod tests {
             .unwrap();
         vct_launcher_core::secrets::for_tests::make_next_get_unavailable("OTHER_KEY_B");
 
-        let resp = reqwest::get(format!("{}/projects/one-proj/env?key=UNDECLARED_KEY_A", base))
-            .await
-            .expect("hub reachable");
-        assert_eq!(resp.status(), 404, "a lookup of A must not read (and fail on) B");
+        let resp = reqwest::get(format!(
+            "{}/projects/one-proj/env?key=UNDECLARED_KEY_A",
+            base
+        ))
+        .await
+        .expect("hub reachable");
+        assert_eq!(
+            resp.status(),
+            404,
+            "a lookup of A must not read (and fail on) B"
+        );
         let body: serde_json::Value = resp.json().await.expect("json body");
         assert_eq!(
             body.pointer("/error/code").and_then(|v| v.as_str()),
@@ -4194,6 +4511,10 @@ mod tests {
         let resp = reqwest::get(format!("{}/projects/one-proj/env?key=OTHER_KEY_B", base))
             .await
             .expect("hub reachable");
-        assert_eq!(resp.status(), 503, "B's armed failure was untouched by the A lookup");
+        assert_eq!(
+            resp.status(),
+            503,
+            "B's armed failure was untouched by the A lookup"
+        );
     }
 }

@@ -93,8 +93,8 @@ def _canonical_keys() -> dict[str, str]:
         # Services
         "WEAVIATE_URL": "http://localhost:8081",
         "WEAVIATE_PORT": "8081",
-        "OLLAMA_URL": "http://localhost:11435",
-        "OLLAMA_PORT": "11435",
+        "LOCAL_MODELS_URL": "http://localhost:11435",
+        "LOCAL_MODELS_PORT": "11435",
         "CODE_EMBED_URL": "http://localhost:11440",
         "CODE_EMBED_PORT": "11440",
     }
@@ -138,10 +138,10 @@ _GOLDEN = (
     "WEAVIATE_URL=http://localhost:8081\n"
     "# added by vco — WEAVIATE_PORT=8081\n"
     "WEAVIATE_PORT=8081\n"
-    "# added by vco — OLLAMA_URL=http://localhost:11435\n"
-    "OLLAMA_URL=http://localhost:11435\n"
-    "# added by vco — OLLAMA_PORT=11435\n"
-    "OLLAMA_PORT=11435\n"
+    "# added by vco — LOCAL_MODELS_URL=http://localhost:11435\n"
+    "LOCAL_MODELS_URL=http://localhost:11435\n"
+    "# added by vco — LOCAL_MODELS_PORT=11435\n"
+    "LOCAL_MODELS_PORT=11435\n"
     "# added by vco — CODE_EMBED_URL=http://localhost:11440\n"
     "CODE_EMBED_URL=http://localhost:11440\n"
     "# added by vco — CODE_EMBED_PORT=11440\n"

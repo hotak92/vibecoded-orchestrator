@@ -157,8 +157,15 @@ impl Db {
                   installed_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, '{}', ?8, ?9, ?9)",
                 params![
-                    project_id, event, matcher, command, source, source_module,
-                    timeout_ms, entry_json, now
+                    project_id,
+                    event,
+                    matcher,
+                    command,
+                    source,
+                    source_module,
+                    timeout_ms,
+                    entry_json,
+                    now
                 ],
             )
             .map_err(|e| format!("park_carried_project_hook_entry (insert): {}", e))?;
@@ -358,7 +365,10 @@ pub fn parked_unit_registrations(parked_json: &str) -> Vec<(String, String)> {
     siblings
         .iter()
         .filter_map(|sib| {
-            let matcher = sib.get("matcher").and_then(serde_json::Value::as_str).unwrap_or("");
+            let matcher = sib
+                .get("matcher")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
             let command = sib.get("item").and_then(hook_item_command_text)?;
             Some((matcher.to_string(), command))
         })
@@ -369,7 +379,10 @@ pub fn parked_unit_registrations(parked_json: &str) -> Vec<(String, String)> {
 /// folds into (its `unit_of`), or `None` when the entry is its own row —
 /// `unit_of` absent, null, or naming the entry's own matcher.
 pub fn listed_unit_primary(entry: &serde_json::Value) -> Option<&str> {
-    let matcher = entry.get("matcher").and_then(serde_json::Value::as_str).unwrap_or("");
+    let matcher = entry
+        .get("matcher")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
     entry
         .get("unit_of")
         .and_then(serde_json::Value::as_str)
@@ -441,7 +454,11 @@ mod tests {
         db.park_project_hook_entry("p1", "Stop", "", "bash .claude/hooks/a.sh", PARKED)
             .unwrap();
 
-        assert_eq!(db.list_project_hooks("p1").unwrap().len(), 1, "no duplicate row");
+        assert_eq!(
+            db.list_project_hooks("p1").unwrap().len(),
+            1,
+            "no duplicate row"
+        );
         let parked = db.list_parked_project_hooks("p1").unwrap();
         assert_eq!(parked.len(), 1);
         assert_eq!(parked[0].timeout_ms, Some(5000), "metadata preserved");
@@ -449,14 +466,22 @@ mod tests {
 
     // ─── W6-HTAB: carried registrations ────────────────────────────────
 
-    const CARRIED: &str = r#"{"schema":1,"event":"SessionEnd","matcher":"","item":{"command":"y"}}"#;
+    const CARRIED: &str =
+        r#"{"schema":1,"event":"SessionEnd","matcher":"","item":{"command":"y"}}"#;
 
     #[test]
     fn a_carried_park_creates_a_row_labelled_like_its_source() {
         let db = db_with_project();
         let parked = db
             .park_carried_project_hook_entry(
-                "p1", "SessionEnd", "", "bash d.sh", CARRIED, "bundled", None, Some(5000),
+                "p1",
+                "SessionEnd",
+                "",
+                "bash d.sh",
+                CARRIED,
+                "bundled",
+                None,
+                Some(5000),
             )
             .unwrap();
         assert!(parked);
@@ -472,13 +497,24 @@ mod tests {
     #[test]
     fn a_carried_park_never_overwrites_an_entry_already_parked() {
         let db = db_with_project();
-        db.park_project_hook_entry("p1", "SessionEnd", "", "bash d.sh", PARKED).unwrap();
+        db.park_project_hook_entry("p1", "SessionEnd", "", "bash d.sh", PARKED)
+            .unwrap();
         let parked = db
             .park_carried_project_hook_entry(
-                "p1", "SessionEnd", "", "bash d.sh", CARRIED, "bundled", None, None,
+                "p1",
+                "SessionEnd",
+                "",
+                "bash d.sh",
+                CARRIED,
+                "bundled",
+                None,
+                None,
             )
             .unwrap();
-        assert!(!parked, "an existing parked entry is the user's bytes — kept");
+        assert!(
+            !parked,
+            "an existing parked entry is the user's bytes — kept"
+        );
         assert_eq!(
             db.get_parked_project_hook_entry("p1", "SessionEnd", "", "bash d.sh")
                 .unwrap()
@@ -491,13 +527,26 @@ mod tests {
     fn a_carried_park_fills_an_unparked_mirror_row_in_place() {
         let db = db_with_project();
         db.register_project_hook(
-            "p1", "SessionEnd", "", "bash d.sh", "bundled", None, Some(7000),
+            "p1",
+            "SessionEnd",
+            "",
+            "bash d.sh",
+            "bundled",
+            None,
+            Some(7000),
             &serde_json::json!({}),
         )
         .unwrap();
         assert!(db
             .park_carried_project_hook_entry(
-                "p1", "SessionEnd", "", "bash d.sh", CARRIED, "project", None, None,
+                "p1",
+                "SessionEnd",
+                "",
+                "bash d.sh",
+                CARRIED,
+                "project",
+                None,
+                None,
             )
             .unwrap());
         let rows = db.list_project_hooks("p1").unwrap();
@@ -510,15 +559,19 @@ mod tests {
     #[test]
     fn unpark_clears_the_entry_and_restores_the_mirror_flag() {
         let db = db_with_project();
-        db.park_project_hook_entry("p1", "Stop", "", "cmd", PARKED).unwrap();
+        db.park_project_hook_entry("p1", "Stop", "", "cmd", PARKED)
+            .unwrap();
         assert_eq!(
-            db.get_parked_project_hook_entry("p1", "Stop", "", "cmd").unwrap(),
+            db.get_parked_project_hook_entry("p1", "Stop", "", "cmd")
+                .unwrap(),
             Some(PARKED.to_string())
         );
 
-        db.unpark_project_hook_entry("p1", "Stop", "", "cmd").unwrap();
+        db.unpark_project_hook_entry("p1", "Stop", "", "cmd")
+            .unwrap();
         assert_eq!(
-            db.get_parked_project_hook_entry("p1", "Stop", "", "cmd").unwrap(),
+            db.get_parked_project_hook_entry("p1", "Stop", "", "cmd")
+                .unwrap(),
             None
         );
         assert!(db.list_parked_project_hooks("p1").unwrap().is_empty());
@@ -530,7 +583,8 @@ mod tests {
         let db = db_with_project();
         // Leave-alone case: no row at all.
         assert_eq!(
-            db.get_parked_project_hook_entry("p1", "Stop", "", "nope").unwrap(),
+            db.get_parked_project_hook_entry("p1", "Stop", "", "nope")
+                .unwrap(),
             None
         );
         // Row exists but nothing parked — still None, and no error.
@@ -546,7 +600,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.get_parked_project_hook_entry("p1", "Stop", "", "cmd").unwrap(),
+            db.get_parked_project_hook_entry("p1", "Stop", "", "cmd")
+                .unwrap(),
             None
         );
     }
@@ -585,7 +640,8 @@ mod tests {
             )
             .unwrap();
         }
-        db.delete_project_hook_by_key("p1", "Stop", "", "a").unwrap();
+        db.delete_project_hook_by_key("p1", "Stop", "", "a")
+            .unwrap();
         let left: Vec<String> = db
             .list_project_hooks("p1")
             .unwrap()
@@ -607,7 +663,8 @@ mod tests {
     fn parked_entries_are_scoped_to_their_project() {
         let db = db_with_project();
         seed_project(&db, "p2");
-        db.park_project_hook_entry("p1", "Stop", "", "cmd", PARKED).unwrap();
+        db.park_project_hook_entry("p1", "Stop", "", "cmd", PARKED)
+            .unwrap();
         assert_eq!(db.list_parked_project_hooks("p2").unwrap().len(), 0);
         assert_eq!(db.list_parked_project_hooks("p1").unwrap().len(), 1);
     }
@@ -677,7 +734,10 @@ mod tests {
         assert_eq!(listed_unit_primary(&own), None);
         let plain = serde_json::json!({"matcher": "startup", "unit_of": null});
         assert_eq!(listed_unit_primary(&plain), None);
-        assert_eq!(listed_unit_primary(&serde_json::json!({"matcher": "x"})), None);
+        assert_eq!(
+            listed_unit_primary(&serde_json::json!({"matcher": "x"})),
+            None
+        );
     }
 
     #[test]
@@ -715,7 +775,9 @@ mod tests {
         );
         // Malformed args (non-string element) returns None instead of returning bare "powershell.exe".
         assert_eq!(
-            hook_item_command_text(&serde_json::json!({"command": "powershell.exe", "args": [123]})),
+            hook_item_command_text(
+                &serde_json::json!({"command": "powershell.exe", "args": [123]})
+            ),
             None
         );
     }

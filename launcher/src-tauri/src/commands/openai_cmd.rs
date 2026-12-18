@@ -360,7 +360,10 @@ pub async fn register_openai_api_key<R: Runtime>(
         OpenAiValidationResult::Valid { .. } => {
             // fall through to the write path
         }
-        OpenAiValidationResult::Invalid { reason, http_status } => {
+        OpenAiValidationResult::Invalid {
+            reason,
+            http_status,
+        } => {
             // "Previously valid, now invalid on explicit re-register": emit
             // a diagnostic event so the UI can render a richer message
             // ("your last successful key validated on X; the new one
@@ -577,15 +580,13 @@ pub fn clear_openai_api_key(db: State<'_, Db>) -> Result<(), String> {
     // `clear_github_pat`'s soft-fail philosophy: the user clicked Clear,
     // they expect a clean slate even if the keychain row was already gone.
     if let Err(e) = secrets::delete(scope, OPENAI_MODULE_ID, OPENAI_KEY) {
-        tracing::warn!("[openai] clear_openai_api_key: keychain delete failed: {}", e);
+        tracing::warn!(
+            "[openai] clear_openai_api_key: keychain delete failed: {}",
+            e
+        );
     }
     // Drop the active-flag row so a future register starts clean.
-    let _ = db.forget_secret_active_state(
-        "shared",
-        SENTINEL_SHARED,
-        OPENAI_MODULE_ID,
-        OPENAI_KEY,
-    );
+    let _ = db.forget_secret_active_state("shared", SENTINEL_SHARED, OPENAI_MODULE_ID, OPENAI_KEY);
     // Clear the recovery state-machine breadcrumbs. Empty-string is the
     // "deleted" sentinel for `app_state_get` (see `clear_app_state_if_set`
     // above); `app_state_set_bool(false)` would leave the row set-to-false
@@ -800,18 +801,16 @@ fn compute_recovery_transition(
         // Previously valid, now invalid, already fallen back: just emit
         // so the GUI keeps the banner visible across launches. Don't
         // re-stash — fallback_pending already holds the originals.
-        (OpenAiValidationResult::Invalid { reason, .. }, true, false) => {
-            Ok(RecoveryOutcome {
-                event: Some(PendingEvent {
-                    name: EVT_OPENAI_KEY_INVALIDATED,
-                    payload: serde_json::json!({
-                        "reason": reason,
-                        "restored_defaults": pending,
-                        "already_fallen_back": true,
-                    }),
+        (OpenAiValidationResult::Invalid { reason, .. }, true, false) => Ok(RecoveryOutcome {
+            event: Some(PendingEvent {
+                name: EVT_OPENAI_KEY_INVALIDATED,
+                payload: serde_json::json!({
+                    "reason": reason,
+                    "restored_defaults": pending,
+                    "already_fallen_back": true,
                 }),
-            })
-        }
+            }),
+        }),
 
         // Previously invalid (or new), now valid, fallback was pending:
         // restore the openai-* defaults, clear pending, mark valid.
@@ -922,7 +921,10 @@ pub fn choose_best_local_code_default() -> String {
 async fn probe_code_embed_reachable() -> bool {
     let health_url = code_embed_health_url();
 
-    let client = match vct_launcher_core::services::loopback_http::client_for(&health_url, std::time::Duration::from_millis(CODE_EMBED_HEALTH_TIMEOUT_MS)) {
+    let client = match vct_launcher_core::services::loopback_http::client_for(
+        &health_url,
+        std::time::Duration::from_millis(CODE_EMBED_HEALTH_TIMEOUT_MS),
+    ) {
         Ok(c) => c,
         Err(_) => return false,
     };
@@ -967,7 +969,10 @@ mod tests {
     fn classify_status_401_returns_invalid_auth_failed() {
         let r = classify_status(401, "text-embedding-3-small", || String::new());
         match r {
-            OpenAiValidationResult::Invalid { reason, http_status } => {
+            OpenAiValidationResult::Invalid {
+                reason,
+                http_status,
+            } => {
                 assert!(
                     reason.contains("auth failed"),
                     "expected 'auth failed' reason, got: {}",
@@ -983,7 +988,10 @@ mod tests {
     fn classify_status_403_returns_invalid_blocked() {
         let r = classify_status(403, "text-embedding-3-small", || String::new());
         match r {
-            OpenAiValidationResult::Invalid { reason, http_status } => {
+            OpenAiValidationResult::Invalid {
+                reason,
+                http_status,
+            } => {
                 assert!(reason.contains("blocked"), "got: {}", reason);
                 assert_eq!(http_status, Some(403));
             }
@@ -995,7 +1003,10 @@ mod tests {
     fn classify_status_404_returns_invalid_model_not_accessible() {
         let r = classify_status(404, "text-embedding-3-small", || String::new());
         match r {
-            OpenAiValidationResult::Invalid { reason, http_status } => {
+            OpenAiValidationResult::Invalid {
+                reason,
+                http_status,
+            } => {
                 assert!(
                     reason.contains("model not accessible"),
                     "expected 'model not accessible' reason, got: {}",
@@ -1031,9 +1042,16 @@ mod tests {
             "{\"error\": \"internal\"}".into()
         });
         match r {
-            OpenAiValidationResult::Invalid { reason, http_status } => {
+            OpenAiValidationResult::Invalid {
+                reason,
+                http_status,
+            } => {
                 assert!(reason.contains("500"), "got: {}", reason);
-                assert!(reason.contains("internal"), "expected body content, got: {}", reason);
+                assert!(
+                    reason.contains("internal"),
+                    "expected body content, got: {}",
+                    reason
+                );
                 assert_eq!(http_status, Some(500));
             }
             _ => panic!("expected Invalid for 500, got {:?}", r),
@@ -1047,8 +1065,16 @@ mod tests {
         match r {
             OpenAiValidationResult::Invalid { reason, .. } => {
                 // 256 chars + ellipsis suffix; not 1000+
-                assert!(reason.len() < 400, "expected truncated body, len={}", reason.len());
-                assert!(reason.contains("…"), "expected ellipsis marker, got: {}", reason);
+                assert!(
+                    reason.len() < 400,
+                    "expected truncated body, len={}",
+                    reason.len()
+                );
+                assert!(
+                    reason.contains("…"),
+                    "expected ellipsis marker, got: {}",
+                    reason
+                );
             }
             _ => panic!("expected Invalid"),
         }
@@ -1065,7 +1091,8 @@ mod tests {
     #[test]
     fn recovery_previously_valid_now_invalid_no_pending_stashes_and_falls_back() {
         let db = make_db();
-        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true).unwrap();
+        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true)
+            .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_TEXT_EMBED, OPENAI_DEFAULT_TEXT_MODEL_ID)
             .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_CODE_EMBED, OPENAI_DEFAULT_CODE_MODEL_ID)
@@ -1078,8 +1105,14 @@ mod tests {
         let outcome = compute_recovery_transition(&db, &result).unwrap();
 
         // Defaults swapped to local.
-        let text = db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED).unwrap().unwrap();
-        let code = db.app_state_get(APP_STATE_DEFAULT_CODE_EMBED).unwrap().unwrap();
+        let text = db
+            .app_state_get(APP_STATE_DEFAULT_TEXT_EMBED)
+            .unwrap()
+            .unwrap();
+        let code = db
+            .app_state_get(APP_STATE_DEFAULT_CODE_EMBED)
+            .unwrap()
+            .unwrap();
         assert_eq!(text, LOCAL_TEXT_FALLBACK_ID);
         // local code is one of the two known fallbacks
         assert!(
@@ -1112,7 +1145,8 @@ mod tests {
         let db = make_db();
         // Simulate the post-fallback state: was_valid stays true (sticky),
         // pending holds the originals, current defaults are local.
-        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true).unwrap();
+        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true)
+            .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_TEXT_EMBED, LOCAL_TEXT_FALLBACK_ID)
             .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_CODE_EMBED, LOCAL_CODE_FALLBACK_OLLAMA)
@@ -1134,16 +1168,24 @@ mod tests {
         let outcome = compute_recovery_transition(&db, &result).unwrap();
 
         // Defaults restored.
-        let text = db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED).unwrap().unwrap();
-        let code = db.app_state_get(APP_STATE_DEFAULT_CODE_EMBED).unwrap().unwrap();
+        let text = db
+            .app_state_get(APP_STATE_DEFAULT_TEXT_EMBED)
+            .unwrap()
+            .unwrap();
+        let code = db
+            .app_state_get(APP_STATE_DEFAULT_CODE_EMBED)
+            .unwrap()
+            .unwrap();
         assert_eq!(text, OPENAI_DEFAULT_TEXT_MODEL_ID);
         assert_eq!(code, OPENAI_DEFAULT_CODE_MODEL_ID);
 
         // Pending cleared (empty string is the post-`clear_app_state_if_set`
         // sentinel; `read_fallback_pending` returns None for both "" and
         // missing row).
-        assert!(read_fallback_pending(&db).is_none(),
-            "pending must be cleared after successful restoration");
+        assert!(
+            read_fallback_pending(&db).is_none(),
+            "pending must be cleared after successful restoration"
+        );
 
         // Event emitted: vct-openai-key-restored with restored_slots.
         let evt = outcome.event.expect("expected a restoration event");
@@ -1157,7 +1199,8 @@ mod tests {
     #[test]
     fn recovery_invalid_with_non_openai_defaults_is_a_no_op_for_state() {
         let db = make_db();
-        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true).unwrap();
+        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true)
+            .unwrap();
         // User had openai key but explicitly switched defaults back to
         // local on their own. Now key invalidates — there's nothing to
         // fall back FROM.
@@ -1173,8 +1216,14 @@ mod tests {
         let outcome = compute_recovery_transition(&db, &result).unwrap();
 
         // Defaults UNCHANGED (no openai-* to stash).
-        let text = db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED).unwrap().unwrap();
-        let code = db.app_state_get(APP_STATE_DEFAULT_CODE_EMBED).unwrap().unwrap();
+        let text = db
+            .app_state_get(APP_STATE_DEFAULT_TEXT_EMBED)
+            .unwrap()
+            .unwrap();
+        let code = db
+            .app_state_get(APP_STATE_DEFAULT_CODE_EMBED)
+            .unwrap()
+            .unwrap();
         assert_eq!(text, LOCAL_TEXT_FALLBACK_ID);
         assert_eq!(code, LOCAL_CODE_FALLBACK_OLLAMA);
         // No pending row.
@@ -1194,7 +1243,8 @@ mod tests {
         // pending holds the original openai-* ids. Another boot fires
         // while the key is still invalid — we want the GUI banner to
         // stay visible on every launcher restart until the key is fixed.
-        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true).unwrap();
+        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true)
+            .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_TEXT_EMBED, LOCAL_TEXT_FALLBACK_ID)
             .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_CODE_EMBED, LOCAL_CODE_FALLBACK_OLLAMA)
@@ -1218,7 +1268,9 @@ mod tests {
         // Defaults UNCHANGED — re-stashing would clobber the originals if
         // they'd already been swapped to local.
         assert_eq!(
-            db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED).unwrap().unwrap(),
+            db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED)
+                .unwrap()
+                .unwrap(),
             LOCAL_TEXT_FALLBACK_ID
         );
         // Pending UNCHANGED.
@@ -1255,7 +1307,8 @@ mod tests {
     #[test]
     fn recovery_error_result_is_a_complete_noop() {
         let db = make_db();
-        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true).unwrap();
+        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true)
+            .unwrap();
         db.app_state_set(APP_STATE_DEFAULT_TEXT_EMBED, OPENAI_DEFAULT_TEXT_MODEL_ID)
             .unwrap();
 
@@ -1265,7 +1318,10 @@ mod tests {
         let outcome = compute_recovery_transition(&db, &result).unwrap();
 
         // Everything unchanged.
-        let text = db.app_state_get(APP_STATE_DEFAULT_TEXT_EMBED).unwrap().unwrap();
+        let text = db
+            .app_state_get(APP_STATE_DEFAULT_TEXT_EMBED)
+            .unwrap()
+            .unwrap();
         assert_eq!(text, OPENAI_DEFAULT_TEXT_MODEL_ID);
         assert!(read_fallback_pending(&db).is_none());
         assert_eq!(
@@ -1308,7 +1364,10 @@ mod tests {
         };
         let json = serde_json::to_string(&f).unwrap();
         let parsed: FallbackPending = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.text.as_deref(), Some("openai-text-embedding-3-small"));
+        assert_eq!(
+            parsed.text.as_deref(),
+            Some("openai-text-embedding-3-small")
+        );
         assert!(parsed.code.is_none());
         assert!(!f.is_empty());
         assert!(FallbackPending::default().is_empty());
@@ -1317,7 +1376,8 @@ mod tests {
     #[test]
     fn read_fallback_pending_treats_empty_string_as_none() {
         let db = make_db();
-        db.app_state_set(APP_STATE_OPENAI_FALLBACK_PENDING, "").unwrap();
+        db.app_state_set(APP_STATE_OPENAI_FALLBACK_PENDING, "")
+            .unwrap();
         assert!(read_fallback_pending(&db).is_none());
     }
 
@@ -1373,14 +1433,19 @@ mod tests {
         });
         crate::db::Db::open()
             .unwrap()
-            .service_endpoint_seed_for_tests(&vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-                "code_embed",
-                vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
-                "127.0.0.1",
-                port,
-            ))
+            .service_endpoint_seed_for_tests(
+                &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
+                    "code_embed",
+                    vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
+                    "127.0.0.1",
+                    port,
+                ),
+            )
             .unwrap();
-        assert_eq!(code_embed_health_url(), format!("http://127.0.0.1:{}/health", port));
+        assert_eq!(
+            code_embed_health_url(),
+            format!("http://127.0.0.1:{}/health", port)
+        );
         assert!(probe_code_embed_reachable().await);
     }
 
@@ -1522,9 +1587,13 @@ mod tests {
         // Seed: key in keychain + state breadcrumbs.
         secrets::set(scope, OPENAI_MODULE_ID, OPENAI_KEY, "sk-clear-me-12345")
             .expect("seed keychain write");
-        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true).unwrap();
-        db.app_state_set(APP_STATE_OPENAI_FALLBACK_PENDING, "{\"text\":null,\"code\":null}")
+        db.app_state_set_bool(APP_STATE_OPENAI_WAS_VALID, true)
             .unwrap();
+        db.app_state_set(
+            APP_STATE_OPENAI_FALLBACK_PENDING,
+            "{\"text\":null,\"code\":null}",
+        )
+        .unwrap();
 
         // Wrap the State<Db> as the runtime would.
         let result = (|db: &Db| -> Result<(), String> {
@@ -1559,8 +1628,16 @@ mod tests {
             .app_state_get(APP_STATE_OPENAI_FALLBACK_PENDING)
             .unwrap()
             .unwrap_or_default();
-        assert!(was_valid.is_empty(), "was_valid should be cleared, got: {:?}", was_valid);
-        assert!(pending.is_empty(), "fallback_pending should be cleared, got: {:?}", pending);
+        assert!(
+            was_valid.is_empty(),
+            "was_valid should be cleared, got: {:?}",
+            was_valid
+        );
+        assert!(
+            pending.is_empty(),
+            "fallback_pending should be cleared, got: {:?}",
+            pending
+        );
     }
 
     #[test]

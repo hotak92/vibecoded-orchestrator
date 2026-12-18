@@ -195,7 +195,8 @@ class ChildShapeTests(_Base):
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.work_dir))
         self.assertTrue(env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:"))
         self.assertNotEqual(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:11460")
-        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", env, "the gateway host token never reaches it")
+        host_token_leaked = "ANTHROPIC_AUTH_TOKEN" in env
+        self.assertFalse(host_token_leaked, "the gateway host token never reaches it")
         self.assertEqual(env["CLAUDE_CODE_MAX_RETRIES"], "0")
         self.assertEqual(seen["argv"][1:], ["-p", "--safe-mode", "--no-session-persistence",
                                             "--max-turns", "1", "ok"])

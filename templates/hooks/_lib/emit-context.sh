@@ -210,15 +210,24 @@ vco_hook_lib_role() {
     local base="${1##*/}"
     base="${base%.sh}"
     base="${base%.ps1}"
+    base="${base%.txt}"
     case "$base" in
         route-touched-path)
-            printf '%s' "routing a touched path to kg-sync (knowledge/), the development collection (docs/) and the code-graph queue, so every Edit, Write and CLI write is being parsed and then dropped" ;;
+            printf '%s' "routing a touched path to kg-sync (knowledge/), the development collection (docs/, documents/, .claude/context/) and the code-graph queue, so every Edit, Write and CLI write is being parsed and then dropped" ;;
+        dev-doc-roots)
+            printf '%s' "deciding which files under docs/, documents/ and .claude/context/ sync into the development collection, so no edit there reaches Weaviate" ;;
         bash-write-targets)
             printf '%s' "recovering the paths a shell command wrote, so no CLI write is even looked at — a redirect, a heredoc, sed -i or patch into knowledge/ or docs/ now reaches Weaviate never" ;;
         code-extensions)
             printf '%s' "deciding which touched paths are code, so nothing is being queued for the end-of-turn code-graph drain and the code graph has stopped tracking this project" ;;
         inject-budget)
             printf '%s' "the injection wrappers' kill-switch fast path and per-turn budget probe, so VCO_INJECT_PROFILE=off no longer short-circuits before the spawn and every injection surface pays a full router run even while the user switched injection off" ;;
+        session-id)
+            printf '%s' "parsing and sanitising the hook payload's session id, so the per-session state a compaction should reset (dedup, reads, diff baselines) is left as it was" ;;
+        json-escape)
+            printf '%s' "escaping the JSON rows hooks write by hand, so those rows (the compaction log among them) are skipped" ;;
+        metrics-dir)
+            printf '%s' "resolving VCO's metrics directory, so the metrics rows that live there (the compaction log among them) are skipped" ;;
         *)
             printf '%s' "part of this project's shipped hook library, and the hook that needs it has stopped doing its job" ;;
     esac

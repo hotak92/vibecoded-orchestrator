@@ -21,13 +21,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::service_endpoints::{EndpointMode, ServiceEndpointRow};
 use crate::services::service_endpoints::{
-    awaits_choice, hand_to_vco_offered, lifecycle_container, mode_of, render_port, render_url, CoreService,
+    awaits_choice, hand_to_vco_offered, lifecycle_container, mode_of, render_port, render_url,
+    CoreService,
 };
 
 /// One service in the snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ServiceRuntimeState {
-    /// `"weaviate"` | `"ollama"` | `"code_embed"` (| `"model_gateway"` on
+    /// `"weaviate"` | `"local_models"` | `"code_embed"` (| `"model_gateway"` on
     /// the hub, a process rather than an endpoint row).
     pub name: String,
     /// True iff the health URL answered 2xx/3xx.
@@ -90,7 +91,13 @@ pub struct ServicesRuntimeSnapshot {
 pub fn health_path(service: CoreService) -> &'static str {
     match service {
         CoreService::Weaviate => "/v1/meta",
-        CoreService::Ollama => "/api/tags",
+        // v0.2.111: the `ollama` service is VCO's local model server (llama.cpp
+        // llama-server, router mode). `/v1/models` is its model listing, loads
+        // nothing, and an adopted Ollama answers it too. MUST MATCH
+        // vco_lib/service_detection.py `_HEALTH_PATHS` and
+        // vco_lib/service_adoption.py `HEALTH_PATHS` (pinned by
+        // tests/test_v02111_local_models_runtime.py).
+        CoreService::LocalModels => "/v1/models",
         CoreService::CodeEmbed => "/health",
     }
 }
@@ -130,26 +137,46 @@ mod tests {
     /// own row and no row are not. Red if `service_state` stops computing it.
     #[test]
     fn the_hand_over_offer_is_computed_from_the_row() {
-        let mut ours = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut ours = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         ours.container_name = Some("vco_weaviate".into());
         assert!(service_state(CoreService::Weaviate, Some(ours.clone())).hand_to_vco_offered);
         let wire = serde_json::to_value(service_state(CoreService::Weaviate, Some(ours))).unwrap();
         assert_eq!(wire["hand_to_vco_offered"], true, "the page reads this key");
 
-        let mut foreign = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut foreign = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         foreign.container_name = Some("their_weaviate".into());
         assert!(!service_state(CoreService::Weaviate, Some(foreign)).hand_to_vco_offered);
-        let url = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
-        assert!(!service_state(CoreService::Ollama, Some(url)).hand_to_vco_offered);
+        let url = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "gpu.lan",
+            11434,
+        );
+        assert!(!service_state(CoreService::LocalModels, Some(url)).hand_to_vco_offered);
         assert!(!service_state(CoreService::Weaviate, None).hand_to_vco_offered);
     }
 
     #[test]
     fn a_state_carries_the_rows_host_port_and_mode() {
-        let mut row = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "gpu.lan", 11434);
+        let mut row = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "gpu.lan",
+            11434,
+        );
         row.confirmed_by_user = true;
-        let s = service_state(CoreService::Ollama, Some(row.clone()));
-        assert_eq!(s.url, "http://gpu.lan:11434/api/tags");
+        let s = service_state(CoreService::LocalModels, Some(row.clone()));
+        assert_eq!(s.url, "http://gpu.lan:11434/v1/models");
         assert_eq!(s.port, 11434);
         assert_eq!(s.mode, Some(EndpointMode::AdoptedExternal));
         assert!(s.externally_managed);
@@ -173,22 +200,34 @@ mod tests {
     /// adoption are not.
     #[test]
     fn pending_choice_follows_the_confirmation_pending_row() {
-        let mut w = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
+        let mut w =
+            ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
         w.grpc_port = Some(50052);
         w.enabled = false;
         assert!(service_state(CoreService::Weaviate, Some(w.clone())).pending_choice);
         w.enabled = true;
         assert!(!service_state(CoreService::Weaviate, Some(w)).pending_choice);
-        let mut c = ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
+        let mut c =
+            ServiceEndpointRow::new("code_embed", EndpointMode::VcoManaged, "localhost", 11440);
         c.enabled = false;
         assert!(!service_state(CoreService::CodeEmbed, Some(c)).pending_choice);
-        let o = ServiceEndpointRow::new("ollama", EndpointMode::AdoptedExternal, "localhost", 11434);
-        assert!(!service_state(CoreService::Ollama, Some(o)).pending_choice);
+        let o = ServiceEndpointRow::new(
+            "local_models",
+            EndpointMode::AdoptedExternal,
+            "localhost",
+            11434,
+        );
+        assert!(!service_state(CoreService::LocalModels, Some(o)).pending_choice);
     }
 
     #[test]
     fn the_wire_shape_round_trips() {
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 8081);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            8081,
+        );
         row.grpc_port = Some(50052);
         row.container_name = Some("their_weaviate".into());
         let snap = ServicesRuntimeSnapshot {

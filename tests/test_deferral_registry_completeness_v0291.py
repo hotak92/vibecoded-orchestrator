@@ -355,6 +355,36 @@ _V02107_OWNED_ADDITIONS = frozenset({
     "service_image_no_disk_space",
 })
 
+# v0.2.111 (P7 lane C): the switch of an Ollama-era install runs INSIDE
+# install.py (step [5d], vco_lib.local_models_switch) and its rows go into that
+# run's report: family A proper. `_migration_incomplete` is re-detected by every
+# update while the switch has not completed (vco_ollama exists again → the step
+# repeats). `_switch_owed` is also emitted by the session hooks' compose guard,
+# but every update re-detects it too: step 5's guard_compose_set refuses with it
+# while an alias holds the data, and step [5d] with it for a foreign vco_ollama.
+_V02111_OWNED_ADDITIONS = frozenset({
+    "local_models_migration_incomplete",
+    "local_models_switch_owed",
+    # PN-3: the native runtime step [2c] (vco_lib.local_model_server.native)
+    # runs inside install.py and re-detects it on every update.
+    "local_models_runtime_missing",
+    # local_models_gpu_unavailable is NOT here (Kimi review 2026-12-16 #7):
+    # the session-start check (vco_lib.gpu_verify --session) emits it too, on
+    # every OS, while step [2c] is a no-op on Linux — install ownership would
+    # drop a session-emitted L1 row without re-running L1. It is a
+    # paired-resolution row, pinned in _V02111_PAIRED below.
+})
+
+# v0.2.111 PN-3 + PN-4: rows with an emitter OUTSIDE an install.py run (the
+# session-start GPU check, the doctor, the hub's native supervisor) are
+# cleared only by positive evidence at a named site — pinned the other way
+# round so a later edit cannot hand them to install.py ownership.
+_V02111_PAIRED = frozenset({
+    "local_models_gpu_unavailable",
+    "local_models_gpu_not_offloading",
+    "local_models_native_unsupervised",
+})
+
 
 # v0.2.100 (PLAN-V0300-FIX AD-3 / AD-12, WP-04): fifteen ids registered in
 # wave 1 AHEAD of most of their emitters, every one `owned-drop-when-absent`
@@ -798,6 +828,9 @@ class TestRegistryCompleteness(unittest.TestCase):
             # service + container on every emit (pinned by
             # tests/test_v02107_container_upgrade.py).
             "container_upgrade_refused", "container_upgrade_rolled_back",
+            # v0.2.111: vco_lib.rl_legacy.doctor_entry attaches the stale pin
+            # set (pinned by tests/test_v02111_rl_legacy_doctor.py).
+            "rl_server_env_pin_stale",
         }
         for spec in self.dr.all_specs():
             if not spec.dismiss_key:
@@ -842,12 +875,19 @@ class TestOwnershipMigrationPin(unittest.TestCase):
             | _V02103_OWNED_ADDITIONS
             | _V02105_OWNED_ADDITIONS
             | _V02106_OWNED_ADDITIONS
-            | _V02107_OWNED_ADDITIONS,
+            | _V02107_OWNED_ADDITIONS
+            | _V02111_OWNED_ADDITIONS,
             "ownership grants changed. Ownership of a FOREIGN cid means it is "
             "dropped whenever install.py does not re-detect it — intended for "
             "one-shot records, catastrophic for anything whose emitter runs "
             "INSIDE an install.py run. Justify the change and update this pin.",
         )
+
+    def test_v02111_gpu_rows_are_paired_resolution(self):
+        from vco_lib import deferral_registry as dr
+
+        for cid in sorted(_V02111_PAIRED):
+            self.assertEqual(dr.clear_probe_for(cid), "paired-resolution", cid)
 
     def test_launcher_and_hub_rows_are_kept_true_by_their_emitters(self):
         from vco_lib import deferral_registry as dr  # noqa: PLC0415

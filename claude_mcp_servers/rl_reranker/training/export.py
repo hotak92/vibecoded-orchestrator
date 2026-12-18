@@ -49,8 +49,10 @@ from typing import Any, Iterable, Iterator, Optional
 
 import numpy as np
 
+from vco_lib.rl_event_types import CITATION, RETRIEVAL, TRAINING_PAIR
 from vco_lib.rl_vector_codec import decode_event_vectors
 
+from ..hub_event_loader import resolve_max_training_events
 from ..offline_trainer import citation_targets
 from ..rl_model import (  # noqa: F401 — TYPE_CODE_OTHER / type_code re-exported
     MAX_LINKED,
@@ -63,14 +65,24 @@ from ..rl_model import (  # noqa: F401 — TYPE_CODE_OTHER / type_code re-export
 
 #: Output format version (``index.json`` → ``format_version``). Bump on any
 #: change a reader must know about; ``FIELDS.md`` documents the current one.
-EXPORT_FORMAT_VERSION = 1
+#: 2 (2026-12-11 method fix): ``index.json`` ``user`` (a salted pseudonym of
+#: the exporting machine — global weights need several users), per query
+#: ``session`` (an export-local group number) and ``rl_used``. Format-1
+#: exports still load (no user: all of them count as ONE unknown user; no
+#: sessions; ``rl_used`` unknown).
+EXPORT_FORMAT_VERSION = 2
+#: The formats :func:`load_profile_shard` reads.
+READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2)
+#: The user every format-1 export is attributed to (it names none): two of
+#: them can never count as two users.
+UNKNOWN_USER = "unknown-user"
 
 #: The KG embedding profiles the reranker serves (and the export writes).
 EXPORT_PROFILES: tuple[str, ...] = ("qwen3", "arctic")
 
 #: Event types the trainer pairs. Outcome events (pre_bash / bash_outcome /
 #: edit_outcome) are not training input (``hub_event_loader``).
-_PAIR_EVENT_TYPES = ("retrieval", "citation")
+_PAIR_EVENT_TYPES = TRAINING_PAIR
 
 #: Arctic twins are only trusted from the moment a project ran v0.2.101 (the
 #: query-prefix fix for the twin's query vector, rl_enrichment "caller audit
@@ -128,6 +140,15 @@ def hash_project_id(salt: bytes, project_id: str) -> str:
     return hashlib.sha256(salt + b"\x00" + project_id.encode("utf-8")).hexdigest()[:16]
 
 
+def user_pseudonym(salt: bytes) -> str:
+    """The exporting machine's user, as a pseudonym (16 hex chars): derived
+    from the machine-local salt alone, so two exports of one machine carry
+    the same value and two machines different ones; nothing about the person
+    is in it. The trainer counts distinct users with it (global weights need
+    at least ``ranking_metrics.MIN_GLOBAL_USERS``)."""
+    return hashlib.sha256(salt + b"\x00vco-rl-export-user").hexdigest()[:16]
+
+
 def _title_key(title: str) -> bytes:
     """In-memory join key for a title (the title itself is never stored)."""
     return hashlib.blake2b(title.encode("utf-8"), digest_size=12).digest()
@@ -180,7 +201,7 @@ def build_inventory(conn: sqlite3.Connection, salt: bytes) -> Inventory:
     sql = (
         "SELECT project_id, project_name, event_type, embedding_source, task_type, "
         "count(*), min(ts) FROM rl_events "
-        "WHERE event_type IN ('retrieval', 'citation') "
+        f"WHERE event_type IN ({', '.join(repr(t) for t in _PAIR_EVENT_TYPES)}) "
         "GROUP BY project_id, project_name, event_type, embedding_source, task_type"
     )
     for pid, pname, etype, source, task_type, n, min_ts in conn.execute(sql):
@@ -204,7 +225,7 @@ def build_inventory(conn: sqlite3.Connection, salt: bytes) -> Inventory:
             if info.first_v0_2_101_ts is None or min_ts < info.first_v0_2_101_ts:
                 info.first_v0_2_101_ts = int(min_ts)
     projects = sorted(by_id.values(), key=lambda p: (-sum(
-        c["retrieval"] for c in p.rows.values()), p.name.casefold()))
+        c[RETRIEVAL] for c in p.rows.values()), p.name.casefold()))
     return Inventory(projects=projects, unattributed_rows=unattributed)
 
 
@@ -242,8 +263,8 @@ def format_inventory(inventory: Inventory, selected: list[ProjectInfo]) -> str:
         a = p.rows.get("arctic", Counter())
         lines.append(
             f"  {mark:<8}{p.hashed_id:<18}"
-            f"{q['retrieval']:>8}/{q['citation']:<8}"
-            f"{a['retrieval']:>9}/{a['citation']:<8}  {p.name}"
+            f"{q[RETRIEVAL]:>8}/{q[CITATION]:<8}"
+            f"{a[RETRIEVAL]:>9}/{a[CITATION]:<8}  {p.name}"
         )
     if inventory.unattributed_rows:
         parts = ", ".join(f"{k}={v}" for k, v in sorted(inventory.unattributed_rows.items()))
@@ -313,6 +334,8 @@ class ProfileWriter:
         self.q_weight = array("f")
         self.q_first = array("q")
         self.q_count = array("i")
+        self.q_session = array("i")
+        self.q_rl_used = array("b")
         # samples
         self.s_query = array("i")
         self.s_node = array("i")
@@ -329,6 +352,14 @@ class ProfileWriter:
         self.s_truncated = array("b")
         self.drops: Counter = Counter()
         self.kept_by_project: Counter = Counter()
+        # session id -> export-local group number (the ids are never written)
+        self.sessions: dict[str, int] = {}
+
+    def session_code(self, session_id: Any) -> int:
+        """The export-local group number of a session (-1 = no session id)."""
+        if not isinstance(session_id, str) or not session_id:
+            return -1
+        return self.sessions.setdefault(session_id, len(self.sessions))
 
     def finish(self) -> dict[str, Any]:
         self.vectors.finish(self.dir / "vectors.npy")
@@ -343,6 +374,8 @@ class ProfileWriter:
             weight=np.frombuffer(self.q_weight, dtype=np.float32),
             first_sample=np.frombuffer(self.q_first, dtype=np.int64),
             n_samples=np.frombuffer(self.q_count, dtype=np.int32),
+            session=np.frombuffer(self.q_session, dtype=np.int32),
+            rl_used=np.frombuffer(self.q_rl_used, dtype=np.int8),
         )
         n = len(self.s_query)
         np.savez_compressed(
@@ -403,6 +436,16 @@ class _CitationRecord:
     regime: str
 
 
+def _newest_tasks(latest: dict[str, tuple[str, int]],
+                  max_events: Optional[int]) -> dict[str, tuple[str, int]]:
+    """The newest ``max_events`` retrieval tasks of ``latest`` (by row id) —
+    the training window both training readers apply
+    (``hub_event_loader.resolve_max_training_events``); ``None`` = all."""
+    if max_events is None or len(latest) <= max_events:
+        return latest
+    return dict(sorted(latest.items(), key=lambda kv: kv[1][1], reverse=True)[:max_events])
+
+
 def _latest_retrieval_ids(
     conn: sqlite3.Connection, project_id: str, sources: tuple[str, ...],
 ) -> dict[str, tuple[str, int]]:
@@ -410,10 +453,10 @@ def _latest_retrieval_ids(
     out: dict[str, tuple[str, int]] = {}
     sql = (
         "SELECT task_id, embedding_source, max(id) FROM rl_events "
-        "WHERE project_id = ? AND event_type = 'retrieval' AND embedding_source IN ({}) "
+        "WHERE project_id = ? AND event_type = ? AND embedding_source IN ({}) "
         "GROUP BY task_id, embedding_source"
     ).format(",".join("?" * len(sources)))
-    for tid, source, max_id in conn.execute(sql, (project_id, *sources)):
+    for tid, source, max_id in conn.execute(sql, (project_id, RETRIEVAL, *sources)):
         prev = out.get(tid)
         if prev is None or max_id > prev[1]:
             out[tid] = (source, int(max_id))
@@ -468,10 +511,13 @@ def export_project(
     task_types: CodeTable,
     regimes: CodeTable,
     log: Any = None,
+    max_events: Optional[int] = None,
 ) -> None:
-    """Stream one project's pairs into the profile writers."""
+    """Stream one project's pairs into the profile writers (the newest
+    ``max_events`` retrieval tasks of the project; ``None`` = all)."""
     sources = tuple(writers)
-    latest = _latest_retrieval_ids(conn, project.project_id, sources)
+    every = _latest_retrieval_ids(conn, project.project_id, sources)
+    latest = _newest_tasks(every, max_events)
     wanted = set(latest)
     twin_floor = twin_trust_floor_ms(project.first_v0_2_101_ts)
 
@@ -479,11 +525,12 @@ def export_project(
     citations: dict[str, Optional[_CitationRecord]] = {}
     seen_cit: Counter = Counter()
     for _id, _ts, tid, _tt, _src, payload_json in _iter_payloads(
-            conn, project.project_id, "citation", sources):
+            conn, project.project_id, CITATION, sources):
         if tid not in wanted:
             src = _src if _src in writers else None
             if src is not None:
-                writers[src].drops["citation_orphan"] += 1
+                writers[src].drops["citation_outside_window" if tid in every
+                                   else "citation_orphan"] += 1
             continue
         seen_cit[tid] += 1
         try:
@@ -498,14 +545,17 @@ def export_project(
 
     # Phase B: retrievals (only the latest row per task_id).
     for row_id, ts, tid, task_type, source, payload_json in _iter_payloads(
-            conn, project.project_id, "retrieval", sources):
+            conn, project.project_id, RETRIEVAL, sources):
         if source not in writers:
             continue
         w = writers[source]
         if not is_kg_task_type(task_type):
             w.drops["retrieval_not_kg"] += 1
             continue
-        if latest.get(tid, (None, -1))[1] != row_id:
+        if tid not in latest:
+            w.drops["retrieval_outside_window"] += 1
+            continue
+        if latest[tid][1] != row_id:
             w.drops["retrieval_duplicate_superseded"] += 1
             continue
         if tid not in citations:
@@ -594,6 +644,9 @@ def export_project(
         w.q_weight.append(cit.weight)
         w.q_first.append(first)
         w.q_count.append(n_samples)
+        w.q_session.append(w.session_code(payload.get("session_id")))
+        used = payload.get("rl_used")
+        w.q_rl_used.append(-1 if not isinstance(used, bool) else (1 if used else 0))
         w.kept_by_project[project.hashed_id] += 1
     if log is not None:
         log(f"  {project.hashed_id}: " + ", ".join(
@@ -610,8 +663,15 @@ def run_export(
     profiles: Iterable[str] = EXPORT_PROFILES,
     dim: int = 1024,
     log: Any = None,
+    max_events: Any = "default",
 ) -> dict[str, Any]:
-    """Export the selected projects into ``out_dir``. Returns the index dict."""
+    """Export the selected projects into ``out_dir``. Returns the index dict.
+
+    ``max_events``: the training window — per project, the newest that many
+    retrieval tasks (``hub_event_loader.resolve_max_training_events``: the
+    one limit the container's streaming reader applies too; ``"default"`` =
+    ``$RL_TRAINING_MAX_EVENTS`` else its default, ``None`` = all)."""
+    window = resolve_max_training_events() if max_events == "default" else max_events
     out_dir = Path(out_dir)
     if out_dir.exists() and any(out_dir.iterdir()):
         raise FileExistsError(f"output directory is not empty: {out_dir}")
@@ -631,7 +691,7 @@ def run_export(
             project_hashes.append(project.hashed_id)
             export_project(
                 conn, project, len(project_hashes) - 1, writers,
-                task_types, regimes, log=log,
+                task_types, regimes, log=log, max_events=window,
             )
         stats = {p: w.finish() for p, w in writers.items()}
     finally:
@@ -651,6 +711,8 @@ def run_export(
         "task_types": task_types.as_list(),
         "label_regimes": regimes.as_list(),
         "projects": project_hashes,
+        "user": user_pseudonym(salt),
+        "window_per_project": window,
         "profiles": stats,
     }
     (out_dir / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
@@ -675,15 +737,18 @@ class ProfileShard:
     samples: dict[str, np.ndarray]
     projects: list[str]
     task_types: list[str]
+    #: the exporting machine's pseudonym (:func:`user_pseudonym`);
+    #: :data:`UNKNOWN_USER` for a format-1 export, which names none
+    user: str = UNKNOWN_USER
 
 
 def load_profile_shard(export_dir: Path, profile: str) -> ProfileShard:
     export_dir = Path(export_dir)
     index = json.loads((export_dir / "index.json").read_text(encoding="utf-8"))
-    if index.get("format_version") != EXPORT_FORMAT_VERSION:
+    if index.get("format_version") not in READABLE_FORMAT_VERSIONS:
         raise ValueError(
             f"{export_dir}: export format {index.get('format_version')!r} "
-            f"(this reader understands {EXPORT_FORMAT_VERSION})"
+            f"(this reader understands {list(READABLE_FORMAT_VERSIONS)})"
         )
     pdir = export_dir / profile
     with np.load(pdir / "queries.npz") as q:
@@ -695,6 +760,7 @@ def load_profile_shard(export_dir: Path, profile: str) -> ProfileShard:
         root=export_dir, profile=profile, vectors=vectors, queries=queries,
         samples=samples, projects=list(index.get("projects", [])),
         task_types=list(index.get("task_types", [])),
+        user=str(index.get("user") or UNKNOWN_USER),
     )
 
 
@@ -734,6 +800,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="output directory (must be new or empty)")
     p.add_argument("--profile", action="append", choices=list(EXPORT_PROFILES), default=None,
                    help="export only this embedding profile (default: both)")
+    p.add_argument("--max-events", default=None,
+                   help="training window: per project, the newest N retrieval tasks, or "
+                        "'all' (default: $RL_TRAINING_MAX_EVENTS, else the shared default "
+                        "hub_event_loader.DEFAULT_MAX_TRAINING_EVENTS)")
     p.add_argument("--salt-file", type=Path, default=None,
                    help="salt for the project hashes (default: rl_export_salt in "
                         "the VCO state dir; created on first use, never exported)")
@@ -776,6 +846,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             db_path, args.out, salt=salt, include=args.project,
             exclude=args.exclude_project, profiles=args.profile or EXPORT_PROFILES,
             log=lambda m: print(m, flush=True),
+            max_events=resolve_max_training_events(args.max_events),
         )
     except (FileExistsError, ValueError, sqlite3.Error) as exc:
         print(f"export: {exc}", file=sys.stderr)

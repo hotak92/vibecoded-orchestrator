@@ -335,7 +335,9 @@ def test_posix_rebuild_still_execs_the_base_interpreter(root, prims, monkeypatch
     base = os.environ[ic.ENV_BASE_PYTHON]
     assert path == base and argv == [base, "install.py", "--lightweight", "--rebuild-venv",
                                      ic.RELAUNCH_TOKEN_ARG + env[ic.ENV_RELAUNCH_TOKEN]]
-    assert env[ic.ENV_RELAUNCHED] == "1" and ic.ENV_PARENT_WAITS not in env
+    relaunched = env[ic.ENV_RELAUNCHED] == "1"
+    parent_waits_leaked = ic.ENV_PARENT_WAITS in env
+    assert relaunched and not parent_waits_leaked
 
 
 # ---------------------------------------------------------------------------

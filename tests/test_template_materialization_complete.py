@@ -230,6 +230,7 @@ def _render_boot_units(syn: Synthetic, monkeypatch) -> Rendered:
 
     monkeypatch.setattr(materialize, "render", _spy)
     monkeypatch.setattr(boot_service.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(boot_service, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     out: Rendered = {}
     for os_key in ("Linux", "Darwin", "Windows"):
         specs = [

@@ -200,7 +200,8 @@ def test_apply_project_env_settings_json_includes_vct_project_id(
     assert settings_file.exists(), ".claude/settings.json was not written"
 
     parsed = json.loads(settings_file.read_text(encoding="utf-8"))
-    assert "VCT_PROJECT_ID" not in parsed["env"], (
+    project_id_leaked = "VCT_PROJECT_ID" in parsed["env"]
+    assert not project_id_leaked, (
         "a machine id must never land in the committable settings.json"
     )
     local = json.loads(

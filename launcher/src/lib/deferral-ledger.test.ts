@@ -559,6 +559,17 @@ describe('AUTO_RETRY_BACKED_CONDITIONS is pinned to the deferral registry', () =
     expect(noHandler).toEqual(['project_move_codegraph_reanalyze_pending']);
   });
 
+  it('registers the four native/GPU conditions as action_required', () => {
+    for (const cid of [
+      'local_models_runtime_missing',
+      'local_models_gpu_unavailable',
+      'local_models_gpu_not_offloading',
+      'local_models_native_unsupervised',
+    ]) {
+      expect(byCid.get(cid)?.klass, cid).toBe('action_required');
+    }
+  });
+
   it('every claimed cid exists in the registry and is classed auto_retryable', () => {
     for (const cid of AUTO_RETRY_BACKED_CONDITIONS) {
       expect(byCid.get(cid)?.klass).toBe('auto_retryable');

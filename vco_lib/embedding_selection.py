@@ -384,8 +384,8 @@ SUMMARY_GPU_TIER_MODELS: tuple = (_SUMMARY_BACKEND_QWEN35_9B, _SUMMARY_BACKEND_Q
 #: cores >= SUMMARY_CPU_MIN_CORES).
 SUMMARY_CPU_TIER_MODEL = _SUMMARY_BACKEND_GEMMA
 
-#: Nominal on-disk size (MiB) of each tier model as Ollama reports it in
-#: ``/api/tags`` ``size`` — the sum of the model's blobs (weights + vision
+#: Nominal on-disk size (MiB) of each tier model as Ollama reported it in
+#: ``/api/tags`` ``size`` (the Ollama-era record these sizes were taken from) — the sum of the model's blobs (weights + vision
 #: projector + draft), which is exactly what the runtime floor is sized from.
 #: Taken from the Ollama registry manifests of the tags install pulls
 #: (2026-10-15) and, where a local copy existed, the larger of the two:
@@ -545,10 +545,10 @@ SUMMARY_FLOOR_MODEL = "qwen3.5:0.8b"
 def summary_model_for_hardware(gpu_vram_gb: float, ram_gb: float, cores: int) -> str:
     """The ONE local text-generation model a host's hardware tier uses —
     the model install pulls AND the model the runtime summary ladder asks
-    Ollama for (v0.2.102 W5-D: one table, both callers).
+    the local model server for (v0.2.102 W5-D: one table, both callers).
 
     Derived from :func:`select_summary_backend`'s LOCAL tiers (CLI and
-    OpenAI are not Ollama models, so they are taken as absent): the
+    OpenAI are not local model server models, so they are taken as absent): the
     strongest GPU rung whose free-VRAM floor the card meets (``qwen3.5:9b``,
     ``qwen3.5:4b``), ``gemma4:e4b`` for a capable CPU, else
     :data:`SUMMARY_FLOOR_MODEL`."""
@@ -564,7 +564,7 @@ def summary_model_tiers() -> list:
     """The local generation tiers as data, strongest first: ``[{"model",
     "when"}]`` — built from the SAME floor rule :func:`select_summary_backend`
     decides with, for surfaces that must name the tier models (the launcher's
-    "No Ollama models installed" hint). Pinned against
+    "No models on the local model server" hint). Pinned against
     :func:`summary_model_for_hardware` by test. The GPU figures are rounded
     UP to 0.1 GB, so a card the text admits always fits."""
     def gb(v: float) -> str:

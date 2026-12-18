@@ -209,13 +209,15 @@ function Invoke-RWMaybeRotate {
 function ConvertTo-RWJsonString {
     param([string]$Value)
     if ($null -eq $Value) { return "" }
-    $s = $Value
-    $s = $s -replace '\\', '\\'
-    $s = $s -replace '"', '\"'
-    $s = $s -replace "`r", ' '
-    $s = $s -replace "`n", ' '
-    $s = $s -replace "`t", ' '
-    return $s
+    # Self-contained by design (this resolver is relocated as one file), but
+    # complete: PowerShell's serializer escapes every C0 control. Strip only
+    # the surrounding quotes; callers embed the result inside a JSON string.
+    # Serialise a COPY: on Windows PowerShell 5.1 a string read by Get-Content
+    # carries note properties on its instance (the [string] parameter keeps
+    # that instance), and ConvertTo-Json would write it as an object.
+    $plain = [string]::new([char[]]$Value)
+    $json = ConvertTo-Json -InputObject $plain -Compress
+    return $json.Substring(1, $json.Length - 2)
 }
 
 function Emit-Warning {

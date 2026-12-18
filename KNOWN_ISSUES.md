@@ -84,7 +84,7 @@ flagging for early adopters and the next iteration.
       reachable** (0.2.3, `commands::kg_summary`). The KG-summary background task
       that runs on `create_project_v2` walks `knowledge/**/*.md` and shells out
       to `templates/scripts/generate-kg-summary.py`. That script picks the first
-      available backend in order — `claude` CLI on PATH → Ollama at
+      available backend in order — `claude` CLI on PATH → the local model server at
       `KG_SUMMARY_OLLAMA_URL` (default `http://localhost:11435`, model
       `KG_SUMMARY_OLLAMA_MODEL`, default the machine's generation model —
       `vco_lib.summary_model`) → `ANTHROPIC_API_KEY`
@@ -95,7 +95,7 @@ flagging for early adopters and the next iteration.
       banner's `Show details`. The `.node_formats.json` sidecar then backfills
       lazily as the user edits each node in a Claude session (the PostToolUse
       hook `kg-summary-generator.{sh,ps1}` runs the same script per file).
-      Workaround: install one of the three backends (Ollama is the default for
+      Workaround: install one of the three backends (the local model server is the default for
       VCO installs; if the install completed normally it should be reachable),
       then click `Re-build KG summaries` on the project page. Not a launcher
       bug — the lazy path always existed; the 0.2.3 work is the startup

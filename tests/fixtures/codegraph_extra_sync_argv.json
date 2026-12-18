@@ -1,5 +1,5 @@
 {
-  "_comment": "v0.2.100 W5R-04: the ONE argv shape for syncing a single extra code-graph path. Asserted by vct-launcher-core db::codegraph_extras::extra_path_sync_args (Rust, panel Sync button) AND vco_lib.codegraph_extras_refresh.build_extra_sync_argv (Python, automatic Stop-drain refresh). Edit both sides together. The stale_cases table pins the shared 'needs a re-index' rule (Rust extra_path_is_stale / Python extra_path_is_stale): stale iff the repo HEAD is known and differs from last_indexed_commit. v0.2.100: every case carries --as-extra-path (the analyzer then never deletes a row not provably stamped with this path, e.g. a legacy primary row with an empty project_source). v0.2.102 W6-CGD: a case with primary_root carries --primary-root <project folder> right after --as-extra-path, so the analyzer refuses an extra path that overlaps the project (vco_lib.codegraph_extra_overlap); primary_root null emits no flag.",
+  "_comment": "v0.2.100 W5R-04: the ONE argv shape for syncing a single extra code-graph path. Asserted by vct-launcher-core db::codegraph_extras::extra_path_sync_args (Rust, panel Sync button) AND vco_lib.codegraph_extras_refresh.build_extra_sync_argv (Python, automatic Stop-drain refresh). Edit both sides together. The stale_cases table pins the shared 'needs a re-index' rule (Rust extra_path_is_stale / Python extra_path_is_stale): stale iff the repo HEAD is known and differs from last_indexed_commit. v0.2.100: every case carries --as-extra-path (the analyzer then never deletes a row not provably stamped with this path, e.g. a legacy primary row with an empty project_source). v0.2.102 W6-CGD: a case with primary_root carries --primary-root <project folder> right after --as-extra-path, so the analyzer refuses an extra path that overlaps the project (vco_lib.codegraph_extra_overlap); primary_root null emits no flag. v0.2.111 H4: every case carries --no-index-dot-claude right after --as-extra-path — an extra root never indexes its .claude/ (its own orchestrator tooling), exactly as the multi-root walk and the daily reconcile_root already assume, so a sync of an orchestrator-clone extra cannot add .claude rows the next sweep deletes.",
   "cases": [
     {
       "name": "full pass (incremental off)",
@@ -12,7 +12,8 @@
         "--project",
         "Acme",
         "--json-progress",
-        "--as-extra-path"
+        "--as-extra-path",
+        "--no-index-dot-claude"
       ],
       "primary_root": null
     },
@@ -28,6 +29,7 @@
         "Acme",
         "--json-progress",
         "--as-extra-path",
+        "--no-index-dot-claude",
         "--incremental",
         "--since-commit",
         "abc1234"
@@ -46,6 +48,7 @@
         "Acme",
         "--json-progress",
         "--as-extra-path",
+        "--no-index-dot-claude",
         "--incremental"
       ],
       "primary_root": null
@@ -62,6 +65,7 @@
         "My_Proj",
         "--json-progress",
         "--as-extra-path",
+        "--no-index-dot-claude",
         "--incremental"
       ],
       "primary_root": null
@@ -78,6 +82,7 @@
         "Acme",
         "--json-progress",
         "--as-extra-path",
+        "--no-index-dot-claude",
         "--primary-root",
         "/srv/proj"
       ],
@@ -95,6 +100,7 @@
         "Acme",
         "--json-progress",
         "--as-extra-path",
+        "--no-index-dot-claude",
         "--primary-root",
         "/srv/proj",
         "--incremental",

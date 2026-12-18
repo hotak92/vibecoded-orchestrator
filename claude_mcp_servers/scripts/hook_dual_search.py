@@ -27,7 +27,7 @@ So this driver does both:
   1. pays the shared, expensive imports ONCE, in the main thread, up front
      (`import weaviate` and friends are ~0.4 s of the ~1.0 s per-leg overhead);
   2. runs the two legs CONCURRENTLY in threads. Both are I/O-bound (HTTP to
-     Weaviate / Ollama / the embed service) and release the GIL while waiting, so
+     Weaviate / the local model server / the embed service) and release the GIL while waiting, so
      they overlap the way the two processes used to.
 
 Zero functionality change is the CONTRACT

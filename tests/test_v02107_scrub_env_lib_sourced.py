@@ -17,7 +17,6 @@ still clears the canonical names.
 """
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -26,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -101,7 +101,10 @@ def _lib_with_extra(tmp: Path, src: Path, sh: bool) -> None:
 
 
 def _env():
-    env = dict(os.environ)
+    # child_env scrubs inherited credentials (v0.2.111); the fake canaries
+    # below are explicit updates applied after, so the scrub-lib probe still
+    # sees exactly the names it asserts on.
+    env = child_env()
     env.update({EXTRA: "x1", "GITHUB_TOKEN": "x2", "VERCEL_TOKEN": "x3"})
     return env
 

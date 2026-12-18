@@ -33,7 +33,8 @@ changes, compacts or deletes anything in it.
 ## What is never exported
 
 - query text, answer text, node titles, node content, link names;
-- project names, folder paths, project ids, session ids, task ids;
+- project names, folder paths, project ids, session ids, task ids (sessions
+  appear only as export-local group numbers, see `queries.session`);
 - node-type names other than the six built-in ones (`concept`, `project`,
   `tool`, `model`, `hardware`, `research`); any other type is exported as the
   code `other`.
@@ -41,7 +42,15 @@ changes, compacts or deletes anything in it.
 Projects are identified only by a salted hash. The salt is a random value
 created on first use in `rl_export_salt` in the VCO state directory
 (`~/.vct/` by default). It stays on your machine and is not part of the
-export, so nobody can turn a hashed id back into a project.
+export, so nobody can turn a hashed id back into a project. The same salt
+gives the export a user pseudonym (`index.json` `user`): two exports from one
+machine carry the same value and exports from two machines different ones;
+nothing about the person is in it. The trainer uses it only to count distinct
+users (the global weights VCO ships need data from at least 3).
+
+Each project contributes at most its newest `--max-events` retrievals and
+citations (default 250 000 each, the same window the server's offline trainer
+uses, env `RL_TRAINING_MAX_EVENTS`; `--max-events all` exports everything).
 
 ## What is exported, and what it can reveal
 
@@ -72,7 +81,9 @@ Timestamps are rounded down to the hour.
 
 | field | meaning |
 |---|---|
-| `format_version` | version of this layout (currently 1) |
+| `format_version` | version of this layout (currently 2; version-1 exports still load, as one unknown user without sessions) |
+| `user` | the exporting machine's user pseudonym (16 hex characters) |
+| `window_per_project` | the per-project event window applied (`null` = everything) |
 | `exported_at` | UTC time the export finished |
 | `elapsed_s` | how long the export took |
 | `ts_granularity_ms` | timestamp rounding (3 600 000 = one hour) |
@@ -105,6 +116,8 @@ A `(count, dim)` float16 array. Identical vectors are stored once.
 | `weight` | float32 | training weight of the query's samples (1.0, or the soft-label weight) |
 | `first_sample` | int64 | first row of this query in `samples.npz` |
 | `n_samples` | int32 | how many consecutive sample rows belong to it |
+| `session` | int32 | export-local group number of the session the search ran in (-1 = none logged); only says which queries share a session |
+| `rl_used` | int8 | 1 when the reranker's model ordered the results the agent saw, 0 when not, -1 when unknown |
 
 ### samples.npz (one entry per retrieved node that has a label)
 
@@ -136,6 +149,7 @@ A `(count, dim)` float16 array. Identical vectors are stored once.
 | `retrieval_no_scorable_nodes` | no labelled node of the search had a vector |
 | `retrieval_not_kg` | a code-graph search (not part of this reranker) |
 | `citation_orphan` | a citation whose search is not in the database |
+| `retrieval_outside_window` / `citation_outside_window` | older than the project's newest `--max-events` events |
 | `sample_node_without_vector`, `sample_node_dim_mismatch`, `linked_dim_mismatch` | single nodes or linked vectors left out |
 
 Test and fixture projects (names the test suite uses) and rows with no

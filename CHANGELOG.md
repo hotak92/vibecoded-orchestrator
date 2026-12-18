@@ -7,6 +7,635 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.111] - 2026-12-17
+
+### Added
+
+- **Windows and macOS get a native local model server runtime.** `install.py` (first install and every
+  `--update`) now downloads the `llama-server` build of llama.cpp b13043 — the same build as the container images —
+  from the upstream GitHub release, checks each file's size and SHA-256 against the pins in
+  `vco_lib/local_model_server/native_assets.toml` before anything is unpacked or run, unpacks it with a path-safe
+  extractor into a staging folder, runs the unpacked `llama-server --list-devices` once, and places it in
+  `~/.vct/local-models-runtime/<backend>/` by what that list shows: the CPU build whatever it lists, a CUDA, ROCm or
+  Vulkan build only when it lists a GPU of its kind, the macOS Metal build either way (on the CPU when it lists none).
+  Windows: NVIDIA uses the CUDA 12.4
+  build plus NVIDIA's CUDA runtime bundle (driver 528.33 or newer; an older driver opens NVIDIA's driver page —
+  VCO never installs drivers), AMD tries the ROCm build, then Vulkan, then the CPU build, other machines use the CPU
+  build. macOS: Apple Silicon uses the Metal build, Intel Macs the x64 build; after the question says so, VCO clears
+  the download-quarantine flag on the verified files only. GPU runtimes and every macOS download need an interactive
+  yes — `--yes`, `--quiet` or no terminal is not consent; the run then records the CPU path and the deferral
+  `local_models_runtime_missing`, and a GPU build that cannot see the GPU (the Metal build included) writes
+  `local_models_gpu_unavailable`.
+  Licences (also in `THIRD_PARTY.md`): llama.cpp MIT; NVIDIA CUDA runtime under the NVIDIA CUDA Toolkit EULA
+  (Attachment A); AMD HIP libraries, `rocm_kpack.dll` included, under the AMD HIP SDK terms — downloaded from the
+  llama.cpp release, never re-hosted by VCO. The uninstaller removes the runtime folder with VCO's state.
+- **Heavy jobs now share RAM-sized slots across every VCO project and session.** Run full test suites,
+  builds, model loads and other memory-heavy commands as `<project>/.claude/scripts/vco-heavy-run <cap> <command…>`
+  (`vco-heavy-run.ps1` on Windows; the cap needs a unit, such as `512M` or `8G`). Caps up to 4G use light slots
+  first; larger jobs use heavy slots, with two heavy slots above 8G. Slot counts follow the machine's nominal
+  RAM size (a "64 GB" machine that reports 61.9 GiB gets the 64 GB row). A busy runner waits on the locks
+  without polling, and a job that needs several heavy slots goes first: new jobs no longer take the slots it
+  waits for. A slot stays taken for as long as the job runs, even if the runner itself is killed. Linux applies
+  the cap and disables swap through a user systemd scope where the memory controller is available, Windows starts
+  the job suspended inside a memory-limited Job Object at below-normal priority (and finds `npm`, `npx` and
+  `.bat`/`.cmd` commands like a shell does), and macOS uses niced slots without a per-process cap. A job that
+  exceeds its cap is killed. A cap above physical RAM is never refused: it takes every heavy slot, warns that it
+  may swap, and still runs. Missing, unitless or invalid caps exit 2 and an unknown command exits 127; the job's
+  own exit code is returned, and Ctrl-C and SIGTERM reach the job once.
+
+- **Several keys for one AI provider: choose which one the model gateway uses, and let the others
+  stand in.** With a second subscription of a provider, store its key as a second shared secret
+  (`glm_api_key_2`, …). Preferences → Other AI providers → **Keys per provider** lists every key
+  found for each provider by name, with a **Use** choice, a **Fallback** box for each other key and
+  a **Use other keys as fallback** switch; **Add another key** opens the Secrets form with the next
+  free name filled in. A change reaches a running gateway on its next request — no restart, for a
+  switch or a switch back. With fallback on, a request the provider refuses for an exhausted,
+  rate-limited or rejected key is sent again with the next key before anything of the answer
+  reached Claude Code; the refused key rests until its quota window resets (or a few minutes when
+  no reset is known) and is used again by itself. The gateway's log line, the usage ledger and
+  `/health` name the key that served — by name, never its value. A provider you never set up this
+  way works exactly as before. Same from a shell: `python -m vco_lib.gateway_vendor_keys`.
+
+- **`python install.py --update` moves an existing install from the Ollama container to the local
+  model server.** An install from before v0.2.111 still runs the container `vco_ollama`, which holds
+  the embedding model files. A new update step, `[5d/10]`, replaces it with `vco_local_models`. While
+  it runs it holds the container session lock and pauses both watchdogs, so neither restarts a
+  container halfway through. Then, in this order: it checks where `vco_ollama` keeps its data and
+  that the new container would mount exactly that place. It records the new container name. It
+  places the model files with no server running; a missing embedding model stops the step here,
+  before anything is stopped. Only then is `vco_ollama` **stopped** (not removed). The new container
+  is started and checked through the clients VCO itself uses: the model list, one real embedding per
+  embedding model, one knowledge-graph search on the orchestrator's collection, one local summary,
+  and exactly one container on the port. Only after all of that passes is the stopped `vco_ollama`
+  removed (the container only — its data and image stay). If anything fails after the stop, the
+  step undoes it: the new container is removed, `vco_ollama` is started again by name, the recorded
+  name goes back, and `local_models_migration_incomplete` says what is off. Until the next
+  `python install.py --update` completes the switch, knowledge-graph search, embeddings and local
+  summaries stay off, because this release's clients speak only to the local model server. A
+  `vco_ollama` created by another compose project (the old `claude_mcp_servers/` stack) is never
+  touched; the step records `local_models_switch_owed` naming that project. After a switch the step
+  does nothing; after an undo it runs again on the next update.
+- **Nothing automatic replaces the Ollama-era container.** While an Ollama-era container holds the
+  local model server's data, the session hooks, the hub watchdog and a port move refuse to compose
+  `vco_local_models` and touch nothing. They record `local_models_switch_owed`. The hooks' zombie
+  recovery now removes only a container under the service's own name, never one under an old name
+  (for every service). The automatic restart and heal of the local model server never restart a
+  container that still runs the `ollama/ollama` image.
+
+- **Consented telemetry is now actually uploaded.** If you opted in, the retrieval data you agreed
+  to share is sent to VCO's telemetry server in the background after each Claude reply; until now it
+  was only collected on your machine and never sent. What is sent, per knowledge-graph search: the
+  query embedding, the titles, embeddings and scores of the entries found, the query length, the
+  project name and session / task ids; per answer: the cited titles, the answer-chunk embeddings and
+  an unsalted hash of each answer chunk — plus, on every event, a keyed hash of a hardware identifier
+  (salted per install, so it cannot be traced back to the hardware or matched with a licence
+  activation) and your OS, Python and VCO versions. Query and answer text are never sent, and
+  nothing from a code search is ever sent (its symbol names and file paths stay on your computer).
+  Two switches must both be on: telemetry for the install (`VCT_TELEMETRY=true` in the
+  orchestrator's `.env`, which the installer asks about, default off) and the launcher's "Upload
+  retrieval data" toggle. With either off nothing is sent. Turning the toggle off discards its
+  queued data at once, unsent, and turning it on again never sends data queued before; a consent granted before this
+  release counts from the start, and rows queued before this release are never sent (they
+  lack what the server requires). The chat never waits for the upload; if it fails, the data waits for the next reply,
+  and an event the server refuses is removed (with a warning in the upload log) instead of holding
+  up the rest. Details: `docs/TELEMETRY.md`.
+- **Telemetry uploads have a per-machine server-side rate limit.** The endpoint atomically allows 120 batches per `machine_hash` per fixed one-hour window; excess batches get 429 + `Retry-After`, and the client keeps them queued instead of retrying early or dropping them.
+- **The telemetry master switch is in the launcher.** Preferences → Privacy & telemetry (and Local
+  data collection) now has a **Telemetry (master switch)** toggle beside the upload toggle; when the upload
+  is allowed but telemetry is off, a notice says nothing is uploaded and its **Turn telemetry on**
+  button turns it on. The Telemetry page shows the real state ("Telemetry is off — nothing is
+  uploaded") with the same action. Before, turning telemetry on after declining it at install meant
+  editing the orchestrator's `.env` by hand, and the Telemetry page's "disabled by env var" banner
+  read a variable the launcher never has. `vct-cli telemetry on|off|status` now drive this same
+  switch; they used to read and write a `telemetry.json` that nothing else read. The toggles and the
+  command change only the `VCT_TELEMETRY` line of the `.env` the installer wrote, leaving every other
+  line as it was. Turning telemetry off stops uploads from the next Claude reply on; events
+  already queued stay on your computer, unsent. An explicit off anywhere wins: `VCT_TELEMETRY=false`
+  (or `VIBECODED_TELEMETRY=false`) exported in the shell that starts Claude Code turns telemetry off
+  even when the switch is on, and the launcher then says "Telemetry is turned off by your shell
+  environment".
+- **Local model files are placed by their sha256.** A new command,
+  `python -m vco_lib.local_model_server.provision`, puts the files of the local model server into the
+  directory given with `--dest` and checks each one against the digest its table row pins. A file
+  that is already there with the right digest is left alone, so a second run changes nothing. An
+  embedding model that already exists as an Ollama file is linked in instead of downloaded (copied
+  only where the disk layout refuses a link), and the Ollama store is read, never written. Any
+  other file is downloaded from Hugging Face into a temporary file and moved into place only when
+  its size and sha256 both match; on any mismatch or failed download the temporary file is deleted
+  and nothing is written. A file with a different digest is reported and left alone — it is
+  replaced only with `--replace`. Select with `--model`, `--role embed|chat` or `--all`;
+  `--dry-run` prints the plan without writing or downloading, `--json` prints a machine-readable
+  result. The installer uses it (next entry).
+- **The local model server gets its model files at install.** Install and update now place the
+  model files the machine uses before the local model server needs them. Chat models are downloaded
+  from Hugging Face and kept only when their sha256 matches; they go into a folder on the host
+  (`~/.vct/local-models` by default, set as `VCT_LOCAL_MODELS_SOURCE` in `infrastructure/.env`, where
+  an existing value is kept) that the container reads, read-only, as `/models`. The embedding models
+  reuse your existing Ollama files (next entry), and the Ollama store is still never written. A file
+  that is already there with the right sha256 is skipped, so a re-run downloads nothing. After placing
+  a file, VCO restarts only its own model container so the server picks the file up. A model that
+  cannot be placed is reported by name with the reason (for an embedding model whose Ollama file
+  lives in a different store, that store is named); a missing knowledge-graph embedding model still
+  stops the install with a recorded entry. The launcher's "Download now" and the background model
+  check use the same path, and say how the file was obtained.
+- **Preferences → Volume location shows where the local model files are.** A "Local model files"
+  row lists the folder the local model server reads its models from (`VCT_LOCAL_MODELS_SOURCE`,
+  `~/.vct/local-models` by default) with its size. Before install has set that folder, the row shows
+  the container's stand-in volume instead. The row is for information only: it is not part of the
+  total a move copies, and no move, reuse or delete is offered for it. In Preferences → Storage the
+  stand-in volume is labelled "Local model files" and cannot be picked for a service. The launcher
+  refuses it as a service's volume, a migration target or a migration source, whoever asks. If the
+  folder cannot be determined, the card says why.
+- **A fresh install without Ollama gets its embedding models from Hugging Face.** The two embedding
+  models VCO used under Ollama (`qwen3-embedding:0.6b` and `jina-embeddings-v2-base-code`) used to
+  come only from an existing Ollama store, so a machine that never had Ollama could not install them.
+  Each now has an ordered list of sources: your Ollama file first, then the model's file on Hugging
+  Face (`Qwen/Qwen3-Embedding-0.6B-GGUF`, the very same bytes; for jina, which publishes no GGUF
+  itself, `second-state/jina-embeddings-v2-base-code-GGUF`). Every source is checked against its own
+  sha256 before the file is put in place; one that does not match is never used, and the next one is
+  tried. On an existing machine whose Ollama store is a host folder, the Ollama file is linked into the
+  model folder (free) or copied where the disk layout refuses a link; where the store is a container
+  volume the host cannot read, the two models are downloaded (about 0.96 GB). The install log says,
+  per model, which source was used, what it cost, and why each earlier one was not. Only when no
+  source works does the install stop, naming every source it tried. All models are now read from the
+  same model folder inside the container, whichever source placed them.
+- **Working notes and documents are searchable.** Besides `docs/`, the knowledge search now also
+  covers `documents/` (Markdown and PDF) and the `.claude/context/` folder where agents keep plans,
+  reviews and handoffs. All three go into the project's Development collection through one indexing
+  path — on every edit, on writes made from the command line, and in every full sync — and each
+  result says where it came from (`doc`, `document` or `context`). Files VCO itself writes in
+  `.claude/context/` (the update ledger, per-session state, the compaction snapshot, embedding
+  diagnostics, template reference copies) stay out. PDF text is read with `pypdf`, a new dependency
+  installed by the next update.
+- **Removed, moved and archived documents leave the search index.** Every docs sync ends with a sweep
+  that removes the entries of files that were deleted, moved out of the indexed folders or archived
+  (an `archive/` folder, or `status: archived` / `deprecated` / `superseded`). A knowledge node or
+  document moved into an `archive/` folder also loses the entries stored under its old path at once,
+  instead of waiting for the confirmation-gated maintenance sweep (only when it was moved into the
+  `archive/` folder of its own folder). An archived knowledge node marked `scope: shared` also leaves
+  the shared knowledge graph; only entries whose content matches the node are removed, so another
+  project's node at the same path stays. The match also covers a node archived from any status
+  (`idea`, `draft`, …, not only `active`) and one edited in the same change, through the version
+  last committed at its path (or the path it was moved from); a node edited after its last commit
+  and then archived with more edits keeps its shared entries, and the sync names them. A docs folder renamed with `DEV_DOCS_ROOT` is read from the
+  project's `.claude/settings.json` `env`, so updates, installs and terminal syncs use the same folder
+  as a Claude Code session. When the folder a run uses differs from that saved value, or the settings
+  cannot be read, the sweep deletes nothing and logs why.
+- **The post-commit KG reviewer reads the working notes and archives superseded documents.** It is
+  given the `.claude/context/` files that go with the commit as input, and it may ask for a superseded
+  document in `docs/`, `documents/`, `.claude/context/` or `knowledge/` to be archived (or, for a
+  knowledge node completely replaced by a named successor, deleted). The request is carried out
+  directly, moved into the folder's `archive/` subfolder, unless the file is locked, being edited or
+  not in a monitored folder. A file git tracks is moved in a reviewer commit. If that commit cannot be
+  made, nothing tracked is moved, and a commit that fails is undone, so nothing is left staged in your
+  index. A file git does not track is moved without a commit. Only a tracked node can be deleted, and
+  it is backed up first. Every request and its outcome (done, moved without a commit, refused with the
+  reason, undone) is reported once in your session, and named at session start until then. The
+  `kg-maintainer` and `doc-maintainer` agents follow the same policy (update, then archive, then
+  delete).
+- **`vco doctor` names a leftover `DocumentChunks` class** (where `process_documents.py` used to put
+  `documents/`) with the exact command that deletes it, only when the class has the shape VCO's old
+  script created. A `DocumentChunks` class that belongs to another application is left out. On Windows
+  the command uses `curl.exe`. VCO never deletes the class by itself.
+
+- **`vco doctor` finds leftover code-graph roots.** A read-only, cursor-paged census reports objects
+  whose exact `project_source` is neither the project folder nor an enabled code folder, and prints a
+  ready-to-run cleanup command for each one (`… -m vco_lib.codegraph_source_purge --project-root …
+  --source … --json`, with this install's own interpreter). The `--source` mode refuses the project's
+  own folder and any folder that is still enabled (compared after resolving symlinks, like the
+  census), so a remedy can never empty a folder in use; only the launcher's Disable/Remove may purge
+  an enabled folder, which it does just before it switches the folder off.
+
+- **Remove the local summary model's file to get its disk space back.** With the local summary
+  model switched off, Preferences → KG Summaries offers **Remove the model file from VCO's /models
+  folder**, behind a confirmation (`python -m vco_lib.local_summary_model remove --yes` does the
+  same). It deletes that one model file from the folder VCO's local model server reads, then
+  restarts the server so it re-reads the folder; the confirmation says so, because every loaded
+  model reloads. Whether the model is downloaded is read from the file on disk. The removal is
+  offered and done only when VCO runs that server and its /models folder is a host directory (for a
+  container volume the row says why it cannot remove it). It is refused while any model is loading or
+  answering a request — or while the server's activity cannot be read, since unread is not idle —
+  while this model is loaded, and while it is on the Keep-loaded list. When the
+  file is also linked from the old Ollama store, it reports that no space was freed. A model in an
+  old Ollama store, or on a server VCO does not run, is never deleted; the row says which tool to
+  use instead. The page re-reads the model's state after every attempt, a failed one included.
+- **VCO checks that the local model server really uses the GPU.** A GPU can be detected and still sit idle: the
+  server lists a device, then loads every model on the CPU without a word. Every session start now asks the
+  server which devices it sees (a software renderer such as llvmpipe never counts), the install repeats that
+  question before it places a GPU build on Windows and macOS, and `vco doctor` adds one short test load that
+  reads how many model layers went to the GPU. A GPU install that fails a check gets an entry naming the fix
+  (`local_models_gpu_unavailable`, `local_models_gpu_not_offloading`); a check that cannot tell writes no entry and
+  replaces the cached verdict with `unknown`, so the Services page shows no stale pill.
+  The launcher's Services page shows, under Local models, where the server runs (a container, or the native
+  process) and the last device check — "GPU visible to the local model server", never that a model is "in use",
+  which only `vco doctor`'s test load can say.
+- **On Windows and macOS the hub starts and supervises the native local model server.** It runs the launch
+  description the install wrote, checks the server's health every 10 seconds and starts it again once per hub
+  session. After a second stop it writes `local_models_native_unsupervised` and leaves the server down; the
+  entry names the server's log (`~/.vct/logs/local-models-native.log`) and clears itself when a later hub
+  session sees the server answer.
+- **The model-selection table in each `CLAUDE.md` is re-scored** from this cycle's reviewed-lane records: GLM-5.4
+  and Kimi K3.1 Pro are now measured on most axes (GLM-5.4: Debug 7, Review 8, Instruction 6, Docs 6, Bulk 5,
+  Cost 6; Kimi K3.1 Pro: Code 8, Debug 8, Review 9), so the guidance on which model to pick for a task rests
+  on newer evidence.
+
+### Changed
+
+- **The `ollama` Python package is no longer a dependency.** Nothing in the orchestrator imported it, so it is gone
+  from `requirements.txt` and from the `mcp` extra in `pyproject.toml`; an existing venv keeps its copy until the
+  next `pip install -r requirements.txt --upgrade`, which no longer asks for it.
+- **VCO's services no longer answer the LAN, and the local model server needs a key.** Every port the compose stack
+  publishes — Weaviate (`8081`, gRPC `50052`), the local model server (`11435`) and code-embed (`11440`) — now binds
+  `127.0.0.1`; one launcher switch (Preferences → Services → "Allow other devices on my network to reach VCO's
+  services", the `app_state` row `network.bind_host` = `0.0.0.0`, written into
+  `infrastructure/.env` as `VCT_BIND_HOST`) opts in to every interface. `llama-server` — the container and the native
+  Windows/macOS server — runs with `--api-key-file`: install creates one key per machine in
+  `~/.vct/keys/local-models.key` (owner-only; never rotated silently, removed by uninstall), compose mounts the FILE
+  read-only, and every VCO client (embeddings, chat, the probes and listings, the hub's idle unload, the launcher's
+  service checks, code-embed's CPU backend) sends it; only `/health` stays public. A missing or broken key is an
+  error naming `python install.py --update`, never an unauthenticated retry. The native server binds `0.0.0.0` on
+  Windows/macOS (a container in the engine's VM cannot reach host loopback). Existing installs switch over at their
+  next update, which re-creates the VCO-managed services. See TROUBLESHOOTING.md ("Service ports bind loopback").
+
+- **Subscription usage is back on the launcher's Home page.** The bars and reset countdowns per
+  provider had moved to Preferences only with the new Home layout; they show on Home again, above
+  the tool cards (Preferences keeps them too). A provider with several keys shows one set of bars
+  per key: the key in use with its current reading, the others with their last reading or "not
+  checked". On a machine without the model gateway Home looks as before.
+
+- **A manual `python install.py --update` stops a running vct-hub before it updates launcher.db.**
+  The update's service-endpoint step applies launcher.db migrations (055 renames the local model
+  service), and the old hub must not keep reading the changed database until step 8 starts the new
+  one. Nothing changes with `--no-hub` or `--skip-mcp-registration`: step 8 does not restart the hub
+  then, so it is not stopped early either. The launcher's own update already stopped the hub first.
+- **The local-model service has runtime-neutral stored identity.**
+  - **Renamed:** the service key `ollama` → `local_models` (compose service, `service_endpoints` row,
+    the Python/Rust/TypeScript registries, the hooks) and the container `vco_ollama` →
+    `vco_local_models`. Launcher.db migration 055 renames the endpoint row (mode, host, port, container
+    and data mount unchanged) and three app_state keys: `ollama.idle_unload` →
+    `local_models.idle_unload`, `kg_summary_ollama_model` → `kg_summary_local_model`,
+    `code_embed_ollama_model` → `code_embed_local_model` (a value already under the new key wins).
+    `vco_ollama` stays a historical container alias, so an existing container is found, not duplicated.
+  - **Deliberately not renamed** (they name stored data or data locations): port 11435; the model-store
+    volume `vco_ollama_data` / compose key `ollama_data` and its mount `/root/.ollama`;
+    `VCT_OLLAMA_DATA_SOURCE` / `VCT_OLLAMA_VOLUME_NAME`; the storage role `ollama` (the `ollama/`
+    folder of a custom data location and `per_service_paths.ollama` in `~/.vct/storage.toml`); the
+    watchdog pause marker `~/.vct/state/watchdog-paused/ollama` (a service stopped before the update
+    stays stopped); the retired `ollama.port_override` app_state key; the `ollama_*` ledger ids.
+  - **Old commands keep working:** `ollama` is accepted as an input alias of `local_models` by
+    `install.py --service ollama=…`, every `python -m vco_lib.service_endpoints … --service ollama`
+    verb (so `use-vco-copy --service ollama` lines written into `UPDATE_DEFERRED.md` before the update
+    still run), `python -m vco_lib.service_adoption --service ollama` and the launcher. Output always
+    uses `local_models`. For one release the hook plan also exports the old `VCO_OLLAMA_*` variables,
+    for the hook copies a project carries until its bundle is updated.
+  - **Compose overrides:** `install.py --update` renames the `ollama:` service stanza to
+    `local_models:` in the override files VCO wrote (`infrastructure/compose.override.yaml` and
+    `docker-compose.override.yml`, from Preferences → Storage or a service adoption); only that key
+    changes. **An override you wrote yourself is never rewritten:** if it still names `ollama:` under
+    `services:`, the update prints `ACTION NEEDED` with the file, and compose refuses the whole stack
+    until you rename that key to `local_models:` yourself.
+  - **No way back: do not run a build older than v0.2.111 against an updated launcher.db.** An old
+    launcher or hub finds no `ollama` row and falls back to its compiled defaults, so a project it
+    re-projects can point at `localhost:11435` instead of an adopted remote endpoint; and the old
+    Python writer's `ollama` row is refused by the new CHECK, so its write of that row fails. The
+    reverse fails too: v0.2.111's Python against a launcher.db that an out-of-date hub binary never
+    migrated fails on every `local_models` write. `install.py --update` stops a running vct-hub
+  BEFORE step [5b], so no hub of the previous release reads the migrated database; a launcher
+  window of the previous release that is still open does, until you quit it.
+
+- **A foreign Ollama is left alone, and VCO's local model server is never an adopted one.** An Ollama you
+  installed yourself is described by the installer and never adopted, stopped, renamed or written to: v0.2.111
+  clients talk only to the local model server. The adopt and hand-over commands refuse `local_models`
+  before probing anything. On update, a row that still records an adopted Ollama as this service becomes
+  VCO's own managed server: same machine, port 11435 when it is free (a foreign Ollama may keep it — then
+  VCO takes the next free port and the entry names both), and the model store the row already names, so
+  the embedding files are read from where they are.
+
+- **Local summaries now talk to the llama.cpp local model server.** The knowledge-graph, node-format,
+  document and code summaries reach the local model through its OpenAI-compatible chat endpoint
+  (`/v1/chat/completions`) instead of Ollama's generate API, from one shared client built on the model
+  registry: each model's served window and sampling come from its registry row (the same row the server
+  preset renders), so the request and the server never disagree. Thinking is turned **off** for these
+  jobs in both places it must be — the server preset (`reasoning = off`) and every request
+  (`chat_template_kwargs: {"enable_thinking": false}`) — because a thinking model otherwise spends its
+  whole answer budget reasoning and returns an empty summary. If a reply ever comes back with reasoning
+  but no answer, it is now a loud error naming the model, never a silently blank summary. A caller that
+  wants JSON gets the server's structured-output mode (`response_format`). The local tier's availability
+  probe reads the server's model listing (`/v1/models`) and residency (`/models`); the free-VRAM floor
+  and the code-graph-walk deferral are unchanged. The former per-request window override
+  `VCO_OLLAMA_GENERATE_NUM_CTX` is retired (the served window is the server preset's, not a request
+  option), and no request carries a `keep_alive` any more — the background hub owns unloading.
+- **`process_documents.py` no longer writes its own `DocumentChunks` class**, which no search ever
+  read. Its command line runs the ordinary sync instead, and the summary node it created is kept for
+  long documents: a summary, links to the most related nodes (which now actually works) and
+  backlinks, rewritten only between its markers so your own notes in the node survive. The summary
+  comes from the same model ladder as the knowledge-graph summaries. When no model answers, no node is
+  written, never a placeholder. A locked node is never refreshed, and no backlink is added to a locked,
+  `scope: shared` or VCO-shipped node.
+- **More credential names are recognised as secrets.** Besides names containing `TOKEN`, `SECRET`,
+  `PASSWORD`, `AUTH`, … or ending in `_KEY`, VCO now also treats `PGPASSWORD`, `MYSQL_PWD`, and
+  names with a `DSN`, `WEBHOOK`, `CREDENTIAL(S)`, `PASSPHRASE` or `APIKEY` part (`SENTRY_DSN`,
+  `SLACK_WEBHOOK_URL`, `GIT_CREDENTIALS`, `OPENAI_APIKEY`, …) as credentials: they are never written
+  into `~/.claude.json`, the `.env` secrets check offers to move them to the keychain, and the
+  launcher's checks flag them. The list lives in one table (`vco_lib/mcp_scan_rules.toml`) that the
+  Python and Rust sides both read. `DATABASE_URL` is still not flagged (a `URL` part cannot be told
+  from an ordinary service address). A value that is a file path, a short number (up to 4 digits) or a
+  true/false flag (`GOOGLE_APPLICATION_CREDENTIALS=/home/me/sa.json`, `WEBHOOK_MAX_AGE_HOURS=24`) is left
+  alone: it is not offered for the keychain and not reported as a secret. A longer all-digit value
+  (`PGPASSWORD=12345678`) is still treated as a password.
+- **A refused delete is no longer silently dropped or retried in another form.** When VCO's security check refuses a delete, its message now ends by telling the agent not to work around it (no other tool, agent or session, no rewritten or renamed command). A recursive delete inside your home folder still asks the agent to retry the same command once to confirm; if that retry is refused too, by VCO or by Claude Code's own permission prompt, the agent gives you the exact command to run in your own terminal, with one line on what it deletes and why that is safe. The home folder itself, `/`, a system folder, or a Windows drive root or home folder are never deleted by an agent, and the agent does not hand you a command for them either: it names the deeper path it meant, or tells you in words what it wanted removed and why. The shipped `CLAUDE.md` says the same for coordinators: when a lane cannot delete something and the coordinator's own attempt is refused as well, the coordinator asks you to run the command.
+- **The RL reranker trains, ships and serves by the owner's rules (2026-12-11, 2026-12-13).** Nothing is
+  trained or shipped by this change; it fixes the method before the next training run.
+  - *Serving:* a project's model reranks only while the evidence that it beats plain search stays
+    valid however often it is re-checked (a betting e-process per half of the bar, 10% total error
+    budget). The old per-check bounds were only approximate and could be passed by a model with
+    rare heavy losses. For the cited-node half only citations of nodes plain cosine itself ranks in
+    its top 10 count, and on searches the model served, each node it showed is weighted by how
+    likely plain search was to show that node (an inverse-propensity correction, floored at 0.05),
+    so a served model can no longer win by confirming its own order, even when it promotes nodes
+    only now and then and from different ranks. The cited-node half is a non-inferiority test: the
+    model may rank the cited node below plain cosine by at most 0.01, shown with confidence, so a
+    model that keeps the cited node where cosine puts it can be served on its NDCG gain. The first
+    check comes at 300 queries and 50 citing ones, but that is a floor, not the expected wait: a
+    model that keeps the cited node where cosine does needs several hundred citing queries before
+    the evidence can serve it (about 460 when it ties cosine on every one, a median of about 600 to
+    3,800 when the difference varies). Learner state written before this change is discarded once,
+    because its record measured the wrong citations.
+  - *Training:* the model learns from what the agent was shown. A shown node is labelled used if the
+    answer cited it and unused if not; a node the answer cited without having been shown is a
+    separate, weaker label (0.5 by default); a node that was neither shown nor cited is never
+    treated as a negative. The loss compares candidates within one query, and a new network starts
+    as exact cosine and learns a correction on top of it. Offline runs leave a 24-hour gap before
+    the time hold-out, keep the epoch that meets both halves of the bar (not just the best NDCG),
+    and report whether a gain survives on nodes and sessions never seen in training.
+  - *Shipping:* weights unlock only when NDCG@10 is at least 2% above cosine AND the cited node
+    ranks no lower than cosine minus 0.01, both with confidence by the same rules as serving
+    (including the same weighting of searches a served model answered), on the time hold-out, the
+    held-out project and every project's own row; a hold-out with fewer than 300 queries or 50
+    citing ones fails. The global weights VCO ships also need data from at least 3
+    distinct users and a passing leave-one-user-out run (`training/transfer.py louo`).
+  - *Global model, three choices per user:* keep the global model VCO distributes as it is, train
+    this machine's copy from all your own projects, or tune per project (the default). "Use global
+    model" and "Reset to global model" fall back to the shipped checkpoint while you have not
+    trained one. "Offline training pass on current model" now trains it, and "Shipped weights +
+    offline pass on top" is one request that is refused before anything changes when no trained
+    checkpoint ships; before, that button reset the project's model and then failed. A global model
+    trained on a machine never leaves it, and every project reranks with it only once its own check
+    passes.
+  - *Data:* offline training no longer reads only the newest 10,000 events. It streams the newest
+    250,000 retrievals and citations per project page by page (`RL_TRAINING_MAX_EVENTS`, `all`
+    for everything; the exporter's `--max-events` uses the same window), and exports now record
+    the user and session of each query. Citations are kept as their training targets only, never
+    their answer embeddings or text, and what a load keeps in memory is capped at 2 GiB
+    (`RL_TRAINING_MEMORY_BUDGET_MB`; the newest events are kept), so a full window stays well
+    inside the container's 8 GB. Training the global model from several projects shares that cap
+    fairly between them, so a project read late is no longer left with nothing, and the job names
+    any project that gave no training data.
+  - *Global model directory:* a project using the global model no longer reloads it on every
+    search when `RL_GLOBAL_WEIGHTS_DIR` points somewhere other than `/data/global` (each reload
+    restarted its check, so it was never served).
+
+- **Every project's `CLAUDE.md` now explains how to use VCO secrets.** Agents are told that a key added in the launcher lives in the keychain and is resolved through `vct_secrets_resolve.sh` or `vco_lib.agent_secrets`, while `vct` reads only the file store — so `vct list` not showing a launcher-added key is expected — and what the resolver's exit codes 3, 6 and 7 mean. The section is written once and shared with the orchestrator root's own `CLAUDE.md`; it reaches existing projects on the next bundle update.
+
+- **Deleted, moved and renamed code leaves the graph.** One path-set reconciliation covers the project
+  and every enabled code folder, git or not, across all five code collections: every whole-folder walk
+  ends with it, the daily background sweep and the code-folder refresh run it too. It compares the
+  graph with the analyzer's own file list and removes the paths that are no longer source — in a git
+  repository, unless the file is still committed (its entries go when the commit deleting it is
+  indexed). It leaves other folders and projects untouched and never re-embeds unchanged files. A
+  missing or unmounted folder, an empty or unreadable file list, a folder whose every path vanished,
+  or a subfolder that still exists but lists nothing (an empty mount point, an unreadable directory)
+  deletes nothing there. Entries under `.claude/` are removed only by a walk that was told the
+  project's `.claude` choice: every launcher walk now passes it (the code-folder re-index after an
+  add/disable/enable/remove did not, and would have deleted the `.claude` entries of a project that
+  indexes them), code-folder syncs always say "off", and a walk without the choice keeps them. Code
+  folders that are not git repositories are re-indexed when their file list (path, size, modification
+  time) changes.
+- **Disable and Remove really remove a code folder from the graph.** The launcher deletes that
+  folder's code-graph entries from every code collection before it changes the folder's row, and keeps
+  the folder enabled/present if the deletion fails. Disable now asks first, like Remove: its
+  confirmation says the folder's entries are deleted and that re-enabling re-computes every
+  embedding. Re-enabling re-indexes the folder from scratch;
+  every add/disable/enable/remove resets the background sweeps' cost stamps. On the project's Overview
+  tab each folder has a clearly labelled **Remove code folder** button whose confirmation says only
+  graph entries are deleted (files on disk are untouched), and the panel explains that Disable also
+  removes the entries and Enable re-indexes them.
+
+- **Local embeddings move to one local model server layer (llama.cpp `llama-server`).** Every
+  embedding request (knowledge graph, code graph, migrations, the code-embed container's local
+  tier) now goes through `vco_lib/local_model_server` and speaks the OpenAI-compatible
+  `/v1/embeddings` endpoint, with batch results put back in input order. Model ids, vector slots
+  and windows are unchanged, so nothing stored is re-embedded. The served window is set on the
+  server, and an input that does not fit is refused there and split or shortened by the client as
+  before. The models VCO serves are listed in one table (`model_registry.toml`), which also checks
+  that each embedding model's batch sizes can hold its whole window. Vectors from the code-embed
+  service are now checked too: an all-zero or NaN/infinite vector is rejected on writes and
+  queries. The code-embed container gives a batch 30 s per text instead of 30 s per request, and
+  a timeout or connection failure there is reported as the usual 502 with the reason.
+- **VCO's local model container now runs llama.cpp instead of Ollama.** The service keeps its
+  port (11435) and its place in the launcher and runs upstream llama.cpp `llama-server`, pinned by
+  digest: the CPU build by default, the CUDA build on NVIDIA, the ROCm build
+  on AMD with ROCm, and a new Vulkan build for AMD graphics cards without ROCm (the AMD builds are not
+  yet tested on AMD hardware; an AMD machine with no usable GPU device runs the CPU build). Every
+  model's settings come from one generated file, `infrastructure/local-models.ini`, built from VCO's
+  model table: embedding models get their full window in one batch, and chat models have thinking
+  turned off. Every model file is read from one folder, `/models` in the container. The embedding
+  models other than snowflake-arctic-embed2 reuse the files of the existing Ollama model store,
+  which stays mounted read-only: the same files, linked or copied into `/models` (see Added), so
+  nothing is re-embedded and nothing extra is downloaded. snowflake-arctic-embed2 is downloaded
+  instead as a 16-bit conversion of Snowflake's own model, pinned by checksum, because this build
+  cannot read its Ollama file; no arctic vector needs re-embedding, since on 300 texts the downloaded
+  file gives the same vectors the Ollama model did (cosine similarity at least 0.99987 on the NVIDIA
+  build and 0.99976 on the CPU build, and the same nearest neighbour for every text). The summary
+  models are downloaded from Hugging Face as GGUF files pinned by checksum: Google's own quantised
+  Gemma, and Q4_K_M conversions of the Qwen models.
+  Readiness, the model check, the service watchdog, the launcher's service
+  status and service detection read the server's model list; another llama.cpp server on the machine
+  is not mistaken for VCO's. The health check judges the server's own answers and unloads models
+  through the server before any restart. A model the server cannot load (a missing file, or one this
+  llama.cpp build cannot read) is reported as a model problem with its own remedy and never restarts
+  the container; every other model keeps serving.
+  Because the server does not say why a load failed, and a load that ran out of GPU memory fails the
+  same way, the remedy for a model VCO does not already know to be unloadable says when one manual
+  restart is worth trying (the model loaded before). A
+  local model server that is an adopted Ollama is reported as such by the model check, the health
+  check and `vco doctor` instead of looking ready while every embed fails. The background hub's
+  idle unloading (Preferences → Local model unloading) works on the new server, and a heal request
+  from a failed query is handled even when the model list cannot be read. Before an update downloads
+  the new image it checks that the image fits on the disk. The local summary model talks to this
+  server too (see "Local summaries" above); the service key and the container are renamed to
+  `local_models` / `vco_local_models` (see "runtime-neutral stored identity" above), and
+  `python install.py --update` places the chat model files and switches an existing install over
+  (see Added).
+- **Model unloading has one owner, and you can keep chosen models loaded.** The background hub alone
+  decides when a local model leaves memory: the server's own idle timer is now off (left on, it
+  released a model's memory whatever the hub or your setting said). Preferences → Local model
+  unloading gains **Never**, which unloads nothing for being idle, and a **Keep loaded** list where
+  you tick the models to keep in memory: the hub never unloads a ticked model for being idle and asks
+  the server to load it once each time the server starts, so it is ready before the first lookup. A
+  ticked model the server cannot load is reported once (in the hub log and on Services → Local
+  models), not retried in a loop; models the server cannot load at all cannot be ticked. A model that
+  is not loaded is still loaded by its first request, as before. The hub loads the ticked models
+  again only after a real server restart (a reading that found nothing listening), never after a
+  reading that merely timed out on a busy server, so a model you unloaded by hand stays unloaded.
+  While the hub is not running nothing is unloaded, and Services → Local models says so. `VCO_OLLAMA_KEEP_ALIVE` is retired and no longer read: use the Keep loaded list instead.
+
+### Fixed
+- **The delete guard refuses more home/system shapes, and never hands over a command it cannot vouch for.**
+  A recursive delete is now refused (with no command for the user) when its target comes from a function body,
+  an indirect call, a pipe-fed `xargs`, a brace expansion, a variable with more than one writer, or a `cd` the
+  guard cannot place; `~user` resolves through the password database; the system-directory set is wider
+  (`/bin /lib /sbin /opt /srv /proc /sys /run` …, and `/proc/self/root/…` resolves to the real path); `/tmp`
+  itself asks once while a path under it stays free; PowerShell normalises `..` and sees pipeline-fed and
+  block-nested removes. The guard is a best-effort seatbelt, not a sandbox: Bash cannot be fully parsed, so some
+  shapes (a non-literal `eval`, `find -exec`, brace sequences, array assignments, PowerShell `-Path:`/admin
+  shares) can still reach a protected target — the limits are documented in the `rm_guard` docstring and the
+  security feature doc. The hand-off rule holds regardless: a refusal never prints a destructive command for a
+  target it cannot positively resolve.
+- **Model provisioning fails one row at a time, and never leaves a partial download behind.** A model
+  directory that cannot be created or written (a read-only disk, a path under a regular file) now fails
+  that row with its reason while the other rows still run, instead of stopping the whole run. The default
+  Ollama store path is expanded (`~`) and `$OLLAMA_MODELS` is honoured. A download killed mid-way leaves a
+  `.part` file that the next provisioning run sweeps away; the copy fallback for an Ollama blob can no
+  longer follow a symlink planted in its temporary name.
+- **A long random-looking value that starts with `/` is offered for the keychain again.** The path rule
+  now vetoes values shaped like a base64 secret (20+ characters of the base64 alphabet mixing upper case,
+  lower case and digits), in Python and Rust alike; ordinary paths such as `/var/lib/app/data` are still
+  left alone.
+- **The RL reranker's offline check uses only earlier evidence.** The exposure table is built from plain
+  queries strictly before the evaluated split; when a project has none, its e-values are reported as
+  unavailable instead of being computed from the scored queries themselves.
+- **The state-directory temp sweep only removes VCO's own temp files.** A file shaped like a VCO temp
+  (`name.8chars.tmp`) is swept only when this user owns it and its mode is 0600; a user's own
+  `backup.20261214.tmp` is kept.
+- **The code-summary batch reaches the local model in JSON mode.** The batch call no longer forbids the
+  one tier that honours structured output; it falls back to the cloud tiers only when the envelope does
+  not fit the local window. A non-JSON or cut-short answer from the local chat server is a structured
+  error, not a bare exception.
+- **Documentation no longer promises the retired per-request window override**, and the compaction hooks
+  say so once on stderr when a shared helper library is missing instead of skipping silently.
+
+- **Killed writers no longer leave `.tmp` files behind in VCO's state folder.** Every atomic write
+  creates a temporary sibling file and renames it into place; when the writing process was killed
+  mid-write (for example an MCP server stopped at session end), that sibling stayed on disk forever
+  — one machine had accumulated 188 of them beside the RL identity cache. Now every atomic write
+  first sweeps stale temp siblings of the file it is writing (only this exact temp-name shape, only
+  regular files older than 10 minutes — a live writer's temp is seconds old, so it is never touched;
+  symlinks, directories and differently-named files are always left alone), and a write interrupted
+  by Ctrl-C or a normal exit cleans its temp up immediately. For a one-off cleanup of a whole state
+  folder, run `python -m vco_lib.atomic sweep` (add `--dry-run` to list without removing).
+- **The RL reranker can now be reached.** The hub told every project the machine-wide reranker
+  listened on port 11443, while its container was published on 11450, so not one search was ever
+  reranked (each was counted as a fallback). There is now one port, 11450: the hub's answer, the
+  launcher's fine-tune path, the health check and the published port all come from the same value,
+  and an existing reranker container — already on 11450 — works after the normal update with nothing
+  to do.
+- **The RL reranker works in your embedding profile.** Its container was started without the
+  embedding profile, reported the placeholder space `legacy`, and every search refused it. It now
+  starts with the one global profile (qwen3, arctic, …) and is restarted by the hub within a minute
+  when you change the profile in Preferences. An installed module's manifest now follows the
+  orchestrator's own copy when the module version is unchanged, so this reaches an existing install
+  at the launcher's restart after the update.
+- **A stale RL server setting no longer keeps a project away from the reranker.** A project whose
+  settings set `RL_SERVER_URL` or `RL_SERVER_PORT` used only that address, even when nothing answered
+  there or the server there was one of the per-project RL servers from before the bundled container,
+  which cannot rerank. Such a setting is now ignored for the machine's RL container, with one warning
+  naming it, and `vco doctor` lists each such key with the file to remove it from (a new
+  `rl_server_env_pin_stale` entry that clears itself). A setting that points at a current RL server
+  is kept. VCO never edits your settings for this.
+- **The session-start hook no longer starts an RL server.** It ran a launcher script from your user
+  folder (`start-rl-server`) whenever one existed, described as an optional paid RL server. That is
+  superseded by the bundled RL reranker container, which vct-hub starts and keeps running; nothing VCO
+  ships created that script, and where one existed it started a server from another program's folder.
+- **Old RL services are retired or named.** The update's stale-unit cleanup now recognises a unit that
+  runs a dotted Python module whose package is gone (the old `-m rl_server.rl_server` RL units
+  read as "could not check" and were never retired); such a unit is disabled and its file backed up,
+  never deleted; the check imports the module from the unit's own `WorkingDirectory` (or the home
+  folder systemd uses without one), so a package that lives only there is not mistaken for missing.
+  `vco doctor` lists every login-time service (systemd user units, LaunchAgents, Scheduled Tasks)
+  that runs one of VCO's own pre-container RL servers, with the commands to stop and disable it; a
+  service that merely runs something else named `rl_server` is described with no command, since VCO
+  did not create it. The doctor stops nothing itself.
+- **RL training data from before the bundled container is kept.** The Preferences action "Clear local
+  cache" deleted the `rl_events*.jsonl` files of the older corpus in your user Claude folder, the only
+  copy of those events; it now clears VCO's own local folder (`~/.vct/retrieval_rl_data`) and never
+  touches that corpus. `vco doctor` names the corpus as kept, with the import command for moving it
+  into the launcher database (not run automatically: it needs the hub running and can take hours).
+- **Leftover RL ports are removed from the launcher database.** Machines that moved from per-project
+  RL containers to the global one kept a port row per project that named no container; a one-time
+  database migration removes them (only when the global RL install exists and no per-project RL
+  install is left), and the move itself now
+  removes them too. `vco doctor` also names launcher MCP rows whose bundled server runs an
+  interpreter outside this install.
+- **A bare `python -m rl_reranker.rl_server` listens on 11450**, the RL port everything else uses
+  (it defaulted to 11438, the old per-project server's port). Stale "paid" / "Pro tier" wording about
+  the RL reranker is gone from the code, the docs, the Preferences page (its retrieval-data hint
+  still offered an upgrade to Pro), the licence manager and the shipped knowledge, and the unused
+  `RL_SERVER_URL` constant (default `11439`) is removed from the MCP server. A new project's `.env`
+  no longer carries the commented "RL retrieval module (Pro tier)" lines (`RL_SERVER_URL` on port
+  8090, `RL_PROJECT_ROOT`): uncommenting them created exactly the stale setting `vco doctor` reports.
+- **A failed module install is written to the log.** A failed image build or container start used to
+  show only a toast; the launcher log now records the module, the failing step and the error (for a
+  build, the engine's exit code and the end of its error output).
+- **The RL corpus check reads the events that are actually written.** `scripts/trainability_check.py`
+  looked for an `answer` event no writer emits and so reported 0% paired queries on every real corpus;
+  it now pairs each retrieval with its `citation` event. Its cohort check grouped on `project_name` /
+  `embed_dim` fields no event carries, so it measured only the share of the largest embedding model;
+  it now groups on the project, embedding model and embedding dimension the launcher database stores
+  for each event. The event names have one home (`vco_lib/rl_event_types.py`) shared by the writer,
+  the trainers and the checker, and the checker's tests feed it events produced by the real writer.
+- **`rl_doctor` says why reranking is off.** It now tells apart a port nothing answers on (naming the
+  URL and the setting that chose it), a container in another embedding space (a `legacy` one was
+  started without a profile) and a container that answers correctly but has no trained model yet.
+- **Every row of `.claude/logs/security_events.jsonl` is valid JSON.** The pre-tool-use hook wrote the refusal message and the command preview into that log unescaped (Bash) or with only `\` and `"` escaped (PowerShell), so a message with a newline, a tab or another control character — every refused delete has one — split the row. Both hooks now build each row through one helper (`_lib/json-escape.sh`, `_lib/json-escape.ps1`). The same valid-row guarantee now covers compaction, access-gate and resolver-warning JSONL, and a missing or failing escaper skips rather than corrupts a row.
+
+- **Local model server health now means “can embed”, not merely “is running”.** A bounded real
+  embedding probe detects a crashed or wedged model runner, a missing or busy model, and an NVIDIA
+  driver/library mismatch. When a query fails, VCO records a heal request for the hub; the hub and a
+  detached session-start probe can restart only VCO's own local model container for a crash or
+  wedge, with the existing auto-restart/pause controls, a ten-minute rate limit and a give-up
+  deferral. A slow answer alone never restarts it: a probe that times out while the server finishes
+  other work counts as busy, and a wedge is assumed only after three timed-out probes in a row, at
+  least ten minutes apart. Before any restart VCO first unloads the resident models through the
+  server and probes again, and it restarts only if the server still cannot embed. Remedies now
+  distinguish start, restart, a missing model (a command that names where the server looks for its
+  file), retry and reboot instead of always suggesting `start`.
+  All-zero and NaN/infinite embedding vectors are rejected loudly on both writes and queries
+  (including the HTTP-200 all-zero failure Ollama used to return, issue #17878), so they cannot
+  poison an index or a search; they are treated as model-runner crashes for healing and logging.
+
+- **Large code-folder purges no longer hit Weaviate's 10,000-result limit.** A filtered read stays
+  inside Weaviate's result window and hands a larger match set to the whole-collection cursor, so a
+  70,000-object folder is purged without the "query maximum results exceeded" error. The completion
+  stamp written by older versions (one of which recorded a purge that read nothing as complete) no
+  longer suppresses the cleanup: installs still holding a removed folder's entries are swept once more.
+
+- **Finished agent worktrees no longer pile up under `.claude/worktrees/`.** The session-start
+  cleanup missed four kinds of them, and in a large project the leftovers made editors index dozens
+  of copies of the code. It now also removes: a worktree whose agent committed nothing but was kept
+  for a leftover file that is gone; a worktree whose only extra files are caches and build output
+  (`__pycache__`, `node_modules`, `target`, … — one list both the Linux/macOS and the Windows hook
+  read, including the `__pycache__` VCO's own Python syntax check writes); a lane whose commits
+  reached the main branch by cherry-pick or rebase (when the lane holds a merge commit, which that
+  comparison cannot see, only if every file the lane changed is identical on the main branch); and
+  the worktree of an agent whose chat ended before the agent stopped. A worktree without merged
+  commits still waits 7 idle days (a chat can be resumed); one recorded by an older VCO, which does
+  not say which chat launched it, waits until Claude Code's transcript retention (30 days, or your
+  `cleanupPeriodDays`) plus those 7 days have passed. The existing checks still apply: never a
+  worktree of the chat that is starting, never one with uncommitted or unmerged work, never one in
+  use or locked, and any git error keeps it. A removal git refuses is now logged on Linux and macOS
+  too. The record-file cleanup no longer deletes the record of a worktree that still exists, which
+  used to leave that worktree on disk for ever.
+
+### Internal
+
+- **The test suite no longer carries the developer's credentials.** At session start the suite
+  deletes every credential-shaped variable from its own environment (one predicate,
+  `vco_lib.secrets_audit.is_secret_shaped_env_key`), so test children — however spawned — inherit
+  no developer credentials, and the suite's environment-mapping assertions report key names only,
+  never values. `tests/common/child_env.py` keeps its own scrub of inherited child environments as
+  a second line. `VCO_TEST_KEEP_CREDENTIALS=1` opts a deliberate live run back in.
+
 ## [0.2.110] - 2026-12-07
 
 ### Added
@@ -106,6 +735,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Supabase migrations can be deployed by CI again (maintainers).** Every file under
+  `launcher/supabase/migrations/` now has its own 14-digit version (`YYYYMMDDHHmmss`). Until now four files shared two
+  version prefixes and the rest mixed 8- and 14-digit forms, so `supabase db push` refused to start and a fresh database
+  would have applied them out of order. The telemetry migration also built its table comment with `'…' || '…'`, which
+  `COMMENT ON … IS` rejects: that file could never be applied by `db push`, and production had received neither it nor
+  the `payment_alerts` and `processed_webhooks` migrations — all three were applied by hand in v0.2.111 and the production
+  history now records all 15. A static test keeps the versions unique and 14-digit and the comment statements
+  literal-only. The `supabase-deploy` workflow no longer refers to a guide that is not part of the public repository:
+  its messages name the two settings to make, and the recovery commands and the reconciliation rules are in the job's
+  header comment.
 - **A release-zip install becomes a git checkout, so the launcher can update it.** The published zip is a
   `git archive` tree with no `.git`, so the update check reported NotApplicable forever. On install, a tree that
   is not already a clone now gets `.git`, an `origin` remote at the public upstream, and the release tag

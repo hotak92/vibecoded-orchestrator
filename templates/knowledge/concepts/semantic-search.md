@@ -3,7 +3,7 @@ title: Semantic Search
 type: concept
 tags: [AI, search, embeddings, vector-database, retrieval, NLP, information-retrieval, mid-level-architecture]
 created: 2026-02-26T00:00:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -38,7 +38,7 @@ This enables retrieval of conceptually related content even when the query uses 
 |---|---|---|
 | qwen3-embedding:0.6b | 1024 | Compact, fast, default text embedding in this project |
 | CodeSage-Large-v2 | 2048 | Code-specialized, default code embedding (GPU) in this project |
-| jina-embeddings-v2-base-code | 768 | Code-optimized, default code embedding on the Ollama CPU fallback |
+| jina-embeddings-v2-base-code | 768 | Code-optimized, default code embedding on the local model server CPU fallback |
 | text-embedding-3-large | 3072 | OpenAI, best general-purpose |
 | BGE-M3 | 1024 | Multilingual, sparse+dense hybrid |
 | E5-large | 1024 | Strong for passage retrieval |
@@ -102,8 +102,8 @@ Semantic search is the retrieval backbone of RAG (Retrieval-Augmented Generation
 ## This Project's Usage
 
 - **Collection**: `<ProjectBasename>_KnowledgeGraph` in Weaviate at `http://localhost:8081` (default port)
-- **Text embedding model**: `qwen3-embedding:0.6b` (1024-dim) via Ollama — default active embedding
-- **Code embedding model**: CodeSage-Large-v2 (2048-dim, GPU) via the code-embedding service; the Ollama CPU fallback defaults to `jina-embeddings-v2-base-code` (768-dim), overridable via `CODE_EMBED_MODEL`
+- **Text embedding model**: `qwen3-embedding:0.6b` (1024-dim) via the local model server — default active embedding
+- **Code embedding model**: CodeSage-Large-v2 (2048-dim, GPU) via the code-embedding service; the local model server CPU fallback defaults to `jina-embeddings-v2-base-code` (768-dim), overridable via `CODE_EMBED_MODEL`
 - **Tools**: `hybrid_search` (default), `semantic_graph_search`, `search_code_graph`, `query_code_structure` (Weaviate MCP)
 - **Legacy embeddings**: an earlier text named vector and `jina-embeddings-v2-base-code` (as the code legacy named vector) are preserved in existing collections for backward compatibility; `qwen3_embed` and `codesage_embed` are the active search vectors
 

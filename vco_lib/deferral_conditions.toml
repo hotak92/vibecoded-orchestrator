@@ -487,12 +487,26 @@ via `python -m vco_lib.gpu_verify`); a probe that could not tell emits \
 NOTHING. Re-detected every install run and every wrapper boot on a GPU \
 host."""
 
+[conditions.local_models_gpu_not_offloading]
+class = "action_required"
+owner = "vco_lib.doctor (probe local_models_gpu in the on-demand `vco doctor`, vco_lib.doctor_infra; test load and row in vco_lib.gpu_verify)"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111 (PN-4, plan §5 L2; owner ruling 2026-12-16 \"L2 on demand\"): the local model server lists its GPU, but a model loaded with every layer requested on it places none there. The on-demand `vco doctor` (never install's doctor phase, never session start) runs ONE short test load beside the running server — the smallest model file already present, `--n-gpu-layers 99 --verbosity 4`, a container exec or the native binary — reads its `offloaded N/M layers to GPU` line and stops it; N = 0 emits this row (free GPU memory or check the driver, then `vco doctor`), N > 0 resolves it. UNKNOWN emits nothing: no offload line, a failed load, a timeout, no model file, or an L1 that found no device (the shipped preset keeps the default verbosity, at which llama-server b13043 prints no offload line, so the running server's log is never read)."
+
+[conditions.local_models_native_unsupervised]
+class = "action_required"
+owner = "vct-hub (local_models_native.rs)"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111 (PN-4 registry; PN-5 emitter): the hub-held native llama-server child exhausted its one-respawn budget in one hub session and is no longer supervised. The entry names the hub log. Cleared at the emitting site: in a later hub session (a hub restart, e.g. the one python install.py --update performs) the supervisor's first healthy `GET /health` answer from the child it holds resolves the row (NativeSupervisor::clear_unsupervised, once per session). An explicit user Start/Restart rearms that resolution, so its healthy child clears the row in the SAME session that wrote it; an automatic respawn never does. Registered by PN-4 ahead of the supervisor so all three registry consumers keep one lifecycle contract."
+
 [conditions.ollama_not_ready_at_update]
 class = "auto_retryable"
 owner = "install.py"
 clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (AD-6): Ollama did not answer within the step-6 wait during an update; the owed model work resolves once it answers. Registered ahead of its emitter (install.py step 6)."
+notes = "v0.2.100 (AD-6): the local model server (Ollama before v0.2.111) did not answer within the step-6 wait during an update; the owed model work resolves once it answers. Registered ahead of its emitter (install.py step 6)."
 retry_action = "retry:py:ollama_models"
 
 [conditions.ollama_model_pull_failed]
@@ -508,7 +522,7 @@ class = "auto_retryable"
 owner = "install.py"
 clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (W3R-04 (c), W4R-06): VCO's OWN code_embed container (vco_managed row, VCO's compose labels) was DOWN at install step 7 — exited/absent and not answering, or running longer than a model load takes (ollama_pull.CODE_EMBED_WARMING_MAX_S) without answering /health. The session-start ensure hook starts it; `retry:py:code_embed_backend` resolves the row once the code backend answers (gate 4's positive evidence); the next install run that finds it up drops it. An adopted or foreign code_embed is `code_embed_adopted_backend_unavailable` instead. Emitter: embedding_pull_plan.code_embed_unavailable_entry via ollama_pull.ensure_plan_step."
+notes = "v0.2.100 (W3R-04 (c), W4R-06): VCO's OWN code_embed container (vco_managed row, VCO's compose labels) was DOWN at install step 7 — exited/absent and not answering, or running longer than a model load takes (local_models_ops.CODE_EMBED_WARMING_MAX_S) without answering /health. The session-start ensure hook starts it; `retry:py:code_embed_backend` resolves the row once the code backend answers (gate 4's positive evidence); the next install run that finds it up drops it. An adopted or foreign code_embed is `code_embed_adopted_backend_unavailable` instead. Emitter: embedding_pull_plan.code_embed_unavailable_entry via local_models_ops.ensure_plan_step."
 retry_action = "retry:py:code_embed_backend"
 
 [conditions.code_embed_adopted_backend_unavailable]
@@ -516,7 +530,7 @@ class = "action_required"
 owner = "install.py"
 clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (W3R-04 (c), W4R-06): the configured code_embed is NOT VCO's to start — the row is adopted, or the container's compose labels name another project — and it was DOWN at install step 7. VCO starts nothing it does not run, so a human must; the next install run that finds it up drops the row. Emitter: embedding_pull_plan.code_embed_unavailable_entry(vco_managed=False) via ollama_pull.ensure_plan_step."
+notes = "v0.2.100 (W3R-04 (c), W4R-06): the configured code_embed is NOT VCO's to start — the row is adopted, or the container's compose labels name another project — and it was DOWN at install step 7. VCO starts nothing it does not run, so a human must; the next install run that finds it up drops the row. Emitter: embedding_pull_plan.code_embed_unavailable_entry(vco_managed=False) via local_models_ops.ensure_plan_step."
 
 [conditions.gated_delivery_skipped]
 class = "informational_record"
@@ -545,6 +559,41 @@ owner = "vct-hub (infra_watchdog.rs)"
 clear_probe = "paired-resolution"
 emit_surfaces = ["ledger"]
 notes = "v0.2.102 (W5-A, P299-B3 / OD-13 a): the hub watchdog exhausted its crash-loop budget (MAX_CONSECUTIVE_FAILURES failed heals in a row) for a VCO-managed service and stopped retrying. Until v0.2.102 that was one tracing::error! line nobody sees. The row names each given-up service with the attempt count, the last error and a remedy (start it by hand / `python install.py --update`; the pause marker silences it). Kept true by its emitter: `infra_watchdog::record_gave_up` rewrites the row when the set of given-up services changes and resolves it (`deferral_bridge::resolve_deferral_conditions`) once none is given up — the next verified heal, or the service observed running again (external recovery), including the hub's first tick after a restart. NOT install.py-owned (W1R-15 precedent): an update must not drop a give-up whose service is still down."
+
+[conditions.ollama_restart_gave_up]
+class = "action_required"
+owner = "vco_lib.local_models_ops"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111: the local model server (vco_local_models; llama-server since P2 of the llama.cpp migration) answers liveness probes but its model runner crashes, wedges, or returns zero/non-finite embeddings, and VCO's bounded automatic restarts of its OWN container did not restore a usable embed. Emitted only after the configured attempt budget is spent; the state file prevents restart loops. `heal_owned_local_models` resolves the row on a later finite, non-zero embed. Foreign/adopted Ollama containers, the shared pause marker, the user's auto-restart toggle, driver mismatch, a missing model, a model the server cannot load (MODEL_UNLOADABLE: an unreadable or unsupported file, a row the model table marks as not loading on the pinned build, or a load that failed on briefly exhausted GPU memory, for which the remedy offers one manual restart), a foreign model server and a busy model never reach the restart verb."
+
+[conditions.local_models_migration_incomplete]
+class = "action_required"
+owner = "install.py"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger", "gui_badge"]
+notes = "v0.2.111 (P7): an Ollama-era install's switch to the local model server did not complete in install.py step [5d] (`vco_lib.local_models_switch`). The Ollama-era container vco_ollama was left running, or started again, and none of its data was touched, but v0.2.111 clients speak only to the local model server: KG search, embeddings and local summaries stay off until `python install.py --update` completes the switch. Dropped by the run that completes it."
+
+[conditions.local_models_switch_owed]
+class = "action_required"
+owner = "service_lifecycle"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger"]
+notes = "v0.2.111 (P7): a recreate of the local model server was refused because an Ollama-era container (vco_ollama, or one named ollama / ollama_claude) still holds its data location, or install.py step [5d] refused a vco_ollama another compose project made. Only `python install.py --update` makes the switch from vco_ollama; nothing was started, removed or composed. Emitted by `data_identity.compose_name_conflict` (the session hooks, the hub watchdog's heal, install step 5) and by `local_models_switch.switch_over`. Dropped by the update that completes it."
+
+[conditions.local_models_runtime_missing]
+class = "action_required"
+owner = "install.py"
+clear_probe = "owned-drop-when-absent"
+emit_surfaces = ["ledger", "gui_badge"]
+notes = "v0.2.111 (PN-3): on Windows or macOS the native local model server runtime (the pinned llama.cpp build, `vco_lib/local_model_server/native_assets.toml`) was not placed for the GPU this machine has: the consent question was declined, the run could not ask (`--yes`, `--quiet` or no terminal is not consent), the NVIDIA driver is missing or older than 528.33, there is no pinned build for this OS/CPU, or a download, size, SHA-256, extraction or placement step failed. Windows then runs the CPU build when it could be placed; macOS has no server until the Metal build is accepted. Emitted by `vco_lib.local_model_server.native` from install.py step [2c]; every update re-detects it and drops it once the runtime is in place."
+
+[conditions.local_models_gpu_unavailable]
+class = "action_required"
+owner = "install.py (step [2c], vco_lib.local_model_server.native) + vco_lib.gpu_verify --session (session-start L1)"
+clear_probe = "paired-resolution"
+emit_surfaces = ["ledger", "gui_badge"]
+notes = "v0.2.111 (PN-3 + PN-4, plan §5 L1): the local model server's GPU build cannot use the GPU. TWO emitters: install.py step [2c] (`vco_lib.local_model_server.native`, Windows/macOS) when the NVIDIA driver is missing or older than 528.33, or when `llama-server --list-devices` run from staging lists no hardware device of the expected kind — `(none)`, other-kind devices, or only a software renderer such as llvmpipe — so that build was not placed (Windows falls to the next rung: ROCm → Vulkan → CPU, CUDA → CPU; a Metal build without a Metal device is placed and serves on the CPU); and the session-start check `python -m vco_lib.gpu_verify --session` (every OS, container or native row) when its L1 `--list-devices` finds no such device. The doctor REPORTS L1 but never emits or clears this row. Paired resolution, positive evidence only: install step [2c] clears it when that run's staging check listed a hardware GPU device of the placed build (`native.install_step`, `ProvisionResult.gpu_verified`); the session check clears it on an L1 OK. Neither clears it on a CPU row's SKIP or on UNKNOWN, so a declined or fallen-back GPU never runs silently on CPU: the row persists until the GPU path actually works. Not install-owned: on Linux step [2c] is a no-op, so an update must not drop the session's L1 row without re-running L1. VCO never installs graphics drivers; the row names the driver page or the check command and `python install.py --update`."
 
 [conditions.services_stop_incomplete]
 class = "action_required"
@@ -944,6 +993,26 @@ tab shows the problem and offers "Repair primary KG binding", which re-points \
 the binding to the name-derived class through `update_project_identity` and \
 re-projects the env; nothing is moved or deleted. Self-resolving: the doctor's \
 clean reading carries the cid."""
+
+[conditions.rl_server_env_pin_stale]
+class = "action_required"
+owner = "vco_lib.doctor (probe + entry in vco_lib.rl_legacy)"
+clear_probe = "probe:py:rl_server_env_pin_still_stale"
+emit_surfaces = ["ledger"]
+dismiss_key = ["pins"]
+notes = """v0.2.111. A registered project's Claude Code settings env \
+(.claude/settings.json or settings.local.json) pins RL_SERVER_URL / \
+RL_SERVER_PORT to a URL that does not answer /health, or answers without \
+protocol_version >= 2 — the per-project RL servers from before the bundled \
+vct-rl-reranker container. A pin outranks the hub's RL port, so such a \
+project never reached the container. The RL client now drops such a pin at \
+negotiation for the hub-resolved container (one warning naming it); this \
+entry names every pin key + file to remove. VCO never edits the user's \
+settings. A pin to a protocol-2 server is the user's choice and is never \
+reported. DETECTION: vco_lib.rl_legacy.find_stale_pins (the merged settings \
+env through rl_client.client.env_pin, one /health GET per pinned project), \
+run by the doctor's full scope and by this clear probe. Self-resolving: the \
+doctor's clean reading carries the cid."""
 
 [conditions.playwright_browser_missing]
 class = "action_required"

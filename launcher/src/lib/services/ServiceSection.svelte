@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // One service of the Services page (Weaviate, Ollama, Code embedding, or
+  // One service of the Services page (Weaviate, local models, Code embedding, or
   // anything else the snapshot lists): its status, where it runs, port,
   // container and data, and its actions. This is the former table row,
   // re-housed as a section of the left-menu layout (GUI redesign
@@ -21,6 +21,12 @@
     type ServiceRuntimeState,
   } from '$lib/api/service_endpoints';
   import { moveOffer, type MovableService } from '$lib/api/service-endpoint-move';
+  // v0.2.111 (PN-6): the local model server's backend and last GPU verdict.
+  import {
+    backendLabel,
+    gpuVerdictLine,
+    type LocalModelsGpuVerdict,
+  } from '$lib/api/local_models_gpu';
   import { serviceBlurb, serviceStatusWord } from './service-sections';
 
   interface Props {
@@ -33,11 +39,22 @@
     loading: boolean;
     onRowAction: (svc: ServiceRuntimeState, action: ServiceActionId) => void;
     openMove: (svc: ServiceRuntimeState, service: MovableService) => void;
-    /** Extra content for this service (Weaviate's schema, Ollama's models). */
+    /** The cached "GPU used" verdict (local models only); null = none yet. */
+    gpuVerdict?: LocalModelsGpuVerdict | null;
+    /** Extra content for this service (Weaviate's schema, the local models' loaded-model card). */
     children?: Snippet;
   }
 
-  let { name, service, containerFacts, loading, onRowAction, openMove, children }: Props = $props();
+  let {
+    name,
+    service,
+    containerFacts,
+    loading,
+    onRowAction,
+    openMove,
+    gpuVerdict = null,
+    children,
+  }: Props = $props();
 </script>
 
 <section data-testid="service-section-{name}">
@@ -65,6 +82,13 @@
     {@const mount = parseDataMount(svc.endpoint?.data_mount_json)}
     {@const move = moveOffer(svc)}
     {@const owner = ownershipLine(svc, containerOf(containerFacts, svc))}
+    <!-- v0.2.111 (PN-6): local models only — where it runs (container, or the
+         native server the hub supervises) and the last GPU verdict (L1: does
+         the server's binary list a hardware GPU — not whether a loaded model
+         offloads to it). No verdict yet, or one the check could not tell,
+         shows no pill. -->
+    {@const backend = name === 'local_models' ? backendLabel(svc.endpoint) : ''}
+    {@const gpu = name === 'local_models' ? gpuVerdictLine(gpuVerdict) : null}
     {#if svc.zombie}
       <div class="banner warn">The container exists but its main process is dead. Use Recover.</div>
     {/if}
@@ -92,6 +116,21 @@
         {/if}
       </div>
     </div>
+    {#if backend || gpu}
+      <div class="kv" data-testid="local-models-runtime">
+        <div class="kv-label">Backend and GPU<small>How the local model server runs, and whether its server binary can see a GPU</small></div>
+        <div class="kv-value">
+          {#if backend}<span class="ownership">{backend}</span>{/if}
+          {#if gpu}
+            <span
+              class="status {gpu.tone === 'ok' ? 'up' : gpu.tone === 'warn' ? 'warn' : 'down'}"
+              title={gpu.title}
+              data-testid="local-models-gpu-verdict-{gpu.tone}"
+            >{gpu.text}</span>
+          {/if}
+        </div>
+      </div>
+    {/if}
 
     <div class="bulk-actions">
       {#each serviceActions(svc) as action (action)}

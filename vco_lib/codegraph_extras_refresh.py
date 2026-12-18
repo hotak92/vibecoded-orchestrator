@@ -65,6 +65,12 @@ from vco_lib.codegraph_analyzer_outcome import (
     says_analysis_skipped,
     soft_skip_reason,
 )
+from vco_lib.codegraph_path_reconcile import (
+    AnalyzerFileSnapshot,
+    analyzer_file_snapshot,
+    reconcile_root,
+)
+from vco_lib.codegraph_row_classify import root_holds_entries
 
 #: Default per-path throttle between re-index ATTEMPTS (seconds).
 DEFAULT_MIN_INTERVAL_SECONDS = 3600
@@ -96,7 +102,12 @@ def build_extra_sync_argv(
     """
     # --as-extra-path: the analyzer's repo_path IS an extra path here, so its
     # deletes must never judge a row it cannot prove is this path's (v0.2.100).
-    argv = [path, "--project", prefix, "--json-progress", "--as-extra-path"]
+    # --no-index-dot-claude (v0.2.111 H4): an extra never indexes its own
+    # `.claude/` — explicit, so an orchestrator-clone extra is not walked
+    # `.claude`-ON by the analyzer's autodetect and then swept OFF by the
+    # multi-root walk / `reconcile_root` (add-then-delete churn).
+    argv = [path, "--project", prefix, "--json-progress", "--as-extra-path",
+            "--no-index-dot-claude"]
     if primary_root:
         argv += ["--primary-root", primary_root]
     if incremental:
@@ -504,7 +515,7 @@ def run_analyzer(
     )
 
 
-def record_indexed(project_id: str, path: str, commit: str, res: AnalyzerResult) -> tuple[bool, str]:
+def record_indexed(project_id: str, path: str, commit: Optional[str], res: AnalyzerResult) -> tuple[bool, str]:
     """POST the new commit to the hub (single launcher.db writer)."""
     from vco_lib import project_config
 
@@ -558,12 +569,40 @@ class Deps:
     resolve: Callable[[str], object]
     git_head: Callable[[str], Optional[str]] = git_head
     run_analyzer: Callable[..., AnalyzerResult] = run_analyzer
-    record: Callable[[str, str, str, AnalyzerResult], tuple[bool, str]] = record_indexed
+    record: Callable[[str, str, Optional[str], AnalyzerResult], tuple[bool, str]] = record_indexed
     now: Callable[[], float] = time.time
     #: v0.2.105 (prune lane): the removed/disabled-extra purge (None → the
     #: real ``vco_lib.codegraph_source_purge.purge_rows_for_project_source``,
     #: imported lazily so this module keeps its light import surface).
     purge: "Optional[Callable[[str, str], dict]]" = None
+    #: v0.2.111: analyzer-produced listing (test seam). None invokes the real
+    #: analyzer's --list-files with the python/analyzer passed to refresh_extras.
+    list_files: "Optional[Callable[[str], AnalyzerFileSnapshot]]" = None
+    #: (prefix, root, snapshot-or-None) — one orphan sweep of an extra that is
+    #: not walked this run (walks reconcile themselves). None → the real
+    #: :func:`vco_lib.codegraph_path_reconcile.reconcile_root`.
+    reconcile: "Optional[Callable[[str, str, Optional[AnalyzerFileSnapshot]], object]]" = None
+
+
+def _non_git_stamp(state_dir: Path, path: str) -> Path:
+    return state_dir / f"codegraph_extra_nongit_{path_key(path)}.json"
+
+
+def _non_git_changed(state_dir: Path, path: str, fingerprint: str) -> bool:
+    try:
+        previous = json.loads(_non_git_stamp(state_dir, path).read_text(encoding="utf-8"))
+        return previous.get("fingerprint") != fingerprint
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def _record_non_git_fingerprint(state_dir: Path, path: str, fingerprint: str) -> None:
+    try:
+        stamp = _non_git_stamp(state_dir, path)
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def refresh_extras(
@@ -607,6 +646,24 @@ def refresh_extras(
     except Exception as exc:  # noqa: BLE001 — a purge failure never blocks the refresh
         log(f"purge-gone: ERROR unexpected: {exc!r}")
 
+    def _snapshot(path: str) -> AnalyzerFileSnapshot:
+        if deps.list_files is not None:
+            return deps.list_files(path)
+        return analyzer_file_snapshot(python, analyzer, path)
+
+    def _reconcile(path: str, snapshot: Optional[AnalyzerFileSnapshot]) -> None:
+        """One orphan sweep of an extra that is NOT walked this run. ``None``
+        = list lazily, only once the per-root daily stamp says it is due."""
+        if deps.reconcile is not None:
+            deps.reconcile(prefix, path, snapshot)
+            return
+        res = reconcile_root(
+            prefix, path, analyzer=analyzer, python=python,
+            state_dir=state_dir, snapshot=snapshot,
+        )
+        if res.outcome not in ("ok", "not_due"):
+            log(f"path-reconcile: {res.line()} root={path}")
+
     for extra in extras:
         path = extra.path
         last = extra.last_indexed_commit
@@ -616,10 +673,33 @@ def refresh_extras(
             log(f"skip path={path}: {refusal}")
             continue
         head = deps.git_head(path)
-        if not extra_path_is_stale(head, last):
-            outcomes[path] = "up_to_date" if head else "no_git_head"
+        snapshot: Optional[AnalyzerFileSnapshot] = None
+        if head is None:
+            # A non-git extra has no commit diff. The analyzer's own file list
+            # (path + size + mtime) is its change detector AND the reconcile's
+            # current-path set; an unreadable/missing root authorises neither.
+            try:
+                snapshot = _snapshot(path)
+            except Exception as exc:  # noqa: BLE001 — leave every row alone
+                outcomes[path] = (
+                    "listing_unreadable" if root_holds_entries(Path(path))
+                    else "root_missing")
+                log(f"path-reconcile: root/listing unavailable path={path}: {exc}")
+                continue
+            if not _non_git_changed(state_dir, path, snapshot.fingerprint):
+                outcomes[path] = "no_git_head"
+                try:
+                    _reconcile(path, snapshot)
+                except Exception as exc:  # noqa: BLE001 — reconcile never fails refresh
+                    log(f"path-reconcile: ERROR path={path}: {exc!r}")
+                continue
+        elif not extra_path_is_stale(head, last):
+            outcomes[path] = "up_to_date"
+            try:
+                _reconcile(path, None)
+            except Exception as exc:  # noqa: BLE001 — up-to-date index stays untouched
+                log(f"path-reconcile: root/listing unavailable path={path}: {exc}")
             continue
-        assert head is not None  # stale ⇒ head known
         key = path_key(path)
         stamp = state_dir / f"codegraph_extra_refresh_{key}.ts"
         try:
@@ -654,8 +734,10 @@ def refresh_extras(
                         stamp.write_text(str(int(now)), encoding="utf-8")
                     except OSError:
                         pass
-                    argv = build_extra_sync_argv(path, prefix, bool(last), last, project_root)
-                    log(f"reindex path={path} prefix={prefix} {last or 'never'}..{head[:12]}")
+                    incremental = bool(last) if head is not None else False
+                    argv = build_extra_sync_argv(path, prefix, incremental, last, project_root)
+                    head_label = head[:12] if head else "non-git"
+                    log(f"reindex path={path} prefix={prefix} {last or 'never'}..{head_label}")
                     res = deps.run_analyzer(python, analyzer, argv, timeout)
             except WalkAlreadyRunning:
                 outcomes[path] = "busy"
@@ -669,9 +751,12 @@ def refresh_extras(
                 log(f"FAILED path={path}: {res.reason}; last_indexed_commit unchanged")
                 continue
             ok, why = deps.record(project_id, path, head, res)
+            if ok and head is None and snapshot is not None:
+                _record_non_git_fingerprint(state_dir, path, snapshot.fingerprint)
             outcomes[path] = "recorded" if ok else "record_failed"
+            head_label = head[:12] if head else "non-git"
             log(
-                f"{'done' if ok else 'NOT RECORDED'} path={path} commit={head[:12]} "
+                f"{'done' if ok else 'NOT RECORDED'} path={path} commit={head_label} "
                 f"files={res.files_analyzed} entities={res.entities_indexed} "
                 f"deleted_files={res.deleted_files} removed_entities={res.deleted_entities} "
                 f"ms={res.duration_ms} {res.tally}: {why}"

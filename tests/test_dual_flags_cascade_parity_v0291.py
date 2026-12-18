@@ -371,7 +371,7 @@ def test_global_default_parses_only_true_and_one(tmp_path: Path) -> None:
 
 def test_rl_log_resolution_ignores_module_installs(tmp_path: Path) -> None:
     """``dual_rl_log_enabled`` is addressed under module_id
-    ``vct-rl-reranker``, but the paid module gates RERANKING, never
+    ``vct-rl-reranker``, but the module gates RERANKING, never
     COLLECTION. The cascade must not consult ``module_installs`` or any
     enabled flag — the act/leave-alone pair for a check that must NOT exist.
     """

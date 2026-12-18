@@ -62,6 +62,8 @@ on:
       - "first-install.sh"
       - "first-install.command"
       - "install.ps1"
+      # v0.2.111: Job 4 runs the heavy-run tests natively on Windows/macOS.
+      - "tests/test_heavy_run.py"
   pull_request:
     paths:
       - "install.py"
@@ -84,6 +86,8 @@ on:
       - "first-install.sh"
       - "first-install.command"
       - "install.ps1"
+      # v0.2.111: Job 4 runs the heavy-run tests natively on Windows/macOS.
+      - "tests/test_heavy_run.py"
   workflow_dispatch: {}
 
 permissions:
@@ -678,6 +682,17 @@ jobs:
           pip install -e ".[mcp]"
           # weaviate-client included in [mcp]; kept explicit as belt-and-suspenders.
           pip install weaviate-client 2>/dev/null || true
+
+      # v0.2.111: vco-heavy-run's Windows half (Job Object, overlapped
+      # LockFileEx, suspended create + resume, PATHEXT/cmd.exe resolution) and
+      # its macOS exec path only execute on these runners; the Linux pytest job
+      # covers the rest. The file's real-call tests are skipif'd off their OS.
+      - name: heavy-run native tests (${{ matrix.kind }})
+        run: |
+          set -euo pipefail
+          pip install "pytest >= 9.0.3"
+          VCT_STATE_DIR="${{ runner.temp }}/.vct-heavy-run-${{ matrix.kind }}-${{ github.run_id }}" \
+            python -m pytest -q -rs -p no:cacheprovider tests/test_heavy_run.py
 
       # Run install.py with no containers + no models. This exercises:
       #   - Python venv bootstrap

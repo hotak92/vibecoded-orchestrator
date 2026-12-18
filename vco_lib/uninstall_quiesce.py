@@ -34,6 +34,15 @@ Two processes, two identification rules, neither a bare name match:
   or ``TerminateProcess``) after the command line is re-checked. Interactive:
   asked first; ``--yes`` stops it. A pid file naming any other process is
   reported, never acted on.
+* **the native local model server** (Windows / macOS: ``llama-server`` run by
+  vct-hub as its child, v0.2.111) — the hub stops the child it holds when it
+  shuts down, so stopping vct-hub (above) stops it on a graceful stop. A
+  server left behind (the hub was ended hard — ``vct-hub --stop`` on Windows
+  is ``TerminateProcess`` — or crashed) would keep VCO's runtime root open,
+  so after the hub step every process whose executable lies INSIDE that root
+  (:func:`vco_lib.local_model_server.launch.runtime_root`, the tree only VCO
+  writes) is stopped, re-checked for the same executable first. A process
+  merely named ``llama-server`` anywhere else is never touched.
 
 Never raises; every outcome is an audit line.
 """
@@ -48,7 +57,8 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 __all__ = [
     "ProcInfo", "GatewayProc", "stop_hub", "find_launchers", "stop_launchers",
-    "is_vco_gateway", "find_gateway", "stop_gateway", "quiesce", "still_running", "plan_lines",
+    "is_vco_gateway", "find_gateway", "stop_gateway", "find_native_servers", "stop_native_servers",
+    "quiesce", "still_running", "plan_lines",
 ]
 
 Runner = Callable[..., Optional[int]]
@@ -272,9 +282,9 @@ def _signal_stdlib(pid: int, *, force: bool) -> bool:
     import sys
 
     if sys.platform == "win32":
-        argv = ["taskkill", "/PID", str(pid)] + (["/F"] if force else [])
-        from vco_lib.windowless_spawn import no_window_popen_kwargs
+        from vco_lib.windowless_spawn import no_window_popen_kwargs, windows_system32_executable
 
+        argv = [windows_system32_executable("taskkill"), "/PID", str(pid)] + (["/F"] if force else [])
         res = subprocess.run(argv, capture_output=True, timeout=30,
                              **no_window_popen_kwargs())
         return res.returncode == 0
@@ -286,7 +296,8 @@ def _signal_stdlib(pid: int, *, force: bool) -> bool:
 
 
 def _terminate_if_stdlib(pid: int, still_ours: Callable[[], Optional[bool]], *,
-                         grace: float, sleep: Callable[[float], None] = time.sleep) -> bool:
+                         grace: float, sleep: Callable[[float], None] = time.sleep,
+                         force_immediately: bool = False) -> bool:
     """The psutil-free stop. ``still_ours()`` re-identifies the pid from the
     standard-library process readers (``None`` = it is gone); it is checked
     before the graceful request AND again before the forced one, so a pid
@@ -299,6 +310,13 @@ def _terminate_if_stdlib(pid: int, still_ours: Callable[[], Optional[bool]], *,
             return True
         if not verdict:
             return False
+        import sys
+        if force_immediately and sys.platform == "win32":
+            # A windowless llama-server does not answer console WM_CLOSE;
+            # taskkill without /F only spends the grace period launching CIM
+            # polls. Identity has just been proved above, so force promptly.
+            _signal_stdlib(pid, force=True)
+            return _wait_gone(pid, 5.0, sleep)
         _signal_stdlib(pid, force=False)  # bounded wait even if the request failed
         if _wait_gone(pid, grace, sleep):
             return True
@@ -314,13 +332,17 @@ def _terminate_if_stdlib(pid: int, still_ours: Callable[[], Optional[bool]], *,
 
 
 def _terminate_if(pid: int, still_ours: Callable[..., bool],
-                  still_ours_stdlib: Callable[[], Optional[bool]], *, grace: float = 10.0) -> bool:
+                  still_ours_stdlib: Callable[[], Optional[bool]], *, grace: float = 10.0,
+                  force_immediately: bool = False) -> bool:
     """Terminate ``pid`` only if it is still the identified process at that
     moment (guards a pid reused since it was identified). True when it is
     gone. ``still_ours(proc)`` is the psutil check; without psutil the stop
     goes through :func:`_terminate_if_stdlib` with ``still_ours_stdlib``."""
     psutil = _psutil()
     if psutil is None:
+        if force_immediately:
+            return _terminate_if_stdlib(
+                pid, still_ours_stdlib, grace=grace, force_immediately=True)
         return _terminate_if_stdlib(pid, still_ours_stdlib, grace=grace)
     try:
         proc = psutil.Process(pid)
@@ -353,13 +375,14 @@ def _launcher_still_ours_stdlib(pid: int, exe: Path) -> Optional[bool]:
     return None
 
 
-def _default_stopper(pid: int, exe: Path) -> bool:
+def _default_stopper(pid: int, exe: Path, *, force_immediately: bool = False) -> bool:
     """Terminate ``pid`` only if it STILL runs from ``exe`` (pid reuse)."""
     def ours(proc) -> bool:
         current = proc.exe()
         return bool(current) and _norm(Path(current)) == _norm(exe)
 
-    return _terminate_if(pid, ours, lambda: _launcher_still_ours_stdlib(pid, exe))
+    return _terminate_if(pid, ours, lambda: _launcher_still_ours_stdlib(pid, exe),
+                         force_immediately=force_immediately)
 
 
 def find_launchers(
@@ -774,6 +797,75 @@ def stop_gateway(
     return [f"WARN: could not stop the VCO model gateway (pid {proc.pid}) — stop it by hand"]
 
 
+# --------------------------------------------------------------------------
+# native local model server
+# --------------------------------------------------------------------------
+
+def _default_runtime_root() -> Path:
+    from vco_lib.local_model_server.launch import runtime_root
+
+    return runtime_root()
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """``path`` lies strictly inside ``root`` (both resolved, case-folded the
+    OS's way)."""
+    p, r = _norm(path), _norm(root)
+    return p != r and p.startswith(r.rstrip("/\\") + os.sep)
+
+
+def find_native_servers(
+    runtime_root: Optional[Path] = None,
+    *,
+    lister: Optional[Callable[[], list[ProcInfo]]] = None,
+) -> list[ProcInfo]:
+    """Processes whose executable lies inside VCO's native runtime root — the
+    native local model server and any server process it started. Raises when
+    the process table cannot be read."""
+    root = runtime_root if runtime_root is not None else _default_runtime_root()
+    procs = (lister or _default_lister)()  # raises when it cannot look
+    own = os.getpid()
+    return [p for p in procs if p.pid != own and p.exe is not None and _inside(p.exe, root)]
+
+
+def _default_native_stopper(pid: int, exe: Path) -> bool:
+    """Native Windows console children need /F after the same identity proof."""
+    return _default_stopper(pid, exe, force_immediately=True)
+
+
+def stop_native_servers(
+    *,
+    runtime_root: Optional[Path] = None,
+    lister: Optional[Callable[[], list[ProcInfo]]] = None,
+    stopper: Optional[Stopper] = None,
+    report_idle: bool = True,
+) -> list[str]:
+    """Stop every native local model server process (identified by
+    :func:`find_native_servers`; each re-checked for the same executable
+    before it is signalled). Audit lines."""
+    try:
+        found = find_native_servers(runtime_root, lister=lister)
+    except Exception as exc:  # noqa: BLE001 — reported, never assumed stopped
+        return [f"WARN: could not check for the native local model server ({exc}) — stop it "
+                "yourself before the state dir is removed"]
+    if not found:
+        return ["native local model server not running"] if report_idle else []
+    stop = stopper or _default_native_stopper
+    audit: list[str] = []
+    for p in found:
+        assert p.exe is not None  # identified by exe
+        try:
+            stopped = stop(p.pid, p.exe)
+        except Exception as exc:  # noqa: BLE001 — the uninstall continues; [8] re-checks
+            audit.append(f"WARN: could not stop the native local model server ({_describe(p)}): "
+                         f"{exc} — stop it by hand")
+            continue
+        audit.append(f"stopped the native local model server ({_describe(p)})" if stopped else
+                     f"WARN: could not stop the native local model server ({_describe(p)}) — "
+                     "stop it by hand")
+    return audit
+
+
 def quiesce(
     launcher_exes: Sequence[Path],
     hub_binaries: Iterable[Optional[Path]],
@@ -782,7 +874,9 @@ def quiesce(
     confirm: Callable[[str], bool],
     install_root: Optional[Path] = None,
 ) -> list[str]:
-    """Uninstall step [3]: the gateway, then vct-hub, then the launcher GUI.
+    """Uninstall step [3]: the gateway, then vct-hub (which stops the native
+    local model server it holds), then any native server left behind, then
+    the launcher GUI.
     Each stop is guarded: an unexpected failure in one becomes a WARN line and
     the uninstall goes on (step [8]'s :func:`still_running` re-check still
     refuses to remove the state dir while anything of VCO runs)."""
@@ -790,6 +884,9 @@ def quiesce(
         ("the model gateway", lambda: stop_gateway(
             interactive=interactive, confirm=confirm, install_root=install_root)),
         ("vct-hub", lambda: stop_hub(hub_binaries)),
+        # After the hub, so nothing restarts it; silent when none runs (every
+        # Linux machine: the server there is a container).
+        ("the native local model server", lambda: stop_native_servers(report_idle=False)),
         ("the VCO launcher", lambda: stop_launchers(
             launcher_exes, interactive=interactive, confirm=confirm, wait_for_user=confirm)),
     ]
@@ -811,6 +908,7 @@ def still_running(
     lister: Optional[Callable[[], list[ProcInfo]]] = None,
     gateway_reader: Optional[Callable[[], Optional[GatewayProc]]] = None,
     gateway_candidates: Optional[Sequence[Sequence[str]]] = None,
+    runtime_root: Optional[Path] = None,
 ) -> list[str]:
     """What of VCO still runs (same identification as the stops). Step [8]
     removes nothing while this is non-empty (review R39 M2); a check that
@@ -837,6 +935,11 @@ def still_running(
             out.append(f"the model gateway (pid {gw.pid})")
     except Exception as exc:  # noqa: BLE001
         out.append(f"possibly the model gateway (cannot check: {exc})")
+    try:
+        out += [f"the native local model server ({_describe(p)})"
+                for p in find_native_servers(runtime_root, lister=lister)]
+    except Exception as exc:  # noqa: BLE001
+        out.append(f"possibly the native local model server (process list unreadable: {exc})")
     return out
 
 
@@ -848,6 +951,7 @@ def plan_lines(
     install_root: Optional[Path] = None,
     gateway_candidates: Optional[Sequence[Sequence[str]]] = None,
     gateway_reader: Optional[Callable[[], Optional[GatewayProc]]] = None,
+    runtime_root: Optional[Path] = None,
 ) -> list[str]:
     """The ``[3]`` lines of the uninstall plan. Read-only (``--dry-run``)."""
     hub = "running" if (hub_running or _default_hub_running)() else "not running"
@@ -865,6 +969,13 @@ def plan_lines(
         vco, other = find_launchers(locations, lister=lister)
     except Exception as exc:  # noqa: BLE001
         return out + [f"      (could not list running processes: {exc})"]
+    try:
+        native = find_native_servers(runtime_root, lister=lister)
+    except Exception:  # noqa: BLE001 — the launcher check below reports an unreadable table
+        native = []
+    if native:
+        out.append("      native local model server running: "
+                   + "; ".join(_describe(p) for p in native) + " (stopped after vct-hub)")
     if vco:
         out.append("      launcher running: " + "; ".join(_describe(p) for p in vco)
                    + " (you are asked to close it; --yes stops it)")

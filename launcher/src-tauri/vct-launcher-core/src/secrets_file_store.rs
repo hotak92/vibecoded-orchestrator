@@ -336,10 +336,7 @@ mod tests {
     #[test]
     fn secrets_root_prefers_vct_secrets_dir_over_home() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         assert_eq!(secrets_root().unwrap(), root);
         assert_eq!(shared_dir().unwrap(), root.join("shared"));
         assert_eq!(
@@ -361,10 +358,7 @@ mod tests {
     #[test]
     fn probe_reports_present_absent_and_never_confuses_a_directory_for_a_value() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         std::fs::write(root.join("shared").join("present_key"), "v").unwrap();
         std::fs::create_dir_all(root.join("shared").join("dir_key")).unwrap();
 
@@ -378,10 +372,7 @@ mod tests {
     #[test]
     fn project_probe_does_not_fall_through_to_shared() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         // Only the SHARED copy exists.
         std::fs::write(root.join("shared").join("k"), "v").unwrap();
         assert_eq!(probe_key(&shared_dir().unwrap(), "k"), Presence::Present);
@@ -402,10 +393,7 @@ mod tests {
     #[test]
     fn shared_fallback_serves_a_project_that_has_not_opted_out() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         std::fs::write(root.join("shared").join("SHARED_ONLY"), "v").unwrap();
         assert!(!shared_fallback_disabled("Proj"));
         assert_eq!(
@@ -420,10 +408,7 @@ mod tests {
     #[test]
     fn the_marker_makes_the_shared_tier_absent_for_that_project_only() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         std::fs::write(root.join("shared").join("SHARED_ONLY"), "v").unwrap();
         std::fs::create_dir_all(root.join("projects").join("OptedOut")).unwrap();
         std::fs::write(
@@ -456,10 +441,7 @@ mod tests {
         // `projects/shared/.no-shared-fallback` must not disable every
         // shared read. An empty name has nothing to opt out of either.
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         std::fs::create_dir_all(root.join("projects").join("shared")).unwrap();
         std::fs::write(
             root.join("projects")
@@ -476,10 +458,7 @@ mod tests {
     #[test]
     fn an_unevaluable_gate_is_unknown_not_a_free_pass() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         std::fs::write(root.join("shared").join("SHARED_ONLY"), "v").unwrap();
         // A traversing name has no locatable marker, so whether the shared
         // tier applies cannot be decided — and "we could not look" must
@@ -495,10 +474,7 @@ mod tests {
     #[test]
     fn traversal_components_are_refused() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         assert!(!is_safe_component("../etc/passwd"));
         assert!(!is_safe_component(".."));
         assert!(!is_safe_component(""));
@@ -511,7 +487,10 @@ mod tests {
         // below are only meaningful because this file exists.
         std::fs::write(root.join("ESCAPED"), "outside-the-namespace").unwrap();
         let sh = shared_dir().unwrap();
-        assert!(sh.join("../ESCAPED").exists(), "the escape target must be reachable by path");
+        assert!(
+            sh.join("../ESCAPED").exists(),
+            "the escape target must be reachable by path"
+        );
         assert_eq!(probe_key(&sh, "../ESCAPED"), Presence::Absent);
         assert_eq!(read_key_value(&sh, "../ESCAPED"), None);
         assert_eq!(probe_key(&sh, "../../etc/passwd"), Presence::Absent);
@@ -522,10 +501,7 @@ mod tests {
     #[test]
     fn listing_skips_markers_recovery_copies_and_the_readme() {
         let root = scratch();
-        let _g = crate::test_env::env_guard(&[(
-            "VCT_SECRETS_DIR",
-            Some(root.to_str().unwrap()),
-        )]);
+        let _g = crate::test_env::env_guard(&[("VCT_SECRETS_DIR", Some(root.to_str().unwrap()))]);
         let sh = root.join("shared");
         for name in [
             "github_pat",

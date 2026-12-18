@@ -136,8 +136,7 @@ mod tests {
     /// and CI's does not; that gap is what made this defect CI-only).
     #[test]
     fn a_payload_that_cannot_import_reports_the_import_error_not_a_bare_exit_code() {
-        let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        else {
+        let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
             eprintln!("skipping: no python interpreter resolved");
             return;
         };
@@ -193,8 +192,7 @@ mod tests {
     /// (`deferral_emit` → `deferral_report` → `atomic`) is pure stdlib.
     #[test]
     fn a_real_python_writes_the_deferral_through_the_bridge() {
-        let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        else {
+        let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
             eprintln!("skipping: no python interpreter resolved");
             return;
         };
@@ -210,9 +208,7 @@ mod tests {
         }
 
         // <repo>/launcher/src-tauri → <repo>
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         assert!(
             repo_root.join("vco_lib").join("deferral_emit.py").is_file(),
             "fixture precondition: vco_lib/deferral_emit.py must exist at {}",
@@ -264,7 +260,10 @@ mod tests {
 
         // stdout is the fallback, never the preference.
         assert_eq!(summarise_child_output(b"", b"on stdout\n"), "on stdout");
-        assert_eq!(summarise_child_output(b"on stderr\n", b"on stdout\n"), "on stderr");
+        assert_eq!(
+            summarise_child_output(b"on stderr\n", b"on stdout\n"),
+            "on stderr"
+        );
         // Blank-but-present output is treated as no output.
         assert_eq!(summarise_child_output(b"\n  \n", b""), "(no output)");
 
@@ -272,8 +271,15 @@ mod tests {
         // FRONT so the tail (the reason) survives.
         let flood = format!("{}THE_REASON", "x".repeat(4000));
         let s = summarise_child_output(flood.as_bytes(), b"");
-        assert!(s.chars().count() <= 501, "summary must stay bounded; got {}", s.chars().count());
-        assert!(s.ends_with("THE_REASON"), "truncation must keep the tail; got: {s}");
+        assert!(
+            s.chars().count() <= 501,
+            "summary must stay bounded; got {}",
+            s.chars().count()
+        );
+        assert!(
+            s.ends_with("THE_REASON"),
+            "truncation must keep the tail; got: {s}"
+        );
     }
 
     /// WP-B6 (v0.2.83): the chokepoint payload MUST route through the LOCKED
@@ -291,11 +297,8 @@ mod tests {
             command_to_apply: "cmd",
             severity: "warning",
         };
-        let script = build_deferral_emit_script(
-            Path::new("/orch/root"),
-            Path::new("/proj/folder"),
-            &fields,
-        );
+        let script =
+            build_deferral_emit_script(Path::new("/orch/root"), Path::new("/proj/folder"), &fields);
         // Locked emitter import + call.
         assert!(
             script.contains("from vco_lib.deferral_emit import DeferralEntry, emit"),
@@ -358,15 +361,27 @@ mod tests {
     fn launcher_emitted_conditions_are_classified() {
         use vct_launcher_core::deferral_registry as reg;
 
-        assert_eq!(reg::disposition_for("launcher_binary_stale"), "action_required");
+        assert_eq!(
+            reg::disposition_for("launcher_binary_stale"),
+            "action_required"
+        );
         assert_eq!(
             reg::disposition_for("launcher_binary_clobber_averted"),
             "informational_record"
         );
-        assert_eq!(reg::disposition_for("kg_access_phantom_repaired"), "informational_record");
-        assert_eq!(reg::disposition_for("dual_ollama_detected"), "environmental");
+        assert_eq!(
+            reg::disposition_for("kg_access_phantom_repaired"),
+            "informational_record"
+        );
+        assert_eq!(
+            reg::disposition_for("dual_ollama_detected"),
+            "environmental"
+        );
         // Unregistered ⇒ conservative default, and it counts as work.
-        assert_eq!(reg::disposition_for("no_such_condition_id"), "action_required");
+        assert_eq!(
+            reg::disposition_for("no_such_condition_id"),
+            "action_required"
+        );
         assert!(reg::is_actionable("no_such_condition_id"));
         // auto_retryable is owed work; a completed record is not.
         assert!(reg::is_actionable("kg_sync_no_embedding_backend"));

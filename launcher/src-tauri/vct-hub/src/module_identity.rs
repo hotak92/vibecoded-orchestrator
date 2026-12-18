@@ -2,7 +2,7 @@
 //
 // v0.2.61 (Option H) — per-spawn module-IDENTITY tokens.
 //
-// The problem: a GLOBAL paid-module container (e.g. vct-rl-reranker)
+// The problem: a GLOBAL module container (e.g. vct-rl-reranker)
 // serves ALL projects from ONE process and must read its own per-project
 // data from `launcher.db` THROUGH the hub (the single-writer principle
 // forbids the container opening launcher.db directly). The hub route
@@ -95,7 +95,10 @@ pub fn resolve_registered(module_id: &str) -> bool {
     MODULE_IDENTITY_TOKENS
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|m| m.values().any(|owner| owner == module_id)))
+        .and_then(|g| {
+            g.as_ref()
+                .map(|m| m.values().any(|owner| owner == module_id))
+        })
         .unwrap_or(false)
 }
 

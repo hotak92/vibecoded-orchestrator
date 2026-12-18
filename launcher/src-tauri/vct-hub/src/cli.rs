@@ -199,7 +199,10 @@ mod tests {
 
     #[test]
     fn start_if_not_running() {
-        assert_eq!(parse(&["--start-if-not-running"]), Command::StartIfNotRunning);
+        assert_eq!(
+            parse(&["--start-if-not-running"]),
+            Command::StartIfNotRunning
+        );
     }
 
     #[test]
@@ -240,7 +243,10 @@ mod tests {
     #[test]
     fn multiple_args_rejected() {
         assert_eq!(parse(&["--stop", "extra"]), Command::Usage);
-        assert_eq!(parse(&["--status", "--start-if-not-running"]), Command::Usage);
+        assert_eq!(
+            parse(&["--status", "--start-if-not-running"]),
+            Command::Usage
+        );
     }
 
     #[test]

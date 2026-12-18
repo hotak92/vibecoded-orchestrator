@@ -222,8 +222,8 @@ pub async fn refresh_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// What the fake serves for one class.
     #[derive(Clone, Debug)]
@@ -332,7 +332,10 @@ mod tests {
                                 })
                                 .to_string(),
                             ),
-                            None => ("HTTP/1.1 200 OK", serde_json::json!({"data": {}}).to_string()),
+                            None => (
+                                "HTTP/1.1 200 OK",
+                                serde_json::json!({"data": {}}).to_string(),
+                            ),
                         };
                         let http = format!(
                             "{}\r\nContent-Type: application/json\r\n\
@@ -412,7 +415,8 @@ mod tests {
         let db = Db::open_in_memory().expect("in-memory db");
         // Pre-seed the cache for the out-of-scope class (as a previous
         // Refresh or a previous live run would have).
-        db.collection_count_set("Other_KnowledgeGraph", 20).expect("seed");
+        db.collection_count_set("Other_KnowledgeGraph", 20)
+            .expect("seed");
 
         let cls = classes(&["Own_KnowledgeGraph", "Other_KnowledgeGraph"]);
         let live = scope(&["Own_KnowledgeGraph"]);
@@ -506,10 +510,18 @@ mod tests {
         )]));
         let fake = FakeWeaviate::start(counts).await;
         let db = Db::open_in_memory().expect("in-memory db");
-        db.collection_count_set("Flaky_KnowledgeGraph", 33).expect("seed");
+        db.collection_count_set("Flaky_KnowledgeGraph", 33)
+            .expect("seed");
 
         let cls = classes(&["Flaky_KnowledgeGraph"]);
-        let out = resolve_counts(&db, &client(), &fake.url, &cls, &scope(&["Flaky_KnowledgeGraph"])).await;
+        let out = resolve_counts(
+            &db,
+            &client(),
+            &fake.url,
+            &cls,
+            &scope(&["Flaky_KnowledgeGraph"]),
+        )
+        .await;
 
         assert_eq!(
             out[0],
@@ -529,7 +541,8 @@ mod tests {
         let counts = Arc::new(Mutex::new(Vec::new()));
         let fake = FakeWeaviate::start(counts).await;
         let db = Db::open_in_memory().expect("in-memory db");
-        db.collection_count_set("Any_KnowledgeGraph", 5).expect("seed");
+        db.collection_count_set("Any_KnowledgeGraph", 5)
+            .expect("seed");
 
         let cls = classes(&["Any_KnowledgeGraph"]);
         let out = resolve_counts(&db, &client(), &fake.url, &cls, &HashSet::new()).await;
@@ -616,7 +629,8 @@ mod tests {
         // A previous Refresh cached 42 for the class whose live count
         // is about to fail — exactly the stale number the wizard must
         // NOT show.
-        db.collection_count_set("Stale_KnowledgeGraph", 42).expect("seed");
+        db.collection_count_set("Stale_KnowledgeGraph", 42)
+            .expect("seed");
 
         let cls = classes(&["Stale_KnowledgeGraph", "Fresh_KnowledgeGraph"]);
         let live = scope(&["Stale_KnowledgeGraph", "Fresh_KnowledgeGraph"]);

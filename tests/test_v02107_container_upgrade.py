@@ -591,7 +591,11 @@ def test_the_compose_call_names_only_weaviate_under_the_installers_project(root,
     monkeypatch.setattr(cu, "state_path", lambda: tmp_path / "state" / "container-upgrade.json")
     eng = cu.ContainerEngine("podman", root, run=Recorder())
 
-    assert eng.compose_up(None)[0] is True
+    from vco_lib import compose_env
+    monkeypatch.setattr(compose_env, "network_bind_host", lambda app_state=None: "0.0.0.0")
+    ok, manual = eng.compose_up(None)
+    assert ok is True
+    assert "&& VCT_BIND_HOST=0.0.0.0 podman-compose" in manual
     argv = seen["argv"]
     assert argv[0] == "podman-compose" and seen["cwd"] == str(root / "infrastructure")
     assert argv[argv.index("-f") + 1] == str(root / "infrastructure" / "docker-compose.yml")
@@ -702,8 +706,9 @@ def test_the_session_check_never_reclassifies(root):
 
 def test_the_installer_mounts_are_read_from_the_shipped_compose(root):
     mounts = sr.installer_data_mounts(root)
+    assert mounts is not None
     assert mounts["weaviate"] == VOLUME.to_row()
-    assert mounts["ollama"]["source"] == "vco_ollama_data"
+    assert mounts["local_models"]["source"] == "vco_ollama_data"
     assert sr.installer_data_mounts(root / "missing") == dict.fromkeys(sr.SERVICES)
 
 

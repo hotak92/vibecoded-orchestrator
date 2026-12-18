@@ -185,10 +185,16 @@ class ShippedSidecarLifecycleTest(unittest.TestCase):
         Regenerate with
         ``scripts/build_shipped_kg_node_formats.py --private-root <checkout>``.
         """
+        # An archived/deprecated/superseded node is never summarized (the
+        # summarizer's own skip, owner decision 2026-10-14, through the ONE
+        # predicate vco_lib.kg_node_status), so it owes no entry.
+        from vco_lib.kg_node_status import is_archived_content
+
         missing = [
             _materialized_key(n)
             for n in _shipped_nodes()
             if _materialized_key(n) not in self.db
+            and not is_archived_content(n, n.read_text(encoding="utf-8"))[0]
         ]
         self.assertEqual(
             missing, [],

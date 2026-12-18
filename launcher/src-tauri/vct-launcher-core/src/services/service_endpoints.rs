@@ -1,4 +1,4 @@
-//! Where VCO's three core services (Weaviate, Ollama, code-embed) are
+//! Where VCO's three core services (Weaviate, local models, code-embed) are
 //! reached — the ONE resolver behind the hub's `/config`, the launcher's
 //! project env projection (`commands::project_env_settings::populate`), the
 //! MCP registration, the manifest port placeholders and the tray.
@@ -19,7 +19,8 @@
 //!   * the app_state `weaviate/ollama/code_embed.port_override` keys;
 //!   * `vct-config.toml`'s `weaviate_url`;
 //!   * `VCT_WEAVIATE_URL`, `VCT_OLLAMA_URL`, and the projected transport
-//!     (`WEAVIATE_URL`, `OLLAMA_URL`, `*_PORT`, `GRPC_PORT`, …).
+//!     (`WEAVIATE_URL`, `LOCAL_MODELS_URL` — `OLLAMA_URL` before v0.2.111 —,
+//!     `*_PORT`, `GRPC_PORT`, …).
 //!
 //! The hub and the launcher are machine-scoped processes that any project's
 //! hook can spawn with that project's projected env; reading any of those
@@ -44,7 +45,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::db::service_endpoints::{self as rows, EndpointMode, RowReadError, ServiceEndpointRow};
+use crate::db::service_endpoints::{
+    self as rows, EndpointBackend, EndpointMode, RowReadError, ServiceEndpointRow,
+};
 use crate::db::Db;
 
 /// RETIRED INPUT (read by no resolver since v0.2.97): the pre-v0.2.97
@@ -59,7 +62,7 @@ pub const OLLAMA_STATEMENT_ENV: &str = "VCT_OLLAMA_URL";
 /// ever wrote them; the v0.2.97 importer folds any present value into the
 /// row's `port` and deletes the key. No resolver reads them.
 pub const APP_STATE_KEY_WEAVIATE_PORT: &str = "weaviate.port_override";
-pub const APP_STATE_KEY_OLLAMA_PORT: &str = "ollama.port_override";
+pub const APP_STATE_KEY_LOCAL_MODELS_PORT: &str = "ollama.port_override";
 pub const APP_STATE_KEY_CODE_EMBED_PORT: &str = "code_embed.port_override";
 
 /// Compiled defaults — the answer for an absent row. MUST MATCH
@@ -76,18 +79,22 @@ pub const DEFAULT_HOST: &str = "localhost";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreService {
     Weaviate,
-    Ollama,
+    LocalModels,
     CodeEmbed,
 }
 
 impl CoreService {
-    pub const ALL: [CoreService; 3] = [CoreService::Weaviate, CoreService::Ollama, CoreService::CodeEmbed];
+    pub const ALL: [CoreService; 3] = [
+        CoreService::Weaviate,
+        CoreService::LocalModels,
+        CoreService::CodeEmbed,
+    ];
 
     /// The `service_endpoints.service` key (also the compose service name).
     pub fn name(self) -> &'static str {
         match self {
             CoreService::Weaviate => "weaviate",
-            CoreService::Ollama => "ollama",
+            CoreService::LocalModels => "local_models",
             CoreService::CodeEmbed => "code_embed",
         }
     }
@@ -102,11 +109,41 @@ impl CoreService {
         CoreService::ALL.into_iter().find(|s| s.name() == name)
     }
 
+    /// v0.2.111: a service key from before the rename, still accepted as
+    /// INPUT (a `--service` choice, a command a ledger wrote before the
+    /// update). Output always uses [`CoreService::name`]. MUST MATCH
+    /// `vco_lib/service_endpoints.py::SERVICE_INPUT_ALIASES`.
+    pub const INPUT_ALIASES: [(&'static str, CoreService); 1] =
+        [("ollama", CoreService::LocalModels)];
+
+    /// [`CoreService::from_name`], also accepting an [`CoreService::INPUT_ALIASES`] key.
+    pub fn from_input(name: &str) -> Option<Self> {
+        Self::from_name(name).or_else(|| {
+            Self::INPUT_ALIASES
+                .iter()
+                .find(|(alias, _)| *alias == name)
+                .map(|(_, s)| *s)
+        })
+    }
+
+    /// The file name of this service's watchdog pause marker
+    /// (`<vct_root>/state/watchdog-paused/<marker>`). KEPT on purpose: the
+    /// local model server's marker is still `ollama` (stored state written
+    /// before v0.2.111, and the name `vco_lib.local_models_ops.ollama_paused`
+    /// reads). MUST MATCH `tests/fixtures/pause_marker_names.json`.
+    pub fn pause_marker_name(self) -> &'static str {
+        match self {
+            CoreService::Weaviate => "weaviate",
+            CoreService::LocalModels => "ollama",
+            CoreService::CodeEmbed => "code_embed",
+        }
+    }
+
     /// The retired app_state override key for this service (importer input).
     pub fn app_state_key(self) -> &'static str {
         match self {
             CoreService::Weaviate => APP_STATE_KEY_WEAVIATE_PORT,
-            CoreService::Ollama => APP_STATE_KEY_OLLAMA_PORT,
+            CoreService::LocalModels => APP_STATE_KEY_LOCAL_MODELS_PORT,
             CoreService::CodeEmbed => APP_STATE_KEY_CODE_EMBED_PORT,
         }
     }
@@ -114,7 +151,7 @@ impl CoreService {
     pub fn default_port(self) -> u16 {
         match self {
             CoreService::Weaviate => DEFAULT_WEAVIATE_PORT,
-            CoreService::Ollama => DEFAULT_OLLAMA_PORT,
+            CoreService::LocalModels => DEFAULT_OLLAMA_PORT,
             CoreService::CodeEmbed => DEFAULT_CODE_EMBED_PORT,
         }
     }
@@ -122,7 +159,7 @@ impl CoreService {
     fn index(self) -> usize {
         match self {
             CoreService::Weaviate => 0,
-            CoreService::Ollama => 1,
+            CoreService::LocalModels => 1,
             CoreService::CodeEmbed => 2,
         }
     }
@@ -142,7 +179,12 @@ fn scheme_default_port(scheme: &str) -> Option<u16> {
 /// is no row. Pure.
 pub fn render_url(service: CoreService, row: Option<&ServiceEndpointRow>) -> String {
     match row {
-        None => format!("{}://{}:{}", DEFAULT_SCHEME, DEFAULT_HOST, service.default_port()),
+        None => format!(
+            "{}://{}:{}",
+            DEFAULT_SCHEME,
+            DEFAULT_HOST,
+            service.default_port()
+        ),
         Some(r) => {
             if scheme_default_port(&r.scheme) == Some(r.port) {
                 format!("{}://{}", r.scheme, r.host)
@@ -155,12 +197,14 @@ pub fn render_url(service: CoreService, row: Option<&ServiceEndpointRow>) -> Str
 
 /// The host port `row` states, or `service`'s compiled default. Pure.
 pub fn render_port(service: CoreService, row: Option<&ServiceEndpointRow>) -> u16 {
-    row.map(|r| r.port).unwrap_or_else(|| service.default_port())
+    row.map(|r| r.port)
+        .unwrap_or_else(|| service.default_port())
 }
 
 /// Weaviate's gRPC port from its row, or 50052. Pure.
 pub fn render_grpc_port(row: Option<&ServiceEndpointRow>) -> u16 {
-    row.and_then(|r| r.grpc_port).unwrap_or(DEFAULT_WEAVIATE_GRPC_PORT)
+    row.and_then(|r| r.grpc_port)
+        .unwrap_or(DEFAULT_WEAVIATE_GRPC_PORT)
 }
 
 // ─── the URL as seen from inside a module container (v0.2.97, lane Y) ───
@@ -187,7 +231,10 @@ pub fn is_loopback_host(host: &str) -> bool {
     let bare = host.trim().trim_start_matches('[').trim_end_matches(']');
     bare.is_empty()
         || bare.eq_ignore_ascii_case("localhost")
-        || bare.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+        || bare
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
 }
 
 /// The URL for `service` as seen from INSIDE a module container (lane Y).
@@ -200,7 +247,11 @@ pub fn is_loopback_host(host: &str) -> bool {
 pub fn render_url_from_container(service: CoreService, row: Option<&ServiceEndpointRow>) -> String {
     match row {
         Some(r) if !is_loopback_host(&r.host) => render_url(service, Some(r)),
-        _ => format!("http://{}:{}", CONTAINER_HOST_ALIAS, render_port(service, row)),
+        _ => format!(
+            "http://{}:{}",
+            CONTAINER_HOST_ALIAS,
+            render_port(service, row)
+        ),
     }
 }
 
@@ -215,7 +266,10 @@ pub fn rewrite_alias_url_in_env(value: &str, service: CoreService) -> String {
         return value.to_string();
     }
     let row = machine_row_from_disk(service);
-    let host = row.as_ref().filter(|r| !is_loopback_host(&r.host)).map(|r| r.host.clone());
+    let host = row
+        .as_ref()
+        .filter(|r| !is_loopback_host(&r.host))
+        .map(|r| r.host.clone());
     match host {
         Some(host) => {
             let port = render_port(service, row.as_ref());
@@ -261,7 +315,11 @@ pub fn weaviate_port_for_url(url: &str) -> u16 {
 
 // ─── live reads ─────────────────────────────────────────────────────────
 
-static WARNED_ABSENT: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static WARNED_ABSENT: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
 
 /// Log, once per process per service, that the resolver answered the
 /// compiled default because `service` has no usable row.
@@ -278,7 +336,10 @@ fn warn_default_once(service: CoreService, why: &str) {
     );
 }
 
-fn usable(service: CoreService, read: Result<Option<ServiceEndpointRow>, RowReadError>) -> Option<ServiceEndpointRow> {
+fn usable(
+    service: CoreService,
+    read: Result<Option<ServiceEndpointRow>, RowReadError>,
+) -> Option<ServiceEndpointRow> {
     match read {
         Ok(Some(row)) => Some(row),
         Ok(None) => {
@@ -324,9 +385,9 @@ pub fn machine_weaviate_url(db: &Db) -> String {
     machine_url(db, CoreService::Weaviate)
 }
 
-/// This machine's Ollama URL.
-pub fn machine_ollama_url(db: &Db) -> String {
-    machine_url(db, CoreService::Ollama)
+/// This machine's local-model service URL.
+pub fn machine_local_models_url(db: &Db) -> String {
+    machine_url(db, CoreService::LocalModels)
 }
 
 /// This machine's code-embed service URL.
@@ -388,7 +449,7 @@ pub fn machine_grpc_port_from_disk() -> u16 {
 pub fn canonical_container_name(service: CoreService) -> &'static str {
     match service {
         CoreService::Weaviate => "vco_weaviate",
-        CoreService::Ollama => "vco_ollama",
+        CoreService::LocalModels => "vco_local_models",
         CoreService::CodeEmbed => "vco_code_embed",
     }
 }
@@ -402,6 +463,9 @@ pub fn canonical_container_name(service: CoreService) -> &'static str {
 /// MUST MATCH `vco_lib.service_reconcile.hand_to_vco_refusal(...) is None`;
 /// both run the `hand_to_vco_cases` of `tests/fixtures/service_endpoint_parity.json`.
 pub fn hand_to_vco_allowed(service: CoreService, row: Option<&ServiceEndpointRow>) -> bool {
+    if service == CoreService::LocalModels {
+        return false; // A foreign Ollama is never adopted or handed over.
+    }
     let Some(row) = row else { return false };
     row.mode != EndpointMode::AdoptedExternal
         && row
@@ -411,9 +475,9 @@ pub fn hand_to_vco_allowed(service: CoreService, row: Option<&ServiceEndpointRow
 }
 
 /// Whether the Services page offers "Let VCO manage it" for `service`: an
-/// ADOPTED container of Weaviate or Ollama (code-embed is always VCO's own;
-/// a `vco_managed` row is VCO's already) that [`hand_to_vco_allowed`]
-/// admits. The one home of the page's gate — it reads
+/// ADOPTED Weaviate container that [`hand_to_vco_allowed`] admits. Local models
+/// and code-embed are always VCO's own; a `vco_managed` row is VCO's already.
+/// The one home of the page's gate — it reads
 /// `ServiceRuntimeState::hand_to_vco_offered`, never a copy of the rule.
 pub fn hand_to_vco_offered(service: CoreService, row: Option<&ServiceEndpointRow>) -> bool {
     service != CoreService::CodeEmbed
@@ -427,10 +491,12 @@ pub fn mode_of(row: Option<&ServiceEndpointRow>) -> EndpointMode {
 }
 
 /// May VCO's compose bring `service` up, recreate it, or heal it? Only a
-/// `vco_managed` row that is `enabled` (or no row at all). An adopted
-/// service is NEVER named in a compose invocation (plan invariant I1).
+/// container-backed `vco_managed` row that is `enabled` (or no row at all).
+/// An adopted or native service is NEVER named in a compose invocation.
 pub fn is_compose_managed(row: Option<&ServiceEndpointRow>) -> bool {
-    row.map_or(true, |r| r.mode == EndpointMode::VcoManaged && r.enabled)
+    row.map_or(true, |r| {
+        r.mode == EndpointMode::VcoManaged && r.enabled && r.backend == EndpointBackend::Container
+    })
 }
 
 /// What a ZOMBIE container of a service gets (podman says `running`, its
@@ -470,7 +536,9 @@ pub fn zombie_action(row: Option<&ServiceEndpointRow>) -> ZombieAction {
         return ZombieAction::Start;
     };
     match r.mode {
-        EndpointMode::VcoManaged if r.enabled => ZombieAction::Recreate,
+        EndpointMode::VcoManaged if r.enabled && r.backend == EndpointBackend::Container => {
+            ZombieAction::Recreate
+        }
         EndpointMode::AdoptedContainer
             if r.autostart && r.container_name.as_deref().is_some_and(|n| !n.is_empty()) =>
         {
@@ -498,19 +566,27 @@ pub fn zombie_action_given(
     }
 }
 
-/// The container VCO starts BY NAME for an adopted service whose row asks
-/// for it (`adopted_container` + `autostart`); `None` otherwise.
+/// The container VCO starts BY NAME for an adopted Weaviate whose row asks
+/// for it (`adopted_container` + `autostart`); `None` otherwise. A legacy
+/// adopted local_models row names a foreign Ollama and is never started.
 pub fn adopted_autostart_container(row: Option<&ServiceEndpointRow>) -> Option<&str> {
-    row.filter(|r| r.mode == EndpointMode::AdoptedContainer && r.autostart)
-        .and_then(|r| r.container_name.as_deref())
-        .filter(|n| !n.is_empty())
+    row.filter(|r| {
+        r.service != "local_models" && r.mode == EndpointMode::AdoptedContainer && r.autostart
+    })
+    .and_then(|r| r.container_name.as_deref())
+    .filter(|n| !n.is_empty())
 }
 
-/// The container a start/stop/restart acts on: VCO's own (`vco_managed`:
-/// the row's name, else the canonical one), the adopted container's pinned
-/// name, or `None` for an `adopted_external` URL (VCO has no lifecycle over
-/// it).
-pub fn lifecycle_container(service: CoreService, row: Option<&ServiceEndpointRow>) -> Option<String> {
+/// The container a start/stop/restart acts on: VCO's own container-backed
+/// service (the row's name, else the canonical one), the adopted container's
+/// pinned name, or `None` for a native or `adopted_external` endpoint.
+pub fn lifecycle_container(
+    service: CoreService,
+    row: Option<&ServiceEndpointRow>,
+) -> Option<String> {
+    if row.is_some_and(|r| r.backend == EndpointBackend::Native) {
+        return None;
+    }
     match mode_of(row) {
         EndpointMode::VcoManaged => Some(
             row.and_then(|r| r.container_name.clone())
@@ -538,13 +614,29 @@ pub fn lifecycle_container(service: CoreService, row: Option<&ServiceEndpointRow
 pub fn awaits_choice(service: CoreService, row: Option<&ServiceEndpointRow>) -> bool {
     match row {
         None => true,
-        Some(r) => service == CoreService::Weaviate && r.mode == EndpointMode::VcoManaged && !r.enabled,
+        Some(r) => {
+            service == CoreService::Weaviate && r.mode == EndpointMode::VcoManaged && !r.enabled
+        }
     }
+}
+
+/// The native services, in `CoreService::ALL` order. Native is valid only for
+/// managed local_models; it is deliberately absent from compose management.
+pub fn native_services(rows: &[(CoreService, Option<ServiceEndpointRow>)]) -> Vec<&'static str> {
+    rows.iter()
+        .filter(|(_, row)| {
+            row.as_ref()
+                .is_some_and(|r| r.backend == EndpointBackend::Native)
+        })
+        .map(|(svc, _)| svc.name())
+        .collect()
 }
 
 /// The compose service names VCO may bring up, in `CoreService::ALL`
 /// order — the `managed_services` of the Python plan.
-pub fn compose_managed_services(rows: &[(CoreService, Option<ServiceEndpointRow>)]) -> Vec<&'static str> {
+pub fn compose_managed_services(
+    rows: &[(CoreService, Option<ServiceEndpointRow>)],
+) -> Vec<&'static str> {
     rows.iter()
         .filter(|(_, row)| is_compose_managed(row.as_ref()))
         .map(|(svc, _)| svc.name())
@@ -553,12 +645,18 @@ pub fn compose_managed_services(rows: &[(CoreService, Option<ServiceEndpointRow>
 
 /// Every service's row through `db` (the harness guard applies, see below).
 pub fn machine_rows(db: &Db) -> Vec<(CoreService, Option<ServiceEndpointRow>)> {
-    CoreService::ALL.into_iter().map(|s| (s, machine_row(db, s))).collect()
+    CoreService::ALL
+        .into_iter()
+        .map(|s| (s, machine_row(db, s)))
+        .collect()
 }
 
 /// Every service's row from disk (no `Db` handle).
 pub fn machine_rows_from_disk() -> Vec<(CoreService, Option<ServiceEndpointRow>)> {
-    CoreService::ALL.into_iter().map(|s| (s, machine_row_from_disk(s))).collect()
+    CoreService::ALL
+        .into_iter()
+        .map(|s| (s, machine_row_from_disk(s)))
+        .collect()
 }
 
 // ─── test-harness guard (debug builds only) ─────────────────────────────
@@ -727,17 +825,34 @@ mod tests {
     /// a name that merely starts with `localhost` is not loopback.
     #[test]
     fn is_loopback_host_is_the_whole_loopback_range() {
-        for yes in ["localhost", "LocalHost", "127.0.0.1", "127.0.0.2", "::1", "[::1]", "", " 127.1.2.3 "] {
+        for yes in [
+            "localhost",
+            "LocalHost",
+            "127.0.0.1",
+            "127.0.0.2",
+            "::1",
+            "[::1]",
+            "",
+            " 127.1.2.3 ",
+        ] {
             assert!(is_loopback_host(yes), "{yes:?}");
         }
-        for no in ["192.168.1.5", "10.0.0.1", "localhost.example.com", "gpu-box", "::2", "0.0.0.0"] {
+        for no in [
+            "192.168.1.5",
+            "10.0.0.1",
+            "localhost.example.com",
+            "gpu-box",
+            "::2",
+            "0.0.0.0",
+        ] {
             assert!(!is_loopback_host(no), "{no:?}");
         }
         // A loopback row other than 127.0.0.1 is reached through the runtime
         // alias from a container — its own 127.0.0.2 is not the host's.
-        let row = ServiceEndpointRow::new("ollama", EndpointMode::VcoManaged, "127.0.0.2", 21435);
+        let row =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "127.0.0.2", 21435);
         assert_eq!(
-            render_url_from_container(CoreService::Ollama, Some(&row)),
+            render_url_from_container(CoreService::LocalModels, Some(&row)),
             format!("http://{CONTAINER_HOST_ALIAS}:21435")
         );
     }
@@ -749,14 +864,26 @@ mod tests {
         let mut row = ServiceEndpointRow::new(
             svc,
             mode,
-            v.get("host").and_then(|h| h.as_str()).unwrap_or(DEFAULT_HOST),
+            v.get("host")
+                .and_then(|h| h.as_str())
+                .unwrap_or(DEFAULT_HOST),
             v["port"].as_u64().unwrap() as u16,
         );
+        if let Some(backend) = v.get("backend").and_then(|b| b.as_str()) {
+            row.backend =
+                crate::db::service_endpoints::EndpointBackend::parse(backend).expect("backend");
+        }
         if let Some(s) = v.get("scheme").and_then(|s| s.as_str()) {
             row.scheme = s.to_string();
         }
-        row.grpc_port = v.get("grpc_port").and_then(|g| g.as_u64()).map(|g| g as u16);
-        row.container_name = v.get("container_name").and_then(|c| c.as_str()).map(String::from);
+        row.grpc_port = v
+            .get("grpc_port")
+            .and_then(|g| g.as_u64())
+            .map(|g| g as u16);
+        row.container_name = v
+            .get("container_name")
+            .and_then(|c| c.as_str())
+            .map(String::from);
         row
     }
 
@@ -765,11 +892,26 @@ mod tests {
         let t = table();
         let c = &t["constants"];
         for svc in CoreService::ALL {
-            assert_eq!(c["default_ports"][svc.name()], svc.default_port(), "{:?}", svc);
+            assert_eq!(
+                c["default_ports"][svc.name()],
+                svc.default_port(),
+                "{:?}",
+                svc
+            );
         }
         assert_eq!(c["weaviate_grpc_default"], DEFAULT_WEAVIATE_GRPC_PORT);
         assert_eq!(c["default_scheme"], DEFAULT_SCHEME);
         assert_eq!(c["default_host"], DEFAULT_HOST);
+        let backends: Vec<&str> = c["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(backends, vec!["container", "native"]);
+        for backend in backends {
+            assert!(crate::db::service_endpoints::EndpointBackend::parse(backend).is_some());
+        }
         let not_legs: Vec<&str> = c["retired_inputs"]["env"]
             .as_array()
             .unwrap()
@@ -798,8 +940,16 @@ mod tests {
             let svc_name = case["service"].as_str().unwrap();
             let svc = service(svc_name);
             let row = row_from(svc_name, &case["row"]);
-            assert_eq!(render_url(svc, Some(&row)), case["expect_url"].as_str().unwrap(), "case `{name}`");
-            assert_eq!(render_port(svc, Some(&row)) as u64, case["expect_port"].as_u64().unwrap(), "case `{name}`");
+            assert_eq!(
+                render_url(svc, Some(&row)),
+                case["expect_url"].as_str().unwrap(),
+                "case `{name}`"
+            );
+            assert_eq!(
+                render_port(svc, Some(&row)) as u64,
+                case["expect_port"].as_u64().unwrap(),
+                "case `{name}`"
+            );
             if let Some(g) = case.get("expect_grpc_port").and_then(|g| g.as_u64()) {
                 assert_eq!(render_grpc_port(Some(&row)) as u64, g, "case `{name}`");
             }
@@ -808,7 +958,11 @@ mod tests {
             let db = Db::open_in_memory().unwrap();
             db.service_endpoint_seed_for_tests(&row)
                 .unwrap_or_else(|e| panic!("case `{name}` violates the schema: {e}"));
-            assert_eq!(machine_url(&db, svc), case["expect_url"].as_str().unwrap(), "case `{name}`");
+            assert_eq!(
+                machine_url(&db, svc),
+                case["expect_url"].as_str().unwrap(),
+                "case `{name}`"
+            );
         }
     }
 
@@ -821,9 +975,21 @@ mod tests {
         for case in t["absent_row_cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
             let svc = service(case["service"].as_str().unwrap());
-            assert_eq!(render_url(svc, None), case["expect_url"].as_str().unwrap(), "case `{name}`");
-            assert_eq!(machine_url(&db, svc), case["expect_url"].as_str().unwrap(), "case `{name}`");
-            assert_eq!(machine_port(&db, svc) as u64, case["expect_port"].as_u64().unwrap(), "case `{name}`");
+            assert_eq!(
+                render_url(svc, None),
+                case["expect_url"].as_str().unwrap(),
+                "case `{name}`"
+            );
+            assert_eq!(
+                machine_url(&db, svc),
+                case["expect_url"].as_str().unwrap(),
+                "case `{name}`"
+            );
+            assert_eq!(
+                machine_port(&db, svc) as u64,
+                case["expect_port"].as_u64().unwrap(),
+                "case `{name}`"
+            );
             if let Some(g) = case.get("expect_grpc_port").and_then(|g| g.as_u64()) {
                 assert_eq!(machine_grpc_port(&db) as u64, g, "case `{name}`");
             }
@@ -854,10 +1020,16 @@ mod tests {
             let svc = service(svc_name);
             let env: Vec<(String, String)> = case["env"]
                 .as_object()
-                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect())
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+                        .collect()
+                })
                 .unwrap_or_default();
-            let env_refs: Vec<(&str, Option<&str>)> =
-                env.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))).collect();
+            let env_refs: Vec<(&str, Option<&str>)> = env
+                .iter()
+                .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+                .collect();
             let _g = crate::test_env::state_dir_guard_with(&env_refs);
 
             let db = Db::open().unwrap();
@@ -870,13 +1042,18 @@ mod tests {
                 write_legacy_services_toml(list);
             }
             let _cfg = case["vct_config_toml"].as_str().map(|body| {
-                let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+                let dir = std::env::current_exe()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .to_path_buf();
                 let p = dir.join("vct-config.toml");
                 std::fs::write(&p, body).unwrap();
                 RemoveOnDrop(p)
             });
             if !case["row"].is_null() {
-                db.service_endpoint_seed_for_tests(&row_from(svc_name, &case["row"])).unwrap();
+                db.service_endpoint_seed_for_tests(&row_from(svc_name, &case["row"]))
+                    .unwrap();
             }
 
             let want_url = case["expect_url"].as_str().unwrap();
@@ -884,16 +1061,28 @@ mod tests {
             assert_eq!(machine_url(&db, svc), want_url, "case `{name}`");
             let named = match svc {
                 CoreService::Weaviate => machine_weaviate_url(&db),
-                CoreService::Ollama => machine_ollama_url(&db),
+                CoreService::LocalModels => machine_local_models_url(&db),
                 CoreService::CodeEmbed => machine_code_embed_url(&db),
             };
             assert_eq!(named, want_url, "case `{name}` (named resolver)");
-            assert_eq!(machine_url_from_disk(svc), want_url, "case `{name}` (from disk)");
+            assert_eq!(
+                machine_url_from_disk(svc),
+                want_url,
+                "case `{name}` (from disk)"
+            );
             assert_eq!(machine_port(&db, svc) as u64, want_port, "case `{name}`");
-            assert_eq!(machine_port_from_disk(svc) as u64, want_port, "case `{name}` (from disk)");
+            assert_eq!(
+                machine_port_from_disk(svc) as u64,
+                want_port,
+                "case `{name}` (from disk)"
+            );
             if let Some(g) = case.get("expect_grpc_port").and_then(|g| g.as_u64()) {
                 assert_eq!(machine_grpc_port(&db) as u64, g, "case `{name}`");
-                assert_eq!(machine_grpc_port_from_disk() as u64, g, "case `{name}` (from disk)");
+                assert_eq!(
+                    machine_grpc_port_from_disk() as u64,
+                    g,
+                    "case `{name}` (from disk)"
+                );
             }
         }
     }
@@ -911,8 +1100,14 @@ mod tests {
         write_legacy_services_toml(&[serde_json::json!(
             {"name": "weaviate", "mode": "parallel", "parallel_port": 18082}
         )]);
-        db.app_state_set(APP_STATE_KEY_WEAVIATE_PORT, "18083").unwrap();
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedContainer, "localhost", 18090);
+        db.app_state_set(APP_STATE_KEY_WEAVIATE_PORT, "18083")
+            .unwrap();
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedContainer,
+            "localhost",
+            18090,
+        );
         row.grpc_port = Some(50060);
         row.container_name = Some("their_weaviate".into());
         db.service_endpoint_seed_for_tests(&row).unwrap();
@@ -928,9 +1123,13 @@ mod tests {
     fn port_from_disk_reads_the_row() {
         let _g = crate::test_env::state_dir_guard();
         let _allow = allow_compiled_default_on_this_thread();
-        assert_eq!(machine_port_from_disk(CoreService::CodeEmbed), DEFAULT_CODE_EMBED_PORT);
+        assert_eq!(
+            machine_port_from_disk(CoreService::CodeEmbed),
+            DEFAULT_CODE_EMBED_PORT
+        );
         let db = Db::open().unwrap();
-        db.app_state_set(APP_STATE_KEY_CODE_EMBED_PORT, "21441").unwrap();
+        db.app_state_set(APP_STATE_KEY_CODE_EMBED_PORT, "21441")
+            .unwrap();
         assert_eq!(
             machine_port_from_disk(CoreService::CodeEmbed),
             DEFAULT_CODE_EMBED_PORT,
@@ -944,7 +1143,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(machine_port_from_disk(CoreService::CodeEmbed), 21440);
-        assert_eq!(machine_url_from_disk(CoreService::CodeEmbed), "http://127.0.0.1:21440");
+        assert_eq!(
+            machine_url_from_disk(CoreService::CodeEmbed),
+            "http://127.0.0.1:21440"
+        );
         assert_eq!(machine_port(&db, CoreService::CodeEmbed), 21440);
     }
 
@@ -956,10 +1158,17 @@ mod tests {
         // A missing TABLE is the production path even in a harness (the
         // guard fires on an absent ROW only), so no opt-in is needed.
         let conn = rusqlite::Connection::open(g.path().join("launcher.db")).unwrap();
-        conn.execute_batch("CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT)").unwrap();
+        conn.execute_batch("CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
         drop(conn);
-        assert_eq!(machine_port_from_disk(CoreService::Ollama), DEFAULT_OLLAMA_PORT);
-        assert_eq!(machine_url_from_disk(CoreService::Weaviate), "http://localhost:8081");
+        assert_eq!(
+            machine_port_from_disk(CoreService::LocalModels),
+            DEFAULT_OLLAMA_PORT
+        );
+        assert_eq!(
+            machine_url_from_disk(CoreService::Weaviate),
+            "http://localhost:8081"
+        );
         assert_eq!(machine_grpc_port_from_disk(), DEFAULT_WEAVIATE_GRPC_PORT);
     }
 
@@ -979,16 +1188,17 @@ mod tests {
     #[test]
     fn container_view_url_loopback_rows_use_the_runtime_host_alias() {
         for host in ["localhost", "127.0.0.1", "::1"] {
-            let row = ServiceEndpointRow::new("ollama", EndpointMode::VcoManaged, host, 21435);
+            let row =
+                ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, host, 21435);
             assert_eq!(
-                render_url_from_container(CoreService::Ollama, Some(&row)),
+                render_url_from_container(CoreService::LocalModels, Some(&row)),
                 "http://host.containers.internal:21435",
                 "host {host}"
             );
         }
         // No row = the compiled default's loopback host → the alias too.
         assert_eq!(
-            render_url_from_container(CoreService::Ollama, None),
+            render_url_from_container(CoreService::LocalModels, None),
             "http://host.containers.internal:11435"
         );
     }
@@ -997,21 +1207,25 @@ mod tests {
     /// would resolve to THIS machine, where the service does not run.
     #[test]
     fn container_view_url_non_loopback_row_is_the_row_host_as_is() {
-        let mut row =
-            ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedExternal, "weaviate.lan", 8090);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedExternal,
+            "weaviate.lan",
+            8090,
+        );
         row.grpc_port = Some(50051);
         assert_eq!(
             render_url_from_container(CoreService::Weaviate, Some(&row)),
             "http://weaviate.lan:8090"
         );
         let row = ServiceEndpointRow::new(
-            "ollama",
+            "local_models",
             EndpointMode::AdoptedExternal,
             "ollama.example.com",
             11434,
         );
         assert_eq!(
-            render_url_from_container(CoreService::Ollama, Some(&row)),
+            render_url_from_container(CoreService::LocalModels, Some(&row)),
             "http://ollama.example.com:11434"
         );
     }
@@ -1027,7 +1241,7 @@ mod tests {
         {
             let db = Db::open().unwrap();
             db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-                "ollama",
+                "local_models",
                 EndpointMode::VcoManaged,
                 "localhost",
                 21435,
@@ -1035,19 +1249,25 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            rewrite_alias_url_in_env("http://host.containers.internal:21435", CoreService::Ollama),
+            rewrite_alias_url_in_env(
+                "http://host.containers.internal:21435",
+                CoreService::LocalModels
+            ),
             "http://host.containers.internal:21435",
             "loopback row: the alias is correct"
         );
         assert_eq!(
-            rewrite_alias_url_in_env("http://host.containers.internal:7700/api/v1", CoreService::Ollama),
+            rewrite_alias_url_in_env(
+                "http://host.containers.internal:7700/api/v1",
+                CoreService::LocalModels
+            ),
             "http://host.containers.internal:7700/api/v1",
             "a URL naming another port is not this service's"
         );
         {
             let db = Db::open().unwrap();
             db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
-                "ollama",
+                "local_models",
                 EndpointMode::AdoptedExternal,
                 "ollama.lan",
                 31434,
@@ -1055,12 +1275,18 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            rewrite_alias_url_in_env("http://host.containers.internal:31434", CoreService::Ollama),
+            rewrite_alias_url_in_env(
+                "http://host.containers.internal:31434",
+                CoreService::LocalModels
+            ),
             "http://ollama.lan:31434",
             "non-loopback row: the row's host as is"
         );
         assert_eq!(
-            rewrite_alias_url_in_env("http://host.containers.internal:7700/api/v1", CoreService::Ollama),
+            rewrite_alias_url_in_env(
+                "http://host.containers.internal:7700/api/v1",
+                CoreService::LocalModels
+            ),
             "http://host.containers.internal:7700/api/v1",
             "still not this service's port"
         );
@@ -1096,17 +1322,22 @@ mod tests {
     fn a_harness_db_without_rows_resolves_to_the_sentinel() {
         let db = Db::open_in_memory().unwrap();
         assert_eq!(machine_weaviate_url(&db), "http://127.0.0.1:9");
-        assert_eq!(machine_ollama_url(&db), "http://127.0.0.1:9");
+        assert_eq!(machine_local_models_url(&db), "http://127.0.0.1:9");
         assert_eq!(machine_code_embed_url(&db), "http://127.0.0.1:9");
         assert_eq!(machine_grpc_port(&db), HARNESS_SENTINEL_PORT);
         // A seeded row still wins.
-        let mut row = ServiceEndpointRow::new("weaviate", EndpointMode::AdoptedExternal, "weaviate.lan", 8090);
+        let mut row = ServiceEndpointRow::new(
+            "weaviate",
+            EndpointMode::AdoptedExternal,
+            "weaviate.lan",
+            8090,
+        );
         row.grpc_port = Some(50051);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         assert_eq!(machine_weaviate_url(&db), "http://weaviate.lan:8090");
         // The opt-in restores the production answer on this thread only.
         let _allow = allow_compiled_default_on_this_thread();
-        assert_eq!(machine_ollama_url(&db), "http://localhost:11435");
+        assert_eq!(machine_local_models_url(&db), "http://localhost:11435");
     }
 
     /// A launcher.db under a temp state dir is a harness's too — including
@@ -1115,10 +1346,19 @@ mod tests {
     #[test]
     fn a_harness_state_dir_without_rows_resolves_to_the_sentinel() {
         let _g = crate::test_env::state_dir_guard();
-        assert_eq!(machine_url_from_disk(CoreService::Weaviate), "http://127.0.0.1:9");
-        assert_eq!(machine_port_from_disk(CoreService::Ollama), HARNESS_SENTINEL_PORT);
+        assert_eq!(
+            machine_url_from_disk(CoreService::Weaviate),
+            "http://127.0.0.1:9"
+        );
+        assert_eq!(
+            machine_port_from_disk(CoreService::LocalModels),
+            HARNESS_SENTINEL_PORT
+        );
         let db = Db::open().unwrap();
-        assert_eq!(machine_port_from_disk(CoreService::CodeEmbed), HARNESS_SENTINEL_PORT);
+        assert_eq!(
+            machine_port_from_disk(CoreService::CodeEmbed),
+            HARNESS_SENTINEL_PORT
+        );
         assert_eq!(machine_grpc_port_from_disk(), HARNESS_SENTINEL_PORT);
         drop(db);
     }
@@ -1156,6 +1396,12 @@ mod tests {
                 .map(|v| v.as_str().unwrap())
                 .collect();
             assert_eq!(compose_managed_services(&rows), managed, "case `{name}`");
+            let native: Vec<&str> = case
+                .get("expect_native_services")
+                .and_then(|v| v.as_array())
+                .map(|values| values.iter().map(|v| v.as_str().unwrap()).collect())
+                .unwrap_or_default();
+            assert_eq!(native_services(&rows), native, "case `{name}`");
             let adopted: Vec<&str> = case["expect_adopted_containers"]
                 .as_array()
                 .unwrap()
@@ -1169,12 +1415,25 @@ mod tests {
             assert_eq!(got, adopted, "case `{name}`");
             for svc in CoreService::ALL {
                 let want = case["expect_containers"][svc.name()].as_str().unwrap();
-                let row = rows.iter().find(|(s, _)| *s == svc).and_then(|(_, r)| r.as_ref());
-                assert_eq!(lifecycle_container(svc, row).unwrap_or_default(), want, "case `{name}` {:?}", svc);
+                let row = rows
+                    .iter()
+                    .find(|(s, _)| *s == svc)
+                    .and_then(|(_, r)| r.as_ref());
+                assert_eq!(
+                    lifecycle_container(svc, row).unwrap_or_default(),
+                    want,
+                    "case `{name}` {:?}",
+                    svc
+                );
                 // R7a F3: re-created only for a VCO-managed row; NO row = at
                 // most a start by name (the same column the hooks read).
                 let want_zombie = case["expect_on_zombie"][svc.name()].as_str().unwrap();
-                assert_eq!(zombie_action(row).as_str(), want_zombie, "case `{name}` {:?} zombie", svc);
+                assert_eq!(
+                    zombie_action(row).as_str(),
+                    want_zombie,
+                    "case `{name}` {:?} zombie",
+                    svc
+                );
             }
         }
     }
@@ -1188,7 +1447,9 @@ mod tests {
     #[test]
     fn awaits_choice_cases_match_the_parity_table() {
         let t = table();
-        let cases = t["awaits_choice_cases"].as_array().expect("awaits_choice_cases");
+        let cases = t["awaits_choice_cases"]
+            .as_array()
+            .expect("awaits_choice_cases");
         assert!(!cases.is_empty());
         for case in cases {
             let name = case["name"].as_str().unwrap();
@@ -1217,13 +1478,23 @@ mod tests {
     #[test]
     fn hand_to_vco_cases_match_the_parity_table() {
         let t = table();
-        let cases = t["hand_to_vco_cases"].as_array().expect("hand_to_vco_cases");
+        let cases = t["hand_to_vco_cases"]
+            .as_array()
+            .expect("hand_to_vco_cases");
         assert!(cases.len() >= 5);
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let svc = service(case["service"].as_str().unwrap());
-            let row = if case["row"].is_null() { None } else { Some(row_from(svc.name(), &case["row"])) };
-            assert_eq!(hand_to_vco_allowed(svc, row.as_ref()), case["expect"].as_bool().unwrap(), "case `{name}`");
+            let row = if case["row"].is_null() {
+                None
+            } else {
+                Some(row_from(svc.name(), &case["row"]))
+            };
+            assert_eq!(
+                hand_to_vco_allowed(svc, row.as_ref()),
+                case["expect"].as_bool().unwrap(),
+                "case `{name}`"
+            );
         }
     }
 
@@ -1232,17 +1503,37 @@ mod tests {
     #[test]
     fn hand_to_vco_is_offered_only_for_an_admissible_adopted_container() {
         let adopted = |svc: &str, name: &str| {
-            let mut r = ServiceEndpointRow::new(svc, EndpointMode::AdoptedContainer, "localhost", 8081);
+            let mut r =
+                ServiceEndpointRow::new(svc, EndpointMode::AdoptedContainer, "localhost", 8081);
             r.container_name = Some(name.into());
             r
         };
-        assert!(hand_to_vco_offered(CoreService::Weaviate, Some(&adopted("weaviate", "vco_weaviate"))));
-        assert!(hand_to_vco_offered(CoreService::Ollama, Some(&adopted("ollama", "vco_ollama"))));
-        assert!(!hand_to_vco_offered(CoreService::Weaviate, Some(&adopted("weaviate", "their_weaviate"))));
-        assert!(!hand_to_vco_offered(CoreService::CodeEmbed, Some(&adopted("code_embed", "vco_code_embed"))));
-        let mut ours = ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
+        assert!(hand_to_vco_offered(
+            CoreService::Weaviate,
+            Some(&adopted("weaviate", "vco_weaviate"))
+        ));
+        assert!(
+            !hand_to_vco_offered(
+                CoreService::LocalModels,
+                Some(&adopted("local_models", "vco_local_models"))
+            ),
+            "a foreign Ollama is never handed over"
+        );
+        assert!(!hand_to_vco_offered(
+            CoreService::Weaviate,
+            Some(&adopted("weaviate", "their_weaviate"))
+        ));
+        assert!(!hand_to_vco_offered(
+            CoreService::CodeEmbed,
+            Some(&adopted("code_embed", "vco_code_embed"))
+        ));
+        let mut ours =
+            ServiceEndpointRow::new("weaviate", EndpointMode::VcoManaged, "localhost", 8081);
         ours.container_name = Some("vco_weaviate".into());
-        assert!(!hand_to_vco_offered(CoreService::Weaviate, Some(&ours)), "already VCO's");
+        assert!(
+            !hand_to_vco_offered(CoreService::Weaviate, Some(&ours)),
+            "already VCO's"
+        );
         assert!(!hand_to_vco_offered(CoreService::Weaviate, None));
     }
 
@@ -1252,6 +1543,9 @@ mod tests {
             (STATEMENT_ENV, Some("http://old:1")),
             (OLLAMA_STATEMENT_ENV, Some("  ")),
         ]);
-        assert_eq!(retired_endpoint_env_present(), vec![(STATEMENT_ENV, "http://old:1".to_string())]);
+        assert_eq!(
+            retired_endpoint_env_present(),
+            vec![(STATEMENT_ENV, "http://old:1".to_string())]
+        );
     }
 }

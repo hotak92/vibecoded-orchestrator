@@ -3,7 +3,7 @@ title: Qwen3 Embedding
 type: model
 tags: [model, embedding, text-embedding, ollama, qwen, alibaba, open-source]
 created: 2026-04-27T18:30:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -24,7 +24,7 @@ Qwen3 Embedding supports user-defined output dimensions per request (Matryoshka-
 ## Where the orchestrator uses it
 
 - **Active text embedder**: `claude_mcp_servers/weaviate_mcp/server.py` reads `EMBEDDING_MODEL` (default `qwen3-embedding:0.6b`) and registers the named vector `qwen3_embed` (1024-dim) on each KG/document collection. All knowledge-graph and document indexing flows through this embedder by default.
-- **Install bootstrap**: `install.py` lists `qwen3-embedding:0.6b` in every embedding-backend preset (gpu, ollama-text+gpu-code, ollama-only) and pulls it via `ollama pull` during the embedding-bootstrap phase.
+- **Install bootstrap**: `install.py` lists `qwen3-embedding:0.6b` in every embedding-backend preset (gpu, ollama-text+gpu-code, ollama-only) and places its file (sha256-checked) in `~/.vct/local-models` for the local model server during the embedding-bootstrap phase (`ollama pull` before v0.2.111).
 - **Re-embed migrations**: `claude_mcp_servers/scripts/migrate_to_new_embeddings.py` re-vectorizes existing collections into the `qwen3_embed` named-vector slot from the legacy `ollama_embed` slot.
 
 ## Why this model

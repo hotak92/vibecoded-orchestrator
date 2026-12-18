@@ -26,6 +26,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.common.env import isolate_process_state
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -135,6 +137,11 @@ class WeaviateMcpServerResolverTests(unittest.TestCase):
     """The MCP server is the highest-value migration. Pin both paths."""
 
     def setUp(self) -> None:
+        # These tests re-import weaviate_mcp.server and vco_lib.project_config;
+        # put the ORIGINAL module objects back afterwards (sys.modules AND the
+        # parent-package attribute), or every module bound earlier keeps a stale
+        # copy whose patches the code under test no longer sees.
+        isolate_process_state(self.addCleanup, modules=("weaviate_mcp", "vco_lib.project_config"))
         self._env_snapshot = _clear_relevant_env()
         # Hermeticity pin (2026-09-07 CI red): server.py's v0.2.92 authority
         # gate (`_hub_value_wins`) only lets hub values beat env when
@@ -160,7 +167,6 @@ class WeaviateMcpServerResolverTests(unittest.TestCase):
             os.environ["CLAUDE_PROJECT_DIR"] = self._prior_claude_project_dir
         shutil.rmtree(self._hub_ctx_dir, ignore_errors=True)
         _restore_relevant_env(self._env_snapshot)
-        _purge_modules(("weaviate_mcp", "vco_lib.project_config"))
 
     def _reimport_server(self):
         _purge_modules(("weaviate_mcp",))
@@ -444,8 +450,11 @@ class EnvRestorationRedProofTests(unittest.TestCase):
                 TemplateScriptCallerTests("test_resolve_collections_prefers_hub"),
             )
             for case in cycles:
+                # The full unittest lifecycle: cleanups registered in setUp
+                # (the module isolation) run here, not later at GC time.
                 case.setUp()
                 case.tearDown()
+                case.doCleanups()
                 self.assertEqual(
                     os.environ.get("CODE_GRAPH_PROJECT"),
                     sentinel,

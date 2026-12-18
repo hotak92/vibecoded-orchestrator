@@ -65,9 +65,14 @@ pub async fn set_project_infra_declarations(
     .await
     {
         Ok(w) => warnings.extend(w),
-        Err(e) => warnings.push(format!("env re-projection did not run: {e} (the declarations are saved)")),
+        Err(e) => warnings.push(format!(
+            "env re-projection did not run: {e} (the declarations are saved)"
+        )),
     }
-    Ok(InfraDeclarationsWriteResult { declarations: db.list_infra_declarations(&project_id)?, warnings })
+    Ok(InfraDeclarationsWriteResult {
+        declarations: db.list_infra_declarations(&project_id)?,
+        warnings,
+    })
 }
 
 /// The DB half of [`set_project_infra_declarations`] (validation, write,
@@ -82,7 +87,10 @@ pub fn set_project_infra_declarations_with_db(
         return Err("set_project_infra_declarations: project_id required".into());
     }
     if !KINDS.contains(&kind) {
-        return Err(format!("unknown declaration kind '{kind}' (expected one of {})", KINDS.join(", ")));
+        return Err(format!(
+            "unknown declaration kind '{kind}' (expected one of {})",
+            KINDS.join(", ")
+        ));
     }
     let stored = db.set_infra_declarations(project_id, kind, values)?;
     let _ = db.audit(
@@ -97,20 +105,35 @@ pub fn set_project_infra_declarations_with_db(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vct_launcher_core::db::infra_declarations::{KIND_EXTERNAL_COLLECTION, KIND_UNMANAGED_CONTAINER};
+    use vct_launcher_core::db::infra_declarations::{
+        KIND_EXTERNAL_COLLECTION, KIND_UNMANAGED_CONTAINER,
+    };
     use vct_launcher_core::db::models::ProjectHost;
 
     #[test]
     fn the_db_half_validates_writes_and_audits() {
         let db = Db::open_in_memory().unwrap();
         let slug = db.generate_unique_slug("peer-project").unwrap();
-        db.insert_project("p1", "peer-project", "/tmp/w5a-p1", ProjectHost::Base, &slug).unwrap();
-        let stored =
-            set_project_infra_declarations_with_db(&db, "p1", KIND_EXTERNAL_COLLECTION, &["peerRuntime_Memory".into()])
-                .unwrap();
+        db.insert_project(
+            "p1",
+            "peer-project",
+            "/tmp/w5a-p1",
+            ProjectHost::Base,
+            &slug,
+        )
+        .unwrap();
+        let stored = set_project_infra_declarations_with_db(
+            &db,
+            "p1",
+            KIND_EXTERNAL_COLLECTION,
+            &["peerRuntime_Memory".into()],
+        )
+        .unwrap();
         assert_eq!(stored, vec!["PeerRuntime_Memory"]);
         assert!(set_project_infra_declarations_with_db(&db, "p1", "bogus", &[]).is_err());
-        assert!(set_project_infra_declarations_with_db(&db, "", KIND_UNMANAGED_CONTAINER, &[]).is_err());
+        assert!(
+            set_project_infra_declarations_with_db(&db, "", KIND_UNMANAGED_CONTAINER, &[]).is_err()
+        );
         let audited: i64 = db
             .lock()
             .query_row(

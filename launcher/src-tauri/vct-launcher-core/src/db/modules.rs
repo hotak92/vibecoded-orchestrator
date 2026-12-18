@@ -258,8 +258,7 @@ impl Db {
     ) -> Result<(), String> {
         let json = match collections {
             Some(c) => Some(
-                serde_json::to_string(c)
-                    .map_err(|e| format!("serialize kg_collections: {}", e))?,
+                serde_json::to_string(c).map_err(|e| format!("serialize kg_collections: {}", e))?,
             ),
             None => None,
         };
@@ -271,10 +270,7 @@ impl Db {
             )
             .map_err(|e| format!("set kg_collections: {}", e))?;
         if n == 0 {
-            return Err(format!(
-                "module_install not found for id={}",
-                install_id
-            ));
+            return Err(format!("module_install not found for id={}", install_id));
         }
         Ok(())
     }
@@ -518,12 +514,7 @@ impl Db {
                     AND container_name IS NULL",
                 [],
             )
-            .map_err(|e| {
-                format!(
-                    "backfill_partial_container_start_failures: {}",
-                    e
-                )
-            })?;
+            .map_err(|e| format!("backfill_partial_container_start_failures: {}", e))?;
         Ok(n)
     }
 
@@ -757,11 +748,7 @@ impl Db {
         Ok(n > 0)
     }
 
-    pub fn delete_module_install(
-        &self,
-        project_id: &str,
-        module_id: &str,
-    ) -> Result<(), String> {
+    pub fn delete_module_install(&self, project_id: &str, module_id: &str) -> Result<(), String> {
         let guard = self.lock();
         guard
             .execute(
@@ -817,11 +804,7 @@ impl Db {
     /// value (`'installing'`, `'installed'`, `'running'`, `'stopped'`,
     /// `'error'`, or `'broken'`). Invalid values cause the UPDATE to
     /// fail with a CHECK violation — surfaced as `Err`.
-    pub fn set_module_install_status(
-        &self,
-        install_id: &str,
-        status: &str,
-    ) -> Result<(), String> {
+    pub fn set_module_install_status(&self, install_id: &str, status: &str) -> Result<(), String> {
         let guard = self.lock();
         let n = guard
             .execute(
@@ -830,10 +813,7 @@ impl Db {
             )
             .map_err(|e| format!("set_module_install_status: {}", e))?;
         if n == 0 {
-            return Err(format!(
-                "module_install not found for id={}",
-                install_id
-            ));
+            return Err(format!("module_install not found for id={}", install_id));
         }
         Ok(())
     }
@@ -872,10 +852,7 @@ impl Db {
             )
             .map_err(|e| format!("set_module_install_status_with_error: {}", e))?;
         if n == 0 {
-            return Err(format!(
-                "module_install not found for id={}",
-                install_id
-            ));
+            return Err(format!("module_install not found for id={}", install_id));
         }
         Ok(())
     }
@@ -1037,13 +1014,8 @@ mod tests {
             "/home/test/.vct/modules/vct-rl-reranker",
         )
         .expect("first install");
-        db.set_module_status(
-            &pid,
-            "vct-rl-reranker",
-            ModuleStatus::Installed,
-            None,
-        )
-        .expect("flip to installed");
+        db.set_module_status(&pid, "vct-rl-reranker", ModuleStatus::Installed, None)
+            .expect("flip to installed");
 
         // Click "Install" again without ever deleting the row.
         let reinstalled = db
@@ -1075,15 +1047,12 @@ mod tests {
         )
         .expect("insert project B");
 
-        db.insert_module_install(
-            "install-a", &pid_a, "vct-rl-reranker", "0.2.7", "/path/a",
-        ).unwrap();
-        db.insert_module_install(
-            "install-b", &pid_b, "vct-rl-reranker", "0.2.7", "/path/b",
-        ).unwrap();
-        db.insert_module_install(
-            "install-c", &pid_a, "vct-coordination", "0.1.0", "/path/c",
-        ).unwrap();
+        db.insert_module_install("install-a", &pid_a, "vct-rl-reranker", "0.2.7", "/path/a")
+            .unwrap();
+        db.insert_module_install("install-b", &pid_b, "vct-rl-reranker", "0.2.7", "/path/b")
+            .unwrap();
+        db.insert_module_install("install-c", &pid_a, "vct-coordination", "0.1.0", "/path/c")
+            .unwrap();
 
         assert_eq!(
             db.list_module_installs_for_project(&pid_a).unwrap().len(),
@@ -1122,12 +1091,8 @@ mod tests {
             .expect("set installed");
 
         // Simulate container-start failure.
-        db.set_module_last_error(
-            &pid,
-            "vct-rl-reranker",
-            Some("podman: image not found"),
-        )
-        .expect("set_module_last_error must succeed");
+        db.set_module_last_error(&pid, "vct-rl-reranker", Some("podman: image not found"))
+            .expect("set_module_last_error must succeed");
 
         let row = db
             .get_module_install(&pid, "vct-rl-reranker")
@@ -1165,12 +1130,8 @@ mod tests {
             .expect("set installed");
 
         // Write then clear.
-        db.set_module_last_error(
-            &pid,
-            "vct-rl-reranker",
-            Some("temporary failure"),
-        )
-        .expect("write error");
+        db.set_module_last_error(&pid, "vct-rl-reranker", Some("temporary failure"))
+            .expect("write error");
         db.set_module_last_error(&pid, "vct-rl-reranker", None)
             .expect("clear error");
 
@@ -1237,13 +1198,8 @@ mod tests {
             "/tmp/install-c",
         )
         .expect("insert C");
-        db.set_module_status(
-            &pid,
-            "module-err",
-            ModuleStatus::Error,
-            Some("oops".into()),
-        )
-        .expect("set C error");
+        db.set_module_status(&pid, "module-err", ModuleStatus::Error, Some("oops".into()))
+            .expect("set C error");
 
         // Row D: status=installing — must be EXCLUDED (still in
         // install pipeline; resume sweep mustn't interfere).
@@ -1314,12 +1270,7 @@ mod tests {
     /// have written when `start_container_after_install` failed
     /// post-pull: status stays 'installed', last_error is set,
     /// container_name is NULL.
-    fn seed_partial_failure_row(
-        db: &Db,
-        project_id: &str,
-        module_id: &str,
-        err_msg: &str,
-    ) {
+    fn seed_partial_failure_row(db: &Db, project_id: &str, module_id: &str, err_msg: &str) {
         db.insert_module_install(
             &format!("install-id-{}", module_id),
             project_id,
@@ -1442,25 +1393,16 @@ mod tests {
             .expect("backfill");
         assert_eq!(n, 1, "only the stuck row should be flipped");
 
-        let stuck = db
-            .get_module_install(&pid, "stuck-mod")
-            .unwrap()
-            .unwrap();
+        let stuck = db.get_module_install(&pid, "stuck-mod").unwrap().unwrap();
         assert_eq!(stuck.status, ModuleStatus::Error);
 
-        let healthy = db
-            .get_module_install(&pid, "healthy-mod")
-            .unwrap()
-            .unwrap();
+        let healthy = db.get_module_install(&pid, "healthy-mod").unwrap().unwrap();
         assert_eq!(
             healthy.status,
             ModuleStatus::Installed,
             "healthy row must be untouched (container_name was set)"
         );
-        assert_eq!(
-            healthy.container_name.as_deref(),
-            Some("healthy-container")
-        );
+        assert_eq!(healthy.container_name.as_deref(), Some("healthy-container"));
     }
 
     /// V45-E backfill must NOT touch rows that are already at
@@ -1524,7 +1466,10 @@ mod tests {
             )
             .expect("global insert must succeed");
         assert_eq!(row.id, "install-global-1");
-        assert!(row.project_id.is_none(), "global row must have project_id=None");
+        assert!(
+            row.project_id.is_none(),
+            "global row must have project_id=None"
+        );
         assert_eq!(row.module_id, "vct-rl-reranker");
         assert_eq!(row.status, ModuleStatus::Installing);
     }
@@ -1570,22 +1515,12 @@ mod tests {
     #[test]
     fn v0249_global_install_row_unique_per_module() {
         let db = Db::open_in_memory().expect("in-memory db");
-        db.insert_global_module_install(
-            "install-global-1",
-            "vct-rl-reranker",
-            "0.2.10",
-            "/p1",
-        )
-        .expect("first global insert");
+        db.insert_global_module_install("install-global-1", "vct-rl-reranker", "0.2.10", "/p1")
+            .expect("first global insert");
         // Second insert with same module_id → upsert (not a new row).
         // Distinct module_id → independent row.
         let r2 = db
-            .insert_global_module_install(
-                "install-global-2",
-                "vct-rl-reranker",
-                "0.2.11",
-                "/p2",
-            )
+            .insert_global_module_install("install-global-2", "vct-rl-reranker", "0.2.11", "/p2")
             .expect("same module_id upserts");
         // Only one row total for this module_id.
         let rows = db.list_global_module_installs().expect("list");
@@ -1607,13 +1542,8 @@ mod tests {
             "/per-project",
         )
         .expect("per-project insert");
-        db.insert_global_module_install(
-            "install-global-1",
-            "vct-rl-reranker",
-            "0.2.10",
-            "/global",
-        )
-        .expect("global insert");
+        db.insert_global_module_install("install-global-1", "vct-rl-reranker", "0.2.10", "/global")
+            .expect("global insert");
 
         // Both must be visible via their respective lookups.
         let pp = db
@@ -1651,13 +1581,8 @@ mod tests {
             "/per-project",
         )
         .expect("per-project insert");
-        db.insert_global_module_install(
-            "install-global-1",
-            "vct-rl-reranker",
-            "0.2.10",
-            "/global",
-        )
-        .expect("global insert");
+        db.insert_global_module_install("install-global-1", "vct-rl-reranker", "0.2.10", "/global")
+            .expect("global insert");
 
         db.delete_global_module_install("vct-rl-reranker")
             .expect("delete global");
@@ -1700,7 +1625,10 @@ mod tests {
             if mod_id == "mod-g" {
                 assert!(pid_opt.is_none(), "global row projects project_id=None");
             } else if mod_id == "mod-pp" {
-                assert!(pid_opt.is_some(), "per-project row projects project_id=Some");
+                assert!(
+                    pid_opt.is_some(),
+                    "per-project row projects project_id=Some"
+                );
             }
         }
     }
@@ -1740,11 +1668,8 @@ mod tests {
         db.insert_global_module_install("install-g", "vct-rl-reranker", "0.2.10", "/g")
             .expect("g insert");
 
-        db.set_global_module_last_error(
-            "vct-rl-reranker",
-            Some("global pull failed"),
-        )
-        .expect("set global last_error");
+        db.set_global_module_last_error("vct-rl-reranker", Some("global pull failed"))
+            .expect("set global last_error");
 
         let pp_row = db
             .get_module_install(&pid, "vct-rl-reranker")
@@ -1754,7 +1679,10 @@ mod tests {
             .get_global_module_install("vct-rl-reranker")
             .unwrap()
             .unwrap();
-        assert!(pp_row.last_error.is_none(), "per-project last_error untouched");
+        assert!(
+            pp_row.last_error.is_none(),
+            "per-project last_error untouched"
+        );
         assert_eq!(g_row.last_error.as_deref(), Some("global pull failed"));
     }
 

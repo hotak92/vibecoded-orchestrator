@@ -28,7 +28,6 @@ character repeats so a miscount cannot silently weaken a case.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -37,6 +36,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO = Path(__file__).resolve().parent.parent
@@ -152,7 +152,7 @@ done
 
 def _bash_ids(mirror: Path, text: str, context: str,
               path: "str | None" = None) -> list[str]:
-    env = dict(os.environ, MIRROR=str(mirror), CS_TEXT=text, CS_CTX=context)
+    env = child_env(MIRROR=str(mirror), CS_TEXT=text, CS_CTX=context)
     if path is not None:
         env.update(CS_HAS_PATH="1", CS_PATH=path)
     out = subprocess.run(
@@ -198,7 +198,7 @@ foreach ($case in $doc.cases) {
 
 @pytest.mark.skipif(_PWSH is None, reason="PowerShell not available on this host")
 def test_powershell_mirror_matches_fixture():
-    env = dict(os.environ, MIRROR=str(PS1_MIRROR), FIXTURE=str(FIXTURE))
+    env = child_env(MIRROR=str(PS1_MIRROR), FIXTURE=str(FIXTURE))
     out = subprocess.run(
         [cast(str, _PWSH), *PWSH_BASE_FLAGS, "-Command", _PS_EVAL],
         env=env, capture_output=True, text=True, timeout=180,
@@ -255,7 +255,7 @@ foreach ($r in $doc.file_kinds) {
     Write-Output ("{0}`t{1}" -f $r.path, (Get-CredShapeFileKind -Path $r.path))
 }
 """
-    env = dict(os.environ, MIRROR=str(PS1_MIRROR), FIXTURE=str(FIXTURE))
+    env = child_env(MIRROR=str(PS1_MIRROR), FIXTURE=str(FIXTURE))
     out = subprocess.run([cast(str, _PWSH), *PWSH_BASE_FLAGS, "-Command", script],
                          env=env, capture_output=True, text=True, timeout=180)
     assert out.returncode == 0, out.stderr[:800]
@@ -317,7 +317,7 @@ if _credshapes_is_argv_name_credential "$CS_TEXT"; then echo MATCH; else echo NO
     "case", [c for c in _cases() if c["context"] == "argv_name"], ids=lambda c: c["name"]
 )
 def test_vct_mirror_matches_fixture(case):
-    env = dict(os.environ, MIRROR=str(VCT_MIRROR), CS_TEXT=case["text"])
+    env = child_env(MIRROR=str(VCT_MIRROR), CS_TEXT=case["text"])
     out = subprocess.run(
         ["bash", "-c", _VCT_EVAL], env=env, capture_output=True, text=True, timeout=60
     )
@@ -655,7 +655,7 @@ def test_bash_mirror_ids_and_labels_match_ssot(context):
     and another on Windows breaks log aggregation and makes the same leak look
     like two different findings.
     """
-    env = dict(os.environ, MIRROR=str(BASH_MIRROR), CS_CTX=context)
+    env = child_env(MIRROR=str(BASH_MIRROR), CS_CTX=context)
     out = subprocess.run(
         ["bash", "-c", _BASH_LABELS], env=env, capture_output=True, text=True, timeout=60
     )
@@ -668,7 +668,7 @@ def test_bash_mirror_ids_and_labels_match_ssot(context):
 @pytest.mark.skipif(_PWSH is None, reason="PowerShell not available on this host")
 @pytest.mark.parametrize("context", CONTEXTS)
 def test_powershell_mirror_ids_and_labels_match_ssot(context):
-    env = dict(os.environ, MIRROR=str(PS1_MIRROR), CS_CTX=context)
+    env = child_env(MIRROR=str(PS1_MIRROR), CS_CTX=context)
     out = subprocess.run(
         [cast(str, _PWSH), *PWSH_BASE_FLAGS, "-Command", _PS_LABELS],
         env=env, capture_output=True, text=True, timeout=120,
@@ -715,7 +715,7 @@ foreach ($s in (Get-CredShapes -Context $env:CS_CTX)) {
 
 @pytest.mark.parametrize("context", CONTEXTS)
 def test_bash_mirror_pattern_strings_are_identical_to_ssot(context):
-    env = dict(os.environ, MIRROR=str(BASH_MIRROR), CS_CTX=context)
+    env = child_env(MIRROR=str(BASH_MIRROR), CS_CTX=context)
     out = subprocess.run(
         ["bash", "-c", _BASH_PATTERNS], env=env, capture_output=True, text=True, timeout=60
     )
@@ -728,7 +728,7 @@ def test_bash_mirror_pattern_strings_are_identical_to_ssot(context):
 @pytest.mark.skipif(_PWSH is None, reason="PowerShell not available on this host")
 @pytest.mark.parametrize("context", CONTEXTS)
 def test_powershell_mirror_pattern_strings_are_identical_to_ssot(context):
-    env = dict(os.environ, MIRROR=str(PS1_MIRROR), CS_CTX=context)
+    env = child_env(MIRROR=str(PS1_MIRROR), CS_CTX=context)
     out = subprocess.run(
         [cast(str, _PWSH), *PWSH_BASE_FLAGS, "-Command", _PS_PATTERNS],
         env=env, capture_output=True, text=True, timeout=120,

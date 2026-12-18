@@ -15,7 +15,7 @@
 --
 -- Idempotent: safe to run on a brand-new database and to re-run on a
 -- deployed one (create-if-not-exists throughout, mirroring the
--- 20260516_telemetry_events.sql discipline).
+-- 20260516020000_telemetry_events.sql discipline).
 
 create table if not exists public.processed_webhooks (
   -- Lemon Squeezy meta.event_id (stringified). The webhook body is

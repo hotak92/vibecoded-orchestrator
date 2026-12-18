@@ -13,8 +13,8 @@ if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 
 # VCO-CENTRALIZED-KG: reference provider only (PR #171 / 0.1.7).
 #   Prints paths to KG resources (kg-search, kg-info wrappers); does NOT
-#   query Weaviate KG or codegraph collections itself. May launch the
-#   optional Pro-tier RL retrieval server via start-rl-server.ps1.
+#   query Weaviate KG or codegraph collections itself, and starts no
+#   server (v0.2.111: see the note after the interpreter lookup).
 #   The access matrix (VCT_KG_ACCESS_LIST / VCT_CODE_GRAPH_ACCESS_LIST)
 #   is N/A — no collections are touched. No centralization possible or needed.
 
@@ -37,24 +37,16 @@ $LibDir = Join-Path $PSScriptRoot "_lib"
 $FindPy = Join-Path $LibDir "find-python.ps1"
 if (Test-Path $FindPy) { . $FindPy }
 
-# Optional RL retrieval server (Pro tier). Auto-launches if installed,
-# otherwise silently no-ops — free tier ships with KG + code graph only.
-# The launcher script (~\.claude\scripts\start-rl-server.ps1, or
-# $env:RL_SERVER_LAUNCHER) is NOT part of the OSS bundle: it is provided
-# by the paid RL module when that module is installed. Nothing in this
-# repo creates it, and the Test-Path guard keeps its absence a no-op.
-$UserHome = [System.Environment]::GetFolderPath('UserProfile')
-$DefaultLauncher = Join-Path $UserHome ".claude\scripts\start-rl-server.ps1"
-$RlLauncher = if ($env:RL_SERVER_LAUNCHER) { $env:RL_SERVER_LAUNCHER } else { $DefaultLauncher }
-if ($UserHome -and (Test-Path $RlLauncher)) {
-    if (-not $env:RL_SERVER_PORT) { $env:RL_SERVER_PORT = "11439" }
-    if (-not $env:RL_PROJECT_ROOT) { $env:RL_PROJECT_ROOT = $ProjectDir }
-    try {
-        & $PsExe -NoProfile -File $RlLauncher 2>$null | Out-Null
-    } catch {
-        try { & powershell -NoProfile -File $RlLauncher 2>$null | Out-Null } catch { }
-    }
-}
+# v0.2.111: no RL server is started here. Until v0.2.110 this hook ran a
+# user-provided launcher script in the user's .claude\scripts folder (or the
+# one an env override named) as an optional paid RL server. SUPERSEDED by the
+# global vct-rl-reranker container: RL is a free, bundled part of VCO, and
+# vct-hub starts and keeps that container running (module supervisor,
+# resume_containers_on_startup). Nothing VCO ships created that script; where
+# one existed it started a server outside the VCO root that the RL client
+# refuses (pre-protocol-2). A VCO hook never starts a process outside the VCO
+# root. `vco doctor` names leftover RL units and project RL_SERVER_* pins.
+# PARITY: session-start-kg-loader.sh carries the same retirement.
 
 @"
 

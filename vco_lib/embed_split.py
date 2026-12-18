@@ -10,8 +10,8 @@ recursively, until every piece is accepted. Nothing is cut off, and a stored
 row's vector is never an average of piece vectors.
 
 Rows (every writer of stored rows): the KG and document writers (kg-sync's
-node and document paths, the MCP ``store_knowledge_node``, the shipped
-sidecar builder, ``process_documents``) and the code-graph analyzer turn each
+node and document paths — ``documents/`` included since v0.2.111 — the MCP
+``store_knowledge_node``, the shipped sidecar builder) and the code-graph analyzer turn each
 refused chunk into MORE ROWS of the same node or entity, in text order:
 :func:`embed_rows` / :func:`embed_rows_async`. Inside a
 :func:`row_split_scope`, EVERY document leg of the embedding service (the

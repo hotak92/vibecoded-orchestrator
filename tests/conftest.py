@@ -135,6 +135,49 @@ def _evict_modules_imported_outside(package: str, root: Path, modules=None) -> l
 _evict_modules_imported_outside("weaviate_mcp", _REPO_ROOT)
 
 
+# ─── W-CREDS (v0.2.111): the suite's OWN environment carries no credentials ──
+#
+# Incident: a failing test that spawned the `vct` secrets CLI printed its
+# child's environment in a pytest traceback, and the developer's real
+# ANTHROPIC_AUTH_TOKEN value reached an agent transcript. Scrubbing only the
+# children built through `tests/common/child_env.py` covered ONE call shape:
+# every other spawn (`dict(os.environ)`, `os.environ.copy()`, `{**os.environ}`,
+# `env=None`) still handed the child the real values, and every in-process
+# `assert ... in os.environ` failure repr still printed them.
+#
+# One home, at the source: conftest.py is imported before any test module, so
+# deleting every credential-shaped NAME from THIS process's `os.environ` here
+# covers every child — however spawned — and every assertion at once. The name
+# decision comes from the ONE env-key-name predicate,
+# `vco_lib.secrets_audit.is_secret_shaped_env_key` (needle data:
+# `vco_lib/mcp_scan_rules.toml` `[env].secret_shaped_needles` plus the
+# trailing-`_KEY` rule) — never a second pattern list here.
+#
+# The removed VALUES are saved NOWHERE: not in a module global, not in a
+# fixture, not in a variable a failure message could print — they are deleted,
+# full stop. `tests/common/child_env.py` keeps its own scrub of the
+# inherited-environment case as defence in depth.
+#
+# Opt-in for a deliberate live run against real credentials:
+# `VCO_TEST_KEEP_CREDENTIALS=1` (same shape as `VCO_TEST_ALLOW_REAL_STATE`
+# below). Never set in CI or in a normal local run. It keeps the values in
+# THIS process's environment only; `child_env()` still scrubs the inherited
+# case, so a live child receives a credential only through an explicit
+# override or a caller-built `base`.
+from vco_lib.secrets_audit import (  # noqa: E402
+    is_secret_shaped_env_key as _is_secret_shaped_env_key,
+)
+
+_KEEP_CREDENTIALS = os.environ.get("VCO_TEST_KEEP_CREDENTIALS", "") not in (
+    "", "0", "false",
+)
+
+if not _KEEP_CREDENTIALS:
+    for _name in list(os.environ):
+        if _is_secret_shaped_env_key(_name):
+            del os.environ[_name]
+
+
 # ─── P5 (v0.2.91): keep the suite out of the PRODUCTION telemetry streams ────
 #
 # The 2026-08-27 perf audit found two live leaks from this test suite into the
@@ -430,7 +473,7 @@ if not _ALLOW_REAL_STATE:
 # the resync / spawn tests that stub the container-health leg keep their
 # meaning) and the install-record rung (R41 L1: `recorded_code_model` →
 # None, so the suite never answers from the MACHINE's
-# `ollama_pull_profile.json`; record-rung tests pass `roots` / the
+# `local_models_profile.json`; record-rung tests pass `roots` / the
 # `install_record` seam explicitly, and `test_hardware_auto_selection.py`
 # still drives the REAL cpu/ram probes).
 # A test that needs another host stubs the seam itself
@@ -567,7 +610,7 @@ if not _ALLOW_REAL_STATE:
 # Two more resolvers a shipped reader consults were the only localhost-default
 # backends without a pin:
 #
-#   * `OLLAMA_URL` — `vco_lib/embedding_service.py` (and the KG-summary
+#   * `LOCAL_MODELS_URL` / `OLLAMA_URL` — `vco_lib/embedding_service.py` (and the KG-summary
 #     fallbacks) default to `http://localhost:11435`, the live Ollama
 #     container. Pinned to the unroutable sentinel like the other two
 #     backends (W-WEAVIATE / W-CODE-EMBED).
@@ -586,6 +629,9 @@ _UNROUTABLE_PORT_STR = str(_UNROUTABLE_PORT)
 _PINNED_LOCALHOST_KEYS: tuple[tuple[str, str], ...] = (
     ("GRPC_PORT", _UNROUTABLE_PORT_STR),
     ("WEAVIATE_GRPC_PORT", _UNROUTABLE_PORT_STR),
+    # v0.2.111 P7: the projected name is LOCAL_MODELS_URL; OLLAMA_URL stays
+    # pinned too — the one reader falls back to it until v0.2.112.
+    ("LOCAL_MODELS_URL", _fixture_guard.UNROUTABLE_SENTINEL_URL),
     ("OLLAMA_URL", _fixture_guard.UNROUTABLE_SENTINEL_URL),
     ("VCT_HUB_PORT", _UNROUTABLE_PORT_STR),
     # v0.2.106: the RL reranker server (claude_mcp_servers/rl_reranker, now in
@@ -793,6 +839,49 @@ def pytest_configure(config):
         "vco_lib.weaviate_raft_guard.upgrade_check (every other test gets the "
         "stub from _stub_weaviate_raft_upgrade_check).",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_model_provisioning: v0.2.111 — build the REAL machine model "
+        "provisioner (every other test gets the refusing stub from "
+        "_block_real_model_provisioning).",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _block_real_model_provisioning(request):
+    """v0.2.111 (P3): install step 7, the launcher's ensure and the deferral
+    retry hand a missing model to the MACHINE provisioner, which downloads
+    multi-gigabyte GGUFs from Hugging Face into the directory the install's
+    ``infrastructure/.env`` names. Tests that drive those paths with a fake
+    server describe a missing model, not a download: here the machine
+    provisioner refuses every model (a failed row, as a real failure would be),
+    so no test can reach the network or the developer's model directory.
+    Tests of the wiring itself build :class:`ModelProvisioner` directly or
+    carry the ``real_model_provisioning`` marker.
+
+    Patches by hand, NOT via ``monkeypatch``: requesting the shared
+    function-scoped ``monkeypatch`` here would keep it alive past the env-leak
+    guards' teardown (they check the env AFTER monkeypatch has restored it),
+    so a test that pins WEAVIATE_URL/GRPC_PORT would read as a leak. Manual
+    setattr/restore leaves the monkeypatch teardown order untouched."""
+    if request.node.get_closest_marker("real_model_provisioning") is not None:
+        yield
+        return
+    from vco_lib.local_model_server import provision_wire as _pw
+
+    def _refusing(*_a, **_kw):
+        def provision(model: str) -> None:
+            from vco_lib.local_models_ops import PullFailed
+
+            raise PullFailed(f"{model}: model provisioning is blocked in tests (tests/conftest.py)")
+        return provision
+
+    original = _pw.machine_provisioner
+    _pw.machine_provisioner = _refusing
+    try:
+        yield
+    finally:
+        _pw.machine_provisioner = original
 
 
 @pytest.fixture
@@ -1167,6 +1256,20 @@ def _tripwire_sqlite_connect(database, *args, **kwargs):
                     f"W-STATE)"
                 )
     return _real_sqlite3_connect(database, *args, **kwargs)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _local_models_api_key_in_the_redirected_state():
+    """v0.2.111 NETX: every install creates the local model server's API key
+    (``vco_lib.local_model_server.api_key.ensure_key``) and every client of the
+    server sends it, so the redirected state dir carries one too — created
+    the same way, never the user's real key. The fake llama-server
+    (``tests/common/fake_llama_server.py``) demands it by default."""
+    from vco_lib.local_model_server import api_key
+
+    if not _ALLOW_REAL_STATE:
+        api_key.ensure_key(_VCO_STATE_REDIRECT)
+    yield
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -1628,6 +1731,12 @@ def _user_state_audit_hook(event: str, args) -> None:
         return
     if not args:
         return
+    if event in ("os.symlink", "os.link") and len(args) > 1:
+        # (src, dst, ...): only ``dst`` is created. ``src`` is the link's
+        # target and is neither written nor read — e.g. a test linking the
+        # `rm` it found on PATH, which Claude Code may serve from
+        # ``~/.claude/rm-guard/<id>/``. Judge the created path only.
+        args = tuple(args[1:])
     mode = args[1] if event == "open" and len(args) > 1 else None
     flags = args[2] if event == "open" and len(args) > 2 else None
     is_write = event != "open" or _open_is_write(mode, flags)

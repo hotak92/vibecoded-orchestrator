@@ -127,10 +127,7 @@ impl RetrievalTuning {
                 return Err(format!("{} is not a finite number: {}", name, val));
             }
             if !(0.0..=1.0).contains(&val) {
-                return Err(format!(
-                    "{} must be in [0.0, 1.0], got {}",
-                    name, val
-                ));
+                return Err(format!("{} must be in [0.0, 1.0], got {}", name, val));
             }
         }
         // Strict ordering across the four KG tiers — `<`, not `<=`.
@@ -213,11 +210,9 @@ fn write_tuning_to(path: &Path, tuning: &RetrievalTuning) -> Result<(), String> 
         .map_err(|e| format!("serialize retrieval-tuning.toml: {}", e))?;
     let mut tmp = path.to_path_buf();
     tmp.set_extension("toml.tmp");
-    std::fs::write(&tmp, &body)
-        .map_err(|e| format!("write tmp {}: {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        format!("rename {} -> {}: {}", tmp.display(), path.display(), e)
-    })?;
+    std::fs::write(&tmp, &body).map_err(|e| format!("write tmp {}: {}", tmp.display(), e))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("rename {} -> {}: {}", tmp.display(), path.display(), e))?;
     Ok(())
 }
 
@@ -265,9 +260,7 @@ pub async fn retrieval_tuning_get() -> Result<RetrievalTuning, String> {
 /// i.e. every live consumer resolves per-query; nothing caches this file
 /// at startup, so there is no staleness for a reload to fix.
 #[command]
-pub async fn retrieval_tuning_set(
-    tuning: RetrievalTuning,
-) -> Result<(), String> {
+pub async fn retrieval_tuning_set(tuning: RetrievalTuning) -> Result<(), String> {
     tuning.validate()?;
     write_tuning_to(&tuning_path(), &tuning)
 }
@@ -448,7 +441,7 @@ kg_tier_full = 0.75
         let tmp = state_dir_guard();
 
         let mut t = RetrievalTuning::default();
-        t.kg_tier_min = 0.90;  // > kg_tier_single_chunk (0.55) → invalid
+        t.kg_tier_min = 0.90; // > kg_tier_single_chunk (0.55) → invalid
         let err = retrieval_tuning_set(t).await.unwrap_err();
         assert!(
             err.contains("kg_tier_min"),

@@ -141,7 +141,8 @@ def test_secrets_dir_is_redirected():
 
 def test_aaa_a_teardown_may_pop_the_state_dir_var():
     os.environ.pop("VCT_STATE_DIR", None)
-    assert "VCT_STATE_DIR" not in os.environ
+    state_dir_leaked = "VCT_STATE_DIR" in os.environ
+    assert not state_dir_leaked
 
 
 def test_aab_the_next_test_still_has_the_redirect():

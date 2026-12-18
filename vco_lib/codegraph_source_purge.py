@@ -29,6 +29,8 @@ one patch point serves both modules.
 CLI (the launcher's Remove/Disable flow calls it — rule A, one home)::
 
     python -m vco_lib.codegraph_source_purge --project-root DIR [--force] --json
+    python -m vco_lib.codegraph_source_purge --project-root DIR --source ROOT \
+        [--for-disable] --json
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from vco_lib import codegraph_path_reconcile as _reconcile
 from vco_lib import codegraph_resync as _cr
 from vco_lib.codegraph_cursor import iter_class as _iter_class
 
@@ -47,9 +50,11 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "SKIP_PREFIX",
+    "count_rows_by_project_source",
     "count_rows_for_project_source",
     "main",
     "prune_orphan_interactions",
+    "purge_explicit_sources",
     "purge_gone_extra_paths",
     "purge_rows_for_project_source",
 ]
@@ -76,6 +81,28 @@ def _posix_form(src: str) -> str:
     A-LOW-1). Every source spelling in this module is compared in this one
     form."""
     return str(src).replace("\\", "/")
+
+
+def source_forms(src: str) -> "set[str]":
+    """Every row form one root can carry: as written and ``Path.resolve()``d,
+    both in :func:`_posix_form` (the analyzer stamps the RESOLVED path, the
+    GUI stores the canonicalised one — a retargeted symlink or a Windows
+    prefix spelling would make an exact string compare miss). Pure."""
+    text = str(src).strip()
+    if not text:
+        return set()
+    return {_posix_form(text)} | {_posix_form(f) for f in _reconcile.primary_sources(Path(text))}
+
+
+def enabled_extra_forms(cfg: object) -> "set[str]":
+    """The :func:`source_forms` of every ENABLED code folder in ``cfg``
+    (a resolved project config) — the one comparison the doctor and the
+    explicit purge share (v0.2.111 L8)."""
+    out: "set[str]" = set()
+    for extra in getattr(cfg, "code_graph_extra_paths", ()) or ():
+        if getattr(extra, "enabled", False):
+            out |= source_forms(str(getattr(extra, "path", "") or ""))
+    return out
 
 
 def prune_orphan_interactions(
@@ -262,6 +289,51 @@ def count_rows_for_project_source(
         return total
 
 
+def count_rows_by_project_source(
+    project_name: str,
+    *,
+    client=None,
+    weaviate_url: Optional[str] = None,
+    grpc_port: Optional[int] = None,
+) -> Optional[dict[str, int]]:
+    """Exact per-source row counts over the five code collections.
+
+    This is the read-only doctor census and the one-time polluted-install
+    detector. It deliberately uses the shared cursor (no Aggregate/Like, no
+    10k offset window) and counts raw ``project_source`` values in Python.
+    ``None`` means at least one collection could not be listed; that is never
+    evidence of zero polluters. KG and Development collections are not opened.
+    """
+    if not project_name:
+        return {}
+    prefix = _cr._collection_prefix(project_name)
+    if prefix is None:
+        return None
+    counts: dict[str, int] = {}
+    with _cr._probe_client(client, weaviate_url, grpc_port) as client:
+        if client is None:
+            return None
+        for base in _cr._CODEGRAPH_BASES:
+            coll_name = f"{prefix}_{base}"
+            coll, status = _cr._open_collection(client, coll_name, "source census")
+            if status == _cr._COLL_ABSENT:
+                continue
+            if status == _cr._COLL_ERROR:
+                return None
+            try:
+                for obj in _iter_class(
+                    coll, "codegraph_source_purge.source_census",
+                    return_properties=["project_source"],
+                ):
+                    props = getattr(obj, "properties", None) or {}
+                    source = str(props.get("project_source") or "")
+                    counts[source] = counts.get(source, 0) + 1
+            except Exception as exc:  # noqa: BLE001 — undeterminable is not zero
+                logger.warning("source census on %s failed: %s", coll_name, exc)
+                return None
+    return counts
+
+
 def purge_rows_for_project_source(
     project_name: str,
     source: str,
@@ -312,11 +384,9 @@ def purge_rows_for_project_source(
                 continue
             for spelling in spellings:
                 try:
-                    deleted, failures = _cr.delete_file_rows_exact(
+                    deleted, failures = _reconcile.delete_source_collection(
                         coll, _cr._PRUNE_PATH_PROP.get(base, "file_path"),
-                        lambda _raw_path, _props: True,
-                        project_source=spelling,
-                        log_prefix="gone-extra purge",
+                        spelling,
                         narrow_filter=_source_filter(spelling),
                     )
                 except Exception as exc:  # noqa: BLE001 — per-collection soft-fail
@@ -490,7 +560,10 @@ def purge_gone_extra_paths(
         reason_for[src] = "the project was moved away from this folder"
     sweep = sorted(set(targets) | moved)
     stamp = _stamp_path(state_dir, prefix)
-    key = {"keep": keep, "gone": targets, "moved": sorted(moved)}
+    # ``sweep_version`` invalidates every pre-cursor-reconcile completion stamp
+    # once. The 2026-11-06 incident proved an old deleted=0 stamp could hide a
+    # still-polluted install forever behind an otherwise unchanged keep/gone key.
+    key = {"keep": keep, "gone": targets, "moved": sorted(moved), "sweep_version": 2}
     if not force:
         try:
             if stamp.exists():
@@ -527,6 +600,82 @@ def purge_gone_extra_paths(
     return outcomes
 
 
+def purge_explicit_sources(
+    project_root: str,
+    sources: "Iterable[str]",
+    *,
+    resolve: Optional[Callable[[str], object]] = None,
+    purge: Optional[Callable[[str, str], dict]] = None,
+    log: Optional[Callable[[str], None]] = None,
+    for_disable: bool = False,
+) -> dict[str, dict]:
+    """Purge EXACTLY the named ``project_source`` roots (the launcher's
+    Disable/Remove, ``vco doctor``'s printed remedy).
+
+    The caller names the root, so no hub ``gone`` row is needed - but the
+    project's OWN root is never purgeable this way: its forms are refused, and
+    when they cannot be determined every source is refused (a guess could
+    empty the live project). Each refusal is a failure plus a ``SKIP_PREFIX``
+    line, so the CLI reports ``refused`` and the launcher keeps the folder row.
+
+    A source that is (after resolve, :func:`source_forms`) a currently
+    ENABLED code folder is refused too, unless ``for_disable`` — set only by
+    the launcher's Disable/Remove, which purges BEFORE it flips the row
+    (v0.2.111 L8: a doctor remedy computed from a differently spelled path
+    must never empty a folder that is still in use).
+    """
+    if resolve is None:
+        from vco_lib import project_config
+
+        resolve = project_config.resolve
+    if purge is None:
+        purge = purge_rows_for_project_source
+    say = log or (lambda _msg: None)
+    wanted = [s for s in (_posix_form(str(x).strip()) for x in sources) if s]
+    outcomes: dict[str, dict] = {}
+
+    def _refuse(why: str) -> dict[str, dict]:
+        say(f"{SKIP_PREFIX}: {why}")
+        return {src: {"counts": {}, "failures": 1, "error": why} for src in wanted}
+
+    try:
+        cfg = resolve(project_root)
+        prefix = getattr(cfg, "code_graph_collection_prefix", "") or ""
+    except Exception as exc:  # noqa: BLE001 — hub down: nothing is purged
+        return _refuse(f"the project's configuration is unavailable ({exc}) — nothing purged")
+    if not prefix:
+        return _refuse("the project has no code-graph collection prefix — nothing purged")
+    try:
+        primary = _cr.primary_sources_for(Path(project_root))
+    except Exception:  # noqa: BLE001 — unknown primary forms purge nothing
+        primary = None
+    if primary is None:
+        return _refuse("the project folder's own row forms are unknown — nothing purged")
+    enabled = set() if for_disable else enabled_extra_forms(cfg)
+    for src in wanted:
+        why = ""
+        if src in primary:
+            why = f"{src} is this project's own folder, not a code folder — kept"
+        elif source_forms(src) & enabled:
+            why = (f"{src} is a code folder that is still enabled — kept "
+                   "(disable or remove it in the launcher to purge its rows)")
+        if why:
+            say(f"{SKIP_PREFIX}: {why}")
+            outcomes[src] = {"counts": {}, "failures": 1, "error": why}
+            continue
+        try:
+            report = purge(prefix, src)
+        except Exception as exc:  # noqa: BLE001 — report each source independently
+            report = {"counts": {}, "failures": 1, "error": repr(exc)}
+        outcomes[src] = report
+        say(
+            f"purge-source: source={src} prefix={prefix} "
+            f"deleted={sum((report.get('counts') or {}).values())} "
+            f"failures={int(report.get('failures', 0) or 0)}"
+        )
+    return outcomes
+
+
 def main(argv: "Optional[list[str]]" = None) -> int:
     """``python -m vco_lib.codegraph_source_purge --project-root DIR``.
 
@@ -545,13 +694,25 @@ def main(argv: "Optional[list[str]]" = None) -> int:
     parser.add_argument("--state-dir", default="")
     parser.add_argument("--force", action="store_true",
                         help="ignore the last-sweep stamp")
+    parser.add_argument("--source", action="append", default=[],
+                        help=("purge EXACTLY this project_source (repeatable). "
+                              "An explicit user/doctor remedy; unlike the ordinary "
+                              "sweep it does not need a hub 'gone' row"))
+    parser.add_argument("--for-disable", action="store_true",
+                        help=("with --source: the launcher's Disable/Remove, which purges "
+                              "BEFORE it flips the folder row — an enabled folder is "
+                              "otherwise refused"))
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     root = Path(args.project_root)
     state_dir = Path(args.state_dir) if args.state_dir else root / ".claude" / "state"
     lines: list[str] = []
-    outcomes = purge_gone_extra_paths(
-        str(root), state_dir, log=lines.append, force=args.force)
+    if args.source:
+        outcomes = purge_explicit_sources(
+            str(root), args.source, log=lines.append, for_disable=args.for_disable)
+    else:
+        outcomes = purge_gone_extra_paths(
+            str(root), state_dir, log=lines.append, force=args.force)
     payload = {
         "ok": True,
         "purged": {

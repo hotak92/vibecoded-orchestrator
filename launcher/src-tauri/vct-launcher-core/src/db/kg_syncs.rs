@@ -84,11 +84,11 @@ pub fn heartbeat_is_stale(
     last_alive < cutoff
 }
 
+use super::log_tail::cap_log_tail;
 /// Cap stored log_tail at 4 KiB. (v0.2.54 Track J: re-exported from
 /// the shared `db::log_tail` module — was a per-file const
 /// triplicated across the three log-writing db modules.)
 pub use super::log_tail::LOG_TAIL_MAX_BYTES;
-use super::log_tail::cap_log_tail;
 
 impl Db {
     /// UPSERT the sync row for a project. Used by every transition
@@ -115,11 +115,7 @@ impl Db {
         // get a clear error rather than a SQLite "constraint failed".
         if !matches!(
             status,
-            status::PENDING
-                | status::RUNNING
-                | status::SUCCESS
-                | status::FAILED
-                | status::SKIPPED
+            status::PENDING | status::RUNNING | status::SUCCESS | status::FAILED | status::SKIPPED
         ) {
             return Err(format!("invalid kg-sync status: {}", status));
         }
@@ -387,8 +383,12 @@ mod tests {
             Some(1000),
             Some(2500),
             Some(1500),
-            50, 48, 2,   // kg
-            12, 12, 0,   // docs
+            50,
+            48,
+            2, // kg
+            12,
+            12,
+            0, // docs
             None,
             Some("ok"),
         )
@@ -412,18 +412,50 @@ mod tests {
     #[test]
     fn upsert_overwrites_on_state_transition() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_kg_sync(&pid, status::PENDING, Some(1), None, None, 0, 0, 0, 0, 0, 0, None, None)
-            .unwrap();
-        db.upsert_kg_sync(&pid, status::RUNNING, Some(1), None, None, 50, 5, 0, 0, 0, 0, None, None)
-            .unwrap();
+        db.upsert_kg_sync(
+            &pid,
+            status::PENDING,
+            Some(1),
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        db.upsert_kg_sync(
+            &pid,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            50,
+            5,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
         db.upsert_kg_sync(
             &pid,
             status::SUCCESS,
             Some(1),
             Some(100),
             Some(99),
-            50, 50, 0,
-            10, 10, 0,
+            50,
+            50,
+            0,
+            10,
+            10,
+            0,
             None,
             Some("done"),
         )
@@ -439,7 +471,9 @@ mod tests {
     fn invalid_status_rejected_with_clear_error() {
         let (db, pid) = fresh_db_with_project();
         let err = db
-            .upsert_kg_sync(&pid, "borked", None, None, None, 0, 0, 0, 0, 0, 0, None, None)
+            .upsert_kg_sync(
+                &pid, "borked", None, None, None, 0, 0, 0, 0, 0, 0, None, None,
+            )
             .expect_err("must reject");
         assert!(err.contains("borked"));
     }
@@ -454,7 +488,12 @@ mod tests {
             Some(1),
             Some(1),
             Some(0),
-            0, 0, 0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
             None,
             Some(&big),
         )
@@ -472,8 +511,22 @@ mod tests {
     #[test]
     fn cascade_delete_removes_sync_row() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_kg_sync(&pid, status::PENDING, None, None, None, 0, 0, 0, 0, 0, 0, None, None)
-            .unwrap();
+        db.upsert_kg_sync(
+            &pid,
+            status::PENDING,
+            None,
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
         db.delete_project(&pid).unwrap();
         let got = db.get_kg_sync(&pid).unwrap();
         assert!(got.is_none(), "row should cascade-delete with project");
@@ -511,7 +564,12 @@ mod tests {
                 Some(idx as i64),
                 None,
                 None,
-                0, 0, 0, 0, 0, 0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
                 None,
                 None,
             )
@@ -551,7 +609,9 @@ mod tests {
         assert_eq!(db.list_orphaned_running_kg_syncs().unwrap().len(), 1);
 
         let n = db
-            .mark_orphaned_running_kg_syncs_failed("launcher crashed mid-run; click Retry to re-run")
+            .mark_orphaned_running_kg_syncs_failed(
+                "launcher crashed mid-run; click Retry to re-run",
+            )
             .unwrap();
         assert_eq!(n, 1, "exactly one running row should have been swept");
 
@@ -561,21 +621,26 @@ mod tests {
             .unwrap()
             .expect("row still exists");
         assert_eq!(row.status, "failed");
-        assert!(
-            row.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("launcher crashed")
-        );
+        assert!(row
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("launcher crashed"));
         assert!(row.finished_at.is_some(), "finished_at backfilled");
 
         // No more orphans.
         assert!(db.list_orphaned_running_kg_syncs().unwrap().is_empty());
 
         // Other states untouched.
-        let pending = db.get_kg_sync(ids.get("pending_a").unwrap()).unwrap().unwrap();
+        let pending = db
+            .get_kg_sync(ids.get("pending_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(pending.status, "pending");
-        let success = db.get_kg_sync(ids.get("success_a").unwrap()).unwrap().unwrap();
+        let success = db
+            .get_kg_sync(ids.get("success_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(success.status, "success");
     }
 
@@ -614,8 +679,22 @@ mod tests {
             &slug,
         )
         .unwrap();
-        db.upsert_kg_sync(&id, status, Some(0), None, None, 0, 0, 0, 0, 0, 0, None, None)
-            .unwrap();
+        db.upsert_kg_sync(
+            &id,
+            status,
+            Some(0),
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
         id
     }
 
@@ -623,12 +702,22 @@ mod tests {
     fn heartbeat_is_stale_predicate_matrix() {
         let now = 10_000_000i64;
         let window = STALE_SECS; // 1800 s → 1_800_000 ms
-        // Fresh heartbeat (60 s ago) → alive.
-        assert!(!heartbeat_is_stale(Some(now - 60_000), Some(0), now, window));
+                                 // Fresh heartbeat (60 s ago) → alive.
+        assert!(!heartbeat_is_stale(
+            Some(now - 60_000),
+            Some(0),
+            now,
+            window
+        ));
         // Stale heartbeat (2× window ago) → dead, even with a fresh started_at:
         // COALESCE picks heartbeat_at first — this is WHY the legacy upsert
         // clears heartbeat_at on every transition.
-        assert!(heartbeat_is_stale(Some(now - 3_600_000), Some(now - 1), now, window));
+        assert!(heartbeat_is_stale(
+            Some(now - 3_600_000),
+            Some(now - 1),
+            now,
+            window
+        ));
         // NULL heartbeat (legacy / pre-first-tick) falls back to started_at.
         assert!(!heartbeat_is_stale(None, Some(now - 60_000), now, window));
         assert!(heartbeat_is_stale(None, Some(now - 3_600_000), now, window));
@@ -642,8 +731,22 @@ mod tests {
     #[test]
     fn touch_heartbeat_stamps_running_and_noops_post_terminal() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_kg_sync(&pid, status::RUNNING, Some(1), None, None, 0, 0, 0, 0, 0, 0, None, None)
-            .unwrap();
+        db.upsert_kg_sync(
+            &pid,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
 
         let n = db.touch_kg_sync_heartbeat(&pid).unwrap();
         assert_eq!(n, 1, "RUNNING row must accept the tick");
@@ -657,7 +760,12 @@ mod tests {
             Some(1),
             Some(2),
             Some(1),
-            1, 1, 0, 0, 0, 0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
             None,
             None,
         )
@@ -679,14 +787,47 @@ mod tests {
     #[test]
     fn upsert_clears_stale_heartbeat_on_retry_transition() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_kg_sync(&pid, status::RUNNING, Some(1), None, None, 0, 0, 0, 0, 0, 0, None, None)
-            .unwrap();
+        db.upsert_kg_sync(
+            &pid,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
         db.touch_kg_sync_heartbeat(&pid).unwrap();
-        assert!(db.get_kg_sync(&pid).unwrap().unwrap().heartbeat_at.is_some());
+        assert!(db
+            .get_kg_sync(&pid)
+            .unwrap()
+            .unwrap()
+            .heartbeat_at
+            .is_some());
 
         // Retry re-queues as PENDING.
-        db.upsert_kg_sync(&pid, status::PENDING, Some(2), None, None, 0, 0, 0, 0, 0, 0, None, None)
-            .unwrap();
+        db.upsert_kg_sync(
+            &pid,
+            status::PENDING,
+            Some(2),
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             db.get_kg_sync(&pid).unwrap().unwrap().heartbeat_at,
             None,
@@ -704,10 +845,20 @@ mod tests {
         let window_ms = (STALE_SECS as i64) * 1000;
 
         let running_stale_hb = insert_sync_project(&db, "running-stale-hb", status::RUNNING);
-        backdate(&db, &running_stale_hb, Some(now - 2 * window_ms), Some(now - 3 * window_ms));
+        backdate(
+            &db,
+            &running_stale_hb,
+            Some(now - 2 * window_ms),
+            Some(now - 3 * window_ms),
+        );
 
         let running_fresh_hb = insert_sync_project(&db, "running-fresh-hb", status::RUNNING);
-        backdate(&db, &running_fresh_hb, Some(now - 60_000), Some(now - 3 * window_ms));
+        backdate(
+            &db,
+            &running_fresh_hb,
+            Some(now - 60_000),
+            Some(now - 3 * window_ms),
+        );
 
         // Legacy rows: NULL heartbeat, judged by started_at.
         let legacy_stale = insert_sync_project(&db, "legacy-stale", status::RUNNING);
@@ -733,13 +884,26 @@ mod tests {
 
         let flipped = db.get_kg_sync(&running_stale_hb).unwrap().unwrap();
         assert_eq!(flipped.status, "failed");
-        assert!(flipped.error_message.as_deref().unwrap_or("").contains("heartbeat stale"));
+        assert!(flipped
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("heartbeat stale"));
         assert!(flipped.finished_at.is_some(), "finished_at backfilled");
-        assert_eq!(db.get_kg_sync(&legacy_stale).unwrap().unwrap().status, "failed");
+        assert_eq!(
+            db.get_kg_sync(&legacy_stale).unwrap().unwrap().status,
+            "failed"
+        );
 
         // Leave-alone legs.
-        assert_eq!(db.get_kg_sync(&running_fresh_hb).unwrap().unwrap().status, "running");
-        assert_eq!(db.get_kg_sync(&legacy_fresh).unwrap().unwrap().status, "running");
+        assert_eq!(
+            db.get_kg_sync(&running_fresh_hb).unwrap().unwrap().status,
+            "running"
+        );
+        assert_eq!(
+            db.get_kg_sync(&legacy_fresh).unwrap().unwrap().status,
+            "running"
+        );
         assert_eq!(db.get_kg_sync(&pending).unwrap().unwrap().status, "pending");
         assert_eq!(db.get_kg_sync(&success).unwrap().unwrap().status, "success");
         assert_eq!(db.get_kg_sync(&failed).unwrap().unwrap().status, "failed");

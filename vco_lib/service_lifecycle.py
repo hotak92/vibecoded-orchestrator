@@ -26,16 +26,16 @@ launcher read the same rows):
   installer's default (empty) volume;
 * :func:`compose_up_args` — the ``up`` argv for an explicit service list
   (``--no-deps`` always: code_embed's ``depends_on: ollama`` must never create
-  an Ollama when Ollama is adopted);
+  an Ollama-era container);
 * :func:`migrate_managed_service` — a ``vco_managed`` service re-created
   WITH its data (plan invariant I2): code-embed's migration, and the port
-  ``move`` of VCO's own Weaviate / Ollama / code-embed. The live data mount
+  ``move`` of VCO's own Weaviate / local model server / code-embed. The live data mount
   is recorded in the row, projected into ``infrastructure/.env`` as the
   data-source knob, verified in the effective config (Python merge AND
   ``compose config``) before anything is stopped, and verified again on the
   new container after the up (same mount, the row's ports, the service
   answering — the same data inventory as before the recreate: Weaviate's
-  class list, Ollama's model list); a mismatch refuses, or
+  class list, the local model server's model list); a mismatch refuses, or
   rolls back under the previous owner. :func:`migrate_code_embed` is its
   code-embed wrapper (install.py's entry).
 
@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from vco_lib import service_endpoints as _se
+from vco_lib.local_model_server.api_key import LocalModelsKeyError
 from vco_lib.service_probe_http import open_probe
 
 __all__ = [
@@ -359,6 +360,8 @@ def _default_fetch_json(url: str, timeout: float) -> Optional[dict]:
             if int(resp.status) != 200:
                 return None
             body = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    except LocalModelsKeyError:
+        raise  # v0.2.111 NETX: a missing key is a broken install, never "not answering"
     except Exception:  # noqa: BLE001 — every failure is "not answering (yet)"
         return None
     return body if isinstance(body, dict) else None
@@ -431,26 +434,30 @@ def _weaviate_classes(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]
     return frozenset(str(c["class"]) for c in classes if isinstance(c, dict) and c.get("class"))
 
 
+#: The local model server's model listing — the ONE constant (review round 2,
+#: L1-L3), from the wire home.
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH as _MODELS_LIST_PATH  # noqa: E402
+
+
 def _ollama_models(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
-    """The model names ``/api/tags`` lists on *port*; ``None`` when it cannot
-    be read (not answering, not JSON, no model list)."""
-    body = fetch(f"http://localhost:{port}/api/tags", 5.0)
-    if not isinstance(body, dict):
-        return None
-    models = body.get("models")
-    if models is None:
-        models = []  # an Ollama with no models installed
-    if not isinstance(models, list):
-        return None
-    return frozenset(str(m["name"]) for m in models if isinstance(m, dict) and m.get("name"))
+    """The VCO model ids the local model server on *port* lists AND can read
+    (:func:`vco_lib.local_model_server.health.readable_models` — a preset
+    model whose file the server cannot open does not count, so a recreate
+    that lost the model store shows up as a changed list); ``None`` when it
+    cannot be read (not answering, not JSON, no model list)."""
+    from vco_lib.local_model_server.health import readable_models  # noqa: PLC0415
+
+    return readable_models(fetch(f"http://localhost:{port}{_MODELS_LIST_PATH}", 5.0))
 
 
 #: What proves a recreate kept the data, per service: the set of names it
 #: lists before the recreate must be the set it lists after (the "same
-#: inventory before/after" check — Weaviate's classes, Ollama's models;
-#: code-embed's proof is the health window instead).
-_INVENTORY_LABEL: dict[str, str] = {"weaviate": "class list", "ollama": "model list"}
-_INVENTORY_PATH: dict[str, str] = {"weaviate": "/v1/schema", "ollama": "/api/tags"}
+#: inventory before/after" check — Weaviate's classes, the local model
+#: server's readable models; code-embed's proof is the health window instead).
+_INVENTORY_LABEL: dict[str, str] = {"weaviate": "class list", "local_models": "model list"}
+#: Who the inventory belongs to, as a message names it.
+_INVENTORY_OWNER: dict[str, str] = {"weaviate": "Weaviate", "local_models": "The local model server"}
+_INVENTORY_PATH: dict[str, str] = {"weaviate": "/v1/schema", "local_models": _MODELS_LIST_PATH}
 
 
 def _service_inventory(service: str, port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
@@ -459,7 +466,7 @@ def _service_inventory(service: str, port: int, fetch: FetchJsonFn) -> Optional[
     (not applicable) or when it cannot be read."""
     if service == "weaviate":
         return _weaviate_classes(port, fetch)
-    if service == "ollama":
+    if service == "local_models":
         return _ollama_models(port, fetch)
     return None
 
@@ -470,12 +477,12 @@ def _inventory_problem(service: str, port: int, before: Optional[frozenset[str]]
     since *before*; else why it is not."""
     after = _service_inventory(service, port, fetch)
     if after is None:
-        return (f"{service.capitalize()}'s {_INVENTORY_LABEL[service]} "
+        return (f"{_INVENTORY_OWNER[service]}'s {_INVENTORY_LABEL[service]} "
                 f"({_INVENTORY_PATH[service]} on :{port}) could not be read")
     if before is not None and after != before:
         missing = ", ".join(sorted(before - after)) or "none"
         added = ", ".join(sorted(after - before)) or "none"
-        return (f"{service.capitalize()}'s {_INVENTORY_LABEL[service]} changed across the "
+        return (f"{_INVENTORY_OWNER[service]}'s {_INVENTORY_LABEL[service]} changed across the "
                 f"recreate (missing: {missing}; new: {added})")
     return ""
 
@@ -484,8 +491,9 @@ def _answer_problem(row: "_se.EndpointRow", fetch: FetchJsonFn, tcp_open: TcpOpe
                     inventory_before: Optional[frozenset[str]]) -> str:
     """Why *row*'s service does not (yet) answer as itself on the row's
     port — ``""`` when it does. Weaviate: ready, gRPC reachable, and the
-    SAME class list as before the recreate. Ollama: ``/api/tags`` answering
-    AND the same model list as before. code-embed: ``/health`` with the model
+    SAME class list as before the recreate. The local model server:
+    ``/v1/models`` answering AND the same readable models as before.
+    code-embed: ``/health`` with the model
     loaded (an EMPTY cache would still be downloading — the window is the
     proof the cache came along)."""
     service, port = row.service, row.port
@@ -497,9 +505,9 @@ def _answer_problem(row: "_se.EndpointRow", fetch: FetchJsonFn, tcp_open: TcpOpe
         if not tcp_open("localhost", grpc, 2.0):
             return f"Weaviate's gRPC port :{grpc} is not reachable"
         return _inventory_problem(service, port, inventory_before, fetch)
-    if service == "ollama":
-        if fetch(f"{base}/api/tags", 2.0) is None:
-            return f"Ollama did not answer /api/tags on :{port}"
+    if service == "local_models":
+        if fetch(f"{base}{_MODELS_LIST_PATH}", 2.0) is None:
+            return f"the local model server did not answer {_MODELS_LIST_PATH} on :{port}"
         return _inventory_problem(service, port, inventory_before, fetch)
     body = fetch(f"{base}/health", 2.0)
     if isinstance(body, dict) and body.get("status") == "ok" and body.get("model_loaded", True):
@@ -585,7 +593,7 @@ def migrate_managed_service(
     project, on the SAME data mount, answering where *row* says (plan §4c,
     §4g, invariant I2). The one home for every such recreate: code-embed's
     migration (foreign owner, stale image, port move) and the port move of
-    VCO's own Weaviate / Ollama.
+    VCO's own Weaviate / local model server.
 
     *row* is the service's row AS IT SHOULD END: its ``port`` (and, for
     Weaviate, ``grpc_port``) is where the new container must answer.
@@ -597,7 +605,7 @@ def migrate_managed_service(
        (:func:`vco_lib.compose_image_prepull.build_space_shortfall`, v0.2.108)
        → ``refused``. No data mount, or a bind whose host path is
        missing/empty → ``refused``. The data inventory is read too (Weaviate's
-       class list ``/v1/schema``, Ollama's model list ``/api/tags``);
+       class list ``/v1/schema``, the local model server's ``/v1/models``);
        unreadable → ``refused``. The data proof is
        :func:`vco_lib.data_identity.guard_recreate` (v0.2.100 AD-4, the one
        home for every recreate): the live mount is recorded in the CURRENT
@@ -615,7 +623,7 @@ def migrate_managed_service(
        (stop → rm the container only → up under the installer → verify →
        rollback under the owning invocation) — on its CURRENT port only (the
        adoption keeps the live port, so a port change is ``refused`` until
-       it runs under the installer); a Weaviate / Ollama is ``refused``
+       it runs under the installer); a Weaviate is ``refused``
        (taking it over is the explicit ``hand-to-vco`` step, owner ruling
        Q2). One the installer already owns is re-created in
        place: ``up -d --force-recreate --no-deps <service>`` (``--build``
@@ -625,8 +633,8 @@ def migrate_managed_service(
     4. AFTER the up: the container carries the installer's project label,
        its data-mount key tuple is unchanged, it publishes *row*'s port(s),
        and the service answers as itself within *health_timeout_s*
-       (Weaviate: ready + gRPC reachable + the SAME class list; Ollama:
-       ``/api/tags`` answering with the SAME model list; code-embed:
+       (Weaviate: ready + gRPC reachable + the SAME class list; the local
+       model server: ``/v1/models`` answering with the SAME readable models; code-embed:
        ``/health`` with the model loaded). A
        failure restores ``infrastructure/.env`` and rolls back under the
        previous owner (the owning invocation for an adopted container; for
@@ -637,6 +645,11 @@ def migrate_managed_service(
        ``apply_change`` follow-up chain (infra ``.env``, re-projection, MCP
        registration).
     """
+    if row.backend == "native":
+        raise ValueError(
+            "migrate_managed_service takes a container-backed vco_managed row; "
+            "native local_models has no container lifecycle"
+        )
     from vco_lib import compose_env as _compose_env  # noqa: PLC0415
     from vco_lib import compose_provider as _cp  # noqa: PLC0415
     from vco_lib import compose_recovery as _cr  # noqa: PLC0415
@@ -684,6 +697,13 @@ def migrate_managed_service(
     if ref is None:
         result.lines.append(f"{tag} no container to migrate; the next compose up creates it.")
         return result
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
+
+    if _lms.held_by_ollama_era(service, ref):
+        # v0.2.111 P7: a port move would remove the Ollama-era container and
+        # compose an unprovisioned, unverified replacement — the switch is
+        # install.py's. Refused before anything is written or stopped.
+        return refuse(_lms.held_reason(ref))
     if rebuild:
         # v0.2.108 (A-021 for builds): the rebuild must fit on the drive the
         # engine stores images on — the one estimate, shared with install
@@ -704,12 +724,12 @@ def migrate_managed_service(
         return refuse(f"the data bind {data.source} is missing or empty on this host")
     inventory_before: Optional[frozenset[str]] = None
     live_port = _sa.live_http_host_port(service, live)
-    if data is not None and service in ("weaviate", "ollama"):
+    if data is not None and service in ("weaviate", "local_models"):
         inventory_before = (_service_inventory(service, int(live_port), fetch)
                             if live_port.isdecimal() else None)
         if inventory_before is None:
             return refuse(
-                f"{service.capitalize()}'s {_INVENTORY_LABEL[service]} could not be read on "
+                f"{_INVENTORY_OWNER[service]}'s {_INVENTORY_LABEL[service]} could not be read on "
                 f":{live_port or '?'} — without it the recreate could not be verified"
             )
     canonical = _containers.canonical_name(service)
@@ -884,7 +904,8 @@ def migrate_managed_service(
             up, cwd=str(infra), timeout=1800, runtime=runtime,
             provider=_cp.detect(runtime, argv=compose_argv, run=run),
             run=run, compose_run=run, log=say)
-        result.entries.extend(_cr.deferral_entries(up_res, manual_cmd=shlex.join(up)))
+        result.entries.extend(_cr.deferral_entries(
+            up_res, manual_cmd=_compose_env.manual_compose_command(up)))
         if up_res.timed_out:
             problem = "compose up could not run: timed out"
         elif not up_res.ok:
@@ -909,7 +930,10 @@ def migrate_managed_service(
     back = [*compose_argv, *chain, "-p", own_project, *back_args]
     result.argv_log.append(list(back))
     try:
-        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra))
+        from vco_lib.compose_env import compose_process_env
+
+        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra),
+                  env=compose_process_env())
         rollback = "re-up under the installer project " + ("done" if res.returncode == 0 else "FAILED")
     except (subprocess.TimeoutExpired, OSError) as exc:
         rollback = f"re-up under the installer project could not run: {exc}"
@@ -982,11 +1006,18 @@ def up_services(
     db_path: Optional[Path] = None,
     run: Optional[RunFn] = None,
     out: LogFn = print,
+    names: Optional[Sequence[str]] = None,
 ) -> UpVerbResult:
     """Bring up EXACTLY *services* from *compose_dir*, each one first cleared
     by :func:`vco_lib.data_identity.guard_recreate` (the recreate data proof).
     *recreate*: zombie containers VCO manages — removed (``rm --force``) only
-    AFTER their guard passed, then re-created by the same compose call. A
+    AFTER their guard passed, and only when the container holding the data is
+    the service's CANONICAL one (v0.2.111 P7: one found under a historical
+    alias is never removed — the guard's refusal stands), then re-created by
+    the same compose call. *names*: the container names the guard probes
+    (default: the row's, the canonical one and the aliases) — the switch-over
+    of an Ollama-era install (:mod:`vco_lib.local_models_switch`) is the one
+    caller that composes while the set-aside alias exists. A
     refused service is never removed, never composed. The compose call goes
     through :func:`vco_lib.compose_recovery.compose_up_with_recovery` (the one
     retry/heal home: ``--build`` is dropped only on positive "unsupported"
@@ -1010,6 +1041,7 @@ def up_services(
     *protected_move*. No ledger row from here: the update that owns the move
     records why it was not made (or the user switched it off)."""
     from vco_lib import code_embed_image as _cei  # noqa: PLC0415
+    from vco_lib import compose_env as _compose_env  # noqa: PLC0415
     from vco_lib import compose_image_prepull as _pp  # noqa: PLC0415
     from vco_lib import compose_provider as _cp  # noqa: PLC0415
     from vco_lib import compose_recovery as _cr  # noqa: PLC0415
@@ -1033,6 +1065,10 @@ def up_services(
     current: dict[str, "_se.EndpointRow"] = dict(rows)
     for service in dict.fromkeys(services):
         row = current.get(service)
+        if row is not None and row.backend == "native":
+            out(f"  [{service}] native endpoint — never composed or container-policed")
+            result.refused.append(service)
+            continue
         if row is not None and row.mode != "vco_managed":
             out(f"  [{service}] not VCO-managed ({row.mode}) — never composed")
             result.refused.append(service)
@@ -1051,7 +1087,7 @@ def up_services(
                 continue
         g = _di.guard_recreate(service, runtime=runtime, infra_dir=infra, compose_argv=compose_argv,
                                row=row, rows=current, db_path=db_path, run=_run, files=files,
-                               project=project, protected_move=protected_move)
+                               project=project, protected_move=protected_move, names=names)
         if g.row is not None:
             current[service] = g.row
         if registry_error and g.ok and g.live.state == _di.LIVE_PRESENT:
@@ -1062,7 +1098,9 @@ def up_services(
                 f"'{g.live.ref}' exists — whether VCO manages it is not known; left as it is.")
             result.refused.append(service)
             continue
-        _di.compose_name_conflict(g, will_remove=service in recreate)
+        _di.compose_name_conflict(
+            g, will_remove=service in recreate
+            and g.live.ref == _containers.canonical_name(service))
         for note in g.notes:
             out(f"  [{service}] {note}")
         if g.verdict == _di.REFUSE_VERSION:
@@ -1112,7 +1150,7 @@ def up_services(
     for path in files:
         chain += ["-f", str(path)]
     argv = [*compose_argv, *chain, *(["-p", project] if project else []), *args]
-    manual = f"cd {infra} && {shlex.join(argv)}"
+    manual = _compose_env.manual_compose_command(argv, cwd=infra)
     up = _cr.compose_up_with_recovery(
         argv, cwd=str(infra), timeout=900, runtime=runtime,
         provider=_cp.detect(runtime, argv=compose_argv, run=_run),
@@ -1122,7 +1160,7 @@ def up_services(
     if up.ok:
         out(f"Ran '{shlex.join(up.argv)}' in {infra}")
         if up.build_dropped:
-            for line in _cei.build_rejected_lines(up.failure, shlex.join(up.argv), infra):
+            for line in _cei.build_rejected_lines(up.failure, _compose_env.manual_compose_command(up.argv), infra):
                 out(line)
         return result
     shown = up.final_failure or up.failure

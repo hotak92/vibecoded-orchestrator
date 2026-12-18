@@ -124,4 +124,3 @@ pub fn b12_repair_stale_kg_collection(
         B12Outcome::NoChangeNeeded
     })
 }
-

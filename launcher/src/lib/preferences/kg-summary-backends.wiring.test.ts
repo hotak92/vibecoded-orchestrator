@@ -143,6 +143,6 @@ describe('v0.2.103 8b — cloud vendor tiers in the KG-summary backend pin', () 
     expect(autoLabels.length).toBeGreaterThan(0);
     const text = (autoLabels[0].data as string).replace(/\s+/g, ' ');
     expect(text).toContain('cloud vendor');
-    expect(text.indexOf('cloud vendor')).toBeLessThan(text.indexOf('local Ollama'));
+    expect(text.indexOf('cloud vendor')).toBeLessThan(text.indexOf('local models'));
   });
 });

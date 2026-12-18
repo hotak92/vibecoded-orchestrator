@@ -94,6 +94,7 @@ class CliRendersClaudeMdTests(unittest.TestCase):
             self.assertIn(MANAGED_REGION_CLOSE, claude_md)
             # PROJECT_NAME placeholder must have been resolved.
             self.assertIn("TestProject", claude_md)
+            self.assertIn(".claude/scripts/vco-heavy-run <cap> <command", claude_md)
             self.assertNotIn("{{PROJECT_NAME}}", claude_md)
 
     def test_module_inactive_via_db_diagrams_section_absent(self):

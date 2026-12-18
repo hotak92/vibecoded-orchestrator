@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use super::{ConflictStrategy, ORCHESTRATOR_MANAGED_PATHS, MERGE_BLOCK_END, MERGE_BLOCK_START};
+use super::{ConflictStrategy, MERGE_BLOCK_END, MERGE_BLOCK_START, ORCHESTRATOR_MANAGED_PATHS};
 
 /// Synchronous recursive copy. Symlinks are resolved (file content
 /// follows). Used by `copy_orchestrator_to_sync` so the caller (which is
@@ -194,9 +194,8 @@ pub fn copy_orchestrator_to_sync(source: &Path, target: &Path) -> Result<(), Str
         if !src.exists() {
             continue;
         }
-        copy_recursive_sync(&src, &dst).map_err(|e| {
-            format!("copy {} -> {}: {}", src.display(), dst.display(), e)
-        })?;
+        copy_recursive_sync(&src, &dst)
+            .map_err(|e| format!("copy {} -> {}: {}", src.display(), dst.display(), e))?;
     }
     Ok(())
 }
@@ -398,12 +397,12 @@ pub fn apply_conflict_strategy(
             // `<target>/.claude` directory. Refuse symlinks and refuse
             // anything that resolves outside `target`.
             if claude_dir.exists() {
-                let canon_target = target.canonicalize().map_err(|e| {
-                    format!("canonicalize target {}: {}", target.display(), e)
-                })?;
-                let canon_claude = claude_dir.canonicalize().map_err(|e| {
-                    format!("canonicalize {}: {}", claude_dir.display(), e)
-                })?;
+                let canon_target = target
+                    .canonicalize()
+                    .map_err(|e| format!("canonicalize target {}: {}", target.display(), e))?;
+                let canon_claude = claude_dir
+                    .canonicalize()
+                    .map_err(|e| format!("canonicalize {}: {}", claude_dir.display(), e))?;
                 let expected = canon_target.join(".claude");
                 if canon_claude != expected {
                     return Err(format!(
@@ -413,9 +412,8 @@ pub fn apply_conflict_strategy(
                         expected.display(),
                     ));
                 }
-                std::fs::remove_dir_all(&claude_dir).map_err(|e| {
-                    format!("rm -rf {}: {}", claude_dir.display(), e)
-                })?;
+                std::fs::remove_dir_all(&claude_dir)
+                    .map_err(|e| format!("rm -rf {}: {}", claude_dir.display(), e))?;
             }
             // Now do a fresh copy.
             let copied = copy_orchestrator_with_count(source, target)?;
@@ -453,9 +451,7 @@ pub fn apply_conflict_strategy(
                     &mut preserved_present,
                     &mut new_files_written,
                 )
-                .map_err(|e| {
-                    format!("copy {} -> {}: {}", src.display(), dst.display(), e)
-                })?;
+                .map_err(|e| format!("copy {} -> {}: {}", src.display(), dst.display(), e))?;
             }
 
             report.copied_count = copied;
@@ -467,17 +463,16 @@ pub fn apply_conflict_strategy(
             // exist OR have just been freshly copied (if the user didn't
             // have one) — either way it's safe to append.
             let context_state = target.join(".claude").join("CONTEXT_STATE.md");
-            let notification_written = update_merge_notification_block(
-                &context_state,
-                &preserved_present,
-            )
-            .map_err(|e| {
-                format!(
-                    "writing notification block to {}: {}",
-                    context_state.display(),
-                    e
-                )
-            })?;
+            let notification_written =
+                update_merge_notification_block(&context_state, &preserved_present).map_err(
+                    |e| {
+                        format!(
+                            "writing notification block to {}: {}",
+                            context_state.display(),
+                            e
+                        )
+                    },
+                )?;
             report.notification_written = notification_written;
         }
     }
@@ -497,9 +492,8 @@ pub(crate) fn copy_orchestrator_with_count(source: &Path, target: &Path) -> Resu
             continue;
         }
         count += count_files_recursive(&src);
-        copy_recursive_sync(&src, &dst).map_err(|e| {
-            format!("copy {} -> {}: {}", src.display(), dst.display(), e)
-        })?;
+        copy_recursive_sync(&src, &dst)
+            .map_err(|e| format!("copy {} -> {}: {}", src.display(), dst.display(), e))?;
     }
     Ok(count)
 }
@@ -594,4 +588,3 @@ pub(crate) fn copy_recursive_preserve_sync(
     std::fs::copy(src, dst)?;
     Ok(1)
 }
-

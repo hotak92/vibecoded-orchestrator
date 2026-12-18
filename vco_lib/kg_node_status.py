@@ -59,6 +59,17 @@ ARCHIVED_STATUS_VALUES: frozenset[str] = frozenset(
     {"archived", "deprecated", "superseded"}
 )
 
+#: The LIVE ``status`` values a node can carry before it is archived: the
+#: frontmatter vocabulary (``active`` / ``idea``) plus the lifecycle stages of
+#: ``knowledge/TAG_HIERARCHY.md`` (``idea → in-progress → implemented →
+#: tested → deployed``) and the ``draft`` / ``open`` values nodes use in
+#: practice. Read by :func:`vco_lib.doc_row_reconcile.archived_node_hashes`
+#: to recognise the rows an archived node left under its pre-archive text.
+LIVE_STATUS_VALUES: frozenset[str] = frozenset(
+    {"active", "idea", "draft", "open", "in-progress", "implemented",
+     "tested", "deployed"}
+)
+
 
 def is_archived_path(file_path: "Path | str") -> Tuple[bool, str]:
     """Path leg only: an exact ``archive`` / ``.archive`` / ``_archive``

@@ -44,7 +44,7 @@ _isolate_process_state = process_state_fixture("function")
 SENTINEL = "_vco_managed_keys"
 MACHINE = {
     "WEAVIATE_URL": "http://localhost:18081",
-    "OLLAMA_URL": "http://localhost:18435",
+    "LOCAL_MODELS_URL": "http://localhost:18435",
     "CODE_EMBED_SERVICE_URL": "http://localhost:18440",
     "GRPC_PORT": "58052",
 }

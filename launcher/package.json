@@ -1,7 +1,10 @@
 {
   "name": "vct-launcher",
-  "version": "0.2.110",
+  "version": "0.2.111",
   "description": "",
+  "//": {
+    "@sveltejs/kit": "Dependabot #131 dismissed (owner 2026-12-17, v0.2.111): GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj, GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x all need SvelteKit's server side (form actions, remote functions, prerendered cache-control). The launcher is a static Tauri SPA (adapter-static, no SvelteKit server), so none is reachable; the fix is the major SvelteKit 3 upgrade."
+  },
   "type": "module",
   "scripts": {
     "dev": "vite dev",

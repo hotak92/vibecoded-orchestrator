@@ -60,19 +60,17 @@ pub(crate) fn installer_step_to_user_label(step: &str, detail: &str) -> String {
         ("3", "") => "Creating Python virtual environment…".to_string(),
         ("4", "") => "Installing Python dependencies…".to_string(),
         ("4", "b") => "Installing Weaviate MCP package…".to_string(),
-        ("5", "") => "Starting containers (Weaviate, Ollama)…".to_string(),
-        ("6", "") => "Waiting for Ollama to be ready…".to_string(),
-        ("7", "") => "Pulling embedding models from Ollama…".to_string(),
-        ("7", "b") => "Configuring Ollama (this can take a minute)…".to_string(),
+        ("5", "") => "Starting containers (Weaviate, local model server)…".to_string(),
+        ("6", "") => "Waiting for the local model server to be ready…".to_string(),
+        ("7", "") => "Placing embedding models for the local model server…".to_string(),
+        ("7", "b") => "Configuring the local model server (this can take a minute)…".to_string(),
         // v0.2.101: the KG seed is DETACHED — install.py only enqueues it
         // and returns within seconds, and the owed work surfaces through
         // the deferral ledger rows this step emits (kg_sync_*_pending),
         // whose remedy names the background seed log. The label says the
         // seed continues in the background; a duration promise would
         // describe the pre-detach block this step no longer performs.
-        ("7", "c") => {
-            "Seeding Weaviate KG (continues in the background)…".to_string()
-        }
+        ("7", "c") => "Seeding Weaviate KG (continues in the background)…".to_string(),
         ("7", "d") => "Running schema migrations…".to_string(),
         ("7", "e") => "Self-healing KG bindings…".to_string(),
         ("8", "") => "Deploying vct-hub binary…".to_string(),
@@ -156,4 +154,3 @@ pub(crate) fn chrono_iso_z() -> String {
         .unwrap_or(0);
     vct_launcher_core::time::iso_z_from_unix_secs(secs)
 }
-

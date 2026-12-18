@@ -108,7 +108,8 @@ def test_migrate_collections_env_absent_before_is_removed() -> None:
         assert rc == 0
 
         for k in _INJECTED_KEYS:
-            assert k not in os.environ, (
+            leaked = k in os.environ
+            assert not leaked, (
                 f"{k} leaked into os.environ after _cmd_migrate_collections "
                 f"(value={os.environ.get(k)!r})"
             )
@@ -137,7 +138,8 @@ def test_migrate_collections_env_restored_even_on_exception() -> None:
                 raise AssertionError("expected the dispatcher exception to propagate")
 
         for k in _INJECTED_KEYS:
-            assert k not in os.environ, f"{k} leaked after an exception"
+            leaked = k in os.environ
+            assert not leaked, f"{k} leaked after an exception"
     finally:
         _restore(outer_snap)
 
@@ -174,6 +176,7 @@ def test_migrate_collections_injects_values_for_the_synchronous_callee() -> None
         assert observed["DEVELOPMENT_COLLECTION"].startswith("LeakProbe")
         # ... but they are gone again afterward (scope reverted).
         for k in _INJECTED_KEYS:
-            assert k not in os.environ
+            leaked = k in os.environ
+            assert not leaked
     finally:
         _restore(outer_snap)

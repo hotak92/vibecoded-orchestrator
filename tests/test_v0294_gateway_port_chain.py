@@ -10,7 +10,7 @@ login-registered gateway could never come up on that machine, and if it had,
 the two sides would have disagreed about where it was.
 
 (The range has since moved to 11460-11468, clear of every port this codebase
-already reserves — 11439 legacy RL, 11440 code-embedding, 11442 and 11443 for
+already reserves — 11439 legacy RL, 11440 code-embedding, 11442 and 11450 for
 the two RL supervisors — so the digits in a field report from that day name
 the old range, not this one.)
 
@@ -632,7 +632,7 @@ class ReservedPortTests(unittest.TestCase):
     RESERVED = {
         11439: "RL_SERVER_URL — claude_mcp_servers/weaviate_mcp/server.py",
         11442: "ORCHESTRATOR_ROOT_RL_PORT — vct-hub/src/module_supervisor.rs",
-        11443: "GLOBAL_RL_PORT — vct-launcher-core/services/container_runtime.rs",
+        11450: "GLOBAL_RL_PORT — vct-launcher-core/services/container_runtime.rs",
     }
 
     def _reserved_ports(self) -> dict[int, str]:
@@ -664,7 +664,7 @@ class ReservedPortTests(unittest.TestCase):
                 / "module_supervisor.rs",
                 "ORCHESTRATOR_ROOT_RL_PORT",
             ),
-            11443: (
+            11450: (
                 REPO / "launcher" / "src-tauri" / "vct-launcher-core" / "src"
                 / "services" / "container_runtime.rs",
                 "GLOBAL_RL_PORT",

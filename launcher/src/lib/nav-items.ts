@@ -159,7 +159,7 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
           href: '/services',
           label: 'Services',
           advanced: true,
-          sub: 'Start/stop Weaviate, Ollama, code-embed',
+          sub: 'Start/stop Weaviate, local models, code-embed',
           match: (p) => p.startsWith('/services'),
         },
         {

@@ -19,6 +19,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'svelte/compiler';
 import { describe, expect, it } from 'vitest';
+import { CORE_SERVICES } from '$lib/api/service_endpoints';
+import { serviceFromSection, serviceNames, serviceSectionId } from '$lib/services/service-sections';
 
 type Node = Record<string, unknown>;
 
@@ -197,6 +199,63 @@ describe('Gateway upstream-wait wiring (v0.2.105)', () => {
     const props = members.map((m) => ((m.property as Node).name as string));
     expect(props).toContain('text');
     expect(props).toContain('tone');
+  });
+});
+
+describe('Services page per-service extras (v0.2.111 M2)', () => {
+  /** The literal `name === '<x>'` of the {#if} branch that renders `child`. */
+  function branchServiceFor(child: string): unknown {
+    const block = [...walk(PAGE.fragment)].find(
+      (n) => n.type === 'IfBlock' && component(n.consequent, child) !== undefined
+        && (n.test as Node | undefined)?.type === 'BinaryExpression'
+        && isIdent((n.test as Node).left, 'name'),
+    );
+    expect(block, `an {#if name === …} branch rendering <${child}>`).toBeDefined();
+    return ((block!.test as Node).right as Node).value;
+  }
+
+  it('renders the models card in a section the menu really has (a snapshot service name)', () => {
+    const names = serviceNames(null);
+    const svc = branchServiceFor('OllamaModelsCard');
+    expect(names).toContain(svc);
+    expect(svc).toBe(CORE_SERVICES[1]);
+    expect(serviceFromSection(serviceSectionId(String(svc)))).toBe(svc);
+  });
+});
+
+describe('Local models: backend and GPU verdict (v0.2.111 PN-6)', () => {
+  const SECTION_SRC = readFileSync(resolve(here, '../../lib/services/ServiceSection.svelte'), 'utf8');
+
+  it('the page reads the cached verdict through getLocalModelsGpuVerdict and hands it to the section', () => {
+    const get = calls((PAGE.instance as Node).content, 'getLocalModelsGpuVerdict');
+    expect(get.length).toBe(1);
+    // Read once on mount — the verdict is a cached file, never polled or probed here.
+    const refresh = (PAGE.instance as Node).content;
+    expect(calls(refresh, 'getServicesStatus').length).toBeGreaterThan(0);
+    const poller = [...walk(refresh)].filter(
+      (n) => n.type === 'CallExpression' && isIdent(n.callee, 'pollWhileActive'),
+    );
+    expect(poller.length).toBe(1);
+    expect(JSON.stringify(poller[0].arguments)).not.toContain('refreshGpuVerdict');
+    const section = component(PAGE.fragment, 'ServiceSection')!;
+    expect((section.attributes as Node[]).some((a) => a.name === 'gpuVerdict')).toBe(true);
+  });
+
+  it('the section renders backendLabel and gpuVerdictLine, for local models only', () => {
+    expect(calls(SECTION.fragment, 'backendLabel').length).toBe(1);
+    expect(calls(SECTION.fragment, 'gpuVerdictLine').length).toBe(1);
+    expect(SECTION_SRC).toMatch(/name === 'local_models' \? backendLabel\(svc\.endpoint\)/);
+    expect(SECTION_SRC).toMatch(/name === 'local_models' \? gpuVerdictLine\(gpuVerdict\)/);
+    // The whole row is conditional: no backend and no verdict = no row.
+    expect(renderedText(SECTION)).toContain('Backend and GPU');
+    expect(SECTION_SRC).toMatch(/\{#if backend \|\| gpu\}/);
+  });
+
+  it('the verdict pill takes its tone from the line (ok / warn / neutral-as-down)', () => {
+    expect(SECTION_SRC).toMatch(
+      /class="status \{gpu\.tone === 'ok' \? 'up' : gpu\.tone === 'warn' \? 'warn' : 'down'\}"/,
+    );
+    expect(SECTION_SRC).toMatch(/data-testid="local-models-gpu-verdict-\{gpu\.tone\}"/);
   });
 });
 

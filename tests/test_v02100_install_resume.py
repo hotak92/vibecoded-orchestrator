@@ -30,9 +30,9 @@ if str(REPO_ROOT) not in sys.path:
 
 import install  # noqa: E402
 from vco_lib import install_resume as ir  # noqa: E402
-from vco_lib import ollama_pull as op  # noqa: E402
+from vco_lib import local_models_ops as op  # noqa: E402
 from vco_lib.embedding_pull_plan import PullPlan  # noqa: E402
-from tests.test_v02100_ollama_pull import BASE, GEMMA, QWEN, FakeOllama  # noqa: E402
+from tests.test_v02100_local_models_ops import BASE, GEMMA, QWEN, FakeOllama  # noqa: E402
 
 V = sys.version_info
 PY = f"{V.major}.{V.minor}.{V.micro}"
@@ -451,7 +451,7 @@ def test_profile_replay_prints_verified_and_no_resume_redetects(monkeypatch):
     assert "verified, skipped" not in buf.getvalue()
 
 
-# ── step 7: /api/tags lists every planned model ─────────────────────────────
+# ── step 7: /v1/models lists every planned model as readable ──────────────
 
 
 def test_step_7_verified_skipped_when_every_model_is_present():
@@ -465,11 +465,11 @@ def test_step_7_verified_skipped_when_every_model_is_present():
     assert "verified, skipped (2 models present)" in buf.getvalue()
 
 
-def test_step_7_no_resume_pulls_even_present_models():
+def test_step_7_no_resume_reprovisions_even_present_models():
     fake = FakeOllama(present={QWEN, GEMMA})
     buf = io.StringIO()
     with redirect_stdout(buf):
         op.ensure_plan_step(PullPlan(embedding=(QWEN,), inference=(GEMMA,)),
                             {"ollama_url": BASE}, None, log_event=lambda *a, **k: None,
-                            resume=False, http=fake)
+                            resume=False, http=fake, provision=fake.provision)
     assert fake.pulled == [QWEN, GEMMA] and "verified, skipped" not in buf.getvalue()

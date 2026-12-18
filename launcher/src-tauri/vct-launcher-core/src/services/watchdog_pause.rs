@@ -50,13 +50,15 @@
 //! ## Safety
 //!
 //! `service` is always one of the compiled-in canonical service names
-//! ("weaviate" / "ollama" / "code_embed"); callers MUST validate before
+//! ("weaviate" / "local_models" / "code_embed"); callers MUST validate before
 //! reaching these functions so the marker name can never be an attacker-
 //! controlled path component. All operations are soft-fail: a stat/create/
 //! remove error is reported to the caller but never panics.
 
 use std::io;
 use std::path::PathBuf;
+
+use crate::services::service_endpoints::CoreService;
 
 /// Directory holding per-service pause markers:
 /// `<vct_root>/state/watchdog-paused/`.
@@ -66,11 +68,23 @@ pub fn pause_dir() -> PathBuf {
         .join("watchdog-paused")
 }
 
+/// The marker FILE name for `service`: [`CoreService::pause_marker_name`]
+/// for a core service key (`local_models` → `ollama`, the name kept from
+/// before v0.2.111), the name itself otherwise. Every writer and reader goes
+/// through here, so a marker written before the rename and one written after
+/// it are the same file.
+pub fn pause_marker_name(service: &str) -> &str {
+    match CoreService::from_name(service) {
+        Some(core) => core.pause_marker_name(),
+        None => service,
+    }
+}
+
 /// Path to the pause marker for `service`. Its mere EXISTENCE means
 /// "paused" — file content is ignored. `service` must be a validated
 /// canonical service name (a single safe path component).
 pub fn pause_marker_path(service: &str) -> PathBuf {
-    pause_dir().join(service)
+    pause_dir().join(pause_marker_name(service))
 }
 
 /// Is `service` currently paused (marker file present)?
@@ -89,7 +103,7 @@ pub fn is_service_paused(service: &str) -> bool {
 pub fn create_pause_marker(service: &str) -> io::Result<()> {
     let dir = pause_dir();
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(service);
+    let path = pause_marker_path(service);
     // `create_new` would error if it already exists; we want idempotent
     // "ensure present", so a plain create/truncate of an empty file is
     // fine — the content is never read.
@@ -157,6 +171,84 @@ mod tests {
         assert!(!is_service_paused("ollama"), "must be absent after remove");
         // Idempotent remove (absent → Ok).
         remove_pause_marker("ollama").expect("second remove is no-op");
+    }
+
+    /// The local model server's marker file keeps its pre-v0.2.111 name: a
+    /// marker a user left before the update still pauses it, and a stop
+    /// after the update writes the file every reader (Rust and the Python
+    /// `ollama_paused`) looks at. Names come from the shared fixture.
+    #[test]
+    #[serial]
+    fn every_service_key_maps_to_the_fixture_marker_file() {
+        let _root = temp_root();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/pause_marker_names.json");
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fixture).expect("fixture"))
+                .expect("json");
+        let markers = json["markers"].as_object().expect("markers");
+        assert_eq!(markers.len(), CoreService::ALL.len());
+        for service in CoreService::ALL {
+            let file = markers[service.name()].as_str().expect("marker name");
+            create_pause_marker(service.name()).expect("create");
+            assert!(
+                pause_dir().join(file).is_file(),
+                "{} wrote {file}",
+                service.name()
+            );
+            remove_pause_marker(service.name()).expect("remove");
+            assert!(!pause_dir().join(file).exists());
+            // A marker left on disk under that name pauses the service key.
+            std::fs::write(pause_dir().join(file), b"").unwrap();
+            assert!(
+                is_service_paused(service.name()),
+                "{} reads {file}",
+                service.name()
+            );
+            remove_pause_marker(service.name()).expect("remove");
+        }
+        assert!(
+            !pause_dir().join("local_models").exists(),
+            "no second marker name"
+        );
+    }
+
+    /// v0.2.111 P7: the Python writer (`vco_lib/watchdog_pause.py`) mirrors
+    /// this module; both are pinned to the same fixture — the path under the
+    /// vct root and the bytes a create leaves (an existing marker truncated).
+    #[test]
+    #[serial]
+    fn writer_matches_the_shared_parity_fixture() {
+        let _root = temp_root();
+        let text = include_str!("../../../../../tests/fixtures/watchdog_pause_parity.json");
+        let doc: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
+        let dir: Vec<&str> = doc["dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let content = doc["content"].as_str().unwrap();
+        let mut expected_dir = crate::paths::vct_root_dir();
+        for part in &dir {
+            expected_dir = expected_dir.join(part);
+        }
+        assert_eq!(pause_dir(), expected_dir);
+        for service in doc["services"].as_array().unwrap() {
+            let service = service.as_str().unwrap();
+            std::fs::create_dir_all(pause_dir()).unwrap();
+            std::fs::write(pause_marker_path(service), b"stale").unwrap();
+            create_pause_marker(service).expect("create marker");
+            assert_eq!(
+                pause_marker_path(service),
+                expected_dir.join(pause_marker_name(service))
+            );
+            assert_eq!(
+                std::fs::read_to_string(pause_marker_path(service)).unwrap(),
+                content
+            );
+            remove_pause_marker(service).unwrap();
+        }
     }
 
     #[test]

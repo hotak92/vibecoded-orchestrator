@@ -33,12 +33,12 @@ from __future__ import annotations
 
 import os
 import platform
-import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from vco_lib import code_embed_image as _cei
+from vco_lib import compose_env as _ce
 from vco_lib import compose_provider as _cp
 from vco_lib import compose_recovery as _cr
 from vco_lib import containers as _containers
@@ -206,7 +206,7 @@ def _ambiguity_check(plan: Step5Plan, hooks: Step5Hooks,
             detected=("Both nvidia-smi and rocm-smi report a live GPU, and both NVIDIA and AMD "
                       "ROCm compose overlay files exist. Cannot safely pick an overlay "
                       "automatically."),
-            why_deferred=("Picking the wrong overlay causes Ollama to silently run CPU-only. "
+            why_deferred=("Picking the wrong overlay causes the local model server to silently run CPU-only. "
                           "User must specify the GPU vendor."),
             command_to_apply=("# For NVIDIA:\nVCT_GPU_VENDOR=nvidia python install.py --gpu --update\n"
                               "# For AMD ROCm:\nVCT_GPU_VENDOR=amd python install.py --gpu --update"),
@@ -226,12 +226,16 @@ def _gpu_overlay_args(plan: Step5Plan, hooks: Step5Hooks,
     engine = provider.engine if provider else "unknown compose"
     if name is None:
         tried = ", ".join(_cp.overlay_candidates(provider, vendor))
+        if not tried:
+            print("  WARNING: AMD GPU found, but this host has neither /dev/kfd (ROCm) nor "
+                  "/dev/dri (Vulkan) to give a container — running CPU-only")
+            return []
         print(f"  WARNING: GPU overlay not found for {engine} (tried: {tried}), running CPU-only")
         return []
     if vendor == "nvidia" and plan.runtime == "podman":
         # Podman needs the nvidia-ctk CDI spec on the host for either provider.
         hooks.ensure_cdi()
-    label = "AMD ROCm" if vendor == "amd" else "NVIDIA"
+    label = ("AMD Vulkan" if ".vulkan." in name else "AMD ROCm") if vendor == "amd" else "NVIDIA"
     print(f"  GPU overlay: {label} ({engine}: {name})")
     return ["-f", str(plan.infra_dir / name), "--profile", "gpu"]
 
@@ -309,7 +313,6 @@ def _print_failure(result: _cr.UpResult, plan: Step5Plan, manual: str) -> None:
         if not h.healed:
             print(f"  Recovery not applied: {h.reason}")
     print("\n  Try starting manually:")
-    print(f"    cd {plan.infra_dir}")
     print(f"    {manual}")
     shown = result.final_failure or result.failure
     if shown is not None:
@@ -327,7 +330,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
     # Persist + export the compose-substitution keys (v0.2.54 gpu-audit C-4):
     # infrastructure/.env covers every later compose run; the env below THIS one.
     hooks.write_infra_env(plan.embed_config)
-    compose_env = {**os.environ, **hooks.compose_subst_env(plan.embed_config)}
+    compose_env = _ce.compose_process_env({**os.environ, **hooks.compose_subst_env(plan.embed_config)})
 
     project = _containers.compose_project_of(plan.compose_file)
     cmd = [*compose_cmd, "-f", str(plan.compose_file)]
@@ -352,17 +355,21 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         plan.build_services, plan.services_to_recreate, plan.recreate_for_rebuild,
         runtime=plan.runtime, deferral_report=plan.deferral_report, rerun=_rerun_cmd(plan),
         run=hooks.run, log_event=hooks.log_event)
+    # v0.2.111: the GPU overlays swap the local model server's image, so the
+    # pre-pull and its disk check read the image of the chain compose runs.
+    gpu_overlay = Path(gpu_args[1]).name if gpu_args else None
     drop_unpullable_recreates(
         plan.services_to_recreate, runtime=plan.runtime,
         root=plan.install_root or plan.infra_dir.parent, deferral_report=plan.deferral_report,
         rerun=_rerun_cmd(plan), run=hooks.run, timeout=compose_timeout_s(),
-        log_event=hooks.log_event)
+        log_event=hooks.log_event, gpu_overlay=gpu_overlay)
     # v0.2.106: the services it STARTS too — a rate-limited registry is then
     # answered by the Docker Hub mirror before compose up hits it.
     prepull_starts(
         [s for s in plan.services_to_start if s not in plan.services_to_recreate],
         runtime=plan.runtime, root=plan.install_root or plan.infra_dir.parent,
-        run=hooks.run, timeout=compose_timeout_s(), log_event=hooks.log_event)
+        run=hooks.run, timeout=compose_timeout_s(), log_event=hooks.log_event,
+        gpu_overlay=gpu_overlay)
 
     # The argv comes from the ONE builder (v0.2.97): `--no-deps` always,
     # `--build` only for a stale code_embed image, no bare `up -d` ever (I1).
@@ -379,7 +386,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         return NOTHING
     cmd.extend(up_args)
     # A printed command is shipped code: the exact argv, -f chain and -p included.
-    manual = shlex.join(cmd)
+    manual = _ce.manual_compose_command(cmd, cwd=plan.infra_dir)
     _describe_recreate(plan)
 
     timeout = compose_timeout_s()
@@ -388,13 +395,12 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         runtime=plan.runtime, provider=provider, run=hooks.run,
         compose_run=hooks.compose_run, heal_fn=hooks.heal or _cr.heal,
     )
-    for entry in _cr.deferral_entries(result, manual_cmd=f"cd {plan.infra_dir} && {manual}"):
+    for entry in _cr.deferral_entries(result, manual_cmd=manual):
         if plan.deferral_report is not None:
             plan.deferral_report.add_entry(entry)
     if result.timed_out:
         print(f"  FAIL (timed out after {timeout // 60} min)")
         print("  Container daemon may be hung. Try manually:")
-        print(f"    cd {plan.infra_dir}")
         print(f"    {manual}")
         print("  Or bump the timeout: VCT_INSTALL_DOCKER_TIMEOUT=1800 python install.py ...")
         hooks.log_event("5/10", "error", f"compose up timed out after {timeout // 60} min",
@@ -402,7 +408,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         if plan.deferral_report is not None:
             plan.deferral_report.add_entry(_hard_stop_entry(
                 124, f"compose up timed out after {timeout // 60} min (daemon hung?)",
-                f"cd {plan.infra_dir} && {manual}", _rerun_cmd(plan)))
+                manual, _rerun_cmd(plan)))
         return FAIL
     if result.ok:
         if result.build_dropped:
@@ -421,7 +427,8 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
 
     # W1R-10: "Try starting manually" names the LAST argv (after a rejected
     # `--build` was dropped); the rebuild hint keeps the original on purpose.
-    manual_last = shlex.join(result.argv) if getattr(result, "argv", None) else manual
+    manual_last = (_ce.manual_compose_command(result.argv, cwd=plan.infra_dir)
+                  if getattr(result, "argv", None) else manual)
     _print_failure(result, plan, manual_last)
     first = result.failure
     hooks.log_event(
@@ -437,7 +444,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
         args=plan.args, detected=plan.detected, has_gpu=plan.has_gpu,
         deferral_report=plan.deferral_report, exit_code=result.returncode or 1,
         stderr=result.first_stderr or result.stderr,
-        manual_cmd=f"cd {plan.infra_dir} && {manual_last}",
+        manual_cmd=manual_last,
         log_event=hooks.log_event, install_root=plan.install_root,
         persist_on_hard_stop=plan.guard_rows,
     ):
@@ -447,7 +454,7 @@ def compose_up_step(plan: Step5Plan, hooks: Step5Hooks) -> str:
     if plan.deferral_report is not None:
         plan.deferral_report.add_entry(_hard_stop_entry(
             result.returncode or 1, result.first_stderr or result.stderr,
-            f"cd {plan.infra_dir} && {manual_last}", _rerun_cmd(plan)))
+            manual_last, _rerun_cmd(plan)))
     return FAIL
 
 

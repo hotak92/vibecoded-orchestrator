@@ -114,8 +114,7 @@ pub fn migrate_collections_key(project_id: &str) -> String {
 }
 
 /// The set of claims currently held.
-static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// RAII handle for a claim. Dropping it releases the claim — including on an
 /// early `?` return or a panic unwind, which is why a claim cannot leak and
@@ -154,7 +153,10 @@ pub fn try_begin(key: impl Into<String>) -> Option<SingleFlightGuard> {
         return None;
     }
     set.insert(key.clone());
-    Some(SingleFlightGuard { key, _index_exclusion: None })
+    Some(SingleFlightGuard {
+        key,
+        _index_exclusion: None,
+    })
 }
 
 /// True when `key` is currently claimed.
@@ -166,10 +168,7 @@ pub fn try_begin(key: impl Into<String>) -> Option<SingleFlightGuard> {
 /// "may I proceed".
 #[cfg(test)]
 fn is_in_flight(key: &str) -> bool {
-    IN_FLIGHT
-        .lock()
-        .map(|s| s.contains(key))
-        .unwrap_or(false)
+    IN_FLIGHT.lock().map(|s| s.contains(key)).unwrap_or(false)
 }
 
 /// The refusal a caller surfaces when the claim fails. One phrasing for every
@@ -260,9 +259,11 @@ pub fn begin_orchestrator_update_or_refuse(
 ) -> Result<SingleFlightGuard, String> {
     let mut claim = begin_or_refuse(OP_UPDATE_ORCHESTRATOR_CLONE)?;
     // On refusal `claim` drops here, releasing the key again.
-    claim._index_exclusion = Some(crate::commands::embed_admission::begin_orchestrator_update_exclusion(
-        purpose.start_action(),
-    )?);
+    claim._index_exclusion = Some(
+        crate::commands::embed_admission::begin_orchestrator_update_exclusion(
+            purpose.start_action(),
+        )?,
+    );
     Ok(claim)
 }
 
@@ -317,8 +318,17 @@ enum ExistingLock {
     Live(u32),
 }
 
-fn classify_existing_lock(content: &str, own_pid: u32, is_alive: &dyn Fn(u32) -> bool) -> ExistingLock {
-    let Some(first) = content.lines().next().map(str::trim).filter(|l| !l.is_empty()) else {
+fn classify_existing_lock(
+    content: &str,
+    own_pid: u32,
+    is_alive: &dyn Fn(u32) -> bool,
+) -> ExistingLock {
+    let Some(first) = content
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    else {
         return ExistingLock::Empty;
     };
     match first.parse::<u32>() {
@@ -358,15 +368,19 @@ pub fn acquire_update_lock_at(
     }
     // Two attempts: the second is only ever reached after a reap.
     for _ in 0..2 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
             Ok(mut file) => {
                 // Line 3 (v0.2.102 W6-Z3): the holder's process start token
                 // — `vco_lib/update_lock.py::decide` compares it to tell a
                 // reused pid from the claimant without a wall-clock rule.
                 // Empty when it cannot be read: the reader then falls back to
                 // the two-line (time) rule. MUST MATCH the Python parser.
-                let token = vct_launcher_core::process::process_start_token(own_pid)
-                    .unwrap_or_default();
+                let token =
+                    vct_launcher_core::process::process_start_token(own_pid).unwrap_or_default();
                 let body = format!(
                     "{}\n{}\n{}\n",
                     own_pid,
@@ -487,9 +501,12 @@ mod tests {
             let _t = bundle_engine_turn(&a_path).await;
         });
         // A different project is never held up by `a`.
-        tokio::time::timeout(std::time::Duration::from_secs(5), bundle_engine_turn(b.path()))
-            .await
-            .expect("another folder must not wait");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            bundle_engine_turn(b.path()),
+        )
+        .await
+        .expect("another folder must not wait");
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(!waiter.is_finished(), "same folder must wait for the turn");
         drop(held);
@@ -579,15 +596,24 @@ mod tests {
 
         let refused = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate)
             .expect_err("a new update must wait for the index job");
-        assert!(refused.contains("code-graph / knowledge-graph job(s)"), "{refused}");
+        assert!(
+            refused.contains("code-graph / knowledge-graph job(s)"),
+            "{refused}"
+        );
         assert!(refused.contains("when they finish"), "{refused}");
-        assert!(!is_in_flight(OP_UPDATE_ORCHESTRATOR_CLONE), "a refusal releases the key");
+        assert!(
+            !is_in_flight(OP_UPDATE_ORCHESTRATOR_CLONE),
+            "a refusal releases the key"
+        );
 
         let cont = begin_orchestrator_update_or_refuse(OrchestratorClaim::Continue)
             .expect("continuing / aborting a halted update is never refused for index work");
         let waiting = tokio::spawn(crate::commands::embed_admission::enter_index_job());
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!waiting.is_finished(), "a job that has not entered waits for the update");
+        assert!(
+            !waiting.is_finished(),
+            "a job that has not entered waits for the update"
+        );
         drop(job);
         drop(cont);
         let late = tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
@@ -635,7 +661,11 @@ mod tests {
         std::fs::write(&path, "4242\n1700000000\n").unwrap();
         let dead = |_pid: u32| false;
         let guard = acquire_update_lock_at(&path, 777, &dead).expect("dead holder is reaped");
-        assert_eq!(lock_holder_pid(&path), Some(777), "the file now names the new holder");
+        assert_eq!(
+            lock_holder_pid(&path),
+            Some(777),
+            "the file now names the new holder"
+        );
         drop(guard);
         assert!(!path.exists(), "dropping the guard releases the claim");
     }
@@ -652,9 +682,19 @@ mod tests {
 
         let err = acquire_update_lock_at(&path, 777, &alive_4242)
             .expect_err("a second process must be refused while the first is alive");
-        assert!(err.contains("pid 4242"), "the refusal names the holder: {err}");
-        assert!(err.contains(&path.display().to_string()), "and the file: {err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "holder's claim untouched");
+        assert!(
+            err.contains("pid 4242"),
+            "the refusal names the holder: {err}"
+        );
+        assert!(
+            err.contains(&path.display().to_string()),
+            "and the file: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "holder's claim untouched"
+        );
 
         drop(first);
         let again = acquire_update_lock_at(&path, 777, &alive_4242)
@@ -681,12 +721,21 @@ mod tests {
         assert_eq!(lines[2], token);
         #[cfg(target_os = "linux")]
         assert!(
-            token.strip_prefix("proc:").is_some_and(|t| t.parse::<u64>().is_ok()),
+            token
+                .strip_prefix("proc:")
+                .is_some_and(|t| t.parse::<u64>().is_ok()),
             "{token}"
         );
         #[cfg(not(target_os = "linux"))]
-        assert!(token.starts_with("wall:") && token.ends_with(".000"), "{token}");
-        assert_eq!(lock_holder_pid(&path), Some(me), "the reaper still reads line 1");
+        assert!(
+            token.starts_with("wall:") && token.ends_with(".000"),
+            "{token}"
+        );
+        assert_eq!(
+            lock_holder_pid(&path),
+            Some(me),
+            "the reaper still reads line 1"
+        );
         drop(g);
     }
 
@@ -698,7 +747,10 @@ mod tests {
         std::fs::write(&path, "not-a-pid\n").unwrap();
         let err = acquire_update_lock_at(&path, 777, &|_| false).expect_err("malformed refuses");
         assert!(err.contains("not-a-pid"), "{err}");
-        assert!(path.exists(), "a claim we cannot interpret is never deleted");
+        assert!(
+            path.exists(),
+            "a claim we cannot interpret is never deleted"
+        );
     }
 
     /// Our own pid in the file is a leftover of this process (the in-process
@@ -744,7 +796,10 @@ mod tests {
         let a = migrate_collections_key("proj-a");
         let b = migrate_collections_key("proj-b");
         assert_ne!(a, b);
-        assert_ne!(migrate_collections_key(OP_UPDATE_ALL_PROJECTS), OP_UPDATE_ALL_PROJECTS);
+        assert_ne!(
+            migrate_collections_key(OP_UPDATE_ALL_PROJECTS),
+            OP_UPDATE_ALL_PROJECTS
+        );
 
         let _held_a = try_begin(a.clone()).expect("first claim for A");
         assert!(try_begin(a.clone()).is_none(), "second claim for A refused");

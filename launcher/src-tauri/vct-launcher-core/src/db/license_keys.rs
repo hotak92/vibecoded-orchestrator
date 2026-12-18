@@ -397,9 +397,16 @@ mod tests {
     #[test]
     fn upsert_and_get_round_trip() {
         let db = Db::open_in_memory().expect("in-memory");
-        db.upsert_license_key("vct-rl-reranker", "vct_pro_abc", "license_key__vct-rl-reranker")
-            .expect("upsert");
-        let row = db.get_license_key("vct-rl-reranker").expect("get").expect("row");
+        db.upsert_license_key(
+            "vct-rl-reranker",
+            "vct_pro_abc",
+            "license_key__vct-rl-reranker",
+        )
+        .expect("upsert");
+        let row = db
+            .get_license_key("vct-rl-reranker")
+            .expect("get")
+            .expect("row");
         assert_eq!(row.module_id, "vct-rl-reranker");
         assert_eq!(row.key_prefix, "vct_pro_abc");
         assert_eq!(row.keychain_username, "license_key__vct-rl-reranker");
@@ -420,10 +427,19 @@ mod tests {
         db.upsert_license_key("vct-mao", "BBB", "license_key__vct-mao")
             .expect("upsert B");
         // B starts fresh; A's tier survives.
-        let a = db.get_license_key("vct-rl-reranker").expect("get A").expect("A row");
-        let b = db.get_license_key("vct-mao").expect("get B").expect("B row");
+        let a = db
+            .get_license_key("vct-rl-reranker")
+            .expect("get A")
+            .expect("A row");
+        let b = db
+            .get_license_key("vct-mao")
+            .expect("get B")
+            .expect("B row");
         assert_eq!(a.tier.as_deref(), Some("pro"));
-        assert!(b.tier.is_none(), "module B must start without an inherited tier");
+        assert!(
+            b.tier.is_none(),
+            "module B must start without an inherited tier"
+        );
         assert_eq!(b.key_prefix, "BBB");
     }
 
@@ -439,9 +455,15 @@ mod tests {
         // Rotate: new prefix, same module.
         db.upsert_license_key("vct-rl-reranker", "NEW", "license_key__vct-rl-reranker")
             .expect("rotate");
-        let row = db.get_license_key("vct-rl-reranker").expect("get").expect("row");
+        let row = db
+            .get_license_key("vct-rl-reranker")
+            .expect("get")
+            .expect("row");
         assert_eq!(row.key_prefix, "NEW");
-        assert!(row.tier.is_none(), "rotated key must re-validate before claiming a tier");
+        assert!(
+            row.tier.is_none(),
+            "rotated key must re-validate before claiming a tier"
+        );
     }
 
     #[test]
@@ -453,11 +475,17 @@ mod tests {
             .expect("audit");
         let removed = db.delete_license_key("vct-rl-reranker").expect("delete");
         assert!(removed);
-        assert!(db.get_license_key("vct-rl-reranker").expect("get").is_none());
+        assert!(db
+            .get_license_key("vct-rl-reranker")
+            .expect("get")
+            .is_none());
         let history = db
             .recent_license_key_validations("vct-rl-reranker", 10)
             .expect("recent");
-        assert!(history.is_empty(), "validation history must be dropped with the row");
+        assert!(
+            history.is_empty(),
+            "validation history must be dropped with the row"
+        );
     }
 
     #[test]
@@ -493,7 +521,8 @@ mod tests {
             // Spread the validated_at timestamps so DESC ordering is unambiguous.
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        db.trim_license_key_validations("vct-rl-reranker", 3).expect("trim");
+        db.trim_license_key_validations("vct-rl-reranker", 3)
+            .expect("trim");
         let rows = db
             .recent_license_key_validations("vct-rl-reranker", 10)
             .expect("recent");

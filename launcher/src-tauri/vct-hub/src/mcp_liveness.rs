@@ -46,8 +46,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use vct_launcher_core::process::{
-    pid_is_alive, process_cmdline, process_start_token, start_token_verdict,
-    terminate_verified, StartTokenVerdict,
+    pid_is_alive, process_cmdline, process_start_token, start_token_verdict, terminate_verified,
+    StartTokenVerdict,
 };
 
 /// The stale bound and the heartbeat location live in ONE home shared with
@@ -113,10 +113,7 @@ pub enum Verdict {
 /// Does any argument name the server script? Separators are normalised, so
 /// a Windows `C:\..\weaviate_mcp\server.py` matches `weaviate_mcp/server.py`.
 pub fn cmdline_has_marker(args: &[String], marker: &str) -> bool {
-    !marker.is_empty()
-        && args
-            .iter()
-            .any(|a| a.replace('\\', "/").ends_with(marker))
+    !marker.is_empty() && args.iter().any(|a| a.replace('\\', "/").ends_with(marker))
 }
 
 /// Identity from the two reads (pure). A cmdline that does not name the
@@ -232,7 +229,11 @@ pub fn sweep(
             Identity::Unknown
         };
         let prior = suspects.get(&path).filter(|s| s.mtime == mtime).copied();
-        let suspected_for = prior.map(|s| now.duration_since(s.since).map(|d| d.as_secs()).unwrap_or(0));
+        let suspected_for = prior.map(|s| {
+            now.duration_since(s.since)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        });
         match decide(alive, identity, age_secs, suspected_for) {
             Verdict::Leave => {
                 suspects.remove(&path);
@@ -263,7 +264,11 @@ pub fn sweep(
                     record.pid,
                     age_secs,
                     up,
-                    if gone { "" } else { "; still present after the hard kill" }
+                    if gone {
+                        ""
+                    } else {
+                        "; still present after the hard kill"
+                    }
                 );
                 let _ = std::fs::remove_file(&path);
                 ended += 1;
@@ -315,13 +320,22 @@ mod tests {
 
     #[test]
     fn stale_and_matching_for_the_confirm_window_is_terminated() {
-        assert_eq!(decide(true, Identity::Same, STALE_SECS, Some(CONFIRM_SECS)), Verdict::Terminate);
-        assert_eq!(decide(true, Identity::Same, STALE_SECS, Some(CONFIRM_SECS * 40)), Verdict::Terminate);
+        assert_eq!(
+            decide(true, Identity::Same, STALE_SECS, Some(CONFIRM_SECS)),
+            Verdict::Terminate
+        );
+        assert_eq!(
+            decide(true, Identity::Same, STALE_SECS, Some(CONFIRM_SECS * 40)),
+            Verdict::Terminate
+        );
     }
 
     #[test]
     fn stale_for_the_first_time_is_only_suspected() {
-        assert_eq!(decide(true, Identity::Same, STALE_SECS + 9_999, None), Verdict::Suspect);
+        assert_eq!(
+            decide(true, Identity::Same, STALE_SECS + 9_999, None),
+            Verdict::Suspect
+        );
     }
 
     #[test]
@@ -329,7 +343,10 @@ mod tests {
         // Wave-2 check L-5: a 5 s watchdog interval reaches its second (and
         // tenth) tick long before a resumed server's next 30 s beat.
         for secs in [0, 5, 10, 20, 30, CONFIRM_SECS - 1] {
-            assert_eq!(decide(true, Identity::Same, STALE_SECS * 100, Some(secs)), Verdict::Suspect);
+            assert_eq!(
+                decide(true, Identity::Same, STALE_SECS * 100, Some(secs)),
+                Verdict::Suspect
+            );
         }
     }
 
@@ -341,24 +358,39 @@ mod tests {
 
     #[test]
     fn a_fresh_heartbeat_is_left_alone() {
-        assert_eq!(decide(true, Identity::Same, STALE_SECS - 1, Some(CONFIRM_SECS)), Verdict::Leave);
+        assert_eq!(
+            decide(true, Identity::Same, STALE_SECS - 1, Some(CONFIRM_SECS)),
+            Verdict::Leave
+        );
         assert_eq!(decide(true, Identity::Same, 0, None), Verdict::Leave);
     }
 
     #[test]
     fn a_reused_pid_loses_its_record_and_is_never_signalled() {
-        assert_eq!(decide(true, Identity::Reused, STALE_SECS * 10, Some(CONFIRM_SECS)), Verdict::DeleteRecord);
+        assert_eq!(
+            decide(true, Identity::Reused, STALE_SECS * 10, Some(CONFIRM_SECS)),
+            Verdict::DeleteRecord
+        );
     }
 
     #[test]
     fn an_identity_that_cannot_be_told_is_left_alone() {
-        assert_eq!(decide(true, Identity::Unknown, STALE_SECS * 10, Some(CONFIRM_SECS)), Verdict::Leave);
+        assert_eq!(
+            decide(true, Identity::Unknown, STALE_SECS * 10, Some(CONFIRM_SECS)),
+            Verdict::Leave
+        );
     }
 
     #[test]
     fn a_gone_process_loses_its_record() {
-        assert_eq!(decide(false, Identity::Unknown, 0, None), Verdict::DeleteRecord);
-        assert_eq!(decide(false, Identity::Same, STALE_SECS, Some(CONFIRM_SECS)), Verdict::DeleteRecord);
+        assert_eq!(
+            decide(false, Identity::Unknown, 0, None),
+            Verdict::DeleteRecord
+        );
+        assert_eq!(
+            decide(false, Identity::Same, STALE_SECS, Some(CONFIRM_SECS)),
+            Verdict::DeleteRecord
+        );
     }
 
     // ── identity_of ──
@@ -366,19 +398,34 @@ mod tests {
     #[test]
     fn identity_needs_token_and_cmdline_to_match() {
         let r = rec(42, Some("proc:7"));
-        let cmd = args(&["/v/bin/python", "/x/claude_mcp_servers/weaviate_mcp/server.py"]);
+        let cmd = args(&[
+            "/v/bin/python",
+            "/x/claude_mcp_servers/weaviate_mcp/server.py",
+        ]);
         assert_eq!(identity_of(&r, Some("proc:7"), Some(&cmd)), Identity::Same);
-        assert_eq!(identity_of(&r, Some("proc:8"), Some(&cmd)), Identity::Reused);
+        assert_eq!(
+            identity_of(&r, Some("proc:8"), Some(&cmd)),
+            Identity::Reused
+        );
         let other = args(&["/usr/bin/sleep", "100"]);
-        assert_eq!(identity_of(&r, Some("proc:7"), Some(&other)), Identity::Reused);
+        assert_eq!(
+            identity_of(&r, Some("proc:7"), Some(&other)),
+            Identity::Reused
+        );
         assert_eq!(identity_of(&r, Some("proc:7"), None), Identity::Unknown);
         assert_eq!(identity_of(&r, None, Some(&cmd)), Identity::Unknown);
-        assert_eq!(identity_of(&rec(42, None), Some("proc:7"), Some(&cmd)), Identity::Unknown);
+        assert_eq!(
+            identity_of(&rec(42, None), Some("proc:7"), Some(&cmd)),
+            Identity::Unknown
+        );
     }
 
     #[test]
     fn a_windows_cmdline_matches_the_slash_marker() {
-        let cmd = args(&[r"C:\p\.venv\Scripts\python.exe", r"C:\p\claude_mcp_servers\weaviate_mcp\server.py"]);
+        let cmd = args(&[
+            r"C:\p\.venv\Scripts\python.exe",
+            r"C:\p\claude_mcp_servers\weaviate_mcp\server.py",
+        ]);
         assert!(cmdline_has_marker(&cmd, "weaviate_mcp/server.py"));
         assert!(!cmdline_has_marker(&cmd, ""));
     }
@@ -436,15 +483,31 @@ mod tests {
         let later = SystemTime::now() + Duration::from_secs(STALE_SECS + 60);
         let os = fake(true, "proc:9", SERVER);
         let mut s = Suspects::new();
-        assert_eq!(sweep(d.path(), &mut s, later, &os), 0, "first stale tick: suspect only");
+        assert_eq!(
+            sweep(d.path(), &mut s, later, &os),
+            0,
+            "first stale tick: suspect only"
+        );
         assert!(p.exists() && os.killed.borrow().is_empty());
         // 5 s ticks (the interval floor): many ticks, still inside the window.
         for k in 1..(CONFIRM_SECS / 5) {
             let t = later + Duration::from_secs(5 * k);
-            assert_eq!(sweep(d.path(), &mut s, t, &os), 0, "tick {k} is inside the window");
+            assert_eq!(
+                sweep(d.path(), &mut s, t, &os),
+                0,
+                "tick {k} is inside the window"
+            );
         }
         assert!(p.exists() && os.killed.borrow().is_empty());
-        assert_eq!(sweep(d.path(), &mut s, later + Duration::from_secs(CONFIRM_SECS), &os), 1);
+        assert_eq!(
+            sweep(
+                d.path(),
+                &mut s,
+                later + Duration::from_secs(CONFIRM_SECS),
+                &os
+            ),
+            1
+        );
         assert_eq!(*os.killed.borrow(), vec![4242]);
         assert!(!p.exists(), "record removed after the kill");
     }
@@ -485,7 +548,12 @@ mod tests {
         let os = fake(true, "proc:10", SERVER);
         let mut s = Suspects::new();
         sweep(d.path(), &mut s, later, &os);
-        sweep(d.path(), &mut s, later + Duration::from_secs(CONFIRM_SECS), &os);
+        sweep(
+            d.path(),
+            &mut s,
+            later + Duration::from_secs(CONFIRM_SECS),
+            &os,
+        );
         assert!(!p.exists() && os.killed.borrow().is_empty());
         let p2 = write(d.path(), 4246, "proc:9");
         let stranger = fake(true, "proc:9", &["/usr/bin/sleep", "60"]);
@@ -508,10 +576,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = write(d.path(), 4248, "proc:9");
         let later = SystemTime::now() + Duration::from_secs(STALE_SECS + 60);
-        let os = Fake { alive: true, token: Some("proc:9".into()), cmd: None, killed: RefCell::new(vec![]) };
+        let os = Fake {
+            alive: true,
+            token: Some("proc:9".into()),
+            cmd: None,
+            killed: RefCell::new(vec![]),
+        };
         let mut s = Suspects::new();
         sweep(d.path(), &mut s, later, &os);
-        sweep(d.path(), &mut s, later + Duration::from_secs(CONFIRM_SECS), &os);
+        sweep(
+            d.path(),
+            &mut s,
+            later + Duration::from_secs(CONFIRM_SECS),
+            &os,
+        );
         assert!(p.exists() && os.killed.borrow().is_empty());
     }
 
@@ -519,6 +597,14 @@ mod tests {
     fn sweep_without_the_directory_is_a_no_op() {
         let mut s = Suspects::new();
         let os = fake(true, "proc:9", SERVER);
-        assert_eq!(sweep(Path::new("/nonexistent/vct/run/mcp"), &mut s, SystemTime::now(), &os), 0);
+        assert_eq!(
+            sweep(
+                Path::new("/nonexistent/vct/run/mcp"),
+                &mut s,
+                SystemTime::now(),
+                &os
+            ),
+            0
+        );
     }
 }

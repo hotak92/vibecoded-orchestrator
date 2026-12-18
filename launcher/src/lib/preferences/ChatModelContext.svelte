@@ -15,8 +15,8 @@
    * smaller by 5x. That is the whole reason this is a table.
    *
    * NOT the embedding-model token limits (`MODEL_TOKEN_LIMITS` in
-   * weaviate_mcp/chunking.py): those cover EMBEDDING models, set Ollama's
-   * num_ctx for the chunker, and match partially on purpose.
+   * weaviate_mcp/chunking.py): those cover EMBEDDING models, set the local
+   * model server's window for the chunker, and match partially on purpose.
    *
    * The pane keeps its logic in `$lib/api/chat_model_context` (validation +
    * the invoke wrappers) so the rules are unit-tested; this file is markup,

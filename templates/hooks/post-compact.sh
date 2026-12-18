@@ -37,6 +37,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # implementation for all four context hooks; see _lib/session-id.sh.
 # shellcheck source=_lib/session-id.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/session-id.sh" ] && . "$SCRIPT_DIR/_lib/session-id.sh"
+# One escaper for the compaction JSONL row. A missing helper skips that row,
+# never the state resets above or the notification below.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/json-escape.sh" ] && . "$SCRIPT_DIR/_lib/json-escape.sh"
 
 PAYLOAD=$(cat)
 # `trigger` is a label only (logged + shown in the notification) and never
@@ -79,6 +83,21 @@ fi
 if command -v vco_hook_agent_key >/dev/null 2>&1; then
     SESSION_ID=$(vco_hook_agent_key "$PAYLOAD")
 fi
+
+# A missing helper above is a BROKEN INSTALL: the hook still does what it can
+# and exits 0, but says so through the shared missing-helper path
+# (_lib/emit-context.sh vco_report_missing_hook_lib: stderr, once per session
+# per file), never by skipping in silence. MUST MATCH post-compact.ps1.
+# shellcheck source=_lib/emit-context.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/emit-context.sh" ] && . "$SCRIPT_DIR/_lib/emit-context.sh"
+for _pc_lib in session-id.sh json-escape.sh metrics-dir.sh; do
+    [ -f "$SCRIPT_DIR/_lib/$_pc_lib" ] && continue
+    if command -v vco_report_missing_hook_lib >/dev/null 2>&1; then
+        vco_report_missing_hook_lib "$SCRIPT_DIR" "$PROJECT_DIR" "$SESSION_ID" "$_pc_lib"
+    else
+        printf '[VCO broken install] .claude/hooks/_lib/%s is MISSING (and so is _lib/emit-context.sh); post-compact skipped what needs it. Update this project'"'"'s bundle.\n' "$_pc_lib" >&2
+    fi
+done
 
 # Wipe the KG/codegraph injection dedup state for this session — the LLM
 # just lost the context that included those previously-injected nodes, so
@@ -185,8 +204,11 @@ if [ -f "$_PC_LIB" ]; then
     # shellcheck source=_lib/metrics-dir.sh disable=SC1091
     . "$_PC_LIB"
     LOG_DIR="$(vco_metrics_dir 2>/dev/null || printf '')"
-    if [ -n "$LOG_DIR" ]; then
-        echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"project\":\"$PROJECT_NAME\",\"trigger\":\"$TRIGGER\"}" >> "$LOG_DIR/compactions.jsonl"
+    if [ -n "$LOG_DIR" ] && command -v vco_json_escape >/dev/null 2>&1; then
+        printf '{"timestamp":"%s","project":"%s","trigger":"%s"}\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "$(vco_json_escape "$PROJECT_NAME")" \
+            "$(vco_json_escape "$TRIGGER")" >> "$LOG_DIR/compactions.jsonl"
     fi
 fi
 

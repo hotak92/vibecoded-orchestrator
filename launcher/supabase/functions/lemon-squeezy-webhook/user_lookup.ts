@@ -17,7 +17,7 @@
 // ---------------------------------------------------
 // - @supabase/supabase-js@2's admin `listUsers()` has NO server-side email
 //   filter parameter, so we cannot push the predicate to GoTrue.
-// - The `profiles` table (20260418_profiles_schema.sql) has NO email column
+// - The `profiles` table (20260418020000_profiles_schema.sql) has NO email column
 //   (`profiles.id` = auth.users(id), plus name/apps/tier only), so we cannot
 //   look the user up by email via PostgREST either.
 //

@@ -50,8 +50,8 @@ SPECS = {
     "weaviate": {"container": "vco_weaviate", "dest": "/var/lib/weaviate", "http": "8080",
                  "port_key": "WEAVIATE_PORT", "port": 8081, "grpc_key": "WEAVIATE_GRPC_PORT",
                  "grpc": 50052, "volume_key": "weaviate_data", "volume": "vco_weaviate_data"},
-    "ollama": {"container": "vco_ollama", "dest": "/root/.ollama", "http": "11434",
-               "port_key": "OLLAMA_PORT", "port": 11435, "volume_key": "ollama_data",
+    "local_models": {"container": "vco_local_models", "dest": "/root/.ollama", "http": "11434",
+               "port_key": "LOCAL_MODELS_PORT", "port": 11435, "volume_key": "ollama_data",
                "volume": "vco_ollama_data"},
 }
 
@@ -189,8 +189,13 @@ class ServiceWorld:
                 return {}
             if path == "/v1/schema":
                 return {"classes": [{"class": c} for c in self.visible_classes]}
-        if self.service == "ollama" and path == "/api/tags":
-            return {"models": [{"name": m} for m in self.visible_models]}
+        if self.service == "local_models" and path == "/v1/models":
+            # v0.2.111: the local model server's router listing — a model it
+            # can read carries its context_length.
+            from vco_lib.local_model_server.registry import served_name
+
+            return {"data": [{"id": served_name(m), "owned_by": "llamacpp", "context_length": 8192}
+                             for m in self.visible_models]}
         return None
 
     def tcp_open(self, _host: str, port: int, _timeout: float) -> bool:
@@ -347,11 +352,20 @@ class OllamaMoveTests(_Base):
 
     def world(self, **kw) -> ServiceWorld:
         kw.setdefault("mount", {"kind": "bind", "source": str(self.models)})
-        return ServiceWorld(self.tmp, "ollama", **kw)
+        return ServiceWorld(self.tmp, "local_models", **kw)
+
+    def test_native_local_models_are_never_recreated_by_the_container_move(self):
+        w = self.world()
+        native = _row("local_models", backend="native", port=11500)
+        with self.assertRaisesRegex(ValueError, "container-backed"):
+            self.migrate(w, native)
+        self.assertEqual(w.all_argv, [])
+        self.assertEqual(self.committed, [])
+        self.assertEqual((w.port, w.mount["source"]), (11435, str(self.models)))
 
     def test_moves_to_the_new_port_on_the_same_bind(self):
         w = self.world()
-        result = self.migrate(w, _row("ollama", port=11500))
+        result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual((w.port, w.mount), (11500, {"kind": "bind", "source": str(self.models)}))
         self.assertEqual(w.env_keys()["VCT_OLLAMA_DATA_SOURCE"], str(self.models))
@@ -363,14 +377,14 @@ class OllamaMoveTests(_Base):
         model list is not the pre-move set fails and rolls back."""
         w = self.world()
         w.lose_models_once = True
-        result = self.migrate(w, _row("ollama", port=11500))
+        result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "failed", result.reason)
         self.assertIn("model list changed", result.reason)
         self.assertIn("qwen3-embedding:0.6b", result.reason)
         ups = w.ups()
         self.assertEqual(len(ups), 2, ups)
         self.assertIn("--force-recreate", ups[1])  # the port moved: come back to it
-        self.assertEqual(w.env_keys()["OLLAMA_PORT"], "11435")
+        self.assertEqual(w.env_keys()["LOCAL_MODELS_PORT"], "11435")
         self.assertEqual(w.port, 11435)
         self.assertEqual(w.visible_models, ["qwen3-embedding:0.6b"])  # the rollback restored them
         self.assertFalse([r for r in self.committed if r.port == 11500])
@@ -378,7 +392,7 @@ class OllamaMoveTests(_Base):
     def test_an_unreadable_model_list_refuses_before_stopping(self):
         w = self.world()
         w.fetch_json = lambda url, t: None  # type: ignore[method-assign]
-        result = self.migrate(w, _row("ollama", port=11500))
+        result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "refused")
         self.assertIn("model list", result.reason)
         self.assertEqual((w.ups(), w.stops()), ([], []))
@@ -386,13 +400,13 @@ class OllamaMoveTests(_Base):
     def test_a_post_check_mount_mismatch_rolls_back_on_the_restored_env(self):
         w = self.world()
         w.up_mount_once = {"kind": "volume", "source": "vco_ollama_data"}  # the EMPTY default
-        result = self.migrate(w, _row("ollama", port=11500))
+        result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "failed", result.reason)
         self.assertIn("mounts", result.reason)
         ups = w.ups()
         self.assertEqual(len(ups), 2, ups)
         self.assertIn("--force-recreate", ups[1])
-        self.assertEqual(w.env_keys()["OLLAMA_PORT"], "11435")
+        self.assertEqual(w.env_keys()["LOCAL_MODELS_PORT"], "11435")
         self.assertEqual((w.port, w.mount), (11435, {"kind": "bind", "source": str(self.models)}))
         self.assertFalse([r for r in self.committed if r.port == 11500])
 
@@ -400,7 +414,7 @@ class OllamaMoveTests(_Base):
         empty = self.tmp / "empty-models"
         empty.mkdir()
         w = self.world(mount={"kind": "bind", "source": str(empty)})
-        result = self.migrate(w, _row("ollama", port=11500))
+        result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "refused")
         self.assertEqual((w.ups(), w.stops()), ([], []))
 
@@ -432,7 +446,7 @@ class GpuPortMoveTests(_Base):
         self.host_calls: list[int] = []
 
     def world(self, devices, *, overlays=OVERLAYS, version=None) -> ServiceWorld:
-        w = ServiceWorld(self.tmp, "ollama", mount={"kind": "bind", "source": str(self.models)})
+        w = ServiceWorld(self.tmp, "local_models", mount={"kind": "bind", "source": str(self.models)})
         for name in overlays:
             shutil.copy(INFRA_SRC / name, w.infra / name)
         w.devices = list(devices)
@@ -457,7 +471,7 @@ class GpuPortMoveTests(_Base):
     def test_a_rocm_container_is_recreated_under_the_rocm_overlay(self):
         w = self.world(ROCM_DEVICES)
         with self.host("nvidia"):  # the container's own evidence wins over the host
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual(self.overlay_files(w), ["docker-compose.rocm.yml"])
         self.assertEqual(self.host_calls, [], "the host must not be asked when devices name the vendor")
@@ -466,21 +480,21 @@ class GpuPortMoveTests(_Base):
         w = self.world(ROCM_DEVICES, overlays=("docker-compose.gpu.yml",
                                                "docker-compose.amd-rocm.yml"))
         with self.host(""):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual(self.overlay_files(w), ["docker-compose.amd-rocm.yml"])
 
     def test_a_rocm_container_under_podman_compose_gets_the_podman_rocm_overlay(self):
         w = self.world(ROCM_DEVICES, version="podman-compose version 1.0.6\n")
         with self.host(""):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual(self.overlay_files(w), ["podman-compose.rocm.yml"])
 
     def test_an_nvidia_container_is_recreated_under_the_nvidia_overlay(self):
         w = self.world(NVIDIA_DEVICES)
         with self.host("amd"):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual(self.overlay_files(w), ["docker-compose.gpu.yml"])
         self.assertEqual(self.host_calls, [])
@@ -488,7 +502,7 @@ class GpuPortMoveTests(_Base):
     def test_no_vendor_evidence_asks_the_host_amd_card(self):
         w = self.world(DRI_ONLY)
         with self.host("amd"):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual(self.overlay_files(w), ["docker-compose.rocm.yml"])
         self.assertEqual(self.host_calls, [1])
@@ -496,7 +510,7 @@ class GpuPortMoveTests(_Base):
     def test_no_vendor_evidence_and_no_host_card_keeps_the_nvidia_answer(self):
         w = self.world(DRI_ONLY)
         with self.host(""):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "migrated", result.reason)
         self.assertEqual(self.overlay_files(w), ["docker-compose.gpu.yml"])
         self.assertEqual(self.host_calls, [1])
@@ -504,7 +518,7 @@ class GpuPortMoveTests(_Base):
     def test_a_container_naming_both_vendors_is_refused_before_anything_stops(self):
         w = self.world(ROCM_DEVICES + NVIDIA_DEVICES)
         with self.host("nvidia"):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "refused")
         self.assertIn("names both GPU vendors", result.reason)
         self.assertEqual((w.ups(), w.stops()), ([], []))
@@ -513,7 +527,7 @@ class GpuPortMoveTests(_Base):
     def test_a_missing_vendor_overlay_is_refused_not_swapped_for_the_other_vendor(self):
         w = self.world(ROCM_DEVICES, overlays=("docker-compose.gpu.yml",))
         with self.host(""):
-            result = self.migrate(w, _row("ollama", port=11500))
+            result = self.migrate(w, _row("local_models", port=11500))
         self.assertEqual(result.status, "refused")
         self.assertIn("no GPU overlay matches", result.reason)
         self.assertEqual((w.ups(), w.stops()), ([], []))

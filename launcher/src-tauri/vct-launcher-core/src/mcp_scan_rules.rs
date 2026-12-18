@@ -49,8 +49,7 @@ use serde::Deserialize;
 /// `bundled_versions.rs`'s `include_str!`. The .toml lives under `vco_lib/`
 /// so it ships in the Python wheel; the include path must follow any future
 /// move in lockstep.
-const MCP_SCAN_RULES_TOML: &str =
-    include_str!("../../../../vco_lib/mcp_scan_rules.toml");
+const MCP_SCAN_RULES_TOML: &str = include_str!("../../../../vco_lib/mcp_scan_rules.toml");
 
 /// The format version this loader knows how to read. A future schema
 /// extension bumps the .toml version and this constant in the same commit.
@@ -98,6 +97,13 @@ pub struct McpScanRules {
     pub allowed_global_env_keys: Vec<String>,
     /// [env].secret_shaped_needles.
     pub secret_shaped_needles: Vec<String>,
+    /// [env].non_secret_value_patterns — whole-value regexes for values that
+    /// are not a secret under a secret-shaped key (paths, numbers, flags).
+    pub non_secret_value_patterns: Vec<String>,
+    /// [env].base64_secret_value_shape — whole-value regexes a value must ALL
+    /// match to be a base64-shaped secret: the veto over
+    /// `non_secret_value_patterns` (a slash-first key is not a path).
+    pub base64_secret_value_shape: Vec<String>,
     /// [entries].default_names — order-significant (builder emit order).
     pub default_mcp_entry_names: Vec<String>,
     /// [bundled].all_names — every orchestrator-shipped MCP name (superset of
@@ -169,6 +175,15 @@ struct RawTable {
 struct RawEnv {
     allowed_global_keys: Vec<String>,
     secret_shaped_needles: Vec<String>,
+    // Optional at the wire level so the loader's minimal round-trip fixtures
+    // still parse; the real table carries it, pinned by
+    // `embedded_rules_load_expected_values`.
+    #[serde(default)]
+    non_secret_value_patterns: Vec<String>,
+    // Optional at the wire level for the same reason; an empty list vetoes
+    // nothing.
+    #[serde(default)]
+    base64_secret_value_shape: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,8 +204,8 @@ struct RawBundled {
 /// Exposed for direct testing and for the parity test's file-read path;
 /// production callers usually go through [`RULES`].
 pub fn parse_str(toml_text: &str) -> Result<McpScanRules, McpScanRulesError> {
-    let raw: RawTable = toml::from_str(toml_text).map_err(|e| {
-        McpScanRulesError::ParseFailed { message: e.to_string() }
+    let raw: RawTable = toml::from_str(toml_text).map_err(|e| McpScanRulesError::ParseFailed {
+        message: e.to_string(),
     })?;
     if raw.format_version != Some(SUPPORTED_FORMAT_VERSION) {
         return Err(McpScanRulesError::UnsupportedVersion {
@@ -201,6 +216,8 @@ pub fn parse_str(toml_text: &str) -> Result<McpScanRules, McpScanRulesError> {
     Ok(McpScanRules {
         allowed_global_env_keys: raw.env.allowed_global_keys,
         secret_shaped_needles: raw.env.secret_shaped_needles,
+        non_secret_value_patterns: raw.env.non_secret_value_patterns,
+        base64_secret_value_shape: raw.env.base64_secret_value_shape,
         default_mcp_entry_names: raw.entries.default_names,
         bundled_mcp_names: raw.bundled.all_names,
         bundled_mcp_default_disabled: raw.bundled.default_disabled,
@@ -236,6 +253,64 @@ pub fn allowed_global_env_keys() -> &'static [String] {
 /// suffix logic itself stays in each language).
 pub fn secret_shaped_needles() -> &'static [String] {
     &RULES.secret_shaped_needles
+}
+
+/// Whole-value regexes for values that are NOT a secret even under a
+/// secret-shaped key (`[env].non_secret_value_patterns`).
+pub fn non_secret_value_patterns() -> &'static [String] {
+    &RULES.non_secret_value_patterns
+}
+
+/// The compiled [`non_secret_value_patterns`], each anchored `^(?:…)$` so it
+/// must match the whole value (Python's `re.fullmatch`). Panics on first use
+/// if a table pattern does not compile — a build-time defect caught by
+/// `cargo test` (`non_secret_value_patterns_compile_and_classify`).
+static NON_SECRET_VALUE_RES: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+    non_secret_value_patterns()
+        .iter()
+        .map(|p| {
+            regex::Regex::new(&format!("^(?:{p})$")).unwrap_or_else(|e| {
+                panic!("mcp_scan_rules.toml non_secret_value_patterns entry {p:?}: {e}")
+            })
+        })
+        .collect()
+});
+
+/// Whole-value regexes a value must ALL match to be a base64-shaped secret
+/// (`[env].base64_secret_value_shape`, the veto over
+/// [`non_secret_value_patterns`]).
+pub fn base64_secret_value_shape() -> &'static [String] {
+    &RULES.base64_secret_value_shape
+}
+
+/// The compiled [`base64_secret_value_shape`], anchored like
+/// [`NON_SECRET_VALUE_RES`].
+static BASE64_SHAPE_RES: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+    base64_secret_value_shape()
+        .iter()
+        .map(|p| {
+            regex::Regex::new(&format!("^(?:{p})$")).unwrap_or_else(|e| {
+                panic!("mcp_scan_rules.toml base64_secret_value_shape entry {p:?}: {e}")
+            })
+        })
+        .collect()
+});
+
+/// True iff `value` is not a secret VALUE even under a secret-shaped key: a
+/// path, a plain number or a boolean flag — and NOT of the base64-secret
+/// shape (which vetoes a slash-first key that would otherwise read as a
+/// path). Same table entries and semantics as the ONE Python predicate
+/// `vco_lib.secrets_audit.is_non_secret_value` (surrounding whitespace
+/// trimmed, whole-value match); the shared
+/// `tests/fixtures/env_secrets_parity.json` runs both. Callers pass a parsed,
+/// unquoted value.
+pub fn is_non_secret_value(value: &str) -> bool {
+    let val = value.trim();
+    let shape = &*BASE64_SHAPE_RES;
+    if !shape.is_empty() && shape.iter().all(|rx| rx.is_match(val)) {
+        return false;
+    }
+    NON_SECRET_VALUE_RES.iter().any(|rx| rx.is_match(val))
 }
 
 /// The MCP ids whose `~/.claude.json` entries are composed by the entry
@@ -283,7 +358,7 @@ mod tests {
             r.allowed_global_env_keys,
             vec![
                 "WEAVIATE_URL",
-                "OLLAMA_URL",
+                "LOCAL_MODELS_URL",
                 "GRPC_PORT",
                 "PYTHONPATH",
                 "CODE_EMBED_SERVICE_URL",
@@ -291,11 +366,112 @@ mod tests {
         );
         assert_eq!(
             r.secret_shaped_needles,
-            vec!["TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH"],
+            vec![
+                "TOKEN",
+                "SECRET",
+                "PAT",
+                "PASSWORD",
+                "PASS",
+                "AUTH",
+                "PGPASSWORD",
+                "PWD",
+                "DSN",
+                "WEBHOOK",
+                "CREDENTIALS",
+                "CREDENTIAL",
+                "PASSPHRASE",
+                "APIKEY",
+            ],
         );
-        assert_eq!(
-            r.default_mcp_entry_names,
-            vec!["weaviate-kg", "playwright"],
+        assert_eq!(r.default_mcp_entry_names, vec!["weaviate-kg", "playwright"],);
+        assert!(!r.non_secret_value_patterns.is_empty());
+    }
+
+    /// v0.2.111 round 4: the value table compiles under the Rust engine and
+    /// classifies paths / numbers / flags as non-secret, real secrets not.
+    #[test]
+    fn non_secret_value_patterns_compile_and_classify() {
+        for v in [
+            "/abs/sa.json",
+            "~/x.json",
+            "~",
+            "/etc/app/config.yml",
+            "/var/lib/app/data",
+            // S1: a one-segment path is a path again; so are long real paths
+            // that lack a character class or carry a non-base64 character.
+            "/data",
+            "/certs",
+            "/Users/Name/Library/Keychains",
+            "/run/secrets/db_password",
+            "/srv/ssl/certs/Server2024.pem",
+            "C:\\Users\\u\\.aws\\credentials",
+            "D:/creds.json",
+            "\\\\server\\share\\c.json",
+            "24",
+            "-1",
+            "0.5",
+            "true",
+            "OFF",
+            " 1 ",
+        ] {
+            assert!(is_non_secret_value(v), "{v:?} should be non-secret");
+        }
+        for v in [
+            "https://u:t@host",
+            "https://k@o.ingest/1",
+            "ghp_realvalue",
+            "/abc+def/ghi=",
+            "/k9Xy2AbCdEfGhIjKlMnOpQrStUvWxYz0",
+            // S1: a slash-first base64 key with a second `/`
+            "/k9Xy2AbCd/EfGhIjKlMn/OpQrStUvWxYz01234",
+            "/q8Lm3NvB/x2Wc7Rt/Y5uHk9Jp4Sd6Fg1Ze0Ai",
+            "24h",
+            "trueish",
+            "",
+        ] {
+            assert!(!is_non_secret_value(v), "{v:?} should stay secret-shaped");
+        }
+    }
+
+    /// S1: deterministic pseudo-random base64 keys drawn from the FULL
+    /// alphabet (`+`, `/` and trailing `=` included), forced to start with
+    /// `/`. A key carrying all three character classes is never a path; the
+    /// rare draw that lacks one is skipped and counted, so the claim is
+    /// exactly the veto's.
+    #[test]
+    fn random_slash_first_base64_keys_are_never_paths() {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut state: u64 = 20_261_214;
+        let mut next = || {
+            // xorshift64: dependency-free and stable across platforms
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut checked = 0;
+        for i in 0..400 {
+            let len = if i % 2 == 0 { 40 } else { 43 };
+            let mut v = String::from("/");
+            for _ in 1..len {
+                v.push(ALPHABET[(next() % 64) as usize] as char);
+            }
+            if i % 2 == 1 {
+                v.push('=');
+            }
+            let has = |f: fn(&char) -> bool| v.chars().any(|c| f(&c));
+            if !(has(char::is_ascii_uppercase)
+                && has(char::is_ascii_lowercase)
+                && has(char::is_ascii_digit))
+            {
+                continue;
+            }
+            checked += 1;
+            assert!(!is_non_secret_value(&v), "{v:?} was classed as a path");
+        }
+        assert!(
+            checked >= 390,
+            "only {checked} draws carried all three classes"
         );
     }
 

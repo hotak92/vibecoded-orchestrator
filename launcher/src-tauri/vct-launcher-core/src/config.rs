@@ -82,7 +82,10 @@ mod tests {
             assert!(switch_enabled(Some(on)), "{on:?} must leave the switch on");
         }
         for off in ["0", "false", "FALSE", " no ", "Off", "off"] {
-            assert!(!switch_enabled(Some(off)), "{off:?} must turn the switch off");
+            assert!(
+                !switch_enabled(Some(off)),
+                "{off:?} must turn the switch off"
+            );
         }
     }
 

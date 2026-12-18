@@ -251,6 +251,59 @@ def test_fixture_project_names(name, expected):
     assert is_fixture_project_name(name) is expected
 
 
+def test_format_2_carries_a_user_pseudonym_sessions_and_rl_used(tmp_path):
+    """Global weights need several USERS (owner ruling 2026-11-12): an export
+    names its machine by a salted pseudonym; queries carry an export-local
+    session group (never the session id) and whether the reranker served."""
+    d = _DB(tmp_path / "launcher.db")
+    d.project("proj-client-uuid", "ClientProject")
+    for i, (sess, used) in enumerate([("sess-secret-1", True), ("sess-secret-1", False),
+                                      ("sess-secret-2", None)]):
+        tid = f"task-{i}"
+        r = _retrieval(tid, "qwen3", 3, 20 + i)
+        r["session_id"] = sess
+        if used is not None:
+            r["rl_used"] = used
+        d.event("proj-client-uuid", "retrieval", T0 + i * DAY, tid, "qwen3", r)
+        d.event("proj-client-uuid", "citation", T0 + i * DAY + 5, tid, "qwen3", _citation(tid, 3))
+    d.close()
+    out = tmp_path / "out"
+    idx = ex.run_export(tmp_path / "launcher.db", out, salt=SALT, include=[], exclude=[],
+                        profiles=("qwen3",))
+    assert idx["format_version"] == ex.EXPORT_FORMAT_VERSION == 2
+    assert idx["user"] == ex.user_pseudonym(SALT) != ex.user_pseudonym(b"t" * 64)
+    assert b"sess-secret" not in _all_output_bytes(out) and b"sess-secret" not in (
+        out / "index.json").read_bytes()
+    shard = ex.load_profile_shard(out, "qwen3")
+    assert shard.user == idx["user"]
+    order = np.argsort(shard.queries["ts_hour_ms"])
+    assert shard.queries["session"][order].tolist() == [0, 0, 1]
+    assert shard.queries["rl_used"][order].tolist() == [1, 0, -1]
+    # a format-1 export (no user) still loads, attributed to the one unknown user
+    i1 = json.loads((out / "index.json").read_text())
+    i1["format_version"] = 1
+    del i1["user"]
+    (out / "index.json").write_text(json.dumps(i1))
+    assert ex.load_profile_shard(out, "qwen3").user == ex.UNKNOWN_USER
+
+
+def test_the_training_window_keeps_each_projects_newest_tasks(db, tmp_path):
+    """The export applies the same training window as the container's reader
+    (hub_event_loader.resolve_max_training_events): the newest N retrieval
+    tasks per project; what it leaves out is reported, not called orphan."""
+    idx = ex.run_export(db, tmp_path / "w", salt=SALT, include=["ClientProject"], exclude=[],
+                        profiles=("qwen3",), max_events=1)
+    q = idx["profiles"]["qwen3"]
+    assert idx["window_per_project"] == 1
+    assert q["queries"] == 1  # task-dup: the client project's newest retrieval task
+    assert q["dropped"]["retrieval_outside_window"] >= 1
+    assert q["dropped"]["citation_outside_window"] >= 1
+    assert "citation_orphan" not in q["dropped"]
+    full = ex.run_export(db, tmp_path / "all", salt=SALT, include=["ClientProject"], exclude=[],
+                         profiles=("qwen3",), max_events=None)
+    assert full["profiles"]["qwen3"]["queries"] == 3 and full["window_per_project"] is None
+
+
 def test_twin_trust_floor():
     assert ex.twin_trust_floor_ms(None) is None
     assert ex.twin_trust_floor_ms(ex.V0_2_101_RELEASE_MS - DAY) == ex.V0_2_101_RELEASE_MS

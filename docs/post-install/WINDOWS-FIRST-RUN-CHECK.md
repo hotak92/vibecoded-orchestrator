@@ -110,7 +110,9 @@ python install.py --uninstall
 ```
 
 > ⚠️ **Data-loss warning — read before running.** Container-volume
-> removal (your Weaviate KG vectors + Ollama models + code embeddings)
+> removal (your Weaviate KG vectors + code embeddings; local model files live in
+> `~/.vct/local-models`, and the Windows native runtime in
+> `~/.vct/local-models-runtime`)
 > is the DEFAULT in the uninstall plan. You must pass **`--keep-data`**
 > to preserve the volumes. If you want to keep your KG vectors, back up
 > the Weaviate volume (`vco_weaviate_data`) BEFORE uninstalling, or run

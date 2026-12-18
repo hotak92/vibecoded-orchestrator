@@ -10,7 +10,7 @@ extract-before-duplicate discipline. Two pure helpers:
 - :func:`apply_tier_overrides` — swap an embedding-profile dict's
   ``code_model`` / ``text_model`` for hardware-tier picks while keeping
   dependent fields (``code_dims``, ``text_dims``, ``active_embedding``)
-  consistent. The Ollama pull list is NOT derived here any more — v0.2.100
+  consistent. The model pull list is NOT derived here any more — v0.2.100
   moved it to :mod:`vco_lib.embedding_pull_plan`, which reads the final
   config (appending here only ever grew the list, never shrank it: L1-F12).
 
@@ -73,7 +73,7 @@ def _rebuilt_description(config: dict, *, has_gpu: Optional[bool] = None) -> str
     the swapped model is not served by). The prefix ("GPU-accelerated"
     / "CPU-only" / "Low-resource" / …) is kept from the stock description,
     EXCEPT when ``has_gpu`` says the hardware contradicts it (a cpu profile
-    on a 6-12 GB GPU host is not "CPU-only" — its Ollama runs on the GPU).
+    on a 6-12 GB GPU host is not "CPU-only" — its local model server runs on the GPU).
     """
     def label(model: object) -> str:
         text = str(model or "").strip()
@@ -88,7 +88,7 @@ def _rebuilt_description(config: dict, *, has_gpu: Optional[bool] = None) -> str
         serving = {
             "code_embed": "best quality",
             "openai": "via the OpenAI API",
-            "ollama": "both via Ollama",
+            "ollama": "both via the local model server",
         }.get(code_serving_backend(str(config.get("code_model") or "")), "")
     except Exception:  # noqa: BLE001 — a label never raises
         serving = ""

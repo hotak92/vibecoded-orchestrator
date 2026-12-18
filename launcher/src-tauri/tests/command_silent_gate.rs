@@ -357,7 +357,10 @@ let s = std::process::Command::new(\"git\")
         .lines()
         .map(|s| s.to_string())
         .collect();
-    assert!(binding_is_silenced(&fluent, 0), "fluent .silent() not detected");
+    assert!(
+        binding_is_silenced(&fluent, 0),
+        "fluent .silent() not detected"
+    );
 
     // Inline creation_flags form on a named binding.
     let inline: Vec<String> = "\
@@ -384,7 +387,10 @@ let s = std::process::Command::new(\"git\")
         .lines()
         .map(|s| s.to_string())
         .collect();
-    assert!(!binding_is_silenced(&bare, 0), "bare binding wrongly accepted");
+    assert!(
+        !binding_is_silenced(&bare, 0),
+        "bare binding wrongly accepted"
+    );
 }
 
 /// Self-test: the allow-marker is honoured on the line and just above it,
@@ -397,7 +403,10 @@ let out = std::process::Command::new(\"ioreg\").output();"
         .lines()
         .map(|s| s.to_string())
         .collect();
-    assert!(has_allow_marker(&with_reason, 1), "marker above line not honoured");
+    assert!(
+        has_allow_marker(&with_reason, 1),
+        "marker above line not honoured"
+    );
 
     let no_reason: Vec<String> = "\
 // vct-allow-no-silent:
@@ -415,8 +424,12 @@ let out = std::process::Command::new(\"ioreg\").output();"
 fn test_cfg_attribute_recognition() {
     assert!(is_test_cfg_attr("#[cfg(test)]"));
     assert!(!is_test_cfg_attr("#[cfg(any(test, debug_assertions))]"));
-    assert!(is_test_or_debug_cfg_attr("#[cfg(any(test, debug_assertions))]"));
-    assert!(is_test_or_debug_cfg_attr("#[cfg(all(unix, any(test, debug_assertions)))]"));
+    assert!(is_test_or_debug_cfg_attr(
+        "#[cfg(any(test, debug_assertions))]"
+    ));
+    assert!(is_test_or_debug_cfg_attr(
+        "#[cfg(all(unix, any(test, debug_assertions)))]"
+    ));
     assert!(is_test_or_debug_cfg_attr("#[cfg(test)]"));
     assert!(!is_test_or_debug_cfg_attr("#[cfg(debug_assertions)]"));
     assert!(is_test_cfg_attr("#[cfg(all(test, unix))]"));
@@ -461,8 +474,14 @@ fn same_line_item_follows() {}
             .position(|l| l.contains(needle))
             .unwrap_or_else(|| panic!("{needle} not in fixture"))
     };
-    assert!(gated[line_of("use std::fmt::Debug;")], "the gated `use` itself is test code");
-    assert!(!gated[line_of("fn production()")], "a gated `use` must not swallow the next fn");
+    assert!(
+        gated[line_of("use std::fmt::Debug;")],
+        "the gated `use` itself is test code"
+    );
+    assert!(
+        !gated[line_of("fn production()")],
+        "a gated `use` must not swallow the next fn"
+    );
     assert!(
         !gated[line_of("fn production()") + 1],
         "the production spawn after a gated `use` must stay visible"
@@ -472,7 +491,10 @@ fn same_line_item_follows() {}
         !gated[line_of("fn after_the_test_module()")],
         "production code after the test module must stay visible"
     );
-    assert!(gated[line_of("const INLINE")], "a same-line gated item is test code");
+    assert!(
+        gated[line_of("const INLINE")],
+        "a same-line gated item is test code"
+    );
     assert!(!gated[line_of("fn same_line_item_follows()")]);
 
     // Fail closed: an item that never terminates gates nothing.
@@ -511,14 +533,21 @@ fn same_line_item_follows() {}
         "fn after() {}",
     ]);
     let g = test_gated_lines(&inline);
-    assert!(!g[0] && !g[1] && !g[7], "an inline module's #![cfg(test)] blanked production: {g:?}");
+    assert!(
+        !g[0] && !g[1] && !g[7],
+        "an inline module's #![cfg(test)] blanked production: {g:?}"
+    );
     assert!(!test_or_debug_gated_lines(&inline)[1]);
     // An item before it: no longer file-level.
     let late = lines(&["use std::fmt;", "#![cfg(test)]", "fn f() {}"]);
     assert_eq!(test_gated_lines(&late), vec![false; 3]);
     // A first-line shebang is skipped (as the Rust lexer does); a `#!` that
     // is not on the first line is not an inner attribute.
-    let shebang = lines(&["#!/usr/bin/env run-cargo-script", "#![cfg(test)]", "fn f() {}"]);
+    let shebang = lines(&[
+        "#!/usr/bin/env run-cargo-script",
+        "#![cfg(test)]",
+        "fn f() {}",
+    ]);
     assert_eq!(test_gated_lines(&shebang), vec![true; 3]);
     let late_bang = lines(&["", "#!/bin/x", "#![cfg(test)]", "fn f() {}"]);
     assert_eq!(test_gated_lines(&late_bang), vec![false; 4]);

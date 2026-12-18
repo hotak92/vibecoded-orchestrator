@@ -124,6 +124,9 @@ pub mod services;
 pub mod state;
 #[cfg(any(test, debug_assertions))]
 pub mod test_env;
+// v0.2.111: the one `tracing` capture tests assert logged output with.
+#[cfg(any(test, debug_assertions))]
+pub mod test_logs;
 pub mod time;
 pub mod types;
 // v0.2.100 F-W4-09: the one byte-size rendering.

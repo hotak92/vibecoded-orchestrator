@@ -121,12 +121,18 @@ pub(crate) const RETRY_STATUS_SKIPPED: &str = "skipped";
 
 /// `<folder>/.claude/context/UPDATE_DEFERRED.json` — `_DEFERRED_JSON_REL`.
 fn sidecar_path(folder: &Path) -> PathBuf {
-    folder.join(".claude").join("context").join("UPDATE_DEFERRED.json")
+    folder
+        .join(".claude")
+        .join("context")
+        .join("UPDATE_DEFERRED.json")
 }
 
 /// `<folder>/.claude/logs/deferral-retries.jsonl` — `deferral_retry.attempts_path`.
 fn retries_path(folder: &Path) -> PathBuf {
-    folder.join(".claude").join("logs").join("deferral-retries.jsonl")
+    folder
+        .join(".claude")
+        .join("logs")
+        .join("deferral-retries.jsonl")
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -319,7 +325,10 @@ pub(crate) fn resolve_disposition(
 /// a handler that crashed (leaving no outcome row) still shows as an attempt
 /// and the cap engages here exactly when it engages there.
 pub(crate) fn summarize_retries(jsonl: &str, condition_id: &str) -> RetrySummary {
-    let mut out = RetrySummary { cap: RETRY_MAX_ATTEMPTS, ..Default::default() };
+    let mut out = RetrySummary {
+        cap: RETRY_MAX_ATTEMPTS,
+        ..Default::default()
+    };
     for line in jsonl.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -342,9 +351,7 @@ pub(crate) fn summarize_retries(jsonl: &str, condition_id: &str) -> RetrySummary
         match status {
             RETRY_STATUS_RETRIED => out.succeeded = out.succeeded.saturating_add(1),
             RETRY_STATUS_FAILED => out.failed = out.failed.saturating_add(1),
-            RETRY_STATUS_INCONCLUSIVE => {
-                out.inconclusive = out.inconclusive.saturating_add(1)
-            }
+            RETRY_STATUS_INCONCLUSIVE => out.inconclusive = out.inconclusive.saturating_add(1),
             RETRY_STATUS_SKIPPED => out.skipped = out.skipped.saturating_add(1),
             // An unknown status is still shown — the driver may have grown a
             // state this build predates, and hiding it would be a lie of
@@ -352,9 +359,17 @@ pub(crate) fn summarize_retries(jsonl: &str, condition_id: &str) -> RetrySummary
             _ => {}
         }
         out.outcomes.push(RetryAttempt {
-            ts: row.get("ts").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            ts: row
+                .get("ts")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
             status: status.to_string(),
-            detail: row.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            detail: row
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
         });
     }
     out.cap_reached = out.attempts >= out.cap;
@@ -365,12 +380,19 @@ pub(crate) fn summarize_retries(jsonl: &str, condition_id: &str) -> RetrySummary
 /// is missing — mirrors `_entry_from_dict`, which skips a malformed entry
 /// rather than failing the whole read.
 fn entry_from_json(value: &serde_json::Value) -> Option<LedgerEntry> {
-    let cid = value.get("condition_id").and_then(|v| v.as_str())?.to_string();
+    let cid = value
+        .get("condition_id")
+        .and_then(|v| v.as_str())?
+        .to_string();
     if cid.is_empty() {
         return None;
     }
     let s = |key: &str| -> String {
-        value.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
     };
     // `_entry_from_dict` coerces an unknown severity to "warning"; matching it
     // keeps the panel's chip and the .md header in agreement.
@@ -382,7 +404,10 @@ fn entry_from_json(value: &serde_json::Value) -> Option<LedgerEntry> {
         .get("kg_node_refs")
         .and_then(|v| v.as_array())
         .map(|arr| {
-            arr.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect()
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect()
         })
         .unwrap_or_default();
     let (disposition, disposition_source) =
@@ -390,7 +415,11 @@ fn entry_from_json(value: &serde_json::Value) -> Option<LedgerEntry> {
     let actionable = is_actionable_disposition(&disposition);
     let title = {
         let t = s("title");
-        if t.is_empty() { cid.replace('_', " ") } else { t }
+        if t.is_empty() {
+            cid.replace('_', " ")
+        } else {
+            t
+        }
     };
     Some(LedgerEntry {
         condition_id: cid,
@@ -405,7 +434,10 @@ fn entry_from_json(value: &serde_json::Value) -> Option<LedgerEntry> {
         disposition,
         disposition_source,
         actionable,
-        retries: RetrySummary { cap: RETRY_MAX_ATTEMPTS, ..Default::default() },
+        retries: RetrySummary {
+            cap: RETRY_MAX_ATTEMPTS,
+            ..Default::default()
+        },
     })
 }
 
@@ -553,7 +585,13 @@ pub(crate) fn read_ledger(
         Err(e) => return unreadable_view(scope, scope_label, folder, &e.to_string()),
     };
     let retries = std::fs::read_to_string(retries_path(folder)).ok();
-    build_view(scope, scope_label, folder, sidecar.as_deref(), retries.as_deref())
+    build_view(
+        scope,
+        scope_label,
+        folder,
+        sidecar.as_deref(),
+        retries.as_deref(),
+    )
 }
 
 /// Resolve a project's folder + display name from the DB.
@@ -602,7 +640,11 @@ pub async fn deferral_ledger_for_root(
     db: tauri::State<'_, Db>,
 ) -> Result<DeferralLedgerView, String> {
     let root = root_target(db.inner())?;
-    Ok(read_ledger(LedgerScope::OrchestratorRoot, "Orchestrator root", &root))
+    Ok(read_ledger(
+        LedgerScope::OrchestratorRoot,
+        "Orchestrator root",
+        &root,
+    ))
 }
 
 /// Dismiss ONE entry, in ONE scope.
@@ -673,8 +715,8 @@ fn run_dismiss_cli(
     folder: &Path,
     condition_id: &str,
 ) -> Result<DismissPayload, String> {
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        .ok_or_else(|| {
+    let python =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
             "no vco_lib-capable python interpreter resolved — dismissal needs the \
              orchestrator venv (VCT_VENV / <root>/.venv)"
                 .to_string()
@@ -697,7 +739,11 @@ fn run_dismiss_cli(
     if !output.status.success() {
         return Err(format!(
             "dismiss-deferral failed: {}",
-            vct_launcher_core::process::failure_evidence(&output.status, &String::from_utf8_lossy(&output.stderr), vct_launcher_core::process::StderrKeep::FirstLine)
+            vct_launcher_core::process::failure_evidence(
+                &output.status,
+                &String::from_utf8_lossy(&output.stderr),
+                vct_launcher_core::process::StderrKeep::FirstLine
+            )
         ));
     }
     serde_json::from_slice::<DismissPayload>(&output.stdout).map_err(|e| {
@@ -734,8 +780,7 @@ fn run_dismiss_cli(
 ///
 /// Fully soft-fail: every failure path logs one line and returns.
 pub(crate) async fn run_boot_doctor_and_retries(root: PathBuf) {
-    let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-    else {
+    let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
         tracing::warn!(
             "[vct] boot doctor: no vco_lib-capable python resolved — skipping \
              (the on-demand `vco doctor` still works once a venv exists)"
@@ -870,20 +915,21 @@ mod tests {
     /// `DeferralEntry.resolved_disposition` applies.
     #[test]
     fn explicit_disposition_overrides_the_registry() {
-        let (tier, src) =
-            resolve_disposition(Some("environmental"), "launcher_binary_stale");
+        let (tier, src) = resolve_disposition(Some("environmental"), "launcher_binary_stale");
         assert_eq!(tier, "environmental");
         assert_eq!(src, DispositionSource::Entry);
         // Registry alone would have said action_required.
-        assert_eq!(deferral_registry::disposition_for("launcher_binary_stale"), "action_required");
+        assert_eq!(
+            deferral_registry::disposition_for("launcher_binary_stale"),
+            "action_required"
+        );
     }
 
     /// An explicit value that is NOT a known class is treated as ABSENT
     /// (Python's `_coerce_disposition` posture) — a typo cannot invent a tier.
     #[test]
     fn unknown_explicit_disposition_is_ignored() {
-        let (tier, src) =
-            resolve_disposition(Some("urgent_ish"), "launcher_binary_stale");
+        let (tier, src) = resolve_disposition(Some("urgent_ish"), "launcher_binary_stale");
         assert_eq!(tier, "action_required");
         assert_eq!(src, DispositionSource::Registry);
     }
@@ -944,8 +990,17 @@ mod tests {
             "launcher_binary_stale",
             ",\"disposition\":\"auto_retryable\"",
         ));
-        let v = build_view(LedgerScope::Project, "P", Path::new("/p"), Some(&text), None);
-        assert_eq!(deferral_registry::disposition_for("launcher_binary_stale"), "action_required");
+        let v = build_view(
+            LedgerScope::Project,
+            "P",
+            Path::new("/p"),
+            Some(&text),
+            None,
+        );
+        assert_eq!(
+            deferral_registry::disposition_for("launcher_binary_stale"),
+            "action_required"
+        );
         assert_eq!(v.actionable_count, 1, "still in the group");
         assert_eq!(v.action_required_count, 0, "but the override unbadges it");
     }
@@ -972,13 +1027,7 @@ mod tests {
 
     #[test]
     fn absent_sidecar_renders_an_empty_all_clear_view() {
-        let v = build_view(
-            LedgerScope::Project,
-            "Proj",
-            Path::new("/p"),
-            None,
-            None,
-        );
+        let v = build_view(LedgerScope::Project, "Proj", Path::new("/p"), None, None);
         assert_eq!(v.source, "absent");
         assert!(v.entries.is_empty());
         assert_eq!(v.actionable_count, 0);
@@ -1014,7 +1063,10 @@ mod tests {
             .iter()
             .find(|e| e.condition_id == "kg_sync_no_embedding_backend")
             .unwrap();
-        assert!(retryable.auto_retryable, "auto_retryable must be flagged for the panel");
+        assert!(
+            retryable.auto_retryable,
+            "auto_retryable must be flagged for the panel"
+        );
         assert!(retryable.actionable);
         let record = v
             .entries
@@ -1055,7 +1107,13 @@ mod tests {
             "{},{{\"title\":\"no cid\"}}",
             entry_json("launcher_binary_stale", ""),
         ));
-        let v = build_view(LedgerScope::Project, "P", Path::new("/p"), Some(&text), None);
+        let v = build_view(
+            LedgerScope::Project,
+            "P",
+            Path::new("/p"),
+            Some(&text),
+            None,
+        );
         assert_eq!(v.entries.len(), 1);
         assert_eq!(v.warnings.len(), 1);
         assert!(v.warnings[0].contains("malformed"));
@@ -1074,7 +1132,13 @@ mod tests {
 
     #[test]
     fn unparseable_sidecar_warns_and_renders_nothing() {
-        let v = build_view(LedgerScope::Project, "P", Path::new("/p"), Some("{nope"), None);
+        let v = build_view(
+            LedgerScope::Project,
+            "P",
+            Path::new("/p"),
+            Some("{nope"),
+            None,
+        );
         assert_eq!(v.source, "unavailable");
         assert!(v.entries.is_empty());
         assert!(!v.warnings.is_empty());
@@ -1225,7 +1289,10 @@ mod tests {
             .iter()
             .find(|e| e.condition_id == "launcher_binary_stale")
             .unwrap();
-        assert_eq!(untouched.retries.attempts, 0, "leave-alone: no rows, no attempts");
+        assert_eq!(
+            untouched.retries.attempts, 0,
+            "leave-alone: no rows, no attempts"
+        );
         assert!(
             untouched.retries.outcomes.is_empty(),
             "leave-alone: another entry's outcome rows must not attach here",
@@ -1312,7 +1379,11 @@ mod tests {
     #[test]
     fn read_ledger_on_a_clean_folder_is_absent_not_error() {
         let td = tempfile::TempDir::new().unwrap();
-        let v = read_ledger(LedgerScope::OrchestratorRoot, "Orchestrator root", td.path());
+        let v = read_ledger(
+            LedgerScope::OrchestratorRoot,
+            "Orchestrator root",
+            td.path(),
+        );
         assert_eq!(v.source, "absent");
         assert_eq!(v.actionable_count, 0);
         assert!(v.warnings.is_empty());
@@ -1376,7 +1447,6 @@ mod standby_tests {
         assert_typed_standby(&root_target(&db).unwrap_err());
         assert_typed_standby(&project_target(&db, "p1").unwrap_err());
     }
-
 }
 
 /// v0.2.100 WP-05 (I-06): a failed `dismiss-deferral` spawn names its exit

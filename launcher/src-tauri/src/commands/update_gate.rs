@@ -162,13 +162,13 @@ pub fn write_lockfile_at(
         phase,
         expected_completion_by: expected_completion,
     };
-    let json = serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("serialise lockfile: {}", e))?;
+    let json =
+        serde_json::to_string_pretty(&payload).map_err(|e| format!("serialise lockfile: {}", e))?;
     // Atomic write: temp file then rename.
     let tmp = path.with_extension("json.tmp");
     {
-        let mut f = fs::File::create(&tmp)
-            .map_err(|e| format!("create {}: {}", tmp.display(), e))?;
+        let mut f =
+            fs::File::create(&tmp).map_err(|e| format!("create {}: {}", tmp.display(), e))?;
         f.write_all(json.as_bytes())
             .map_err(|e| format!("write {}: {}", tmp.display(), e))?;
         f.sync_all().ok();
@@ -204,11 +204,7 @@ pub fn delete_lockfile_at(path: &Path) -> bool {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
         Err(e) => {
-            tracing::warn!(
-                "[update_gate] failed to remove {}: {}",
-                path.display(),
-                e
-            );
+            tracing::warn!("[update_gate] failed to remove {}: {}", path.display(), e);
             false
         }
     }
@@ -682,7 +678,11 @@ fn path_components(path: &str) -> Vec<&str> {
 /// Lowercased basename with a Windows executable suffix removed:
 /// `C:\Python312\python.exe` → `python`, `/usr/bin/npx` → `npx`.
 fn exe_stem(path: &str) -> String {
-    let base = path_components(path).last().copied().unwrap_or("").to_ascii_lowercase();
+    let base = path_components(path)
+        .last()
+        .copied()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     for suffix in [".exe", ".cmd", ".bat"] {
         if let Some(stem) = base.strip_suffix(suffix) {
             return stem.to_string();
@@ -774,7 +774,9 @@ fn python_target<'a>(args: &[&'a str]) -> PythonTarget<'a> {
     while i < args.len() {
         let a = args[i];
         if a == "--" {
-            return args.get(i + 1).map_or(PythonTarget::Other, |s| PythonTarget::Script(s));
+            return args
+                .get(i + 1)
+                .map_or(PythonTarget::Other, |s| PythonTarget::Script(s));
         }
         if a == "-" {
             return PythonTarget::Other; // script from stdin
@@ -784,7 +786,11 @@ fn python_target<'a>(args: &[&'a str]) -> PythonTarget<'a> {
                 let rest = &flags[pos + ch.len_utf8()..];
                 match ch {
                     'm' => {
-                        let module = if rest.is_empty() { args.get(i + 1).copied() } else { Some(rest) };
+                        let module = if rest.is_empty() {
+                            args.get(i + 1).copied()
+                        } else {
+                            Some(rest)
+                        };
                         return module.map_or(PythonTarget::Other, PythonTarget::Module);
                     }
                     'c' => return PythonTarget::Other,
@@ -830,7 +836,9 @@ fn npx_executes_mcp(args: &[&str]) -> bool {
     while i < args.len() {
         let a = args[i];
         if a == "--" {
-            return args.get(i + 1).is_some_and(|s| is_mcp_npm_package(s) || is_mcp_npm_bin(s));
+            return args
+                .get(i + 1)
+                .is_some_and(|s| is_mcp_npm_package(s) || is_mcp_npm_bin(s));
         }
         if a == "-c" || a == "--call" || a.starts_with("--call=") {
             return false;
@@ -890,8 +898,17 @@ fn npm_executes_mcp(args: &[&str], _depth: u8) -> bool {
 /// argv; a bare `.py` script is run by Python.
 fn uv_executes_mcp(args: &[&str], depth: u8) -> bool {
     const VALUED: &[&str] = &[
-        "--with", "--python", "-p", "--project", "--directory", "--from", "--env-file",
-        "--extra", "--group", "--index", "--with-requirements",
+        "--with",
+        "--python",
+        "-p",
+        "--project",
+        "--directory",
+        "--from",
+        "--env-file",
+        "--extra",
+        "--group",
+        "--index",
+        "--with-requirements",
     ];
     let Some(run) = args.iter().position(|a| !a.starts_with('-')) else {
         return false;
@@ -931,7 +948,9 @@ fn shell_executes_mcp(args: &[&str]) -> bool {
     while i < args.len() {
         let a = args[i];
         if a == "--" {
-            return args.get(i + 1).is_some_and(|s| is_claude_mcp_script_path(s));
+            return args
+                .get(i + 1)
+                .is_some_and(|s| is_claude_mcp_script_path(s));
         }
         if (a.starts_with('-') || a.starts_with('+')) && a.len() > 1 {
             if !a.starts_with("--") && a[1..].contains('c') {
@@ -952,7 +971,11 @@ fn powershell_executes_mcp(args: &[&str]) -> bool {
     for (i, a) in lower.iter().enumerate() {
         match a.as_str() {
             "-command" | "-c" | "-encodedcommand" | "-e" | "-ec" => return false,
-            "-file" | "-f" => return args.get(i + 1).is_some_and(|s| is_claude_mcp_script_path(s)),
+            "-file" | "-f" => {
+                return args
+                    .get(i + 1)
+                    .is_some_and(|s| is_claude_mcp_script_path(s))
+            }
             _ => {}
         }
     }
@@ -1208,7 +1231,10 @@ pub fn vco_own_mcp_script<S: AsRef<str>>(argv: &[S], root: &Path) -> Option<&'st
     // paths lowercased).
     use vct_launcher_core::services::install_root::containment_key;
     let script = containment_key(script);
-    if path_components(&script).iter().any(|c| *c == "." || *c == "..") {
+    if path_components(&script)
+        .iter()
+        .any(|c| *c == "." || *c == "..")
+    {
         return None;
     }
     let root = root.to_string_lossy();
@@ -1219,10 +1245,9 @@ pub fn vco_own_mcp_script<S: AsRef<str>>(argv: &[S], root: &Path) -> Option<&'st
     if !root_is_absolute {
         return None;
     }
-    VCO_STDIO_MCP_SCRIPTS
-        .iter()
-        .copied()
-        .find(|rel| script == containment_key(&format!("{}/{rel}", root.trim_end_matches(['/', '\\']))))
+    VCO_STDIO_MCP_SCRIPTS.iter().copied().find(|rel| {
+        script == containment_key(&format!("{}/{rel}", root.trim_end_matches(['/', '\\'])))
+    })
 }
 
 /// Why the boot reaper left an MCP-shaped process alone.
@@ -1254,13 +1279,13 @@ impl SpareReason {
             SpareReason::NotThisInstallsServer => {
                 "not one of this install's own MCP server scripts".into()
             }
-            SpareReason::TooYoung => format!(
-                "younger than {STEADY_STATE_MCP_MIN_AGE_SECS} s (spawn-race grace)"
-            ),
+            SpareReason::TooYoung => {
+                format!("younger than {STEADY_STATE_MCP_MIN_AGE_SECS} s (spawn-race grace)")
+            }
             SpareReason::ParentUnknown => "its parent is unknown".into(),
-            SpareReason::FreshHeartbeat(pid) => format!(
-                "its liveness heartbeat ({pid}.json) is fresh — the server is alive"
-            ),
+            SpareReason::FreshHeartbeat(pid) => {
+                format!("its liveness heartbeat ({pid}.json) is fresh — the server is alive")
+            }
             SpareReason::ParentAlive => "its parent is alive".into(),
         }
     }
@@ -1427,11 +1452,9 @@ pub(crate) fn reap_inputs(
     // tree walk matters on Windows: the matched process is often the venv
     // stub, and the file is named after its child interpreter.
     let fresh_heartbeat = vco_script.and_then(|_| {
-        vct_launcher_core::mcp_heartbeat::fresh_heartbeat_in_tree(
-            pid.as_u32(),
-            children,
-            &|p| vct_launcher_core::mcp_heartbeat::heartbeat_is_fresh(&ctx.heartbeat_dir, p, ctx.now),
-        )
+        vct_launcher_core::mcp_heartbeat::fresh_heartbeat_in_tree(pid.as_u32(), children, &|p| {
+            vct_launcher_core::mcp_heartbeat::heartbeat_is_fresh(&ctx.heartbeat_dir, p, ctx.now)
+        })
     });
 
     ReapInputs {
@@ -1580,7 +1603,10 @@ pub fn steady_state_orphaned_mcp_reap() -> usize {
         match vct_launcher_core::services::install_root::resolve_current_exe_without_db() {
             Ok(r) => Some(r.path),
             Err(e) => {
-                tracing::warn!("[update_gate] steady-state reap: orchestrator root not found: {}", e);
+                tracing::warn!(
+                    "[update_gate] steady-state reap: orchestrator root not found: {}",
+                    e
+                );
                 None
             }
         }
@@ -1594,7 +1620,11 @@ pub fn steady_state_orphaned_mcp_reap() -> usize {
         now: std::time::SystemTime::now(),
     };
     // Switched off: not even the process table is read.
-    let sys = if enabled { process_table_with_cmdlines() } else { sysinfo::System::new() };
+    let sys = if enabled {
+        process_table_with_cmdlines()
+    } else {
+        sysinfo::System::new()
+    };
     run_orphaned_mcp_reap(&sys, std::process::id(), &ctx, &mut terminate_mcp_server)
 }
 
@@ -1981,32 +2011,97 @@ mod tests {
     /// those processes alive, and the sweep must match them to free the
     /// files the update deletes.
     const MCP_SERVER_SHAPES: &[&[&str]] = &[
-        &["/home/x/.venv/bin/python", "/home/x/claude_mcp_servers/weaviate_mcp/server.py"],
-        &["/home/x/.venv/bin/python", "/home/x/claude_mcp_servers/vct_coordination_mcp/server.py"],
-        &["/home/x/.venv/bin/python", "-m", "claude_mcp_servers.wrappers.mermaid_proxy"],
-        &["/home/x/.venv/bin/python", "-m", "claude_mcp_servers.wrappers.excalidraw_proxy"],
-        &["python3", "-u", "-m", "claude_mcp_servers.wrappers.mermaid_proxy"],
-        &["python3.12", "-X", "utf8", "/x/claude_mcp_servers/weaviate_mcp/server.py"],
+        &[
+            "/home/x/.venv/bin/python",
+            "/home/x/claude_mcp_servers/weaviate_mcp/server.py",
+        ],
+        &[
+            "/home/x/.venv/bin/python",
+            "/home/x/claude_mcp_servers/vct_coordination_mcp/server.py",
+        ],
+        &[
+            "/home/x/.venv/bin/python",
+            "-m",
+            "claude_mcp_servers.wrappers.mermaid_proxy",
+        ],
+        &[
+            "/home/x/.venv/bin/python",
+            "-m",
+            "claude_mcp_servers.wrappers.excalidraw_proxy",
+        ],
+        &[
+            "python3",
+            "-u",
+            "-m",
+            "claude_mcp_servers.wrappers.mermaid_proxy",
+        ],
+        &[
+            "python3.12",
+            "-X",
+            "utf8",
+            "/x/claude_mcp_servers/weaviate_mcp/server.py",
+        ],
         &["python", "-um", "claude_mcp_servers.wrappers.mermaid_proxy"],
-        &[r"C:\vco\.venv\Scripts\python.exe", r"C:\vco\claude_mcp_servers\weaviate_mcp\server.py"],
+        &[
+            r"C:\vco\.venv\Scripts\python.exe",
+            r"C:\vco\claude_mcp_servers\weaviate_mcp\server.py",
+        ],
         &["npx", "-y", "@playwright/mcp@latest"],
         &["npm", "exec", "@playwright/mcp@latest"],
         &["npx", "--package=@playwright/mcp", "playwright-mcp"],
-        &["npm", "exec", "-p", "@upstash/context7-mcp", "--", "context7-mcp"],
-        &["node", "/home/x/.npm/_npx/9833c18b2d85bc59/node_modules/.bin/playwright-mcp"],
+        &[
+            "npm",
+            "exec",
+            "-p",
+            "@upstash/context7-mcp",
+            "--",
+            "context7-mcp",
+        ],
+        &[
+            "node",
+            "/home/x/.npm/_npx/9833c18b2d85bc59/node_modules/.bin/playwright-mcp",
+        ],
         &["npx", "-y", "@upstash/context7-mcp@latest"],
-        &["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-        &["node", "/usr/lib/node_modules/@modelcontextprotocol/server-everything/dist/index.js"],
+        &[
+            "npx",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            "/tmp",
+        ],
+        &[
+            "node",
+            "/usr/lib/node_modules/@modelcontextprotocol/server-everything/dist/index.js",
+        ],
         &[
             r"C:\Program Files\nodejs\node.exe",
             r"C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js",
             "-y",
             "@playwright/mcp@latest",
         ],
-        &["/bin/bash", "/home/x/claude_mcp_servers/search_mcp/wrapper.sh"],
-        &["uv", "run", "--directory", "/x", "/x/claude_mcp_servers/weaviate_mcp/server.py"],
-        &["uv", "run", "python", "-m", "claude_mcp_servers.wrappers.mermaid_proxy"],
-        &["pwsh", "-NoProfile", "-File", r"C:\vco\claude_mcp_servers\x\wrapper.ps1"],
+        &[
+            "/bin/bash",
+            "/home/x/claude_mcp_servers/search_mcp/wrapper.sh",
+        ],
+        &[
+            "uv",
+            "run",
+            "--directory",
+            "/x",
+            "/x/claude_mcp_servers/weaviate_mcp/server.py",
+        ],
+        &[
+            "uv",
+            "run",
+            "python",
+            "-m",
+            "claude_mcp_servers.wrappers.mermaid_proxy",
+        ],
+        &[
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            r"C:\vco\claude_mcp_servers\x\wrapper.ps1",
+        ],
     ];
 
     /// Processes that only CITE an MCP path or package, or are unrelated —
@@ -2018,23 +2113,48 @@ mod tests {
         &["grep", "-r", "claude_mcp_servers", "/home/x"],
         &["code", "/home/x/claude_mcp_servers"],
         &["bash", "-c", "cd /home/x/claude_mcp_servers && ls"],
-        &["/bin/sh", "-lc", "python /home/x/claude_mcp_servers/weaviate_mcp/server.py"],
-        &["python3", "-c", "import claude_mcp_servers.wrappers.mermaid_proxy"],
+        &[
+            "/bin/sh",
+            "-lc",
+            "python /home/x/claude_mcp_servers/weaviate_mcp/server.py",
+        ],
+        &[
+            "python3",
+            "-c",
+            "import claude_mcp_servers.wrappers.mermaid_proxy",
+        ],
         &["node", "-e", "require('@modelcontextprotocol/sdk')"],
         &["npm", "install", "@modelcontextprotocol/server-filesystem"],
         &["npm", "list", "file:vco_lib/excalidraw_mcp_fork"],
         &["sh", "-c", "playwright-mcp"],
         &["npx", "-c", "playwright-mcp"],
         &["npx", "--package=@playwright/mcp", "eslint", "."],
-        &["npm", "exec", "-p", "@upstash/context7-mcp", "--", "prettier", "x.js"],
+        &[
+            "npm",
+            "exec",
+            "-p",
+            "@upstash/context7-mcp",
+            "--",
+            "prettier",
+            "x.js",
+        ],
         &["npx", "-p", "@modelcontextprotocol/inspector"],
-        &["/usr/bin/python3", "/home/user/myproject/main.py", "--port", "8000"],
+        &[
+            "/usr/bin/python3",
+            "/home/user/myproject/main.py",
+            "--port",
+            "8000",
+        ],
         &["/usr/bin/python3", "-m", "http.server"],
         &["python3", "/home/x/notes/claude_mcp_servers.py"],
         &["node", "/home/user/another-app/server.js"],
         &["/home/x/.vct/dist/vct-launcher"],
         &["/home/x/.vct/dist/vct-hub", "--start-if-not-running"],
-        &["pwsh", "-Command", r"Get-Content C:\vco\claude_mcp_servers\x.log"],
+        &[
+            "pwsh",
+            "-Command",
+            r"Get-Content C:\vco\claude_mcp_servers\x.log",
+        ],
         &["/home/x/.venv/bin/python", "/x/claude_mcp_servers"],
         &[],
     ];
@@ -2042,14 +2162,20 @@ mod tests {
     #[test]
     fn mcp_server_argv_matches_every_real_mcp_launch_shape() {
         for argv in MCP_SERVER_SHAPES {
-            assert!(is_mcp_server_argv(argv), "should match (executes an MCP): {argv:?}");
+            assert!(
+                is_mcp_server_argv(argv),
+                "should match (executes an MCP): {argv:?}"
+            );
         }
     }
 
     #[test]
     fn mcp_server_argv_leaves_citing_and_unrelated_processes_alone() {
         for argv in LEAVE_ALONE_SHAPES {
-            assert!(!is_mcp_server_argv(argv), "must NOT match (only cites / unrelated): {argv:?}");
+            assert!(
+                !is_mcp_server_argv(argv),
+                "must NOT match (only cites / unrelated): {argv:?}"
+            );
         }
     }
 
@@ -2065,7 +2191,10 @@ mod tests {
 
     #[test]
     fn npm_package_name_strips_the_version() {
-        assert_eq!(npm_package_name("@playwright/mcp@latest"), "@playwright/mcp");
+        assert_eq!(
+            npm_package_name("@playwright/mcp@latest"),
+            "@playwright/mcp"
+        );
         assert_eq!(npm_package_name("@playwright/mcp"), "@playwright/mcp");
         assert_eq!(npm_package_name("left-pad@1.0.0"), "left-pad");
         assert!(!is_mcp_npm_package("@playwright/mcp-extra@1"));
@@ -2116,8 +2245,10 @@ mod tests {
     // rule): an orphaned MCP IS reaped; every non-orphan / can't-confirm case
     // is LEFT ALONE.
 
-    const COORD_CMD: &[&str] =
-        &["/x/.venv/bin/python", "/x/claude_mcp_servers/vct_coordination_mcp/server.py"];
+    const COORD_CMD: &[&str] = &[
+        "/x/.venv/bin/python",
+        "/x/claude_mcp_servers/vct_coordination_mcp/server.py",
+    ];
     const USER_PY: &[&str] = &["/usr/bin/python3", "/home/user/myproject/main.py"];
 
     #[test]
@@ -2151,9 +2282,9 @@ mod tests {
             false,
             COORD_CMD,
             6 * 3600,
-            Some(1),          // reparented to init/PID-1
-            Some(true),       // the subreaper is alive — signal (a) would MISS this
-            true,             // ...but signal (b) catches it
+            Some(1),    // reparented to init/PID-1
+            Some(true), // the subreaper is alive — signal (a) would MISS this
+            true,       // ...but signal (b) catches it
         ));
         // Also at the age floor.
         assert!(steady_state_mcp_should_reap(
@@ -2320,7 +2451,10 @@ mod tests {
     fn reaper_runner_is_no_panic_and_returns_count() {
         let sys = process_table_with_cmdlines();
         let mut targeted = Vec::new();
-        let ctx = reap_ctx(Some(PathBuf::from("/nonexistent-vco-root")), PathBuf::from("/nonexistent-hb"));
+        let ctx = reap_ctx(
+            Some(PathBuf::from("/nonexistent-vco-root")),
+            PathBuf::from("/nonexistent-hb"),
+        );
         let reaped = run_orphaned_mcp_reap(&sys, std::process::id(), &ctx, &mut |p| {
             targeted.push(p.pid().as_u32())
         });
@@ -2336,9 +2470,15 @@ mod tests {
         let me = std::process::id();
         let sys = process_table_with_cmdlines();
         let mut targeted = Vec::new();
-        let ctx = reap_ctx(Some(PathBuf::from("/nonexistent-vco-root")), PathBuf::from("/nonexistent-hb"));
+        let ctx = reap_ctx(
+            Some(PathBuf::from("/nonexistent-vco-root")),
+            PathBuf::from("/nonexistent-hb"),
+        );
         let _ = run_orphaned_mcp_reap(&sys, me, &ctx, &mut |p| targeted.push(p.pid().as_u32()));
-        assert!(!targeted.contains(&me), "the reaper targeted its own process");
+        assert!(
+            !targeted.contains(&me),
+            "the reaper targeted its own process"
+        );
         assert!(pid_alive_self_sanity());
     }
 
@@ -2372,8 +2512,14 @@ mod tests {
     const PROBE_SLEEP_ENV: &str = "VCT_W1B_PROBE_SLEEP";
     const PROBE_GRANDCHILD_PIDFILE_ENV: &str = "VCT_W1B_PROBE_GRANDCHILD_PIDFILE";
     const PROBE_TEST_NAME: &str = "commands::update_gate::tests::w1b_probe_sleeper";
-    const PROBE_HARNESS_ARGS: &[&str] =
-        &["--ignored", "--exact", "--test-threads", "1", "-q", PROBE_TEST_NAME];
+    const PROBE_HARNESS_ARGS: &[&str] = &[
+        "--ignored",
+        "--exact",
+        "--test-threads",
+        "1",
+        "-q",
+        PROBE_TEST_NAME,
+    ];
 
     /// Not a test of its own: the body of the probe child. A no-op unless the
     /// spawning test set the env var. With the pidfile env var it first spawns
@@ -2485,7 +2631,11 @@ mod tests {
 
     /// A `claude_mcp_servers/<probe>/server.py` path, unique to this test.
     fn mcp_script_marker(tag: &str) -> String {
-        let m = format!("/w1b/claude_mcp_servers/w1b_probe_{}_{}/server.py", tag, std::process::id());
+        let m = format!(
+            "/w1b/claude_mcp_servers/w1b_probe_{}_{}/server.py",
+            tag,
+            std::process::id()
+        );
         assert!(is_claude_mcp_script_path(&m));
         m
     }
@@ -2496,7 +2646,11 @@ mod tests {
 
     /// The test binary linked as a Python runtime.
     fn python_runtime_exe() -> LinkedExe {
-        linked_test_exe(if cfg!(windows) { "python.exe" } else { "python3" })
+        linked_test_exe(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python3"
+        })
     }
 
     /// Spawn an "MCP server": the Python-named link running an MCP script path.
@@ -2594,7 +2748,11 @@ mod tests {
                 terminated.push(child_pid);
             }
         });
-        assert_eq!(terminated, vec![child_pid], "terminate step never reached the child");
+        assert_eq!(
+            terminated,
+            vec![child_pid],
+            "terminate step never reached the child"
+        );
         assert!(count >= 1);
 
         let status = child
@@ -2604,12 +2762,19 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::process::ExitStatusExt;
-            assert_eq!(status.signal(), Some(15), "expected SIGTERM, got {status:?}");
+            assert_eq!(
+                status.signal(),
+                Some(15),
+                "expected SIGTERM, got {status:?}"
+            );
         }
     }
 
     /// Spawn an MCP probe that has one grandchild; return both.
-    fn spawn_mcp_probe_with_grandchild(py: &LinkedExe, tag: &str) -> (ProbeChild, PidGuard, String) {
+    fn spawn_mcp_probe_with_grandchild(
+        py: &LinkedExe,
+        tag: &str,
+    ) -> (ProbeChild, PidGuard, String) {
         let marker = mcp_script_marker(tag);
         let pidfile = py.path.with_file_name(format!("grandchild-{tag}.pid"));
         let pidfile_s = pidfile.to_string_lossy().into_owned();
@@ -2639,14 +2804,19 @@ mod tests {
         let py = python_runtime_exe();
         let (mut child, grandchild, marker) = spawn_mcp_probe_with_grandchild(&py, "posix");
         let sys = snapshot_seeing(child.pid(), &marker);
-        let proc = sys.process(sysinfo::Pid::from_u32(child.pid())).expect("child");
+        let proc = sys
+            .process(sysinfo::Pid::from_u32(child.pid()))
+            .expect("child");
         terminate_mcp_server(proc);
         let status = child.wait_exit().expect("child survived SIGTERM");
         {
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(status.signal(), Some(15));
         }
-        assert!(pid_is_alive(grandchild.0), "POSIX terminate must not walk the tree");
+        assert!(
+            pid_is_alive(grandchild.0),
+            "POSIX terminate must not walk the tree"
+        );
     }
 
     #[cfg(windows)]
@@ -2657,7 +2827,9 @@ mod tests {
         let py = python_runtime_exe();
         let (mut child, grandchild, marker) = spawn_mcp_probe_with_grandchild(&py, "win");
         let sys = snapshot_seeing(child.pid(), &marker);
-        let proc = sys.process(sysinfo::Pid::from_u32(child.pid())).expect("child");
+        let proc = sys
+            .process(sysinfo::Pid::from_u32(child.pid()))
+            .expect("child");
         terminate_mcp_server(proc);
         assert!(child.wait_exit().is_some(), "child survived taskkill /T /F");
         let mut gone = false;
@@ -2689,7 +2861,10 @@ mod tests {
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
             .filter(|tid| *tid != me)
             .collect();
-        assert!(!tids.is_empty(), "the test process should have more than one thread");
+        assert!(
+            !tids.is_empty(),
+            "the test process should have more than one thread"
+        );
         for tid in tids {
             assert!(
                 sys.process(sysinfo::Pid::from_u32(tid)).is_none(),
@@ -2735,12 +2910,19 @@ mod tests {
     // child the way the decision expects.
 
     fn reap_ctx(root: Option<PathBuf>, heartbeat_dir: PathBuf) -> ReapContext {
-        ReapContext { enabled: true, root, heartbeat_dir, now: std::time::SystemTime::now() }
+        ReapContext {
+            enabled: true,
+            root,
+            heartbeat_dir,
+            now: std::time::SystemTime::now(),
+        }
     }
 
     const ROOT: &str = "/opt/vco";
-    const OWN_WEAVIATE: &[&str] =
-        &["/opt/vco/.venv/bin/python", "/opt/vco/claude_mcp_servers/weaviate_mcp/server.py"];
+    const OWN_WEAVIATE: &[&str] = &[
+        "/opt/vco/.venv/bin/python",
+        "/opt/vco/claude_mcp_servers/weaviate_mcp/server.py",
+    ];
 
     /// An orphaned (dead parent), old, heartbeat-less instance of this
     /// install's own weaviate-kg server: the one case the reaper acts on.
@@ -2764,8 +2946,14 @@ mod tests {
     #[test]
     fn an_orphaned_own_server_without_a_fresh_heartbeat_is_reaped() {
         let row = orphan_row();
-        assert_eq!(row.vco_script, Some("claude_mcp_servers/weaviate_mcp/server.py"));
-        assert_eq!(row.decision(), Some(ReapDecision::Reap(OrphanSignal::ParentDead)));
+        assert_eq!(
+            row.vco_script,
+            Some("claude_mcp_servers/weaviate_mcp/server.py")
+        );
+        assert_eq!(
+            row.decision(),
+            Some(ReapDecision::Reap(OrphanSignal::ParentDead))
+        );
         // POSIX shape: reparented to a live subreaper, file stale/absent.
         let posix = ReapInputs {
             parent_pid: Some(1),
@@ -2773,7 +2961,10 @@ mod tests {
             parent_is_subreaper: true,
             ..orphan_row()
         };
-        assert_eq!(posix.decision(), Some(ReapDecision::Reap(OrphanSignal::ReparentedToSubreaper)));
+        assert_eq!(
+            posix.decision(),
+            Some(ReapDecision::Reap(OrphanSignal::ReparentedToSubreaper))
+        );
     }
 
     #[test]
@@ -2781,12 +2972,19 @@ mod tests {
         for fresh in [5001, 5002] {
             // 5001 = the process itself; 5002 = its child (the Windows
             // interpreter of a venv stub — the file is named after it).
-            let row = ReapInputs { fresh_heartbeat: Some(fresh), ..orphan_row() };
+            let row = ReapInputs {
+                fresh_heartbeat: Some(fresh),
+                ..orphan_row()
+            };
             assert_eq!(
                 row.decision(),
                 Some(ReapDecision::Spare(SpareReason::FreshHeartbeat(fresh)))
             );
-            let posix = ReapInputs { parent_is_subreaper: true, parent_pid: Some(1), ..row };
+            let posix = ReapInputs {
+                parent_is_subreaper: true,
+                parent_pid: Some(1),
+                ..row
+            };
             assert!(!posix.should_reap());
         }
     }
@@ -2795,21 +2993,40 @@ mod tests {
     fn a_foreign_path_is_spared_even_when_orphaned() {
         for argv in [
             // Another checkout's claude_mcp_servers.
-            &["/opt/other/.venv/bin/python", "/opt/other/claude_mcp_servers/weaviate_mcp/server.py"][..],
+            &[
+                "/opt/other/.venv/bin/python",
+                "/opt/other/claude_mcp_servers/weaviate_mcp/server.py",
+            ][..],
             // Under this root, but not one of VCO's server scripts.
-            &["/opt/vco/.venv/bin/python", "/opt/vco/claude_mcp_servers/x_mcp/server.py"][..],
+            &[
+                "/opt/vco/.venv/bin/python",
+                "/opt/vco/claude_mcp_servers/x_mcp/server.py",
+            ][..],
             // A module run: no path to anchor.
-            &["/opt/vco/.venv/bin/python", "-m", "claude_mcp_servers.weaviate_mcp.server"][..],
+            &[
+                "/opt/vco/.venv/bin/python",
+                "-m",
+                "claude_mcp_servers.weaviate_mcp.server",
+            ][..],
             // A relative script path, and a `..` detour.
             &["python3", "claude_mcp_servers/weaviate_mcp/server.py"][..],
-            &["python3", "/opt/vco/x/../claude_mcp_servers/weaviate_mcp/server.py"][..],
+            &[
+                "python3",
+                "/opt/vco/x/../claude_mcp_servers/weaviate_mcp/server.py",
+            ][..],
             // A sibling root sharing the prefix.
-            &["python3", "/opt/vco2/claude_mcp_servers/weaviate_mcp/server.py"][..],
+            &[
+                "python3",
+                "/opt/vco2/claude_mcp_servers/weaviate_mcp/server.py",
+            ][..],
             // A third-party npm MCP.
             &["npx", "-y", "@playwright/mcp@0.0.83"][..],
         ] {
             let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-            assert!(is_mcp_server_argv(&argv), "{argv:?} must be MCP-shaped for this test");
+            assert!(
+                is_mcp_server_argv(&argv),
+                "{argv:?} must be MCP-shaped for this test"
+            );
             let row = ReapInputs {
                 vco_script: vco_own_mcp_script(&argv, Path::new(ROOT)),
                 argv,
@@ -2823,40 +3040,85 @@ mod tests {
             );
         }
         // No resolvable root: nothing is provably ours.
-        let row = ReapInputs { root_known: false, vco_script: None, ..orphan_row() };
-        assert_eq!(row.decision(), Some(ReapDecision::Spare(SpareReason::NoInstallRoot)));
+        let row = ReapInputs {
+            root_known: false,
+            vco_script: None,
+            ..orphan_row()
+        };
+        assert_eq!(
+            row.decision(),
+            Some(ReapDecision::Spare(SpareReason::NoInstallRoot))
+        );
     }
 
     #[test]
     fn own_script_identity_matches_exact_paths_across_separators() {
         let own = |argv: &[&str], root: &str| vco_own_mcp_script(argv, Path::new(root));
-        assert!(own(OWN_WEAVIATE, "/opt/vco/").is_some(), "a trailing separator on the root");
+        assert!(
+            own(OWN_WEAVIATE, "/opt/vco/").is_some(),
+            "a trailing separator on the root"
+        );
         assert!(own(
-            &["/opt/vco/.venv/bin/python", "/opt/vco/claude_mcp_servers/vct_coordination_mcp/server.py"],
+            &[
+                "/opt/vco/.venv/bin/python",
+                "/opt/vco/claude_mcp_servers/vct_coordination_mcp/server.py"
+            ],
             ROOT
         )
         .is_some());
         // Windows: backslashes, a verbatim prefix and a case difference.
         assert!(own(
-            &[r"C:\VCO\.venv\Scripts\python.exe", r"C:\VCO\claude_mcp_servers\weaviate_mcp\server.py"],
+            &[
+                r"C:\VCO\.venv\Scripts\python.exe",
+                r"C:\VCO\claude_mcp_servers\weaviate_mcp\server.py"
+            ],
             r"\\?\C:\vco"
         )
         .is_some());
         // Not a Python runtime in front of it.
-        assert!(own(&["/bin/sh", "/opt/vco/claude_mcp_servers/weaviate_mcp/server.py"], ROOT).is_none());
+        assert!(own(
+            &[
+                "/bin/sh",
+                "/opt/vco/claude_mcp_servers/weaviate_mcp/server.py"
+            ],
+            ROOT
+        )
+        .is_none());
         // A relative root proves nothing.
         assert!(own(OWN_WEAVIATE, "vco").is_none());
     }
 
     #[test]
     fn a_live_parent_spares_an_own_server() {
-        let row = ReapInputs { parent_alive: Some(true), ..orphan_row() };
-        assert_eq!(row.decision(), Some(ReapDecision::Spare(SpareReason::ParentAlive)));
-        let unknown = ReapInputs { parent_pid: None, parent_alive: None, ..orphan_row() };
-        assert_eq!(unknown.decision(), Some(ReapDecision::Spare(SpareReason::ParentUnknown)));
-        let young = ReapInputs { run_time_secs: STEADY_STATE_MCP_MIN_AGE_SECS - 1, ..orphan_row() };
-        assert_eq!(young.decision(), Some(ReapDecision::Spare(SpareReason::TooYoung)));
-        let me = ReapInputs { is_self: true, ..orphan_row() };
+        let row = ReapInputs {
+            parent_alive: Some(true),
+            ..orphan_row()
+        };
+        assert_eq!(
+            row.decision(),
+            Some(ReapDecision::Spare(SpareReason::ParentAlive))
+        );
+        let unknown = ReapInputs {
+            parent_pid: None,
+            parent_alive: None,
+            ..orphan_row()
+        };
+        assert_eq!(
+            unknown.decision(),
+            Some(ReapDecision::Spare(SpareReason::ParentUnknown))
+        );
+        let young = ReapInputs {
+            run_time_secs: STEADY_STATE_MCP_MIN_AGE_SECS - 1,
+            ..orphan_row()
+        };
+        assert_eq!(
+            young.decision(),
+            Some(ReapDecision::Spare(SpareReason::TooYoung))
+        );
+        let me = ReapInputs {
+            is_self: true,
+            ..orphan_row()
+        };
         assert_eq!(me.decision(), None);
     }
 
@@ -2867,7 +3129,13 @@ mod tests {
         for off in ["0", "false", "no", "off", " OFF "] {
             assert!(!orphan_reap_enabled(Some(off)), "{off:?}");
         }
-        let rows = vec![orphan_row(), ReapInputs { pid: 5003, ..orphan_row() }];
+        let rows = vec![
+            orphan_row(),
+            ReapInputs {
+                pid: 5003,
+                ..orphan_row()
+            },
+        ];
         let on = plan_orphaned_mcp_reap(rows.clone(), true);
         assert_eq!(on.len(), 2);
         assert!(on.iter().all(|(_, d)| matches!(d, ReapDecision::Reap(_))));
@@ -2877,9 +3145,16 @@ mod tests {
     #[test]
     fn the_runner_switched_off_terminates_nothing() {
         let sys = process_table_with_cmdlines();
-        let ctx = ReapContext { enabled: false, ..reap_ctx(Some(PathBuf::from(ROOT)), PathBuf::from("/x")) };
+        let ctx = ReapContext {
+            enabled: false,
+            ..reap_ctx(Some(PathBuf::from(ROOT)), PathBuf::from("/x"))
+        };
         let mut targeted = Vec::new();
-        assert_eq!(run_orphaned_mcp_reap(&sys, std::process::id(), &ctx, &mut |p| targeted.push(p.pid())), 0);
+        assert_eq!(
+            run_orphaned_mcp_reap(&sys, std::process::id(), &ctx, &mut |p| targeted
+                .push(p.pid())),
+            0
+        );
         assert!(targeted.is_empty());
     }
 
@@ -2889,7 +3164,11 @@ mod tests {
         let py = python_runtime_exe();
         let root = tempfile::tempdir().expect("root");
         let hb = tempfile::tempdir().expect("heartbeat dir");
-        let script = root.path().join("claude_mcp_servers").join("weaviate_mcp").join("server.py");
+        let script = root
+            .path()
+            .join("claude_mcp_servers")
+            .join("weaviate_mcp")
+            .join("server.py");
         let script = script.to_string_lossy().into_owned();
         let child = spawn_mcp_probe(&py, &script, &[]);
         let sys = snapshot_seeing(child.pid(), &script);
@@ -2901,23 +3180,44 @@ mod tests {
         // live parent (us) — and by its age, which the probe cannot fake.
         let ctx = reap_ctx(Some(root.path().to_path_buf()), hb.path().to_path_buf());
         let inputs = reap_inputs(&sys, pid, proc, me, &ctx, &children);
-        assert_eq!(inputs.vco_script, Some("claude_mcp_servers/weaviate_mcp/server.py"));
+        assert_eq!(
+            inputs.vco_script,
+            Some("claude_mcp_servers/weaviate_mcp/server.py")
+        );
         assert_eq!(inputs.fresh_heartbeat, None);
-        let aged = ReapInputs { run_time_secs: 3600, ..inputs.clone() };
-        assert_eq!(aged.decision(), Some(ReapDecision::Spare(SpareReason::ParentAlive)));
+        let aged = ReapInputs {
+            run_time_secs: 3600,
+            ..inputs.clone()
+        };
+        assert_eq!(
+            aged.decision(),
+            Some(ReapDecision::Spare(SpareReason::ParentAlive))
+        );
         // The same child as an orphan would be reaped …
-        let orphaned = ReapInputs { parent_alive: Some(false), ..aged.clone() };
+        let orphaned = ReapInputs {
+            parent_alive: Some(false),
+            ..aged.clone()
+        };
         assert!(orphaned.should_reap());
 
         // … but not once its heartbeat file is fresh.
-        std::fs::write(vct_launcher_core::mcp_heartbeat::heartbeat_path(hb.path(), child.pid()), b"{}")
-            .expect("heartbeat");
+        std::fs::write(
+            vct_launcher_core::mcp_heartbeat::heartbeat_path(hb.path(), child.pid()),
+            b"{}",
+        )
+        .expect("heartbeat");
         let inputs = reap_inputs(&sys, pid, proc, me, &ctx, &children);
         assert_eq!(inputs.fresh_heartbeat, Some(child.pid()));
-        let orphaned = ReapInputs { run_time_secs: 3600, parent_alive: Some(false), ..inputs };
+        let orphaned = ReapInputs {
+            run_time_secs: 3600,
+            parent_alive: Some(false),
+            ..inputs
+        };
         assert_eq!(
             orphaned.decision(),
-            Some(ReapDecision::Spare(SpareReason::FreshHeartbeat(child.pid())))
+            Some(ReapDecision::Spare(SpareReason::FreshHeartbeat(
+                child.pid()
+            )))
         );
 
         // Another root: not this install's server, whatever else holds.
@@ -2925,7 +3225,10 @@ mod tests {
         let ctx = reap_ctx(Some(other.path().to_path_buf()), hb.path().to_path_buf());
         let inputs = reap_inputs(&sys, pid, proc, me, &ctx, &children);
         assert_eq!(inputs.vco_script, None);
-        assert_eq!(inputs.decision(), Some(ReapDecision::Spare(SpareReason::NotThisInstallsServer)));
+        assert_eq!(
+            inputs.decision(),
+            Some(ReapDecision::Spare(SpareReason::NotThisInstallsServer))
+        );
 
         // And the runner over the live table never targets it.
         let ctx = reap_ctx(Some(root.path().to_path_buf()), hb.path().to_path_buf());
@@ -2937,11 +3240,16 @@ mod tests {
     #[test]
     fn orphan_signal_names_the_reason_that_fired() {
         // Signal (a): known non-subreaper parent dead.
-        let dead = steady_state_orphan_signal(false, COORD_CMD, 3600, Some(4242), Some(false), false);
+        let dead =
+            steady_state_orphan_signal(false, COORD_CMD, 3600, Some(4242), Some(false), false);
         assert_eq!(dead, Some(OrphanSignal::ParentDead));
-        assert_eq!(dead.unwrap().describe(Some(4242)), "parent PID 4242 is dead");
+        assert_eq!(
+            dead.unwrap().describe(Some(4242)),
+            "parent PID 4242 is dead"
+        );
         // Signal (b): reparented to a LIVE subreaper — must not say "dead".
-        let reparented = steady_state_orphan_signal(false, COORD_CMD, 3600, Some(1), Some(true), true);
+        let reparented =
+            steady_state_orphan_signal(false, COORD_CMD, 3600, Some(1), Some(true), true);
         assert_eq!(reparented, Some(OrphanSignal::ReparentedToSubreaper));
         let text = reparented.unwrap().describe(Some(1));
         assert_eq!(text, "reparented to subreaper PID 1");
@@ -2956,7 +3264,11 @@ mod tests {
     #[test]
     fn hub_sweep_enumeration_sees_hub_decoy_cmdline() {
         // A decoy whose EXE BASENAME is a hub binary.
-        let decoy = linked_test_exe(if cfg!(windows) { "vct-hub.exe" } else { "vct-hub" });
+        let decoy = linked_test_exe(if cfg!(windows) {
+            "vct-hub.exe"
+        } else {
+            "vct-hub"
+        });
         let marker = non_mcp_marker("hub");
         let child = spawn_probe_from(&decoy.path, &marker, &[]);
         let sys = snapshot_seeing(child.pid(), &marker);

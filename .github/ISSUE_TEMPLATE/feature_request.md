@@ -21,8 +21,8 @@ Other approaches you thought about and why you rejected them.
 
 ## Scope
 
-- [ ] Free tier (knowledge/code graph, hooks, bundled agents/skills)
-- [ ] Paid module (RL retrieval, multi-agent maestro, specialist agents)
+- [ ] Free tier (knowledge/code graph, RL retrieval reranking, hooks, bundled agents/skills)
+- [ ] Paid module (multi-agent maestro, specialist agents)
 - [ ] Launcher / installer
 - [ ] Documentation only
 

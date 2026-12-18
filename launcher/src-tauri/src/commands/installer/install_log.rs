@@ -420,8 +420,7 @@ pub(crate) fn inspect_install_health_at(root: &Path) -> InstallHealth {
     // (install.py:9809) tries both. The launcher's health-check must follow
     // the same contract — otherwise every fresh install on every OS shows
     // the "Installation incomplete" modal even though install.py succeeded.
-    let mcp_servers_ok = mcp_dir.is_dir()
-        && (has_venv || mcp_dir.join(".venv").is_dir());
+    let mcp_servers_ok = mcp_dir.is_dir() && (has_venv || mcp_dir.join(".venv").is_dir());
 
     let all_ok = has_venv && has_state_dir && has_env_with_kg && mcp_servers_ok;
 
@@ -453,4 +452,3 @@ pub fn check_install_health() -> InstallHealth {
         },
     }
 }
-

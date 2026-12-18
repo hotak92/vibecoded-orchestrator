@@ -3,7 +3,7 @@ title: Claude Code MCP Configuration Pattern
 type: tool
 tags: [claude-code, mcp, configuration, linux, environment-variables, pattern]
 created: 2026-02-04T01:15:00Z
-updated: 2026-10-18T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 priority: high
 ---
@@ -19,7 +19,7 @@ Per-project MCP servers (weaviate-kg, search, etc.) need per-project environment
 Per-project env that must reach MCP subprocesses goes in the project's Claude Code settings `env`, which is split across two files. Claude Code merges them key by key, and `.claude/settings.local.json` wins on a shared key. The merged env reaches the session, its hooks and its MCP subprocesses (verified on the Claude Code CLI, 2.1.285). The VCO env projection writes both files.
 
 - **`.claude/settings.json`** (committable) holds the portable keys: collection names, project name, shared-KG gates and the embedding profile.
-- **`.claude/settings.local.json`** (per-machine, kept out of git) holds keys whose value describes this machine: absolute paths (`KG_BASE_DIR`, `VCT_ORCHESTRATOR_ROOT`), launcher ids and access lists (`VCT_PROJECT_ID`), and service URLs and ports (`WEAVIATE_URL`, `OLLAMA_URL`, …).
+- **`.claude/settings.local.json`** (per-machine, kept out of git) holds keys whose value describes this machine: absolute paths (`KG_BASE_DIR`, `VCT_ORCHESTRATOR_ROOT`), launcher ids and access lists (`VCT_PROJECT_ID`), and service URLs and ports (`WEAVIATE_URL`, `LOCAL_MODELS_URL`, …).
 
 ```jsonc
 // .claude/settings.json
@@ -36,7 +36,7 @@ Per-project env that must reach MCP subprocesses goes in the project's Claude Co
   "env": {
     "KG_BASE_DIR": "/path/to/ProjectName",
     "WEAVIATE_URL": "http://localhost:8081",
-    "OLLAMA_URL": "http://localhost:11435"
+    "LOCAL_MODELS_URL": "http://localhost:11435"
   }
 }
 ```
@@ -75,7 +75,7 @@ claude mcp list   # expect weaviate-kg ✓ Connected, search ✓ Connected
 
 1. **Per-project env in the project's settings `env`** — portable keys in `.claude/settings.json`, machine-specific values in `.claude/settings.local.json`; never commit the local file.
 2. **Never use `.vscode/settings.json` `claude-code.env`** for KG / code-graph / embedding routing — it does not propagate to MCP subprocesses on Linux.
-3. **Machine-invariant keys only in `~/.claude.json`** — `WEAVIATE_URL`, `OLLAMA_URL`; per-project collection keys are dropped from this surface.
+3. **Machine-invariant keys only in `~/.claude.json`** — `WEAVIATE_URL`, `LOCAL_MODELS_URL` (`OLLAMA_URL` before v0.2.111); per-project collection keys are dropped from this surface.
 4. **Reload after changes** — the VS Code extension needs a window reload for settings changes to take effect.
 5. **Verify the resolution source** — the `resolved collections` log line tells you whether the value came from env, hub, or the bundled default.
 

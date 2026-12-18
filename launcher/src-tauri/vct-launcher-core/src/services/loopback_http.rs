@@ -39,7 +39,10 @@ pub fn builder() -> reqwest::ClientBuilder {
 
 /// A loopback client with the caller's total request timeout.
 pub fn client(timeout: Duration) -> Result<reqwest::Client, String> {
-    builder().timeout(timeout).build().map_err(|e| format!("http client: {e}"))
+    builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("http client: {e}"))
 }
 
 /// Is `url`'s host this machine? An unparseable URL is not.
@@ -69,7 +72,10 @@ pub fn builder_for(url: &str) -> reqwest::ClientBuilder {
 
 /// [`builder_for`] with the caller's timeout.
 pub fn client_for(url: &str, timeout: Duration) -> Result<reqwest::Client, String> {
-    builder_for(url).timeout(timeout).build().map_err(|e| format!("http client: {e}"))
+    builder_for(url)
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("http client: {e}"))
 }
 
 #[cfg(test)]
@@ -88,8 +94,9 @@ mod tests {
                 let mut stream = stream;
                 let mut buf = [0u8; 2048];
                 let _ = stream.read(&mut buf);
-                let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
             }
         });
         base
@@ -104,10 +111,17 @@ mod tests {
         let base = ok_server();
         let (c, c_for) = {
             let _env = crate::test_env::dead_proxy_env_guard();
-            (client(Duration::from_secs(5)).unwrap(), client_for(&base, Duration::from_secs(5)).unwrap())
+            (
+                client(Duration::from_secs(5)).unwrap(),
+                client_for(&base, Duration::from_secs(5)).unwrap(),
+            )
         };
         for cl in [c, c_for] {
-            let resp = cl.get(format!("{base}/api/v1/health")).bearer_auth("t").send().await;
+            let resp = cl
+                .get(format!("{base}/api/v1/health"))
+                .bearer_auth("t")
+                .send()
+                .await;
             let resp = resp.expect("straight to 127.0.0.1, not through the proxy");
             assert_eq!(resp.status().as_u16(), 200);
         }

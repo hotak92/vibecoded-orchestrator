@@ -65,11 +65,11 @@ pub struct KgSummaryRow {
     pub log_tail: Option<String>,
 }
 
+use super::log_tail::cap_log_tail;
 /// Cap stored log_tail at 4 KiB. (v0.2.54 Track J: re-exported from
 /// the shared `db::log_tail` module — was a per-file const
 /// triplicated across the three log-writing db modules.)
 pub use super::log_tail::LOG_TAIL_MAX_BYTES;
-use super::log_tail::cap_log_tail;
 
 impl Db {
     /// UPSERT the summary row for a project. Used by every transition
@@ -96,11 +96,7 @@ impl Db {
         // get a clear error rather than a SQLite "constraint failed".
         if !matches!(
             status,
-            status::PENDING
-                | status::RUNNING
-                | status::SUCCESS
-                | status::FAILED
-                | status::SKIPPED
+            status::PENDING | status::RUNNING | status::SUCCESS | status::FAILED | status::SKIPPED
         ) {
             return Err(format!("invalid kg-summary status: {}", status));
         }
@@ -302,7 +298,11 @@ mod tests {
             Some(1000),
             Some(4500),
             Some(3500),
-            50, 45, 3, 1, 1,
+            50,
+            45,
+            3,
+            1,
+            1,
             Some("ollama"),
             None,
             Some("ok"),
@@ -328,20 +328,48 @@ mod tests {
     fn upsert_overwrites_on_state_transition() {
         let (db, pid) = fresh_db_with_project();
         db.upsert_kg_summary(
-            &pid, status::PENDING, Some(1), None, None,
-            0, 0, 0, 0, 0, None, None, None,
-        ).unwrap();
+            &pid,
+            status::PENDING,
+            Some(1),
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.upsert_kg_summary(
-            &pid, status::RUNNING, Some(1), None, None,
-            50, 5, 0, 0, 0, Some("cli"), None, None,
-        ).unwrap();
+            &pid,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            50,
+            5,
+            0,
+            0,
+            0,
+            Some("cli"),
+            None,
+            None,
+        )
+        .unwrap();
         db.upsert_kg_summary(
             &pid,
             status::SUCCESS,
             Some(1),
             Some(100),
             Some(99),
-            50, 48, 1, 1, 0,
+            50,
+            48,
+            1,
+            1,
+            0,
             Some("cli"),
             None,
             Some("done"),
@@ -359,8 +387,7 @@ mod tests {
         let (db, pid) = fresh_db_with_project();
         let err = db
             .upsert_kg_summary(
-                &pid, "borked", None, None, None,
-                0, 0, 0, 0, 0, None, None, None,
+                &pid, "borked", None, None, None, 0, 0, 0, 0, 0, None, None, None,
             )
             .expect_err("must reject");
         assert!(err.contains("borked"));
@@ -376,8 +403,13 @@ mod tests {
             Some(1),
             Some(1),
             Some(0),
-            0, 0, 0, 0, 0,
-            None, None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
             Some(&big),
         )
         .unwrap();
@@ -395,9 +427,21 @@ mod tests {
     fn cascade_delete_removes_summary_row() {
         let (db, pid) = fresh_db_with_project();
         db.upsert_kg_summary(
-            &pid, status::PENDING, None, None, None,
-            0, 0, 0, 0, 0, None, None, None,
-        ).unwrap();
+            &pid,
+            status::PENDING,
+            None,
+            None,
+            None,
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.delete_project(&pid).unwrap();
         let got = db.get_kg_summary(&pid).unwrap();
         assert!(got.is_none(), "row should cascade-delete with project");
@@ -436,8 +480,14 @@ mod tests {
                 Some(idx as i64),
                 None,
                 None,
-                0, 0, 0, 0, 0,
-                None, None, None,
+                0,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
             )
             .unwrap();
             ids.insert(*label, id);
@@ -483,27 +533,34 @@ mod tests {
             .unwrap()
             .expect("row still exists");
         assert_eq!(row.status, "failed");
-        assert!(
-            row.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("launcher crashed")
-        );
+        assert!(row
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("launcher crashed"));
         assert!(row.finished_at.is_some(), "finished_at backfilled");
 
         assert!(db.list_orphaned_running_kg_summaries().unwrap().is_empty());
 
         // Other states untouched.
-        let pending = db.get_kg_summary(ids.get("pending_a").unwrap()).unwrap().unwrap();
+        let pending = db
+            .get_kg_summary(ids.get("pending_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(pending.status, "pending");
-        let success = db.get_kg_summary(ids.get("success_a").unwrap()).unwrap().unwrap();
+        let success = db
+            .get_kg_summary(ids.get("success_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(success.status, "success");
     }
 
     #[test]
     fn mark_orphaned_running_is_no_op_when_no_running_rows() {
         let (db, _) = fresh_db_with_project();
-        let n = db.mark_orphaned_running_kg_summaries_failed("ignored").unwrap();
+        let n = db
+            .mark_orphaned_running_kg_summaries_failed("ignored")
+            .unwrap();
         assert_eq!(n, 0);
     }
 }

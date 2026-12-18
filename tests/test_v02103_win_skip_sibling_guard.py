@@ -125,7 +125,32 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #:   to prove fail-open, a mode-bit primitive that has no effect on Windows; the
 #:   prefilter's ps1 reader is covered by the same test's ``ps1`` param (which
 #:   runs on Windows), so there is no sibling to name for the skip.
-NON_CONVENTION_BASELINE = 198
+#: 198 -> 199 (v0.2.111 FINAL fix round): tests/test_v02111_local_model_provision.py's
+#:   ``test_the_copy_never_writes_through_a_name_planted_after_the_link_attempt``
+#:   skips off POSIX — it plants an unprivileged symlink in the freed temp name to
+#:   prove the O_EXCL|O_NOFOLLOW copy fallback refuses it, a POSIX-only primitive
+#:   with no Windows counterpart and no .ps1 sibling to name.
+#: 199 -> 201 (v0.2.111 telemetry upload): tests/test_session_stop_telemetry_upload_hook.py's
+#:   two pwsh legs run the new Stop hook's .ps1 under pwsh when pwsh is installed;
+#:   they are skipped where it is not and on Windows itself (bash cannot drive the
+#:   .sh leg there). The skip is conditioned on the TOOL being absent, not on the
+#:   platform, so it is no bash-leg skip with a sibling to name; the .sh legs of
+#:   the same scenarios run everywhere POSIX.
+#: 201 -> 203 (v0.2.111 telemetry master switch): tests/test_v0111_telemetry_master_switch.py
+#:   runs the shared VCT_TELEMETRY case table through the bash hook (POSIX only: the
+#:   sandbox's fake venv is a ``#!/bin/sh`` stub) and through the .ps1 under pwsh
+#:   (skipped where pwsh is absent and on Windows, as the two legs above). Neither
+#:   has a running Windows sibling to name; the table's resolver leg runs everywhere.
+#: 203 -> 206 (v0.2.111 local-model storage): POSIX-only primitives with no .ps1 sibling --
+#: tests/test_v02111_local_model_provision.py (symlink escape; dir_fd unlink) and
+#: tests/test_v02111_p8_models_guard.py (symlinked models dir). Windows has no dir_fd unlink and
+#: unprivileged symlinks are not creatable there.
+#: 206 -> 207 (v0.2.111 heavy-run): tests/test_heavy_run.py POSIX_ONLY (flock + exec slot
+#: inheritance); the Windows twin is vco_lib/heavy_run_win32.py, tested by its WINDOWS_ONLY marks.
+#: 207 -> 209 (v0.2.111 PN-3/PN-4 review fix 09d0b6e8): tests/test_v02111_gpu_verify.py -- the
+#: doctor test load's process-group stop, exercised through a #!/bin/sh fixture and POSIX process
+#: groups; no .ps1 sibling exists for that Python primitive.
+NON_CONVENTION_BASELINE = 209
 
 
 # -- which conditions skip on Windows --------------------------------------

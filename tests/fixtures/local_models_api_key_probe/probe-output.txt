@@ -1,0 +1,15 @@
+GET /health (no key)                         200 {"status":"ok"}
+GET /v1/health (no key)                      200 {"status":"ok"}
+GET /models (no key)                         401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+GET /v1/models (no key)                      401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+GET /props (no key)                          401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+GET /slots (no key)                          401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+POST /models/load (no key)                   401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+POST /v1/embeddings (no key)                 401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+POST /v1/embeddings (wrong key)              401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+POST /v1/chat/completions (no key)           401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+POST /models/unload (no key)                 401 {"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}
+GET /models (key)                            200 {"data":[{"id":"probe-embed","aliases":[],"tags":[],"object":"model","owned_by":"llamacpp","created":1797383783,"status":{"value":"unloaded","args":["/app/llama
+POST /models/load (key)                      200 {"success":true}
+POST /v1/embeddings (key)                    200 {"model":"probe-embed","object":"list","usage":{"prompt_tokens":1,"total_tokens":1},"data":[{"embedding":[…
+POST /models/unload (key)                    200 {"success":true}

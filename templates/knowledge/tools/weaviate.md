@@ -3,7 +3,7 @@ title: "Weaviate"
 type: tool
 tags: [tool, database, vector-store, semantic-search, low-level-implementation]
 created: 2026-01-28T19:00:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -115,7 +115,7 @@ connected = collection.query.fetch_objects(
 
 ### Embedding Token Budget
 
-Ollama silently truncates input beyond an embedder's effective context, so chunk against a per-model budget rather than the documented maximum. The orchestrator's `chunking.py` sets these budgets: `qwen3-embedding:0.6b` ~10k tokens (the active default; model arch supports 32k), `snowflake-arctic-embed2` ~4k tokens (documents 8k). Both storage AND queries must respect the active model's budget.
+Ollama silently truncated input beyond an embedder's effective context (the local model server refuses it instead, since v0.2.111), so chunk against a per-model budget rather than the documented maximum. The orchestrator's `chunking.py` sets these budgets: `qwen3-embedding:0.6b` ~10k tokens (the active default; model arch supports 32k), `snowflake-arctic-embed2` ~4k tokens (documents 8k). Both storage AND queries must respect the active model's budget.
 
 ### Chunking for Large Documents
 
@@ -162,7 +162,7 @@ unique_results = list(seen_nodes.values())[:limit]
 
 ## Testing Checklist
 
-- [ ] Verify the active embedding model is loaded: `ollama list`
+- [ ] Verify the active embedding model is served: `python -m vco_lib.local_models_ops ollama-health` (the local model server; `curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$(python -m vco_lib.local_model_server.api_key path)")") http://127.0.0.1:11435/v1/models` lists what it serves — since v0.2.111 the server answers `401` without its key, and this pattern reads the key from its file, never from the command line; only `/health` needs no key)
 - [ ] Test with content under the model's chunk budget (should store as one object)
 - [ ] Test with content over the budget (should chunk)
 - [ ] Test chunk reassembly and deduplication
@@ -171,6 +171,6 @@ unique_results = list(seen_nodes.values())[:limit]
 
 ## Links
 
-- [[uses::Ollama]] - Provides embeddings via text2vec-ollama
+- [[uses::Ollama]] - provided embeddings via text2vec-ollama before v0.2.111; the local model server (llama.cpp) serves them since
 - [[uses::HNSW Algorithm]] - Primary vector index
 - [[relatedTo::Semantic Search]] - Search pattern

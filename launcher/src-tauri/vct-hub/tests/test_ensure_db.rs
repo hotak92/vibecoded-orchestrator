@@ -67,9 +67,18 @@ fn ensure_db_creates_a_migrated_db_and_starts_no_hub() {
     );
 
     let db_path = state.path().join("launcher.db");
-    assert!(db_path.is_file(), "launcher.db must exist after --ensure-db");
-    assert!(!state.path().join("hub.pid").exists(), "--ensure-db must not claim the hub lockfile");
-    assert!(!state.path().join("hub.port").exists(), "--ensure-db must not publish a hub port");
+    assert!(
+        db_path.is_file(),
+        "launcher.db must exist after --ensure-db"
+    );
+    assert!(
+        !state.path().join("hub.pid").exists(),
+        "--ensure-db must not claim the hub lockfile"
+    );
+    assert!(
+        !state.path().join("hub.port").exists(),
+        "--ensure-db must not publish a hub port"
+    );
 
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     let tables: i64 = conn
@@ -81,11 +90,17 @@ fn ensure_db_creates_a_migrated_db_and_starts_no_hub() {
         .unwrap();
     assert_eq!(tables, 1, "the service_endpoints table must exist");
     let applied: u32 = conn
-        .query_row("SELECT MAX(version) FROM _schema_migrations", [], |r| r.get(0))
+        .query_row("SELECT MAX(version) FROM _schema_migrations", [], |r| {
+            r.get(0)
+        })
         .unwrap();
 
-    let report: serde_json::Value = serde_json::from_slice(&stdout_bytes)
-        .unwrap_or_else(|e| panic!("stdout is not the JSON report ({e}): {}", String::from_utf8_lossy(&stdout_bytes)));
+    let report: serde_json::Value = serde_json::from_slice(&stdout_bytes).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not the JSON report ({e}): {}",
+            String::from_utf8_lossy(&stdout_bytes)
+        )
+    });
     assert_eq!(report["schema_version"].as_u64(), Some(applied as u64));
     assert!(applied >= 47, "migration 047 applied, got {applied}");
     assert_eq!(

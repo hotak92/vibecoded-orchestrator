@@ -3,7 +3,7 @@ title: Qwen3.5
 type: model
 tags: [model, llm, vlm, multimodal, ollama, qwen, alibaba, open-source]
 created: 2026-04-27T18:30:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -31,7 +31,7 @@ VRAM figures are approximate practical floors at default quantization with a sma
 
 - **KG-summary generation**: the local summary tier (`vco_lib.embedding_selection.summary_model_for_hardware`) picks `qwen3.5:9b` on any GPU that can hold its free-VRAM floor (≈9.1 GB+), and `qwen3.5:4b` on smaller cards (≈4.9 GB+) — the table asks the same floor function the runtime applies before loading, so it never assigns a model that would be refused. A capable CPU with no GPU gets `gemma4:e4b`; everything else `qwen3.5:0.8b`.
 - **Install bootstrap**: `install.py` pulls only the ONE generation model the machine's tier picks (`qwen3.5:9b`, `qwen3.5:4b`, `gemma4:e4b` or the always-pulled floor `qwen3.5:0.8b`).
-- **Not exposed as an MCP tool**: there is no Ollama MCP — `qwen3.5`'s vision and inference are not surfaced as MCP tools; Claude's native capabilities handle those use cases. Ollama runs at `http://localhost:11435` as infrastructure for Weaviate embeddings and local summary generation.
+- **Not exposed as an MCP tool**: there is no MCP server for the local model server — `qwen3.5`'s vision and inference are not surfaced as MCP tools; Claude's native capabilities handle those use cases. The local model server (llama.cpp since v0.2.111; Ollama before) runs at `http://localhost:11435` as infrastructure for Weaviate embeddings and local summary generation.
 
 ## Why this model
 

@@ -188,7 +188,10 @@ fn admission_semaphore(db: &Db) -> Arc<tokio::sync::Semaphore> {
 /// always >= 0 → always proceed) — the documented escape hatch.
 fn model_footprint_mb() -> u64 {
     match std::env::var("VCT_EMBED_MODEL_FOOTPRINT_MB") {
-        Ok(raw) => raw.trim().parse::<u64>().unwrap_or(DEFAULT_MODEL_FOOTPRINT_MB),
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(DEFAULT_MODEL_FOOTPRINT_MB),
         Err(_) => DEFAULT_MODEL_FOOTPRINT_MB,
     }
 }
@@ -231,8 +234,7 @@ fn read_mem_available_mib() -> Option<u64> {
 /// reasons in.
 #[cfg(any(target_os = "linux", test))]
 fn parse_mem_available_mib(meminfo: &str) -> Option<u64> {
-    crate::commands::installer::parse_meminfo_field_kb(meminfo, "MemAvailable:")
-        .map(|kb| kb / 1024)
+    crate::commands::installer::parse_meminfo_field_kb(meminfo, "MemAvailable:").map(|kb| kb / 1024)
 }
 
 /// A live-memory sampler: returns `MemAvailable` in MiB, or `None` for
@@ -294,7 +296,7 @@ fn should_proceed(available: Option<u64>, in_flight: usize, footprint_mib: u64) 
         return true; // floor 1: never block the only task
     }
     let available_mib = match available {
-        None => return true,   // unknown reading → conservative proceed
+        None => return true, // unknown reading → conservative proceed
         Some(v) => v,
     };
     let required = (footprint_mib as f64 * MEMORY_SAFETY_FACTOR) as u64;
@@ -396,7 +398,11 @@ pub async fn acquire_update_all_admission(db: &Db) -> AdmissionPermit {
 pub(crate) enum ExclusionRefusal {
     /// `action` (an orchestrator update, a hardware reconfiguration) was
     /// asked for while index work runs.
-    IndexWorkRunning { action: &'static str, update_all: bool, index_jobs: usize },
+    IndexWorkRunning {
+        action: &'static str,
+        update_all: bool,
+        index_jobs: usize,
+    },
     /// "Update all" was asked for while an orchestrator update runs.
     OrchestratorUpdateRunning,
 }
@@ -439,7 +445,11 @@ pub(crate) fn index_job_admissible(state: &ExclusionState) -> bool {
 /// The user-facing refusal text — what runs, why it matters, what to do.
 pub(crate) fn exclusion_refusal_message(r: &ExclusionRefusal) -> String {
     match r {
-        ExclusionRefusal::IndexWorkRunning { action, update_all, index_jobs } => {
+        ExclusionRefusal::IndexWorkRunning {
+            action,
+            update_all,
+            index_jobs,
+        } => {
             let mut what: Vec<String> = Vec::new();
             if *update_all {
                 what.push("\"Update all\" is running".to_string());
@@ -567,20 +577,37 @@ mod v02107_exclusion_tests {
     fn an_update_is_refused_while_update_all_or_index_jobs_run() {
         let idle = ExclusionState::default();
         assert_eq!(orchestrator_update_admissible(&idle, "Update"), Ok(()));
-        let busy = ExclusionState { index_jobs: 3, ..Default::default() };
+        let busy = ExclusionState {
+            index_jobs: 3,
+            ..Default::default()
+        };
         let r = orchestrator_update_admissible(&busy, "Update").unwrap_err();
         let msg = exclusion_refusal_message(&r);
-        assert!(msg.contains("3 code-graph") && msg.contains("before anything was changed"), "{msg}");
+        assert!(
+            msg.contains("3 code-graph") && msg.contains("before anything was changed"),
+            "{msg}"
+        );
         assert!(msg.contains("can start when they finish"), "{msg}");
-        assert!(msg.contains("Quitting the launcher does not clear this"), "{msg}");
-        let all = ExclusionState { update_all: true, ..Default::default() };
-        assert!(exclusion_refusal_message(&orchestrator_update_admissible(&all, "Update").unwrap_err())
-            .contains("Update all"));
+        assert!(
+            msg.contains("Quitting the launcher does not clear this"),
+            "{msg}"
+        );
+        let all = ExclusionState {
+            update_all: true,
+            ..Default::default()
+        };
+        assert!(exclusion_refusal_message(
+            &orchestrator_update_admissible(&all, "Update").unwrap_err()
+        )
+        .contains("Update all"));
     }
 
     #[test]
     fn update_all_is_refused_and_jobs_wait_while_an_update_runs() {
-        let updating = ExclusionState { orchestrator_update: true, ..Default::default() };
+        let updating = ExclusionState {
+            orchestrator_update: true,
+            ..Default::default()
+        };
         assert_eq!(
             update_all_admissible(&updating),
             Err(ExclusionRefusal::OrchestratorUpdateRunning)
@@ -599,13 +626,20 @@ mod v02107_exclusion_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let job = enter_index_job().await;
-        assert!(begin_orchestrator_update_exclusion(Some("Update")).is_err(), "a live job blocks a start");
+        assert!(
+            begin_orchestrator_update_exclusion(Some("Update")).is_err(),
+            "a live job blocks a start"
+        );
         let cont = begin_orchestrator_update_exclusion(None)
             .expect("a continuing update is never refused for index work");
         drop(cont);
         drop(job);
-        let upd = begin_orchestrator_update_exclusion(Some("Update")).expect("free once the job ends");
-        assert!(begin_update_all_exclusion().is_err(), "update-all refused during an update");
+        let upd =
+            begin_orchestrator_update_exclusion(Some("Update")).expect("free once the job ends");
+        assert!(
+            begin_update_all_exclusion().is_err(),
+            "update-all refused during an update"
+        );
         let waiting = tokio::spawn(enter_index_job());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!waiting.is_finished(), "a job waits while the update runs");
@@ -775,7 +809,7 @@ mod tests {
         IN_FLIGHT_PAST_GATE.store(1, Ordering::SeqCst);
 
         let footprint = 4096u64; // required = 3276 MiB
-        // low, low, then enough → the loop must park twice then admit.
+                                 // low, low, then enough → the loop must park twice then admit.
         let sampler = scripted_sampler(vec![Some(500), Some(500), Some(8192)]);
         let s: &MemSampler = &sampler;
 

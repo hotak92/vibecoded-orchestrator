@@ -88,7 +88,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Source canonical container-name registry. Supplies $VCO_REQUIRED_CONTAINERS
 # — the user's VCT_REQUIRED_CONTAINERS override, EMPTY when unset (v0.2.97:
 # the default set comes from the service_endpoints plan below) — and exports
-# VCO_WEAVIATE_CONTAINER / VCO_OLLAMA_CONTAINER / VCO_CODE_EMBED_CONTAINER.
+# VCO_WEAVIATE_CONTAINER / VCO_LOCAL_MODELS_CONTAINER / VCO_CODE_EMBED_CONTAINER.
 # shellcheck source=_lib/container-names.sh disable=SC1091
 if [ -f "$SCRIPT_DIR/_lib/container-names.sh" ]; then
     . "$SCRIPT_DIR/_lib/container-names.sh"
@@ -142,6 +142,18 @@ if [ -z "$RUN_PY" ] || [ ! -x "$RUN_PY" ]; then
     echo "ensure-containers: no Python interpreter for vco_lib.containers (broken VCO install?); skipping"
     exit 0
 fi
+# v0.2.111 PN-4: does the local model server's backend really see its GPU?
+# `python -m vco_lib.gpu_verify --session` decides everything (plan §5): it
+# probes nothing on a CPU row, runs L1 (`llama-server --list-devices`, in the
+# container or the native binary) plus L0 for a Linux container row, never
+# L2, bounds each probe and caches the verdict. Detached double-fork, like
+# the other session-start work here, so it never blocks or fails this hook.
+# Spawned on BOTH ways out of the locked run: the end of a resolved run
+# (after the containers were started) and the no-runtime exit (a native
+# server needs no container runtime). MUST MATCH ensure-containers.ps1.
+vco_spawn_gpu_session_check() {
+    ( "$RUN_PY" -m vco_lib.gpu_verify --session </dev/null >/dev/null 2>&1 & )
+}
 # v0.2.97 (R7a F10): this hook and verify-container-ports both act on the
 # containers at session start, and both are `async` — they ran concurrently,
 # and the watchdog could act on the plan before this hook's reconcile had
@@ -245,6 +257,7 @@ if [ "$VCO_RUNTIME_STATE" != "resolved" ]; then
         fi
         unset __vct_sd __vct_engine_err_dir __vct_engine_err
     fi
+    vco_spawn_gpu_session_check
     exit 0
 fi
 RUNTIME="$VCO_RUNTIME"
@@ -363,11 +376,11 @@ log_recovery() {
 
 # ---------------------------------------------------------------------------
 # is_gpu_service :: 0 for the compose services the GPU-safe wrapper should
-# bring up (ollama, code_embed — the CDI-wait matters for them). 1 otherwise.
+# bring up (local_models, code_embed — the CDI-wait matters for them). 1 otherwise.
 # ---------------------------------------------------------------------------
 is_gpu_service() {
     case "$1" in
-        ollama|code_embed) return 0 ;;
+        local_models|code_embed) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -513,7 +526,7 @@ zombie_recreated=()
 # image survives every update and keeps silently truncating over-window code
 # at HTTP 200. When THIS container is among the missing ones we are creating
 # it anyway, so `--build` costs a cache hit when the image is current and
-# rebuilds it when it is not. Deliberately NOT set when only weaviate/ollama
+# rebuilds it when it is not. Deliberately NOT set when only weaviate/local-models
 # are missing: an unconditional `--build` on a session-start hook would
 # rebuild (CUDA: 6 GB base) every time any container went away.
 needs_code_embed_build=false
@@ -571,7 +584,7 @@ for i in "${!VCO_LC_CONTAINER[@]}"; do
 done
 
 # Bring up EXACTLY the queued services — prefer the CDI-wait wrapper for GPU
-# services (Bug J: nvidia-cdi-refresh race kills ollama/code_embed on cold
+# services (Bug J: nvidia-cdi-refresh race kills local_models/code_embed on cold
 # start), else direct compose. Never the whole stack.
 #
 # NOTE (not a parity directive — the hook-os-parity gate only reads the first
@@ -625,6 +638,12 @@ fi
 # changed something or could not (`--quiet`: applied, failed, or unreadable).
 "$RUN_PY" -m vco_lib.weaviate_memory ensure-foreign-limit --quiet 2>/dev/null || true
 
+# v0.2.111: the model listing can stay green while every embed fails. Run ONE
+# bounded real embed probe, detached like the rest of this session-start work;
+# the Python verb owns the verdict, ownership, toggle, pause and rate gates.
+# MUST MATCH ensure-containers.ps1.
+( "$RUN_PY" -m vco_lib.local_models_ops ollama-health --json </dev/null >/dev/null 2>&1 & )
+
 if [ "$started" -gt 0 ]; then
     echo "Started $started container(s) via $RUNTIME"
 fi
@@ -632,4 +651,6 @@ if [ "$recovered" -gt 0 ]; then
     echo "Recovered $recovered zombie container(s) via $RUNTIME"
 fi
 
+# v0.2.111 PN-4: the GPU session check (see vco_spawn_gpu_session_check).
+vco_spawn_gpu_session_check
 exit 0

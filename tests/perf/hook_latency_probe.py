@@ -170,6 +170,7 @@ PROBES: list[tuple[str, str, str]] = [
     ("stop-drain-citations.sh", "Stop", "stop"),
     ("stop-codegraph-drain.sh", "Stop", "stop"),
     ("stop-codegraph-reminder.sh", "Stop", "stop"),
+    ("session-stop-telemetry-upload.sh", "Stop", "stop"),
     # UserPromptSubmit.
     ("diff-context-inject.sh", "UserPromptSubmit", "prompt"),
     ("user-prompt-submit-reminder.sh", "UserPromptSubmit", "prompt"),

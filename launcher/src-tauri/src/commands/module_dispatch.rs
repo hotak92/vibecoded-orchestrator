@@ -110,8 +110,7 @@ impl EventSink for AppHandleSink {
 /// Future signature returned by [`TauriCommandInvoker::invoke`]. Boxed
 /// so the trait remains object-safe (no `async fn in trait` until we
 /// add `async_trait`, which is not in the Cargo tree today).
-type CommandFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+type CommandFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
 
 /// Abstraction over "invoke a launcher-registered Tauri command by
 /// name from inside the dispatcher". Production implements this via
@@ -309,7 +308,10 @@ impl TauriCommandInvoker for AppHandleCommandInvoker {
                         embedding_source: String,
                     }
                     let parsed: Args = serde_json::from_value(args).map_err(|e| {
-                        format!("tauri_command 'module_download_default_weights' args parse: {}", e)
+                        format!(
+                            "tauri_command 'module_download_default_weights' args parse: {}",
+                            e
+                        )
                     })?;
                     // Call the underlying Rust function directly. The
                     // Tauri `#[command]` macro wraps these in IPC
@@ -326,7 +328,10 @@ impl TauriCommandInvoker for AppHandleCommandInvoker {
                         )
                         .await?;
                     serde_json::to_value(result).map_err(|e| {
-                        format!("tauri_command 'module_download_default_weights' result serialize: {}", e)
+                        format!(
+                            "tauri_command 'module_download_default_weights' result serialize: {}",
+                            e
+                        )
                     })
                 }
                 // v0.2.32 #D: runtime-value resolver (rarely used as a
@@ -341,9 +346,13 @@ impl TauriCommandInvoker for AppHandleCommandInvoker {
                     let parsed: Args = serde_json::from_value(args).map_err(|e| {
                         format!("tauri_command 'module_get_runtime_value' args parse: {}", e)
                     })?;
-                    let value = crate::commands::module_default_weights::
-                        module_get_runtime_value_inner(parsed.project_id, parsed.key, db)
-                            .await?;
+                    let value =
+                        crate::commands::module_default_weights::module_get_runtime_value_inner(
+                            parsed.project_id,
+                            parsed.key,
+                            db,
+                        )
+                        .await?;
                     Ok(Value::String(value))
                 }
                 // v0.2.31 Agent J: module_db read (used by status
@@ -565,9 +574,9 @@ fn substitute_string(s: &str, ctx: &SubstitutionContext) -> Result<Value, String
                 // Literal prefix up to the token, UTF-8-safe.
                 out.push_str(&s[i..i + rel]);
                 let token_start = i + rel + 2;
-                let close_relative = s[token_start..].find("}}").ok_or_else(|| {
-                    format!("substitute: unclosed '{{{{' in template: {:?}", s)
-                })?;
+                let close_relative = s[token_start..]
+                    .find("}}")
+                    .ok_or_else(|| format!("substitute: unclosed '{{{{' in template: {:?}", s))?;
                 let token = &s[token_start..token_start + close_relative];
                 // v0.2.27: `events_paths_for:<id>` resolves to a JSON
                 // array — embedding an array inside a longer string is
@@ -782,8 +791,7 @@ pub async fn dispatch_action_inner(
     // time (Tauri's managed-state API), so it doesn't need its own
     // `Db` reference — keeping the same single source of truth as
     // the rest of the launcher.
-    let invoker: Arc<dyn TauriCommandInvoker> =
-        Arc::new(AppHandleCommandInvoker::new(app));
+    let invoker: Arc<dyn TauriCommandInvoker> = Arc::new(AppHandleCommandInvoker::new(app));
     dispatch_action_with_sink(
         module_id,
         project_id,
@@ -934,15 +942,13 @@ pub(crate) async fn dispatch_action_with_sink(
 
     // Resolve the module's port. The dispatcher refuses to fire when
     // the row is absent (clear error explaining the likely cause).
-    let port = db
-        .get_module_port(project_id, module_id)?
-        .ok_or_else(|| {
-            format!(
-                "module_dispatch: module '{}' has no port for project '{}' \
+    let port = db.get_module_port(project_id, module_id)?.ok_or_else(|| {
+        format!(
+            "module_dispatch: module '{}' has no port for project '{}' \
                  — is the module installed and its container started?",
-                module_id, project_id,
-            )
-        })?;
+            module_id, project_id,
+        )
+    })?;
 
     // v0.2.32 (CHAINED_ACTION): top-level dispatch on the action shape.
     // ChainedAction has different chaining semantics from the legacy
@@ -951,7 +957,11 @@ pub(crate) async fn dispatch_action_with_sink(
     // without inter-step data flow). Handled by a dedicated executor
     // that builds per-step contexts.
     match action {
-        ActionDescriptor::ChainedAction { steps, polling, rollback_on_step_failure } => {
+        ActionDescriptor::ChainedAction {
+            steps,
+            polling,
+            rollback_on_step_failure,
+        } => {
             execute_chained_action(
                 module_id,
                 project_id,
@@ -1146,7 +1156,12 @@ async fn execute_chained_action(
                     total_steps,
                     e,
                 );
-                format!("chained_action step {} of {} failed: {}", step_idx + 1, total_steps, e)
+                format!(
+                    "chained_action step {} of {} failed: {}",
+                    step_idx + 1,
+                    total_steps,
+                    e
+                )
             })?
             // step_ctx dropped here — releases the immutable borrow.
         };
@@ -1277,10 +1292,14 @@ async fn execute_one_step(
                 req = req.json(body_value);
             }
 
-            let response = req
-                .send()
-                .await
-                .map_err(|e| format!("module_dispatch: HTTP {} {}: {}", method_name(method), url, e))?;
+            let response = req.send().await.map_err(|e| {
+                format!(
+                    "module_dispatch: HTTP {} {}: {}",
+                    method_name(method),
+                    url,
+                    e
+                )
+            })?;
 
             let status = response.status();
             // We attempt to parse JSON even for error statuses so callers
@@ -1372,10 +1391,7 @@ async fn execute_one_step(
             let response = invoker
                 .invoke(command, substituted_args)
                 .await
-                .map_err(|e| format!(
-                    "tauri_command '{}' execution failed: {}",
-                    command, e,
-                ))?;
+                .map_err(|e| format!("tauri_command '{}' execution failed: {}", command, e,))?;
             // tauri_command steps don't carry a `next_action` chain —
             // the v0.2.32 chained_action shape replaces that mechanism
             // for multi-step flows.
@@ -1480,7 +1496,9 @@ async fn run_poller(
                 let body_text = r.text().await.unwrap_or_default();
                 tracing::warn!(
                     "[module_dispatch] poll non-success status {} from {}: {}",
-                    status, url, body_text,
+                    status,
+                    url,
+                    body_text,
                 );
                 consecutive_failures += 1;
                 if consecutive_failures >= POLL_CONSECUTIVE_FAILURE_LIMIT {
@@ -1598,8 +1616,9 @@ pub async fn module_dispatch_action(
         return Err("module_dispatch_action: project_id required".into());
     }
     // Every dispatch target is 127.0.0.1:<port> (module header above).
-    let http_client = vct_launcher_core::services::loopback_http::client(Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .map_err(|e| format!("module_dispatch_action: {}", e))?;
+    let http_client =
+        vct_launcher_core::services::loopback_http::client(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .map_err(|e| format!("module_dispatch_action: {}", e))?;
 
     // v0.2.27: load the module's manifest (best-effort) to extract
     // `runtime.log_path_template`. Used by the dispatcher's
@@ -1629,7 +1648,10 @@ pub async fn module_dispatch_action(
 /// dispatcher handles None as "events_paths_for unavailable" and rejects
 /// the token cleanly at dispatch time.
 fn load_module_log_path_template(db: &Db, project_id: &str, module_id: &str) -> Option<String> {
-    let install_row = db.get_module_install(project_id, module_id).ok().flatten()?;
+    let install_row = db
+        .get_module_install(project_id, module_id)
+        .ok()
+        .flatten()?;
     let manifest_path = std::path::Path::new(&install_row.install_path).join("vct-module.json");
     let raw = std::fs::read_to_string(&manifest_path).ok()?;
     let manifest = vct_launcher_core::manifest::ModuleManifest::from_json(&raw).ok()?;
@@ -1843,8 +1865,7 @@ mod tests {
         let ctx = SubstitutionContext::simple("proj-A", "mod-X", None);
         let err = substitute(&v, &ctx).unwrap_err();
         assert!(
-            err.contains("unknown placeholder")
-                && err.contains("nope"),
+            err.contains("unknown placeholder") && err.contains("nope"),
             "got: {}",
             err,
         );
@@ -2008,11 +2029,12 @@ mod tests {
                 "max_epochs": 3,
             },
         });
-        let ctx = ctx_with_events_paths_resolver(|_| {
-            Ok(json!(["/data/a.jsonl", "/data/b.jsonl"]))
-        });
+        let ctx = ctx_with_events_paths_resolver(|_| Ok(json!(["/data/a.jsonl", "/data/b.jsonl"])));
         let out = substitute(&v, &ctx).unwrap();
-        assert_eq!(out["options"]["project_ids"], json!(["/data/a.jsonl", "/data/b.jsonl"]));
+        assert_eq!(
+            out["options"]["project_ids"],
+            json!(["/data/a.jsonl", "/data/b.jsonl"])
+        );
         assert_eq!(out["mode"], json!("offline"));
         assert_eq!(out["options"]["max_epochs"], json!(3));
     }
@@ -2073,7 +2095,8 @@ mod tests {
 
     /// The client production dispatch builds (`services::loopback_http`).
     fn build_http_client() -> reqwest::Client {
-        vct_launcher_core::services::loopback_http::client(Duration::from_secs(5)).expect("build http client")
+        vct_launcher_core::services::loopback_http::client(Duration::from_secs(5))
+            .expect("build http client")
     }
 
     /// Start a server with a single route + return the bound port.
@@ -2120,16 +2143,7 @@ mod tests {
         };
 
         let resp = dispatch_action_with_sink(
-            module_id,
-            project_id,
-            action,
-            None,
-            None,
-            None,
-            sink,
-            None,
-            &db,
-            &client,
+            module_id, project_id, action, None, None, None, sink, None, &db, &client,
         )
         .await
         .expect("dispatch ok");
@@ -2151,9 +2165,7 @@ mod tests {
 
         let router = Router::new().route(
             "/kick",
-            routing::post(|Json(body): Json<Value>| async move {
-                Json(json!({"echo": body}))
-            }),
+            routing::post(|Json(body): Json<Value>| async move { Json(json!({"echo": body})) }),
         );
         let port = start_server(router).await;
 
@@ -2202,10 +2214,7 @@ mod tests {
             json!(["proj-1", "proj-2", "proj-3"])
         );
         // Embedded form interpolated as string.
-        assert_eq!(
-            resp["echo"]["label"],
-            json!("running for Q3 retrain now")
-        );
+        assert_eq!(resp["echo"]["label"], json!("running for Q3 retrain now"));
     }
 
     /// Regression for v0.2.26 reviewer finding 3.2 (DB fallback path):
@@ -2221,9 +2230,7 @@ mod tests {
 
         let router = Router::new().route(
             "/kick",
-            routing::post(|Json(body): Json<Value>| async move {
-                Json(json!({"echo": body}))
-            }),
+            routing::post(|Json(body): Json<Value>| async move { Json(json!({"echo": body})) }),
         );
         let port = start_server(router).await;
 
@@ -2269,9 +2276,7 @@ mod tests {
         let router = Router::new()
             .route(
                 "/kick",
-                routing::post(|| async {
-                    Json(json!({"job_id": "j1"}))
-                }),
+                routing::post(|| async { Json(json!({"job_id": "j1"})) }),
             )
             .route(
                 "/status",
@@ -2314,16 +2319,7 @@ mod tests {
         };
 
         let kick_resp = dispatch_action_with_sink(
-            module_id,
-            project_id,
-            action,
-            None,
-            None,
-            None,
-            sink_arc,
-            None,
-            &db,
-            &client,
+            module_id, project_id, action, None, None, None, sink_arc, None, &db, &client,
         )
         .await
         .expect("dispatch ok");
@@ -2404,9 +2400,11 @@ mod tests {
             next_action: None,
         };
 
-        dispatch_action_with_sink(module_id, project_id, action, None, None, None, sink_arc, None, &db, &client)
-            .await
-            .expect("dispatch ok");
+        dispatch_action_with_sink(
+            module_id, project_id, action, None, None, None, sink_arc, None, &db, &client,
+        )
+        .await
+        .expect("dispatch ok");
 
         tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -2452,7 +2450,8 @@ mod tests {
                         let mut n = c.lock().unwrap();
                         *n += 1;
                         if *n <= 3 {
-                            (axum::http::StatusCode::SERVICE_UNAVAILABLE, "starting").into_response()
+                            (axum::http::StatusCode::SERVICE_UNAVAILABLE, "starting")
+                                .into_response()
                         } else {
                             Json(json!({"state": "done"})).into_response()
                         }
@@ -2485,9 +2484,11 @@ mod tests {
             next_action: None,
         };
 
-        dispatch_action_with_sink(module_id, project_id, action, None, None, None, sink_arc, None, &db, &client)
-            .await
-            .expect("dispatch ok");
+        dispatch_action_with_sink(
+            module_id, project_id, action, None, None, None, sink_arc, None, &db, &client,
+        )
+        .await
+        .expect("dispatch ok");
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
 
@@ -2533,7 +2534,10 @@ mod tests {
             .route(
                 "/status",
                 routing::get(|Query(_): Query<HashMap<String, String>>| async {
-                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "always broken")
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "always broken",
+                    )
                         .into_response()
                 }),
             );
@@ -2563,9 +2567,11 @@ mod tests {
             next_action: None,
         };
 
-        dispatch_action_with_sink(module_id, project_id, action, None, None, None, sink_arc, None, &db, &client)
-            .await
-            .expect("dispatch ok");
+        dispatch_action_with_sink(
+            module_id, project_id, action, None, None, None, sink_arc, None, &db, &client,
+        )
+        .await
+        .expect("dispatch ok");
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
 
@@ -2662,7 +2668,10 @@ mod tests {
         assert_eq!(resp["step"], json!("first"));
         // Both endpoints were exercised.
         assert!(*first_called.lock().unwrap(), "first endpoint must be hit");
-        assert!(*second_called.lock().unwrap(), "second endpoint must be hit");
+        assert!(
+            *second_called.lock().unwrap(),
+            "second endpoint must be hit"
+        );
     }
 
     /// A hand-built chain longer than [`MAX_CHAIN_STEPS`] returns the
@@ -2676,10 +2685,7 @@ mod tests {
         // Server: every POST returns 200 with empty body. We don't care
         // about the body content here — we care that the loop refuses
         // to walk past MAX_CHAIN_STEPS.
-        let router = Router::new().route(
-            "/noop",
-            routing::post(|| async { Json(json!({})) }),
-        );
+        let router = Router::new().route("/noop", routing::post(|| async { Json(json!({})) }));
         let port = start_server(router).await;
         let db = db_with_module(project_id, module_id, port);
         let client = build_http_client();
@@ -2702,9 +2708,11 @@ mod tests {
         }
         let head = *current.expect("chain non-empty");
 
-        let err = dispatch_action_with_sink(module_id, project_id, head, None, None, None, sink, None, &db, &client)
-            .await
-            .expect_err("expected chain-depth error");
+        let err = dispatch_action_with_sink(
+            module_id, project_id, head, None, None, None, sink, None, &db, &client,
+        )
+        .await
+        .expect_err("expected chain-depth error");
         assert!(
             err.contains("chain depth exceeded"),
             "expected chain-depth message, got: {}",
@@ -2717,14 +2725,8 @@ mod tests {
     #[tokio::test]
     async fn dispatcher_missing_port_returns_clear_error() {
         let db = Db::open_in_memory().expect("in-memory db");
-        db.insert_project(
-            "proj-X",
-            "Test",
-            "/tmp/x",
-            ProjectHost::Base,
-            "test-x",
-        )
-        .expect("insert project");
+        db.insert_project("proj-X", "Test", "/tmp/x", ProjectHost::Base, "test-x")
+            .expect("insert project");
         // No `set_module_port` call — the row is intentionally absent.
 
         let client = build_http_client();
@@ -2736,9 +2738,20 @@ mod tests {
             polling: None,
             next_action: None,
         };
-        let err = dispatch_action_with_sink("ghost-module", "proj-X", action, None, None, None, sink, None, &db, &client)
-            .await
-            .expect_err("missing port must error");
+        let err = dispatch_action_with_sink(
+            "ghost-module",
+            "proj-X",
+            action,
+            None,
+            None,
+            None,
+            sink,
+            None,
+            &db,
+            &client,
+        )
+        .await
+        .expect_err("missing port must error");
         assert!(
             err.contains("no port for project") && err.contains("ghost-module"),
             "expected diagnostic mentioning module + project, got: {}",
@@ -2832,13 +2845,21 @@ mod tests {
 
         // Step 2's body MUST contain the substituted local_path from
         // step 1's response, not the literal placeholder string.
-        let step2_body = received_step2_body.lock().unwrap().clone().expect("step 2 body captured");
+        let step2_body = received_step2_body
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("step 2 body captured");
         assert_eq!(
             step2_body["starting_checkpoint"],
             json!("/data/weights/v0.2.6/arctic_1024.pt"),
             "{{previous_step.local_path}} must substitute step 1's local_path",
         );
-        assert_eq!(step2_body["mode"], json!("offline"), "literal body fields preserved");
+        assert_eq!(
+            step2_body["mode"],
+            json!("offline"),
+            "literal body fields preserved"
+        );
     }
 
     /// Chain-level polling block attaches to the FINAL step ONLY. We
@@ -2946,7 +2967,10 @@ mod tests {
             "chain-level polling must produce ≥1 progress event on the final step, got events: {:?}",
             events,
         );
-        assert!(failed.is_empty(), "no failed event expected on success path");
+        assert!(
+            failed.is_empty(),
+            "no failed event expected on success path"
+        );
 
         // The progress event's response shape carries `state` / `tick`
         // from /chain_status, confirming the poller hit the right
@@ -2987,7 +3011,11 @@ mod tests {
                 "/step2_fails",
                 routing::post(|| async {
                     // Always 500 — step 2 fails.
-                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "step 2 broken").into_response()
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "step 2 broken",
+                    )
+                        .into_response()
                 }),
             );
         let port = start_server(router).await;
@@ -3065,7 +3093,11 @@ mod tests {
         )
         .await
         .expect_err("empty steps must error");
-        assert!(err.contains("empty"), "expected 'empty' in error, got: {}", err);
+        assert!(
+            err.contains("empty"),
+            "expected 'empty' in error, got: {}",
+            err
+        );
     }
 
     /// {{previous_step.<field>}} OUTSIDE a chained_action (i.e.
@@ -3180,15 +3212,23 @@ mod tests {
     #[test]
     fn is_whitelisted_manifest_command_policy() {
         // Allowed: module_ prefix.
-        assert!(is_whitelisted_manifest_command("module_download_default_weights"));
+        assert!(is_whitelisted_manifest_command(
+            "module_download_default_weights"
+        ));
         assert!(is_whitelisted_manifest_command("module_db_read_row"));
         assert!(is_whitelisted_manifest_command("module_anything_at_all"));
         // Allowed: explicit allowlist members.
-        assert!(is_whitelisted_manifest_command("kg_rebuild_current_project"));
-        assert!(is_whitelisted_manifest_command("redetect_orchestrator_root"));
+        assert!(is_whitelisted_manifest_command(
+            "kg_rebuild_current_project"
+        ));
+        assert!(is_whitelisted_manifest_command(
+            "redetect_orchestrator_root"
+        ));
         // Rejected: non-`module_` and not on the allowlist.
         assert!(!is_whitelisted_manifest_command("rm_rf_everything"));
-        assert!(!is_whitelisted_manifest_command("install_module_for_project")); // not in allowlist
+        assert!(!is_whitelisted_manifest_command(
+            "install_module_for_project"
+        )); // not in allowlist
         assert!(!is_whitelisted_manifest_command("delete_project_v2"));
         // Rejected: empty / whitespace-only.
         assert!(!is_whitelisted_manifest_command(""));
@@ -3327,14 +3367,25 @@ mod tests {
         };
 
         let resp = dispatch_action_with_sink(
-            module_id, project_id, action, None, None, None, sink,
-            Some(invoker_arc), &db, &client,
+            module_id,
+            project_id,
+            action,
+            None,
+            None,
+            None,
+            sink,
+            Some(invoker_arc),
+            &db,
+            &client,
         )
         .await
         .expect("tauri_command dispatch ok");
 
         // Response flows through unchanged.
-        assert_eq!(resp["local_path"], json!("/data/weights/v0.2.7/arctic_1024.pt"));
+        assert_eq!(
+            resp["local_path"],
+            json!("/data/weights/v0.2.7/arctic_1024.pt")
+        );
         assert_eq!(resp["version"], json!("0.2.7"));
 
         // Invoker saw exactly one call with the substituted args.
@@ -3374,8 +3425,16 @@ mod tests {
         };
 
         let err = dispatch_action_with_sink(
-            module_id, project_id, action, None, None, None, sink,
-            Some(invoker_arc), &db, &client,
+            module_id,
+            project_id,
+            action,
+            None,
+            None,
+            None,
+            sink,
+            Some(invoker_arc),
+            &db,
+            &client,
         )
         .await
         .expect_err("non-whitelisted command must reject");
@@ -3459,8 +3518,16 @@ mod tests {
         };
 
         let resp = dispatch_action_with_sink(
-            module_id, project_id, action, None, None, None, sink,
-            Some(invoker_arc), &db, &client,
+            module_id,
+            project_id,
+            action,
+            None,
+            None,
+            None,
+            sink,
+            Some(invoker_arc),
+            &db,
+            &client,
         )
         .await
         .expect("chained dispatch with tauri_command step ok");
@@ -3476,7 +3543,11 @@ mod tests {
         // Step 2 saw the substituted `{{previous_step.local_path}}` —
         // PROVES the new step kind threads its response into the next
         // step correctly via the standard chain-context mechanism.
-        let step2_body = captured_body.lock().unwrap().clone().expect("step 2 body captured");
+        let step2_body = captured_body
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("step 2 body captured");
         assert_eq!(
             step2_body["starting_checkpoint"],
             json!("/data/weights/v0.2.7/arctic_1024.pt"),
@@ -3507,7 +3578,8 @@ mod tests {
 
         let err = dispatch_action_with_sink(
             module_id, project_id, action, None, None, None, sink,
-            None /* no invoker wired */, &db, &client,
+            None, /* no invoker wired */
+            &db, &client,
         )
         .await
         .expect_err("tauri_command step requires invoker");

@@ -470,7 +470,7 @@ class EnsureContainersBuildGateTests(unittest.TestCase):
                     {missing}) echo "Error: no such container $name" >&2; exit 125 ;;
                     # Only VCO's three containers exist here: the guard also
                     # probes the historical aliases (W2R-05), which are absent.
-                    vco_weaviate|vco_ollama|vco_code_embed) ;;
+                    vco_weaviate|vco_local_models|vco_code_embed) ;;
                     *) echo "Error: no such container $name" >&2; exit 125 ;;
                   esac
                   case "$5" in
@@ -520,7 +520,7 @@ class EnsureContainersBuildGateTests(unittest.TestCase):
                 "VCT_ORCHESTRATOR_ROOT": str(orch),
                 "VCT_COMPOSE_CMD": "vco-fake-compose",
                 "VCT_COMPOSE_DIR": str(compose_dir),
-                "VCT_REQUIRED_CONTAINERS": "vco_weaviate vco_ollama vco_code_embed",
+                "VCT_REQUIRED_CONTAINERS": "vco_weaviate vco_local_models vco_code_embed",
                 "TMPDIR": str(tmp),
                 # Hermeticity pin — same reason as _Fixture.env: keep
                 # vco_lib.containers resolve on THIS fixture's fake podman
@@ -596,7 +596,7 @@ class EnsureContainersBuildGatePs1Tests(unittest.TestCase):
                     {missing}) echo "Error: no such container $name" >&2; exit 125 ;;
                     # Only VCO's three containers exist here: the guard also
                     # probes the historical aliases (W2R-05), which are absent.
-                    vco_weaviate|vco_ollama|vco_code_embed) ;;
+                    vco_weaviate|vco_local_models|vco_code_embed) ;;
                     *) echo "Error: no such container $name" >&2; exit 125 ;;
                   esac
                   case "$5" in
@@ -645,7 +645,7 @@ class EnsureContainersBuildGatePs1Tests(unittest.TestCase):
                 "VCT_ORCHESTRATOR_ROOT": str(orch),
                 "VCT_COMPOSE_CMD": "vco-fake-compose",
                 "VCT_COMPOSE_DIR": str(compose_dir),
-                "VCT_REQUIRED_CONTAINERS": "vco_weaviate vco_ollama vco_code_embed",
+                "VCT_REQUIRED_CONTAINERS": "vco_weaviate vco_local_models vco_code_embed",
                 "TMPDIR": str(tmp),
                 "TEMP": str(tmp),
                 # Hermeticity pin — same reason as _Fixture.env (keep the

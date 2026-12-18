@@ -19,7 +19,8 @@
 # What this hook does, each at most once per its interval per project, each
 # DETACHED (a Stop/SessionStart hook never waits on an analyzer):
 #   1. extras check  → `python -m vco_lib.codegraph_extras_refresh` (an enabled
-#      extra code folder whose HEAD moved is re-indexed by commit range);
+#      extra code folder whose HEAD moved is re-indexed by commit range; a
+#      non-git extra is refreshed when its analyzer-list fingerprint changes);
 #   2. HEAD catch-up → `python -m vco_lib.codegraph_head_catchup` (the main
 #      checkout's HEAD vs the binding's recorded commit: ONE analyzer run per
 #      HEAD move; it skips a linked worktree; it also runs the daily

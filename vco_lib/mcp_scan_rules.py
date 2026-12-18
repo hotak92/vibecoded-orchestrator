@@ -202,3 +202,19 @@ def retired_settings_allow_patterns(path: Path | None = None) -> tuple[str, ...]
             if pat not in patterns:
                 patterns.append(pat)
     return tuple(patterns)
+
+
+def non_secret_value_patterns(path: Path | None = None) -> tuple[str, ...]:
+    """Regexes (whole-value match) for values that are not a secret even
+    under a secret-shaped key: a path, a number, a boolean flag. The ONE
+    predicate over them is :func:`vco_lib.secrets_audit.is_non_secret_value`;
+    the launcher reads the same table entry."""
+    return tuple(_rules(path)["env"]["non_secret_value_patterns"])
+
+
+def base64_secret_value_shape(path: Path | None = None) -> tuple[str, ...]:
+    """Regexes (whole-value match) that a value must ALL match to be a
+    base64-shaped secret — the veto over :func:`non_secret_value_patterns`
+    (a slash-first key with a second ``/`` is not a path). Same predicate
+    and launcher reader as above."""
+    return tuple(_rules(path)["env"].get("base64_secret_value_shape", ()))

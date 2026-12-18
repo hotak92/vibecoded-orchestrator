@@ -32,6 +32,10 @@ if (Test-Path $FindPy) { . $FindPy }
 # implementation for all four context hooks; see _lib/session-id.ps1.
 $SessionIdLib = Join-Path $LibDir "session-id.ps1"
 if (Test-Path $SessionIdLib) { . $SessionIdLib }
+# One JSON-line builder for the compaction row. A missing helper skips only
+# that row, never the state resets or the notification.
+$JsonEscapeLib = Join-Path $LibDir "json-escape.ps1"
+if (Test-Path -LiteralPath $JsonEscapeLib) { . $JsonEscapeLib }
 
 # Read stdin payload (may be empty).
 $Payload = ""
@@ -67,6 +71,21 @@ $SessionId = if (Get-Command Get-VcoHookSessionId -ErrorAction SilentlyContinue)
 # agent. MUST MATCH post-compact.sh.
 if (Get-Command Get-VcoHookAgentKey -ErrorAction SilentlyContinue) {
     $SessionId = Get-VcoHookAgentKey -Stdin $Payload
+}
+
+# A missing helper above is a BROKEN INSTALL: the hook still does what it can
+# and exits 0, but says so through the shared missing-helper path
+# (_lib/emit-context.ps1 Emit-VcoMissingHookLibNotice: stderr, once per
+# session per file), never by skipping in silence. MUST MATCH post-compact.sh.
+$EmitContextLib = Join-Path $LibDir "emit-context.ps1"
+if (Test-Path -LiteralPath $EmitContextLib) { . $EmitContextLib }
+foreach ($pcLib in @("session-id.ps1", "json-escape.ps1", "metrics-dir.ps1")) {
+    if (Test-Path -LiteralPath (Join-Path $LibDir $pcLib)) { continue }
+    if (Get-Command Emit-VcoMissingHookLibNotice -ErrorAction SilentlyContinue) {
+        $null = Emit-VcoMissingHookLibNotice -HooksDir $PSScriptRoot -ProjectRoot "$ProjectDir" -SessionId "$SessionId" -Lib $pcLib
+    } else {
+        [Console]::Error.WriteLine("[VCO broken install] .claude/hooks/_lib/$pcLib is MISSING (and so is _lib/emit-context.ps1); post-compact skipped what needs it. Update this project's bundle.")
+    }
 }
 
 # Wipe the KG/codegraph injection dedup state for this session — the LLM
@@ -185,9 +204,10 @@ $MetricsLib = Join-Path $PSScriptRoot "_lib/metrics-dir.ps1"
 if (Test-Path -LiteralPath $MetricsLib -PathType Leaf) {
     . $MetricsLib
     $LogDir = Get-VcoMetricsDir
-    if ($LogDir) {
+    if ($LogDir -and (Get-Command ConvertTo-VcoJsonLine -ErrorAction SilentlyContinue)) {
         $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        $line = "{""timestamp"":""$ts"",""project"":""$ProjectName"",""trigger"":""$Trigger""}"
+        $row = [ordered]@{ timestamp = $ts; project = $ProjectName; trigger = $Trigger }
+        $line = ConvertTo-VcoJsonLine -Fields $row
         try { Add-Content -Path (Join-Path $LogDir "compactions.jsonl") -Value $line } catch { }
     }
 }

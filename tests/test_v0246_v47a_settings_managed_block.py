@@ -141,7 +141,7 @@ def test_build_defaults_service_urls_follow_the_machine_chain(
     se.write_rows([
         se.EndpointRow(service="weaviate", mode="adopted_external", host="weaviate.lan",
                        port=8090, grpc_port=50051, source="user_cli"),
-        se.EndpointRow(service="ollama", mode="vco_managed", port=21435, source="install_probe"),
+        se.EndpointRow(service="local_models", mode="vco_managed", port=21435, source="install_probe"),
         se.EndpointRow(service="code_embed", mode="vco_managed", host="127.0.0.1", port=21440,
                        source="install_probe"),
     ], db_path=db)
@@ -150,7 +150,7 @@ def test_build_defaults_service_urls_follow_the_machine_chain(
     defaults = install_py._build_vco_settings_defaults(embed_config)
     assert defaults["env"]["WEAVIATE_URL"] == "http://weaviate.lan:8090"
     assert defaults["env"]["GRPC_PORT"] == "50051"
-    assert defaults["env"]["OLLAMA_URL"] == "http://localhost:21435"
+    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:21435"
     assert defaults["env"]["CODE_EMBED_SERVICE_URL"] == "http://127.0.0.1:21440"
 
 

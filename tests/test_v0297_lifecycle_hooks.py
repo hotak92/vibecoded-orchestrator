@@ -38,7 +38,7 @@ PWSH = shutil.which("pwsh") or shutil.which("powershell")
 
 
 def _row(service: str, mode: str = "vco_managed", **kw) -> se.EndpointRow:
-    defaults = {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+    defaults = {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
     kw.setdefault("port", defaults[service])
     kw.setdefault("source", "install_probe")
     if service == "weaviate":
@@ -51,7 +51,7 @@ def _row(service: str, mode: str = "vco_managed", **kw) -> se.EndpointRow:
 DOGFOOD_ROWS = [
     _row("weaviate", "adopted_container", container_name="vco_weaviate",
          source="migrated:legacy_compose"),
-    _row("ollama", "adopted_container", container_name="vco_ollama",
+    _row("local_models", "adopted_container", container_name="vco_local_models",
          source="migrated:legacy_compose"),
     _row("code_embed"),
 ]
@@ -155,7 +155,7 @@ class _Machine:
             # the fake compose `config` below renders too (data identity holds)
             '      *Mounts*) case "$name" in',
             '          *weaviate*) echo \'[{"Type":"volume","Name":"vco_weaviate_data","Destination":"/var/lib/weaviate"}]\' ;;',
-            '          *ollama*) echo \'[{"Type":"volume","Name":"vco_ollama_data","Destination":"/root/.ollama"}]\' ;;',
+            '          *local_models*|*ollama*) echo \'[{"Type":"volume","Name":"vco_ollama_data","Destination":"/root/.ollama"}]\' ;;',
             '          *) echo \'[{"Type":"volume","Name":"vco_code_embed_cache","Destination":"/cache"}]\' ;;',
             "        esac ;;",
             '      *) echo "$STATUS" ;;',
@@ -279,7 +279,7 @@ class _TmpCase(unittest.TestCase):
 
 
 def _assert_explicit_managed_only(case: unittest.TestCase, call: list[str],
-                                  expected: list[str], forbidden=("weaviate", "ollama")):
+                                  expected: list[str], forbidden=("weaviate", "local_models")):
     case.assertIn("up", call, call)
     case.assertIn("--no-deps", call, call)
     tail = call[call.index("--no-deps") + 1:]
@@ -296,7 +296,7 @@ class HookComposeListTests(_TmpCase, _Shells):
     def test_adopted_services_never_reach_compose(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "missing", "vco_ollama": "missing",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "missing", "vco_local_models": "missing",
                                                 "vco_code_embed": "missing"})
                 proc = _run_hook(m, shell)
                 calls = m.compose_calls()
@@ -305,29 +305,29 @@ class HookComposeListTests(_TmpCase, _Shells):
                 self.assertIn("--build", calls[0])
                 # the adopted, missing containers are reported, not created
                 self.assertIn("'vco_weaviate' does not exist", proc.stdout)
-                self.assertIn("'vco_ollama' does not exist", proc.stdout)
+                self.assertIn("'vco_local_models' does not exist", proc.stdout)
 
     def test_only_the_missing_managed_services_are_named(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine([_row("weaviate"), _row("ollama"), _row("code_embed")],
-                                 {"vco_weaviate": "missing", "vco_ollama": "running",
+                m = self.machine([_row("weaviate"), _row("local_models"), _row("code_embed")],
+                                 {"vco_weaviate": "missing", "vco_local_models": "running",
                                   "vco_code_embed": "running"})
                 proc = _run_hook(m, shell)
                 calls = m.compose_calls()
                 self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}\n{proc.stderr}")
-                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("ollama",))
+                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("local_models",))
                 self.assertNotIn("--build", calls[0])
 
     def test_nothing_missing_means_no_compose_call(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_ollama": "exited",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "exited",
                                                 "vco_code_embed": "running"})
                 proc = _run_hook(m, shell)
                 self.assertEqual(m.compose_calls(), [], proc.stdout + proc.stderr)
                 # the stopped adopted container is started BY NAME
-                self.assertIn(["start", "vco_ollama"], m.runtime_calls())
+                self.assertIn(["start", "vco_local_models"], m.runtime_calls())
 
 
 # ===========================================================================
@@ -338,7 +338,7 @@ class HookZombieGateTests(_TmpCase, _Shells):
     def test_a_zombie_adopted_container_is_started_never_removed(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie", "vco_ollama": "running",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie", "vco_local_models": "running",
                                                 "vco_code_embed": "running"})
                 proc = _run_hook(m, shell)
                 rt = m.runtime_calls()
@@ -350,7 +350,7 @@ class HookZombieGateTests(_TmpCase, _Shells):
     def test_a_zombie_managed_container_is_removed_and_recomposed_alone(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_ollama": "running",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "zombie"})
                 proc = _run_hook(m, shell)
                 rt = m.runtime_calls()
@@ -365,7 +365,7 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
     """The hook runs `service_endpoints reconcile --phase session --json`
     BEFORE its lifecycle plan, bounded, and never lets it block the hook."""
 
-    ALL_MANAGED = [_row("weaviate"), _row("ollama"), _row("code_embed")]
+    ALL_MANAGED = [_row("weaviate"), _row("local_models"), _row("code_embed")]
 
     def test_reconcile_runs_before_the_plan_and_the_hook_obeys_the_corrected_row(self):
         """The row said VCO-managed; reconcile finds the container is another
@@ -373,7 +373,7 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
         `rm --force` that zombie and re-create it on VCO's own volume."""
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(self.ALL_MANAGED, {"vco_weaviate": "zombie", "vco_ollama": "running",
+                m = self.machine(self.ALL_MANAGED, {"vco_weaviate": "zombie", "vco_local_models": "running",
                                                     "vco_code_embed": "running"})
                 proc = _run_hook(m, shell, FAKE_RECONCILE_ADOPT_WEAVIATE="1")
                 rt = m.runtime_calls()
@@ -387,7 +387,7 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
     def test_an_unreachable_entry_reaches_the_session(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_ollama": "running",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "running"})
                 proc = _run_hook(m, shell, FAKE_RECONCILE_ENTRIES="service_endpoint_unreachable")
                 self.assertIn("need attention: service_endpoint_unreachable", proc.stdout,
@@ -396,7 +396,7 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
     def test_a_failing_reconcile_never_blocks_the_lifecycle(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_ollama": "running",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "missing"})
                 proc = _run_hook(m, shell, FAKE_RECONCILE_EXIT="3")
                 self.assertEqual(proc.returncode, 0)
@@ -410,7 +410,7 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
 
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_ollama": "running",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "missing"})
                 started = time.monotonic()
                 proc = _run_hook(m, shell, FAKE_RECONCILE_SLEEP="60")
@@ -447,7 +447,7 @@ def _make_podman_hold_vco_data(machine: _Machine) -> None:
     script = script.replace(
         "  ps)\n",
         '  ps)\n    case "$*" in\n'
-        '      "-a --format {{.Names}}") echo vco_weaviate; echo vco_ollama; exit 0 ;;\n'
+        '      "-a --format {{.Names}}") echo vco_weaviate; echo vco_local_models; exit 0 ;;\n'
         "    esac\n",
         1,
     )
@@ -511,8 +511,8 @@ class StaleRecordHookTests(_TmpCase, _Shells):
     def test_the_hook_acts_under_podman_when_the_record_names_a_gone_docker(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine([_row("weaviate"), _row("ollama"), _row("code_embed")],
-                                 {"vco_weaviate": "missing", "vco_ollama": "running",
+                m = self.machine([_row("weaviate"), _row("local_models"), _row("code_embed")],
+                                 {"vco_weaviate": "missing", "vco_local_models": "running",
                                   "vco_code_embed": "running"})
                 _make_podman_hold_vco_data(m)
                 root = self._stale_record_root(m)
@@ -540,7 +540,7 @@ class StaleRecordHookTests(_TmpCase, _Shells):
                 calls = m.compose_calls()
                 self.assertEqual(len(calls), 1, f"{calls}\n{both}")
                 _assert_explicit_managed_only(self, calls[0], ["weaviate"],
-                                              forbidden=("ollama",))
+                                              forbidden=("local_models",))
                 self.assertFalse([c for c in m.runtime_calls() if c[0] == "rm"],
                                  m.runtime_calls())
                 # The record itself is untouched — the next update re-records it.
@@ -575,7 +575,7 @@ class VerifyContainerPortsZombieGateTests(_TmpCase, _Shells):
                 self.assertIn(["rm", "--force", "vco_weaviate"], m.runtime_calls(), proc.stdout + proc.stderr)
                 calls = m.compose_calls()
                 self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}")
-                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("ollama",))
+                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("local_models",))
 
 
 # ===========================================================================
@@ -597,7 +597,7 @@ def _run_verify(machine: _Machine, shell: str, **env) -> subprocess.CompletedPro
 
 
 #: VCO-managed rows on an unroutable port: a probe (if any) is refused locally.
-SENTINEL_MANAGED = [_row("weaviate", port=9), _row("ollama", port=9), _row("code_embed", port=9)]
+SENTINEL_MANAGED = [_row("weaviate", port=9), _row("local_models", port=9), _row("code_embed", port=9)]
 
 
 class NoRowZombieTests(_TmpCase, _Shells):
@@ -610,12 +610,12 @@ class NoRowZombieTests(_TmpCase, _Shells):
     def test_ensure_containers_starts_a_rowless_zombie_and_never_removes_it(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(None, {"vco_weaviate": "running", "vco_ollama": "zombie",
+                m = self.machine(None, {"vco_weaviate": "running", "vco_local_models": "zombie",
                                         "vco_code_embed": "running"})
                 proc = _run_hook(m, shell)
                 rt = m.runtime_calls()
                 self.assertFalse([c for c in rt if c[0] == "rm"], f"{rt}\n{proc.stdout}\n{proc.stderr}")
-                self.assertIn(["start", "vco_ollama"], rt, proc.stdout + proc.stderr)
+                self.assertIn(["start", "vco_local_models"], rt, proc.stdout + proc.stderr)
                 self.assertEqual(m.compose_calls(), [], proc.stdout)
 
     def test_verify_container_ports_never_removes_a_rowless_zombie(self):
@@ -655,7 +655,7 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
     def test_a_clean_run_logs_each_services_result_and_no_action(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(SENTINEL_MANAGED, {"vco_ollama": "running"})
+                m = self.machine(SENTINEL_MANAGED, {"vco_local_models": "running"})
                 project = self._project(m)
                 proc = _run_verify(m, shell, CLAUDE_PROJECT_DIR=str(project))
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -667,8 +667,8 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 self.assertEqual(rec["runtime"], "podman")
                 self.assertEqual(rec["action"], "none")
                 # A live PID whose port does not answer (row port 9) is "slow".
-                self.assertEqual(rec["services"]["ollama"],
-                                 {"result": "slow", "container": "vco_ollama", "port": 9})
+                self.assertEqual(rec["services"]["local_models"],
+                                 {"result": "slow", "container": "vco_local_models", "port": 9})
                 self.assertEqual(rec["services"]["weaviate"], {"result": "absent"})
                 self.assertEqual(rec["services"]["code_embed"], {"result": "absent"})
                 self.assertNotIn("recovery", rec)
@@ -776,7 +776,7 @@ class SessionLockTests(_TmpCase, _Shells):
     def test_ensure_containers_waits_for_the_lock_before_its_reconcile(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_ollama": "running",
+                m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "running"})
                 held = _HeldSessionLock(m, 3.0)
                 proc = _run_hook(m, shell)
@@ -800,7 +800,7 @@ class SessionLockTests(_TmpCase, _Shells):
                 self.assertLess(reconciled, removed, rt)
                 calls = m.compose_calls()
                 self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}")
-                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("ollama",))
+                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("local_models",))
 
     def test_verify_removes_nothing_when_the_rows_could_not_be_rechecked(self):
         for shell in self.shells():
@@ -837,7 +837,7 @@ class WrapperServiceListTests(_TmpCase, _Shells):
         composes / starts nothing under podman."""
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine([_row("weaviate"), _row("ollama"), _row("code_embed")], {})
+                m = self.machine([_row("weaviate"), _row("local_models"), _row("code_embed")], {})
                 docker = m.bin / "docker"
                 docker.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
                 docker.chmod(0o755)
@@ -856,7 +856,7 @@ class WrapperServiceListTests(_TmpCase, _Shells):
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {})
-                proc = _run_wrapper(m, shell, ["start", "weaviate", "ollama"])
+                proc = _run_wrapper(m, shell, ["start", "weaviate", "local_models"])
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(m.compose_calls(), [], proc.stdout)
                 self.assertIn("never composed", proc.stdout)
@@ -864,13 +864,13 @@ class WrapperServiceListTests(_TmpCase, _Shells):
     def test_an_empty_caller_list_is_no_compose_call(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine([_row("weaviate"), _row("ollama"), _row("code_embed")], {})
+                m = self.machine([_row("weaviate"), _row("local_models"), _row("code_embed")], {})
                 proc = _run_wrapper(m, shell, [], VCO_COMPOSE_SERVICES="")
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(m.compose_calls(), [], proc.stdout)
 
     def test_boot_path_composes_managed_and_starts_adopted_by_name(self):
-        rows = [DOGFOOD_ROWS[0], _row("ollama"), _row("code_embed")]
+        rows = [DOGFOOD_ROWS[0], _row("local_models"), _row("code_embed")]
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(rows, {})
@@ -880,7 +880,7 @@ class WrapperServiceListTests(_TmpCase, _Shells):
                 self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}\n{proc.stderr}")
                 # CPU host (fake nvidia-smi fails): code_embed is dropped, as the
                 # profile-less whole-stack `up` always left it out.
-                _assert_explicit_managed_only(self, calls[0], ["ollama"], forbidden=("weaviate",))
+                _assert_explicit_managed_only(self, calls[0], ["local_models"], forbidden=("weaviate",))
                 self.assertIn("docker-compose.yml", calls[0])
                 self.assertIn(["start", "vco_weaviate"], m.runtime_calls())
 
@@ -889,7 +889,7 @@ class WrapperServiceListTests(_TmpCase, _Shells):
         installer's infrastructure/ must win over the legacy compose home."""
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine([_row("weaviate"), _row("ollama"), _row("code_embed")], {})
+                m = self.machine([_row("weaviate"), _row("local_models"), _row("code_embed")], {})
                 root = m.tmp / "orch"
                 (root / "infrastructure").mkdir(parents=True)
                 (root / "infrastructure" / "docker-compose.yml").write_text("services: {}\n")
@@ -906,16 +906,16 @@ class WrapperServiceListTests(_TmpCase, _Shells):
                 calls = m.compose_calls()
                 self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}")
                 self.assertIn("docker-compose.yml", calls[0])
-                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("ollama",))
+                _assert_explicit_managed_only(self, calls[0], ["weaviate"], forbidden=("local_models",))
 
     def test_a_caller_list_is_intersected_with_the_managed_services(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
-                m = self.machine([DOGFOOD_ROWS[0], _row("ollama"), _row("code_embed")], {})
-                proc = _run_wrapper(m, shell, ["weaviate", "ollama"])
+                m = self.machine([DOGFOOD_ROWS[0], _row("local_models"), _row("code_embed")], {})
+                proc = _run_wrapper(m, shell, ["weaviate", "local_models"])
                 calls = m.compose_calls()
                 self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}")
-                _assert_explicit_managed_only(self, calls[0], ["ollama"], forbidden=("weaviate",))
+                _assert_explicit_managed_only(self, calls[0], ["local_models"], forbidden=("weaviate",))
                 # an explicit list never starts adopted containers
                 self.assertNotIn(["start", "vco_weaviate"], m.runtime_calls())
 

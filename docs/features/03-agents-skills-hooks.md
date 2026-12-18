@@ -1,6 +1,6 @@
 # Agents, Skills & Hooks
 
-The Claude Code automation surface: 11 free agents, 7 skills, and 51 hooks (46 event-registered in the default `.claude/settings.json`; 4 more are invoked by the single async `post-tool-use-async` dispatcher instead of being registered individually — v0.2.101 merged the eight async PostToolUse registrations into one so a tool call can no longer grow the session transcript by up to three hook records; v0.2.102 retired the diagram-indexer pair `pre-diagram-path-validation` and `post-file-delete` with the diagrams integration, and existing installs lose their registrations at the next bundle update; and 1 ships **unregistered and uninvoked**, kept for users who want to wire it themselves — `kg-sync-on-edit.sh`, superseded by `post-file-edit.sh`'s auto-sync; it runs standalone. `code-graph-incremental.sh` was retired in v0.2.107: the code graph follows commits, never an edit; v0.2.107 also adds `session-worktree-reap`, registered on SessionStart). Alongside them: 10 machine-gated gateway agents (`templates/agents/module-gateway/`) and 11 opt-in packs (`templates/packs/`). Templates in `templates/agents/`, `templates/skills/` and `templates/packs/`; hooks in `.claude/hooks/`, registered in `.claude/settings.json`.
+The Claude Code automation surface: 11 free agents, 7 skills, and 52 hooks (47 event-registered in the default `.claude/settings.json`; 4 more are invoked by the single async `post-tool-use-async` dispatcher instead of being registered individually — v0.2.101 merged the eight async PostToolUse registrations into one so a tool call can no longer grow the session transcript by up to three hook records; v0.2.102 retired the diagram-indexer pair `pre-diagram-path-validation` and `post-file-delete` with the diagrams integration, and existing installs lose their registrations at the next bundle update; and 1 ships **unregistered and uninvoked**, kept for users who want to wire it themselves — `kg-sync-on-edit.sh`, superseded by `post-file-edit.sh`'s auto-sync; it runs standalone. `code-graph-incremental.sh` was retired in v0.2.107: the code graph follows commits, never an edit; v0.2.107 also adds `session-worktree-reap`, registered on SessionStart). Alongside them: 10 machine-gated gateway agents (`templates/agents/module-gateway/`) and 11 opt-in packs (`templates/packs/`). Templates in `templates/agents/`, `templates/skills/` and `templates/packs/`; hooks in `.claude/hooks/`, registered in `.claude/settings.json`.
 
 For the MCP servers that agents use → see [02-mcps-and-agents.md](02-mcps-and-agents.md).
 
@@ -56,6 +56,17 @@ per-project Agents toggle carry no such marker and are never restored. Check the
 parks/restores the definitions itself and prints the follow-up for the guidance render
 (`python -m vco_lib.model_guidance refresh --orchestrator-root <install root> --trigger providers`).
 
+**Several keys per provider (v0.2.111).** Beside that card, Preferences → Other AI providers → **Keys per
+provider** chooses, per provider, which key NAME the gateway sends and whether the provider's other keys stand in
+when that one is out of quota, rate limited or rejected. The one home is `vco_lib.gateway_vendor_keys` (truth:
+`launcher.db` `app_state` `model_gateway.vendor_keys`; gateway contract: `<vct-state-dir>/model-gateway/vendor-keys.json`,
+names only), shelled by the launcher's `gateway_vendor_keys_show` / `_set` / `_clear` commands (rung A). The
+gateway's `VendorKeyResolver` reads the file through the same parser, re-parsed only on a changed stat stamp, and
+drops its cached key for a vendor whose choice changed — the next request uses the new name, no restart. The
+fallback retry happens before the first byte of the answer is relayed, once per key; a refused key cools until its
+known window reset (else `Retry-After`, else a bounded backoff). A provider without a choice is untouched. Details
+and the recorded fields: `docs/CONFIGURATION.md`, "Several keys for one provider".
+
 ### Opt-in packs (`templates/packs/`)
 
 v0.2.101 moved the topical specialists out of the default catalogue into **eleven opt-in packs**, so an install carries only the roles it needs: `dev-advisors`, `devops-reliability`, `ai-engineering`, `science`, `marketing-sales-product`, `consulting`, `design-media`, `design-ux`, `gtm-marketing`, `ops-sre`, `migration`. A pack installs with `install-bundle --pack <name>` (or the launcher's Packs tab), records itself in the project manifest, and comes along on every later bundle update; `--remove-pack` backs a modified member up before removing it. Members are ordinary agent and skill definitions — e.g. `dev-advisors` carries the `architect`, `debug-expert`, `security-reviewer`, `accessibility-checker` and `ai-rag-advisor` skills; `ops-sre` carries the `sre-incident-responder`, `postmortem-author` and `automation-engineer` agents.
@@ -69,6 +80,49 @@ VCO's `worktree-guard` WorktreeCreate hook creates the worktree, so it also cove
 **Lane reservations (v0.2.102)** put an isolated agent's worktree in ANOTHER repo — the project itself on a chosen branch, or one of its enabled code folders (launcher: Identity tab → "Add code folder") — at a chosen base commit. The coordinator runs `python -m vco_lib.lane_reservation reserve --project P --repo R --base <commit> --branch <name>` (prints an id; `--existing-path` adopts a worktree it already made), puts the id in the brief, and dispatches one isolated agent per message. `worktree-guard` hands the oldest pending, unexpired reservation to the next `agent-*` launch and creates `<R parent>/<R name>.vco-lanes/<branch>-<id>` with `git -C R worktree add -b`; a reservation that fails at launch aborts it loudly, never falling back to a worktree of P. The agent is told its reservation at start; at stop a changed worktree is kept for review and an unchanged one becomes a reap candidate, removed in R along with its new branch at the next SessionStart after the session that ran the agent has ended (v0.2.107: never at SubagentStop, which also fires on an interim stop of an agent that will resume). The allow-list comes from the hub (hub down → reservations refused; plain isolation unaffected). Only Edit/Write are held to the worktree by the harness, so briefs keep Bash inside it. Details: `docs/CONFIGURATION.md` → "Isolated agents in another repo"; logic in `vco_lib/lane_reservation.py`.
 
 ---
+
+## Shared job-slot runner (`vco-heavy-run`, v0.2.111)
+
+Agents run test suites, builds and model loads in parallel; one runaway job can exhaust RAM and take the editor and
+every chat down with it. `.claude/scripts/vco-heavy-run <cap> <command…>` (`vco-heavy-run.ps1` on Windows; one Python
+implementation, `vco_lib/heavy_run.py`) runs a command inside a memory cap and through a machine-wide set of job slots
+that every VCO project and session on the machine shares. The shipped project instructions tell agents to use it for
+full test suites, cargo builds/tests, model loads and large builds.
+
+**Slots by RAM** (a row applies from 90% of its nominal size, because the OS reports a little less than is installed):
+
+| RAM | heavy | light |
+|---|---|---|
+| below 8 GB | 1 | 1 |
+| 8 GB | 1 | 2 |
+| 16 GB | 2 | 2 |
+| 32 GB | 2 | 4 |
+| 64 GB | 3 | 5 |
+| 128 GB | 5 | 10 |
+| 256 GB and more | 12 | 32 |
+
+**The cap decides the slot.** The cap needs a unit (`512M`, `4G`, `16G`).
+- A cap of 4G or less is LIGHT: it takes a free light slot, else a free heavy one.
+- Above 4G is HEAVY and takes one heavy slot; above 8G it takes two (one on a machine with a single heavy slot).
+- A cap above physical RAM is never refused. It takes every heavy slot and runs with swap allowed.
+- Jobs needing several slots queue through one gate (one such job at a time). It takes its slots in order and keeps
+  the ones it already has while it waits for the rest; no new job takes a slot it is waiting for, so that wait lasts
+  only until the jobs already running finish. Waiting blocks on the locks (no polling) and prints which slot class it
+  waits for.
+- The slot belongs to the job: it stays held until the job (and any process it left holding the lock, such as a build
+  daemon) exits, even if the runner is killed.
+
+**Cap enforcement per OS.**
+- Linux: a user systemd scope with `MemoryMax`, and no swap unless the cap exceeds RAM. When user systemd or its
+  memory controller is unavailable, the job runs slot-gated and one line says the cap is not enforced.
+- Windows: a Job Object memory limit with kill-on-close. The job starts suspended and is assigned before it runs.
+- macOS: slots only.
+A job that exceeds its cap is killed; raise the cap.
+
+**Exit codes.** The job's own code; `2` for a usage error (missing cap or command, a cap without a unit); `127` when
+the command is not found; `130` on Ctrl-C; `1` when the runner itself fails (for example, the Job Object cannot be
+created). Slots live in `<vct root>/locks/heavy-run/` (`~/.vct` by default, or `$VCT_STATE_DIR`); the OS releases them
+when the holding processes end, so a crash leaves no stale lock.
 
 ## Bundled Skills (`templates/skills/`)
 
@@ -114,7 +168,7 @@ Claude Code starts one process for EVERY registered handler that matches an even
 The hooks on the per-call and per-prompt paths (every PreToolUse and UserPromptSubmit hook, plus `context-size-check`) write a timing record through `_lib/hook-timing.{sh,ps1}` to `hook_timing.jsonl` in the metrics directory (`$VCT_STATE_DIR/metrics`, default `~/.vct/metrics`): a `hook_slow` line when a run ends after half its registered timeout, and a `hook_no_end` line for a run the harness killed. A killed process cannot write, so each run leaves a start marker `hook_runs/<hook>.<timeout>.<pid>.<start-ms>.run` that it removes when it ends; the next instrumented run on the machine that finds a marker older than its timeout plus 2 s logs it and deletes it. Each line names the hook and carries the OS, the elapsed (or age) milliseconds, the timeout, the pid, the free RAM in MiB (Linux, and PowerShell 7; `null` where reading it would cost a process start) and how many instrumented hook runs were alive. `VCO_HOOK_TIMING_LOG_MS` sets the `hook_slow` threshold in milliseconds instead (`0` logs every run — for a measurement, not for daily use). `pre-tool-use` keeps its own in-progress marker on top of this (`.claude/state/ptu_inflight_*`), which tells the MODEL which earlier call went unchecked.
 
 ### `ensure-containers.sh` — SessionStart (startup, background)
-Auto-start required containers (Weaviate, Ollama, code embedding service) if stopped.
+Auto-start required containers (Weaviate, the local model server, the code embedding service) if stopped.
 
 <details>
 <summary>Details</summary>
@@ -127,7 +181,7 @@ Non-blocking (background). Container names configurable via `VCT_REQUIRED_CONTAI
 Auto-start the code embedding service container if it exists and is stopped. Silent no-op when the container doesn't exist (CPU-only users who haven't enabled `code_embed` in `compose.yaml`). The container it inspects/starts is named `code_embed` by default — override with `VCT_CODE_EMBED_CONTAINER` if yours is named differently; the port probe follows `CODE_EMBED_PORT` (default `11440`).
 
 ### `session-start-kg-loader.sh` — SessionStart (startup, blocking)
-Display KG resource paths at session start. Optionally launches the RL server if installed (Pro tier; silent no-op when absent).
+Display KG resource paths at session start. It no longer starts any RL server (v0.2.111): the reranker is the hub-managed `vct-rl-reranker` container.
 
 ### `context-size-check.sh` — SessionStart (startup, blocking)
 Size check for `CONTEXT_STATE.md`: an alert at `CONTEXT_STATE_MAX_LINES` (default 500) and a notice from 60 % of it (300 lines by default), each suggesting the `doc-maintainer` agent; plus a notice when the project's `MEMORY.md` passes `MEMORY_MAX_LINES` (default 200 — Claude Code loads only its first 200 lines). It never truncates anything.
@@ -353,9 +407,9 @@ If you are seeing that storm, `vco doctor` now reads Claude Code's `hasTrustDial
 Counts substantive work units since the last KG node write; nudges to write a KG node when the threshold (~175k work units, then every ~50k) is exceeded. The PostToolUse leg (counter bookkeeping / baseline resets) fires through the dispatcher since v0.2.101 — its former direct async registration is retired; the SYNC UserPromptSubmit and SessionStart(compact) registrations are event-scoped out of that retirement and unchanged. Bypass with `KG_NUDGE_OFF=1`.
 
 ### `verify-container-ports.sh` — SessionStart (startup, background)
-Verifies that the Weaviate / Ollama / code-embed container ports are bound and reachable. Non-blocking.
+Verifies that the Weaviate / local models / code-embed container ports are bound and reachable. Non-blocking.
 
-Every run appends one JSON line to `<project>/.claude/logs/container_port_check.jsonl` (`<project>` = `CLAUDE_PROJECT_DIR`, else the project the hook is installed in): `timestamp` (UTC), `runtime`, `services` — for each of `weaviate` / `ollama` / `code_embed` its `result` (`healthy`, `slow` = PID alive but the port not answering yet, `zombie`, or `absent`) with the `container` and `port` — and `action`: `none`, `skipped` (with a `reason`), `lock_busy` (`.ps1`: `ensure-containers` held the session lock), `waiting_for_session_lock` (`.sh`: the run found a zombie and re-runs itself under the lock, which appends its own line) or `recovered`, with a `recovery` list saying what was done to each zombie (`recreated`, `restarted`, `left_as_is` or `failed`, and why). A log that cannot be written never changes what the hook does.
+Every run appends one JSON line to `<project>/.claude/logs/container_port_check.jsonl` (`<project>` = `CLAUDE_PROJECT_DIR`, else the project the hook is installed in): `timestamp` (UTC), `runtime`, `services` — for each of `weaviate` / `local_models` / `code_embed` its `result` (`healthy`, `slow` = PID alive but the port not answering yet, `zombie`, or `absent`) with the `container` and `port` — and `action`: `none`, `skipped` (with a `reason`), `lock_busy` (`.ps1`: `ensure-containers` held the session lock), `waiting_for_session_lock` (`.sh`: the run found a zombie and re-runs itself under the lock, which appends its own line) or `recovered`, with a `recovery` list saying what was done to each zombie (`recreated`, `restarted`, `left_as_is` or `failed`, and why). A log that cannot be written never changes what the hook does.
 
 It probes each service on the port its `service_endpoints` row records (v0.2.97), and treats a container that `ps` calls running but whose main PID is dead as a zombie without probing it. It recovers a zombie only under the per-user session lock it shares with `ensure-containers` (`python -m vco_lib.service_lifecycle with-session-lock`; the `.ps1` siblings hold the same lock file), in a detached re-run like `ensure-containers`' (so its 30 s timeout never releases the lock mid-recovery), and only after the session reconcile has re-checked the rows: the two hooks never act on the same container at once, and a container is never removed on a row that could not be re-checked. Only a VCO-managed row's zombie is removed and re-created. An adopted container, or one whose service has no row yet, is only ever started by name.
 
@@ -387,13 +441,16 @@ Both layers print the same message: what was refused, the safe pattern (kill onl
 ### rm guard — confirm-once deletes (v0.2.105)
 One home: `vco_lib/rm_guard.py`, called from the `pre-tool-use` security scan (`bash_security.py`) for Bash tool calls. `rm` counts only as a command word — at the start of a command or after `;`, `&&`, `||`, `|`, `(`, `$(`, and behind `sudo`, `xargs`, `timeout`, `command`, env assignments and the other wrappers the shared walker peels (`vco_lib/bash_command_walk.peel_to_command`, shared with the kill guard) — so `confirm /home` and a branch named `x-rmconfirm` never match. Every operand of every rm the command runs is judged (chains, `bash -c`, `eval`, command substitutions):
 
-- **Always refused**: `/`, `/*`, the home directory itself (`~`, `~/`, `~/*`, `~/.*`, `~user`, `$HOME`, `${HOME}`, the real `$HOME` path), `/home`, `/home/*`, `/home/<user>` (and `/Users`, `/Users/<user>`), a glob in a root-level name, and anything at or under `/etc /usr /var /boot /dev /root`. A flat `rm_root` regex in the scanner keeps refusing that set in text the walk cannot reach (single-quoted prose, process substitution, over-deep `bash -c` nests); a parity test pins it to the structural tier.
+- **Always refused**: `/`, `/*`, the home directory itself (`~`, `~/`, `~/*`, `~/.*`, `~user`, `$HOME`, `${HOME}`, the real `$HOME` path), `/home`, `/home/*`, `/home/<user>` (and `/Users`, `/Users/<user>`), a glob in a root-level name, and anything at or under a system directory (`SYSTEM_DIRS`: `/etc /usr /var /boot /dev /root /bin /lib /sbin /opt /srv /proc /sys /run` …; `/proc/self/root/…` is resolved to the real path). `/tmp` itself is confirm-once with no hand-off (the scratch root); a path under it stays free. A flat `rm_root` regex in the scanner keeps refusing the core set in text the walk cannot reach (single-quoted prose, process substitution, over-deep `bash -c` nests); a parity test pins it to the structural tier.
 - **Refused once**: a recursive (`-r`, `-R`, `--recursive`, combined flags, options after operands) or glob rm of a deeper path under a home directory. The message asks "Are you sure you want to delete all the contents of <path>?" and says that the exact same command, retried, runs. The second identical attempt (whitespace-normalised, same `session_id`, same `agent_id` — a subagent's retry is its own) within 10 minutes is allowed and uses the confirmation up; a third run asks again.
 - **Allowed**: a plain rm of a file under home, relative paths, paths outside home and the system set, `$VAR` targets.
+- **How a refused delete ends (v0.2.111)**: one closing line from `vco_lib.rm_guard`, appended once by `bash_security.check_command` at the top level (so a hand-off quotes the command the agent ran, never an inner `bash -c` payload). Both forbid working around the refusal (no other tool, agent or session, no rewritten, split or renamed command).
+  - **Never-delete targets** — `rm_root` (the structural always-refused set above and the flat text backstop, an inner `bash -c 'rm -rf ~'` included) and the PowerShell `ps_remove_root` (a drive root, the Windows or Users folder, the profile root): `never_delete_note()` says the target is never deleted by an agent and its deletion is not handed to the user as a command either. It prints **no command**; it asks the agent to name the deeper path it meant, or to tell the user in words what it wanted removed and why.
+  - **Confirm-once** — `rm_confirm`: the identical retry still comes first; if that retry is refused as well, by the guard or by Claude Code's permission system, `user_handoff()` asks the agent to give the user exactly that command to run in their own terminal (a PowerShell terminal for the PowerShell tool) with one line on what it deletes and why that is safe. A command over 2 000 characters is referred to, not repeated.
 
 The hooks pass `VCO_GUARD_SESSION_ID`, `VCO_GUARD_AGENT_ID` and `VCO_GUARD_STATE_DIR` (`<project>/.claude/state`) to the scanner, both `.sh` and `.ps1`. A pending confirmation is one file in `.claude/state/rm-confirm/` (dir 0700, file 0600) named by the SHA-256 of session, agent and command, holding only a timestamp; expired files are swept on the next check. With no session id, or when the file cannot be written or read, the rm stays refused and the message says why. When `vco_lib` cannot be imported (a broken install) an rm naming a home path is refused with that cause; the flat hard-set rule still runs. A command too large (over 64 KiB) or malformed to parse that runs rm on a home path is treated as one confirm-once request.
 
-**Known limits**: targets a program computes (`xargs rm` fed from stdin, `find -delete`, `$VAR` paths), a relative delete after `cd ~`, rm inside a script file the command runs, and the PowerShell tool (there the flat rule and the PowerShell `ps_remove_root` rule apply, without the confirm tier).
+**Known limits — a seatbelt, not a sandbox** (owner ruling 2026-12-14: accept best-effort and document, rather than chase every Bash shape). Bash cannot be fully parsed, so some shapes still reach a protected target: `find … -delete` / `-exec rm`, rm inside a script file or a here-doc executed later, a non-literal `eval`/`source` body, a function body's pipe, a `cd` through a tainted variable or inside a called function, `NAME+=`/`declare -n`/array assignments, brace sequences (`/{d..f}tc`) and oversized brace expansions, an indirect call through an array or multi-word value, `xargs -I % sh -c '… %'`, a wildcard child of a scratch root (`/tmp/*`), PowerShell `-Path:<value>` and admin shares, and `~user` whose home is outside `/home`/`/Users`. The hand-off rule holds regardless: a refusal never prints a destructive command for a target it cannot positively resolve, so a caught shape never hands the user a wrong "safe" command. The full list with probe examples is in the `vco_lib/rm_guard.py` module docstring.
 
 ### `wait-guard.sh` — PreToolUse Bash, PowerShell, Read, ScheduleWakeup|CronCreate; UserPromptExpansion `loop|schedule`
 Refuses waiting by polling: every poll re-sends the whole conversation, while a command started once with `run_in_background` wakes the agent by its completion notification. One decision module (`vco_lib/wait_guard.py`); the `.sh`/`.ps1` wrappers only pipe the hook input to it. What it refuses, and the exact rules, are in the `VCO_WAIT_GUARD` row of `docs/CONFIGURATION.md`. Since v0.2.105:

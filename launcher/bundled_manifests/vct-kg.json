@@ -28,7 +28,7 @@
     "memory_mb": 256,
     "disk_mb": 50,
     "depends_on": [],
-    "_ollama_note": "Embeddings come from Ollama (OLLAMA_URL below), which is infrastructure — the ollama service of infrastructure/docker-compose.yml, started by the ensure-containers hook — not a module, so it is not a depends_on entry. The vct-ollama module was retired in v0.2.11 with the Ollama MCP server it installed."
+    "_ollama_note": "Embeddings come from the local model server (LOCAL_MODELS_URL below), which is infrastructure — the local_models service of infrastructure/docker-compose.yml, started by the ensure-containers hook — not a module, so it is not a depends_on entry. The vct-ollama module was retired in v0.2.11 with the Ollama MCP server it installed."
   },
 
   "install": {
@@ -95,7 +95,7 @@
     "env_from_settings": ["KG_COLLECTION", "SHARED_KG_COLLECTION", "WEAVIATE_URL"],
     "env_fixed": {
       "PYTHONPATH": "{install_dir}",
-      "OLLAMA_URL": "http://localhost:11435"
+      "LOCAL_MODELS_URL": "http://localhost:11435"
     },
     "health_check": {
       "type": "stdio_ping",

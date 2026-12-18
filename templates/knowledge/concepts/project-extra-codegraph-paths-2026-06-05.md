@@ -10,7 +10,7 @@ tags:
   - hub-resolver
   - low-level-implementation
 created: 2026-06-05T00:00:00Z
-updated: 2026-11-19T00:00:00Z
+updated: 2026-12-10T00:00:00Z
 status: active
 ---
 
@@ -45,7 +45,7 @@ Four surfaces co-evolve:
 | Launcher (Tauri) | `commands::project_codegraph_extras` | 6 commands: list / add / remove / set_enabled / sync / reindex. Per-project mutex serialises add→reindex sequences. Disambiguation response when path is an existing launcher project |
 | Hub resolver | `code_graph_extra_paths: Vec<{path, enabled, last_indexed_commit}>` on `/api/v1/projects/{id}/config` | Additive field; older clients ignore. Only enabled rows projected |
 | GUI (Svelte) | `ExtraCodegraphPathsPanel.svelte` + `ExtrasDisambiguationModal` + `ExtrasSyncProgressModal` | Per-row sync/disable/remove. Auto-sync on add. Remove/disable purges that folder's rows (see below). Hide-to-pill on long syncs |
-| Hooks | `stop-codegraph-drain.sh` (+ `.ps1`) → `vco_lib.codegraph_extras_refresh` | Since v0.2.107 an edit queues nothing: an enabled code folder is re-indexed into the CURRENT project's prefix when ITS HEAD moves (commit-range refresh, throttled per folder). A folder that is not a git repository is updated by its Sync button only. `_lib/route-touched-path.sh` (+ `.ps1`) reads the enabled-folder list only to list such edits in the end-of-turn reminder |
+| Hooks | `stop-codegraph-drain.sh` (+ `.ps1`) → `vco_lib.codegraph_extras_refresh` | Since v0.2.107 an edit queues nothing: an enabled code folder is re-indexed into the CURRENT project's prefix when ITS HEAD moves (commit-range refresh, throttled per folder). Since v0.2.111 a non-git extra is refreshed when the analyzer's own file-list fingerprint (path, size, mtime) changes; the same listing drives orphan reconciliation. `_lib/route-touched-path.sh` (+ `.ps1`) reads the enabled-folder list only to list such edits in the end-of-turn reminder |
 | Analyzer CLI | `--extra-path <DIR>` (repeatable) + `--since-commit <SHA>` | Walks all source roots in ONE pass; `visited_uuids` is the UNION across primary repo + all extras. Schema adds `project_source` property to all 5 code collections |
 
 ## The critical invariant
@@ -120,15 +120,36 @@ commits, so an extra folder is re-indexed by its own HEAD moves.
   the project's KG. Codegraph only.
 - Treating code folders as read-only: since v0.2.102 lane reservations may
   create isolated subagent worktrees in an enabled code folder.
-- Auto-drop of Weaviate entries on row delete: NOT done by `--prune-stale`
+- Whole-collection destruction on row delete: NOT done by `--prune-stale`
   (since v0.2.105 it is scoped to the walked roots and never touches another
   folder's rows), and never by destroying the collection. A removed or
-  disabled folder's rows are deleted by `vco_lib.codegraph_source_purge`, only
-  for a path the hub POSITIVELY reports as gone (`code_graph_extra_paths_gone`:
-  a disabled row, or a removed row with its audit entry). An unknown answer
-  (hub down, DB read failed) keeps the rows. The launcher's Remove/Disable
-  flow runs that purge for the path at once; a session-start sweep catches up
-  otherwise.
+  disabled folder's rows are deleted by `vco_lib.codegraph_source_purge`. Since
+  v0.2.111 Remove/Disable first runs that purge for the explicit source and
+  mutates the launcher row only when every delete succeeded; failure leaves the
+  row enabled/present. A background sweep handles older/manual DB changes, and
+  the doctor's exact source census prints an explicit `--source` remedy for
+  leftovers (`--source` refuses the project's own folder, and any still-enabled
+  folder — compared in resolved form — unless the launcher's Disable/Remove
+  passes `--for-disable`). Disable asks first (its confirmation names the
+  re-embed cost), clears the old commit baseline; re-enable re-indexes.
+- Since v0.2.111 `vco_lib.codegraph_path_reconcile` is the ONE orphan core for
+  every root and all five code collections (`reconcile_core`: indexed paths
+  of one root minus its present paths). Whole-root walks reconcile their own
+  discovered files; the HEAD catch-up's daily sweep and the extras refresh use
+  the analyzer's `--list-files` mode (the primary is listed WITH `.claude`, a
+  superset, because the per-project `.claude` choice lives in the launcher).
+  Missing/unreadable roots, zero/undeterminable listings, all-missing path
+  sets and subfolders that exist but list nothing (empty mount point,
+  unreadable directory) delete nothing; in a git root a still-committed file
+  keeps its rows. `.claude/**` rows are judged only by a walk given an
+  EXPLICIT `.claude` flag — every launcher walk passes the project's setting,
+  extra syncs pass `--no-index-dot-claude`, and a flagless walk (HEAD
+  catch-up, resync driver, bare CLI) keeps them. Unchanged files are not
+  parsed or re-embedded.
+- Filtered (narrowed) reads cannot use the cursor (Weaviate refuses `after`
+  with `where`) and must keep `offset + limit` within QUERY_MAXIMUM_RESULTS
+  (10,000): `codegraph_resync._fetch_narrowed_rows` stays inside that window
+  and hands a larger match set to the whole-class cursor.
 
 ## Audit-log events
 
@@ -138,6 +159,8 @@ Every transition records to `audit_log`:
   picked "Add as code folder anyway" after disambiguation)
 - `codegraph_extra_path_removed`
 - `codegraph_extra_path_enabled_toggled`
+- `codegraph_extra_path_purged` (the successful explicit-source purge before a
+  Remove/Disable row mutation, with its deleted-object count)
 - `codegraph_extra_path_synced`
 - `codegraph_reindex_after_extras_change` (with the full path list +
   prune flag + counts)

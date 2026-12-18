@@ -105,11 +105,13 @@ GATED_WRAPPERS = {
     "claude-api-run": (
         "claude-api-run.sh", "claude-api-run.ps1", "import vco_lib",
     ),
+    # v0.2.111: the heavy-run wrapper needs only vco_lib (stdlib module).
+    "vco-heavy-run": ("vco-heavy-run", "vco-heavy-run.ps1", "import vco_lib"),
 }
 
 #: Every wrapper pair must be covered — a new one that quietly ships its own
 #: ladder is the defect this file exists to prevent.
-EXPECTED_PAIR_COUNT = 10
+EXPECTED_PAIR_COUNT = 11
 
 _BASH_DECL = re.compile(r'^LADDER_IMPORT="([^"]*)"\s*$')
 _PS1_DECL = re.compile(r'^\$LadderImport\s*=\s*"([^"]*)"\s*$')
@@ -232,6 +234,7 @@ ORIGINAL_SET_LINES = {
     "code-graph-analyze": None,
     "vco-scratch": None,
     "claude-api-run": None,
+    "vco-heavy-run": None,
 }
 
 

@@ -137,7 +137,10 @@ impl HubLookup {
 }
 
 /// [`find_hub_binary`] with the interpreter and the lookup inputs given.
-pub(crate) fn find_hub_binary_with(python: &std::path::Path, lookup: &HubLookup) -> Option<PathBuf> {
+pub(crate) fn find_hub_binary_with(
+    python: &std::path::Path,
+    lookup: &HubLookup,
+) -> Option<PathBuf> {
     let mut cmd = Command::new(python);
     lookup.apply(&mut cmd);
     // `--no-repo-dist`: the launcher anchors step 2 on its OWN binary's
@@ -222,7 +225,6 @@ pub(crate) fn find_hub_binary_with(python: &std::path::Path, lookup: &HubLookup)
     }
 }
 
-
 /// True if `a` and `b` resolve to the same on-disk executable. Canonicalizes
 /// both (resolving symlinks); on unix also treats an equal `(dev, inode)` pair
 /// as identical (covers hardlinks and canonicalize-failed paths). Falls back to
@@ -276,9 +278,10 @@ fn running_hub_is_stale(
     {
         use std::os::unix::fs::MetadataExt;
         let proc_exe = format!("/proc/{}/exe", pid);
-        if let (Ok(run), Ok(disk)) =
-            (std::fs::metadata(&proc_exe), std::fs::metadata(install_copy))
-        {
+        if let (Ok(run), Ok(disk)) = (
+            std::fs::metadata(&proc_exe),
+            std::fs::metadata(install_copy),
+        ) {
             return run.dev() != disk.dev() || run.ino() != disk.ino();
         }
         // metadata failed (pid gone, restricted /proc) — fall through to the
@@ -358,7 +361,6 @@ fn install_dirs_for(exe: Option<&std::path::Path>, discovery_disabled: bool) -> 
     dirs
 }
 
-
 /// True when `exe` is a cargo TEST binary rather than a shipped launcher.
 ///
 /// Cargo puts every test / bench / example binary in `<target>/<profile>/deps/`
@@ -426,7 +428,6 @@ pub(crate) fn running_under_test_harness() -> bool {
 // binary discovery; all three now have ONE home in `vco_lib/hub_ensure.py`
 // (`hub_binary_names()`, `_is_executable()`, and the `$PATH` step of
 // `find_hub_binary()`). Do not re-add a Rust copy — call the module.
-
 
 /// Outcome of an attempted start.
 #[derive(Debug, PartialEq, Eq)]
@@ -613,7 +614,11 @@ mod tests {
     /// cannot run VCO at all (`install.py` IS the installer), so that is a
     /// broken environment to report loudly, not to skip over.
     fn absolute_python_for_tests() -> PathBuf {
-        let names: &[&str] = if cfg!(windows) { &["python", "py", "python3"] } else { &["python3", "python"] };
+        let names: &[&str] = if cfg!(windows) {
+            &["python", "py", "python3"]
+        } else {
+            &["python3", "python"]
+        };
         names
             .iter()
             .find_map(|name| vct_launcher_core::paths::which_on_path(name))
@@ -643,8 +648,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let lookup = HubLookup { hub_bin: Some(exe.clone().into_os_string()), ..clean_lookup() };
-        let found = find_hub_binary_with(&absolute_python_for_tests(), &lookup).expect("override resolves");
+        let lookup = HubLookup {
+            hub_bin: Some(exe.clone().into_os_string()),
+            ..clean_lookup()
+        };
+        let found =
+            find_hub_binary_with(&absolute_python_for_tests(), &lookup).expect("override resolves");
         assert_eq!(found, exe);
     }
 
@@ -655,13 +664,22 @@ mod tests {
         // The install-folder anchors are off under the test harness
         // (`exe_is_test_harness`), so a `target/debug/vct-hub` another cargo
         // run left behind cannot poison this. No legitimate hub anywhere.
-        let lookup = HubLookup { hub_bin: Some(nonexec.into_os_string()), ..clean_lookup() };
-        assert_eq!(find_hub_binary_with(&absolute_python_for_tests(), &lookup), None);
+        let lookup = HubLookup {
+            hub_bin: Some(nonexec.into_os_string()),
+            ..clean_lookup()
+        };
+        assert_eq!(
+            find_hub_binary_with(&absolute_python_for_tests(), &lookup),
+            None
+        );
     }
 
     #[test]
     fn find_hub_binary_returns_none_when_nothing_resolves() {
-        assert_eq!(find_hub_binary_with(&absolute_python_for_tests(), &clean_lookup()), None);
+        assert_eq!(
+            find_hub_binary_with(&absolute_python_for_tests(), &clean_lookup()),
+            None
+        );
     }
 
     /// Production hands the child exactly this process's inputs — PATH
@@ -670,7 +688,10 @@ mod tests {
     #[test]
     fn the_production_lookup_is_this_process_and_the_injected_path() {
         let dir = tempfile::tempdir().unwrap();
-        let lookup = vct_launcher_core::paths::with_lookup_path(Some(dir.path().as_os_str()), HubLookup::from_process);
+        let lookup = vct_launcher_core::paths::with_lookup_path(
+            Some(dir.path().as_os_str()),
+            HubLookup::from_process,
+        );
         assert_eq!(lookup.path.as_deref(), Some(dir.path().as_os_str()));
         assert_eq!(lookup.hub_bin, std::env::var_os("VCT_HUB_BIN"));
         let unset = vct_launcher_core::paths::with_lookup_path(None, HubLookup::from_process);
@@ -765,7 +786,10 @@ mod tests {
             ]
         );
         assert!(install_dirs_for(Some(shipped), true).is_empty());
-        assert!(install_dirs_for(None, false).is_empty(), "no running exe, no anchors");
+        assert!(
+            install_dirs_for(None, false).is_empty(),
+            "no running exe, no anchors"
+        );
     }
 
     #[test]
@@ -797,7 +821,9 @@ mod tests {
         .expect("lockfile write");
 
         assert_eq!(
-            ensure_hub_running_with(|| panic!("discovery must not run while an update is in progress")),
+            ensure_hub_running_with(|| panic!(
+                "discovery must not run while an update is in progress"
+            )),
             SpawnOutcome::SkippedUpdateInProgress
         );
     }
@@ -903,8 +929,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let lookup = HubLookup { path: Some(dir.into_os_string()), ..clean_lookup() };
-        assert_eq!(find_hub_binary_with(&absolute_python_for_tests(), &lookup), Some(exe));
+        let lookup = HubLookup {
+            path: Some(dir.into_os_string()),
+            ..clean_lookup()
+        };
+        assert_eq!(
+            find_hub_binary_with(&absolute_python_for_tests(), &lookup),
+            Some(exe)
+        );
     }
 
     // ── v0.2.63: running_hub_is_stale (drives the boot-time auto-restart) ─
@@ -915,7 +947,11 @@ mod tests {
         // /proc/self/exe and the on-disk current_exe are the same inode → the
         // running process IS executing the install copy → not stale.
         let myexe = std::env::current_exe().unwrap();
-        assert!(!running_hub_is_stale(std::process::id(), Some(&myexe), &myexe));
+        assert!(!running_hub_is_stale(
+            std::process::id(),
+            Some(&myexe),
+            &myexe
+        ));
     }
 
     #[cfg(target_os = "linux")]
@@ -957,7 +993,13 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let lookup = HubLookup { home: Some(tmp.path().as_os_str().to_owned()), ..clean_lookup() };
-        assert_eq!(find_hub_binary_with(&absolute_python_for_tests(), &lookup), Some(exe));
+        let lookup = HubLookup {
+            home: Some(tmp.path().as_os_str().to_owned()),
+            ..clean_lookup()
+        };
+        assert_eq!(
+            find_hub_binary_with(&absolute_python_for_tests(), &lookup),
+            Some(exe)
+        );
     }
 }

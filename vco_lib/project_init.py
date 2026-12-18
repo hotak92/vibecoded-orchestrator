@@ -11598,8 +11598,8 @@ def _apply_standalone_env(
         "ACTIVE_EMBEDDING": "qwen3",
         "WEAVIATE_URL": urls["weaviate_url"],
         "WEAVIATE_PORT": str(urls["weaviate_port"]),
-        "OLLAMA_URL": urls["ollama_url"],
-        "OLLAMA_PORT": str(urls["ollama_port"]),
+        "LOCAL_MODELS_URL": urls["local_models_url"],
+        "LOCAL_MODELS_PORT": str(urls["local_models_port"]),
         "CODE_EMBED_URL": urls["code_embed_url"],
         "CODE_EMBED_SERVICE_URL": urls["code_embed_url"],
         "CODE_EMBED_PORT": str(urls["code_embed_port"]),
@@ -13647,7 +13647,7 @@ def _regenerate_node_formats(folder: Path) -> tuple[bool, str]:
     Why the content-change check (review B1): the generator's bulk mode
     exits non-zero when no summary backend is available
     (`select_backend() == "skip"` — the normal headless-update state: no
-    `claude` CLI, no Ollama, no API key), but an exit-code check alone
+    `claude` CLI, no local model server, no API key), but an exit-code check alone
     cannot prove a WRITE happened — any future exit-0-without-writing path
     would report success while nothing was regenerated, registering
     the artifact at the new schema version with a stale cache + no
@@ -13699,7 +13699,7 @@ def _regenerate_node_formats(folder: Path) -> tuple[bool, str]:
     if after_hash == before_hash:
         return (False,
                 "generator ran but the cache did not change — summary backend "
-                "unavailable (no claude CLI / Ollama / API key). Cache left "
+                "unavailable (no claude CLI / local model server / API key). Cache left "
                 "intact; re-run when a backend is available.")
     return (True, f"regenerated {len(nodes)} node summaries")
 

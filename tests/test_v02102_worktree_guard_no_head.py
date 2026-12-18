@@ -378,8 +378,13 @@ def test_changed_worktree_is_kept(flavour: str, change: str, tmp_path: Path) -> 
     elif change == "modified":
         (wt / "app.py").write_text("print('v2')\n", encoding="utf-8")
     elif change == "ignored":
-        (wt / "build").mkdir()
-        (wt / "build" / "report.txt").write_text("agent output\n", encoding="utf-8")
+        # An ignored folder that is NOT generated output (v0.2.111: build/,
+        # __pycache__/ ... in _lib/worktree-generated-paths.txt no longer
+        # count — tests/test_v02111_worktree_reap_gaps.py).
+        with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+            fh.write("reports/\n")
+        (wt / "reports").mkdir()
+        (wt / "reports" / "report.txt").write_text("agent output\n", encoding="utf-8")
     else:
         (wt / "app.py").write_text("print('v2')\n", encoding="utf-8")
         _git(wt, "commit", "-qam", "agent work")

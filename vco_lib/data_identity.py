@@ -276,7 +276,10 @@ def effective_compose_mount(infra_dir: Path, service: str, compose_argv: Sequenc
     argv = [*compose_argv, *chain, *(["-p", proj] if proj else []), "--profile", "gpu", "config"]
     _run = run or _tsd.run
     try:
-        res = _run(argv, capture_output=True, text=True, timeout=120, cwd=str(infra))
+        from vco_lib.compose_env import compose_process_env
+
+        res = _run(argv, capture_output=True, text=True, timeout=120, cwd=str(infra),
+                   env=compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return Effective(error=f"`compose config` could not run: {exc}", argv=tuple(argv))
     if res.returncode != 0:
@@ -697,12 +700,24 @@ def compose_name_conflict(result: GuardResult, *, will_remove: bool) -> bool:
     historical alias, W2R-05) holds the data: compose would create the
     canonical container BESIDE it, on the same data. Unless the caller
     removes the alias first (*will_remove*), turn a passing verdict into
-    ``REFUSE_UNKNOWN`` with that reason. Returns ``True`` when it refused."""
+    ``REFUSE_UNKNOWN`` with that reason. Returns ``True`` when it refused.
+
+    v0.2.111 P7: an Ollama-era container of the local model service gets its
+    own reason and the ``local_models_switch_owed`` row
+    (:mod:`vco_lib.local_models_switch` — only ``install.py --update`` makes
+    that switch)."""
     live = result.live
     if not result.ok or live.state != LIVE_PRESENT or not live.ref or will_remove:
         return False
     if live.ref == _containers.canonical_name(result.service):
         return False
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
+
+    if _lms.held_by_ollama_era(result.service, live.ref):
+        result.verdict, result.reason = REFUSE_UNKNOWN, _lms.held_reason(live.ref)
+        result.entry = _lms.switch_owed_entry(
+            f"{result.service}: recreate refused — {result.reason}.")
+        return True
     result.verdict, result.reason = REFUSE_UNKNOWN, (
         f"the {result.service} data is held by container '{live.ref}', a name VCO's compose "
         f"does not manage — composing {_containers.canonical_name(result.service)} beside it "

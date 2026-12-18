@@ -7,18 +7,18 @@ Usage:
 
 Options:
     --no-containers     Skip Docker/Podman service setup
-    --gpu               Enable GPU support for Ollama + code embeddings
+    --gpu               Enable GPU support for the local model server + code embeddings
     --cpu-only          Force CPU-only (skip GPU detection)
     --openai-key KEY    Use OpenAI embeddings instead of local models (the key is
                         stored in the launcher keychain / ~/.vct-secrets, never .env)
     --container CMD     Force container runtime: docker | podman
     --dev               Install development dependencies
-    --skip-models       Skip pulling Ollama models (manual later)
+    --skip-models       Skip local model provisioning (manual later)
     --quiet             Minimal output
 
 Requirements:
     - Python 3.11+
-    - Docker or Podman (for Weaviate + Ollama containers)
+    - Docker or Podman (for Weaviate + local model server containers)
     - Claude Code CLI (npm install -g @anthropic-ai/claude-code)
 """
 
@@ -168,9 +168,11 @@ from vco_lib import compose_provider as _compose_provider, compose_prereq as _co
 from vco_lib import install_services_up as _isu  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
 from vco_lib import install_services_guard as _svc_guard  # noqa: E402
+from vco_lib import install_prompts as _install_prompts  # noqa: E402
+from vco_lib.local_model_server import api_key as _lm_api_key, native as _native_runtime  # noqa: E402
 from vco_lib import progress_event as _progress_event  # noqa: E402
 from vco_lib import openai_key as _openai_key  # noqa: E402
-from vco_lib import embedding_pull_plan as _embedding_pull_plan, ollama_pull as _ollama_pull  # noqa: E402
+from vco_lib import embedding_pull_plan as _embedding_pull_plan, local_models_ops as _local_models_ops  # noqa: E402
 from vco_lib.deferral_report import (  # noqa: E402
     DeferralEntry,
     DeferralReport,
@@ -467,7 +469,7 @@ DEFAULT_CODE_EMBED_PORT = 11440
 # (v0.2.92 folded the code-side CODE_MODEL_TOKEN_LIMITS copy into it; that
 #  copy had drifted to a 4x-too-large jina budget before it was deleted.)
 # That is the single source of truth — do not re-declare chunk sizes here.
-# The Ollama pull list is NOT declared here either: vco_lib.embedding_pull_plan
+# The model pull list is NOT declared here either: vco_lib.embedding_pull_plan
 # derives it from the FINAL config (text/code model after tier overrides), the
 # dual-embedding opt-ins and the capability tier (v0.2.100 AD-6). A profile only
 # states an explicit inference cap (`inference_models_override`, low_resource).
@@ -492,7 +494,7 @@ EMBEDDING_CONFIGS = {
         "code_model": "unclemusclez/jina-embeddings-v2-base-code:latest",
         "code_dims": 768,
         "active_embedding": "qwen3",
-        "description": "CPU-only (qwen3 text + Jina V2 code, both via Ollama)",
+        "description": "CPU-only (qwen3 text + Jina V2 code, both via the local model server)",
     },
     "openai": {
         "text_model": "text-embedding-3-small",
@@ -506,7 +508,7 @@ EMBEDDING_CONFIGS = {
     # Lightest mode for low-RAM / low-VRAM machines.
     # Text uses Snowflake Arctic Embed v2 (smaller than qwen3, still 1024d, Apache 2.0).
     # Code uses Jina V2 base-code (768d, specialized for code).
-    # Both run via Ollama (no GPU code-embed service).
+    # Both run on the local model server (no GPU code-embed service).
     # Picks: --low-resource (explicit, keeps the inference cap below) or the
     # auto tier when KG picks arctic (cap dropped — the hardware ladder picks).
     "low_resource": {
@@ -521,7 +523,7 @@ EMBEDDING_CONFIGS = {
         # arctic → ollama_embed slot in the named-vector schema.
         # Maps to ACTIVE_EMBEDDING=arctic in weaviate_mcp/server.py.
         "active_embedding": "arctic",
-        "description": "Low-resource (Arctic text + Jina V2 code, both via Ollama)",
+        "description": "Low-resource (Arctic text + Jina V2 code, both via the local model server)",
     },
 }
 
@@ -545,7 +547,7 @@ WEAVIATE_READY_TIMEOUT = 150  # seconds
 
 class SystemInfo(NamedTuple):
     os_name: str        # "Linux", "Windows", "Darwin"
-    has_gpu: bool       # NVIDIA or AMD ROCm GPU usable by Ollama container
+    has_gpu: bool       # NVIDIA or AMD ROCm GPU usable by the local model server container
     has_metal: bool     # Apple Silicon (Metal)
     container_cmd: str  # "docker" or "podman" or ""
     gpu_name: str       # GPU model name or ""
@@ -1597,10 +1599,13 @@ def _bootstrap_build_envelope(root: Path) -> dict:
     # Endpoints — NEW-4 SSOT: weaviate health is `/v1/.well-known/ready`;
     # built by _bootstrap_weaviate_endpoints() from the env-resolved base.
     weaviate_endpoints = _bootstrap_weaviate_endpoints()
+    # v0.2.111: the `ollama` service is VCO's local model server (llama.cpp
+    # llama-server, router mode) on the same port; it lists models at
+    # /v1/models and answers liveness at /health (it has no pull endpoint).
     ollama_endpoints = {
         "base": "http://localhost:11435",
-        "tags": "http://localhost:11435/api/tags",
-        "pull": "http://localhost:11435/api/pull",
+        "models": "http://localhost:11435/v1/models",
+        "health": "http://localhost:11435/health",
     }
     code_embed_endpoints = {
         "base": "http://localhost:11440",
@@ -4024,6 +4029,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
     # up out-of-band (NOT derived from container names). Kept explicit
     # so they're easy to audit / extend. POSIX paths first, then
     # Windows analogues — both forms are tried by the probe loop.
+    # Keyed by STORAGE ROLE (`storage_ux::LOGICAL_SERVICES`; the model store's stays `ollama`).
     shared_paths: dict[str, tuple[str, ...]] = {
         "ollama": (
             "~/podman_volumes/ollama/models",
@@ -4060,8 +4066,8 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
     )
 
     out: dict[str, tuple[str, ...]] = {}
-    for service in ("ollama", "code_embed", "weaviate"):
-        paths: list[str] = list(shared_paths.get(service, ()))
+    for role, service in (("ollama", "local_models"), ("code_embed", "code_embed"), ("weaviate", "weaviate")):
+        paths: list[str] = list(shared_paths.get(role, ()))
         for alias in HISTORICAL_ALIASES[service]:
             if _alias_is_container_shape(alias):
                 # Bind-mount-root forms — POSIX + Windows.
@@ -4073,11 +4079,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
             paths.append(windows_docker_volume_root.format(alias=alias))
         # Always probe the canonical compose volume mountpoint last
         # (named volumes the current compose creates).
-        canon_volume = {
-            "ollama": "ollama_data",
-            "code_embed": "code_embed_cache",
-            "weaviate": "weaviate_data",
-        }[service]
+        canon_volume = {"ollama": "ollama_data", "code_embed": "code_embed_cache", "weaviate": "weaviate_data"}[role]
         paths.append(posix_named_volume_root.format(alias=canon_volume))
         paths.append(windows_podman_volume_root.format(alias=canon_volume))
         paths.append(windows_docker_volume_root.format(alias=canon_volume))
@@ -4092,7 +4094,7 @@ def _build_legacy_volume_probes() -> dict[str, tuple[str, ...]]:
                 continue
             seen.add(p)
             deduped.append(p)
-        out[service] = tuple(deduped)
+        out[role] = tuple(deduped)
     return out
 
 
@@ -4660,42 +4662,14 @@ def _prompt_storage_location(
 
 
 def _persist_storage_choice(choice: dict, install_root: Path) -> str:
-    """Persist the user's storage choice. Returns a short description of
-    which path was used ('launcher-cli' or 'python-fallback' or 'deferred').
-    Soft-fail throughout — never abort install over a missed write."""
-    if choice.get("mode") == "deferred":
-        return "deferred"
+    """Persist the Step 3b storage choice (runs BEFORE the venv exists) —
+    :func:`vco_lib.install_storage.persist_storage_choice`; this module's
+    binary resolver, TOML fallback and ``subprocess.run`` are its seams."""
+    from vco_lib import install_storage as _install_storage
 
-    # Storage-config is an interactive prompt context: skip tiers 2-3
-    # (GitHub download, cargo rebuild) so we never block the user mid-
-    # prompt. Falls back to _write_storage_toml_direct when no bundled
-    # binary is on disk. PR-36 unified this with the MCP-registration
-    # resolver — see `_ensure_launcher_binary`.
-    binary = _ensure_launcher_binary(install_root, prefer_only_bundled=True)
-    if binary is not None:
-        cmd: list[str] = [str(binary), "--set-storage-config", choice["mode"]]
-        for service, path in (choice.get("bind_paths") or {}).items():
-            cmd.extend(["--bind-path", f"{service}={path}"])
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            if result.returncode == 0:
-                return "launcher-cli"
-            print(
-                f"  [storage] warning: launcher CLI exited {result.returncode}: "
-                f"{(result.stderr or '').strip()}"
-            )
-            # Fall through to Python fallback so we still record the user's
-            # decision even if the launcher binary is broken.
-        except (subprocess.SubprocessError, OSError) as e:
-            print(f"  [storage] warning: launcher CLI failed: {e}")
-
-    try:
-        target = _write_storage_toml_direct(choice)
-        print(f"  [storage] wrote {target}")
-        return "python-fallback"
-    except (OSError, ValueError) as e:
-        print(f"  [storage] warning: could not write storage.toml: {e}")
-        return "failed"
+    return _install_storage.persist_storage_choice(
+        choice, install_root, ensure_binary=_ensure_launcher_binary,
+        write_direct=_write_storage_toml_direct, run=subprocess.run)
 
 
 # ---------------------------------------------------------------------------
@@ -4829,7 +4803,8 @@ def _storage_choice_step(args: argparse.Namespace) -> dict:
 # ---------------------------------------------------------------------------
 # V47-C (v0.2.46 Part 2 Gap C): .env secret detection + keychain migration.
 #
-# Detects secret-shaped keys (TOKEN, SECRET, PAT, PASSWORD, AUTH, *_KEY)
+# Detects secret-shaped keys (TOKEN, SECRET, PASSWORD, DSN, WEBHOOK, …, *_KEY:
+# the needles in vco_lib/mcp_scan_rules.toml [env].secret_shaped_needles)
 # in the project's `.env`, offers to migrate them to the OS keychain via
 # the vct-hub `/api/v1/secrets/migrate` endpoint. The keychain is the
 # launcher's authoritative store for credentials post-Phase-5 of the
@@ -5461,13 +5436,13 @@ def main() -> int:
     parser.add_argument("--no-containers", action="store_true",
                         help="Skip Docker/Podman service setup")
     parser.add_argument("--gpu", action="store_true",
-                        help="Enable GPU support for Ollama + code embeddings")
+                        help="Enable GPU support for the local model server + code embeddings")
     parser.add_argument("--cpu-only", action="store_true",
                         help="Force CPU-only mode (skip GPU detection)")
     parser.add_argument("--no-gpu-check", action="store_true",
                         help="Skip GPU driver probing entirely (for environments where nvidia-smi/rocm-smi hangs)")
     parser.add_argument("--low-resource", action="store_true",
-                        help="Lightest mode: Jina V2 (768d) via Ollama. For low-RAM/low-VRAM machines.")
+                        help="Lightest mode: Jina V2 (768d) via the local model server. For low-RAM/low-VRAM machines.")
     # v0.2.9 (Bug K): VRAM threshold for auto GPU vs CPU mode pick.
     # Default 8.0 GB — see `_DEFAULT_GPU_VRAM_THRESHOLD_GB` rationale.
     parser.add_argument("--gpu-vram-threshold-gb", type=float,
@@ -5483,7 +5458,7 @@ def main() -> int:
     parser.add_argument("--dev", action="store_true",
                         help="Install development dependencies")
     parser.add_argument("--skip-models", action="store_true",
-                        help="Skip pulling Ollama models")
+                        help="Skip local model provisioning")
     parser.add_argument("--update", action="store_true",
                         help="Update mode: skip clone, re-install deps + restart services. "
                              "Writes .claude/context/UPDATE_DEFERRED.md only when something "
@@ -5706,23 +5681,23 @@ def main() -> int:
                         help="Skip Weaviate collection bootstrap (Step 7b) but still seed. "
                              "Implied by --skip-seed. Useful when the user wants the MCP "
                              "server to create collections lazily.")
-    # Safe-by-default service handling. When a foreign Weaviate / Ollama is
-    # detected on the canonical port, the installer prompts the user. These
-    # flags resolve the prompt non-interactively for CI / scripting.
+    # Safe-by-default service handling. When a foreign Weaviate is detected on
+    # the canonical port, the installer prompts the user (a foreign model server
+    # is never adopted, v0.2.111). These flags resolve the prompt for CI/scripting.
     parser.add_argument("--on-conflict",
                         choices=["alt-port", "adopt", "abort"],
                         default=None,
-                        help="Answer for a Weaviate/Ollama found running that VCO did "
-                             "not start and that holds no VCO data. 'adopt': use it "
+                        help="Answer for a Weaviate found running that VCO did not "
+                             "start and that holds no VCO data. 'adopt': use it "
                              "(VCO adds its own collections to a Weaviate). 'alt-port': "
                              "run VCO's own copy on a free port beside it. 'abort': stop. "
-                             "Unset + unattended: an Ollama is used; a Weaviate waits "
-                             "for your choice (UPDATE_DEFERRED.md).")
+                             "Unset + unattended: a Weaviate waits for your choice "
+                             "(UPDATE_DEFERRED.md); a foreign model server is never adopted.")
     parser.add_argument("--service", action="append", default=[], metavar="SVC=CHOICE",
                         help="Explicit endpoint for one service (repeatable): "
-                             "weaviate|ollama=adopt:container:<name>, "
-                             "weaviate|ollama=adopt:url:<url>, or <svc>=vco[:<port>] "
-                             "(VCO's own copy). The launcher's setup wizard passes these.")
+                             "weaviate|local_models=adopt:container:<name>, "
+                             "weaviate|local_models=adopt:url:<url>, or <svc>=vco[:<port>] "
+                             "(VCO's own copy; `ollama` = local_models). The launcher's setup wizard passes these.")
     # Re-install file-conflict resolution. Mirrors the 4-option modal in
     # the launcher's OnboardingWizard. CLI users running install.py
     # directly against a populated install path get explicit flags
@@ -6077,9 +6052,9 @@ def main() -> int:
     if not _compose_prereq.install_preflight(sysinfo.container_cmd, update=bool(args.update), no_containers=bool(args.no_containers), log_event=_log_install_event):
         return 1  # v0.2.106: no compose provider — stop before anything changes the machine
     _print_system_info(sysinfo)
-
-    # Step 2b: Optional companion tools (lean-ctx for context compression)
-    _detect_optional_companions(args)
+    _detect_optional_companions(args)  # Step 2b: optional companion tools (lean-ctx for context compression)
+    _lm_api_key.install_step(PROJECT_ROOT)  # v0.2.111 NETX: the server key, before any compose render or launch.json
+    _native_runtime.install_step(args, sysinfo, _deferral_report, record_root=PROJECT_ROOT)  # Step 2c (PN-3): Windows/macOS
 
     # Step 3: Determine embedding configuration
     embed_config = _choose_embedding_config(sysinfo, args)
@@ -6209,7 +6184,7 @@ def main() -> int:
         # re-extend the update-gate deadline before the collections/seed
         # phase. Pre-rider the FIRST refresh only fired after the seed, so
         # the initial 15-min window had to cover venv rebuild + container
-        # start + multi-GB Ollama pulls + the seed in one stretch.
+        # start + multi-GB model downloads + the seed in one stretch.
         _update_gate_flow.refresh("install_py")
 
         # Bug 29: with shared-container reuse, multiple installs hit the same
@@ -6292,7 +6267,7 @@ def main() -> int:
 
         # A-6: seed/collections phase done — re-extend the update-gate
         # deadline before the schema-migration + resync + binary-refresh
-        # tail (Ollama pulls during seed are a common 15-min-blower).
+        # tail (model downloads during seed are a common 15-min-blower).
         _update_gate_flow.refresh("install_py")
 
         # PR-24: schema-correctness migrations; v0.2.110 P4 defers the call
@@ -7726,7 +7701,7 @@ def _detect_system(args: argparse.Namespace, deferral_report: Any = None) -> Sys
         #
         # We do NOT auto-install GPU drivers — they're large (~3 GB), may
         # need a reboot, and the canonical install path is vendor-specific.
-        # Detection-only here; the launcher GUI offers opt-in install.
+        # Detection-only here; step [2c] fetches native GPU RUNTIMES (never drivers).
         #
         # VCT_GPU_VENDOR is honored as vendor_pref into select_gpu_device
         # (lenient: if the preferred vendor has no usable card, fall through
@@ -8206,7 +8181,7 @@ def _inference_models_for_capability(sysinfo: SystemInfo) -> list[str]:
     """The ONE text-generation model this host's tier uses (owner 2026-09-29:
     no lower rungs — a missing lower rung at runtime degrades to the next
     summary backend, never a pull). Derived from the SAME selector the runtime
-    uses (v0.2.23 C10), local tier only (CLI/OpenAI are not Ollama models):
+    uses (v0.2.23 C10), local tier only (CLI/OpenAI are not local model server models):
     ``qwen3.5:9b`` / ``qwen3.5:4b`` (whichever free-VRAM floor the card meets),
     ``gemma4:e4b`` (capable CPU, no GPU), else the floor ``qwen3.5:0.8b``.
     """
@@ -8880,7 +8855,7 @@ def _prompt_install_container_runtime(args: argparse.Namespace) -> bool:
 
     print("\n[!] No container runtime found. The orchestrator needs Podman or Docker.")
 
-    non_interactive = bool(args.yes) or not sys.stdin.isatty() or bool(args.quiet)
+    non_interactive = not _install_prompts.is_interactive(args)
 
     if os_name == "Linux":
         # Detect package manager first; we only prompt for managers we
@@ -8935,12 +8910,7 @@ def _prompt_install_container_runtime(args: argparse.Namespace) -> bool:
             print("    Re-run interactively, or install manually then re-run install.py.")
             return False
 
-        try:
-            reply = input("    Install podman now? [Y/n] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print("\n    Aborted.")
-            return False
-        if reply and reply[0] != "y":
+        if not _install_prompts.consent(args, "    Install podman now? [Y/n] "):
             print("    Skipped. Install manually then re-run install.py.")
             return False
 
@@ -9402,7 +9372,7 @@ def _choose_embedding_config(sysinfo: SystemInfo, args: argparse.Namespace) -> d
     # Deliverable 2 (2026-04-28): persist the resolved choice so a
     # re-install with no CLI flags re-uses the same mode rather than
     # re-detecting GPU. Detection is normally fine but on machines
-    # where nvidia-smi flapped or Ollama was unreachable at first
+    # where nvidia-smi flapped or the local model server was unreachable at first
     # install, the user already picked a mode they want to stick.
     #
     # v0.2.23 C10 (2026-05-21): the auto-detection branch now consults
@@ -9480,7 +9450,7 @@ def _choose_embedding_config(sysinfo: SystemInfo, args: argparse.Namespace) -> d
     )
 
     # Map the per-tier picks back to a profile + overrides. The profile
-    # determines the shape (active_embedding slot + which Ollama models
+    # determines the shape (active_embedding slot + which local models
     # land in the pull list); the overrides surgically swap in the
     # tier-correct model when the profile's stock pick doesn't match.
     if has_gpu and code_pick == _CODE_BACKEND_CODESAGE:
@@ -9615,7 +9585,7 @@ def _preset_to_default_models(
 
     The source of truth is the chosen `EMBEDDING_CONFIGS` entry's
     `text_model` / `code_model` fields — i.e. exactly the models
-    install.py just pulled into Ollama / configured for the GPU
+    install.py just placed for the local model server / configured for the GPU
     code-embed service. This guarantees the GUI's pre-populated default
     matches what the user's machine can actually serve.
 
@@ -9991,7 +9961,7 @@ def _decide_reconciled_active_embedding(
     stale ``qwen3`` value wins at priority #1 in
     ``_resolve_active_embedding_for_install`` and the settings/.env writers
     re-cement it on every update → KG sync times out (qwen3-embedding on
-    CPU-only Ollama is ~30-60 s per embedding).
+    a CPU-only local model server is ~30-60 s per embedding).
 
     Reconciliation is intentionally NARROW + conservative — it fires only on
     the exact known-failure shape so deliberate user choices and every other
@@ -11018,17 +10988,12 @@ def _materialize_vct_secrets_shared_readme(install_root: Path) -> None:
 def _probe_http(url: str, timeout: float = 2.0) -> str | None:
     """Probe a URL with HEAD/GET. Returns the URL if reachable + status<400, else None.
 
-    Used to detect already-running shared services (Weaviate / Ollama / code_embed)
+    Used to detect already-running shared services (Weaviate / local model server / code_embed)
     so we don't try to start a duplicate container that would bind-conflict on the
     same host port.
     """
-    try:
-        resp = urllib.request.urlopen(url, timeout=timeout)
-        if resp.status < 400:
-            return url
-    except Exception:
-        pass
-    return None
+    from vco_lib.service_probe_http import probe_reachable  # v0.2.111 NETX: the one probe (key, no redirect)
+    return probe_reachable(url, timeout)
 
 
 def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,
@@ -11041,8 +11006,9 @@ def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,
         "weaviate_url": _probe_http(
             f"http://localhost:{weaviate_port}/v1/.well-known/ready"
         ),
+        # v0.2.111: the local model server's listing (an Ollama answers it too).
         "ollama_url": _probe_http(
-            f"http://localhost:{ollama_port}/api/tags"
+            f"http://localhost:{ollama_port}/v1/models"
         ),
         "code_embed_url": _probe_http(
             f"http://localhost:{code_embed_port}/health"
@@ -11313,7 +11279,7 @@ _STEP5_DECISION: dict = {
 def _reconcile_service_endpoints(
     args: argparse.Namespace, sysinfo: "SystemInfo", deferral_report, *, runtime: "str | None" = "auto",
 ) -> "dict | None":
-    """Step [5b]: record where Weaviate / Ollama / code-embed are reached.
+    """Step [5b]: record where Weaviate / the local model server / code-embed are reached.
 
     A thin shim over :func:`vco_lib.service_reconcile.reconcile` (detection,
     the evidence ranking, the one-time legacy import, consent). Afterwards this
@@ -11322,9 +11288,18 @@ def _reconcile_service_endpoints(
     compose decisions, or ``None`` when the run must stop (the user chose
     abort, or a ``--service`` flag was malformed).
     """
-    from vco_lib import service_reconcile as _sr  # noqa: PLC0415
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
+    from vco_lib import service_adoption as _sa, service_reconcile as _sr  # noqa: PLC0415
+    from vco_lib.hub_ensure import find_hub_binary  # noqa: PLC0415
 
     print("\n[5b/10] Service endpoints (detect → launcher.db) ...")
+    _sa.report_override_renames(PROJECT_ROOT, log_event=_log_install_event)  # v0.2.111: before any compose load
+    update = getattr(args, "update", False) is True
+    if update and not (getattr(args, "no_hub", False) or getattr(args, "skip_mcp_registration", False)):
+        try:  # v0.2.111 P7: `--ensure-db` below migrates launcher.db; step 8 starts the new hub
+            _stop_running_vct_hub_for_update(find_hub_binary(PROJECT_ROOT))
+        except Exception as exc:  # noqa: BLE001 — soft-fail, as step 8a'
+            _log_install_event("5b/10", "warn", f"pre-[5b] vct-hub stop raised: {exc}")
     try:
         choices = [_sr.parse_service_flag(f) for f in (getattr(args, "service", None) or [])]
     except ValueError as exc:
@@ -11332,11 +11307,12 @@ def _reconcile_service_endpoints(
         return None
     rt = sysinfo.container_cmd if runtime == "auto" else runtime
     result = _sr.reconcile(
-        phase="update" if getattr(args, "update", False) is True else "install",
+        phase="update" if update else "install",
         orchestrator_root=PROJECT_ROOT, runtime=rt or None, has_gpu=bool(sysinfo.has_gpu),
         interactive=not (args.yes or args.quiet or not sys.stdin.isatty()),
         on_conflict=getattr(args, "on_conflict", None), choices=choices,
         ensure_db=lambda: _sr.ensure_registry(PROJECT_ROOT),
+        retire_for_native=True,
         # This run registers the MCPs from the rows itself (step 11, unless
         # --skip-mcp-registration): no second `--register-default-mcps` here.
         apply_kwargs={"register_mcps": lambda _root: True},
@@ -11357,8 +11333,13 @@ def _reconcile_service_endpoints(
     _service_endpoints.pin_process_env(result.rows)  # also ends the rows-pending grace
     if result.migrate_code_embed and rt:
         _migrate_code_embed_with_cache(result.rows["code_embed"], rt, deferral_report)
+    if rt and update and not result.pinned:  # step [5d/10] (v0.2.111 P7); pins: no row to write
+        _lms.install_step(PROJECT_ROOT, runtime=rt, compose_argv=lambda: _get_compose_command(rt), rows=_SERVICE_ENDPOINTS["rows"],
+                          report=deferral_report, log_event=_log_install_event, resumed=lambda v: _resume_verified(
+                              _lms.STEP, "Ollama-era switch", v), python=sys.executable, env=_subprocess_env_with_embedding(),
+                          kg_collection=lambda: getattr(_root_kg_decision(), "name", ""), ready_timeout_s=HEALTH_TIMEOUT)
     decisions: dict = {}
-    for svc in ("weaviate", "ollama", "code_embed"):
+    for svc in ("weaviate", "local_models", "code_embed"):
         action, probe = _STEP5_DECISION[result.disposition(svc)]
         row = result.rows.get(svc)
         decisions[svc] = {"action": action, "probe": probe}
@@ -11437,7 +11418,7 @@ def _check_windows_reserved_ports(decisions: dict) -> None:
     # the embedding ports (ollama / code_embed); include weaviate's resolved
     # HTTP port too since it binds the same way.
     ports: list[tuple[str, int]] = []
-    for name in ("weaviate", "ollama", "code_embed"):
+    for name in ("weaviate", "local_models", "code_embed"):
         d = decisions.get(name)
         if d and isinstance(d.get("port"), int):
             ports.append((name, d["port"]))
@@ -11465,7 +11446,7 @@ def _build_orchestrator_volume_names() -> tuple[str, ...]:
 
     canonical = ("weaviate_data", "ollama_data", "code_embed_cache")
     historical: list[str] = []
-    for service in ("weaviate", "ollama", "code_embed"):
+    for service in ("weaviate", "local_models", "code_embed"):
         historical.extend(HISTORICAL_ALIASES[service])
     # Per-project-suffix volume names (used by some multi-project
     # orchestrator setups). The list is intentionally empty here:
@@ -11586,7 +11567,7 @@ def _start_services(
 
     if not compose_file.exists():
         print(f"  WARNING: {compose_file} not found, skipping.")
-        print("  Start Weaviate and Ollama manually.")
+        print("  Start Weaviate and the local model server manually.")
         _log_install_event(
             "5/10", "warn",
             "docker-compose.yml missing",
@@ -11611,7 +11592,7 @@ def _start_services(
     # Bug 29: shared containers across installs.
     # Before running `compose up -d` (which would bind to host ports), probe
     # the default ports. If a service is already up, reuse it — installs share
-    # one Weaviate / Ollama / code_embed per machine. Per-install isolation
+    # one Weaviate / local model server / code_embed per machine. Per-install isolation
     # comes from KG_COLLECTION namespacing inside the shared Weaviate.
     #
     # Escape hatch: VCT_FORCE_SEPARATE_CONTAINERS=1 brings up every service
@@ -11631,7 +11612,7 @@ def _start_services(
             print("  Detected already-running services:")
             for label, url in (
                 ("Weaviate", detected["weaviate_url"]),
-                ("Ollama", detected["ollama_url"]),
+                ("local model server", detected["ollama_url"]),
                 ("code_embed", detected["code_embed_url"]),
             ):
                 if url:
@@ -11643,7 +11624,7 @@ def _start_services(
     # v0.2.102 W6-B2 (owner rule 2026-10-10 — serving follows the model): the
     # code_embed container serves ONLY CodeSage, so it is started on a GPU
     # host where a code model in use is CodeSage; jina / qwen3 graphs are
-    # embedded by Ollama directly. ONE decision
+    # embedded by the local model server directly. ONE decision
     # (vco_lib.code_embed_serving.code_embed_in_stack), also projected to
     # infrastructure/.env as CODE_EMBED_IN_STACK for the hub watchdog.
     from vco_lib.compose_env import code_embed_container_in_stack  # noqa: PLC0415
@@ -11669,7 +11650,7 @@ def _start_services(
         # or alt-port. Adopted services (vct-managed reuse, foreign adopt)
         # do NOT get a compose START — but a vct-managed adopt DOES get a
         # force-recreate so a changed compose config is applied (v0.2.61).
-        for svc in ("weaviate", "ollama", "code_embed"):
+        for svc in ("weaviate", "local_models", "code_embed"):
             if svc == "code_embed" and not code_embed_wanted:
                 continue
             d = decisions.get(svc, {})
@@ -11727,7 +11708,7 @@ def _start_services(
         if not detected["weaviate_url"]:
             services_to_start.append("weaviate")
         if not detected["ollama_url"]:
-            services_to_start.append("ollama")
+            services_to_start.append("local_models")
         if code_embed_wanted and not detected["code_embed_url"]:  # the ONE in-stack decision
             services_to_start.append("code_embed")
 
@@ -11837,24 +11818,29 @@ def _get_compose_command(container_cmd: str) -> list[str]:
 
 
 def _wait_for_ollama(recover=None):
-    """Step 6 — shim over :func:`vco_lib.ollama_pull.wait_ready_step` (bounded;
+    """Step 6 — shim over :func:`vco_lib.local_models_ops.wait_ready_step` (bounded;
     returns the typed ``OllamaNotReadyError`` instead of "TIMEOUT, carry on")."""
-    return _ollama_pull.wait_ready_step(_service_endpoint_urls()["ollama_url"], timeout_s=HEALTH_TIMEOUT,
-                                        log_event=_log_install_event, recover=recover)
+    return _local_models_ops.wait_ready_step(_service_endpoint_urls()["ollama_url"], timeout_s=HEALTH_TIMEOUT,
+                                        log_event=_log_install_event, recover=recover,
+                                        http=_local_models_ops.UrllibHttp(row=_SERVICE_ENDPOINTS["rows"].get("local_models")))
 
 
 def _ollama_models_step(embed_config: dict, sysinfo, report) -> int | None:
     """Steps 6+7 (v0.2.100 AD-6 + owner answers): exactly the models in use, the
-    plan on the FINAL config; Ollama down → restart it only if VCO owns it, else
+    plan on the FINAL config; the local model server down → restart it only if VCO owns it, else
     continue with pulls + the KG seed owed to the retry driver; an embedding
     pull failure → deferral + exit 1 (None = carry on)."""
-    out = _ollama_pull.install_step(
+    provision, after_provision = _local_models_ops.machine_provision(  # v0.2.111 P3: place by sha256, then reload
+        PROJECT_ROOT, str(_service_endpoint_urls()["ollama_url"]).rstrip("/"), runtime=lambda: getattr(
+            sysinfo, "container_cmd", "") or "", row=lambda: _SERVICE_ENDPOINTS["rows"].get("local_models"))
+    out = _local_models_ops.install_step(
         _service_endpoint_urls(), report, log_event=_log_install_event, timeout_s=HEALTH_TIMEOUT,
+        http=_local_models_ops.UrllibHttp(row=_SERVICE_ENDPOINTS["rows"].get("local_models")),
         resume=_RESUME_ENABLED, plan=lambda: _embedding_pull_plan.plan_for_install(
             PROJECT_ROOT, embed_config, capability_tier=_inference_models_for_capability(sysinfo),
             code_embed_url=_service_endpoint_urls()["code_embed_url"], runtime=getattr(sysinfo, "container_cmd", "")),
-        recover=lambda: _ollama_pull.restart_owned_ollama(
-            PROJECT_ROOT, getattr(sysinfo, "container_cmd", ""), _SERVICE_ENDPOINTS["rows"].get("ollama")))
+        provision=provision, after_provision=after_provision, recover=lambda: _local_models_ops.restart_owned_local_models(
+            PROJECT_ROOT, getattr(sysinfo, "container_cmd", ""), _SERVICE_ENDPOINTS["rows"].get("local_models")))
     _SERVICE_ENDPOINTS["ollama_owed"] = out.owed
     return out.rc
 
@@ -11871,7 +11857,15 @@ def _probe_dual_ollama_instances(
     11435) hit "where did my model go?" confusion because the two
     instances have independent model caches. This probe returns
     ``(alternate_port, canonical_port)`` when BOTH respond to
-    ``/api/tags`` within ``timeout_s`` seconds; the caller can then emit
+    ``/api/tags`` within ``timeout_s`` seconds;
+
+    v0.2.111 (review round 2, L1-M1): this reads Ollama's own API on
+    purpose — it detects real Ollama daemons. VCO's own local model server
+    runs llama.cpp since v0.2.111 and answers no ``/api/tags``, so with it on
+    the canonical port the probe stays quiet by design (there are no "two
+    Ollamas" to reconcile); it fires only while the canonical port still
+    serves an Ollama (an adopted one, or a container not yet moved), and its
+    remedy then names the way back to VCO's own server. the caller can then emit
     a UPDATE_DEFERRED.md warning so the user sees the divergence at
     install-time AND post-install (the deferral file persists).
 
@@ -11929,8 +11923,9 @@ def _emit_dual_ollama_deferral(
     locates that memory; omitted ⇒ emit anyway (failing to suppress is noise,
     failing to emit hides state).
 
-    ``canonical_port`` defaults to the Ollama row's port (v0.2.97): an
-    adopted Ollama on 11434 IS the one VCO uses, not a second daemon.
+    ``canonical_port`` defaults to the local model server row's port (v0.2.97).
+    Before v0.2.111 an adopted Ollama on 11434 was the one VCO used, not a
+    second daemon; since v0.2.111 a foreign Ollama is never adopted.
     """
     try:
         if canonical_port is None:
@@ -11985,12 +11980,13 @@ def _emit_dual_ollama_deferral(
             "and reconcile."
         ),
         command_to_apply=(
-            f"# VCO uses :{canon} (the launcher-managed "
-            f"container) as canonical.\n"
-            f"# If you want VCO to use your personal Ollama "
-            f"instead (checked first, then every client follows):\n"
-            f"python -m vco_lib.service_endpoints adopt --service ollama "
-            f"--url http://localhost:{alt}\n"
+            f"# VCO's local model server answers on :{canon} with the "
+            f"Ollama API, so it is still an Ollama (or an adopted one).\n"
+            f"# Since v0.2.111 VCO runs its own llama.cpp server and "
+            f"cannot use an Ollama; let VCO run its own server (both "
+            f"Ollamas and their models are left alone):\n"
+            f"python -m vco_lib.service_endpoints use-vco-copy --service local_models "
+            f"--accept-empty\n"
             f"# If you want to stop the personal instance:\n"
             f"#   systemctl --user stop ollama   # Linux\n"
             f"#   killall ollama                 # macOS / generic\n"
@@ -12021,7 +12017,7 @@ def _emit_dual_ollama_deferral(
 # ---------------------------------------------------------------------------
 
 # Minimal Weaviate class definitions for the collections this install needs.
-# Vectorizer is "none" — we feed pre-computed vectors from Ollama / CodeSage.
+# Vectorizer is "none" — we feed pre-computed vectors from the local model server / CodeSage.
 # These are intentionally property-light: the MCP server (server.py) uses the
 # v4 client `client.collections.get(name)` which doesn't require a strict
 # property list to insert; richer schemas can be added later without
@@ -12758,7 +12754,7 @@ def _ensure_collections(embed_config: dict,
 # undermines the orchestrator's "search just works" promise. Seed at
 # install time so it's invisible to adopters.
 #
-# Soft-fail policy: if Weaviate or Ollama isn't yet reachable (timing
+# Soft-fail policy: if Weaviate or the local model server isn't yet reachable (timing
 # race on first-boot pulls), print a clear hint and continue. The
 # install itself succeeds; the user can re-run seeding later via
 #   .claude/scripts/kg-sync --all       (handles knowledge/ + docs/)
@@ -12819,7 +12815,7 @@ def _maybe_prompt_rebuild_collections(
     print()
     print("Today's code requires these invariants. A missing named-vector slot")
     print("is added IN PLACE (add_slots: nothing dropped or copied); a missing")
-    print("indexNullState needs a COPY with vectors (no Ollama re-embed). The")
+    print("indexNullState needs a COPY with vectors (no re-embedding). The")
     print("smart migrate picks noop / patch_props / add_slots / copy / rebuild")
     print("per collection.")
     print()
@@ -13495,8 +13491,8 @@ def _seed_weaviate(
     global _DUAL_CLONE_DETECTED_THIS_RUN
     if _weaviate_awaits_confirmation("Weaviate seed"):
         return _install_weaviate.SKIPPED  # explicit — never read as a success (L1-F18)
-    if _SERVICE_ENDPOINTS.get("ollama_owed"):  # step 6: Ollama down → the retry driver seeds
-        print(f"[7c/10] Skipping the KG seed: Ollama is down ({_ollama_pull.NOT_READY_CID}).")
+    if _SERVICE_ENDPOINTS.get("ollama_owed"):  # step 6: local model server down → the retry driver seeds
+        print(f"[7c/10] Skipping the KG seed: the local model server is down ({_local_models_ops.NOT_READY_CID}).")
         return _install_weaviate.OWED
     try:
         _DUAL_CLONE_DETECTED_THIS_RUN = False
@@ -14039,7 +14035,7 @@ def _seed_weaviate_impl(
     #
     # Idempotency: sync_knowledge_graph.py upserts per file (delete+insert
     # by file_path), so re-running on unchanged content yields the same
-    # collection state. The cost on a 50-node tree is ~30s on warm Ollama.
+    # collection state. The cost on a 50-node tree is ~30s on a warm local model server.
     #
     # Honor SHARED_KG_WRITE_DISABLED=true at install time too (skip seeding)
     # so power-users who explicitly gated shared-KG writes don't get the
@@ -16367,8 +16363,8 @@ def _check_ollama_mcp_remnants(
                     "# Remove the `ollama` block from ~/.claude.json manually:\n"
                     f"# Edit {claude_json} and delete the `\"ollama\": {{...}}` "
                     "entry under `mcpServers`.\n"
-                    "# Ollama as embedding infrastructure (Weaviate vectorizers) "
-                    "is UNCHANGED — only the MCP tool-surface is removed."
+                    "# The local model server VCO runs for embeddings is UNCHANGED "
+                    "— only the MCP tool-surface is removed."
                 ),
                 severity="info",
                 kg_node_refs=[
@@ -16466,7 +16462,7 @@ def _check_stale_mcp_json_shadow(
 #
 # Security boundary: `~/.claude.json` is readable by every process running
 # as the user. Therefore secret-shaped env keys (TOKEN, SECRET, PAT,
-# PASSWORD, AUTH, *_KEY) are silently dropped from any written entry, AND
+# PASSWORD, AUTH, *_KEY, … — mcp_scan_rules.toml) are silently dropped from any written entry, AND
 # per-project keys (KG_COLLECTION, PROJECT_NAME, etc.) are NEVER written —
 # those live in each project's .claude/settings.json env (launcher-managed)
 # instead. Empirical verification 2026-05-16: a long-lived project's MCP
@@ -18387,29 +18383,16 @@ def _force_kill_pid(pid: int) -> bool:
 
 
 def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
-    """Stop any vct-hub recorded in ``hub.pid`` so the post-deploy
-    ``--start-if-not-running`` brings up the freshly-installed binary.
-
-    This is the install.py mirror of the launcher GUI's
-    ``ensure_hub_stopped_for_update`` (``installer.rs``). The GUI's
-    update pipeline (``update_run::run_update``) stops the hub BEFORE invoking install.py, so
-    the GUI path already lands with the hub down. A MANUAL
-    ``python install.py --update`` has no such caller — without this
-    step the OLD hub stays alive, ``--start-if-not-running`` sees a live
-    lockfile and no-ops, and the stale binary keeps serving (the gap
-    documented in the v0.2.63 hub-staleness note as "remaining home #2").
-
-    Sequence (mirrors the Rust flow):
-      1. No lockfile / dead PID  → nothing to stop; clean a stale file.
-      2. Live PID                → polite ``<binary> --stop`` (lockfile-
-         driven; the new binary's --stop signals whatever PID owns the
-         lockfile), poll up to 10 s.
-      3. Still alive             → escalate to SIGKILL / TerminateProcess.
-      4. Clean the lockfile so step 8c's start sees a clean slate.
-
-    Returns True when a running hub was stopped, False when none was
-    running. Soft-fail: any unexpected error degrades to "leave the hub
-    to the idempotent start" rather than aborting the update.
+    """Stop any vct-hub recorded in ``hub.pid`` (the install.py mirror of the
+    GUI's ``ensure_hub_stopped_for_update``, ``installer.rs``, which stops it
+    before invoking install.py). A MANUAL ``--update`` calls it before step
+    [5b] (v0.2.111 P7: ``vct-hub --ensure-db`` migrates launcher.db, which an
+    OLD hub must not keep reading) and again at step 8a' (finds none unless
+    something started one), so 8c's ``--start-if-not-running`` brings up the
+    fresh binary instead of no-oping on a stale one (hub-staleness home #2).
+    No lockfile / dead PID → clean a stale file; live PID → polite ``<binary>
+    --stop`` (lockfile-driven), poll 10 s, then SIGKILL / TerminateProcess;
+    clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
     from vco_lib.paths import vct_root_dir
     pid_file = vct_root_dir() / "hub.pid"
@@ -18777,7 +18760,7 @@ def _register_mcps(
         cmd = [str(bin_path), "--register-default-mcps", str(install_root)]
         env = os.environ.copy()
         env["WEAVIATE_PORT"] = str(weaviate_port)
-        env["OLLAMA_PORT"] = str(ollama_port)
+        env["LOCAL_MODELS_PORT"] = str(ollama_port)
         env["WEAVIATE_GRPC_PORT"] = str(grpc_port)
         env["CODE_EMBED_PORT"] = str(code_embed_port)
         try:
@@ -20245,19 +20228,8 @@ def _telemetry_consent(args: argparse.Namespace) -> bool:
         return args.telemetry == "on"
     if args.yes or not sys.stdin.isatty():
         return False
-
-    print()
-    print("  Anonymous telemetry")
-    print("  -------------------")
-    print("  Help us improve the orchestrator by sharing anonymous usage data?")
-    print("  All paths/emails/tokens are scrubbed before upload (see")
-    print("  VCThelpers/telemetry/collector.py::_scrub_pii). Default: No.")
-    print()
-    try:
-        ans = input("  Enable anonymous telemetry? [y/N]: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        ans = ""
-    return ans in ("y", "yes")
+    from vco_lib.telemetry_switch import ask_at_install  # stdlib-only (pre-venv safe)
+    return ask_at_install()
 
 
 def _normalise_parsed_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -20375,7 +20347,7 @@ def _write_env_config(embed_config: dict, args: argparse.Namespace) -> None:
     telemetry_enabled = _telemetry_consent(args)
 
     # Bug 29: these URLs always point at localhost. With shared containers
-    # there is exactly one Weaviate / Ollama / code_embed per machine; every
+    # there is exactly one Weaviate / local model server / code_embed per machine; every
     # install — wherever it lives on disk — reaches them via 127.0.0.1 on the
     # default ports. Per-install isolation comes from KG_COLLECTION (set by
     # the launcher's `config_projection apply` projection), NOT from
@@ -20502,7 +20474,7 @@ def _build_vco_settings_defaults(embed_config: dict) -> dict:
 
     env_block: dict[str, str] = {
         "WEAVIATE_URL": urls["weaviate_url"],
-        "OLLAMA_URL": urls["ollama_url"],
+        "LOCAL_MODELS_URL": urls["local_models_url"],
         # B8 (2026-05-01): .claude/settings.json surface uses GRPC_PORT (legacy
         # alias). Canonical key is WEAVIATE_GRPC_PORT (written to .env at line
         # ~5178). weaviate_mcp/server.py reads both, prefers WEAVIATE_GRPC_PORT.
@@ -21335,7 +21307,7 @@ def _run_uninstall(args: argparse.Namespace) -> int:
     print("\n".join(_uninstall_containers.plan_lines(*legacy)))
 
     if not args.keep_data:
-        print("  [2] Remove container volumes (Weaviate KG data + Ollama models + code embeddings)")
+        print("  [2] Remove container volumes (Weaviate KG data + local models + code embeddings)")
         print("      Use --keep-data to preserve them.")
     else:
         print("  [2] [skip] Container volumes preserved (--keep-data)")

@@ -18,21 +18,21 @@ use std::sync::{Mutex, OnceLock};
 
 use rusqlite::Connection;
 
-pub mod migrations;
-pub mod models;
-pub mod projects;
-pub mod modules;
-pub mod settings;
 pub mod access;
-pub mod tier;
-pub mod project_state;
 pub mod bindings_writer;
-pub mod project_mcp_servers;
-pub mod slug;
 pub mod change_log;
 pub mod code_graph_builds;
-pub mod kg_syncs;
 pub mod kg_summaries;
+pub mod kg_syncs;
+pub mod migrations;
+pub mod models;
+pub mod modules;
+pub mod project_mcp_servers;
+pub mod project_state;
+pub mod projects;
+pub mod settings;
+pub mod slug;
+pub mod tier;
 // Defect B (v0.2.68): per-project async setup status (bootstrap + bundle +
 // post-bundle), backing the detached `create_project_v2` heavy phase. Same
 // row shape + FK-cascade discipline as code_graph_builds / kg_syncs above.
@@ -47,19 +47,19 @@ pub mod secret_grants;
 // module_settings addressing constants (shared by every KG-gate + secrets-gate
 // surface, fixing the 2026-07-14 split-brain) + the env-migration scope policy
 // (S1) and shared-secrets read gate (S2).
-pub mod module_settings_keys;
-pub mod secret_scope_policy;
 pub mod app_state;
 pub mod audit_types;
+pub mod module_settings_keys;
 pub mod orchestrator_root_helpers;
+pub mod secret_scope_policy;
 // module_weights_state removed in v0.2.31 (Agent J): table dropped by
 // migration 020; weights state is now container-owned in rl_weights_state
 // (shipped by vct-rl-reranker v0.2.6 via its module-shipped migration
 // `db/0002_*.sql`). Launcher reads go through the hub's
 // `/api/v1/modules/.../rows/rl_weights_state/...` endpoint.
-pub mod module_ports;
 pub mod deprecation_events;
 pub mod module_db_migrations;
+pub mod module_ports;
 // Migration 022 — the diagrams integration's tables (registry, snapshots,
 // access grants, per-tool MCP grants, per-project module-active flags).
 // v0.2.102 (diagrams dropped): the diagram query functions are gone with
@@ -174,8 +174,8 @@ impl Db {
                 .map_err(|e| format!("create {}: {}", parent.display(), e))?;
         }
 
-        let conn = Connection::open(&path)
-            .map_err(|e| format!("open {}: {}", path.display(), e))?;
+        let conn =
+            Connection::open(&path).map_err(|e| format!("open {}: {}", path.display(), e))?;
 
         // A-014 (v0.2.107): a NEW launcher.db is created with incremental
         // auto-vacuum, so the RL retention pass can hand the pages it frees
@@ -384,8 +384,7 @@ impl Db {
     /// path. Each call returns a fresh isolated DB.
     #[cfg(any(test, debug_assertions))]
     pub fn open_in_memory() -> Result<Self, String> {
-        let conn = Connection::open_in_memory()
-            .map_err(|e| format!("open in-memory: {}", e))?;
+        let conn = Connection::open_in_memory().map_err(|e| format!("open in-memory: {}", e))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| format!("enable FK: {}", e))?;
         migrations::apply(&conn)?;
@@ -435,9 +434,11 @@ fn conn_is_update_standin(conn: &Connection) -> bool {
     if !in_memory {
         return false;
     }
-    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-        .map(|n| n == 0)
-        .unwrap_or(false)
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|n| n == 0)
+    .unwrap_or(false)
 }
 
 // ─── Audit actor (OS user) ───────────────────────────────────────────────
@@ -515,7 +516,8 @@ mod close_reopen_tests {
                 )
                 .expect("read external write back");
             assert_eq!(seen, "x");
-            db.app_state_set("v0260_probe", "after").expect("managed write after reopen");
+            db.app_state_set("v0260_probe", "after")
+                .expect("managed write after reopen");
         });
     }
 
@@ -602,7 +604,10 @@ mod close_reopen_tests {
         assert!(!db.is_update_standby());
         assert!(db.lock_live().is_ok());
         db.close_for_update().expect("swap to the stand-in");
-        assert!(db.is_update_standby(), "the schema-less stand-in is standby");
+        assert!(
+            db.is_update_standby(),
+            "the schema-less stand-in is standby"
+        );
     }
 
     #[test]

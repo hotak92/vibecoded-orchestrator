@@ -63,6 +63,8 @@ RUST_HELPERS: dict[str, tuple[str, tuple]] = {
     "run_vscode_settings": ("vco_lib.vscode_settings", ()),
     # commands/gateway_freshness.rs (appends --install-root <root> when known)
     "run_freshness": ("vco_lib.gateway_freshness", ("--install-root", VALUE)),
+    # vct-hub/src/cli_api.rs (v0.2.111: `vct-cli telemetry status|on|off`)
+    "run_telemetry_switch": ("vco_lib.telemetry_switch", ("--root", VALUE)),
 }
 
 #: Rust helpers that RETURN a ``Command`` already carrying ``-m <module>``;

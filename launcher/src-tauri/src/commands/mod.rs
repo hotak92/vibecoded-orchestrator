@@ -19,10 +19,10 @@ pub mod bundle_staleness;
 pub mod bundled_modules;
 pub mod changes_cmd;
 pub mod claude_env;
-pub mod kg_reviewer_model;
+pub mod codegraph;
 pub mod gpu;
 pub mod gpu_policy;
-pub mod codegraph;
+pub mod kg_reviewer_model;
 // v0.2.18 (Plan C): Re-analyze runner. Forked the Tauri-streaming pattern
 // from the (v0.2.102-retired) `embedding_enrichment` command against `analyze_code_graph.py
 // --json-progress`. Re-analyze always passes `--prune-stale` (it's the
@@ -95,20 +95,20 @@ pub mod installer;
 // otherwise produce deep inside `run_install`.
 pub mod install_preflight;
 pub mod kg;
-pub mod kg_sync;
 pub mod kg_summary;
+pub mod kg_sync;
 pub mod lifecycle;
 // v0.2.106: Preferences, KG Summaries, "Local summary model" (opt-out).
 pub mod local_summary_model;
 // v0.2.107 (A-003): Preferences, Services, the owed-work queue line.
-pub mod owed_work;
 pub mod licensing;
+pub mod owed_work;
 // v0.2.91 WP-L (decision #21): the machine-global diagnostic log level
 // preference. Writes app_state `logging.level` — the key
 // `vct_launcher_core::logging` resolves and `crate::logging` applies.
 pub mod logging_prefs;
 // v0.2.106: Preferences idle-unload time + Services Ollama model list (hub-owned).
-pub mod ollama_lifetime_prefs;
+pub mod local_models_lifetime_prefs;
 pub mod maintenance;
 pub mod manifest;
 // v0.2.92 WP-12: the model gateway's GUI surface — lifecycle (start / stop /
@@ -144,6 +144,9 @@ pub mod gateway_usage;
 // v0.2.105: Claude accounts served by the model gateway (registry, default,
 // per-project choice), through `python -m vco_lib.gateway_accounts`.
 pub mod gateway_accounts;
+// v0.2.111: which key NAMES the gateway uses per vendor and whether the
+// others are fallbacks, through `python -m vco_lib.gateway_vendor_keys`.
+pub mod gateway_vendor_keys;
 // v0.2.33 Agent A (L0): public-catalog endpoint client. Fetches paid-module
 // catalog metadata from the launcher-controlled Supabase edge function with
 // retry-with-backoff + 15min app_state-backed cache + schema_version
@@ -171,8 +174,8 @@ pub mod module_dispatch;
 // per-project. See `module_enabled.rs` for the full design notes.
 pub mod module_enabled;
 // v0.2.97 (lane V): the GUI read of the hub's module health poller.
-pub mod module_health;
 pub mod module_gui;
+pub mod module_health;
 // v0.2.33 Agent C (L0b): post-install manifest extraction +
 // startup reconciler. `module_manifest_extract` runs after
 // `installer_engine::container_pull` to copy /app/vct-module.json
@@ -222,8 +225,8 @@ pub mod project_identity;
 // field `code_graph_extra_paths` on `/api/v1/projects/{id}/config`.
 // Plan: .claude/context/plans/v0.2.47-project-extra-codegraph-paths-2026-06-05.md.
 pub mod project_codegraph_extras;
-pub mod projects_v2;
 pub mod project_env_settings;
+pub mod projects_v2;
 // Defect B (v0.2.68): detached async project-setup task. Owns the
 // `tokio::spawn` + `project_setups` row lifecycle + `project://setup-progress`
 // events for the heavy phase `create_project_v2` no longer awaits inline.
@@ -265,15 +268,15 @@ pub mod script_invocation;
 // `vct-updater.exe` DETACHED, which performs the swap after the
 // launcher exits. POSIX no-op (the rename pattern in installer.rs
 // already handles binary swap there).
-pub mod update_handoff;
+pub mod keychain_unlock;
 pub mod retrieval_tuning;
 pub mod rl_settings;
 pub mod runtime_install;
-pub mod keychain_unlock;
 pub mod secret_value_shape;
 pub mod secrets_cmd;
 pub mod secrets_import;
 pub mod self_update;
+pub mod update_handoff;
 pub mod upstream_fetch;
 // v0.2.95 (ruling R2): the Preferences → Startup switch for the session-start
 // tray-only launch. A one-key preference this process WRITES and never reads —
@@ -290,12 +293,20 @@ pub mod engine_autostart_pref;
 // that BOTH automatic restarters read (the launcher's services watcher and
 // the hub's infra watchdog).
 pub mod services_watcher_pref;
+// v0.2.111 (PN-6): Preferences → Services "Allow other devices on my network to
+// reach VCO's services" — the GUI switch for the `network.bind_host` app_state row
+// that `vco_lib/compose_env.py` reads into `VCT_BIND_HOST` at install/update.
+pub mod network_bind_host;
+// v0.2.111 (PN-6): the Services page's read of the last "GPU used" verdict that
+// `python -m vco_lib.gpu_verify --session` cached under the install root.
+pub mod local_models_gpu_verdict;
 // v0.2.91 decision #26: named process-wide single-flight guard. Refuses (does
 // NOT queue) a second concurrent run of a long-running destructive command —
 // `update_all_projects` and the orchestrator update (`run_orchestrator_update`
 // and the conflict resolvers that hand it their claim). Lives in its own
 // file rather than inside either 12k-line command module.
 pub mod single_flight;
+pub mod storage_models_guard;
 pub mod storage_ux;
 // v0.2.92: "a child's stdout is a machine contract" helpers — the STRICT
 // parse's diagnostic, shared by every site that reads JSON off a subprocess

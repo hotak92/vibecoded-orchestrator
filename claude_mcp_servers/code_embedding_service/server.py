@@ -5,11 +5,13 @@ Code Embedding Service — FastAPI server for code embeddings.
 
 Supports two backends:
   1. "gpu" (default): sentence-transformers with CodeSage-Large-v2 on GPU/CPU
-  2. "ollama": delegate to Ollama API (any model, e.g. jina, nomic, qwen3-embedding)
+  2. "ollama": delegate to VCO's local model server (v0.2.111: upstream
+     llama.cpp llama-server, ``POST /v1/embeddings``; the backend value keeps
+     its pre-migration name) — e.g. jina, qwen3-embedding
 
 Environment variables:
   CODE_EMBED_BACKEND      "gpu" | "ollama"  (default: "gpu")
-  CODE_EMBED_MODEL        HuggingFace model ID or Ollama model name
+  CODE_EMBED_MODEL        HuggingFace model ID or local model server model name
                           gpu default: "codesage/codesage-large-v2"
                           ollama default: "unclemusclez/jina-embeddings-v2-base-code:latest"
   CODE_EMBED_DEVICE       "cuda" | "mps" | "cpu" | "auto"  (default: "auto", gpu backend only)
@@ -51,7 +53,7 @@ Environment variables:
   CODE_EMBED_LOAD_OOM_BACKOFF_SECS  Seconds to wait between CUDA-OOM load retries
                           (after gc.collect() + empty_cache()). Generous by design —
                           VRAM held by another process can take MINUTES to release
-                          (Ollama's keep-alive alone is 5 min), so the default
+                          (the local model server's idle unload alone is minutes), so the default
                           budget is 12 × 30 s ≈ 6 min. When the budget is exhausted
                           the service returns 503 + Retry-After (never a 500
                           traceback) and starts a short cooldown in which queued
@@ -61,7 +63,8 @@ Environment variables:
                           treated as successful without measuring freed bytes (a
                           cpu/mps model or a test mock holds no real VRAM, so there
                           is nothing to OOM on reload). Default: 64.
-  OLLAMA_URL              Ollama API URL (default: http://localhost:11435)
+  LOCAL_MODELS_URL        Local model server URL (default: http://localhost:11435;
+                          the pre-v0.2.111 OLLAMA_URL is read until v0.2.112)
   CODE_EMBED_INSTRUCTION  OVERRIDE for the query-side instruction prefix.
                           Default "" — when unset, the service resolves the
                           LOADED model's prefix from the shared table
@@ -291,7 +294,7 @@ def _resolve_load_oom_retries() -> int:
 def _resolve_load_oom_backoff_secs() -> float:
     """Seconds to wait between CUDA-OOM load retries (after gc.collect() +
     empty_cache()). Generous by design: VRAM held by another process — e.g.
-    Ollama before its keep-alive expires — can take minutes to be released, and
+    the local model server before its idle unload — can take minutes to be released, and
     a slow machine's load is not the ceiling. A bad/negative value coerces to
     the default. Read once at import."""
     # ``max`` (not a bound): it maps nan to 0.0, exactly as before.
@@ -335,7 +338,23 @@ QUEUE_WAIT_SECS = _resolve_queue_wait_secs()
 #: than discard it and allocate a second copy on the next request.
 _UNLOAD_FREED_RATIO = 0.5
 
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+def local_models_url(environ=None) -> str:
+    """The local model server URL: ``LOCAL_MODELS_URL``, else the pre-v0.2.111
+    ``OLLAMA_URL`` (one-release fallback for an image env written before the
+    rename; v0.2.112 deletes it), else ``http://localhost:11435``. Empty /
+    whitespace = unset. The container twin of
+    ``vco_lib.local_model_server.endpoint.base_url`` (this image carries no
+    ``vco_lib``); ``tests/test_v02111_local_models_env.py`` runs both on one
+    case table."""
+    env = os.environ if environ is None else environ
+    for name in ("LOCAL_MODELS_URL", "OLLAMA_URL"):
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    return "http://localhost:11435"
+
+
+OLLAMA_URL = local_models_url()
 INSTRUCTION = os.getenv("CODE_EMBED_INSTRUCTION", "")
 MAX_SEQ_LEN = os.getenv("CODE_EMBED_MAX_SEQ_LEN", "")
 TRUST_REMOTE = os.getenv("CODE_EMBED_TRUST_REMOTE", "true").lower() == "true"
@@ -566,7 +585,7 @@ def _load_gpu_model_locked():
 
     On CUDA OOM: ``gc.collect()`` + ``empty_cache()`` (reclaim anything this
     process can) then a bounded backoff retry — VRAM held by ANOTHER process
-    (e.g. Ollama before its keep-alive expires) can be released during the wait,
+    (e.g. the local model server before its idle unload) can be released during the wait,
     so a retry that seemed hopeless can succeed. Only after the budget
     (``LOAD_OOM_RETRIES`` × ``LOAD_OOM_BACKOFF_SECS``) is exhausted does it raise
     ``_ModelLoadUnavailable``, which the endpoints map to a 503 + Retry-After —
@@ -671,9 +690,9 @@ def _refuse_over_window(
     ``max_seq_length`` with a 200 — the GPU code tier's default path fed it
     entities budgeted for the 2 048 architectural cap while the snapshot
     serves 1 024 (``sentence_bert_config.json``), so roughly half of every
-    maximal entity never influenced its vector, untagged. This mirrors what
-    ``truncate: false`` gives on the Ollama side: a hard refusal the caller
-    can catch.
+    maximal entity never influenced its vector, untagged. This mirrors the
+    server's refusal of an over-window input (the contract Ollama's
+    ``truncate: false`` gave): a hard refusal the caller can catch.
 
     ``instruction`` is the resolved query prefix; when ``None`` it is resolved
     for the LOADED model at the code default task (a direct caller that pins
@@ -735,34 +754,86 @@ def _dim_gpu() -> int:
 
 
 # ---------------------------------------------------------------------------
-# Backend: Ollama
+# Backend: the local model server ("ollama" backend value, pre-v0.2.111 name)
 # ---------------------------------------------------------------------------
-#: The env key carrying the host-resolved Ollama embed body template. MUST
-#: MATCH ``vco_lib/ollama_embed_body.py`` ``CONTAINER_BODY_ENV_KEY`` and the
+#: The env key carrying the host-resolved embed body template. MUST MATCH
+#: ``vco_lib/local_models_embed_body.py`` ``CONTAINER_BODY_ENV_KEY`` and the
 #: ``code_embed`` environment in ``infrastructure/docker-compose.yml``
 #: (pinned by tests/test_v02103_code_embed_ollama_body.py).
 OLLAMA_BODY_ENV_KEY = "CODE_EMBED_OLLAMA_BODY"
+#: The template key naming VCO's model id. MUST MATCH
+#: ``vco_lib/local_models_embed_body.py`` ``CONTAINER_TEMPLATE_MODEL_KEY``.
+TEMPLATE_MODEL_KEY = "vco_model"
+#: The local model server's embeddings path. MUST MATCH
+#: ``vco_lib/local_model_server/llamacpp.py`` ``EMBEDDINGS_PATH`` (this
+#: container ships without vco_lib; a parity test pins the two).
+EMBEDDINGS_PATH = "/v1/embeddings"
+#: v0.2.111 NETX: the env var naming the local model server's API key FILE
+#: inside this container (compose mounts the host key read-only). MUST MATCH
+#: ``vco_lib/local_model_server/api_key.py`` ``CONTAINER_KEY_FILE_ENV`` and the
+#: ``code_embed`` environment in ``infrastructure/docker-compose.yml`` (pinned
+#: by tests/test_v02111_netx_exposure.py).
+LOCAL_MODELS_KEY_FILE_ENV = "LOCAL_MODELS_API_KEY_FILE"
+#: Trusted compose projection of the endpoint-row origin decision. The image
+#: has no launcher.db/vco_lib; without this explicit allow it never reads the
+#: mounted key for a URL. Host processes use auth_headers_for directly.
+LOCAL_MODELS_KEY_ALLOWED_ENV = "CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED"
 
 
-def _ollama_embed_request_body(model: str, text: str) -> dict:
-    """The Ollama ``/api/embeddings`` body for ``text`` — identical to every
-    other VCO caller's (one runner per model: same num_ctx, keep_alive and
-    ``truncate: false``).
+def _local_models_auth_headers(url: str | None = None) -> dict:
+    """The local model server's ``Authorization`` header (v0.2.111 NETX: the
+    server answers 401 to every embed without it).
+
+    * Container: the key FILE compose mounts, named by
+      :data:`LOCAL_MODELS_KEY_FILE_ENV` (the image has no vco_lib — a
+      documented copy of ``api_key.read_key``'s read, nothing else).
+    * Host process (``VCO_LIB_AVAILABLE``): the ONE URL-guarded helper,
+      ``vco_lib.local_model_server.api_key.auth_headers_for``.
+
+    A missing or empty key raises with the remedy — never an unauthenticated
+    request. The key is never logged or put in an error message."""
+    if VCO_LIB_AVAILABLE:
+        from vco_lib.local_model_server.api_key import auth_headers_for
+
+        return auth_headers_for(OLLAMA_URL if url is None else url)
+    if os.environ.get(LOCAL_MODELS_KEY_ALLOWED_ENV, "0") != "1":
+        raise RuntimeError(
+            "refusing to read the local model server key for a URL the endpoint-row projection "
+            "did not identify as VCO's managed loopback server"
+        )
+    key_file = os.environ.get(LOCAL_MODELS_KEY_FILE_ENV, "").strip()
+    remedy = ("re-run `python install.py --update` (or the launcher's Update) so install "
+              "creates the local model server key and recreates the code_embed container")
+    if key_file:
+        try:
+            key = Path(key_file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RuntimeError(
+                f"cannot read the local model server key file {key_file} "
+                f"({type(exc).__name__}) — {remedy}") from exc
+        if not key or any(ch.isspace() for ch in key):
+            raise RuntimeError(f"the local model server key file {key_file} is empty or malformed — {remedy}")
+        return {"Authorization": f"Bearer {key}"}
+    raise RuntimeError(f"{LOCAL_MODELS_KEY_FILE_ENV} is not set — {remedy}")
+
+
+def _ollama_embed_request_body(model: str, text: "str | list[str]") -> dict:
+    """The local model server's ``/v1/embeddings`` body for ``text`` —
+    identical to every other VCO caller's.
 
     * Host process (``VCO_LIB_AVAILABLE``): the ONE builder,
-      ``vco_lib.ollama_embed_body.embed_request_body`` (v0.2.102 W4-E).
+      ``vco_lib.local_models_embed_body.embed_request_body``.
     * Container (no vco_lib, BY DESIGN — v0.2.103 F1: the bare import here
       failed every embed and every /health with ``No module named
       'vco_lib'``): the template install resolved from that same builder and
-      wrote to ``infrastructure/.env`` (A>B>C option B), plus the prompt.
+      wrote to ``infrastructure/.env`` (A>B>C option B), plus the input.
 
     A missing, unparseable or other-model template is REFUSED with the remedy
-    — never a body with a guessed ``num_ctx`` (Ollama's 2048 default would
-    silently truncate every chunk tail with a 200)."""
+    — never a body with a guessed served model name."""
     if VCO_LIB_AVAILABLE:
-        from vco_lib.ollama_embed_body import embed_request_body
+        from vco_lib.local_models_embed_body import embed_request_body
 
-        return embed_request_body(model, prompt=text)
+        return embed_request_body(model, input=text)
     import json
 
     raw = os.environ.get(OLLAMA_BODY_ENV_KEY, "").strip()
@@ -780,35 +851,85 @@ def _ollama_embed_request_body(model: str, text: str) -> dict:
         template = json.loads(raw)
     except ValueError as exc:
         raise RuntimeError(f"{OLLAMA_BODY_ENV_KEY} is not valid JSON ({exc}); {remedy}") from exc
-    if not isinstance(template, dict) or template.get("model") != model:
-        got = template.get("model") if isinstance(template, dict) else None
+    if not isinstance(template, dict) or template.get(TEMPLATE_MODEL_KEY) != model:
+        got = template.get(TEMPLATE_MODEL_KEY) if isinstance(template, dict) else None
         raise RuntimeError(
             f"{OLLAMA_BODY_ENV_KEY} was resolved for model {got!r}, but this "
             f"service serves {model!r}; {remedy}"
         )
-    body = dict(template)
-    body["prompt"] = text
+    body = {k: v for k, v in template.items() if k != TEMPLATE_MODEL_KEY}
+    body["input"] = text
     return body
+
+
+#: Upstream budget per input of one batched ``/v1/embeddings`` call. Until
+#: v0.2.111 the container sent one request per text with a 30 s timeout each;
+#: the batched call keeps that per-text budget, so a 256-text batch on the CPU
+#: tier gets the same total time the per-text loop had (M6, v0.2.111 review).
+LOCAL_SERVER_SECS_PER_INPUT = 30.0
+
+
+def local_server_batch_timeout(count: int) -> float:
+    """The request timeout for one batch of ``count`` inputs (at least one
+    input's budget, so a single-text call keeps its 30 s)."""
+    return LOCAL_SERVER_SECS_PER_INPUT * max(1, count)
 
 
 def _embed_ollama(
     texts: list[str], is_query: bool = False, task: str | None = None
 ) -> list[list[float]]:
+    """Embed ``texts`` through the local model server in ONE request.
+
+    Vectors come back in input order (each item's ``index``); a count or
+    index that cannot be mapped back is a 502, never a mis-ordered batch.
+    A server refusal is relayed in the 502 detail, so the client's one
+    overflow detector recognises a window refusal and splits."""
     import requests
 
+    if not texts:
+        return []
     instruction = _resolve_query_instruction(MODEL_NAME, task)
-    results = []
-    for text in texts:
-        if is_query and instruction:
-            text = instruction + text
+    inputs = [instruction + t if is_query and instruction else t for t in texts]
+    deadline = local_server_batch_timeout(len(inputs))
+    try:
+        headers = _local_models_auth_headers(f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=f"Local model server key unavailable: {exc}") from exc
+    try:
         resp = requests.post(
-            f"{OLLAMA_URL}/api/embeddings",
-            json=_ollama_embed_request_body(MODEL_NAME, text),
-            timeout=30,
+            f"{OLLAMA_URL.rstrip('/')}{EMBEDDINGS_PATH}",
+            json=_ollama_embed_request_body(MODEL_NAME, inputs),
+            timeout=deadline,
+            headers=headers,
+            allow_redirects=False,
+            # Empty per-request proxies keep a keyed loopback call off the
+            # environment/system proxy without changing global requests state.
+            proxies={"http": "", "https": ""},
         )
-        if resp.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"Ollama error: {resp.text}")
-        results.append(resp.json()["embedding"])
+    except requests.Timeout as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(f"Local model server did not answer a {len(inputs)}-input batch "
+                    f"within {deadline:.0f}s: {exc}"),
+        ) from exc
+    except requests.RequestException as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Local model server unreachable: {exc}",
+        ) from exc
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Local model server error: {resp.text}")
+    data = resp.json().get("data")
+    results: list = [None] * len(inputs)
+    if isinstance(data, list) and len(data) == len(inputs):
+        for position, item in enumerate(data):
+            index = item.get("index", position) if isinstance(item, dict) else None
+            if isinstance(index, int) and 0 <= index < len(inputs) and results[index] is None:
+                results[index] = item.get("embedding")
+    if any(not isinstance(vec, list) or not vec for vec in results):
+        raise HTTPException(
+            status_code=502,
+            detail="Local model server returned embeddings whose order cannot be reconstructed",
+        )
     return results
 
 

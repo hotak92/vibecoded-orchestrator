@@ -286,12 +286,29 @@ export interface ConsentFlags {
   hardware: boolean;
 }
 
+/** The telemetry master switch `VCT_TELEMETRY` (the line of the
+ *  orchestrator's `.env` the upload hook reads), as `vco_lib.telemetry_switch`
+ *  resolves it. Mirrors `services::vco_lib_bridge::TelemetryMaster`. */
+export interface TelemetryMaster {
+  on: boolean;
+  /** `env_file`: the `.env` line decided; `default`: no line (off). */
+  source: 'env_file' | 'default' | 'environment';
+  env_file: string;
+  /** Only on a change: `set`, or `unchanged` when it already read so. */
+  action?: 'set' | 'unchanged' | null;
+}
+
 export interface TelemetryStatus {
   consent: ConsentFlags;
   queue_size: number;
   last_upload_at: number | null;
   last_upload_error: string | null;
-  disabled_via_env: boolean;
+  /** `null` when the switch could not be read; `master_error` says why. */
+  master: TelemetryMaster | null;
+  master_error: string | null;
+  /** `VCT_TELEMETRY` / `VIBECODED_TELEMETRY` when the upload hook found it
+   *  turning telemetry off in the user's shell while the `.env` turns it on. */
+  environment_off: string | null;
 }
 
 export interface TelemetryEventView {

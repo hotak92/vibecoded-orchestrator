@@ -17,7 +17,7 @@ read.
 The menu itself (groups, section ids, which are Advanced) is
 `prefs-sections.ts`; a new section needs an entry there and an
 `{:else if id === '…'}` branch in the page.
-- **Slow** entries (`slow: true`: the services probe, the Ollama tags fetch)
+- **Slow** entries (`slow: true`: the services probe, the local model listing fetch)
   must never be eager — the test pins it.
 
 ## How to add a section: one registry entry

@@ -575,10 +575,10 @@ def test_compose_identity_reads_the_provider_labels(monkeypatch):
 
 
 def test_external_listing_parses_storage_rows_and_refuses_to_guess():
-    out = json.dumps([{"Id": "a1", "Names": ["vco_ollama"], "State": "storage"},
+    out = json.dumps([{"Id": "a1", "Names": ["vco_local_models"], "State": "storage"},
                       {"Id": "b2", "Names": ["vco_weaviate"], "State": "running"}])
     rows = containers.list_external_containers("podman", run=lambda a, **k: _cp(a, 0, out))
-    assert [(r.names, r.storage_only) for r in rows] == [(("vco_ollama",), True),
+    assert [(r.names, r.storage_only) for r in rows] == [(("vco_local_models",), True),
                                                          (("vco_weaviate",), False)]
     assert containers.list_external_containers("podman", run=lambda a, **k: _cp(a, 125)) is None
     assert containers.list_external_containers("docker", run=lambda a, **k: pytest.fail()) is None

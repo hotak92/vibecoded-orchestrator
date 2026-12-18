@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """Runtime resolver for the local summary / generation model (v0.2.102 W5-D).
 
-The question: which Ollama model does THIS machine's generation ladder ask
+The question: which local model server model does THIS machine's generation ladder ask
 for? Before W5-D the answer was a constant (``qwen3.5:9b``) while install
 pulled the hardware tier's model (``gemma4:e4b`` on 6-16 GB VRAM or a capable
 CPU, ``qwen3.5:0.8b`` as the floor) — so on those machines the local summary
@@ -19,18 +19,18 @@ Precedence (first hit wins; :func:`resolve` returns the model AND which
 rung answered):
 
 1. ``KG_SUMMARY_OLLAMA_MODEL`` — the operator's env override.
-2. launcher Preferences → KG Summaries → "Ollama model"
-   (``app_state[kg_summary_ollama_model]``; empty = Auto-select). The
+2. launcher Preferences → KG Summaries → "Local model"
+   (``app_state[kg_summary_local_model]``; empty = Auto-select). The
    launcher has written this key since v0.2.23; until W5-D nothing read it.
 3. what install RECORDED: the text-generation model of the install profile
-   (``<orchestrator>/.claude/state/ollama_pull_profile.json`` — the profile
+   (``<orchestrator>/.claude/state/local_models_profile.json`` — the profile
    cap, else the hardware tier; first entry, exactly the model install pulled,
    :mod:`vco_lib.embedding_pull_plan`).
 4. the hardware-tier probe (:mod:`vco_lib.host_probe`) through the same
    table — for an install older than the record.
 
-The resolver never checks Ollama: whether the resolved model is actually
-present is the Ollama tier's own availability probe
+The resolver never checks the local model server: whether the resolved model is actually
+present is the local tier's own availability probe
 (``summary_backends.ollama_available``), which says so on stderr and moves the
 ladder on — nothing is ever pulled at runtime.
 
@@ -40,7 +40,7 @@ CLI (debugging, and the launcher's display of the resolved model)::
 
 ``--json`` prints ``{"ok", "model", "source", "tiers"}``; ``tiers`` is the tier
 table as data (:func:`vco_lib.embedding_selection.summary_model_tiers`), which
-the launcher's Preferences page renders as its "No Ollama models installed"
+the launcher's Preferences page renders as its "No models on the local model server"
 hint (``get_summary_model_info``).
 """
 from __future__ import annotations
@@ -63,7 +63,7 @@ __all__ = [
 ENV_OLLAMA_MODEL = "KG_SUMMARY_OLLAMA_MODEL"
 #: Written by the launcher's Preferences page (``preferences/loaders.ts``,
 #: ``APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL`` — MUST MATCH).
-APP_STATE_KEY_OLLAMA_MODEL = "kg_summary_ollama_model"
+APP_STATE_KEY_OLLAMA_MODEL = "kg_summary_local_model"
 
 SOURCE_ENV = "env"
 SOURCE_PREFERENCES = "preferences"

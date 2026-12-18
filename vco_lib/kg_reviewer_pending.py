@@ -31,6 +31,16 @@ This module is the ONE home for the state that breaks that cycle:
 * **the line** — :func:`status_line`, what the session-start / compaction
   re-inject shows while anything is still pending.
 
+* **the archive record** (v0.2.111) — every ARCHIVE / DELETE request of a
+  review (:mod:`vco_lib.kg_reviewer_archive`) and what became of it: done
+  and committed, moved but not committed (an untracked file, which git
+  cannot show), refused with its reason, or undone because the commit
+  failed. :func:`record_archive_events` appends them under
+  ``archive_events``; :func:`surface` files them in the same alert row ONCE
+  (and drops them), and until then :func:`status_line` names them at
+  session start. Older than :data:`ARCHIVE_EVENT_TTL_DAYS` days they are
+  dropped; the git log and the reviewer log keep the full record.
+
 Every entry carries the sha it was recorded with so the fold is a byte
 proof, never a guess: a file whose bytes differ from the ledger is the
 user's, and stays out of the commit exactly as before. An entry also carries
@@ -66,6 +76,12 @@ ALERT_KIND = "kg_reviewer_uncommitted"
 LEDGER_VERSION = 1
 #: Bound on the paths named in one alert line / status line.
 MAX_PATHS_IN_LINE = 8
+#: The ledger key of the archive record (a list of dicts, oldest first).
+ARCHIVE_EVENTS_KEY = "archive_events"
+#: Bound on the stored archive events (the oldest are dropped first).
+MAX_ARCHIVE_EVENTS = 50
+#: Archive events older than this are dropped when the ledger is written.
+ARCHIVE_EVENT_TTL_DAYS = 14
 #: The ``path:sha`` pairs the last alert covered (a sorted list). A new
 #: alert is filed only for a pair NOT in it -- a newly skipped file or new
 #: reviewer bytes -- never for a set that merely shrank.
@@ -100,7 +116,8 @@ def _now_stamp() -> str:
 
 
 def _empty() -> Dict[str, object]:
-    return {"v": LEDGER_VERSION, "paths": {}, ALERT_SIG_KEY: []}
+    return {"v": LEDGER_VERSION, "paths": {}, ALERT_SIG_KEY: [],
+            ARCHIVE_EVENTS_KEY: []}
 
 
 def load(project_root: "str | Path") -> Dict[str, object]:
@@ -123,7 +140,40 @@ def load(project_root: "str | Path") -> Dict[str, object]:
     if isinstance(alerted, list):
         out[ALERT_SIG_KEY] = sorted(  # type: ignore[index]
             a for a in alerted if isinstance(a, str))
+    events = data.get(ARCHIVE_EVENTS_KEY)
+    if isinstance(events, list):
+        out[ARCHIVE_EVENTS_KEY] = [  # type: ignore[index]
+            e for e in events
+            if isinstance(e, dict) and isinstance(e.get("rel"), str)]
     return out
+
+
+def _archive_events(data: Mapping[str, object]) -> List[dict]:
+    raw = data.get(ARCHIVE_EVENTS_KEY)
+    return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+
+
+def _fresh_events(events: List[dict], now: Optional[str] = None) -> List[dict]:
+    """``events`` minus those older than :data:`ARCHIVE_EVENT_TTL_DAYS` (an
+    unparseable stamp is kept), capped at :data:`MAX_ARCHIVE_EVENTS`."""
+    from datetime import timedelta
+
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    try:
+        ref = datetime.strptime(now or _now_stamp(), fmt)
+    except ValueError:
+        ref = datetime.strptime(_now_stamp(), fmt)
+    cutoff = ref - timedelta(days=ARCHIVE_EVENT_TTL_DAYS)
+    kept = []
+    for e in events:
+        try:
+            when = datetime.strptime(str(e.get("at") or ""), fmt)
+        except ValueError:
+            kept.append(e)
+            continue
+        if when >= cutoff:
+            kept.append(e)
+    return kept[-MAX_ARCHIVE_EVENTS:]
 
 
 def _save(project_root: "str | Path", data: Mapping[str, object]) -> bool:
@@ -202,6 +252,71 @@ def record_skips(project_root: "str | Path", root: Path,
     data["paths"] = entries
     _save(project_root, data)
     return touched
+
+
+# ── the archive record ─────────────────────────────────────────────────────
+
+#: ``outcome`` values of an archive event.
+ARCHIVE_DONE = "done"                  # moved / deleted, and committed
+ARCHIVE_UNCOMMITTED = "uncommitted"    # moved, untracked: git cannot commit it
+ARCHIVE_REFUSED = "refused"            # not carried out (the reason)
+ARCHIVE_ROLLED_BACK = "rolled_back"    # carried out, commit failed, undone
+ARCHIVE_LEFT_STAGED = "left_staged"    # commit AND roll-back failed: staged
+
+
+def record_archive_events(project_root: "str | Path",
+                          events: Iterable[Mapping[str, str]], *, short: str,
+                          now: Optional[str] = None) -> int:
+    """Append the outcome of a review's ARCHIVE / DELETE requests. Each event
+    is ``{"action", "rel", "outcome", "detail"}`` (``outcome`` one of the
+    ``ARCHIVE_*`` values; ``detail`` the destination and commit, or the
+    reason). Returns how many were recorded. Never raises."""
+    now = now or _now_stamp()
+    rows = []
+    for e in events:
+        rel = str(e.get("rel") or "")
+        if not rel:
+            continue
+        rows.append({"at": now, "commit": short,
+                     "action": str(e.get("action") or ""), "rel": rel,
+                     "outcome": str(e.get("outcome") or ""),
+                     "detail": str(e.get("detail") or "")})
+    if not rows:
+        return 0
+    data = dict(load(project_root))
+    data[ARCHIVE_EVENTS_KEY] = _fresh_events(_archive_events(data) + rows, now)
+    _save(project_root, data)
+    return len(rows)
+
+
+def _describe_event(e: Mapping[str, object]) -> str:
+    action, rel = str(e.get("action") or "").upper(), str(e.get("rel") or "")
+    detail, outcome = str(e.get("detail") or ""), str(e.get("outcome") or "")
+    if outcome == ARCHIVE_DONE:
+        verb = "archived" if action == "ARCHIVE" else "deleted"
+        return f"{verb} {rel} ({detail})"
+    if outcome == ARCHIVE_UNCOMMITTED:
+        return f"archived {rel} ({detail}; not in git, so not committed)"
+    if outcome == ARCHIVE_ROLLED_BACK:
+        return f"{action} {rel} undone ({detail})"
+    if outcome == ARCHIVE_LEFT_STAGED:
+        return (f"{action} {rel} left staged in your git index, uncommitted "
+                f"({detail}) - commit or unstage it yourself")
+    return f"{action} {rel} refused ({detail})"
+
+
+def archive_message(project_root: "str | Path") -> str:
+    """The one-line archive record (``""`` when there is none), naming at
+    most :data:`MAX_PATHS_IN_LINE` events."""
+    events = _archive_events(load(project_root))
+    if not events:
+        return ""
+    shown = [_describe_event(e) for e in events[:MAX_PATHS_IN_LINE]]
+    more = len(events) - len(shown)
+    tail = f" (+{more} more in the reviewer log)" if more > 0 else ""
+    return (f"kg-reviewer archive requests ({len(events)}): "
+            + "; ".join(shown) + tail
+            + " - check them; `git log` shows the committed ones.")
 
 
 # ── reading it back ────────────────────────────────────────────────────────
@@ -342,8 +457,9 @@ def status_line(project_root: "str | Path") -> str:
     nothing is pending. Never raises."""
     data = load(project_root)
     entries: Dict[str, dict] = dict(data.get("paths") or {})  # type: ignore[arg-type]
+    archive = archive_message(project_root)
     if not entries:
-        return ""
+        return f"## KG reviewer: archive requests\n{archive}" if archive else ""
     rels = sorted(entries)
     since = min(str(e.get("first_seen") or "") for e in entries.values()) or "?"
     full = ""
@@ -358,7 +474,8 @@ def status_line(project_root: "str | Path") -> str:
     return (f"## KG reviewer: {len(rels)} file(s) left uncommitted since "
             f"{since}\n{_name_paths(rels)} - review them and commit the ones "
             f"you want (`git add` + `git commit`); a later review folds in "
-            f"the unchanged ones by itself.{full}")
+            f"the unchanged ones by itself.{full}"
+            + (f"\n{archive}" if archive else ""))
 
 
 def alert_message(project_root: "str | Path") -> str:
@@ -389,12 +506,14 @@ def surface(project_root: "str | Path", session_id: str,
     and the signature is still stored so retries do not pile rows up."""
     data = load(project_root)
     entries: Dict[str, dict] = dict(data.get("paths") or {})  # type: ignore[arg-type]
-    message = alert_message(project_root)
-    if not message:
-        return False
+    pending_msg = alert_message(project_root)
     sig = signature(entries)
-    if not set(sig) - set(_alerted(data)):
+    new_pending = bool(pending_msg) and bool(set(sig) - set(_alerted(data)))
+    archive = archive_message(project_root)
+    parts = ([pending_msg] if new_pending else []) + ([archive] if archive else [])
+    if not parts:
         return False
+    message = " | ".join(parts)
     filed = False
     if session_id:
         try:
@@ -408,8 +527,13 @@ def surface(project_root: "str | Path", session_id: str,
     if log is not None:
         log(message + ("" if filed else " (alert not filed for the session; "
                                        "the session-start line still shows it)"))
-    data = dict(data)
-    data[ALERT_SIG_KEY] = sig
+    data = dict(load(project_root))
+    if new_pending:
+        data[ALERT_SIG_KEY] = sig
+    if filed and archive:
+        # Delivered once: the archive record leaves the ledger. Undelivered
+        # (no session id), it stays for the session-start line until its TTL.
+        data[ARCHIVE_EVENTS_KEY] = []
     _save(project_root, data)
     return filed
 

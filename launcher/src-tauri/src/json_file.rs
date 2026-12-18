@@ -276,17 +276,27 @@ mod tests {
     fn read_object_or_empty_refuses_non_objects_and_accepts_absent() {
         let dir = tmp_dir("object");
         let missing = dir.join("nope.json");
-        assert_eq!(read_object_or_empty(&missing).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            read_object_or_empty(&missing).unwrap(),
+            serde_json::json!({})
+        );
 
         for bad in ["{ not json", r#"["array"]"#, r#""string""#, "42"] {
             let path = dir.join("settings.json");
             fs::write(&path, bad).unwrap();
-            assert!(read_object_or_empty(&path).is_err(), "{:?} must be refused", bad);
+            assert!(
+                read_object_or_empty(&path).is_err(),
+                "{:?} must be refused",
+                bad
+            );
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
         let path = dir.join("settings.json");
         fs::write(&path, r#"{"hooks": {}}"#).unwrap();
-        assert_eq!(read_object_or_empty(&path).unwrap(), serde_json::json!({"hooks": {}}));
+        assert_eq!(
+            read_object_or_empty(&path).unwrap(),
+            serde_json::json!({"hooks": {}})
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

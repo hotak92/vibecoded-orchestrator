@@ -37,6 +37,7 @@
   import type { ModuleCatalogAction } from '$lib/module-status-display';
   import type { ModuleCatalogEntry } from '$lib/types/launcher';
   import HomeToolCard from '$lib/components/HomeToolCard.svelte';
+  import SubscriptionUsageCard from '$lib/components/SubscriptionUsageCard.svelte';
   import DetailsDrawer from '$lib/components/DetailsDrawer.svelte';
   import ToolDetails from '$lib/components/ToolDetails.svelte';
   import InstallPreflightRuntimeModal from '$lib/components/InstallPreflightRuntimeModal.svelte';
@@ -466,6 +467,16 @@
            orchestrator store. No-op when at least one runtime exists. -->
       <div class="wrap">
         <RuntimeMissingBanner />
+      </div>
+
+      <!-- Subscription usage: bars + reset countdowns per provider (one block
+           per key when a provider has several, v0.2.111). Back on Home since
+           2026-12-14 (owner) after the 2026-12-05 redesign had moved it to
+           Preferences only; Preferences keeps it too. The card renders
+           nothing where the model gateway is not running, so a machine
+           without one sees the catalog exactly as before. -->
+      <div class="wrap home-usage">
+        <SubscriptionUsageCard />
       </div>
 
       <!-- One toolbar: filter, search, refresh. -->

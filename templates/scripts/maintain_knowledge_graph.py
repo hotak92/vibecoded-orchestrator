@@ -149,14 +149,17 @@ from vco_lib.embedding_service import (  # noqa: E402 - must follow the sys.path
 # `vco_lib.embedding_service` import directly above is unguarded and runs
 # first, so vco_lib is importable wherever this script runs at all.
 from vco_lib.weaviate_helpers import weaviate_url_default  # noqa: E402 - must follow the sys.path bootstrap above that makes this module importable
+from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402 - same sys.path bootstrap constraint as the line above
 
 # Configuration
 # v0.2.18: EMBEDDING_MODEL is no longer read here. This script delegates
 # embed calls to sync_knowledge_graph.sync_node, which constructs its own
-# EmbeddingService. Keeping WEAVIATE_URL / OLLAMA_URL / GRPC_PORT for the
-# Weaviate client only.
+# EmbeddingService. Keeping WEAVIATE_URL / the local model server URL /
+# GRPC_PORT for the Weaviate client only. The local model server URL comes
+# from the ONE reader (LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL
+# until v0.2.112, else localhost:11435).
 WEAVIATE_URL = weaviate_url_default()
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+OLLAMA_URL = _local_models_base_url()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 
 KNOWLEDGE_ROOT = PROJECT_ROOT / "knowledge"
@@ -177,7 +180,9 @@ def _resolve_kg_collection() -> str:
 
 
 KNOWLEDGE_COLLECTION = _resolve_kg_collection()
-DOCUMENTS_COLLECTION = "DocumentChunks"
+# v0.2.111: the `DocumentChunks` constant that stood here is retired with the
+# class itself (documents/ is indexed in the Development collection now;
+# vco_lib.legacy_document_chunks names a leftover class in `vco doctor`).
 
 # v0.2.54 Track D (P0-2): shared-KG hazard detection. Canonical name +
 # legacy aliases mirror vco_lib/project_init.py (_SHARED_KG_NAME,

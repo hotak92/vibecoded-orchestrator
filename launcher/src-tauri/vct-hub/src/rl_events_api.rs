@@ -128,7 +128,13 @@ async fn post_event(
     //   - templates/hooks/post-bash-context-record.{sh,ps1}
     //   - templates/hooks/post-edit-outcome.{sh,ps1}
     //   - templates/hooks/pre-bash-context-inject.{sh,ps1}
-    let allowed_event_types = ["retrieval", "citation", "bash_outcome", "edit_outcome", "pre_bash"];
+    let allowed_event_types = [
+        "retrieval",
+        "citation",
+        "bash_outcome",
+        "edit_outcome",
+        "pre_bash",
+    ];
     if !allowed_event_types.contains(&body.event_type.as_str()) {
         return (
             StatusCode::BAD_REQUEST,
@@ -483,8 +489,7 @@ mod tests {
     async fn spawn_test_hub() -> String {
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -613,7 +618,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first.status(), reqwest::StatusCode::OK);
-        let first_id = first.json::<serde_json::Value>().await.unwrap()["id"].as_i64().unwrap();
+        let first_id = first.json::<serde_json::Value>().await.unwrap()["id"]
+            .as_i64()
+            .unwrap();
 
         let second = client
             .post(format!("{}/rl/events", base))
@@ -626,7 +633,9 @@ mod tests {
             reqwest::StatusCode::OK,
             "an exact re-POST is idempotent, not an error"
         );
-        let second_id = second.json::<serde_json::Value>().await.unwrap()["id"].as_i64().unwrap();
+        let second_id = second.json::<serde_json::Value>().await.unwrap()["id"]
+            .as_i64()
+            .unwrap();
         assert_eq!(first_id, second_id, "a re-POST returns the existing row id");
 
         let resp = client
@@ -659,17 +668,23 @@ mod tests {
             "p-lock",
         )
         .unwrap();
-        db.module_set_enabled_for_project("p-lock", "vct-rl-reranker", true).unwrap();
-        db.module_set_global_enabled("vct-rl-reranker", true).unwrap();
+        db.module_set_enabled_for_project("p-lock", "vct-rl-reranker", true)
+            .unwrap();
+        db.module_set_global_enabled("vct-rl-reranker", true)
+            .unwrap();
         // Precondition: the scoring gate (lock + rows) is closed in the
         // locked case and open with the shipped (v0.2.106 unlocked) table —
         // ingest below must not care either way.
-        assert!(!db.rl_scoring_enabled_with_lock("p-lock", Some("locked")).unwrap());
+        assert!(!db
+            .rl_scoring_enabled_with_lock("p-lock", Some("locked"))
+            .unwrap());
         assert!(db.rl_scoring_enabled_with_lock("p-lock", None).unwrap());
 
         let handle = LauncherDbHandle(Arc::new(db));
         let app: Router = Router::new().nest("/api/v1", router().with_state(handle.clone()));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("local_addr");
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -694,7 +709,13 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), reqwest::StatusCode::OK);
         }
-        assert_eq!(handle.0.count_rl_events(Some("p-lock"), None, None, None).unwrap(), 2);
+        assert_eq!(
+            handle
+                .0
+                .count_rl_events(Some("p-lock"), None, None, None)
+                .unwrap(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -795,8 +816,13 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp archive dir");
             let key = vct_launcher_core::db::rl_events::RL_ARCHIVE_DIR_ENV;
             let path = dir.path().to_path_buf();
-            let env = vct_launcher_core::test_env::env_guard(&[(key, Some(&*path.to_string_lossy()))]);
-            Self { _env: env, _dir: dir, path }
+            let env =
+                vct_launcher_core::test_env::env_guard(&[(key, Some(&*path.to_string_lossy()))]);
+            Self {
+                _env: env,
+                _dir: dir,
+                path,
+            }
         }
 
         /// Published (non-`.pending`) archive sidecars currently in the dir.
@@ -896,7 +922,11 @@ mod tests {
         let v: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(v["deleted"], 3);
         assert_eq!(count(&base, &client).await, 2);
-        assert_eq!(archive.published().len(), 1, "row-cap prune must archive too");
+        assert_eq!(
+            archive.published().len(),
+            1,
+            "row-cap prune must archive too"
+        );
     }
 
     /// MINOR-2 (wave-4): two prune POSTs that arrive together must not both
@@ -951,8 +981,7 @@ mod tests {
         // can run the Db-side marking pass directly — marking is not a route.
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
-        let app: Router =
-            Router::new().nest("/api/v1", router().with_state(handle.clone()));
+        let app: Router = Router::new().nest("/api/v1", router().with_state(handle.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -1002,7 +1031,10 @@ mod tests {
 
         // Inspection GET: both rows, with the marker fields populated.
         let rows: serde_json::Value = client
-            .get(format!("{}/rl/events?limit=10&include_quarantined=true", base))
+            .get(format!(
+                "{}/rl/events?limit=10&include_quarantined=true",
+                base
+            ))
             .send()
             .await
             .unwrap()

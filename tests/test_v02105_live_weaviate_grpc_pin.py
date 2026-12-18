@@ -120,7 +120,8 @@ def test_a_shut_gate_promotes_nothing(monkeypatch):
     monkeypatch.setenv("WEAVIATE_GRPC_PORT", "15005")
     with mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
         assert lw.skip_reason(_URL) is not None
-    assert "GRPC_PORT" not in os.environ
+    grpc_port_leaked = "GRPC_PORT" in os.environ
+    assert not grpc_port_leaked
 
 
 @pytest.mark.usefixtures("no_grpc_env")
@@ -143,7 +144,8 @@ def test_an_explicit_mapping_leaves_the_real_environment_alone(monkeypatch):
     with mock.patch("urllib.request.urlopen", return_value=_ready_200()):
         assert lw.skip_reason(_URL, {"WEAVIATE_GRPC_PORT": "15005"}) is None
     assert os.environ["WEAVIATE_GRPC_PORT"] == "15006"
-    assert "GRPC_PORT" not in os.environ
+    grpc_port_leaked = "GRPC_PORT" in os.environ
+    assert not grpc_port_leaked
 
 
 def test_the_live_grpc_port_is_refused_without_an_explicit_opt_in():

@@ -329,6 +329,9 @@ export interface ModelEnsureOutcome {
   present: string[];
   pulled: string[];
   failed: Record<string, string>;
+  /** v0.2.111: how each pulled model's file was provisioned
+   *  (`<status>: <detail>`); absent from an older Python side. */
+  provisioned?: Record<string, string>;
   deferral: string | null;
   error: string | null;
 }

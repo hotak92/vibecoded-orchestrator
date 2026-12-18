@@ -52,12 +52,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{command, State};
 
 use vct_launcher_core::paths::vct_root_dir;
+#[cfg(test)]
 use vct_launcher_core::process::pid_is_alive;
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::python_resolve::resolve_python_for_vco_lib;
@@ -113,14 +116,13 @@ use vct_launcher_core::services::model_gateway_port::{
 /// service starts and cannot bind its own address. The claimed ports
 /// (v0.2.94 survey of shipped code):
 ///
-/// * 11435 — Ollama (`mcp_registration.rs::DEFAULT_OLLAMA_PORT`).
+/// * 11435 — the local model server (`mcp_registration.rs::DEFAULT_OLLAMA_PORT`).
 /// * 11436 — this gateway's own default ([`DEFAULT_GATEWAY_PORT`]).
 /// * 11438 — RL container-internal `RL_SERVER_PORT`.
 /// * 11439 — legacy RL server (`weaviate_mcp/server.py`'s `RL_SERVER_URL`).
 /// * 11440 — code-embed service (`vco_lib/code_embed_image.py::DEFAULT_PORT`).
 /// * 11442 — `module_service.rs::ORCHESTRATOR_ROOT_RL_PORT`.
-/// * 11443 — `container_runtime.rs::GLOBAL_RL_PORT`.
-/// * 11450 — module-manifest container-port example.
+/// * 11450 — `container_runtime.rs::GLOBAL_RL_PORT` (the global RL module).
 /// * 11500..=11900 — per-project RL allocation window
 ///   (`module_service.rs::RL_PORT_RANGE_LO`/`_HI`).
 ///
@@ -166,35 +168,23 @@ const DOGFOOD_TIMEOUT: Duration = Duration::from_secs(45);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 // ─── Supervised-child registry ────────────────────────────────────────────
-
-/// How long a supervised child that died must stay dead before it is
-/// restarted. Not a sleep: the wait is measured across status polls, so the
-/// GUI thread never blocks on it. It exists so a gateway that dies during
-/// startup (a port taken in the same instant, a state dir on a mount that is
-/// still appearing) is retried once the cause has had a moment to clear.
-const RESPAWN_BACKOFF: Duration = Duration::from_secs(2);
-
-/// Respawns allowed per launcher session. ONE, deliberately: a single restart
-/// covers the transient death, and anything that dies twice is a real fault
-/// the user must see rather than a loop this process hides. Continuous
-/// supervision is the boot service's job — it has systemd/launchd behind it,
-/// including a start-limit — and duplicating that here would be a second
-/// supervisor with different rules.
-const MAX_RESPAWNS: u8 = 1;
-
-/// A gateway THIS launcher started, and what is needed to bring it back.
-struct Supervised {
-    /// `None` once the child has exited and been reaped.
-    child: Option<Child>,
-    /// The port it was started on. A respawn MUST land on the same one: the
-    /// port file, the VS Code settings and every resolver that already read
-    /// them name that port, so a restart somewhere else is a gateway nobody
-    /// can find.
-    port: u16,
-    /// When the child was found dead — the clock for [`RESPAWN_BACKOFF`].
-    dead_since: Option<Instant>,
-    respawns: u8,
-}
+//
+// The rules — one respawn after a backoff measured across polls, restart and
+// stop only of a child this process HOLDS — live in
+// `vct_launcher_core::services::child_supervision` (v0.2.111 PN-5), shared
+// with the hub's native local model server supervisor. This module keeps the
+// gateway's own spawn recipe and log lines and delegates every decision.
+//
+// Why the launcher restarts a child ONCE: a single restart covers the
+// transient death, and anything that dies twice is a real fault the user must
+// see rather than a loop this process hides. Continuous supervision is the
+// boot service's job — it has systemd/launchd behind it, including a
+// start-limit — and duplicating that here would be a second supervisor with
+// different rules.
+use vct_launcher_core::services::child_supervision;
+use vct_launcher_core::services::child_supervision::{Supervised, Supervision};
+#[cfg(test)]
+use vct_launcher_core::services::child_supervision::{MAX_RESPAWNS, RESPAWN_BACKOFF};
 
 /// Handles for gateways THIS launcher started. Registered as Tauri state in
 /// `lib.rs`; empty after a launcher restart, which is exactly why
@@ -206,18 +196,7 @@ impl GatewaySupervisor {
     /// Reap an exited child so a long-lived launcher does not accumulate a
     /// zombie, and report whether a live supervised child remains.
     fn poll(&self) -> Option<u32> {
-        let mut guard = self.0.lock().ok()?;
-        let entry = guard.as_mut()?;
-        let child = entry.child.as_mut()?;
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                entry.child = None;
-                entry.dead_since = Some(Instant::now());
-                None
-            }
-            Ok(None) => Some(child.id()),
-            Err(_) => Some(child.id()),
-        }
+        child_supervision::poll(&self.0)
     }
 
     /// [`poll`](Self::poll), plus ONE restart of a child that died.
@@ -234,24 +213,8 @@ impl GatewaySupervisor {
     /// that only wants the fact — `model_gateway_stop` — cannot start a
     /// process by asking a question.
     fn supervise(&self) -> Option<u32> {
-        if let Some(pid) = self.poll() {
-            return Some(pid);
-        }
-        let mut guard = self.0.lock().ok()?;
-        let entry = guard.as_mut()?;
-        if entry.child.is_some() || entry.respawns >= MAX_RESPAWNS {
-            return None;
-        }
-        match entry.dead_since {
-            Some(at) if at.elapsed() >= RESPAWN_BACKOFF => {}
-            // Either it has not been dead long enough, or we never saw it
-            // die (an entry with no clock is one `poll` has not reaped yet).
-            _ => return None,
-        }
-        let port = entry.port;
-        match spawn_gateway_child(port) {
-            Ok(child) => {
-                let pid = child.id();
+        match child_supervision::supervise_with(&self.0, spawn_gateway_child) {
+            Supervision::Respawned { pid, port } => {
                 tracing::warn!(
                     "[vct] model gateway: the child this launcher started \
                      exited; restarted it on port {} (pid {}). A second death \
@@ -260,21 +223,18 @@ impl GatewaySupervisor {
                     port,
                     pid
                 );
-                entry.child = Some(child);
-                entry.dead_since = None;
-                entry.respawns += 1;
                 Some(pid)
             }
-            Err(e) => {
+            Supervision::RespawnFailed { port, error } => {
                 tracing::error!(
                     "[vct] model gateway: the child this launcher started \
                      exited and could not be restarted on port {}: {}",
                     port,
-                    e
+                    error
                 );
-                entry.respawns = MAX_RESPAWNS;
                 None
             }
+            other => other.pid(),
         }
     }
 }
@@ -322,43 +282,7 @@ impl GatewaySupervisor {
     where
         F: FnOnce(u16) -> Result<Child, String>,
     {
-        if self.poll().is_none() {
-            return Ok(None);
-        }
-        let mut guard = self
-            .0
-            .lock()
-            .map_err(|_| "the gateway supervisor lock is poisoned".to_string())?;
-        let Some(entry) = guard.as_mut() else {
-            return Ok(None);
-        };
-        // Compared under the SAME lock the stop happens under, so nothing can
-        // swap the child between the comparison and the kill.
-        if entry.child.as_ref().map(|c| c.id()) != Some(expected_pid) {
-            return Ok(None);
-        }
-        let Some(mut child) = entry.child.take() else {
-            return Ok(None);
-        };
-        // An already-exited child makes `kill` fail harmlessly; `wait` reaps.
-        let _ = child.kill();
-        let _ = child.wait();
-        let port = entry.port;
-        match spawn(port) {
-            Ok(new_child) => {
-                let pid = new_child.id();
-                entry.child = Some(new_child);
-                entry.dead_since = None;
-                Ok(Some((pid, port)))
-            }
-            Err(e) => {
-                // Stopped but not restarted. Record the death so the status
-                // poll's single respawn gets its chance, rather than the entry
-                // claiming a child that no longer exists.
-                entry.dead_since = Some(Instant::now());
-                Err(e)
-            }
-        }
+        child_supervision::restart_held_child_with(&self.0, expected_pid, spawn)
     }
 }
 
@@ -457,10 +381,9 @@ fn pid_path() -> PathBuf {
 /// AFTER binding is indistinguishable from one that never bound.
 fn remember_last_port(port: u16) {
     let path = last_port_path();
-    if let Err(e) = vct_launcher_core::services::boot_token::write_token_file(
-        &path,
-        &format!("{}\n", port),
-    ) {
+    if let Err(e) =
+        vct_launcher_core::services::boot_token::write_token_file(&path, &format!("{}\n", port))
+    {
         tracing::warn!(
             "[vct] model gateway: could not record the chosen port in {}: {}",
             path.display(),
@@ -496,45 +419,17 @@ pub(crate) fn resolved_base_url(port: Option<u16>) -> String {
 // ─── Process state ────────────────────────────────────────────────────────
 
 /// Tri-state, plus the one state a pid file can be in that neither "running"
-/// nor "stopped" describes honestly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessState {
-    Running,
-    /// Pid file present, the process it names is gone. The daemon removes
-    /// its own pid file on a clean exit, so this means it crashed or was
-    /// killed — worth showing, because it is also the state in which the
-    /// gateway refuses to start until the file is dealt with.
-    StalePidFile,
-    NotRunning,
-}
-
-impl ProcessState {
-    fn as_str(self) -> &'static str {
-        match self {
-            ProcessState::Running => "running",
-            ProcessState::StalePidFile => "stale_pid_file",
-            ProcessState::NotRunning => "not_running",
-        }
-    }
-}
+/// nor "stopped" describes honestly (`StalePidFile`: the daemon removes its
+/// own pid file on a clean exit, so this means it crashed or was killed —
+/// worth showing, because it is also the state in which the gateway refuses
+/// to start until the file is dealt with). One home with the hub's native
+/// server supervisor: `vct_launcher_core::services::child_supervision`.
+pub use vct_launcher_core::services::child_supervision::ProcessState;
 
 /// Read the pid file and classify. Never fails; an unreadable or unparseable
 /// file is `NotRunning` (the daemon overwrites it on its next start).
 pub fn probe_process() -> (ProcessState, Option<u32>) {
-    let Ok(raw) = std::fs::read_to_string(pid_path()) else {
-        return (ProcessState::NotRunning, None);
-    };
-    let Some(first) = raw.lines().next() else {
-        return (ProcessState::NotRunning, None);
-    };
-    let Ok(pid) = first.trim().parse::<u32>() else {
-        return (ProcessState::NotRunning, None);
-    };
-    if pid_is_alive(pid) {
-        (ProcessState::Running, Some(pid))
-    } else {
-        (ProcessState::StalePidFile, Some(pid))
-    }
+    child_supervision::probe_pid_file(&pid_path())
 }
 
 // ─── /health ──────────────────────────────────────────────────────────────
@@ -780,7 +675,10 @@ async fn probe_health(port: u16) -> (Option<bool>, Option<GatewayHealth>, Option
         Err(e) if e.is_timeout() => (
             None,
             None,
-            Some(format!("no answer within {} ms", HEALTH_TIMEOUT.as_millis())),
+            Some(format!(
+                "no answer within {} ms",
+                HEALTH_TIMEOUT.as_millis()
+            )),
         ),
         Err(e) => (None, None, Some(format!("{}", e))),
     }
@@ -876,6 +774,17 @@ pub(crate) fn gateway_usage_command(python: &Path, orchestrator_root: Option<&Pa
 /// daemon reads.
 pub(crate) fn gateway_accounts_command(python: &Path, orchestrator_root: Option<&Path>) -> Command {
     python_module_command(python, "vco_lib.gateway_accounts", orchestrator_root)
+}
+
+/// `python -m vco_lib.gateway_vendor_keys` — which key NAMES the gateway uses
+/// per vendor and whether the others are fallbacks
+/// (`commands::gateway_vendor_keys`, v0.2.111). Same spawn recipe as the
+/// daemon, so the file it exports is the one the daemon reads.
+pub(crate) fn gateway_vendor_keys_command(
+    python: &Path,
+    orchestrator_root: Option<&Path>,
+) -> Command {
+    python_module_command(python, "vco_lib.gateway_vendor_keys", orchestrator_root)
 }
 
 /// The writer spawn. Same `PYTHONPATH` as the daemon spawn (review R1-4):
@@ -1463,19 +1372,18 @@ fn run_dogfood(port: u16) -> Option<serde_json::Value> {
     // machine whose venv resolution fails still gets a chance at the proof
     // through whatever `python3` is on PATH, and a wrong interpreter simply
     // fails the spawn — which is reported, not treated as evidence.
-    let python =
-        vct_launcher_core::python_resolve::resolve_python_for_vco_lib_or("python3");
+    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib_or("python3");
     let root = crate::commands::installer::find_local_repo_root().ok();
     let mut cmd = vscode_settings_command(&python, root.as_deref());
     cmd.arg("dogfood").arg("--port").arg(port.to_string());
     let (_code, stdout, stderr) =
         match run_to_completion_within(cmd, "vct-dogfood", DOGFOOD_TIMEOUT) {
-        Ok(out) => out,
-        Err(e) => {
-            tracing::warn!("[vct] model gateway: dogfood proof did not run: {}", e);
-            return None;
-        }
-    };
+            Ok(out) => out,
+            Err(e) => {
+                tracing::warn!("[vct] model gateway: dogfood proof did not run: {}", e);
+                return None;
+            }
+        };
     match serde_json::from_str::<serde_json::Value>(stdout.trim()) {
         Ok(v) => {
             if v.get("status").and_then(|s| s.as_str()) == Some("refused") {
@@ -1508,11 +1416,7 @@ fn run_dogfood(port: u16) -> Option<serde_json::Value> {
 /// poll cheerfully respawned what the user had just stopped. A stop is also a
 /// cancellation of any pending respawn, whatever else it reports.
 fn take_for_stop(supervisor: &GatewaySupervisor) -> (Option<Supervised>, Option<u32>) {
-    let taken = supervisor.0.lock().ok().and_then(|mut g| g.take());
-    let pid = taken
-        .as_ref()
-        .and_then(|entry| entry.child.as_ref().map(|child| child.id()));
-    (taken, pid)
+    child_supervision::take(&supervisor.0)
 }
 
 #[derive(Debug, Serialize)]
@@ -1661,8 +1565,7 @@ pub async fn model_gateway_agents_gate(
         for a in agents_gate_args(folder.as_deref()) {
             cmd.arg(a);
         }
-        let (code, stdout, stderr) =
-            run_to_completion(cmd, "vco_lib.module_gated_delivery")?;
+        let (code, stdout, stderr) = run_to_completion(cmd, "vco_lib.module_gated_delivery")?;
         serde_json::from_str::<serde_json::Value>(stdout.trim()).map_err(|e| {
             format!(
                 "vco_lib.module_gated_delivery exited {} and did not return JSON ({}): {}",
@@ -1844,18 +1747,16 @@ pub async fn model_gateway_routing_guidance(
         for a in routing_guidance_args(&folders) {
             cmd.arg(a);
         }
-        let (code, stdout, stderr) =
-            run_to_completion(cmd, "vco_lib.module_gated_delivery")?;
-        let payload: serde_json::Value = serde_json::from_str(stdout.trim())
-            .map_err(|e| {
-                format!(
-                    "vco_lib.module_gated_delivery exited {} and did not \
+        let (code, stdout, stderr) = run_to_completion(cmd, "vco_lib.module_gated_delivery")?;
+        let payload: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|e| {
+            format!(
+                "vco_lib.module_gated_delivery exited {} and did not \
                      return JSON ({}): {}",
-                    code,
-                    e,
-                    stderr.trim()
-                )
-            })?;
+                code,
+                e,
+                stderr.trim()
+            )
+        })?;
         map_routing_guidance_batch(&payload)
     })
     .await
@@ -1918,9 +1819,7 @@ pub async fn model_gateway_point_panel(
 /// that already holds one is the user's, so it is surfaced in the StatusBar
 /// with this one-click action rather than deleted behind their back.
 #[command]
-pub async fn model_gateway_clear_default_model(
-    path: String,
-) -> Result<serde_json::Value, String> {
+pub async fn model_gateway_clear_default_model(path: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         run_vscode_settings(&["clear-default".to_string(), "--path".to_string(), path])
     })
@@ -2073,11 +1972,7 @@ mod tests {
     // shows. Fixtures mirror `python -m vco_lib.module_gated_delivery
     // status --json --folder <f>`'s payload shape.
 
-    fn status_payload_fixture(
-        state: &str,
-        signal: &str,
-        renders: bool,
-    ) -> serde_json::Value {
+    fn status_payload_fixture(state: &str, signal: &str, renders: bool) -> serde_json::Value {
         serde_json::json!({
             "machine_signal": {"configured": null, "reason": "fixture"},
             "gate": {"state": state, "signal": signal,
@@ -2090,22 +1985,21 @@ mod tests {
 
     #[test]
     fn routing_guidance_maps_an_explicit_on_row() {
-        let s = map_routing_guidance(&status_payload_fixture(
-            "deliver", "project_row", true,
-        ))
-        .expect("explicit on maps");
+        let s = map_routing_guidance(&status_payload_fixture("deliver", "project_row", true))
+            .expect("explicit on maps");
         assert_eq!(s.mode, "on");
         assert!(s.renders);
-        assert_eq!(s.machine_decides, None, "an explicit row is not the machine's call");
+        assert_eq!(
+            s.machine_decides, None,
+            "an explicit row is not the machine's call"
+        );
         assert_eq!(s.reason, "fixture reason");
     }
 
     #[test]
     fn routing_guidance_maps_an_explicit_off_row() {
-        let s = map_routing_guidance(&status_payload_fixture(
-            "skip", "project_row", false,
-        ))
-        .expect("explicit off maps");
+        let s = map_routing_guidance(&status_payload_fixture("skip", "project_row", false))
+            .expect("explicit off maps");
         assert_eq!(s.mode, "off");
         assert!(!s.renders);
         assert_eq!(s.machine_decides, None);
@@ -2116,10 +2010,8 @@ mod tests {
         // The exact case the pre-fix toggle got WRONG: no explicit row on a
         // gateway-configured machine → the section RENDERS while the
         // checkbox showed (and the copy said) off.
-        let s = map_routing_guidance(&status_payload_fixture(
-            "deliver", "machine", true,
-        ))
-        .expect("no-row/configured maps");
+        let s = map_routing_guidance(&status_payload_fixture("deliver", "machine", true))
+            .expect("no-row/configured maps");
         assert_eq!(s.mode, "follows_machine");
         assert!(s.renders);
         assert_eq!(s.machine_decides.as_deref(), Some("renders"));
@@ -2127,10 +2019,8 @@ mod tests {
 
     #[test]
     fn routing_guidance_maps_no_row_with_no_gateway_on_the_machine() {
-        let s = map_routing_guidance(&status_payload_fixture(
-            "skip", "machine", false,
-        ))
-        .expect("no-row/not-configured maps");
+        let s = map_routing_guidance(&status_payload_fixture("skip", "machine", false))
+            .expect("no-row/not-configured maps");
         assert_eq!(s.mode, "follows_machine");
         assert!(!s.renders);
         assert_eq!(s.machine_decides.as_deref(), Some("hidden"));
@@ -2141,18 +2031,14 @@ mod tests {
         // UNKNOWN renders (the render never hides text on a could-not-ask),
         // and the machine line says "unknown" — the render answer itself
         // still comes from Python, never re-derived here.
-        let s = map_routing_guidance(&status_payload_fixture(
-            "unknown", "launcher_db", true,
-        ))
-        .expect("unknown maps");
+        let s = map_routing_guidance(&status_payload_fixture("unknown", "launcher_db", true))
+            .expect("unknown maps");
         assert_eq!(s.mode, "follows_machine");
         assert!(s.renders);
         assert_eq!(s.machine_decides.as_deref(), Some("unknown"));
 
-        let s = map_routing_guidance(&status_payload_fixture(
-            "unknown", "machine", true,
-        ))
-        .expect("machine-unknown maps");
+        let s = map_routing_guidance(&status_payload_fixture("unknown", "machine", true))
+            .expect("machine-unknown maps");
         assert_eq!(s.machine_decides.as_deref(), Some("unknown"));
     }
 
@@ -2162,10 +2048,7 @@ mod tests {
         // disappears from the status payload, this side errors loudly
         // rather than re-deriving the mapping from `gate.state`.
         let mut payload = status_payload_fixture("deliver", "machine", true);
-        payload
-            .as_object_mut()
-            .unwrap()
-            .remove("claude_md_section");
+        payload.as_object_mut().unwrap().remove("claude_md_section");
         let err = map_routing_guidance(&payload).expect_err("must refuse");
         assert!(
             err.contains("claude_md_section") || err.contains("renders"),
@@ -2174,7 +2057,10 @@ mod tests {
 
         let no_gate = serde_json::json!({"machine_signal": {"configured": true}});
         let err = map_routing_guidance(&no_gate).expect_err("must refuse");
-        assert!(err.contains("gate"), "the error must name the gate; got: {err}");
+        assert!(
+            err.contains("gate"),
+            "the error must name the gate; got: {err}"
+        );
     }
 
     // ─── S2 (v0.2.101 review): one spawn answers for EVERY project ──────
@@ -2358,7 +2244,10 @@ mod tests {
             "token_file_permissions": "owner_only"
         }"#;
         let parsed: GatewayHealth = serde_json::from_str(json).unwrap();
-        assert_eq!(parsed.catalog_source.get("zai").map(String::as_str), Some("static"));
+        assert_eq!(
+            parsed.catalog_source.get("zai").map(String::as_str),
+            Some("static")
+        );
         assert_eq!(parsed.token_file_permissions, "owner_only");
         assert_eq!(parsed.oauth_state, "absent");
     }
@@ -2375,9 +2264,11 @@ mod tests {
         let block = parsed.accounts.expect("accounts carried through");
         assert_eq!(block["accounts"][1]["id"], "work");
         assert_eq!(block["accounts"][1]["fallbacks"], 2);
-        let out =
-            serde_json::to_value(GatewayHealth { accounts: Some(block), ..Default::default() })
-                .unwrap();
+        let out = serde_json::to_value(GatewayHealth {
+            accounts: Some(block),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(out["accounts"]["accounts"][0]["label"], "Personal");
     }
 
@@ -2388,7 +2279,10 @@ mod tests {
         let json = r#"{"ok": true, "upstream_in_flight":
             {"count": 2, "oldest_age_s": 75.5, "oldest_label": "zai"}}"#;
         let parsed: GatewayHealth = serde_json::from_str(json).unwrap();
-        let flight = parsed.upstream_in_flight.clone().expect("block carried through");
+        let flight = parsed
+            .upstream_in_flight
+            .clone()
+            .expect("block carried through");
         assert_eq!(flight.count, 2);
         assert_eq!(flight.oldest_age_s, Some(75.5));
         assert_eq!(flight.oldest_label.as_deref(), Some("zai"));
@@ -2401,7 +2295,11 @@ mod tests {
         let parsed: GatewayHealth = serde_json::from_str(idle).unwrap();
         assert_eq!(
             parsed.upstream_in_flight,
-            Some(GatewayUpstreamInFlight { count: 0, oldest_age_s: None, oldest_label: None })
+            Some(GatewayUpstreamInFlight {
+                count: 0,
+                oldest_age_s: None,
+                oldest_label: None
+            })
         );
         // An older gateway without the block still parses.
         let old: GatewayHealth = serde_json::from_str(r#"{"ok": true}"#).unwrap();
@@ -2451,7 +2349,10 @@ mod tests {
             .get_envs()
             .any(|(k, _)| k.to_string_lossy() == "KG_COLLECTION");
 
-        assert!(!leaked, "KG_COLLECTION leaked into the gateway daemon's env");
+        assert!(
+            !leaked,
+            "KG_COLLECTION leaked into the gateway daemon's env"
+        );
     }
 
     #[test]
@@ -2475,7 +2376,10 @@ mod tests {
             Err("must not spawn".to_string())
         });
         assert_eq!(out, Ok(None));
-        assert!(!spawned, "no held child means nothing is stopped or started");
+        assert!(
+            !spawned,
+            "no held child means nothing is stopped or started"
+        );
     }
 
     /// Review R1 F9: the decision was made about one child; if the supervisor
@@ -2485,7 +2389,10 @@ mod tests {
     #[test]
     fn restart_of_a_held_child_leaves_a_different_child_alone() {
         let sup = GatewaySupervisor::default();
-        let fresh = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+        let fresh = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
         let fresh_pid = fresh.id();
         *sup.0.lock().unwrap() = Some(Supervised {
             child: Some(fresh),
@@ -2501,7 +2408,10 @@ mod tests {
         });
         assert_eq!(out, Ok(None));
         assert!(!spawned);
-        assert!(pid_is_alive(fresh_pid), "the fresh child must NOT be killed");
+        assert!(
+            pid_is_alive(fresh_pid),
+            "the fresh child must NOT be killed"
+        );
         assert_eq!(sup.held_child_pid(), Some(fresh_pid));
         let held = sup.0.lock().unwrap().take();
         if let Some(mut c) = held.and_then(|entry| entry.child) {
@@ -2514,7 +2424,10 @@ mod tests {
     #[test]
     fn restart_of_a_held_child_stops_it_and_respawns_on_the_same_port() {
         fn sleeper() -> Child {
-            Command::new("sleep").arg("30").spawn().expect("spawn sleep")
+            Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn sleep")
         }
         let sup = GatewaySupervisor::default();
         let old = sleeper();
@@ -2552,7 +2465,10 @@ mod tests {
     fn a_free_requested_port_is_used_unchanged() {
         // LEAVE-ALONE half: the fallback range exists for a taken port and
         // must never "helpfully" move a start that had no problem.
-        assert_eq!(choose_start_port(DEFAULT_GATEWAY_PORT, |_| true), Some(DEFAULT_GATEWAY_PORT));
+        assert_eq!(
+            choose_start_port(DEFAULT_GATEWAY_PORT, |_| true),
+            Some(DEFAULT_GATEWAY_PORT)
+        );
         assert_eq!(choose_start_port(12345, |_| true), Some(12345));
     }
 
@@ -2570,9 +2486,15 @@ mod tests {
         // 11463 is INSIDE the range on purpose: a probe naming a port outside
         // it would answer `None` and this assertion would stop testing the
         // skip at all.
-        assert!(FALLBACK_PORT_RANGE.contains(&11463), "the premise of this assertion");
+        assert!(
+            FALLBACK_PORT_RANGE.contains(&11463),
+            "the premise of this assertion"
+        );
         let only_11463_free = |p: u16| p == 11463;
-        assert_eq!(choose_start_port(DEFAULT_GATEWAY_PORT, only_11463_free), Some(11463));
+        assert_eq!(
+            choose_start_port(DEFAULT_GATEWAY_PORT, only_11463_free),
+            Some(11463)
+        );
     }
 
     #[test]
@@ -2586,7 +2508,10 @@ mod tests {
         // The requested port has to be INSIDE the range for this to assert
         // anything: an outside one is skipped by the iteration regardless, so
         // the "not retried" property would hold vacuously.
-        assert!(FALLBACK_PORT_RANGE.contains(&11463), "the premise of this test");
+        assert!(
+            FALLBACK_PORT_RANGE.contains(&11463),
+            "the premise of this test"
+        );
         let seen = std::cell::RefCell::new(Vec::<u16>::new());
         let chosen = choose_start_port(11463, |p| {
             seen.borrow_mut().push(p);
@@ -2623,7 +2548,10 @@ mod tests {
         let port = a_free_port();
         let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
         assert!(port_answers(port), "a listener that accepts must answer");
-        assert!(!port_is_free(port), "a live listener means the port is taken");
+        assert!(
+            !port_is_free(port),
+            "a live listener means the port is taken"
+        );
         drop(held);
     }
 
@@ -2656,7 +2584,10 @@ mod tests {
         let held = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
         assert!(!port_is_free(port));
         drop(held);
-        assert!(!port_answers(port), "nothing accepts once the listener is gone");
+        assert!(
+            !port_answers(port),
+            "nothing accepts once the listener is gone"
+        );
         assert!(port_is_free(port), "a released port is free again");
     }
 
@@ -2747,9 +2678,8 @@ mod tests {
             11439u16, // legacy RL server
             11440,    // code-embed service
             11442,    // ORCHESTRATOR_ROOT_RL_PORT
-            11443,    // GLOBAL_RL_PORT
-            11450,    // module-manifest container-port example
-            11500,    // RL_PORT_RANGE_LO (per-project allocation window)
+            vct_launcher_core::services::container_runtime::GLOBAL_RL_PORT,
+            11500, // RL_PORT_RANGE_LO (per-project allocation window)
         ] {
             assert!(
                 !FALLBACK_PORT_RANGE.contains(&reserved),
@@ -2761,12 +2691,14 @@ mod tests {
 
     #[test]
     fn the_health_service_name_matches_the_gateway_server() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
         let pkg = repo_root.join("claude_mcp_servers").join("model_router");
-        let config =
-            std::fs::read_to_string(pkg.join("config.py")).expect("model_router/config.py readable");
-        let server =
-            std::fs::read_to_string(pkg.join("server.py")).expect("model_router/server.py readable");
+        let config = std::fs::read_to_string(pkg.join("config.py"))
+            .expect("model_router/config.py readable");
+        let server = std::fs::read_to_string(pkg.join("server.py"))
+            .expect("model_router/server.py readable");
 
         // Matched as a WHOLE LINE, never as a bare substring: `server.py`
         // still spells the name inside a help string
@@ -2815,7 +2747,10 @@ mod tests {
         // was handed our token pointing at a foreign service, and the notice
         // said "Applied".
         let argv = mode_set_argv("/p/settings.json", "multimodel", Some(&base_url(11437)));
-        let i = argv.iter().position(|a| a == "--base-url").expect("--base-url");
+        let i = argv
+            .iter()
+            .position(|a| a == "--base-url")
+            .expect("--base-url");
         assert_eq!(argv[i + 1], "http://127.0.0.1:11437");
         assert!(!argv[i + 1].contains("11436"));
     }
@@ -2840,7 +2775,11 @@ mod tests {
         // the status poll, the panel and the MCP env at the wrong process.
         let refusal = env_pin_conflict(Some(11436), 11437, None).expect("a conflict must refuse");
         assert!(refusal.contains(PORT_ENV), "{}", refusal);
-        assert!(refusal.contains("11436") && refusal.contains("11437"), "{}", refusal);
+        assert!(
+            refusal.contains("11436") && refusal.contains("11437"),
+            "{}",
+            refusal
+        );
     }
 
     #[test]
@@ -2866,7 +2805,11 @@ mod tests {
                 "a run of 3+ spaces in shipped copy: {:?}",
                 message
             );
-            assert!(!message.contains('\n'), "one line, wrapped by the GUI: {:?}", message);
+            assert!(
+                !message.contains('\n'),
+                "one line, wrapped by the GUI: {:?}",
+                message
+            );
         }
     }
 
@@ -2880,7 +2823,11 @@ mod tests {
         assert!(!asked.contains("in use by another process"), "{}", asked);
 
         let occupied = env_pin_conflict(Some(11436), 11437, None).expect("refusal");
-        assert!(occupied.contains("in use by another process"), "{}", occupied);
+        assert!(
+            occupied.contains("in use by another process"),
+            "{}",
+            occupied
+        );
     }
 
     // ── R2-2: the last-chosen-port record ───────────────────────────────
@@ -2932,7 +2879,9 @@ mod tests {
 
     #[test]
     fn the_last_port_basename_matches_the_python_reader() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
         let py = std::fs::read_to_string(repo_root.join("vco_lib").join("vscode_settings.py"))
             .expect("vco_lib/vscode_settings.py readable");
         assert!(
@@ -2987,7 +2936,10 @@ mod tests {
             async { false }
         };
         let ok = tauri::async_runtime::block_on(poll_until(4, Duration::ZERO, never));
-        assert!(!ok, "a gateway that never answers must not report as started");
+        assert!(
+            !ok,
+            "a gateway that never answers must not report as started"
+        );
         assert_eq!(calls.get(), 4);
     }
 
@@ -2996,7 +2948,10 @@ mod tests {
         assert_eq!(START_POLL_ATTEMPTS, 50);
         assert_eq!(START_POLL_INTERVAL, Duration::from_millis(100));
         let total = START_POLL_INTERVAL * START_POLL_ATTEMPTS;
-        assert!(total <= Duration::from_secs(6), "a GUI click cannot wait longer");
+        assert!(
+            total <= Duration::from_secs(6),
+            "a GUI click cannot wait longer"
+        );
     }
 
     // ── R1-4: PYTHONPATH parity between the two python spawns ───────────
@@ -3038,14 +2993,23 @@ mod tests {
     fn mode_get_argv_shape_is_fixed() {
         assert_eq!(
             mode_get_argv("/home/u/.config/Code/User/settings.json"),
-            vec!["mode", "--get", "--path", "/home/u/.config/Code/User/settings.json"]
+            vec![
+                "mode",
+                "--get",
+                "--path",
+                "/home/u/.config/Code/User/settings.json"
+            ]
         );
     }
 
     #[test]
     fn mode_set_multimodel_argv_carries_the_base_url() {
         assert_eq!(
-            mode_set_argv("/p/settings.json", "multimodel", Some("http://127.0.0.1:11436")),
+            mode_set_argv(
+                "/p/settings.json",
+                "multimodel",
+                Some("http://127.0.0.1:11436")
+            ),
             vec![
                 "mode",
                 "--set",
@@ -3063,7 +3027,16 @@ mod tests {
         // LEAVE-ALONE half: the remote-control leg strips the base URL; a
         // `--base-url` here would be an argument nothing reads.
         let v = mode_set_argv("/p/settings.json", "remote-control", None);
-        assert_eq!(v, vec!["mode", "--set", "remote-control", "--path", "/p/settings.json"]);
+        assert_eq!(
+            v,
+            vec![
+                "mode",
+                "--set",
+                "remote-control",
+                "--path",
+                "/p/settings.json"
+            ]
+        );
         assert!(!v.iter().any(|a| a == "--base-url"));
     }
 
@@ -3073,9 +3046,17 @@ mod tests {
         // has a parameter for it, and no argument looks like one.
         for v in [
             mode_get_argv("/p/settings.json"),
-            mode_set_argv("/p/settings.json", "multimodel", Some("http://127.0.0.1:11436")),
+            mode_set_argv(
+                "/p/settings.json",
+                "multimodel",
+                Some("http://127.0.0.1:11436"),
+            ),
         ] {
-            assert!(!v.iter().any(|a| a.contains("token") || a.contains("TOKEN")), "{:?}", v);
+            assert!(
+                !v.iter().any(|a| a.contains("token") || a.contains("TOKEN")),
+                "{:?}",
+                v
+            );
         }
     }
 
@@ -3095,7 +3076,9 @@ mod tests {
         // subcommand with a usage message on STDERR and no JSON, which the
         // bridge would report as "did not return JSON" — a drift that reads
         // like a broken interpreter.
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
         let py = std::fs::read_to_string(repo_root.join("vco_lib").join("vscode_settings.py"))
             .expect("vco_lib/vscode_settings.py readable");
         assert!(py.contains("\"clear-default\""));
@@ -3106,7 +3089,9 @@ mod tests {
         // (C)-tier mirror of `vco_lib/vscode_settings.py::MODES`; the CLI
         // rejects anything else via argparse `choices`, so drift here is a
         // refusal rather than a silent write — but it is still drift.
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
         let py = std::fs::read_to_string(repo_root.join("vco_lib").join("vscode_settings.py"))
             .expect("vco_lib/vscode_settings.py readable");
         for word in PANEL_MODES {
@@ -3237,7 +3222,9 @@ mod tests {
         // Read from the Python, not re-typed: a deadline shorter than the
         // budget kills a proof that was about to answer, and the launcher
         // then reports "could not run" for a gateway being proved.
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
         let py = std::fs::read_to_string(repo_root.join("vco_lib").join("vscode_settings.py"))
             .expect("vco_lib/vscode_settings.py readable");
         let value_of = |name: &str| -> f64 {
@@ -3247,8 +3234,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} not found", name));
             line.split('=').nth(1).unwrap().trim().parse().unwrap()
         };
-        let worst_case =
-            value_of("DOGFOOD_TOTAL_BUDGET_S") + value_of("DOGFOOD_CALL_TIMEOUT_S");
+        let worst_case = value_of("DOGFOOD_TOTAL_BUDGET_S") + value_of("DOGFOOD_CALL_TIMEOUT_S");
         assert!(
             (DOGFOOD_TIMEOUT.as_secs() as f64) > worst_case,
             "DOGFOOD_TIMEOUT ({}s) must exceed the proof's own worst case ({}s)",

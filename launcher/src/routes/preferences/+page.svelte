@@ -22,9 +22,10 @@
     APP_STATE_KEY_OPENAI_EMBEDDINGS_CONSENT,
     APP_STATE_KEY_ACTIVE_EMBEDDING,
     APP_STATE_KEY_GATEWAY_API_KEY_FALLBACK,
-    OLLAMA_URL,
+    LOCAL_MODELS_URL,
   } from '$lib/preferences/loaders';
   import { parseSummaryTiers, type SummaryTier } from '$lib/preferences/summary_tiers';
+  import { localModelOptions, selectedModelValue, type ModelNameRow } from '$lib/preferences/local_model_options';
   import {
     kgReviewerModelHint,
     kgReviewerModelOptions,
@@ -67,6 +68,7 @@
   import UpdateOptions from '$lib/preferences/UpdateOptions.svelte';
   import ChatModelContext from '$lib/preferences/ChatModelContext.svelte';
   import ClaudeAccounts from '$lib/preferences/ClaudeAccounts.svelte';
+  import ProviderKeys from '$lib/preferences/ProviderKeys.svelte';
   import WeaviateUntracked from '$lib/preferences/WeaviateUntracked.svelte';
   import RetrievalTuningPanel from '$lib/components/RetrievalTuningPanel.svelte';
   import StorageSettingsCard from '$lib/components/StorageSettingsCard.svelte';
@@ -74,6 +76,8 @@
   import CoreModuleSettingsPanel from '$lib/components/CoreModuleSettingsPanel.svelte';
   // Every Preferences style rule (shared with the section components).
   import '$lib/preferences/prefs.css';
+  import VolumeLocationList from '$lib/preferences/VolumeLocationList.svelte';
+  import type { VolumeWithSize } from '$lib/volume-roles';
   import PrefsHelp from '$lib/preferences/PrefsHelp.svelte';
   import ModelProvidersCard from '$lib/components/ModelProvidersCard.svelte';
   import SubscriptionUsageCard from '$lib/components/SubscriptionUsageCard.svelte';
@@ -93,6 +97,17 @@
     resolveServicesWatcher,
     servicesWatcherHint,
   } from '$lib/services-watcher';
+  // v0.2.111 (PN-6): the network-exposure switch (`network.bind_host`).
+  import {
+    bindHostValue,
+    networkBindHostHint,
+    networkBindHostSwitchDisabled,
+    networkBindHostWarning,
+    resolveBindAll,
+    unreadableNetworkBindHost,
+    type NetworkBindHostState,
+    type NetworkBindHostUnreadable,
+  } from '$lib/network-bind-host';
   import {
     resolveModuleUpdateAutoCheck,
     moduleUpdateAutoCheckHint,
@@ -105,7 +120,9 @@
     ModelChoice,
     DefaultEmbeddingModels,
   } from '$lib/types/embedding-catalog';
-  import type { TelemetryStatus, ConsentFlags } from '$lib/types/project-state';
+  import type { TelemetryStatus, ConsentFlags, TelemetryMaster } from '$lib/types/project-state';
+  import TelemetryMasterSwitch from '$lib/preferences/TelemetryMasterSwitch.svelte';
+  import { RL_UPLOAD_CONTENTS } from '$lib/telemetry-master';
 
   // ── Window behaviour (v0.2.91 WP-F2, user decisions #2 / #3) ────────
   //
@@ -136,7 +153,7 @@
     {
       key: 'tray_close_to_tray',
       label: 'Close button reduces to tray (doesn\'t exit)',
-      hint: 'Default. The launcher keeps running so Weaviate, Ollama and the hub stay available to your other tools. Quit for real from the tray icon: right-click → Quit.',
+      hint: 'Default. The launcher keeps running so Weaviate, local models and the hub stay available to your other tools. Quit for real from the tray icon: right-click → Quit.',
       consumer: 'APP_STATE_CLOSE_TO_TRAY',
     },
     {
@@ -990,7 +1007,9 @@
   //      RL_LOCAL_LOGGING_DISABLED=true to <project>/.claude/env when
   //      OFF. Default ON (telemetry-on-by-default for free tier).
   //   2. "Upload anonymized data" toggle → telemetry_set_consent
-  //      flips ConsentFlags.rl_data.
+  //      flips ConsentFlags.rl_data. Beside it (v0.2.111) the telemetry
+  //      master switch (TelemetryMasterSwitch → telemetry_set_master), which
+  //      must also be on for anything to be uploaded.
   //   3. "Clear local cache" button → telemetry_clear_rl_local_cache.
   // All three carry mouseover tooltips explaining the data flow.
   // (RL_LOCAL_OFF_KEY is imported from `$lib/preferences/loaders` — one home
@@ -1019,6 +1038,13 @@
   let rlUploadConsent = $state(false);
   let rlUploadSaving = $state(false);
   let rlConsentFlags = $state<ConsentFlags | null>(null);
+  // v0.2.111: the telemetry master switch (VCT_TELEMETRY in the orchestrator's
+  // .env), loaded with the consent; both surfaces bind it, so they agree.
+  let telemetryMaster = $state<TelemetryMaster | null>(null);
+  let telemetryMasterError = $state<string | null>(null);
+  // The shell variable that turns telemetry off although the .env turns it
+  // on (the upload hook's status; the launcher cannot see a shell's env).
+  let telemetryEnvironmentOff = $state<string | null>(null);
   // Clear-cache button state.
   let rlCacheClearing = $state(false);
 
@@ -1043,6 +1069,9 @@
       if (status) {
         rlConsentFlags = status.consent;
         rlUploadConsent = !!status.consent.rl_data;
+        telemetryMaster = status.master;
+        telemetryMasterError = status.master_error;
+        telemetryEnvironmentOff = status.environment_off;
       }
     } catch (e) {
       console.debug('loadRlUploadConsent failed', e);
@@ -1193,9 +1222,11 @@
       rlConsentFlags = updated;
       rlUploadConsent = !!updated.rl_data;
       toast.success(
-        next
-          ? 'Upload consent granted — anonymized retrieval data will be uploaded'
-          : 'Upload consent withdrawn — uploads stopped, local data unchanged',
+        !next
+          ? 'Upload consent withdrawn — uploads stopped, queued uploads discarded, local data unchanged'
+          : telemetryMaster?.on
+            ? 'Upload consent granted — retrieval data is uploaded after each Claude reply'
+            : 'Upload consent granted — nothing is uploaded until Telemetry (the master switch) is on',
       );
     } catch (e) {
       toast.error(e);
@@ -1206,9 +1237,10 @@
 
   async function clearRlLocalCache() {
     if (!confirm(
-      'Delete ALL local retrieval data logs in ~/.claude/retrieval_rl_data/?\n\n' +
-      'This wipes the machine-wide training corpus (rl_events*.jsonl files).\n' +
-      'The .v1.bak archives are preserved. This action cannot be undone.',
+      'Delete the local retrieval data logs in ~/.vct/retrieval_rl_data/?\n\n' +
+      'This deletes the rl_events*.jsonl files there. The .v1.bak archives, the\n' +
+      'launcher database and the older corpus under ~/.claude/retrieval_rl_data/\n' +
+      'are kept. This action cannot be undone.',
     )) {
       return;
     }
@@ -1236,9 +1268,10 @@
   //   - `kg_summary_openai_model` (string) — which OpenAI model to use
   //   - `kg_summary_backend_override` (string, optional) — pin a tier
   //
-  // v0.2.23 F3: also `kg_summary_ollama_model` (string) — when the
-  // override is `ollama` (or auto-detect picks Ollama), this names the
-  // local model. Populated from `http://localhost:11435/api/tags`.
+  // v0.2.23 F3: also `kg_summary_local_model` (string; `kg_summary_ollama_model`
+  // before migration 055, v0.2.111) — when the
+  // override is `ollama` (the local tier — or auto-detect picks it), this
+  // names the local model. Populated from the local model server's `/v1/models`.
   //
   // The OpenAI consent gate is shared with the F4 Code Graph Embeddings
   // section below — one consent decision unlocks both surfaces.
@@ -1255,7 +1288,7 @@
   const KG_SUMMARY_DEFAULT_MODEL = 'gpt-4o-mini';
 
   // v0.2.103: 'zai' / 'qwen' — the cloud vendor tiers the summary ladder
-  // tries between the CLI and local Ollama. Same names as the Python
+  // tries between the CLI and the local models. Same names as the Python
   // VALID_BACKENDS (templates/scripts/summary_backends.py).
   type KgSummaryOverride = '' | 'cli' | 'zai' | 'qwen' | 'ollama' | 'openai' | 'skip';
 
@@ -1283,31 +1316,38 @@
   let kgSummaryOverride = $state<KgSummaryOverride>('');
   let kgSummaryOllamaModel = $state<string>('');
   // v0.2.102 W5-D: the local tier models (from the ONE tier table, via
-  // `get_summary_model_info`) — named by the "No Ollama models" hint.
+  // `get_summary_model_info`) — named by the "No models on the local model
+  // server" hint.
   let summaryTiers = $state<SummaryTier[]>([]);
   let kgSummaryLoading = $state(false);
   // v0.2.106: the Local summary model row mounts only once this lazy section
-  // has loaded — its status probe (Ollama tags + a container inspect) must
-  // not run at page mount.
+  // has loaded — its status probe (the local model server's `/v1/models` + a
+  // container inspect) must not run at page mount.
   let kgSummaryLoadedOnce = $state(false);
   let kgSummarySaving = $state(false);
   let kgSummaryError = $state<string | null>(null);
   let kgSummarySaved = $state(false);
 
-  // Locally-installed Ollama models, fetched once per page load from
-  // http://localhost:11435/api/tags. Soft-fail: an empty list means
-  // Ollama isn't running or has no models pulled; the dropdown then
+  // The local model server's models, fetched once per page load from its
+  // `/v1/models` at the service's resolved URL. Soft-fail: an empty list means
+  // the local model server isn't running or has no models; the dropdown then
   // shows a hint instead of options.
   let ollamaModels = $state<string[]>([]);
+  /** VCO's model table (id ↔ served name): the pickers list served names and
+   *  save VCO ids (`$lib/preferences/local_model_options`). */
+  let localModelRegistry = $state<ModelNameRow[]>([]);
   let ollamaModelsLoading = $state(false);
   let ollamaModelsError = $state<string | null>(null);
+  /** The URL the last probe asked — the service's resolved endpoint; the
+   *  compiled default until the first probe returns. */
+  let localModelsUrl = $state<string>(LOCAL_MODELS_URL);
 
-  // The Ollama URL (11435, not 11434 — see CLAUDE.md "Default ports") and
-  // the probe itself live in `PREF_LOADERS.ollamaModels` (lazy: slow when
-  // Ollama is down).
+  // The URL resolution (the `local_models` service row, else 11435 — see
+  // CLAUDE.md "Default ports") and the probe itself live in
+  // `PREF_LOADERS.ollamaModels` (lazy: slow when the server is down).
 
   /**
-   * Fetch the list of locally-installed Ollama models. Returns just
+   * Fetch the list of models the local model server holds. Returns just
    * the model names (e.g. `["qwen3.5:9b", "gemma4:e4b", "qwen3-embedding:0.6b"]`).
    * Shared between F3 (KG Summaries) and F4 (Code Graph Embeddings): both
    * sections name the one registry key `ollamaModels`, which the registry
@@ -1318,9 +1358,12 @@
     ollamaModelsLoading = true;
     ollamaModelsError = null;
     try {
-      ollamaModels = await PREF_LOADERS.ollamaModels.load();
+      const list = await PREF_LOADERS.ollamaModels.load();
+      localModelsUrl = list.url;
+      ollamaModels = list.models;
+      localModelRegistry = list.registry;
     } catch (e) {
-      // Soft-fail — Ollama not running or unreachable. The UI shows a
+      // Soft-fail — the local model server not running or unreachable. The UI shows a
       // hint and the dropdowns become disabled.
       ollamaModelsError = String(e);
       ollamaModels = [];
@@ -1505,7 +1548,8 @@
   //     "" | "auto" | "codesage" | "qwen3" | "jina" | "openai" | "ollama"
   //   - `code_embed_openai_model` (string) — OpenAI embedding model id
   //     when the override is `openai`. Defaults to text-embedding-3-small.
-  //   - `code_embed_ollama_model` (string) — Ollama model name when the
+  //   - `code_embed_local_model` (string; `code_embed_ollama_model` before
+  //     migration 055) — local model name when the
   //     override is `ollama`. Default empty (no auto-pick — user picks
   //     from the dropdown).
   //
@@ -1906,6 +1950,54 @@
     }
   }
 
+  // v0.2.111 (PN-6, owner ruling 2026-12-16): "Allow other devices on my
+  // network to reach VCO's services" — the GUI switch for the
+  // `network.bind_host` app_state row. Off = loopback (the default); on =
+  // every interface. install.py reads the row into `VCT_BIND_HOST`, so it
+  // takes effect at the next update — nothing is restarted here, and this
+  // page never reads the running services: what it shows is the STORED value.
+  // `null` = not read yet; an unreadable row is its own state — never "off",
+  // and nothing is written over it.
+  let networkBindHost = $state<NetworkBindHostState | NetworkBindHostUnreadable | null>(null);
+  let networkBindHostBusy = $state(false);
+  let networkBindHostError = $state<string | null>(null);
+  let networkBindAll = $derived(resolveBindAll(networkBindHost));
+  let networkBindHostDisabled = $derived(
+    networkBindHostBusy || networkBindHostSwitchDisabled(networkBindHost),
+  );
+
+  async function loadNetworkBindHost() {
+    try {
+      networkBindHost = await PREF_LOADERS.networkBindHost.load();
+    } catch (e) {
+      // Not the shipped default: a failed read means the stored value is
+      // unknown (a broken launcher.db must not be shown as "Off").
+      networkBindHost = unreadableNetworkBindHost(e instanceof Error ? e.message : String(e));
+      console.warn('get_network_bind_host failed', e);
+    }
+  }
+
+  async function toggleNetworkBindHost(event: Event) {
+    const target = event.currentTarget as HTMLInputElement;
+    const enable = target.checked;
+    // The checkbox is disabled while the stored value is unknown; the guard
+    // here keeps that true for the handler itself.
+    if (networkBindHostSwitchDisabled(networkBindHost)) {
+      target.checked = networkBindAll;
+      return;
+    }
+    networkBindHostBusy = true;
+    networkBindHostError = null;
+    try {
+      networkBindHost = await invoke('set_network_bind_host', { value: bindHostValue(enable) });
+    } catch (e) {
+      networkBindHostError = e instanceof Error ? e.message : String(e);
+      target.checked = networkBindAll;
+    } finally {
+      networkBindHostBusy = false;
+    }
+  }
+
   // ── Module updates: the 24 h automatic check (v0.2.100) ───────────────
   // Opt-out for `spawn_module_update_check_loop`. The shipped default is ON;
   // the switch renders that default while the read is in flight or fails.
@@ -1969,7 +2061,7 @@
   }
 
   // ── Shared services live status (v0.2.23 F2 wave 2b, relocated) ───────
-  // Read-only probe of the per-machine Weaviate / Ollama / code_embed
+  // Read-only probe of the per-machine Weaviate / local models / code_embed
   // instances every orchestrator install reuses (per-install isolation
   // happens via KG_COLLECTION namespacing, not separate containers).
   interface ServicesStatus {
@@ -2162,19 +2254,14 @@
   // verifies health, removes legacy volumes. Phase progress streams via
   // `volumes://migrate-progress` events from the Rust side (see
   // commands/storage_ux.rs::MigratePhase).
-  interface VolumeWithSize {
-    name: string;
-    mountpoint: string;
-    size_bytes: number | null;
-    size_human: string | null;
-    role: string;
-  }
   interface VolumesConfig {
     volumes_path: string;
     mode: string;
     legacy_mapping: { volume_name: string; mountpoint: string; role: string }[];
     total_size_human: string | null;
     volumes: VolumeWithSize[];
+    /** v0.2.111: why the local model files could not be located. */
+    local_models_error?: string | null;
   }
   interface MigrationPlan {
     from_mode: string;
@@ -2383,6 +2470,7 @@
     sessionAutostart: loadSessionAutostart,
     engineAutostart: loadEngineAutostart,
     servicesWatcher: loadServicesWatcher,
+    networkBindHost: loadNetworkBindHost,
     moduleUpdateAutoCheck: loadModuleUpdateAutoCheck,
     services: refreshServices,
     activeEmbedding: loadActiveEmbedding,
@@ -2906,20 +2994,21 @@
         <h2 class="pr-section-title" id="pr-privacy-title">Privacy</h2>
         <p class="pr-plain">What VCO may send off this computer, and which version is installed.</p>
 
+        <TelemetryMasterSwitch bind:master={telemetryMaster} masterError={telemetryMasterError} environmentOff={telemetryEnvironmentOff} uploadOn={rlUploadConsent}>
         <div class="pr-rl-row">
           <label class="pr-rl-toggle"
-                 title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+                 title="When ON (consent.rl_data), each knowledge-graph search's retrieval event and each answer's citation event are queued in ~/.vibecoded/telemetry.db and uploaded to VCO's telemetry server after each Claude reply — only while the Telemetry master switch above is also on. Code searches are never queued. When OFF (default), nothing is queued and everything still queued is discarded at once, not sent; turning it ON again never sends events queued before.">
             <input type="checkbox" data-testid="privacy-telemetry-consent" checked={rlUploadConsent}
               disabled={rlUploadSaving}
               onchange={() => void toggleRlUploadConsent()} />
-            <strong>Upload anonymized retrieval data to improve the global model</strong>
+            <strong>Upload retrieval data to improve the global model</strong>
             <small>
-              OFF (default): no upload. ON: events also publish to
-              <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-              <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+              OFF (default): no upload. ON, while Telemetry (above) is also on:
+              {RL_UPLOAD_CONTENTS}
             </small>
           </label>
         </div>
+        </TelemetryMasterSwitch>
 
         <div class="pr-about-card">
           <div class="pr-about-row">
@@ -2936,6 +3025,9 @@
         <h2 class="pr-section-title">Other AI providers</h2>
         <p class="pr-plain">Use models from other companies inside Claude Code. Each one needs your own subscription and key; if you don't have one, leave it off.</p>
         <ModelProvidersCard />
+        <!-- v0.2.111: which key each provider uses, and whether its other
+             keys stand in when that one is refused. -->
+        <ProviderKeys />
       </section>
         {:else if id === 'embedding-profile'}
         <!-- v0.2.23 F2 wave 2b: Embedding profile (global). Relocated from
@@ -3088,7 +3180,7 @@
              selection for `templates/scripts/generate-kg-summary.py`. The
              script reads these app_state keys directly via stdlib sqlite3
              so changes take effect on the next summary generation without
-             restarting anything. F3 adds the local Ollama dropdown next
+             restarting anything. F3 adds the local-model dropdown next
              to the existing OpenAI model picker. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['kgSummary', 'ollamaModels', 'openAi'] }} aria-labelledby="pr-kgsum-title">
           <h2 class="pr-section-title" id="pr-kgsum-title">KG Summaries</h2>
@@ -3111,7 +3203,7 @@
             <p class="pr-hint">Loading…</p>
           {:else}
             <!-- Force-override radio. Lets the user pin a specific backend
-                 when auto-detect picks the wrong one (e.g. prefer Ollama
+                 when auto-detect picks the wrong one (e.g. prefer local models
                  even when the claude CLI is on PATH). -->
             <div class="pr-kgsum-block">
               <p class="pr-kgsum-block-label">Backend</p>
@@ -3124,7 +3216,7 @@
                   onchange={() => void saveKgSummaryOverride('')}
                   disabled={kgSummarySaving}
                 />
-                <span>Auto (claude CLI &gt; cloud vendor &gt; local Ollama &gt; OpenAI w/ consent)</span>
+                <span>Auto (claude CLI &gt; cloud vendor &gt; local models &gt; OpenAI w/ consent)</span>
               </label>
               <label class="pr-kgsum-radio">
                 <input
@@ -3168,7 +3260,7 @@
                   onchange={() => void saveKgSummaryOverride('ollama')}
                   disabled={kgSummarySaving}
                 />
-                <span>Local Ollama (no cost)</span>
+                <span>Local models (no cost)</span>
               </label>
               <label class="pr-kgsum-radio">
                 <input
@@ -3221,7 +3313,7 @@
                   Heads-up: each summary or embedding triggers an API call
                   against the model picked below. Cost is small per call
                   (≈$0.0001 with gpt-4o-mini, ≈$0.005 with gpt-4o) but adds
-                  up across a large KG. Switch to Claude CLI or Local Ollama any
+                  up across a large KG. Switch to Claude CLI or Local models any
                   time to stop the spend. OpenAI <em>embeddings</em> have their own
                   toggle under <strong>OpenAI API key</strong>.
                 </p>
@@ -3252,37 +3344,38 @@
               </div>
             {/if}
 
-            <!-- F3: local Ollama model picker. Reads ollamaModels populated
+            <!-- F3: local-model picker. Reads ollamaModels populated
                  by `fetchOllamaModels` when this section (or Code Graph
                  Embeddings) first scrolls into view (registry key
-                 `ollamaModels`, lazy — the probe is slow when Ollama is down). Stays visible (even when
+                 `ollamaModels`, lazy — the probe is slow when the server is down). Stays visible (even when
                  the override isn't "ollama") so the user can pre-select a
                  model before switching the override — same UX shape as the
                  OpenAI model picker. -->
             <div class="pr-kgsum-block">
               <label for="pr-kgsum-ollama-model" class="pr-kgsum-label">
-                Local Ollama model
+                Local model
               </label>
               {#if ollamaModelsLoading}
-                <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
+                <p class="pr-hint">Probing the local model server at {localModelsUrl}…</p>
               {:else if ollamaModelsError}
                 <p class="pr-hint pr-kgsum-warn">
-                  Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
-                  Start the Ollama container from the Services page, then
+                  Couldn't reach the local model server at <code>{localModelsUrl}</code> ({ollamaModelsError}).
+                  Start the local models container from the Services page, then
                   <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                 </p>
               {:else if ollamaModels.length === 0}
                 <p class="pr-hint pr-kgsum-warn">
-                  No Ollama models installed. Pull the model for this machine's tier{#if summaryTiers.length}:
-                  {#each summaryTiers as tier, i}{i > 0 ? (i === summaryTiers.length - 1 ? ' or ' : ', ') : ' '}<code>ollama pull {tier.model}</code> ({tier.when}){/each}{/if}
-                  (re-running the orchestrator update pulls it for you), then
+                  No models on the local model server. The model for this machine's tier{#if summaryTiers.length}
+                  ({#each summaryTiers as tier, i}{i > 0 ? (i === summaryTiers.length - 1 ? ' or ' : ', ') : ''}<code>{tier.model}</code> {tier.when}{/each}){/if}
+                  is placed by re-running the orchestrator update, or by
+                  <code>python -m vco_lib.embedding_pull_plan ensure</code> in the orchestrator folder; then
                   <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                 </p>
               {:else}
                 <select
                   id="pr-kgsum-ollama-model"
                   class="pr-kgsum-select"
-                  value={kgSummaryOllamaModel}
+                  value={selectedModelValue(kgSummaryOllamaModel, localModelRegistry)}
                   onchange={(e) => {
                     const t = e.currentTarget as HTMLSelectElement;
                     void saveKgSummaryOllamaModel(t.value);
@@ -3290,8 +3383,8 @@
                   disabled={kgSummarySaving}
                 >
                   <option value="">— Auto-select —</option>
-                  {#each ollamaModels as name}
-                    <option value={name}>{name}</option>
+                  {#each localModelOptions(ollamaModels, localModelRegistry, kgSummaryOllamaModel) as opt (opt.value)}
+                    <option value={opt.value}>{opt.label}</option>
                   {/each}
                 </select>
               {/if}
@@ -3372,7 +3465,7 @@
         </section>
         {:else if id === 'code-embeddings'}
         <!-- v0.2.23 F4 (2026-05-21): Code Graph Embeddings. Mirrors the
-             KG-Summaries pattern above — same radio + consent + Ollama
+             KG-Summaries pattern above — same radio + consent + local-model
              dropdown layout, different app_state keys. Read-only "detected"
              row reflects `default_code_embedding` (set by install.py during
              hardware selection). -->
@@ -3512,7 +3605,7 @@
                   onchange={() => void saveCodeEmbedOverride('ollama')}
                   disabled={codeEmbedSaving}
                 />
-                <span>Other Ollama model (pick below)</span>
+                <span>Other local model (pick below)</span>
               </label>
             </div>
 
@@ -3541,25 +3634,25 @@
             {#if codeEmbedOverride === 'ollama'}
               <div class="pr-kgsum-block">
                 <label for="pr-codeembed-ollama-model" class="pr-kgsum-label">
-                  Ollama model
+                  Local model
                 </label>
                 {#if ollamaModelsLoading}
-                  <p class="pr-hint">Probing Ollama at {OLLAMA_URL}…</p>
+                  <p class="pr-hint">Probing the local model server at {localModelsUrl}…</p>
                 {:else if ollamaModelsError}
                   <p class="pr-hint pr-kgsum-warn">
-                    Couldn't reach Ollama at <code>{OLLAMA_URL}</code> ({ollamaModelsError}).
+                    Couldn't reach the local model server at <code>{localModelsUrl}</code> ({ollamaModelsError}).
                     <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                   </p>
                 {:else if ollamaModels.length === 0}
                   <p class="pr-hint pr-kgsum-warn">
-                    No Ollama models installed.
+                    No models on the local model server.
                     <button class="pr-link-btn" onclick={() => void fetchOllamaModels()}>retry</button>.
                   </p>
                 {:else}
                   <select
                     id="pr-codeembed-ollama-model"
                     class="pr-kgsum-select"
-                    value={codeEmbedOllamaModel}
+                    value={selectedModelValue(codeEmbedOllamaModel, localModelRegistry)}
                     onchange={(e) => {
                       const t = e.currentTarget as HTMLSelectElement;
                       void saveCodeEmbedOllamaModel(t.value);
@@ -3567,8 +3660,8 @@
                     disabled={codeEmbedSaving}
                   >
                     <option value="">— Select model —</option>
-                    {#each ollamaModels as name}
-                      <option value={name}>{name}</option>
+                    {#each localModelOptions(ollamaModels, localModelRegistry, codeEmbedOllamaModel) as opt (opt.value)}
+                      <option value={opt.value}>{opt.label}</option>
                     {/each}
                   </select>
                 {/if}
@@ -3628,11 +3721,11 @@
           <h2 class="pr-section-title" id="pr-rl-data-title">Local data collection</h2>
           <p class="pr-plain">What VCO records on this computer about searches, to rank results better.</p>
           <p class="pr-onboarding-hint">
-            The orchestrator collects retrieval-time embedding data for the optional
-            RL reranker (a paid module that learns to surface the nodes you actually
-            cite). On the free tier this data is collected <strong>locally only</strong>,
-            so if you later upgrade to Pro the model can be trained on your history.
-            Nothing leaves your machine unless you also opt in to uploads (separate toggle).
+            The orchestrator collects retrieval-time embedding data for the RL
+            reranker (bundled with VCO and free; it learns to surface the nodes you
+            actually cite). The data is collected <strong>locally only</strong>, so the
+            reranker can be trained on your own history. Nothing leaves your machine
+            unless you also opt in to uploads (separate toggle).
           </p>
           <p class="pr-onboarding-hint">
             <strong>What is collected</strong>: KG search queries, the embeddings used
@@ -3644,13 +3737,13 @@
 
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="When ON, the orchestrator appends every KG retrieval event to ~/.claude/retrieval_rl_data/rl_events.jsonl on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
+                   title="When ON, the orchestrator records every KG retrieval event in the launcher database (launcher.db) on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
               <input type="checkbox" checked={!rlLocalLoggingDisabled}
                 disabled={rlLocalLoggingSaving || !$selectedProject}
                 onchange={() => void toggleRlLocalLogging()} />
               <strong>Collect retrieval data locally</strong>
               <small>
-                ON (default): events appended to <code>~/.claude/retrieval_rl_data/</code>.
+                ON (default): events recorded in the launcher database on this machine.
                 OFF: writes <code>RL_LOCAL_LOGGING_DISABLED=true</code> to
                 <code>.claude/env</code> for this project.
               </small>
@@ -3677,46 +3770,48 @@
 
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="GLOBAL performance switch (all projects). When ON (default), the paid RL reranker trains live on every answer — the monitor embeds Claude's answer and computes citations to feed the online /rl_update RPC. When OFF, disables that LIVE per-answer training globally; the rerank still works and no online citation/answer-embedding is computed. Sets RL_ONLINE_TRAINING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
+                   title="GLOBAL performance switch (all projects). When ON (default), the RL reranker trains live on every answer — the monitor embeds Claude's answer and computes citations to feed the online /rl_update RPC. When OFF, disables that LIVE per-answer training globally; the rerank still works and no online citation/answer-embedding is computed. Sets RL_ONLINE_TRAINING_DISABLED_GLOBAL=true in app_state, projected into every project's env.">
               <input type="checkbox" checked={!rlOnlineTrainingGlobalDisabled}
                 disabled={rlOnlineTrainingGlobalSaving}
                 onchange={() => void toggleRlOnlineTrainingGlobal()} />
               <strong>Enable online RL training (live per-answer signal) — GLOBAL</strong>
               <small>
-                ON (default): live per-answer RL training active (Pro tier).
+                ON (default): live per-answer RL training active.
                 OFF: disables the live <code>/rl_update</code> answer-embedding +
                 citation RPC globally; rerank still works.
               </small>
             </label>
           </div>
 
+          <TelemetryMasterSwitch bind:master={telemetryMaster} masterError={telemetryMasterError} environmentOff={telemetryEnvironmentOff} uploadOn={rlUploadConsent}>
           <div class="pr-rl-row">
             <label class="pr-rl-toggle"
-                   title="When ON, locally-collected events are also published (anonymized) to the central training queue and uploaded under the upload-consent telemetry flag (consent.rl_data). When OFF (default), nothing leaves your machine.">
+                   title="When ON (consent.rl_data), each knowledge-graph search's retrieval event and each answer's citation event are queued in ~/.vibecoded/telemetry.db and uploaded to VCO's telemetry server after each Claude reply — only while the Telemetry master switch above is also on. Code searches are never queued. When OFF (default), nothing is queued and everything still queued is discarded at once, not sent; turning it ON again never sends events queued before.">
               <input type="checkbox" checked={rlUploadConsent}
                 disabled={rlUploadSaving}
                 onchange={() => void toggleRlUploadConsent()} />
-              <strong>Upload anonymized retrieval data to improve the global model</strong>
+              <strong>Upload retrieval data to improve the global model</strong>
               <small>
-                OFF (default): no upload. ON: events also publish to
-                <code>~/.vibecoded/telemetry.db</code> and ship to the hub under
-                <code>consent.rl_data</code>. Query text is omitted from the upload payload.
+                OFF (default): no upload. ON, while Telemetry (above) is also on:
+                {RL_UPLOAD_CONTENTS}
               </small>
             </label>
           </div>
+          </TelemetryMasterSwitch>
 
           <div class="pr-rl-row">
             <button
               class="pr-btn pr-btn-danger"
-              title="Deletes every rl_events*.jsonl file under ~/.claude/retrieval_rl_data/. The .v1.bak archives are preserved. This action cannot be undone."
+              title="Deletes every rl_events*.jsonl file under ~/.vct/retrieval_rl_data/. The .v1.bak archives, the launcher database and the older corpus under ~/.claude/retrieval_rl_data/ are kept. This action cannot be undone."
               onclick={() => void clearRlLocalCache()}
               disabled={rlCacheClearing}
             >
               {rlCacheClearing ? 'Clearing…' : 'Clear local cache'}
             </button>
             <span class="pr-rl-hint">
-              Wipes the machine-wide <code>rl_events*.jsonl</code> training corpus.
-              Per-project <code>.claude/rl-data/</code> directories are untouched.
+              Wipes the local <code>rl_events*.jsonl</code> logs in
+              <code>~/.vct/retrieval_rl_data/</code>. The launcher database, the older
+              corpus and per-project <code>.claude/rl-data/</code> directories are untouched.
             </span>
           </div>
         </section>
@@ -3788,17 +3883,21 @@
           <ClaudeAccounts />
         </section>
         {:else if id === 'ollama-unloading'}
-        <!-- v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model
-             loaded after VCO last used it. Machine-wide, app_state
-             `ollama.idle_unload`, applied by the hub (it owns unloading); the
-             component carries the field, its help text and the override note. -->
+        <!-- v0.2.106 (owner ruling 2026-11-11): how long the local model server
+             keeps a model loaded after VCO last used it. Machine-wide, app_state
+             `local_models.idle_unload`, applied by the hub (it owns unloading).
+             v0.2.111: the Keep loaded list (`local_models.keep_loaded`) is in
+             the same component; the component carries the fields and their
+             help text. -->
         <section class="pr-section" aria-labelledby="pr-ollama-idle-title">
-          <h2 class="pr-section-title" id="pr-ollama-idle-title">Ollama model unloading</h2>
-          <p class="pr-plain">How long a local model stays in memory after VCO last used it.</p>
+          <h2 class="pr-section-title" id="pr-ollama-idle-title">Local model unloading</h2>
+          <p class="pr-plain">
+            How long a local model stays in memory after VCO last used it, and which ones to keep loaded for good.
+          </p>
           <OllamaIdleUnload />
         </section>
         {:else if id === 'subscription-usage'}
-        <!-- Machine-wide usage, so it lives here rather than on Home. -->
+        <!-- Machine-wide usage. Also on Home again since 2026-12-14 (owner). -->
         <section class="pr-section">
           <SubscriptionUsageCard />
         </section>
@@ -3996,7 +4095,7 @@
               <strong>Container data location</strong>
               <span class="pr-onboarding-hint">
                 Choose named volumes (recommended) or a custom bind path for
-                Weaviate, Ollama, and code-embed data. Pre-existing volumes
+                Weaviate, local model, and code-embed data. Pre-existing volumes
                 from earlier installs can be reused in place.
               </span>
             </div>
@@ -4048,7 +4147,7 @@
           <h2 class="pr-section-title" id="pr-volumes-title">Volume location</h2>
           <p class="pr-plain">Move the data of the local services to another folder or disk.</p>
           <p class="pr-hint">
-            Where Weaviate's vector index, Ollama's models, and the
+            Where Weaviate's vector index, the local model files, and the
             code-embed cache live. Changing this safely copies all data,
             verifies new bind-mounts come up healthy, then removes the old
             volumes. On any failure the migration rolls back without
@@ -4059,17 +4158,10 @@
           {:else if volumesError}
             <p class="pr-error">Couldn't probe: {volumesError}</p>
           {:else if volumesConfig}
-            <ul class="pr-volumes-list">
-              {#each volumesConfig.volumes as v}
-                <li>
-                  <span class="pr-volumes-role">{v.role}</span>
-                  <code class="pr-volumes-mount">{v.mountpoint}</code>
-                  {#if v.size_human}
-                    <span class="pr-volumes-size">{v.size_human}</span>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
+            <VolumeLocationList
+              volumes={volumesConfig.volumes}
+              localModelsError={volumesConfig.local_models_error ?? null}
+            />
             <p class="pr-hint">
               Mode: <strong>{volumesConfig.mode}</strong>
               {#if volumesConfig.total_size_human}
@@ -4125,7 +4217,7 @@
         {:else if id === 'shared-services'}
         <!-- v0.2.23 F2 wave 2b: Shared services live status. Relocated from
              the popover. Read-only display of the per-machine Weaviate /
-             Ollama / code-embed instances every orchestrator install reuses.
+             local models / code-embed instances every orchestrator install reuses.
              Per-install isolation comes from KG_COLLECTION namespacing, not
              separate containers. -->
         <section class="pr-section" use:lazySection={{ loaders, keys: ['services'] }} aria-labelledby="pr-services-title">
@@ -4157,7 +4249,7 @@
               </li>
               <li class:on={services.ollama_url}>
                 <span class="pr-services-dot"></span>
-                <span class="pr-services-lbl">Ollama</span>
+                <span class="pr-services-lbl">Local models</span>
                 <code class="pr-services-url">
                   {services.ollama_url ?? 'http://localhost:11435 (not running)'}
                 </code>
@@ -4179,7 +4271,7 @@
              BOTH automatic restarters (the launcher's services watcher and the
              hub's infra watchdog); a Stop from the Services page pauses both
              until Start, independent of this switch. -->
-        <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher'] }} aria-labelledby="pr-services-watcher-title">
+        <section class="pr-section" use:lazySection={{ loaders, keys: ['servicesWatcher', 'networkBindHost'] }} aria-labelledby="pr-services-watcher-title">
           <h2 class="pr-section-title" id="pr-services-watcher-title">Services</h2>
           <p class="pr-plain">Restart the local services by themselves when they stop.</p>
           <div class="pr-onboarding-row">
@@ -4198,6 +4290,26 @@
               checked={servicesWatcher}
               disabled={servicesWatcherBusy}
               onchange={toggleServicesWatcher}
+            />
+          </div>
+          <!-- v0.2.111 (PN-6): the network-exposure switch. -->
+          <div class="pr-onboarding-row">
+            <div class="pr-onboarding-text">
+              <strong>Allow other devices on my network to reach VCO's services</strong>
+              <span class="pr-onboarding-hint">{networkBindHostWarning()}</span>
+              <span class="pr-onboarding-hint">
+                {networkBindHostHint(networkBindHost)}
+              </span>
+              {#if networkBindHostError}
+                <span class="pr-onboarding-hint pr-startup-error">{networkBindHostError}</span>
+              {/if}
+            </div>
+            <input
+              type="checkbox"
+              data-testid="network-bind-all"
+              checked={networkBindAll}
+              disabled={networkBindHostDisabled}
+              onchange={toggleNetworkBindHost}
             />
           </div>
           <!-- v0.2.107 (A-003): the machine's owed-work queue (read-only). -->

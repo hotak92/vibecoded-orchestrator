@@ -68,7 +68,7 @@ Slot catalog (the LOCKED v0.2.18 target):
     - codesage_embed       (2048d, CodeSage-Large-v2)
     - ollama_code_embed    (768d, llama-3.2-3b code embed — LEGACY, kept)
     - openai_embed         (1536d, text-embedding-3-small — LEGACY, kept)
-    - qwen3_embed          (1024d, qwen3-embedding:0.6b — NEW, Ollama
+    - qwen3_embed          (1024d, qwen3-embedding:0.6b — NEW, the local model server
                             CPU fallback path for code)
     - jina_embed           (768d, jina-embeddings-v2-base-code — NEW)
     - openai_code_embed    (1536d, text-embedding-3-small — NEW, separate
@@ -86,7 +86,7 @@ A future "purge legacy slots" command is explicitly OUT OF SCOPE for
 v0.2.18.
 
 All slots use `vectorizer="none"`: the MCP server / sync scripts compute
-embeddings out-of-band (Ollama, CodeEmbed service, OpenAI) and POST
+embeddings out-of-band (the local model server, CodeEmbed service, OpenAI) and POST
 pre-computed vectors. Weaviate never invokes a vectorizer module.
 """
 
@@ -287,7 +287,7 @@ CODE_NAMED_VECTORS: list[NamedVectorSlot] = [
     NamedVectorSlot("ollama_code_embed", 768),
     NamedVectorSlot("openai_embed", 1536),
     # NEW in v0.2.18.
-    NamedVectorSlot("qwen3_embed", 1024),     # Ollama CPU fallback for code
+    NamedVectorSlot("qwen3_embed", 1024),     # local model server CPU fallback for code
     NamedVectorSlot("jina_embed", 768),       # jina-embeddings-v2-base-code
     NamedVectorSlot("openai_code_embed", 1536),
 ]

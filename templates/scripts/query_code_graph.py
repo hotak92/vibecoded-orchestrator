@@ -301,7 +301,7 @@ except Exception:
 # reconstructing `Path.home() / ".claude"` inline, so `$VCT_CLAUDE_DIR` steers
 # it. Why that matters here even though this is a READ: this block runs at
 # MODULE IMPORT and, when the file exists, replaces the WEAVIATE_URL /
-# GRPC_PORT / OLLAMA_URL defaults with whatever the developer's machine has.
+# GRPC_PORT / local model server defaults with whatever the developer's machine has.
 # 11 tests across 6 files import this module, so on a box that happens to have
 # `~/.claude/workflow/config/mcp-config.json` they exercised the machine's
 # values while CI (no such file) exercised the defaults — a test that means
@@ -338,15 +338,17 @@ from vco_lib.weaviate_exact_match import names_same_path  # noqa: E402 — the O
 
 CONFIG_PATH = claude_user_dir() / "workflow" / "config" / "mcp-config.json"
 
-# v0.2.100 WP-18B: GRPC_PORT and OLLAMA_URL used to be the literals 50052 /
-# http://localhost:11435 on every branch, whatever the env said, and
-# `connect()` ignored all three values and dialled localhost:8081/50052. Each
-# knob now resolves the same way WEAVIATE_URL does: the projected env
-# (`GRPC_PORT`, `OLLAMA_URL` — written from the service_endpoints rows by
-# config_projection) -> `mcp-config.json` -> the compiled default, which is a
-# last resort only. An empty value is UNSET; a non-numeric GRPC_PORT is
-# ignored rather than crashing the import.
-_DEFAULT_OLLAMA_URL = "http://localhost:11435"
+# v0.2.100 WP-18B: GRPC_PORT and the local model server URL used to be the
+# literals 50052 / http://localhost:11435 on every branch, whatever the env
+# said, and `connect()` ignored all three values and dialled
+# localhost:8081/50052. Each knob now resolves the same way WEAVIATE_URL does:
+# the projected env (`GRPC_PORT`; `LOCAL_MODELS_URL`, else the pre-v0.2.111
+# `OLLAMA_URL` until v0.2.112 — written from the service_endpoints rows by
+# config_projection, read through the ONE reader) -> `mcp-config.json` -> the
+# compiled default, which is a last resort only. An empty value is UNSET; a
+# non-numeric GRPC_PORT is ignored rather than crashing the import.
+from vco_lib.local_model_server.endpoint import DEFAULT_URL as _DEFAULT_OLLAMA_URL  # noqa: E402 — see import discipline above
+from vco_lib.local_model_server.endpoint import stated_url as _local_models_stated_url  # noqa: E402 — see import discipline above
 
 
 def _env_str(name: str) -> str:
@@ -375,7 +377,7 @@ elif _config:
 else:
     GRPC_PORT = _wh.DEFAULT_GRPC_PORT
 OLLAMA_URL = (
-    _env_str("OLLAMA_URL")
+    _local_models_stated_url()
     or (_config.get("ollama", {}).get("url") if _config else None)
     or _DEFAULT_OLLAMA_URL
 )

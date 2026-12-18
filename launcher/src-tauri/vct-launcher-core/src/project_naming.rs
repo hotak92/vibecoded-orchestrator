@@ -52,10 +52,7 @@ pub enum CanonicalPrefixError {
     /// Sanitized result starts with a non-letter (digit or special),
     /// which Weaviate refuses for class names. Stored: the original
     /// input and the post-sanitize result so the error includes both.
-    LeadingNonLetter {
-        input: String,
-        sanitized: String,
-    },
+    LeadingNonLetter { input: String, sanitized: String },
 }
 
 impl fmt::Display for CanonicalPrefixError {
@@ -188,10 +185,7 @@ mod tests {
 
     #[test]
     fn smoke_camel_case_preserves_underscore() {
-        assert_eq!(
-            canonical_class_prefix("Camel_Case").unwrap(),
-            "Camel_Case"
-        );
+        assert_eq!(canonical_class_prefix("Camel_Case").unwrap(), "Camel_Case");
     }
 
     #[test]
@@ -222,10 +216,7 @@ mod tests {
 
     #[test]
     fn error_empty_string() {
-        assert_eq!(
-            canonical_class_prefix(""),
-            Err(CanonicalPrefixError::Empty)
-        );
+        assert_eq!(canonical_class_prefix(""), Err(CanonicalPrefixError::Empty));
     }
 
     #[test]
@@ -269,10 +260,7 @@ mod tests {
     #[test]
     fn consecutive_specials_not_collapsed() {
         // Each special char becomes its own underscore.
-        assert_eq!(
-            canonical_class_prefix("Foo--Bar").unwrap(),
-            "Foo__Bar"
-        );
+        assert_eq!(canonical_class_prefix("Foo--Bar").unwrap(), "Foo__Bar");
     }
 
     #[test]
@@ -326,10 +314,7 @@ mod tests {
         // Both implementations actually produce "Camel_Case"; this
         // test pins it so a regression to either of the two legacy
         // sanitizers (which DID drop the underscore) fails here.
-        assert_eq!(
-            canonical_class_prefix("Camel_Case").unwrap(),
-            "Camel_Case"
-        );
+        assert_eq!(canonical_class_prefix("Camel_Case").unwrap(), "Camel_Case");
     }
 
     #[test]
@@ -338,10 +323,7 @@ mod tests {
         // negated char class includes `_`), so "foo__bar" stays as
         // "Foo__bar". We do NOT collapse runs of underscores — that
         // would mask user intent (e.g. visually-grouped segments).
-        assert_eq!(
-            canonical_class_prefix("foo__bar").unwrap(),
-            "Foo__bar"
-        );
+        assert_eq!(canonical_class_prefix("foo__bar").unwrap(), "Foo__bar");
     }
 
     #[test]
@@ -367,10 +349,7 @@ mod tests {
         // Trailing underscore is a valid class-name suffix (Weaviate
         // only constrains the FIRST char). We preserve it verbatim
         // because stripping it would be a silent surprise.
-        assert_eq!(
-            canonical_class_prefix("trailing_").unwrap(),
-            "Trailing_"
-        );
+        assert_eq!(canonical_class_prefix("trailing_").unwrap(), "Trailing_");
     }
 
     #[test]
@@ -378,9 +357,6 @@ mod tests {
         // Three consecutive underscores stay as three underscores —
         // same rationale as `boundary_double_underscore_preserved`.
         // This is the strongest "no run-collapsing" pin.
-        assert_eq!(
-            canonical_class_prefix("foo___bar").unwrap(),
-            "Foo___bar"
-        );
+        assert_eq!(canonical_class_prefix("foo___bar").unwrap(), "Foo___bar");
     }
 }

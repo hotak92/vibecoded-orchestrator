@@ -300,6 +300,17 @@ def _model_selection_grid(_ctx: MaterializeContext) -> Optional[str]:
     return render_grid()
 
 
+def _secrets_guide(ctx: MaterializeContext) -> Optional[str]:
+    from vco_lib.secrets_guide import render_guide
+
+    # The paths are substituted HERE (not left as tokens in the value): the
+    # render below is one pass and never rescans a resolver's output.
+    return render_guide(
+        orchestrator_root=str(ctx.orchestrator_root),
+        venv_python=str(venv_python_path(ctx.orchestrator_root,
+                                         os_name=ctx.effective_os)))
+
+
 _BOOT_DOC = "boot unit (value from the unit spec, vco_lib/boot_service.py)"
 
 _KEYS: Tuple[Key, ...] = (
@@ -330,8 +341,8 @@ _KEYS: Tuple[Key, ...] = (
         _service_url("weaviate_url")),
     Key("WEAVIATE_GRPC_PORT", "Weaviate gRPC port from this machine's endpoint row",
         _service_url("weaviate_grpc_port")),
-    Key("OLLAMA_URL", "Ollama URL from this machine's endpoint row",
-        _service_url("ollama_url")),
+    Key("LOCAL_MODELS_URL", "Local model server URL from this machine's endpoint row",
+        _service_url("local_models_url")),
     Key("CODE_EMBED_URL", "Code-embedding service URL from this machine's endpoint row",
         _service_url("code_embed_url")),
     Key("HUB_PORT", "The vct-hub port at render time (`$VCT_HUB_PORT` → "
@@ -343,6 +354,11 @@ _KEYS: Tuple[Key, ...] = (
         "machine; refreshed automatically at launcher startup, on key changes, "
         "and at every install/update (vco_lib.model_guidance)",
         _model_selection_grid),
+    # ── secrets (vco_lib/secrets_guide.py) ─────────────────────────────────
+    Key("SECRETS_GUIDE", "The secrets section — how an agent resolves and "
+        "uses VCO secrets (two stores, which reader, injection, exit codes); "
+        "the one text both CLAUDE.md documents carry (vco_lib.secrets_guide)",
+        _secrets_guide),
     # ── boot units: declared here, valued by the spec ────────────────────
     Key("INSTALLED_AT_PATH", _BOOT_DOC),
     Key("WORKING_DIR", _BOOT_DOC, must_exist=True),
@@ -750,18 +766,22 @@ def render_document(
 _WARNED: set = set()
 
 
-def warn(label: str, result: RenderResult, *, stream=None) -> None:
-    """The stderr warning half of owner rules 1 and 2."""
+def warn(label: str, result: RenderResult, *, stream=None, recorded: bool = True) -> None:
+    """The stderr warning half of owner rules 1 and 2.
+
+    ``recorded`` says whether the caller ALSO settles these findings as
+    deferral rows; only then does the line claim "recorded in
+    UPDATE_DEFERRED.md" (a caller with no deferral folder must not)."""
     out = stream if stream is not None else sys.stderr
+    tail = " (recorded in UPDATE_DEFERRED.md)" if recorded else ""
     for u in result.unresolved:
         what = ("unknown placeholder" if u.reason == "unknown"
                 else "placeholder with no value on this machine")
         _safe_print(out, f"[vco] WARNING: {label}: line {u.line}: {what} "
-                         f"{{{{{u.name}}}}} left in place (recorded in UPDATE_DEFERRED.md)")
+                         f"{{{{{u.name}}}}} left in place{tail}")
     for m in result.missing_paths:
         _safe_print(out, f"[vco] WARNING: {label}: line {m.line}: {{{{{m.name}}}}} rendered "
-                         f"to {m.value!r}, which does not exist on this machine "
-                         f"(recorded in UPDATE_DEFERRED.md)")
+                         f"to {m.value!r}, which does not exist on this machine{tail}")
 
 
 def _safe_print(stream, msg: str) -> None:

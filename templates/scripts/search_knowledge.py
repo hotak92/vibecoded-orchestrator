@@ -36,10 +36,11 @@ from weaviate.classes.query import Filter
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
 WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
-# v0.2.18: EMBEDDING_MODEL / OLLAMA_URL are resolved by EmbeddingService at
-# search time (see `_get_or_create_embedding_service` below). v0.2.102 W6-B2:
-# this script's own OLLAMA_URL fed only the legacy direct-Ollama query leg,
-# removed with it (owner ruling 2026-10-10 — no other embedding model).
+# v0.2.18: EMBEDDING_MODEL / the local model server URL are resolved by
+# EmbeddingService at search time (see `_get_or_create_embedding_service`
+# below). v0.2.102 W6-B2: this script's own model-server URL fed only the
+# legacy direct-Ollama query leg, removed with it (owner ruling 2026-10-10 —
+# no other embedding model).
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 
 # v0.2.21 Step 18 (caller migration): resolve KG collection names via the

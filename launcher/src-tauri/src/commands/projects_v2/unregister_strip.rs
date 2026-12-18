@@ -86,7 +86,10 @@ pub(crate) fn purge_launcher_files_from_project(root: Option<&Path>, folder: &Pa
 /// BEFORE the file purge, the forgotten rows and the DB delete keeps it
 /// removable, and a retry after fixing the cause completes the unregister
 /// (every step is idempotent).
-pub(crate) fn unregister_may_continue(not_removed: &[String], warnings: &[String]) -> Result<(), String> {
+pub(crate) fn unregister_may_continue(
+    not_removed: &[String],
+    warnings: &[String],
+) -> Result<(), String> {
     if not_removed.is_empty() {
         return Ok(());
     }
@@ -150,20 +153,30 @@ pub(crate) fn write_leftovers_note(
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
         file.write_all(text.as_bytes())
     };
     let primary = folder.join(".claude").join(LEFTOVERS_NOTE_NAME);
     match append(&primary) {
         Ok(()) => Ok(primary),
         Err(first) => {
-            let fallback = fallback_dir.join("unregister-leftovers").join(format!("{}.md", project_id));
-            append(&fallback).map(|_| fallback.clone()).map_err(|second| {
-                format!(
-                    "could not write the leftovers note to {} ({}) nor to {} ({})",
-                    primary.display(), first, fallback.display(), second
-                )
-            })
+            let fallback = fallback_dir
+                .join("unregister-leftovers")
+                .join(format!("{}.md", project_id));
+            append(&fallback)
+                .map(|_| fallback.clone())
+                .map_err(|second| {
+                    format!(
+                        "could not write the leftovers note to {} ({}) nor to {} ({})",
+                        primary.display(),
+                        first,
+                        fallback.display(),
+                        second
+                    )
+                })
         }
     }
 }
@@ -207,7 +220,9 @@ pub(crate) fn unregister_purge_folder(
     report.files_purged = purged.removed;
     report.files_kept_modified = purged.kept_modified;
     report.kept_as_yours = purged.kept;
-    report.settings_entries_removed.extend(purged.settings_removed);
+    report
+        .settings_entries_removed
+        .extend(purged.settings_removed);
     report.warnings.extend(purged.warnings);
     if !not_removed.is_empty() {
         let text = leftovers_note_text(&report.project_name, &report.project_id, &not_removed);
@@ -264,14 +279,43 @@ mod tests {
     fn the_unregister_purges_once_every_proven_value_is_gone() {
         let (tmp, manifest) = folder_with_a_manifest();
         let mut report = UnregisterReport::default();
-        let strip = |_: &Path| (vec!["KG_COLLECTION".to_string()], vec!["w".to_string()], Vec::new());
-        unregister_purge_folder(tmp.path(), strip, fake_purge, &mut report, false, tmp.path()).unwrap();
+        let strip = |_: &Path| {
+            (
+                vec!["KG_COLLECTION".to_string()],
+                vec!["w".to_string()],
+                Vec::new(),
+            )
+        };
+        unregister_purge_folder(
+            tmp.path(),
+            strip,
+            fake_purge,
+            &mut report,
+            false,
+            tmp.path(),
+        )
+        .unwrap();
         assert!(!manifest.exists());
-        assert_eq!(report.files_purged, vec![".claude/.vco-manifest.json".to_string()]);
-        assert_eq!(report.files_kept_modified, vec![".claude/agents/planner.md".to_string()]);
-        assert_eq!(report.kept_as_yours, vec![".claude/backups/ — yours".to_string()]);
-        assert_eq!(report.settings_entries_removed, vec!["hooks: 2 registration(s) VCO shipped".to_string()]);
-        assert_eq!(report.keys_purged_from_env, vec!["KG_COLLECTION".to_string()]);
+        assert_eq!(
+            report.files_purged,
+            vec![".claude/.vco-manifest.json".to_string()]
+        );
+        assert_eq!(
+            report.files_kept_modified,
+            vec![".claude/agents/planner.md".to_string()]
+        );
+        assert_eq!(
+            report.kept_as_yours,
+            vec![".claude/backups/ — yours".to_string()]
+        );
+        assert_eq!(
+            report.settings_entries_removed,
+            vec!["hooks: 2 registration(s) VCO shipped".to_string()]
+        );
+        assert_eq!(
+            report.keys_purged_from_env,
+            vec!["KG_COLLECTION".to_string()]
+        );
         assert_eq!(report.warnings, vec!["w".to_string()]);
     }
 
@@ -292,7 +336,10 @@ mod tests {
                 warnings: vec!["e".into()],
             }
         );
-        assert_eq!(purge_launcher_files_from_project(None, Path::new("/nonexistent/vco-x")), FilePurge::default());
+        assert_eq!(
+            purge_launcher_files_from_project(None, Path::new("/nonexistent/vco-x")),
+            FilePurge::default()
+        );
     }
 
     /// Leave alone (review R4 F25): a proven value still on disk stops the
@@ -306,19 +353,49 @@ mod tests {
             "errors": ["could not rewrite /p/.claude/env: Permission denied"]
         });
         let not_removed = super::super::not_removed_secret_values(&reply);
-        assert_eq!(not_removed, vec!["OPENAI_API_KEY in .claude/env".to_string()]);
+        assert_eq!(
+            not_removed,
+            vec!["OPENAI_API_KEY in .claude/env".to_string()]
+        );
         let mut report = UnregisterReport::default();
         let strip = |_: &Path| {
-            (vec!["A".to_string()], vec!["could not rewrite /p/.claude/env".to_string()], not_removed)
+            (
+                vec!["A".to_string()],
+                vec!["could not rewrite /p/.claude/env".to_string()],
+                not_removed,
+            )
         };
-        let msg = unregister_purge_folder(tmp.path(), strip, fake_purge, &mut report, false, tmp.path())
-            .expect_err("a stranded proven value must stop the unregister");
+        let msg = unregister_purge_folder(
+            tmp.path(),
+            strip,
+            fake_purge,
+            &mut report,
+            false,
+            tmp.path(),
+        )
+        .expect_err("a stranded proven value must stop the unregister");
         assert!(manifest.exists(), "no file is purged before the stop");
         assert!(report.files_purged.is_empty() && report.keys_purged_from_env.is_empty());
-        assert!(msg.starts_with("Unregister stopped — the project is still registered"), "{}", msg);
-        assert!(msg.contains("OPENAI_API_KEY in .claude/env") && msg.contains("could not rewrite"), "{}", msg);
-        assert!(msg.contains("Unregister anyway — leave these values"), "the escape is named: {}", msg);
-        assert!(!tmp.path().join(".claude").join(LEFTOVERS_NOTE_NAME).exists());
+        assert!(
+            msg.starts_with("Unregister stopped — the project is still registered"),
+            "{}",
+            msg
+        );
+        assert!(
+            msg.contains("OPENAI_API_KEY in .claude/env") && msg.contains("could not rewrite"),
+            "{}",
+            msg
+        );
+        assert!(
+            msg.contains("Unregister anyway — leave these values"),
+            "the escape is named: {}",
+            msg
+        );
+        assert!(!tmp
+            .path()
+            .join(".claude")
+            .join(LEFTOVERS_NOTE_NAME)
+            .exists());
     }
 
     #[test]
@@ -334,25 +411,56 @@ mod tests {
     fn unregister_anyway_finishes_and_leaves_a_names_only_note() {
         let (tmp, manifest) = folder_with_a_manifest();
         let canary = "sk-canary-not-a-real-key-5e0d";
-        std::fs::write(tmp.path().join(".env"), format!("OPENAI_API_KEY={}\n", canary)).unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            format!("OPENAI_API_KEY={}\n", canary),
+        )
+        .unwrap();
         let mut report = UnregisterReport {
             project_id: "pid-1".into(),
             project_name: "Gamma".into(),
             ..Default::default()
         };
-        let strip = |_: &Path| (vec!["KG_COLLECTION".to_string()], vec![], vec!["OPENAI_API_KEY in .env".to_string()]);
+        let strip = |_: &Path| {
+            (
+                vec!["KG_COLLECTION".to_string()],
+                vec![],
+                vec!["OPENAI_API_KEY in .env".to_string()],
+            )
+        };
         let state = tempfile::tempdir().unwrap();
-        unregister_purge_folder(tmp.path(), strip, fake_purge, &mut report, true, state.path()).unwrap();
+        unregister_purge_folder(
+            tmp.path(),
+            strip,
+            fake_purge,
+            &mut report,
+            true,
+            state.path(),
+        )
+        .unwrap();
 
         assert!(!manifest.exists(), "the purge ran");
-        assert_eq!(report.left_in_place, vec!["OPENAI_API_KEY in .env".to_string()]);
+        assert_eq!(
+            report.left_in_place,
+            vec!["OPENAI_API_KEY in .env".to_string()]
+        );
         let note_path = tmp.path().join(".claude").join(LEFTOVERS_NOTE_NAME);
-        assert_eq!(report.leftovers_note.as_deref(), Some(note_path.display().to_string().as_str()));
+        assert_eq!(
+            report.leftovers_note.as_deref(),
+            Some(note_path.display().to_string().as_str())
+        );
         let note = std::fs::read_to_string(&note_path).unwrap();
-        assert!(note.contains("- OPENAI_API_KEY in .env") && note.contains("Gamma"), "{}", note);
+        assert!(
+            note.contains("- OPENAI_API_KEY in .env") && note.contains("Gamma"),
+            "{}",
+            note
+        );
         assert!(!note.contains(canary));
         assert!(report.warnings.iter().all(|w| !w.contains(canary)));
-        assert!(report.warnings.iter().any(|w| w.contains(&note_path.display().to_string())));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains(&note_path.display().to_string())));
     }
 
     /// The note falls back to the launcher's state dir when the project's
@@ -368,9 +476,18 @@ mod tests {
         std::fs::create_dir_all(claude.join(LEFTOVERS_NOTE_NAME)).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let state = tempfile::tempdir().unwrap();
-        let text = leftovers_note_text("Gamma", "pid-2", &["GITHUB_TOKEN in .claude/settings.json".to_string()]);
+        let text = leftovers_note_text(
+            "Gamma",
+            "pid-2",
+            &["GITHUB_TOKEN in .claude/settings.json".to_string()],
+        );
         let path = write_leftovers_note(tmp.path(), state.path(), "pid-2", &text).unwrap();
-        assert_eq!(path, state.path().join("unregister-leftovers").join("pid-2.md"));
-        assert!(std::fs::read_to_string(&path).unwrap().contains("- GITHUB_TOKEN in .claude/settings.json"));
+        assert_eq!(
+            path,
+            state.path().join("unregister-leftovers").join("pid-2.md")
+        );
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("- GITHUB_TOKEN in .claude/settings.json"));
     }
 }

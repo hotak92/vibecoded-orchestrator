@@ -1,21 +1,25 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // v0.2.106 (owner ruling 2026-11-11) — Services → Ollama models: what the
-  // hub sees loaded in Ollama, how much RAM / VRAM each takes, when the hub
-  // will unload it (or who else holds it), and "Unload now". Everything goes
-  // through the hub (`/api/v1/ollama/models`), which owns the unloading; the
-  // sentences come from `$lib/api/ollama_lifetime` (vitest-pinned).
+  // v0.2.106 (owner ruling 2026-11-11) — Services → Local models: what the
+  // hub sees loaded in the local model server, when the hub will unload it
+  // (or who else holds it), and "Unload now". v0.2.111: the Keep loaded list,
+  // the listed models that are not in memory, and the ones the server could
+  // not load. Everything goes through the hub (`/api/v1/ollama/models`), which
+  // owns the unloading; the sentences come from `$lib/api/local_models_lifetime`
+  // (vitest-pinned).
   import { onDestroy, onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import { pollWhileActive } from '$lib/window-activity';
   import {
     holderLine,
+    hubDownLine,
     humanDuration,
     loadOllamaModels,
     memoryLine,
+    notResidentKept,
     unloadOllamaModel,
     type OllamaModelsStatus,
-  } from '$lib/api/ollama_lifetime';
+  } from '$lib/api/local_models_lifetime';
 
   let status = $state<OllamaModelsStatus | null>(null);
   let error = $state<string | null>(null);
@@ -57,7 +61,7 @@
 
 <section class="ollama-card" data-testid="ollama-models-card">
   <header class="om-head">
-    <h2>Ollama models</h2>
+    <h2>Local models</h2>
     {#if status}
       <span class="muted small">
         idle unload: {humanDuration(status.idle)} · checked every {status.poll_secs} s by the hub
@@ -65,13 +69,34 @@
     {/if}
   </header>
   <p class="muted">
-    Models Ollama has in memory right now. The background hub unloads one when no VCO request has
-    used it for the time set in Preferences → Ollama model unloading.
+    Models the local model server has in memory right now. The background hub unloads one when no
+    VCO request has used it for the time set in Preferences → Local model unloading — never a
+    model on the Keep loaded list.
   </p>
+  {#if status && status.reachable && status.keep_loaded.length > 0}
+    <p class="muted small">
+      Kept loaded (Preferences → Keep loaded): {status.keep_loaded.join(', ')}
+      {#if notResidentKept(status).length > 0}
+        — not in memory right now: {notResidentKept(status).join(', ')} (the server could not load
+        it, or made room for another model)
+      {/if}
+    </p>
+  {/if}
+  {#if status && status.recent_load_failures.length > 0}
+    <h3>Could not load (on the Keep loaded list)</h3>
+    <ul class="om-events small">
+      {#each status.recent_load_failures.slice(0, 5) as ev, i (i)}
+        <li>
+          {ev.at ? new Date(ev.at).toLocaleTimeString() : '—'} · <code>{ev.model}</code> ·
+          {ev.error}
+        </li>
+      {/each}
+    </ul>
+  {/if}
   {#if error}
-    <p class="om-warn">The hub is not answering, so the list is unavailable: {error}</p>
+    <p class="om-warn">{hubDownLine(error)}</p>
   {:else if status && !status.reachable}
-    <p class="om-warn">Ollama is not reachable: {status.error ?? 'no answer'}</p>
+    <p class="om-warn">The local model server is not reachable: {status.error ?? 'no answer'}</p>
   {:else if status && status.models.length === 0}
     <p class="muted small">No model is loaded.</p>
   {:else if status}

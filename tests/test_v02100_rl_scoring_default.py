@@ -180,7 +180,7 @@ def _request() -> search_pipeline.RerankRequest:
     )
 
 
-def _clear_opt_outs(monkeypatch) -> None:
+def _clear_opt_outs(monkeypatch, tmp_path: Path, *, upload_consent: bool = False) -> None:
     for var in (
         "RL_LOCAL_LOGGING_DISABLED",
         "RL_LOCAL_LOGGING_DISABLED_GLOBAL",
@@ -188,6 +188,18 @@ def _clear_opt_outs(monkeypatch) -> None:
         "RL_ONLINE_TRAINING_DISABLED_GLOBAL",
     ):
         monkeypatch.delenv(var, raising=False)
+    # The upload queue is the retrieval event's OTHER consumer
+    # (``_retrieval_emit_has_consumer``), decided by the per-category consent
+    # in ``~/.vibecoded/config.json``. Never the real one: a machine whose user
+    # granted ``rl_data`` would give every cell a live upload consumer.
+    from VCThelpers.telemetry import consent
+
+    config = tmp_path / "vibecoded" / "config.json"
+    if upload_consent:
+        config.parent.mkdir(parents=True)
+        config.write_text('{"rl_data": true}', encoding="utf-8")
+    monkeypatch.setattr(consent, "CONFIG_DIR", config.parent)
+    monkeypatch.setattr(consent, "CONFIG_FILE", config)
 
 
 def _run_pipeline(monkeypatch, *, licensed: bool, cfg, unlocked: bool):
@@ -219,8 +231,8 @@ def _run_pipeline(monkeypatch, *, licensed: bool, cfg, unlocked: bool):
 @pytest.mark.parametrize("cfg", [ROW_TRUE, ROW_FALSE, HUB_DOWN], ids=["row-true", "row-false", "hub-down"])
 @pytest.mark.parametrize("licensed", [True, False], ids=["pro", "free"])
 @pytest.mark.parametrize("unlocked", [False, True], ids=["locked", "unlocked"])
-def test_logging_is_identical_in_every_scoring_state(monkeypatch, cfg, licensed, unlocked):
-    _clear_opt_outs(monkeypatch)
+def test_logging_is_identical_in_every_scoring_state(monkeypatch, tmp_path, cfg, licensed, unlocked):
+    _clear_opt_outs(monkeypatch, tmp_path)
     res, emitted, reranks, staged = _run_pipeline(monkeypatch, licensed=licensed, cfg=cfg, unlocked=unlocked)
 
     # Primary + twin retrieval events, and the citation capture, in EVERY cell.
@@ -235,11 +247,21 @@ def test_logging_is_identical_in_every_scoring_state(monkeypatch, cfg, licensed,
     assert res.rl_used is False  # the fake rerank RPC answers "fell back"
 
 
-def test_logging_stays_off_only_by_its_own_opt_out(monkeypatch):
+def test_logging_stays_off_only_by_its_own_opt_out(monkeypatch, tmp_path):
     """Control cell: the consumer gate is LIVE in this harness — the logging
     opt-out (and nothing in the scoring chain) is what suppresses the emit, so
     the matrix above is not green merely because the gate is bypassed."""
-    _clear_opt_outs(monkeypatch)
+    _clear_opt_outs(monkeypatch, tmp_path)
     monkeypatch.setenv("RL_LOCAL_LOGGING_DISABLED", "1")
     _res, emitted, _reranks, _staged = _run_pipeline(monkeypatch, licensed=True, cfg=ROW_TRUE, unlocked=True)
     assert emitted == []
+
+
+def test_an_upload_consent_is_the_other_consumer_of_the_retrieval_event(monkeypatch, tmp_path):
+    """The control cell's other half (v0.2.111): with local logging off, an
+    ``rl_data`` grant alone keeps the emit — the upload queue consumes it. Proves
+    the harness reads the consent it was given, not the machine's own."""
+    _clear_opt_outs(monkeypatch, tmp_path, upload_consent=True)
+    monkeypatch.setenv("RL_LOCAL_LOGGING_DISABLED", "1")
+    _res, emitted, _reranks, _staged = _run_pipeline(monkeypatch, licensed=True, cfg=ROW_TRUE, unlocked=True)
+    assert emitted == ["T", "T:arctic"]

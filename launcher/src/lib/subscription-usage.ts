@@ -63,6 +63,22 @@ export interface UsageTokens {
   fetched_at: string;
 }
 
+/**
+ * Mirrors one row of a vendor's `keys` list (`UsageWindows._key_rows`,
+ * v0.2.111): present only when the provider's key choice lists several keys.
+ * Quota windows are read with the key IN USE only; every other key carries
+ * its last reading (`checked`) or none yet (`not_checked`). A NAME, never a
+ * key.
+ */
+export interface UsageKeyRow {
+  name: string;
+  in_use: boolean;
+  state: 'checked' | 'not_checked' | string;
+  checked_at: string | null;
+  plan: string | null;
+  windows: UsageWindow[];
+}
+
 export interface UsageVendor {
   id: string;
   label: string;
@@ -72,6 +88,56 @@ export interface UsageVendor {
   plan: string | null;
   windows: UsageWindow[];
   tokens?: UsageTokens;
+  /** v0.2.111 — absent unless the provider has several keys. */
+  keys?: UsageKeyRow[];
+}
+
+/** One block of bars on the card: the provider's, or one of its keys'. */
+export interface UsageGroup {
+  /** `null` for a provider with one key — the card shows no key line then. */
+  key: string | null;
+  inUse: boolean;
+  /** `false` only for a key never read yet ("not checked"). */
+  checked: boolean;
+  /** ISO time of a kept reading of a key that is not in use, else `null`. */
+  checkedAt: string | null;
+  windows: UsageWindow[];
+}
+
+/**
+ * The bar blocks of one provider: one per KEY when its key choice lists
+ * several (the key in use first, with the live windows; the others with
+ * their last reading, or "not checked" — no extra quota call is made for
+ * them), one for the provider otherwise. A `keys` list of one or none is the
+ * single-block case, so a provider set up as before renders exactly as before.
+ */
+export function usageGroups(vendor: UsageVendor): UsageGroup[] {
+  const keys = vendor.keys ?? [];
+  if (keys.length < 2) {
+    return [{ key: null, inUse: true, checked: true, checkedAt: null, windows: vendor.windows }];
+  }
+  const ordered = [...keys.filter((k) => k.in_use), ...keys.filter((k) => !k.in_use)];
+  return ordered.map((k) => ({
+    key: k.name,
+    inUse: k.in_use,
+    checked: k.in_use || k.state === 'checked',
+    checkedAt: k.in_use ? null : k.checked_at,
+    // The key in use shows the provider's live windows (the same reading
+    // the gateway's other surfaces show); a kept reading shows its own.
+    windows: k.in_use ? vendor.windows : k.windows,
+  }));
+}
+
+/** The line above a key's bars: its name and role. */
+export function keyGroupLabel(group: UsageGroup, nowMs: number): string {
+  if (group.key === null) return '';
+  if (group.inUse) return `${group.key} · in use`;
+  if (!group.checked) return `${group.key} · not checked`;
+  const at = group.checkedAt ? Date.parse(group.checkedAt) : Number.NaN;
+  if (Number.isNaN(at)) return `${group.key} · last reading`;
+  const minutes = Math.max(0, Math.floor((nowMs - at) / 60_000));
+  const ago = minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+  return `${group.key} · last reading ${ago} ago`;
 }
 
 /**

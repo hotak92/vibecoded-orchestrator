@@ -117,7 +117,8 @@ def test_a_value_equal_to_the_stored_one_is_removed_and_the_users_keys_survive(p
     _refresh()
 
     env = json.loads(path.read_text())["env"]
-    assert KNOWN not in env
+    known_leaked = KNOWN in env
+    assert not known_leaked
     assert env["MY_HAND_ADDED_TOKEN"] == "mine" and env["EDITOR_THEME"] == "dark"
     assert VALUE not in path.read_text()
     assert cp.retained_launcher_value_names(project) == {}
@@ -127,7 +128,8 @@ def test_github_token_follows_the_same_rule_against_github_pat(project, stored):
     stored["GITHUB_TOKEN"] = VALUE
     path = _settings(project, json.dumps({"env": {"GITHUB_TOKEN": VALUE}}))
     _refresh()
-    assert "GITHUB_TOKEN" not in json.loads(path.read_text())["env"]
+    github_token_leaked = "GITHUB_TOKEN" in json.loads(path.read_text())["env"]
+    assert not github_token_leaked
 
 
 def test_a_jsonc_file_keeps_its_comments(project, stored):

@@ -196,10 +196,8 @@ pub async fn kg_list_collections_inner(
         .cloned()
         .unwrap_or_default();
 
-    let grants: std::collections::HashMap<String, String> = db
-        .kg_list_access(project_id)?
-        .into_iter()
-        .collect();
+    let grants: std::collections::HashMap<String, String> =
+        db.kg_list_access(project_id)?.into_iter().collect();
 
     // v0.2.49 access-matrix Phase 2 (item #7, S-1) — byte-equality
     // against the persisted canonical name from
@@ -242,14 +240,9 @@ pub async fn kg_list_collections_inner(
     // granted; the rest from the launcher.db count cache ("—" when
     // never counted). One home for the policy: weaviate_counts.
     let live_scope = kg_live_count_scope(&grants, &canonical_root, &own);
-    let counts = vct_launcher_core::weaviate_counts::resolve_counts(
-        db,
-        &client,
-        &base,
-        &names,
-        &live_scope,
-    )
-    .await;
+    let counts =
+        vct_launcher_core::weaviate_counts::resolve_counts(db, &client, &base, &names, &live_scope)
+            .await;
 
     let mut out = Vec::with_capacity(names.len());
     for (name, count) in names.into_iter().zip(counts.into_iter()) {
@@ -396,7 +389,10 @@ pub async fn codegraph_list_projects(
         .await
         .map_err(|e| format!("weaviate /v1/schema: {}", e))?;
     if !schema_resp.status().is_success() {
-        return Err(format!("weaviate returned {}", schema_resp.status().as_u16()));
+        return Err(format!(
+            "weaviate returned {}",
+            schema_resp.status().as_u16()
+        ));
     }
     let schema: serde_json::Value = schema_resp
         .json()
@@ -423,10 +419,7 @@ pub async fn codegraph_list_projects(
             continue;
         }
         if let Some((prefix, _suffix)) = name.rsplit_once('_') {
-            by_prefix
-                .entry(prefix.to_string())
-                .or_default()
-                .push(name);
+            by_prefix.entry(prefix.to_string()).or_default().push(name);
         }
     }
 
@@ -479,10 +472,7 @@ pub async fn codegraph_list_projects(
             continue;
         }
         // Find which project owns this prefix (best effort).
-        let owner_project_id = db
-            .find_project_by_codegraph_prefix(prefix)
-            .ok()
-            .flatten();
+        let owner_project_id = db.find_project_by_codegraph_prefix(prefix).ok().flatten();
         let access = if let Some(ref owner_id) = owner_project_id {
             if owner_id == &project_id {
                 "write".to_string()
@@ -509,10 +499,8 @@ pub async fn codegraph_list_projects(
         .filter(|(prefix, _)| access_by_prefix.contains_key(*prefix))
         .flat_map(|(_, names)| names.iter().cloned())
         .collect();
-    let live_scope = codegraph_live_count_scope(
-        kept_classes.iter().map(String::as_str),
-        &access_by_prefix,
-    );
+    let live_scope =
+        codegraph_live_count_scope(kept_classes.iter().map(String::as_str), &access_by_prefix);
     let counts = vct_launcher_core::weaviate_counts::resolve_counts(
         &db,
         &client,
@@ -537,13 +525,15 @@ pub async fn codegraph_list_projects(
         };
         // Resolve display name from the owner row when the owner is the
         // acting project; otherwise show the prefix (as before).
-        let owner_project_id = db
-            .find_project_by_codegraph_prefix(&prefix)
-            .ok()
-            .flatten();
+        let owner_project_id = db.find_project_by_codegraph_prefix(&prefix).ok().flatten();
         let project_name = owner_project_id
             .as_ref()
-            .and_then(|id| acting.as_ref().filter(|p| &p.id == id).map(|p| p.name.clone()))
+            .and_then(|id| {
+                acting
+                    .as_ref()
+                    .filter(|p| &p.id == id)
+                    .map(|p| p.name.clone())
+            })
             .unwrap_or_else(|| prefix.clone());
 
         let get = |suffix: &str| -> (Option<u32>, Option<i64>) {
@@ -561,10 +551,7 @@ pub async fn codegraph_list_projects(
         let (function_count, f_at) = get("CodeFunction");
         let (api_count, a_at) = get("CodeAPI");
         let (interaction_count, i_at) = get("CodeInteraction");
-        let counted_at = [m_at, c_at, f_at, a_at, i_at]
-            .into_iter()
-            .flatten()
-            .max();
+        let counted_at = [m_at, c_at, f_at, a_at, i_at].into_iter().flatten().max();
         out.push(CodegraphProjectSummary {
             project_name,
             prefix: prefix.clone(),
@@ -676,14 +663,22 @@ impl KgClassShape {
     /// Shape used when the schema cannot be read: the pre-probe query
     /// (node kind fields asked for), no optional properties.
     fn unknown() -> Self {
-        Self { kind: KG_KIND_PROPS.to_vec(), optional: Vec::new(), links: LinksField::Unknown }
+        Self {
+            kind: KG_KIND_PROPS.to_vec(),
+            optional: Vec::new(),
+            links: LinksField::Unknown,
+        }
     }
 }
 
 /// The class shape one `/v1/schema/<class>` response declares.
 fn kg_class_shape(schema: &serde_json::Value) -> KgClassShape {
     let names = schema_property_names(schema);
-    let kind = KG_KIND_PROPS.iter().copied().filter(|p| names.contains(*p)).collect();
+    let kind = KG_KIND_PROPS
+        .iter()
+        .copied()
+        .filter(|p| names.contains(*p))
+        .collect();
     let optional = KG_OPTIONAL_PROPS
         .iter()
         .copied()
@@ -704,14 +699,22 @@ fn kg_class_shape(schema: &serde_json::Value) -> KgClassShape {
         Some(t) if t.starts_with("object") => LinksField::Object,
         Some(_) => LinksField::Text,
     };
-    KgClassShape { kind, optional, links }
+    KgClassShape {
+        kind,
+        optional,
+        links,
+    }
 }
 
 /// Shape of `class`. Soft-fails to `KgClassShape::unknown()` when the
 /// schema cannot be read: the base query still works, the rows just carry
 /// no status / date / grants.
 async fn kg_class_shape_of(client: &reqwest::Client, base: &str, class: &str) -> KgClassShape {
-    let resp = match client.get(format!("{}/v1/schema/{}", base, class)).send().await {
+    let resp = match client
+        .get(format!("{}/v1/schema/{}", base, class))
+        .send()
+        .await
+    {
         Ok(r) if r.status().is_success() => r,
         _ => return KgClassShape::unknown(),
     };
@@ -746,15 +749,29 @@ fn typed_link_parts(v: &serde_json::Value) -> Option<(String, String)> {
             (r.trim().to_string(), t.trim().to_string())
         }
         serde_json::Value::Object(o) => (
-            o.get("relation_type").and_then(|x| x.as_str()).unwrap_or("relatedTo").trim().to_string(),
-            o.get("target_title").and_then(|x| x.as_str())?.trim().to_string(),
+            o.get("relation_type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("relatedTo")
+                .trim()
+                .to_string(),
+            o.get("target_title")
+                .and_then(|x| x.as_str())?
+                .trim()
+                .to_string(),
         ),
         _ => return None,
     };
     if target.is_empty() {
         return None;
     }
-    Some((if rel.is_empty() { "relatedTo".to_string() } else { rel }, target))
+    Some((
+        if rel.is_empty() {
+            "relatedTo".to_string()
+        } else {
+            rel
+        },
+        target,
+    ))
 }
 
 /// `updated_at` as RFC 3339: a non-empty string is kept as written; an
@@ -768,7 +785,11 @@ fn kg_updated_at_string(v: Option<&serde_json::Value>) -> Option<String> {
             if raw <= 0 {
                 return None;
             }
-            let secs = if raw > 100_000_000_000 { raw / 1000 } else { raw };
+            let secs = if raw > 100_000_000_000 {
+                raw / 1000
+            } else {
+                raw
+            };
             chrono::DateTime::from_timestamp(secs, 0).map(|d| d.to_rfc3339())
         }
         _ => None,
@@ -790,14 +811,21 @@ fn graphql_error_message(body: &serde_json::Value) -> Option<String> {
 
 fn str_array(v: Option<&serde_json::Value>) -> Vec<String> {
     v.and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// One GraphQL result row as a `KgNode`; `None` when it has no id or title.
 /// The one parser behind both `kg_load_graph` and `kg_search`.
 fn kg_node_from_item(item: &serde_json::Value, collection: &str) -> Option<KgNode> {
-    let id = item.pointer("/_additional/id").and_then(|v| v.as_str()).unwrap_or("");
+    let id = item
+        .pointer("/_additional/id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
     if id.is_empty() || title.is_empty() {
         return None;
@@ -824,7 +852,10 @@ fn kg_node_from_item(item: &serde_json::Value, collection: &str) -> Option<KgNod
             .chars()
             .take(300)
             .collect(),
-        file_path: item.get("file_path").and_then(|v| v.as_str()).map(str::to_string),
+        file_path: item
+            .get("file_path")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         status,
         updated_at: kg_updated_at_string(item.get("updated_at")),
         cross_project_access: str_array(item.get("cross_project_access")),
@@ -948,7 +979,12 @@ pub async fn kg_load_graph(
         nodes,
         edges,
         total_nodes_in_collection: total,
-        truncated: kg_graph_truncated(total, items.len(), limit, tags.is_some() && kg_tag_filter_applies(&shape)),
+        truncated: kg_graph_truncated(
+            total,
+            items.len(),
+            limit,
+            tags.is_some() && kg_tag_filter_applies(&shape),
+        ),
     })
 }
 
@@ -965,7 +1001,12 @@ fn kg_tag_filter_applies(shape: &KgClassShape) -> bool {
 /// `tags` (non-empty) narrows to rows carrying any of them, when the class
 /// has a `tags` property. Values are JSON-escaped, which GraphQL string
 /// syntax accepts.
-fn kg_graph_query(collection: &str, limit: u32, tags: Option<&[String]>, shape: &KgClassShape) -> String {
+fn kg_graph_query(
+    collection: &str,
+    limit: u32,
+    tags: Option<&[String]>,
+    shape: &KgClassShape,
+) -> String {
     let mut args = format!("limit: {}", limit);
     if let Some(tags) = tags.filter(|t| !t.is_empty() && kg_tag_filter_applies(shape)) {
         let joined = tags
@@ -1063,7 +1104,11 @@ pub async fn kg_search(
             .pointer(&format!("/data/Get/{}", collection))
             .and_then(|v| v.as_array())
             .unwrap_or(&empty_vec);
-        out.extend(items.iter().filter_map(|item| kg_node_from_item(item, &collection)));
+        out.extend(
+            items
+                .iter()
+                .filter_map(|item| kg_node_from_item(item, &collection)),
+        );
     }
     Ok(out)
 }
@@ -1101,7 +1146,10 @@ pub async fn kg_get_node(
         return Err(format!("weaviate returned {}", resp.status().as_u16()));
     }
     let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse: {}", e))?;
-    let props = body.get("properties").cloned().unwrap_or(serde_json::json!({}));
+    let props = body
+        .get("properties")
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
     Ok(KgNodeFull {
         id: node_id,
         title: props
@@ -1117,7 +1165,11 @@ pub async fn kg_get_node(
         tags: props
             .get("tags")
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default(),
         collection,
         content: props
@@ -1142,10 +1194,7 @@ pub struct PromoteReq {
 }
 
 #[command]
-pub async fn kg_promote_to_shared(
-    req: PromoteReq,
-    db: State<'_, Db>,
-) -> Result<(), String> {
+pub async fn kg_promote_to_shared(req: PromoteReq, db: State<'_, Db>) -> Result<(), String> {
     require_kg_read(&db, &req.project_id, &req.source_collection)?;
     let shared = req
         .shared_collection
@@ -1374,7 +1423,8 @@ pub async fn kg_set_collection_access_mode(
                 tracing::warn!(
                     "[vct] kg_set_collection_access_mode: env re-projection warnings: \
                      global={:?} failed={:?}",
-                    report.global_warnings, report.failed
+                    report.global_warnings,
+                    report.failed
                 );
             }
         },
@@ -1420,10 +1470,7 @@ pub struct NodeAccessReq {
 }
 
 #[command]
-pub async fn kg_set_node_access(
-    req: NodeAccessReq,
-    db: State<'_, Db>,
-) -> Result<(), String> {
+pub async fn kg_set_node_access(req: NodeAccessReq, db: State<'_, Db>) -> Result<(), String> {
     require_kg_read(&db, &req.project_id, &req.collection)?;
     if !matches!(req.mode.as_str(), "shared" | "projects" | "private") {
         return Err(format!("invalid mode: {}", req.mode));
@@ -1464,7 +1511,10 @@ async fn patch_node_access(
         "properties": { "cross_project_access": allowed },
     });
     let resp = client
-        .patch(format!("{}/v1/objects/{}/{}", base_url, collection, node_id))
+        .patch(format!(
+            "{}/v1/objects/{}/{}",
+            base_url, collection, node_id
+        ))
         .json(&payload)
         .send()
         .await
@@ -1523,7 +1573,11 @@ pub async fn kg_set_node_access_bulk(
         return Err(format!("invalid mode: {}", req.mode));
     }
     if req.node_ids.is_empty() {
-        return Ok(BulkAccessResult { succeeded: 0, failed: 0, failures: vec![] });
+        return Ok(BulkAccessResult {
+            succeeded: 0,
+            failed: 0,
+            failures: vec![],
+        });
     }
 
     let allowed = compute_allowed_ids(&req.mode, &req.project_ids);
@@ -1535,7 +1589,10 @@ pub async fn kg_set_node_access_bulk(
     for node_id in &req.node_ids {
         match patch_node_access(&client, &base, &req.collection, node_id, &allowed).await {
             Ok(()) => succeeded += 1,
-            Err(e) => failures.push(BulkFailure { id: node_id.clone(), error: e }),
+            Err(e) => failures.push(BulkFailure {
+                id: node_id.clone(),
+                error: e,
+            }),
         }
     }
 
@@ -1632,8 +1689,14 @@ mod tests {
     fn own(primary: &str) -> crate::db::access::OwnKgAccessCollections {
         // Derive the `_Development` / `_Diagrams` siblings exactly like
         // `Db::own_kg_access_collections` does (suffix-swap).
-        let dev = format!("{}_Development", primary.strip_suffix("_KnowledgeGraph").unwrap_or(primary));
-        let diagrams = format!("{}_Diagrams", primary.strip_suffix("_KnowledgeGraph").unwrap_or(primary));
+        let dev = format!(
+            "{}_Development",
+            primary.strip_suffix("_KnowledgeGraph").unwrap_or(primary)
+        );
+        let diagrams = format!(
+            "{}_Diagrams",
+            primary.strip_suffix("_KnowledgeGraph").unwrap_or(primary)
+        );
         crate::db::access::OwnKgAccessCollections {
             primary: primary.to_string(),
             dev,
@@ -1716,7 +1779,12 @@ mod tests {
         db.insert_project("p1", "Acme", "/tmp/acme", ProjectHost::Base, "acme")
             .unwrap();
         db.set_project_kg_binding(
-            "p1", "primary", "Acme_KnowledgeGraph", None, None, None,
+            "p1",
+            "primary",
+            "Acme_KnowledgeGraph",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1727,8 +1795,7 @@ mod tests {
         assert_eq!(own.primary, "Acme_KnowledgeGraph");
         assert_eq!(own.dev, "Acme_Development");
         assert_eq!(own.diagrams, "Acme_Diagrams");
-        let scope = super::kg_live_count_scope(
-            &std::collections::HashMap::new(), "", &own);
+        let scope = super::kg_live_count_scope(&std::collections::HashMap::new(), "", &own);
         assert!(
             scope.contains("Acme_Development"),
             "the own dev class must reach the live scope through the Db wiring: {scope:?}"
@@ -1743,11 +1810,14 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let own = super::kg_own_collections(&db, "missing", "");
         assert_eq!(
-            (own.primary.as_str(), own.dev.as_str(), own.diagrams.as_str()),
+            (
+                own.primary.as_str(),
+                own.dev.as_str(),
+                own.diagrams.as_str()
+            ),
             ("", "", "")
         );
-        let scope = super::kg_live_count_scope(
-            &std::collections::HashMap::new(), "", &own);
+        let scope = super::kg_live_count_scope(&std::collections::HashMap::new(), "", &own);
         assert!(
             scope.is_empty(),
             "a degraded own-resolution must add nothing to the live scope: {scope:?}"
@@ -1889,7 +1959,12 @@ mod tests {
         db.insert_project("p1", "Acme", "/tmp/acme", ProjectHost::Base, "acme")
             .unwrap();
         db.set_project_kg_binding(
-            "p1", "primary", "Acme_KnowledgeGraph", None, None, None,
+            "p1",
+            "primary",
+            "Acme_KnowledgeGraph",
+            None,
+            None,
+            None,
             &serde_json::json!({}),
         )
         .unwrap();
@@ -1925,11 +2000,7 @@ mod tests {
     #[test]
     fn codegraph_live_scope_is_write_and_read_prefixes_only() {
         let access: std::collections::HashMap<String, String> =
-            grants(&[
-                ("Mine", "write"),
-                ("Readable", "read"),
-                ("Others", "none"),
-            ]);
+            grants(&[("Mine", "write"), ("Readable", "read"), ("Others", "none")]);
         // "Unknown" has no row at all — the implicit-deny leg.
         let classes = [
             "Mine_CodeModule",
@@ -2079,19 +2150,25 @@ mod tests {
         // in kg_set_access doesn't fire on a peer collection.
         let id = "peer-project-uuid".to_string();
         db.insert_project(
-            &id, "PeerProject", "/tmp/peer-folder", ProjectHost::Base, "peer",
+            &id,
+            "PeerProject",
+            "/tmp/peer-folder",
+            ProjectHost::Base,
+            "peer",
         )
         .expect("insert peer project");
         let collection = "PeerGranted_KnowledgeGraph";
 
         // ACT: a granted read row → Ok.
-        db.kg_set_access(&id, collection, "read").expect("grant read");
+        db.kg_set_access(&id, collection, "read")
+            .expect("grant read");
         assert!(
             super::require_kg_read(&db, &id, collection).is_ok(),
             "a granted read row must pass the gate"
         );
         // ACT: a write row also satisfies read.
-        db.kg_set_access(&id, collection, "write").expect("grant write");
+        db.kg_set_access(&id, collection, "write")
+            .expect("grant write");
         assert!(super::require_kg_read(&db, &id, collection).is_ok());
 
         // DENY: no row for a different collection → Err (deny-by-default).
@@ -2139,9 +2216,8 @@ mod tests {
         // mode="projects" on the structural row → also refused (any non-shared
         // mode revokes the implicit cross-project read; the guard rejects all
         // non-shared modes equally).
-        let err2 =
-            check_structural_row_guard(&db, &owner_id, collection, "projects")
-                .expect("guard must also fire on projects mode for structural row");
+        let err2 = check_structural_row_guard(&db, &owner_id, collection, "projects")
+            .expect("guard must also fire on projects mode for structural row");
         assert!(
             err2.contains("structural row"),
             "guard must reject 'projects' on the structural row, got: {}",
@@ -2162,8 +2238,7 @@ mod tests {
         //     orchestrator's KG is the canonical setup (every other project
         //     reads from it via SHARED_KG_COLLECTION).
         assert!(
-            check_structural_row_guard(&db, &owner_id, collection, "shared")
-                .is_none(),
+            check_structural_row_guard(&db, &owner_id, collection, "shared").is_none(),
             "mode='shared' on the structural row must be allowed (default state)",
         );
 
@@ -2172,8 +2247,7 @@ mod tests {
         //     binding's collection_name.
         let other_collection = "SomeOtherProject_KnowledgeGraph";
         assert!(
-            check_structural_row_guard(&db, &owner_id, other_collection, "private")
-                .is_none(),
+            check_structural_row_guard(&db, &owner_id, other_collection, "private").is_none(),
             "mode='private' on a non-structural collection must be allowed",
         );
 
@@ -2199,13 +2273,7 @@ mod tests {
         )
         .expect("set base primary");
         assert!(
-            check_structural_row_guard(
-                &db,
-                &base_id,
-                "MyApp_KnowledgeGraph",
-                "private",
-            )
-            .is_none(),
+            check_structural_row_guard(&db, &base_id, "MyApp_KnowledgeGraph", "private",).is_none(),
             "mode='private' on a base project's primary must be allowed",
         );
     }
@@ -2274,12 +2342,7 @@ mod tests {
     /// Seed a non-root project with a primary KG binding so the
     /// structural-row guard doesn't fire (it scopes itself to host =
     /// OrchestratorRoot only).
-    fn seed_base_project_with_binding(
-        db: &Db,
-        project_id: &str,
-        name: &str,
-        collection: &str,
-    ) {
+    fn seed_base_project_with_binding(db: &Db, project_id: &str, name: &str, collection: &str) {
         db.insert_project(
             project_id,
             name,
@@ -2384,7 +2447,8 @@ mod tests {
         // by construction) and `kg_set_access` followed by a forced
         // timestamp bump for the user-touched row.
         db.kg_set_access(&owner_id, collection, "write").unwrap();
-        db.kg_seed_access("peer-default", collection, "read").unwrap();
+        db.kg_seed_access("peer-default", collection, "read")
+            .unwrap();
         // User-touched peer: write an explicit row via kg_set_access,
         // then nudge `updated_at` forward by 1ms so the predicate flips
         // to TRUE (since `kg_set_access` writes
@@ -2455,9 +2519,9 @@ mod tests {
 #[cfg(test)]
 mod kg_node_parse_tests {
     use super::{
-        graphql_error_message, kg_class_shape, kg_graph_query, kg_graph_truncated, kg_node_from_item,
-        kg_node_selection, kg_updated_at_string, typed_link_parts, KgClassShape, LinksField,
-        KG_KIND_PROPS,
+        graphql_error_message, kg_class_shape, kg_graph_query, kg_graph_truncated,
+        kg_node_from_item, kg_node_selection, kg_updated_at_string, typed_link_parts, KgClassShape,
+        LinksField, KG_KIND_PROPS,
     };
     use serde_json::json;
 
@@ -2470,7 +2534,10 @@ mod kg_node_parse_tests {
             {"name": "cross_project_access", "dataType": ["text[]"]}
         ]});
         let shape = kg_class_shape(&kg);
-        assert_eq!(shape.optional, vec!["status", "updated_at", "cross_project_access"]);
+        assert_eq!(
+            shape.optional,
+            vec!["status", "updated_at", "cross_project_access"]
+        );
         assert_eq!(shape.links, LinksField::Absent);
         let old = json!({"properties": [{"name": "title"}, {"name": "content"}]});
         assert!(kg_class_shape(&old).optional.is_empty());
@@ -2497,13 +2564,24 @@ mod kg_node_parse_tests {
             kg_node_selection(&KgClassShape::unknown(), true),
             format!("{base} typed_links _additional {{ id }}")
         );
-        let shape = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec!["status", "updated_at"], links: LinksField::Object };
+        let shape = KgClassShape {
+            kind: KG_KIND_PROPS.to_vec(),
+            optional: vec!["status", "updated_at"],
+            links: LinksField::Object,
+        };
         assert_eq!(
             kg_node_selection(&shape, true),
             format!("{base} status updated_at typed_links {{ relation_type target_title }} _additional {{ id }}")
         );
-        let none = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec![], links: LinksField::Absent };
-        assert_eq!(kg_node_selection(&none, true), format!("{base} _additional {{ id }}"));
+        let none = KgClassShape {
+            kind: KG_KIND_PROPS.to_vec(),
+            optional: vec![],
+            links: LinksField::Absent,
+        };
+        assert_eq!(
+            kg_node_selection(&none, true),
+            format!("{base} _additional {{ id }}")
+        );
     }
 
     /// Review F5: a truncated load is the newest notes (sort by updated_at
@@ -2511,17 +2589,30 @@ mod kg_node_parse_tests {
     /// with `tags`, values escaped.
     #[test]
     fn graph_query_sorts_newest_first_and_filters_tags_when_the_class_allows() {
-        let full = KgClassShape { kind: KG_KIND_PROPS.to_vec(), optional: vec!["updated_at"], links: LinksField::Absent };
+        let full = KgClassShape {
+            kind: KG_KIND_PROPS.to_vec(),
+            optional: vec!["updated_at"],
+            links: LinksField::Absent,
+        };
         let q = kg_graph_query("C", 500, None, &full);
-        assert!(q.starts_with("{ Get { C(limit: 500, sort: [{path:[\"updated_at\"], order:desc}]) {"), "{q}");
+        assert!(
+            q.starts_with("{ Get { C(limit: 500, sort: [{path:[\"updated_at\"], order:desc}]) {"),
+            "{q}"
+        );
         let tags = vec!["vco".to_string(), "a\"b\\".to_string()];
         let q = kg_graph_query("C", 10, Some(&tags), &full);
         assert!(
-            q.contains(r#"where: {path:["tags"], operator:ContainsAny, valueText:["vco","a\"b\\"]}"#),
+            q.contains(
+                r#"where: {path:["tags"], operator:ContainsAny, valueText:["vco","a\"b\\"]}"#
+            ),
             "{q}"
         );
         // No updated_at: no sort. No tags property: no filter. Empty list: no filter.
-        let bare = KgClassShape { kind: vec![], optional: vec![], links: LinksField::Absent };
+        let bare = KgClassShape {
+            kind: vec![],
+            optional: vec![],
+            links: LinksField::Absent,
+        };
         let q = kg_graph_query("D", 10, Some(&tags), &bare);
         assert!(!q.contains("sort:") && !q.contains("where:"), "{q}");
         assert!(!kg_graph_query("C", 10, Some(&[]), &full).contains("where:"));
@@ -2602,7 +2693,8 @@ mod kg_node_parse_tests {
 
     #[test]
     fn node_tolerates_missing_optional_values() {
-        let item = json!({"title": "T", "status": null, "updated_at": "", "_additional": {"id": "u"}});
+        let item =
+            json!({"title": "T", "status": null, "updated_at": "", "_additional": {"id": "u"}});
         let n = kg_node_from_item(&item, "C").expect("node");
         assert_eq!(n.node_type, "concept");
         assert!(n.status.is_none());

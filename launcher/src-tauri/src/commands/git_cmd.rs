@@ -347,11 +347,7 @@ pub(crate) fn branch_state_from_abbrev_ref(raw: &str) -> BranchState {
 /// This signature is load-bearing: the incident this module exists to
 /// prevent was produced by `.unwrap_or(0)` on exactly this call, which made
 /// "git refused to answer" and "you are current" the same u32.
-pub(crate) async fn commits_behind(
-    repo: &Path,
-    remote: &str,
-    branch: &str,
-) -> Result<u32, String> {
+pub(crate) async fn commits_behind(repo: &Path, remote: &str, branch: &str) -> Result<u32, String> {
     let raw = run_git(
         repo,
         &["rev-list", "--count", &format!("HEAD..{remote}/{branch}")],
@@ -492,11 +488,7 @@ pub(crate) async fn tree_is_clean(repo: &Path) -> Result<bool, String> {
 ///
 /// A non-zero-that-is-not-1 (bad ref, broken repo) comes back as `Err`, so
 /// "I could not tell" is never silently the same as "no".
-pub(crate) async fn is_ancestor(
-    repo: &Path,
-    commit: &str,
-    other: &str,
-) -> Result<bool, String> {
+pub(crate) async fn is_ancestor(repo: &Path, commit: &str, other: &str) -> Result<bool, String> {
     let output = tokio::time::timeout(
         GIT_TIMEOUT,
         git_command()
@@ -695,27 +687,49 @@ mod tests {
         std::fs::create_dir_all(&seed).unwrap();
         std::fs::create_dir_all(&local).unwrap();
 
-        git(&root, &["init", "--bare", "--initial-branch=main", "-q", "remote.git"]);
+        git(
+            &root,
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                "-q",
+                "remote.git",
+            ],
+        );
 
         git(&seed, &["init", "--initial-branch=main", "-q"]);
         std::fs::write(seed.join("a.txt"), "a\n").unwrap();
         git(&seed, &["add", "-A"]);
         git(&seed, &["commit", "-qm", "c1"]);
         git(&seed, &["tag", "v0.0.1"]);
-        git(&seed, &["remote", "add", "vco_upstream", remote.to_str().unwrap()]);
+        git(
+            &seed,
+            &["remote", "add", "vco_upstream", remote.to_str().unwrap()],
+        );
         git(&seed, &["push", "-q", "vco_upstream", "main", "--tags"]);
 
         // Local: init + remote add + fetch. NOT clone. (See doc comment.)
         git(&local, &["init", "--initial-branch=main", "-q"]);
-        git(&local, &["remote", "add", "vco_upstream", remote.to_str().unwrap()]);
+        git(
+            &local,
+            &["remote", "add", "vco_upstream", remote.to_str().unwrap()],
+        );
         git(&local, &["fetch", "-q", "vco_upstream"]);
-        git(&local, &["checkout", "-q", "-B", "main", "vco_upstream/main"]);
+        git(
+            &local,
+            &["checkout", "-q", "-B", "main", "vco_upstream/main"],
+        );
 
         // Upstream moves two commits ahead, adding a Rust file and a
         // frontend file so rebuild-gating tests have real inputs, plus a
         // newer tag so "latest release" has something to be wrong about.
         std::fs::create_dir_all(seed.join("launcher/src-tauri/src")).unwrap();
-        std::fs::write(seed.join("launcher/src-tauri/src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(
+            seed.join("launcher/src-tauri/src/main.rs"),
+            "fn main() {}\n",
+        )
+        .unwrap();
         git(&seed, &["add", "-A"]);
         git(&seed, &["commit", "-qm", "c2"]);
         std::fs::create_dir_all(seed.join("launcher/src")).unwrap();
@@ -754,7 +768,10 @@ mod tests {
 
         let st = resolve_branch(&repo).await.expect("resolve_branch");
         assert_eq!(st.name, "main", "detached HEAD must normalise to main");
-        assert!(st.detached, "detached HEAD must be FLAGGED, not just normalised");
+        assert!(
+            st.detached,
+            "detached HEAD must be FLAGGED, not just normalised"
+        );
     }
 
     /// The pure rule the sync cached-status surface shares (v0.2.93).
@@ -779,7 +796,10 @@ mod tests {
 
         let st = resolve_branch(&repo).await.expect("resolve_branch");
         assert_eq!(st.name, "main");
-        assert!(!st.detached, "an attached HEAD must not be flagged detached");
+        assert!(
+            !st.detached,
+            "an attached HEAD must not be flagged detached"
+        );
     }
 
     #[tokio::test]
@@ -808,8 +828,15 @@ mod tests {
         // have created it on fetch, `rev-list` would answer `2`, and this
         // test would fail while nothing was wrong with the code — which is
         // precisely what CI did on 2026-09-07.
-        let probe = run_git(&repo, &["show-ref", "--verify", &format!("refs/remotes/{remote}/HEAD")])
-            .await;
+        let probe = run_git(
+            &repo,
+            &[
+                "show-ref",
+                "--verify",
+                &format!("refs/remotes/{remote}/HEAD"),
+            ],
+        )
+        .await;
         assert!(
             probe.is_err(),
             "fixture precondition: refs/remotes/{remote}/HEAD must be ABSENT, \
@@ -912,7 +939,10 @@ mod tests {
             .await
             .expect("ls-remote")
             .expect("tags");
-        assert_eq!(tag, "v0.0.10", "must order by version, not lexicographically");
+        assert_eq!(
+            tag, "v0.0.10",
+            "must order by version, not lexicographically"
+        );
     }
 
     /// v0.2.100 WP-01: the release this cycle exists for, through REAL git:
@@ -928,14 +958,20 @@ mod tests {
             git(&seed, &["tag", t]);
         }
         git(&seed, &["push", "-q", "vco_upstream", "--tags"]);
-        let tag = latest_remote_tag(&repo, remote).await.expect("ls-remote").expect("tags");
+        let tag = latest_remote_tag(&repo, remote)
+            .await
+            .expect("ls-remote")
+            .expect("tags");
         assert_eq!(tag, "v0.2.100", "0.2.100 > 0.2.99 > 0.2.10 > 0.2.9");
 
         for t in ["v0.3.11", "v0.10.0"] {
             git(&seed, &["tag", t]);
         }
         git(&seed, &["push", "-q", "vco_upstream", "--tags"]);
-        let tag = latest_remote_tag(&repo, remote).await.expect("ls-remote").expect("tags");
+        let tag = latest_remote_tag(&repo, remote)
+            .await
+            .expect("ls-remote")
+            .expect("tags");
         assert_eq!(tag, "v0.10.0", "0.10.0 > 0.3.11 > 0.2.100");
     }
 
@@ -947,11 +983,21 @@ mod tests {
         skip_if_no_git!();
         let (_tmp, repo, remote) = detached_fixture();
         let seed = repo.parent().unwrap().join("seed");
-        for t in ["v0.2.100", "v0.2.100-rc1", "v1.2", "v0.2.100.1", "v9.9.9x", "9.9.9"] {
+        for t in [
+            "v0.2.100",
+            "v0.2.100-rc1",
+            "v1.2",
+            "v0.2.100.1",
+            "v9.9.9x",
+            "9.9.9",
+        ] {
             git(&seed, &["tag", t]);
         }
         git(&seed, &["push", "-q", "vco_upstream", "--tags"]);
-        let tag = latest_remote_tag(&repo, remote).await.expect("ls-remote").expect("tags");
+        let tag = latest_remote_tag(&repo, remote)
+            .await
+            .expect("ls-remote")
+            .expect("tags");
         assert_eq!(tag, "v0.2.100");
     }
 
@@ -1002,12 +1048,17 @@ mod tests {
              printf 'sha1\\trefs/tags/v0.0.2\\nsha2\\trefs/tags/v0.0.10\\n'",
         );
         let repo = tempfile::tempdir().unwrap();
-        let fut = vct_launcher_core::paths::with_lookup_path(
-            Some(dir.path().as_os_str()),
-            || latest_remote_tag(repo.path(), "vco_upstream"),
+        let fut = vct_launcher_core::paths::with_lookup_path(Some(dir.path().as_os_str()), || {
+            latest_remote_tag(repo.path(), "vco_upstream")
+        });
+        let tag = fut
+            .await
+            .expect("the --sort fallback must succeed")
+            .expect("tags present");
+        assert_eq!(
+            tag, "v0.0.10",
+            "client-side ordering by the version comparator"
         );
-        let tag = fut.await.expect("the --sort fallback must succeed").expect("tags present");
-        assert_eq!(tag, "v0.0.10", "client-side ordering by the version comparator");
         let calls: Vec<String> = std::fs::read_to_string(dir.path().join("calls"))
             .unwrap()
             .lines()
@@ -1031,10 +1082,9 @@ mod tests {
             "printf 'sha1\\trefs/tags/v0.0.2\\nsha2\\trefs/tags/v0.0.10\\n'",
         );
         let repo = tempfile::tempdir().unwrap();
-        let fut = vct_launcher_core::paths::with_lookup_path(
-            Some(dir.path().as_os_str()),
-            || latest_remote_tag(repo.path(), "vco_upstream"),
-        );
+        let fut = vct_launcher_core::paths::with_lookup_path(Some(dir.path().as_os_str()), || {
+            latest_remote_tag(repo.path(), "vco_upstream")
+        });
         let tag = fut.await.expect("ls-remote").expect("tags present");
         assert_eq!(tag, "v0.0.10");
         let calls: Vec<String> = std::fs::read_to_string(dir.path().join("calls"))
@@ -1064,12 +1114,14 @@ mod tests {
             "echo 'fatal: could not read from remote repository' >&2; exit 128",
         );
         let repo = tempfile::tempdir().unwrap();
-        let fut = vct_launcher_core::paths::with_lookup_path(
-            Some(dir.path().as_os_str()),
-            || latest_remote_tag(repo.path(), "vco_upstream"),
-        );
+        let fut = vct_launcher_core::paths::with_lookup_path(Some(dir.path().as_os_str()), || {
+            latest_remote_tag(repo.path(), "vco_upstream")
+        });
         let err = fut.await.expect_err("a genuine failure must stay an error");
-        assert!(err.contains("could not read from remote repository"), "got: {err}");
+        assert!(
+            err.contains("could not read from remote repository"),
+            "got: {err}"
+        );
         let calls: Vec<String> = std::fs::read_to_string(dir.path().join("calls"))
             .unwrap()
             .lines()
@@ -1090,7 +1142,10 @@ mod tests {
         let bare = root.join("bare.git");
         let local = root.join("local");
         std::fs::create_dir_all(&local).unwrap();
-        git(root, &["init", "--bare", "--initial-branch=main", "-q", "bare.git"]);
+        git(
+            root,
+            &["init", "--bare", "--initial-branch=main", "-q", "bare.git"],
+        );
         git(&local, &["init", "--initial-branch=main", "-q"]);
         git(&local, &["remote", "add", "up", bare.to_str().unwrap()]);
 
@@ -1201,7 +1256,10 @@ mod tests {
             );
             assert!(!is_network_verb(verb));
         }
-        assert!(!git_command().get_kill_on_drop(), "the plain builder stays opt-in");
+        assert!(
+            !git_command().get_kill_on_drop(),
+            "the plain builder stays opt-in"
+        );
     }
 
     /// I-06 class, `run_git` half: a non-zero exit with EMPTY stderr still
@@ -1218,7 +1276,11 @@ mod tests {
             .expect_err("bad ref must be Err");
         // `ExitStatus`'s Display: `exit status: 1` on Unix, `exit code: 1` on
         // Windows.
-        let want = if cfg!(windows) { "exit code: 1" } else { "exit status: 1" };
+        let want = if cfg!(windows) {
+            "exit code: 1"
+        } else {
+            "exit status: 1"
+        };
         assert!(err.contains(want), "no exit status in: {err}");
     }
 }

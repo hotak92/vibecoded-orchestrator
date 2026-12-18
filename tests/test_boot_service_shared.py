@@ -149,6 +149,17 @@ def test_macos_render_is_byte_identical_to_the_pre_extraction_output(
     assert plist_path.read_text(encoding="utf-8") == expected
 
 
+def test_windows_task_user_id_is_the_process_token_sid(monkeypatch):
+    """WORKGROUP\\user is not a Task Scheduler identity in SSH/service sessions."""
+    from model_router import fileperms
+
+    sid = "S-1-5-21-111-222-333-1001"
+    monkeypatch.setenv("USERDOMAIN", "WORKGROUP")
+    monkeypatch.setenv("USERNAME", "marti")
+    monkeypatch.setattr(fileperms, "current_user_sid", lambda: sid, raising=False)
+    assert bs.windows_user_id() == sid
+
+
 def test_windows_render_differs_from_pre_extraction_only_by_the_log_file_fix(
     tmp_path, monkeypatch, _sandbox,
 ):
@@ -158,8 +169,7 @@ def test_windows_render_differs_from_pre_extraction_only_by_the_log_file_fix(
     ``{{LOG_FILE}}`` in the shipped XML — the defect is real, not inferred
     from reading the code. Half two: substituting it is the ONLY difference.
     """
-    monkeypatch.setenv("USERDOMAIN", "TESTDOM")
-    monkeypatch.setenv("USERNAME", "tester")
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     install_path = _install_root(tmp_path)
     working_dir = install_path / "claude_mcp_servers"
     template = (
@@ -180,7 +190,7 @@ def test_windows_render_differs_from_pre_extraction_only_by_the_log_file_fix(
             install_path / "scripts" / "launch-claude-mcp-stack.ps1"
         ).replace("\\", "/"),
         "CREATED_AT": created_at,
-        "USER_ID": "TESTDOM\\tester",
+        "USER_ID": "S-1-5-21-111-222-333-1001",
     })
     assert "{{LOG_FILE}}" in historical, (
         "the pre-extraction renderer is supposed to have left this "
@@ -196,8 +206,7 @@ def test_windows_render_differs_from_pre_extraction_only_by_the_log_file_fix(
 def test_the_windows_task_xml_still_parses_after_the_log_file_fix(
     tmp_path, monkeypatch, _sandbox,
 ):
-    monkeypatch.setenv("USERDOMAIN", "WORKGROUP")
-    monkeypatch.setenv("USERNAME", "martino")
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     install_path = _install_root(tmp_path)
     spec = bs.container_stack_spec(
         install_path, install_path / "claude_mcp_servers", os_key="Windows",
@@ -463,10 +472,10 @@ def test_the_boot_log_is_never_the_daemons_own_log(tmp_path):
 
 
 def test_windows_substitutions_are_xml_escaped_once(tmp_path, monkeypatch):
-    """R23, pre-existing: only USER_ID was escaped, so an install path with
-    an ``&`` produced XML `schtasks /Create /XML` rejects outright."""
+    """Hostile environment names are ignored; XML-hostile paths escape once."""
     monkeypatch.setenv("USERDOMAIN", "ACME&CO")
     monkeypatch.setenv("USERNAME", "alice")
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     install_path = tmp_path / "C" / "Users" / "A&B" / "vco"
     (install_path / "scripts").mkdir(parents=True)
     (install_path / "scripts" / "launch-claude-mcp-stack.ps1").write_text("#", "utf-8")
@@ -480,7 +489,7 @@ def test_windows_substitutions_are_xml_escaped_once(tmp_path, monkeypatch):
     rendered = spec.windows_task_xml_path.read_text(encoding="utf-8")
     root = ET.fromstring(rendered)  # would raise pre-fix
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-    assert root.find(".//t:UserId", ns).text == "ACME&CO\\alice"
+    assert root.find(".//t:UserId", ns).text == "S-1-5-21-111-222-333-1001"
     assert root.find(".//t:WorkingDirectory", ns).text == str(
         install_path,
     ).replace("\\", "/")
@@ -490,8 +499,7 @@ def test_windows_substitutions_are_xml_escaped_once(tmp_path, monkeypatch):
 def test_a_plain_windows_path_is_not_altered_by_the_escape(tmp_path, monkeypatch):
     """LEAVE-ALONE: escaping must be a no-op for paths without XML
     metacharacters, which is every path on a normal machine."""
-    monkeypatch.setenv("USERDOMAIN", "WORKGROUP")
-    monkeypatch.setenv("USERNAME", "martino")
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     install_path = _install_root(tmp_path)
     spec = bs.container_stack_spec(install_path, install_path, os_key="Windows")
     template = (
@@ -500,7 +508,7 @@ def test_a_plain_windows_path_is_not_altered_by_the_escape(tmp_path, monkeypatch
     bs.register_windows(spec, template)
     rendered = spec.windows_task_xml_path.read_text(encoding="utf-8")
     assert str(install_path).replace("\\", "/") in rendered
-    assert "WORKGROUP\\martino" in rendered
+    assert "S-1-5-21-111-222-333-1001" in rendered
 
 
 # ---------------------------------------------------------------------------
@@ -787,3 +795,17 @@ def test_the_disable_env_string_appears_in_exactly_one_module():
         f"{readers} — it must go through boot_service.boot_registration_disabled()"
     )
     assert bs.DISABLE_ENV == "VCT_DISABLE_BOOT_SERVICE"
+
+
+def test_render_template_claims_a_deferral_row_only_when_it_writes_one(tmp_path, capsys):
+    """Without a deferral folder the warning must not say "recorded in
+    UPDATE_DEFERRED.md" (found on a real Windows render, 2026-12-16)."""
+    from vco_lib import boot_service as _bs
+
+    _bs.render_template("x {{EXEC_COMMAND}}", {"EXEC_COMMAND": None}, label="probe-unit")
+    assert "recorded in UPDATE_DEFERRED.md" not in capsys.readouterr().err
+    _bs.render_template("x {{EXEC_COMMAND}}", {"EXEC_COMMAND": None}, label="probe-unit",
+                        deferral_folder=tmp_path)
+    err = capsys.readouterr().err
+    assert "recorded in UPDATE_DEFERRED.md" in err
+    assert any(tmp_path.rglob("UPDATE_DEFERRED.md")), "the recorded claim must be backed by a written row"

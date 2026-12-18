@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""Where VCO's three core services (Weaviate, Ollama, code-embed) are reached.
+"""Where VCO's three core services (Weaviate, local models, code-embed) are reached.
 
 The launcher DB's ``service_endpoints`` table (migration
 ``047_service_endpoints.sql``) holds one row per service: its mode, its
@@ -61,11 +61,13 @@ __all__ = [
     "DEFAULT_SCHEME",
     "DEFAULT_WEAVIATE_GRPC_PORT",
     "MODES",
+    "BACKENDS",
     "RETIRED_APP_STATE_KEYS",
     "RETIRED_ENV_INPUTS",
     "RETIRED_MACHINE_ENV",
     "ROWS_PENDING_ENV",
     "SERVICES",
+    "SERVICE_INPUT_ALIASES",
     "SOURCES",
     "ApplyChangeReport",
     "EndpointRow",
@@ -78,12 +80,14 @@ __all__ = [
     "propagated_digest",
     "rows_digest",
     "commit_rows",
+    "current_service_name",
     "describe",
     "keep_recorded_mount",
     "load_rows",
     "machine_code_embed_url",
     "machine_grpc_port",
-    "machine_ollama_url",
+    "machine_local_models_url",
+    "machine_ollama_url",  # permanent external-contract alias
     "machine_port",
     "machine_service_urls",
     "machine_url",
@@ -110,17 +114,31 @@ _LOG = logging.getLogger(__name__)
 
 #: The three core services, in display order. Each is also the compose
 #: service name and the ``service_endpoints.service`` key.
-SERVICES: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+SERVICES: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
+
+#: v0.2.111: a service key from before the rename, still accepted as INPUT —
+#: ``--service`` flags, ``ollama=…`` choices, commands a ledger wrote before
+#: the update, a managed override's stanza name. Output always uses the
+#: current key. MUST MATCH the Rust ``CoreService::from_input``.
+SERVICE_INPUT_ALIASES: Mapping[str, str] = {"ollama": "local_models"}
+
+
+def current_service_name(service: str) -> str:
+    """*service* under its current key (an input alias mapped; anything else
+    unchanged, so an unknown token is still rejected by the caller)."""
+    return SERVICE_INPUT_ALIASES.get(service, service)
 
 #: Compiled defaults — the answer for an absent row. MUST MATCH the Rust
 #: ``DEFAULT_*`` constants and the compose defaults.
-DEFAULT_PORTS: dict[str, int] = {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+DEFAULT_PORTS: dict[str, int] = {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
 DEFAULT_WEAVIATE_GRPC_PORT = 50052
 DEFAULT_SCHEME = "http"
 DEFAULT_HOST = "localhost"
 
 #: ``service_endpoints.mode``. MUST MATCH the migration's CHECK.
 MODES: tuple[str, ...] = ("vco_managed", "adopted_container", "adopted_external")
+#: ``service_endpoints.backend``. Native is valid only for managed local_models.
+BACKENDS: tuple[str, ...] = ("container", "native")
 #: Fixed ``source`` values; ``migrated:<store>`` is the one open form.
 SOURCES: tuple[str, ...] = ("install_probe", "user_gui", "user_cli", "live_reconcile")
 _MIGRATED_PREFIX = "migrated:"
@@ -140,6 +158,8 @@ RETIRED_ENV_INPUTS: tuple[str, ...] = (
     "VCT_GRPC_PORT",
     "OLLAMA_URL",
     "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     "CODE_EMBED_SERVICE_URL",
@@ -150,7 +170,8 @@ RETIRED_ENV_INPUTS: tuple[str, ...] = (
 RETIRED_MACHINE_ENV: tuple[str, ...] = ("VCT_WEAVIATE_URL", "VCT_OLLAMA_URL", "VCT_GRPC_PORT")
 RETIRED_APP_STATE_KEYS: dict[str, str] = {
     "weaviate": "weaviate.port_override",
-    "ollama": "ollama.port_override",
+    # The value names pre-v0.2.111 stored data and deliberately stays old.
+    "local_models": "ollama.port_override",
     "code_embed": "code_embed.port_override",
 }
 
@@ -187,11 +208,14 @@ class EndpointRow:
     confirmed_by_user: bool = False
     verified_at: Optional[int] = None
     updated_at: Optional[int] = None
+    # Last so every pre-PN-1 positional constructor keeps its meaning.
+    backend: str = "container"
 
     def to_json(self) -> dict[str, Any]:
         return {
             "service": self.service,
             "mode": self.mode,
+            "backend": self.backend,
             "scheme": self.scheme,
             "host": self.host,
             "port": self.port,
@@ -285,13 +309,17 @@ def _valid_port(value: Any) -> bool:
 
 def validate_row(row: EndpointRow) -> None:
     """Raise :class:`InvalidEndpointRow` unless *row* satisfies every CHECK of
-    migration 047, plus the writer's shape rules (a well-formed host, a
-    known ``source``, a well-formed data mount)."""
+    migrations 047 and 055, plus the writer's shape rules (a well-formed host,
+    a known ``source``, a well-formed data mount)."""
     problems: list[str] = []
     if row.service not in SERVICES:
         problems.append(f"service {row.service!r} not in {SERVICES}")
     if row.mode not in MODES:
         problems.append(f"mode {row.mode!r} not in {MODES}")
+    if row.backend not in BACKENDS:
+        problems.append(f"backend {row.backend!r} not in {BACKENDS}")
+    elif row.backend == "native" and not (row.service == "local_models" and row.mode == "vco_managed"):
+        problems.append("native backend is valid only for vco_managed local_models")
     if row.scheme not in _SCHEMES:
         problems.append(f"scheme {row.scheme!r} not http/https")
     if not isinstance(row.host, str) or not _valid_host(row.host):
@@ -329,7 +357,7 @@ def validate_row(row: EndpointRow) -> None:
 # ─── reading ────────────────────────────────────────────────────────────
 
 _COLUMNS = (
-    "service", "mode", "scheme", "host", "port", "grpc_port", "container_name",
+    "service", "mode", "backend", "scheme", "host", "port", "grpc_port", "container_name",
     "compose_project", "data_mount_json", "enabled", "autostart", "source",
     "confirmed_by_user", "verified_at", "updated_at",
 )
@@ -399,7 +427,7 @@ def _row_from_tuple(values: Sequence[Any]) -> EndpointRow:
     if d["data_mount_json"]:
         mount = json.loads(d["data_mount_json"])
     return EndpointRow(
-        service=d["service"], mode=d["mode"], scheme=d["scheme"], host=d["host"],
+        service=d["service"], mode=d["mode"], backend=d["backend"], scheme=d["scheme"], host=d["host"],
         port=int(d["port"]),
         grpc_port=int(d["grpc_port"]) if d["grpc_port"] is not None else None,
         container_name=d["container_name"], compose_project=d["compose_project"],
@@ -473,8 +501,13 @@ def machine_weaviate_url(conn: Optional[sqlite3.Connection]) -> str:
     return machine_url(conn, "weaviate")
 
 
-def machine_ollama_url(conn: Optional[sqlite3.Connection]) -> str:
-    return machine_url(conn, "ollama")
+def machine_local_models_url(conn: Optional[sqlite3.Connection]) -> str:
+    return machine_url(conn, "local_models")
+
+
+# Stable external-importer contract (docs/EXTERNAL_API_CONTRACT.md): the
+# pre-v0.2.111 name stays a permanent alias, so the contract never breaks.
+machine_ollama_url = machine_local_models_url
 
 
 def machine_code_embed_url(conn: Optional[sqlite3.Connection]) -> str:
@@ -501,14 +534,19 @@ def machine_service_urls(db_path: Optional[Path] = None) -> dict[str, Any]:
 def urls_from_rows(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     """:func:`machine_service_urls` for rows the caller already holds — e.g.
     install.py's in-memory pins when launcher.db could not be written."""
-    w, o, c = rows.get("weaviate"), rows.get("ollama"), rows.get("code_embed")
+    w, o, c = rows.get("weaviate"), rows.get("local_models"), rows.get("code_embed")
     return {
         "weaviate_url": render_url("weaviate", w),
-        "ollama_url": render_url("ollama", o),
+        "local_models_url": render_url("local_models", o),
+        # The ``ollama_*`` pair carries the same values under the keys the
+        # internal callers (install.py, the hub-shaped ``/config`` mirror) still
+        # name; renaming those identifiers is the later identifier sweep.
+        "ollama_url": render_url("local_models", o),
         "code_embed_url": render_url("code_embed", c),
         "weaviate_port": render_port("weaviate", w),
         "weaviate_grpc_port": render_grpc_port(w),
-        "ollama_port": render_port("ollama", o),
+        "local_models_port": render_port("local_models", o),
+        "ollama_port": render_port("local_models", o),
         "code_embed_port": render_port("code_embed", c),
     }
 
@@ -524,8 +562,8 @@ def transport_env(rows: Mapping[str, EndpointRow]) -> dict[str, str]:
         "WEAVIATE_PORT": str(u["weaviate_port"]),
         "WEAVIATE_GRPC_PORT": str(u["weaviate_grpc_port"]),
         "GRPC_PORT": str(u["weaviate_grpc_port"]),
-        "OLLAMA_URL": u["ollama_url"],
-        "OLLAMA_PORT": str(u["ollama_port"]),
+        "LOCAL_MODELS_URL": u["local_models_url"],
+        "LOCAL_MODELS_PORT": str(u["local_models_port"]),
         "CODE_EMBED_URL": u["code_embed_url"],
         "CODE_EMBED_PORT": str(u["code_embed_port"]),
         "CODE_EMBED_SERVICE_URL": u["code_embed_url"],
@@ -542,41 +580,83 @@ def awaits_choice(service: str, row: Optional[EndpointRow]) -> bool:
     Weaviate's "waiting for your choice" row — ``vco_managed`` with
     ``enabled=0``, the owner-ruling-Q1 parking state
     (``service_reconcile._decide_third_party``) → yes; anything else → no
-    (a disabled Ollama/code_embed is a plain "not run", not a pending choice)."""
+    (a disabled local model server/code_embed is a plain "not run", not a pending choice)."""
     if row is None:
         return True
     return service == "weaviate" and row.mode == "vco_managed" and not row.enabled
 
 
+def managed_container(service: str, row: Optional[EndpointRow]) -> str:
+    """The container VCO's compose service *service* runs as, per its row:
+    a ``vco_managed`` row's ``container_name``, else the canonical name (no
+    row, no name, or a row that is not VCO's compose service). The ONE answer
+    for code that must reach or inspect THAT container — before install's
+    v0.2.111 switch-over the ``local_models`` row still names the Ollama-era
+    ``vco_ollama`` (migration 055 keeps the name; the switch rewrites it to
+    ``vco_local_models`` once the new container is verified), and
+    ``vco_local_models`` does not exist yet. A NATIVE row (a process the hub
+    supervises) has no container: its stored ``container_name`` is history and
+    is never returned — the canonical name is, which no native machine runs."""
+    from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
+
+    name = getattr(row, "container_name", None) if row is not None else None
+    native = getattr(row, "backend", "container") == "native"
+    if row is not None and row.mode == "vco_managed" and name and not native:
+        return name
+    return CANONICAL_CONTAINERS[service]
+
+
+def machine_managed_container(service: str, db_path: Optional[Path] = None) -> str:
+    """:func:`managed_container` for this machine's launcher.db row; the
+    canonical name when the row cannot be read (a missing DB is no row)."""
+    try:
+        row = load_rows(db_path).get(service)
+    except (OSError, sqlite3.Error, ServiceRegistryUnavailable, ValueError):
+        row = None
+    return managed_container(service, row)
+
+
 def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
     """What lifecycle code acts on, per service, derived from *rows*.
 
-    ``managed_services``: compose service names VCO may bring up — rows in
-    ``vco_managed`` mode that are ``enabled``, plus services with NO row
-    (the pre-reconcile default is VCO's own stack). ``adopted_containers``:
-    the names of ``adopted_container`` rows with ``autostart`` — started by
-    name, never recreated. ``adopted_external`` rows appear in neither."""
-    from vco_lib.containers import CANONICAL_CONTAINERS  # noqa: PLC0415
-
+    ``managed_services``: container-backed compose service names VCO may bring
+    up — rows in ``vco_managed`` mode that are ``enabled``, plus services with
+    NO row (the pre-reconcile default is VCO's own container stack).
+    ``native_services``: native local_models rows, which have no effective
+    container even if historical ``container_name`` data remains stored.
+    ``adopted_containers``: the names of adopted Weaviate rows with
+    ``autostart`` — started by name, never recreated. A legacy adopted
+    local_models row is excluded from that start list; its recorded container
+    name remains descriptive only. ``adopted_external`` rows appear in neither.
+    """
     managed: list[str] = []
+    native: list[str] = []
     adopted: list[str] = []
     per_service: dict[str, dict[str, Any]] = {}
     for service in SERVICES:
         row = rows.get(service)
         mode = row.mode if row is not None else "vco_managed"
+        backend = row.backend if row is not None else "container"
         enabled = row.enabled if row is not None else True
         autostart = row.autostart if row is not None else True
-        if mode == "vco_managed":
-            container = (row.container_name if row is not None else None) or CANONICAL_CONTAINERS[service]
+        is_native = backend == "native"
+        if is_native:
+            native.append(service)
+            container = None
+        elif mode == "vco_managed":
+            container = managed_container(service, row)
         else:
             container = row.container_name if row is not None else None
-        if mode == "vco_managed" and enabled:
+        if mode == "vco_managed" and enabled and not is_native:
             managed.append(service)
-        if mode == "adopted_container" and autostart and container:
+        if service != "local_models" and mode == "adopted_container" and autostart and container:
+            # A legacy adopted local_models row is a foreign Ollama: update
+            # converts it, while every other path leaves the container alone.
             adopted.append(container)
         entry: dict[str, Any] = {
             "present": row is not None,
             "mode": mode,
+            "backend": backend,
             "container": container or "",
             "url": render_url(service, row),
             "port": render_port(service, row),
@@ -586,24 +666,35 @@ def plan(rows: Mapping[str, EndpointRow]) -> dict[str, Any]:
         if service == "weaviate":
             entry["grpc_port"] = render_grpc_port(row)
         per_service[service] = entry
-    return {"managed_services": managed, "adopted_containers": adopted, "services": per_service}
+    return {
+        "managed_services": managed,
+        "native_services": native,
+        "adopted_containers": adopted,
+        "services": per_service,
+    }
 
 
 def plan_shell_lines(p: Mapping[str, Any]) -> list[str]:
     """:func:`plan` as POSIX shell assignments (every value ``shlex``-quoted)."""
     lines = [
         f"VCO_MANAGED_SERVICES={shlex.quote(' '.join(p['managed_services']))}",
+        f"VCO_NATIVE_SERVICES={shlex.quote(' '.join(p['native_services']))}",
         f"VCO_ADOPTED_CONTAINERS={shlex.quote(' '.join(p['adopted_containers']))}",
     ]
     for service, entry in p["services"].items():
-        prefix = f"VCO_{service.upper()}_"
-        for key in ("present", "mode", "container", "url", "port", "grpc_port", "enabled", "autostart"):
-            if key not in entry:
-                continue
-            value = entry[key]
-            if isinstance(value, bool):
-                value = "1" if value else "0"
-            lines.append(f"{prefix}{key.upper()}={shlex.quote(str(value))}")
+        # v0.2.111: also under the pre-rename prefix (`VCO_OLLAMA_*`) — the
+        # hook copies a project's bundle carries from before the rename read
+        # those names until its next bundle update.
+        old_names = [old for old, new in SERVICE_INPUT_ALIASES.items() if new == service]
+        for name in (service, *old_names):
+            prefix = f"VCO_{name.upper()}_"
+            for key in ("present", "mode", "backend", "container", "url", "port", "grpc_port", "enabled", "autostart"):
+                if key not in entry:
+                    continue
+                value = entry[key]
+                if isinstance(value, bool):
+                    value = "1" if value else "0"
+                lines.append(f"{prefix}{key.upper()}={shlex.quote(str(value))}")
     return lines
 
 
@@ -614,7 +705,7 @@ def plan_shell_lines(p: Mapping[str, Any]) -> list[str]:
 #: ``verified_at`` / ``source`` / ``confirmed_by_user`` / ``compose_project`` /
 #: ``autostart`` is recorded but triggers no follow-up chain.
 _PROPAGATING_FIELDS: tuple[str, ...] = (
-    "mode", "scheme", "host", "port", "grpc_port", "container_name", "data_mount", "enabled",
+    "mode", "backend", "scheme", "host", "port", "grpc_port", "container_name", "data_mount", "enabled",
 )
 
 
@@ -727,7 +818,7 @@ def write_rows(rows: Iterable[EndpointRow], *, db_path: Optional[Path] = None,
                 "ON CONFLICT(service) DO UPDATE SET "
                 + ", ".join(f"{c} = excluded.{c}" for c in _COLUMNS if c != "service"),
                 (
-                    row.service, row.mode, row.scheme, row.host, row.port, row.grpc_port,
+                    row.service, row.mode, row.backend, row.scheme, row.host, row.port, row.grpc_port,
                     row.container_name, row.compose_project, mount, int(row.enabled),
                     int(row.autostart), row.source, int(row.confirmed_by_user),
                     row.verified_at, stamp,
@@ -769,6 +860,7 @@ class ApplyChangeReport:
     steps: dict[str, str] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     lines: list[str] = field(default_factory=list)
+    deferrals: list[Any] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -777,7 +869,7 @@ class ApplyChangeReport:
 
 def _default_infra_env_writer(infra_dir: Path, rows: Mapping[str, EndpointRow]) -> None:
     # compose_env stays the ONE writer of infrastructure/.env; the managed
-    # service keys (ports, data-mount knobs, CODE_EMBED_OLLAMA_URL) are its
+    # service keys (ports, data-mount knobs, CODE_EMBED_LOCAL_MODELS_URL) are its
     # `write_service_keys`. Resolved at call time: a missing function is an
     # AttributeError here, loud, never a silent skip.
     from vco_lib import compose_env  # noqa: PLC0415
@@ -793,7 +885,7 @@ def _default_reprojector(db_path: Optional[Path]) -> Any:
 
 def _default_root_rerenderer(orchestrator_root: Path, db_path: Optional[Path]) -> Any:
     """Review R18-12: the orchestrator ``CLAUDE.md`` AUTO block bakes
-    ``{{WEAVIATE_URL}}`` / ``{{OLLAMA_URL}}`` / ``{{CODE_EMBED_URL}}`` /
+    ``{{WEAVIATE_URL}}`` / ``{{LOCAL_MODELS_URL}}`` / ``{{CODE_EMBED_URL}}`` /
     ``{{WEAVIATE_GRPC_PORT}}`` from these rows, so a row change re-renders it
     HERE — the one place every row change already passes — instead of leaving
     a stale endpoint in the file until the next ``install.py --update``.
@@ -996,9 +1088,48 @@ def commit_rows(
     the rows and runs NO chain (the session phase, whose caller is killed
     after 8 s): the digest then stays behind and the next caller that may
     propagate converges."""
-    result = write_rows(rows, db_path=db_path, now_ms=now_ms, clear_mount=clear_mount)
+    row_list = list(rows)
+    result = write_rows(row_list, db_path=db_path, now_ms=now_ms, clear_mount=clear_mount)
+    native_row = next((r for r in row_list if r.service == "local_models"
+                       and r.mode == "vco_managed" and r.backend == "native"), None)
+    descriptor_error = ""
+    descriptor_deferral: Optional[Any] = None
+    if native_row is not None and native_row.service in result.propagating:
+        # [2c] provisions before [5b] chooses the final port. This is the one
+        # post-commit writer that aligns the hub's launch.json with that row.
+        from vco_lib.local_model_server.native import write_launch_descriptor_for_row  # noqa: PLC0415
+
+        try:
+            write_launch_descriptor_for_row(Path(orchestrator_root), native_row)
+        except (RuntimeError, OSError) as exc:
+            descriptor_error = f"native launch.json write failed after the row commit: {exc}"
+            from vco_lib.deferral_report import DeferralEntry  # noqa: PLC0415
+
+            descriptor_deferral = DeferralEntry(
+                condition_id="local_models_migration_incomplete",
+                title="The native local model server launch descriptor is stale",
+                detected=(f"The local_models row moved to port {native_row.port}, but launch.json "
+                          f"could not be refreshed ({type(exc).__name__}: {exc})."),
+                why_deferred=("The endpoint row is committed and its clients have been reprojected; "
+                              "the hub cannot start the native server until its descriptor names "
+                              "the same port."),
+                command_to_apply="python install.py --update",
+                severity="warning",
+            )
+            try:
+                from vco_lib.deferral_emit import emit  # noqa: PLC0415
+
+                emit(Path(orchestrator_root), descriptor_deferral)
+            except OSError as emit_exc:
+                descriptor_error += f"; deferral write also failed: {emit_exc}"
+            out(f"WARNING: {descriptor_error}")
     if not propagate:
-        return result, ApplyChangeReport()
+        report = ApplyChangeReport()
+        if descriptor_error:
+            report.errors["native_launch_descriptor"] = descriptor_error
+        if descriptor_deferral is not None:
+            report.deferrals.append(descriptor_deferral)
+        return result, report
     changed = list(result.propagating)
     if not changed:
         current = load_rows(db_path)
@@ -1009,6 +1140,10 @@ def commit_rows(
         write_infra_env=write_infra_env, reproject=reproject,
         register_mcps=register_mcps, out=out, rerender_root=rerender_root,
     )
+    if descriptor_error:
+        report.errors["native_launch_descriptor"] = descriptor_error
+    if descriptor_deferral is not None:
+        report.deferrals.append(descriptor_deferral)
     return result, report
 
 
@@ -1074,7 +1209,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     printed ``python -m vco_lib.service_endpoints …`` remedy against."""
     parser = argparse.ArgumentParser(
         prog="python -m vco_lib.service_endpoints",
-        description="Where Weaviate / Ollama / code-embed are reached (launcher.db service_endpoints).",
+        description="Where Weaviate / the local model server / code-embed are reached (launcher.db service_endpoints).",
     )
     sub = parser.add_subparsers(dest="verb", required=True)
 
@@ -1088,7 +1223,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_show.set_defaults(handler=_cli_show)
 
     p_res = sub.add_parser("resolve", help="print one resolved value")
-    p_res.add_argument("--service", required=True, choices=SERVICES)
+    p_res.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_res.add_argument("--field", default="url", choices=("url", "port", "grpc_port", "mode"))
     db_arg(p_res)
     p_res.set_defaults(handler=_cli_resolve)
@@ -1113,13 +1248,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         p.add_argument("--root", type=Path, default=None,
                        help="orchestrator root (default: this checkout)")
 
-    p_cand = sub.add_parser("candidates", help="every Weaviate/Ollama/code-embed found, and whether VCO can use it")
-    p_cand.add_argument("--service", choices=SERVICES, default=None)
+    p_cand = sub.add_parser("candidates", help="every Weaviate/local-model-server/code-embed found, and whether VCO can use it")
+    p_cand.add_argument("--service", choices=SERVICES, default=None, type=current_service_name)
     p_cand.add_argument("--json", action="store_true")
     p_cand.set_defaults(handler=reconcile_verb("candidates"))
 
-    p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate/Ollama")
-    p_adopt.add_argument("--service", required=True, choices=("weaviate", "ollama"))
+    p_adopt = sub.add_parser("adopt", help="point VCO at a running Weaviate")
+    p_adopt.add_argument("--service", required=True, choices=("weaviate",),
+                         type=current_service_name)
     which = p_adopt.add_mutually_exclusive_group(required=True)
     which.add_argument("--container", help="a container VCO then starts/stops by name, never recreates")
     which.add_argument("--url", help="a URL (a native process or another host)")
@@ -1132,7 +1268,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_adopt.set_defaults(handler=reconcile_verb("adopt"))
 
     p_copy = sub.add_parser("use-vco-copy", help="let VCO run its own copy of a service")
-    p_copy.add_argument("--service", required=True, choices=SERVICES)
+    p_copy.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_copy.add_argument("--port", type=int, default=None)
     p_copy.add_argument("--accept-empty-kg", "--accept-empty", dest="accept_empty_kg",
                         action="store_true",
@@ -1143,9 +1279,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_copy.set_defaults(handler=reconcile_verb("use-vco-copy"))
 
     p_move = sub.add_parser(
-        "move", help="follow an adopted Weaviate/Ollama to its new endpoint, or move VCO's own "
-                     "Weaviate/Ollama/code-embed to a new port (re-created with its data)")
-    p_move.add_argument("--service", required=True, choices=SERVICES)
+        "move", help="follow an adopted Weaviate to its new endpoint, or move VCO's own "
+                     "Weaviate/local-model-server/code-embed to a new port (re-created with its data)")
+    p_move.add_argument("--service", required=True, choices=SERVICES, type=current_service_name)
     p_move.add_argument("--port", type=int, default=None)
     p_move.add_argument("--url", default=None, help="an external endpoint's new URL")
     p_move.add_argument("--grpc-port", type=int, default=None, help="Weaviate's gRPC port: at --url (adopted), or where VCO's own "
@@ -1158,8 +1294,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     root_arg(p_move)
     p_move.set_defaults(handler=reconcile_verb("move"))
 
-    p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted container (same data mount)")
-    p_hand.add_argument("--service", required=True, choices=("weaviate", "ollama"))
+    p_hand = sub.add_parser("hand-to-vco", help="let VCO's compose manage an adopted Weaviate container (same data mount)")
+    p_hand.add_argument("--service", required=True, choices=("weaviate",),
+                         type=current_service_name)
     db_arg(p_hand)
     root_arg(p_hand)
     p_hand.set_defaults(handler=reconcile_verb("hand-to-vco"))

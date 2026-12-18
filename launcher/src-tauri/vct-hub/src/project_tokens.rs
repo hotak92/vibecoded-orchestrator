@@ -161,10 +161,7 @@ impl ProjectTokenRegistry {
     /// value (the lazy-mint path only calls this when no entry existed, so
     /// in practice this is an insert, not an overwrite).
     pub fn insert(&self, project_id: String, token: String) {
-        let mut map = self
-            .by_project
-            .write()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut map = self.by_project.write().unwrap_or_else(|p| p.into_inner());
         map.insert(project_id, token);
     }
 
@@ -481,8 +478,7 @@ mod tests {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let mode =
-                        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
                     assert_eq!(mode, 0o600, "per-project token file must be 0o600");
                 }
             }
@@ -619,8 +615,7 @@ mod tests {
             seed_project(&db, "slug-pid", "myslug", "/tmp/slug");
             let reg = ProjectTokenRegistry::empty();
 
-            let out = lazy_mint_for_project(&reg, &db, "myslug")
-                .expect("slug must resolve + mint");
+            let out = lazy_mint_for_project(&reg, &db, "myslug").expect("slug must resolve + mint");
             assert_eq!(out.0, "slug-pid", "returns the canonical id, not the slug");
             // File is keyed by the canonical id, NOT the slug.
             assert!(root.join("hub.token.slug-pid").exists());
@@ -655,7 +650,10 @@ mod tests {
 
             let first = lazy_mint_for_project(&reg, &db, "idem-pid").unwrap();
             let second = lazy_mint_for_project(&reg, &db, "idem-pid").unwrap();
-            assert_eq!(first.1, second.1, "second lazy-mint must NOT rotate the token");
+            assert_eq!(
+                first.1, second.1,
+                "second lazy-mint must NOT rotate the token"
+            );
         });
     }
 
@@ -674,7 +672,10 @@ mod tests {
             // Next startup re-mints wholesale.
             let reg2 = mint_project_tokens(&db);
             let after = reg2.token_for("rot-pid").unwrap();
-            assert_ne!(lazy, after, "startup mint must rotate the lazy-minted token");
+            assert_ne!(
+                lazy, after,
+                "startup mint must rotate the lazy-minted token"
+            );
         });
     }
 }

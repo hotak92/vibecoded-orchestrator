@@ -86,8 +86,8 @@ fn structs(src: &str) -> Vec<(String, String)> {
     while let Some(rel) = src[search_from..].find("struct ") {
         let kw = search_from + rel;
         // Must be a token boundary — skip `.struct`, `mystruct ` etc.
-        let preceded_ok = kw == 0
-            || !(bytes[kw - 1] as char).is_alphanumeric() && bytes[kw - 1] != b'_';
+        let preceded_ok =
+            kw == 0 || !(bytes[kw - 1] as char).is_alphanumeric() && bytes[kw - 1] != b'_';
         search_from = kw + "struct ".len();
         if !preceded_ok {
             continue;

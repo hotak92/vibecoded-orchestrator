@@ -206,7 +206,8 @@ def test_the_writer_refuses_a_vendor_default_at_both_write_paths(tmp_path):
         assert result["ok"], result
         assert result["refusal_reason"], "a refusal the user is never told about is the bug"
     block = json.loads(path.read_text(encoding="utf-8"))[vs.ENV_BLOCK_KEY]
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
 
 
 def test_the_health_service_name_is_the_same_word_in_all_three_languages():
@@ -292,8 +293,8 @@ def test_the_port_file_names_match_their_owners_on_both_sides():
     # that hazard — the collision surfaces later, when the reserved service
     # starts and cannot bind its own address. Claimed: 11435 ollama, 11436
     # the gateway's own default, 11438 RL container-internal, 11439 legacy
-    # RL, 11440 code-embed, 11442 ORCHESTRATOR_ROOT_RL_PORT, 11443
-    # GLOBAL_RL_PORT, 11450 module-manifest example, 11500..11900 the
+    # RL, 11440 code-embed, 11442 ORCHESTRATOR_ROOT_RL_PORT, 11450
+    # GLOBAL_RL_PORT (the global RL module), 11500..11900 the
     # per-project RL window.
     assert "FALLBACK_PORT_RANGE: std::ops::RangeInclusive<u16> = 11460..=11468" in rust, (
         "the launcher's fallback range moved; the gateway mirrors these digits"

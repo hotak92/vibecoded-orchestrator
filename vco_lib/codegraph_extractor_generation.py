@@ -225,6 +225,20 @@ EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
 #: is answered by appending every release, and appending charges every project
 #: with a graph one forced re-walk. Recording a non-bump costs users nothing.
 EXTRACTOR_GENERATION_NON_BUMPS: dict[str, str] = {
+    "0.2.111": (
+        "No extraction-semantics change. `git diff v0.2.110..HEAD` leaves "
+        "codegraph_defs/entities/lang/naming/content_hash and code_truncation "
+        "unchanged. Five codegraph_truth files were re-baselined only for their "
+        "refreshed verify-container-ports source copies; the extractors did not "
+        "change. chunking.py's 11/10-line "
+        "delta is comments only. analyze_code_graph.py adds the walked-path "
+        "orphan reconcile and --list-files bookkeeping; codegraph_path_reconcile "
+        "and codegraph_source_purge remove stale rows, while extras_refresh, "
+        "head_catchup and resync are walk drivers. None changes what an unchanged "
+        "source file extracts. schema_versions.py records launcher.db migration "
+        "055 only. _CHUNKER_REVISION, CODEGRAPH_EMBED_REVISION and "
+        "CODEGRAPH_COLLECTION_SCHEMA_VERSION are unchanged."
+    ),
     "0.2.110": (
         "No extraction-semantics change. `git diff v0.2.109..HEAD` touches no "
         "file of the extractor surface (analyze_code_graph.py, codegraph_* "

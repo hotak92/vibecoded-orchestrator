@@ -85,10 +85,7 @@ pub fn router() -> Router<LauncherDbHandle> {
             post(insert_row).get(list_rows),
         )
         // Token refresh.
-        .route(
-            "/modules/{module_id}/token/refresh",
-            post(refresh_token),
-        )
+        .route("/modules/{module_id}/token/refresh", post(refresh_token))
         // v0.2.60: module-scoped RL events read (training container reads
         // its own corpus from launcher.db with its module token).
         .route(
@@ -176,7 +173,13 @@ async fn require_module_scope(req: Request<Body>, next: Next) -> Response {
 
     let bearer = match bearer {
         Some(b) if !b.is_empty() => b,
-        _ => return err(StatusCode::UNAUTHORIZED, "missing_bearer", "missing or empty Authorization: Bearer <token>"),
+        _ => {
+            return err(
+                StatusCode::UNAUTHORIZED,
+                "missing_bearer",
+                "missing or empty Authorization: Bearer <token>",
+            )
+        }
     };
 
     // Parse the URL path: extract module_id + (optional) project_id.
@@ -185,7 +188,13 @@ async fn require_module_scope(req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let (module_id_from_url, project_id_from_url) = match parse_module_path(&path) {
         Some(t) => t,
-        None => return err(StatusCode::BAD_REQUEST, "bad_path", "could not parse module / project from URL"),
+        None => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "bad_path",
+                "could not parse module / project from URL",
+            )
+        }
     };
 
     // v0.2.61 (Option H B3 + CONFIRM-3): the ephemeral identity path is
@@ -205,8 +214,7 @@ async fn require_module_scope(req: Request<Body>, next: Next) -> Response {
     // route — returns only the module's own module_settings map (least
     // privilege), so the RL container can read its toggle flags with the
     // identity token without the hub.token-gated /projects/{id}/config.
-    let is_module_config_read =
-        method == axum::http::Method::GET && is_module_config_path(&path);
+    let is_module_config_read = method == axum::http::Method::GET && is_module_config_path(&path);
     let ephemeral_allowed = is_rl_events_read || is_own_db_rows || is_module_config_read;
 
     // Look up the token row.
@@ -214,7 +222,11 @@ async fn require_module_scope(req: Request<Body>, next: Next) -> Response {
         Some(h) => h,
         None => {
             tracing::error!("[module_db_api] LauncherDbHandle missing from request extensions");
-            return err(StatusCode::INTERNAL_SERVER_ERROR, "no_db_state", "launcher db handle missing");
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no_db_state",
+                "launcher db handle missing",
+            );
         }
     };
 
@@ -318,7 +330,11 @@ async fn require_module_scope(req: Request<Body>, next: Next) -> Response {
         }
         Err(e) => {
             tracing::error!(error = %e, "[module_db_api] token lookup error");
-            return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", "token lookup failed");
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                "token lookup failed",
+            );
         }
     };
 
@@ -353,11 +369,7 @@ fn parse_module_path(path: &str) -> Option<(String, Option<String>)> {
         if parts.len() >= 5 && parts[2] == "db" && parts[3] == "projects" {
             return Some((module_id, Some(parts[4].to_string())));
         }
-        if parts.len() >= 6
-            && parts[2] == "projects"
-            && parts[4] == "rl"
-            && parts[5] == "events"
-        {
+        if parts.len() >= 6 && parts[2] == "projects" && parts[4] == "rl" && parts[5] == "events" {
             return Some((module_id, Some(parts[3].to_string())));
         }
         // v0.2.61 (RL config-readback): module-scoped per-project config read
@@ -420,10 +432,7 @@ fn is_db_rows_path(path: &str) -> bool {
 fn is_module_config_path(path: &str) -> bool {
     let p = path.trim_start_matches("/api/v1").trim_start_matches('/');
     let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
-    parts.len() == 5
-        && parts[0] == "modules"
-        && parts[2] == "projects"
-        && parts[4] == "config"
+    parts.len() == 5 && parts[0] == "modules" && parts[2] == "projects" && parts[4] == "config"
 }
 
 #[derive(Clone, Debug)]
@@ -546,7 +555,11 @@ fn parse_fields_param(q: &HashMap<String, String>) -> Result<Option<Vec<String>>
         None => Ok(None),
         Some(v) if v.trim().is_empty() => Ok(None),
         Some(v) => {
-            let cols: Vec<&str> = v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            let cols: Vec<&str> = v
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
             for c in &cols {
                 validate_column_name(c)?;
             }
@@ -642,7 +655,13 @@ async fn get_row(
 ) -> Response {
     let ns = match module_namespace(&h.0, &module_id) {
         Ok(Some(ns)) => ns,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "no_migrations_applied", "module has no migrations applied"),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "no_migrations_applied",
+                "module has no migrations applied",
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
     if let Err(e) = validate_table_name(&table, &ns) {
@@ -656,7 +675,13 @@ async fn get_row(
 
     let pk = match resolve_pk_column(&h.0, &table) {
         Ok(Some(c)) => c,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "table_not_found", format!("table '{}' has no PK or doesn't exist", table)),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "table_not_found",
+                format!("table '{}' has no PK or doesn't exist", table),
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
 
@@ -688,18 +713,38 @@ async fn get_row(
 
     let mut rows = match stmt.query(params![&key, &project_id]) {
         Ok(r) => r,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "query_failed", e.to_string()),
+        Err(e) => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "query_failed",
+                e.to_string(),
+            )
+        }
     };
     match rows.next() {
         Ok(Some(r)) => {
             let json = match sql_row_to_json(r, &column_names) {
                 Ok(j) => j,
-                Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "row_decode_failed", e.to_string()),
+                Err(e) => {
+                    return err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "row_decode_failed",
+                        e.to_string(),
+                    )
+                }
             };
             Json(json).into_response()
         }
-        Ok(None) => err(StatusCode::NOT_FOUND, "row_not_found", format!("no row with key '{}'", key)),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "query_failed", e.to_string()),
+        Ok(None) => err(
+            StatusCode::NOT_FOUND,
+            "row_not_found",
+            format!("no row with key '{}'", key),
+        ),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "query_failed",
+            e.to_string(),
+        ),
     }
 }
 
@@ -711,7 +756,13 @@ async fn list_rows(
 ) -> Response {
     let ns = match module_namespace(&h.0, &module_id) {
         Ok(Some(ns)) => ns,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "no_migrations_applied", "module has no migrations applied"),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "no_migrations_applied",
+                "module has no migrations applied",
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
     if let Err(e) = validate_table_name(&table, &ns) {
@@ -752,17 +803,35 @@ async fn list_rows(
     };
     let mut rows = match stmt.query(params![&project_id, limit as i64]) {
         Ok(r) => r,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "query_failed", e.to_string()),
+        Err(e) => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "query_failed",
+                e.to_string(),
+            )
+        }
     };
     let mut out = Vec::new();
     loop {
         match rows.next() {
             Ok(Some(r)) => match sql_row_to_json(r, &column_names) {
                 Ok(j) => out.push(j),
-                Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "row_decode_failed", e.to_string()),
+                Err(e) => {
+                    return err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "row_decode_failed",
+                        e.to_string(),
+                    )
+                }
             },
             Ok(None) => break,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "query_failed", e.to_string()),
+            Err(e) => {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "query_failed",
+                    e.to_string(),
+                )
+            }
         }
     }
 
@@ -777,7 +846,13 @@ async fn insert_row(
 ) -> Response {
     let ns = match module_namespace(&h.0, &module_id) {
         Ok(Some(ns)) => ns,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "no_migrations_applied", "module has no migrations applied"),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "no_migrations_applied",
+                "module has no migrations applied",
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
     if let Err(e) = validate_table_name(&table, &ns) {
@@ -786,7 +861,13 @@ async fn insert_row(
 
     let pk = match resolve_pk_column(&h.0, &table) {
         Ok(Some(c)) => c,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "table_not_found", format!("table '{}' has no PK", table)),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "table_not_found",
+                format!("table '{}' has no PK", table),
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
 
@@ -800,7 +881,10 @@ async fn insert_row(
     // Force the PK + project_id fields in case the caller omitted them
     // (project_id is auto-injected from URL scope; PK from `key`).
     fields.insert(pk.clone(), serde_json::Value::String(body.key.clone()));
-    fields.insert("project_id".to_string(), serde_json::Value::String(project_id.clone()));
+    fields.insert(
+        "project_id".to_string(),
+        serde_json::Value::String(project_id.clone()),
+    );
 
     let cols: Vec<String> = fields.keys().cloned().collect();
     let placeholders: Vec<String> = (1..=cols.len()).map(|i| format!("?{}", i)).collect();
@@ -833,7 +917,13 @@ async fn patch_row(
 ) -> Response {
     let ns = match module_namespace(&h.0, &module_id) {
         Ok(Some(ns)) => ns,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "no_migrations_applied", "module has no migrations applied"),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "no_migrations_applied",
+                "module has no migrations applied",
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
     if let Err(e) = validate_table_name(&table, &ns) {
@@ -841,7 +931,11 @@ async fn patch_row(
     }
 
     if body.fields.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "no_fields", "PATCH requires at least one field");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "no_fields",
+            "PATCH requires at least one field",
+        );
     }
     for (col, _) in &body.fields {
         if let Err(e) = validate_column_name(col) {
@@ -851,7 +945,13 @@ async fn patch_row(
 
     let pk = match resolve_pk_column(&h.0, &table) {
         Ok(Some(c)) => c,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "table_not_found", format!("table '{}' has no PK", table)),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "table_not_found",
+                format!("table '{}' has no PK", table),
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
 
@@ -896,7 +996,13 @@ async fn delete_row(
 ) -> Response {
     let ns = match module_namespace(&h.0, &module_id) {
         Ok(Some(ns)) => ns,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "no_migrations_applied", "module has no migrations applied"),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "no_migrations_applied",
+                "module has no migrations applied",
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
     if let Err(e) = validate_table_name(&table, &ns) {
@@ -905,7 +1011,13 @@ async fn delete_row(
 
     let pk = match resolve_pk_column(&h.0, &table) {
         Ok(Some(c)) => c,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "table_not_found", format!("table '{}' has no PK", table)),
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "table_not_found",
+                format!("table '{}' has no PK", table),
+            )
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e),
     };
 
@@ -1018,7 +1130,11 @@ async fn list_module_rl_events(
                 .collect();
             (StatusCode::OK, Json(out)).into_response()
         }
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "query_failed", e.to_string()),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "query_failed",
+            e.to_string(),
+        ),
     }
 }
 
@@ -1067,11 +1183,14 @@ async fn list_module_project_config(
         .list_module_settings(&scope.project_id, &scope.module_id)
     {
         Ok(rows) => {
-            let map: serde_json::Map<String, serde_json::Value> =
-                rows.into_iter().collect();
+            let map: serde_json::Map<String, serde_json::Value> = rows.into_iter().collect();
             (StatusCode::OK, Json(serde_json::Value::Object(map))).into_response()
         }
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "query_failed", e.to_string()),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "query_failed",
+            e.to_string(),
+        ),
     }
 }
 
@@ -1098,14 +1217,30 @@ async fn refresh_token(
     // Pull the verified bearer + scope from request extensions.
     let bearer = match req.extensions().get::<BearerToken>().cloned() {
         Some(b) => b.0,
-        None => return err(StatusCode::INTERNAL_SERVER_ERROR, "no_scope", "scope extension missing"),
+        None => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no_scope",
+                "scope extension missing",
+            )
+        }
     };
     let scope = match req.extensions().get::<ModuleScope>().cloned() {
         Some(s) => s,
-        None => return err(StatusCode::INTERNAL_SERVER_ERROR, "no_scope", "scope extension missing"),
+        None => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no_scope",
+                "scope extension missing",
+            )
+        }
     };
     if scope.module_id != module_id {
-        return err(StatusCode::FORBIDDEN, "scope_mismatch", "token does not authorize this module");
+        return err(
+            StatusCode::FORBIDDEN,
+            "scope_mismatch",
+            "token does not authorize this module",
+        );
     }
 
     let new_secret = match generate_token_hex() {
@@ -1128,7 +1263,11 @@ async fn refresh_token(
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()),
     };
     if affected == 0 {
-        return err(StatusCode::UNAUTHORIZED, "refresh_failed", "token no longer valid");
+        return err(
+            StatusCode::UNAUTHORIZED,
+            "refresh_failed",
+            "token no longer valid",
+        );
     }
     drop(guard);
 
@@ -1155,7 +1294,9 @@ fn resolve_pk_column(db: &Db, table: &str) -> Result<Option<String>, String> {
     // and PRAGMAs don't accept bound parameters.
     let sql = format!("PRAGMA table_info({})", table);
     let guard = db.lock();
-    let mut stmt = guard.prepare(&sql).map_err(|e| format!("prepare PRAGMA: {}", e))?;
+    let mut stmt = guard
+        .prepare(&sql)
+        .map_err(|e| format!("prepare PRAGMA: {}", e))?;
     let mut rows = stmt.query([]).map_err(|e| format!("query PRAGMA: {}", e))?;
     while let Some(row) = rows.next().map_err(|e| format!("next row: {}", e))? {
         // table_info columns: cid, name, type, notnull, dflt_value, pk
@@ -1171,7 +1312,9 @@ fn resolve_pk_column(db: &Db, table: &str) -> Result<Option<String>, String> {
 fn resolve_all_columns(db: &Db, table: &str) -> Result<Vec<String>, String> {
     let sql = format!("PRAGMA table_info({})", table);
     let guard = db.lock();
-    let mut stmt = guard.prepare(&sql).map_err(|e| format!("prepare PRAGMA: {}", e))?;
+    let mut stmt = guard
+        .prepare(&sql)
+        .map_err(|e| format!("prepare PRAGMA: {}", e))?;
     let mut rows = stmt.query([]).map_err(|e| format!("query PRAGMA: {}", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(|e| format!("next row: {}", e))? {
@@ -1199,10 +1342,7 @@ mod tests {
     #[test]
     fn parse_module_path_token_refresh() {
         let p = "/api/v1/modules/vct-rl-reranker/token/refresh";
-        assert_eq!(
-            parse_module_path(p),
-            Some(("vct-rl-reranker".into(), None))
-        );
+        assert_eq!(parse_module_path(p), Some(("vct-rl-reranker".into(), None)));
     }
 
     #[test]
@@ -1230,15 +1370,9 @@ mod tests {
     #[test]
     fn parse_module_path_rl_events_wrong_shape_is_none() {
         // Missing the trailing rl/events → not our route.
-        assert_eq!(
-            parse_module_path("/api/v1/modules/m/projects/p"),
-            None
-        );
+        assert_eq!(parse_module_path("/api/v1/modules/m/projects/p"), None);
         // rl without events → not matched.
-        assert_eq!(
-            parse_module_path("/api/v1/modules/m/projects/p/rl"),
-            None
-        );
+        assert_eq!(parse_module_path("/api/v1/modules/m/projects/p/rl"), None);
     }
 
     #[test]
@@ -1333,7 +1467,9 @@ mod tests {
     fn token_hex_shape() {
         let t = generate_token_hex().unwrap();
         assert_eq!(t.len(), 64);
-        assert!(t.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(t
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     #[test]
@@ -1451,7 +1587,10 @@ mod integration_tests {
         let (base, _h, token) = spawn("test-mod", "proj1", "rl").await;
         let client = reqwest::Client::new();
         let resp = client
-            .get(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state/nonexistent", base))
+            .get(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state/nonexistent",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1465,7 +1604,10 @@ mod integration_tests {
         let client = reqwest::Client::new();
 
         let resp = client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&token))
             .json(&serde_json::json!({
                 "key": "k1",
@@ -1474,10 +1616,18 @@ mod integration_tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), 200, "POST failed: {}", resp.text().await.unwrap());
+        assert_eq!(
+            resp.status(),
+            200,
+            "POST failed: {}",
+            resp.text().await.unwrap()
+        );
 
         let resp = client
-            .get(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1", base))
+            .get(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1494,7 +1644,10 @@ mod integration_tests {
         let client = reqwest::Client::new();
 
         client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&token))
             .json(&serde_json::json!({
                 "key": "k1",
@@ -1505,7 +1658,10 @@ mod integration_tests {
             .unwrap();
 
         let resp = client
-            .patch(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1", base))
+            .patch(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .json(&serde_json::json!({ "fields": { "value": "v2" } }))
             .send()
@@ -1514,7 +1670,10 @@ mod integration_tests {
         assert_eq!(resp.status(), 200);
 
         let resp = client
-            .get(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1", base))
+            .get(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1529,7 +1688,10 @@ mod integration_tests {
         let client = reqwest::Client::new();
 
         client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&token))
             .json(&serde_json::json!({
                 "key": "k1",
@@ -1540,7 +1702,10 @@ mod integration_tests {
             .unwrap();
 
         let resp = client
-            .delete(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1", base))
+            .delete(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1548,7 +1713,10 @@ mod integration_tests {
         assert_eq!(resp.status(), 200);
 
         let resp = client
-            .get(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1", base))
+            .get(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1589,7 +1757,10 @@ mod integration_tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .get(format!("{}/modules/other-mod/db/projects/proj1/rows/foo_x/k1", base))
+            .get(format!(
+                "{}/modules/other-mod/db/projects/proj1/rows/foo_x/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1603,7 +1774,10 @@ mod integration_tests {
         let (base, _h, token) = spawn("test-mod", "proj1", "rl").await;
         let client = reqwest::Client::new();
         let resp = client
-            .get(format!("{}/modules/test-mod/db/projects/proj2/rows/rl_state/k1", base))
+            .get(format!(
+                "{}/modules/test-mod/db/projects/proj2/rows/rl_state/k1",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1616,7 +1790,10 @@ mod integration_tests {
         let (base, _h, token) = spawn("test-mod", "proj1", "rl").await;
         let client = reqwest::Client::new();
         client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&token))
             .json(&serde_json::json!({
                 "key": "k1",
@@ -1639,8 +1816,11 @@ mod integration_tests {
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["value"], "v1");
         // The projected response should NOT include other columns.
-        assert!(body.get("key").is_none() || body["key"].is_null(),
-                "projected response must omit non-requested columns; got: {}", body);
+        assert!(
+            body.get("key").is_none() || body["key"].is_null(),
+            "projected response must omit non-requested columns; got: {}",
+            body
+        );
     }
 
     #[tokio::test]
@@ -1721,7 +1901,10 @@ mod integration_tests {
         let client = reqwest::Client::new();
         for k in ["k1", "k2", "k3"] {
             client
-                .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+                .post(format!(
+                    "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                    base
+                ))
                 .headers(auth_header(&token))
                 .json(&serde_json::json!({
                     "key": k,
@@ -1733,7 +1916,10 @@ mod integration_tests {
         }
 
         let resp = client
-            .get(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .get(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&token))
             .send()
             .await
@@ -1749,7 +1935,10 @@ mod integration_tests {
         let client = reqwest::Client::new();
         // Try to POST to a non-namespaced table.
         let resp = client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/projects", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/projects",
+                base
+            ))
             .headers(auth_header(&token))
             .json(&serde_json::json!({ "key": "k1", "fields": {} }))
             .send()
@@ -1794,21 +1983,20 @@ mod integration_tests {
                     )
                     .expect("seed project row");
             }
-            _h.0
-                .insert_rl_event(
-                    "retrieval",
-                    3,
-                    now,
-                    Some("proj1"),
-                    Some("Proj One"),
-                    "task-1",
-                    Some("code"),
-                    Some("qwen3"),
-                    Some(1024),
-                    Some("qwen3-embedding:0.6b"),
-                    r#"{"k":"v"}"#,
-                )
-                .expect("seed rl_event");
+            _h.0.insert_rl_event(
+                "retrieval",
+                3,
+                now,
+                Some("proj1"),
+                Some("Proj One"),
+                "task-1",
+                Some("code"),
+                Some("qwen3"),
+                Some(1024),
+                Some("qwen3-embedding:0.6b"),
+                r#"{"k":"v"}"#,
+            )
+            .expect("seed rl_event");
         }
 
         let client = reqwest::Client::new();
@@ -1823,9 +2011,17 @@ mod integration_tests {
             .expect("hub reachable");
         let status = resp.status();
         let body = resp.text().await.unwrap();
-        assert_eq!(status, 200, "ephemeral token must authorize rl/events; body: {}", body);
+        assert_eq!(
+            status, 200,
+            "ephemeral token must authorize rl/events; body: {}",
+            body
+        );
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(parsed.as_array().map(|a| a.len()), Some(1), "one event for proj1");
+        assert_eq!(
+            parsed.as_array().map(|a| a.len()),
+            Some(1),
+            "one event for proj1"
+        );
 
         crate::module_identity::revoke("test-mod");
     }
@@ -1874,7 +2070,11 @@ mod integration_tests {
             .send()
             .await
             .expect("hub reachable");
-        assert_eq!(resp.status(), 401, "unknown bearer must 401 (neither path matches)");
+        assert_eq!(
+            resp.status(),
+            401,
+            "unknown bearer must 401 (neither path matches)"
+        );
     }
 
     #[tokio::test]
@@ -1891,7 +2091,10 @@ mod integration_tests {
         let client = reqwest::Client::new();
         // POST via the DB token (exercises the DB path end-to-end).
         let resp = client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&db_token))
             .json(&serde_json::json!({ "key": "k1", "fields": { "value": "v1" } }))
             .send()
@@ -1924,7 +2127,10 @@ mod integration_tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/modules/test-mod/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/test-mod/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&ident))
             .json(&serde_json::json!({ "key": "k1", "fields": { "value": "v1" } }))
             .send()
@@ -1934,7 +2140,8 @@ mod integration_tests {
         let body = resp.text().await.unwrap();
         assert_eq!(
             status, 200,
-            "ephemeral token must authorize its OWN module's db/rows write; body: {}", body
+            "ephemeral token must authorize its OWN module's db/rows write; body: {}",
+            body
         );
 
         crate::module_identity::revoke("test-mod");
@@ -1951,7 +2158,10 @@ mod integration_tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/modules/module-y/db/projects/proj1/rows/rl_state", base))
+            .post(format!(
+                "{}/modules/module-y/db/projects/proj1/rows/rl_state",
+                base
+            ))
             .headers(auth_header(&ident))
             .json(&serde_json::json!({ "key": "k1", "fields": { "value": "v1" } }))
             .send()
@@ -1984,10 +2194,15 @@ mod integration_tests {
             .expect("hub reachable");
         let status = resp.status();
         let body = resp.text().await.unwrap();
-        assert_eq!(status, 403, "token/refresh must 403 for an ephemeral token; body: {}", body);
+        assert_eq!(
+            status, 403,
+            "token/refresh must 403 for an ephemeral token; body: {}",
+            body
+        );
         assert!(
             body.contains("ephemeral_scope"),
-            "403 must carry ephemeral_scope; body: {}", body
+            "403 must carry ephemeral_scope; body: {}",
+            body
         );
 
         crate::module_identity::revoke("test-mod");
@@ -2005,7 +2220,10 @@ mod integration_tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .delete(format!("{}/modules/test-mod/projects/proj1/rl/events", base))
+            .delete(format!(
+                "{}/modules/test-mod/projects/proj1/rl/events",
+                base
+            ))
             .headers(auth_header(&ident))
             .send()
             .await
@@ -2023,12 +2241,18 @@ mod integration_tests {
     fn is_rl_events_read_path_exact_shape_only() {
         // Unit guard for the B3 route matcher: ONLY the exact 6-segment
         // rl/events shape matches; db routes + deeper paths do not.
-        assert!(is_rl_events_read_path("/api/v1/modules/m/projects/p/rl/events"));
+        assert!(is_rl_events_read_path(
+            "/api/v1/modules/m/projects/p/rl/events"
+        ));
         assert!(is_rl_events_read_path("modules/m/projects/p/rl/events"));
         // db CRUD route — must NOT match.
-        assert!(!is_rl_events_read_path("/api/v1/modules/m/db/projects/p/rows/t"));
+        assert!(!is_rl_events_read_path(
+            "/api/v1/modules/m/db/projects/p/rows/t"
+        ));
         // deeper path under rl/events — must NOT match (no prefix inheritance).
-        assert!(!is_rl_events_read_path("/api/v1/modules/m/projects/p/rl/events/extra"));
+        assert!(!is_rl_events_read_path(
+            "/api/v1/modules/m/projects/p/rl/events/extra"
+        ));
         // token route — must NOT match.
         assert!(!is_rl_events_read_path("/api/v1/modules/m/token/refresh"));
     }
@@ -2037,8 +2261,8 @@ mod integration_tests {
     fn is_db_rows_path_exact_shapes_only() {
         // v0.2.61 CONFIRM-3 matcher: only the 7-segment (insert/list) and
         // 8-segment (get/patch/delete by key) db/rows shapes match.
-        assert!(is_db_rows_path("/api/v1/modules/m/db/projects/p/rows/t"));        // 7
-        assert!(is_db_rows_path("/api/v1/modules/m/db/projects/p/rows/t/k"));      // 8
+        assert!(is_db_rows_path("/api/v1/modules/m/db/projects/p/rows/t")); // 7
+        assert!(is_db_rows_path("/api/v1/modules/m/db/projects/p/rows/t/k")); // 8
         assert!(is_db_rows_path("modules/m/db/projects/p/rows/t"));
         // rl/events — must NOT match (that's the other matcher).
         assert!(!is_db_rows_path("/api/v1/modules/m/projects/p/rl/events"));
@@ -2047,7 +2271,9 @@ mod integration_tests {
         // db without the rows tail — must NOT match.
         assert!(!is_db_rows_path("/api/v1/modules/m/db/projects/p"));
         // too deep — must NOT match (no prefix inheritance past {key}).
-        assert!(!is_db_rows_path("/api/v1/modules/m/db/projects/p/rows/t/k/extra"));
+        assert!(!is_db_rows_path(
+            "/api/v1/modules/m/db/projects/p/rows/t/k/extra"
+        ));
     }
 
     #[test]
@@ -2057,11 +2283,17 @@ mod integration_tests {
         assert!(is_module_config_path("/api/v1/modules/m/projects/p/config"));
         assert!(is_module_config_path("modules/m/projects/p/config"));
         // rl/events / db / token — must NOT match.
-        assert!(!is_module_config_path("/api/v1/modules/m/projects/p/rl/events"));
-        assert!(!is_module_config_path("/api/v1/modules/m/db/projects/p/rows/t"));
+        assert!(!is_module_config_path(
+            "/api/v1/modules/m/projects/p/rl/events"
+        ));
+        assert!(!is_module_config_path(
+            "/api/v1/modules/m/db/projects/p/rows/t"
+        ));
         assert!(!is_module_config_path("/api/v1/modules/m/token/refresh"));
         // deeper path under config — must NOT match (no prefix inheritance).
-        assert!(!is_module_config_path("/api/v1/modules/m/projects/p/config/x"));
+        assert!(!is_module_config_path(
+            "/api/v1/modules/m/projects/p/config/x"
+        ));
     }
 
     #[tokio::test]
@@ -2089,9 +2321,13 @@ mod integration_tests {
                 .expect("seed project row");
         }
         // Seed one flag for this (project, module).
-        _h.0
-            .set_setting("proj1", "test-mod", "rl_use_global", &serde_json::json!(true))
-            .expect("seed setting");
+        _h.0.set_setting(
+            "proj1",
+            "test-mod",
+            "rl_use_global",
+            &serde_json::json!(true),
+        )
+        .expect("seed setting");
 
         let client = reqwest::Client::new();
         let resp = client
@@ -2102,12 +2338,17 @@ mod integration_tests {
             .expect("hub reachable");
         let status = resp.status();
         let body = resp.text().await.unwrap();
-        assert_eq!(status, 200, "ephemeral token must read its own config; body: {}", body);
+        assert_eq!(
+            status, 200,
+            "ephemeral token must read its own config; body: {}",
+            body
+        );
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             parsed.get("rl_use_global").and_then(|v| v.as_bool()),
             Some(true),
-            "config readback must return the seeded flag; body: {}", body
+            "config readback must return the seeded flag; body: {}",
+            body
         );
 
         crate::module_identity::revoke("test-mod");

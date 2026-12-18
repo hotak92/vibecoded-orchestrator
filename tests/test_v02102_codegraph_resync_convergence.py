@@ -1105,7 +1105,11 @@ def test_as_extra_path_walk_never_prunes_the_primarys_unstamped_rows(analyzer_mo
 def test_prune_never_touches_a_sibling_token_path(analyzer_mod, tmp_path):
     """Exact-match guard: `lib/src/vendor.js` shares every token with the skipped
     `src/vendor.js` (a word-tokenized filter matches both) — only the exact
-    path's rows go."""
+    path's rows go. The sibling file EXISTS (v0.2.111: a walk now also ends
+    with the orphan reconcile, which rightly removes a path that is gone)."""
+    sibling = tmp_path / "repo" / "lib" / "src" / "vendor.js"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("function vendor() {\n  return 1;\n}\n")
     inst, deleted, _stats, src = _walk_repo_with_a_minified_file(
         analyzer_mod, tmp_path,
         extra_rows=(("functions_collection",

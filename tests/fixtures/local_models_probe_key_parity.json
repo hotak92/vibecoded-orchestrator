@@ -1,0 +1,72 @@
+[
+  {
+    "name": "own managed IPv4 listing",
+    "url": "http://127.0.0.1:11435/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": true,
+    "auth_expected": true
+  },
+  {
+    "name": "own managed localhost short listing",
+    "url": "http://localhost:11435/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "localhost", "port": 11435},
+    "expected": true,
+    "auth_expected": true
+  },
+  {
+    "name": "LAN candidate is not the own row",
+    "url": "http://192.168.1.20:11435/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
+    "name": "foreign loopback port is not the own row",
+    "url": "http://127.0.0.1:11436/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
+    "name": "adopted external at the same origin gets no key",
+    "url": "http://127.0.0.1:11435/v1/models",
+    "row": {"mode": "adopted_external", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
+    "name": "scheme must match",
+    "url": "https://127.0.0.1:11435/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
+    "name": "loopback aliases are different origins",
+    "url": "http://localhost:11435/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
+    "name": "unrelated path on the own origin may authenticate",
+    "url": "http://127.0.0.1:11435/health",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},
+    "expected": false,
+    "auth_expected": true
+  },
+  {
+    "name": "implicit HTTP default port matches the row",
+    "url": "http://127.0.0.1/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 80},
+    "expected": true,
+    "auth_expected": true
+  },
+  {
+    "name": "implicit HTTPS default port matches the row",
+    "url": "https://127.0.0.1/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "https", "host": "127.0.0.1", "port": 443},
+    "expected": true,
+    "auth_expected": true
+  }
+]

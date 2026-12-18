@@ -553,6 +553,62 @@ t_die_miss_key_paused_withholds_vct_set() {
     esac
 }
 
+# --- Test (v0.2.111 H3): a key_not_active 404 must NOT suggest `vct set` ----
+# The hub positively answered that the key is not active for this project
+# (not declared / not granted / not present) — an ACCESS decision, not a
+# confirmed absence. Recommending `vct set` would route around the owner's
+# matrix. The message must name the not-active state and the Secrets panel.
+t_die_miss_key_not_active_withholds_vct_set() {
+    local sd="$TMP/hub404notactive"
+    _start_fake_hub 404 "$sd" '{"error":{"code":"key_not_active","message":"key SOMEKEY is not active"}}'
+    local rc=$?
+    [ "$rc" -eq 2 ] && { echo "    (skipped: no python3)"; return 0; }
+    [ "$rc" -eq 0 ] || { echo "    fake hub failed to start"; return 1; }
+    local err
+    err=$(VCT_STATE_DIR="$sd" VCT_HUB_PORT="$(cat "$sd/hub.port")" \
+          "$VCT" get --project notactive-miss-proj --key SOMEKEY 2>&1 >/dev/null)
+    _stop_fake_hub "$sd"
+    case "$err" in
+        *"Fix: vct set"*) echo "    key_not_active miss wrongly RECOMMENDED 'vct set': $err"; return 1 ;;
+    esac
+    case "$err" in
+        *"NOT ACTIVE"*) : ;;
+        *) echo "    key_not_active miss did not name the not-active state: $err"; return 1 ;;
+    esac
+    case "$err" in
+        *[Ss]ecrets*panel*) : ;;
+        *) echo "    key_not_active miss did not point at the Secrets panel: $err"; return 1 ;;
+    esac
+}
+
+# --- Test (v0.2.111 H3): a positively-absent key (200, no value) allows `vct set`
+# The hub answered and holds NO value (a 200 with an empty object) — the ONE
+# case where `vct set` is the honest remedy, conditioned on a file-store-only
+# workflow. The message must confirm the absence and state the condition.
+t_die_miss_absent_allows_vct_set() {
+    local sd="$TMP/hub200absent"
+    _start_fake_hub 200 "$sd" '{}'
+    local rc=$?
+    [ "$rc" -eq 2 ] && { echo "    (skipped: no python3)"; return 0; }
+    [ "$rc" -eq 0 ] || { echo "    fake hub failed to start"; return 1; }
+    local err
+    err=$(VCT_STATE_DIR="$sd" VCT_HUB_PORT="$(cat "$sd/hub.port")" \
+          "$VCT" get --project absent-miss-proj --key SOMEKEY 2>&1 >/dev/null)
+    _stop_fake_hub "$sd"
+    case "$err" in
+        *"does NOT hold"*) : ;;
+        *) echo "    absent miss did not confirm the keychain absence: $err"; return 1 ;;
+    esac
+    case "$err" in
+        *"Fix: vct set"*) : ;;
+        *) echo "    absent miss did not offer the file-store remedy: $err"; return 1 ;;
+    esac
+    case "$err" in
+        *[Ff]ile-store-only*) : ;;
+        *) echo "    absent miss did not state the file-store-only condition: $err"; return 1 ;;
+    esac
+}
+
 # =========================================================================
 # v0.2.80 Part A/B/C — secret-shape write-guard + recover-blob + doctor taxonomy
 # =========================================================================
@@ -809,6 +865,8 @@ run_test "doctor github_pat shape check (S-3)" t_doctor_token_shape
 run_test "die_miss 403 withholds 'vct set' (4b)" t_die_miss_403_withholds_vct_set
 run_test "die_miss hit points at resolver (4b)"  t_die_miss_hit_points_at_resolver
 run_test "die_miss key_paused withholds 'vct set' (Q7/S1)" t_die_miss_key_paused_withholds_vct_set
+run_test "die_miss key_not_active withholds 'vct set' (H3)" t_die_miss_key_not_active_withholds_vct_set
+run_test "die_miss absent allows 'vct set' (H3)" t_die_miss_absent_allows_vct_set
 run_test "die_miss hub 5xx withholds 'vct set' (W6-AB)" t_die_miss_hub_5xx_withholds_vct_set
 run_test "probe retries once after Retry-After (fix round)" t_probe_retries_once_after_retry_after
 

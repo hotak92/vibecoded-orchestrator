@@ -100,7 +100,7 @@ from vco_lib.embedding_providers import (
     OllamaAdapter,
     OpenAIAdapter,
 )
-from vco_lib.embedding_providers.ollama import KNOWN_OLLAMA_DIMS
+from vco_lib.embedding_providers.local_models import KNOWN_OLLAMA_DIMS
 from vco_lib.embedding_providers.ollama_truncation import TruncationAwareOllamaAdapter
 from vco_lib.embedding_providers.openai import (
     KNOWN_OPENAI_EMBEDDING_MODELS,
@@ -109,6 +109,9 @@ from vco_lib.embedding_selection import (
     TEXT_MODEL_QWEN3,
     model_id_for_active as _model_id_for_active_shared,
 )
+from vco_lib.local_model_server.endpoint import DEFAULT_URL as _LOCAL_MODELS_DEFAULT_URL
+from vco_lib.local_model_server.endpoint import base_url as local_models_base_url
+from vco_lib.local_model_server.llamacpp import HEALTH_PATH as _LOCAL_MODEL_HEALTH_PATH
 from vco_lib.paths import claude_metrics_dir
 from vco_lib.retry_after import (
     CODE_EMBED_CLIENT_TIMEOUT_SECS,
@@ -370,7 +373,7 @@ class ModelChoice:
             ``"text-embedding-3-small"``, ``"codesage-large-v2"``).
             This is the exact string the consumer sends to the backend.
         label: Human-readable label for the dropdown (includes dim hint
-            and backend, e.g. ``"qwen3-embedding (1024d, Ollama)"``).
+            and backend, e.g. ``"qwen3-embedding (1024d, local model server)"``).
         dim: Vector dimension. 0 if unknown (model not in the static
             dim table and no cheap probe available).
         slot: Named-vector slot in Weaviate this model writes to
@@ -435,6 +438,9 @@ class NoEmbeddingBackendError(RuntimeError):
 # Env vars whose values are safe to capture verbatim. Anything else
 # (notably OPENAI_API_KEY) gets redacted before serialisation.
 _SAFE_ENV_KEYS: tuple[str, ...] = (
+    "LOCAL_MODELS_URL",
+    # Captured while it is still the one-release read fallback (v0.2.112
+    # deletes the fallback, and this entry with it).
     "OLLAMA_URL",
     "CODE_EMBED_SERVICE_URL",
     "CODE_EMBED_BACKEND",
@@ -584,7 +590,7 @@ Ask Claude to investigate the detailed failure log at:
   `{jsonl_path}`
 
 The log lists every attempt with the redacted env snapshot. Claude can
-read it, diagnose which service is down (Ollama not running, CodeEmbed
+read it, diagnose which service is down (the local model server not running, CodeEmbed
 container OOM'd, OpenAI key revoked, etc.), and walk you through the
 fix.
 
@@ -690,7 +696,7 @@ def _write_failure_deferral(exc: "NoEmbeddingBackendError") -> None:
         )
         why_deferred = (
             "Cannot auto-fix: the user must bring up a local backend "
-            "(Ollama / CodeEmbed) or store an OpenAI key in the secrets "
+            "(the local model server / CodeEmbed) or store an OpenAI key in the secrets "
             "panel — this project's dedicated vco_openai_api_key or the "
             "shared openai_api_key slot (v0.2.102). "
             "KG syncs and code-graph indexing that require fresh vectors "
@@ -698,7 +704,7 @@ def _write_failure_deferral(exc: "NoEmbeddingBackendError") -> None:
         )
         command_to_apply = (
             "bash claude_mcp_servers/start-all.sh   "
-            "# OR: launch Ollama via podman/docker, OR: store a key in VCO's "
+            "# OR: start the local model server via the container engine, OR: store a key in VCO's "
             "OpenAI slot (`vct set --shared --key openai_api_key`, value on "
             "stdin — never in argv or shell history — or the launcher's "
             "Preferences → Secrets → Shared (this user))"
@@ -815,7 +821,9 @@ def _detect_project_root(explicit: Path | None = None) -> Path | None:
 # Default backend-URL constants. These mirror the values in install.py
 # and the MCP server — keeping them in one place avoids the historical
 # fragmentation that motivated this whole refactor.
-DEFAULT_OLLAMA_URL = "http://localhost:11435"
+#: Kept for callers that import it; the RESOLUTION of the local model server
+#: URL is :func:`vco_lib.local_model_server.endpoint.base_url`.
+DEFAULT_OLLAMA_URL = _LOCAL_MODELS_DEFAULT_URL
 #: Kept for callers that import it; the RESOLUTION of the code-embed base URL
 #: now lives in ``vco_lib.code_embed_image.service_base_url`` (see
 #: ``_shared_service_base_url`` below), which also honours ``CODE_EMBED_PORT``.
@@ -1102,11 +1110,11 @@ SECONDARY_BREAKER_REPORT_EVERY = 500
 # the fix.
 _SECONDARY_SLOT_REMEDIES: dict[str, str] = {
     "qwen3_embed": (
-        "check Ollama is running and pull the model "
-        "(`ollama pull qwen3-embedding:0.6b`)"
+        "check the local model server is running and place the model "
+        "(`python -m vco_lib.embedding_pull_plan ensure`)"
     ),
     "arctic2_embed": (
-        "pull the model (`ollama pull snowflake-arctic-embed2`) or disable "
+        "place the model (`python -m vco_lib.embedding_pull_plan ensure`) or disable "
         "`DUAL_EMBEDDING_ARCTIC_SECONDARY`"
     ),
     "openai_text_embed": (
@@ -1234,8 +1242,8 @@ class _SecondarySlotBreaker:
 # to be a faithful training corpus, that is a large self-inflicted loss.
 #
 # Declaring the MEDIAN is safe because a denser-than-median chunk is not lost
-# silently: every embed sends `truncate: false`, so the runner REFUSES it, and
-# a row writer splits the refused chunk into rows for every model until each
+# silently: the server REFUSES an over-window input (the contract Ollama's
+# `truncate: false` gave), and a row writer splits the refused chunk into rows for every model until each
 # piece fits (`_embed_secondary_with_refusal_retry` → `_embed_whole_or_refuse`,
 # v0.2.106; a QUERY still shrinks — the history below is the shrink ladder's).
 #
@@ -1243,13 +1251,13 @@ class _SecondarySlotBreaker:
 # EXACTLY" from `prompt_eval_count` pinning at `num_ctx`, and concluded "so
 # there is no retry". Both halves were wrong:
 #   * a pinned count means the window was FILLED — an exact fit and a
-#     truncation produce the identical number, and under `truncate: false` an
-#     over-window input never returns 200 at all, so the pinned case is almost
-#     always an exact FIT. Reporting it as truncation flagged the inputs that
+#     truncation produce the identical number, and the server refuses an
+#     over-window input (the contract Ollama's `truncate: false` gave), so the
+#     pinned case is almost always an exact FIT. Reporting it as truncation flagged the inputs that
 #     fit best;
-#   * there IS a retry, and there had to be: without one, `truncate: false`
-#     turned an over-window chunk into a refusal that was logged and dropped —
-#     no vector at all, strictly worse than the truncated-and-tagged vector it
+#   * there IS a retry, and there had to be: without one, the server's
+#     over-window refusal (the contract Ollama's `truncate: false` gave) was
+#     logged and dropped — no vector at all, strictly worse than the truncated-and-tagged vector it
 #     replaced.
 # Truncation is now known LOCALLY — we tagged it because we sent less than we
 # were given — not inferred from the response.
@@ -1259,6 +1267,9 @@ class _SecondarySlotBreaker:
 #   /api/embed      over-window -> HTTP 400 {"error":"the input length exceeds
 #                                            the context length"}
 #   /api/embeddings over-window -> HTTP 500, SAME message (legacy endpoint)
+# v0.2.111: the local model server (llama-server, /v1/embeddings) refuses the
+# same way — HTTP 400 ``exceed_context_size_error`` — and the refusal reaches
+# the detector STRUCTURALLY (LocalModelHTTPError.context_overflow).
 # A refusal is worse than a truncation: the soft-fail logs a warning and
 # persists NOTHING, so the secondary slot gets no vector at all for that chunk.
 #
@@ -1501,8 +1512,9 @@ def _bounded_for_model(
     be WRONG in the unsafe direction: it is derived from a median chars/token
     ratio, and denser-than-median content (markdown tables 1.41, box-drawing
     1.61, CJK 1.35) overflows the window at a length this budget allows.
-    Such a text is not silently truncated — every embed sends ``truncate:
-    false``, so the runner REFUSES it and ``_embed_secondary_with_refusal_retry``
+    Such a text is not silently truncated — the local model server refuses
+    an input longer than its window (as ``truncate: false`` once made Ollama
+    do), so the request fails and ``_embed_secondary_with_refusal_retry``
     halves until it is accepted, tagging the result truncated because WE sent
     less than we were given. Truncation is known locally, from our own
     bounding; it is not inferred from the response (see the corrected
@@ -1600,9 +1612,9 @@ def _embed_shrinking_on_overflow(
 
     THE one home for this loop (v0.2.92 round-5). Three paths need it and it
     existed as two near-identical copies while the third — the PRIMARY single
-    embed — had none. That gap was a P1 regression: R45 sends
-    ``truncate: false`` on every Ollama embed, which turns a silent tail loss
-    into a hard refusal, and R45's own text credited "the caller catches and
+    embed — had none. That gap was a P1 regression: the server refuses an
+    over-window input (the contract Ollama's ``truncate: false`` gave), and
+    R45's own text credited "the caller catches and
     retries". On the primary, no caller caught: a dense chunk (CJK, a
     box-drawing diagram, a symbolic table — all inside the normal preset range)
     lost its ACTIVE vector entirely, where v0.2.91 had stored a leading-window
@@ -1710,7 +1722,7 @@ def _embed_whole_on_overflow(
     """The document embed of ONE text with every character embedded.
 
     INSIDE a row writer (``vco_lib.embed_split.row_split_scope`` — kg-sync,
-    the MCP store, the sidecar builder, ``process_documents``, the code-graph
+    the MCP store, the sidecar builder, the code-graph
     analyzer, the enrichment batch's per-item retry) this is
     :func:`_embed_whole_or_refuse`: a refusal raises ``ChunkOverflowError``
     and the writer stores the chunk as more rows, so no stored row's vector
@@ -1787,8 +1799,9 @@ def _embed_secondary_with_refusal_retry(
     model actually REFUSES, so it is deterministic per model set and never
     finer than a refusal requires. ``truncated`` is False unless the
     response's own token count proves the text was cut
-    (``_embed_with_exact_truncation`` — the ONE-WAY signal; under
-    ``truncate: false`` it does not fire in practice).
+    (``_embed_with_exact_truncation`` — the ONE-WAY signal; the server refuses
+    an over-window input, as Ollama's ``truncate: false`` did, so it does not
+    fire in practice).
 
     QUERY (``query=True``): one prefixed query vector, the leading-window
     ladder this function always had (``_embed_shrinking_on_overflow``) — see
@@ -1842,9 +1855,9 @@ def _embed_with_exact_truncation(
     the input WHOLE. A count pinned AT the window proves only that the window
     was filled — an exact fit and a truncation produce the identical number —
     so ``_prompt_eval_truncated`` returns ``None`` there rather than guessing,
-    and this function keeps the ratio verdict. (Under ``truncate: false`` an
-    over-window input never returns 200 at all, so a pinned count is in
-    practice an exact FIT; the retired form tagged precisely the inputs that
+    and this function keeps the ratio verdict. (The server refuses an
+    over-window input under the contract Ollama's ``truncate: false`` gave, so
+    a pinned count is in practice an exact FIT; the retired form tagged precisely the inputs that
     used the window best.) The ratio verdict is OR-ed in, never overridden: a
     text this bound already sub-windowed stays truncated even though the
     smaller input fit.
@@ -1871,8 +1884,9 @@ def _embed_with_exact_truncation(
     return vector, bool(ratio_truncated or exact)
 
 
-# WP-R: Ollama's ``/api/embed`` returns HTTP 400 with a body naming the context
-# length when a single input overflows the model's num_ctx. The message text has
+# WP-R: a text-only backend error naming the context length (the CodeEmbed
+# service's refusal, which quotes the Ollama-era wording; the local model
+# server's refusal is decided structurally above). The message text has
 # been stable across Ollama versions ("input length exceeds the context length" /
 # "input exceeds context length"). We match on the durable substrings so the
 # per-item sub-window retry only fires for a genuine window overflow — a network
@@ -1886,12 +1900,26 @@ _CONTEXT_OVERFLOW_MARKERS = (
 
 
 def _is_context_overflow_error(exc: BaseException) -> bool:
-    """True iff ``exc`` looks like an Ollama num_ctx overflow (WP-R).
+    """True iff ``exc`` is a window overflow refusal (WP-R).
 
-    Conservative substring match on the exception text. Non-overflow errors
-    (network, 404 model-not-found, malformed response) return False so they
-    propagate unchanged rather than triggering a futile sub-window retry.
+    v0.2.111: the local model server's refusal is STRUCTURAL —
+    :class:`vco_lib.local_model_server.provider.LocalModelHTTPError` carries
+    ``context_overflow`` (decided once, in ``local_model_server.llamacpp``,
+    from llama-server's error type / wording). Other backends (the CodeEmbed
+    service, OpenAI) still raise text-only errors, so the conservative
+    substring match below stays for them. Non-overflow errors (network, 404
+    model-not-found, malformed response) return False so they propagate
+    unchanged rather than triggering a futile sub-window retry.
     """
+    if getattr(exc, "context_overflow", False) is True:
+        return True
+    # A text-only wrapper of a local-model-server refusal (the code_embed
+    # container's local-model backend relays the server's body in a 502):
+    # the llama-server wording is decided in ITS one home.
+    from vco_lib.local_model_server.llamacpp import is_context_overflow_refusal
+
+    if is_context_overflow_refusal("", str(exc)):
+        return True
     msg = str(exc).lower()
     # Require an HTTP-400-ish or explicit context phrase so a bare "length"
     # mention elsewhere doesn't false-positive.
@@ -2308,7 +2336,10 @@ class EmbeddingService:
 
         Reads:
 
-          * ``OLLAMA_URL`` → defaults to ``http://localhost:11435``
+          * the local model server URL — ``LOCAL_MODELS_URL``, else the
+            pre-v0.2.111 ``OLLAMA_URL`` (until v0.2.112), else
+            ``http://localhost:11435``
+            (:func:`vco_lib.local_model_server.endpoint.base_url`)
           * ``CODE_EMBED_SERVICE_URL`` → defaults to ``http://localhost:11440``
           * ``EMBEDDING_MODEL`` → if unset, falls back to launcher.db
             ``app_state[embedding.active_profile]`` mapping, then
@@ -2350,7 +2381,7 @@ class EmbeddingService:
                 Claude-readable hint.
         """
         resolved_root = _detect_project_root(project_root)
-        ollama_url = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip() or DEFAULT_OLLAMA_URL
+        ollama_url = local_models_base_url()
         # ONE home for the three-step order (v0.2.92 R2): explicit →
         # CODE_EMBED_SERVICE_URL → http://localhost:<CODE_EMBED_PORT|11440>.
         # It was inlined here, at ``configured_code_models`` below, and in
@@ -2494,10 +2525,12 @@ class EmbeddingService:
         """Map of backend id → why it's not reachable. Used in error path."""
         errors: dict[str, str] = {}
         if not self.ollama.is_reachable():
+            from vco_lib.embed_outage import ollama_remedy
+
             errors["ollama"] = (
-                f"Ollama at {self.ollama_url} did not respond to GET /api/tags. "
-                f"Is the container running? "
-                f"`{runtime_command_hint('start vco_ollama')}`."
+                f"The local model server at {self.ollama_url} did not respond to "
+                f"GET {_LOCAL_MODEL_HEALTH_PATH}. "
+                f"{ollama_remedy(self.text_model_id)}"
             )
         if not self.codeembed.is_reachable():
             errors["codeembed"] = (
@@ -3414,8 +3447,9 @@ class EmbeddingService:
         # SECONDARY DEGRADATION (no-functionality-loss rule): arctic's num_ctx (4 096) is
         # NARROWER than qwen3's (10 240). Chunks are sized to the ACTIVE model, so
         # on a qwen3-active install an oversized chunk would overflow arctic. It is
-        # never silently truncated (truncate:false) nor cut: inside a row writer
-        # the refusal splits the chunk into rows that BOTH models accept (v0.2.106
+        # never silently truncated (the server refuses an over-window input, the
+        # contract Ollama's truncate:false gave) nor cut: inside a row writer the
+        # refusal splits the chunk into rows that BOTH models accept (v0.2.106
         # "extra rows in both places"), so every row carries a whole arctic
         # vector and the active slot still covers every character.
         if "arctic2_embed" in planned and self.ollama.is_reachable():
@@ -3851,8 +3885,8 @@ class EmbeddingService:
         The Ollama leg attempts the WHOLE text — the primary slot is never
         pre-bounded (R45 primary full coverage; chunks are already sized to
         this model's own preset) — and acts ONLY if the runner refuses it.
-        R45 sends ``truncate: false``, so an over-window input is a hard
-        refusal, never a silent tail loss; what happens next (v0.2.106, owner
+        The server refuses an over-window input (the contract Ollama's
+        ``truncate: false`` gave), never silently dropping its tail; what happens next (v0.2.106, owner
         ruling 2026-11-11 "split on refusal"):
 
         * inside a row writer (``vco_lib.embed_split.row_split_scope`` — kg-sync,
@@ -3994,7 +4028,7 @@ class EmbeddingService:
                 f"The code_embed container at {self.code_embed_url} serves "
                 f"{served!r}, not {self.code_model_id} — CodeSage is "
                 "only served by that container in its gpu backend (re-run the installer's "
-                "hardware selection to serve CodeSage, or select an Ollama code model). "
+                "hardware selection to serve CodeSage, or select a local model server code model). "
                 "No embedding is stored with another model's vectors.",
                 attempted_backends=["codeembed"],
                 error_per_backend={"codeembed": f"serves {served!r}"},
@@ -4048,8 +4082,8 @@ class EmbeddingService:
         explains why a refusal must be caught at all.
 
         The Ollama leg shrank on refusal for the same reason the text leg
-        did (round-6 BLOCKER, the twin of round-5's): `truncate: false` makes
-        an over-window input a hard 400, and this is the path the code-graph
+        did (round-6 BLOCKER, the twin of round-5's): the server's over-window
+        refusal (the contract Ollama's `truncate: false` gave) is a hard 400, and this is the path the code-graph
         analyzer uses PER ENTITY — so without a catcher an entity the runner
         refuses gets no vector at all.
 
@@ -4145,8 +4179,8 @@ class EmbeddingService:
     ) -> list[ModelChoice]:
         """Catalogue of text-embedding models reachable right now.
 
-        Probes Ollama via ``/api/tags`` (filtered to embedding-capable
-        models), CodeEmbed is skipped here (it's a code-only backend),
+        Probes the local model server (``GET /health``, then its ``GET
+        /models`` listing filtered to embedding-capable models), CodeEmbed is skipped here (it's a code-only backend),
         OpenAI is probed via the free ``/v1/models/<model>`` endpoint
         if VCO's OpenAI slot resolves a key (or one is passed in).
 
@@ -4158,11 +4192,7 @@ class EmbeddingService:
         ``available_now=False`` so the GUI dropdown can show greyed-out
         options that explain WHY (e.g. "OpenAI: no API key configured").
         """
-        ollama_url = (
-            ollama_url
-            or os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip()
-            or DEFAULT_OLLAMA_URL
-        )
+        ollama_url = ollama_url or local_models_base_url()
         if openai_api_key is None:
             # The ONE resolver (v0.2.98 retired the env-var read; v0.2.102
             # OD-4 made it project-scope-first through the secrets matrix) —
@@ -4195,11 +4225,7 @@ class EmbeddingService:
         Ollama (jina / qwen3 fallback), and OpenAI (forward-compat
         slot — same model id used for text + code today).
         """
-        ollama_url = (
-            ollama_url
-            or os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip()
-            or DEFAULT_OLLAMA_URL
-        )
+        ollama_url = ollama_url or local_models_base_url()
         # Same ONE home as ``for_project`` above (v0.2.92 R2).
         code_embed_url = _shared_service_base_url(code_embed_url)
         if openai_api_key is None:
@@ -4244,7 +4270,7 @@ class EmbeddingService:
                 choices.append(
                     ModelChoice(
                         id=name,
-                        label=f"{name} ({dim}d, Ollama)",
+                        label=f"{name} ({dim}d, local model server)",
                         dim=dim,
                         slot=slot,
                         backend="ollama",
@@ -4252,17 +4278,18 @@ class EmbeddingService:
                     )
                 )
         else:
-            # Emit a placeholder so the GUI can show "Ollama not reachable"
+            # Emit a placeholder so the GUI can show "local model server not reachable"
             choices.append(
                 ModelChoice(
                     id="ollama-unreachable",
-                    label="Ollama (not reachable)",
+                    label="Local model server (not reachable)",
                     dim=0,
                     slot="",
                     backend="ollama",
                     available_now=False,
                     reason_unavailable=(
-                        f"Ollama at {ollama_url} did not respond to GET /api/tags."
+                        f"The local model server at {ollama_url} did not respond to "
+                        f"GET {_LOCAL_MODEL_HEALTH_PATH}."
                     ),
                 )
             )
@@ -4380,7 +4407,7 @@ class EmbeddingService:
                 choices.append(
                     ModelChoice(
                         id=name,
-                        label=f"{name} ({dim}d, Ollama code/fallback)",
+                        label=f"{name} ({dim}d, local model server code/fallback)",
                         dim=dim,
                         slot=slot,
                         backend="ollama",

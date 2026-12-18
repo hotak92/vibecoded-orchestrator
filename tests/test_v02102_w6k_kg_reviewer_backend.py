@@ -391,4 +391,5 @@ def test_run_marks_the_reviewer_session_as_keeping_no_transcript(
     assert rc == 124, rc
     assert "--no-session-persistence" in seen["argv"]
     assert seen["env"].get(NO_TRANSCRIPT_ENV) == "1"
-    assert NO_TRANSCRIPT_ENV not in os.environ, "only the child's env is marked"
+    transcript_env_leaked = NO_TRANSCRIPT_ENV in os.environ
+    assert not transcript_env_leaked, "only the child's env is marked"

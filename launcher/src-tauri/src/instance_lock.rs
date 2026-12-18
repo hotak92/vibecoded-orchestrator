@@ -206,11 +206,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "vct-instance-lock-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("vct-instance-lock-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

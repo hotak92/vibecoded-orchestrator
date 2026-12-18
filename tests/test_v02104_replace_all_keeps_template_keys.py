@@ -110,7 +110,8 @@ def test_replace_all_still_resets_every_user_edit(root):
     out = _replace_all(root)
     assert "userExtension" not in out
     assert "Bash(user-only *)" not in out["permissions"]["allow"]
-    assert "USER_ONLY" not in out["env"]
+    user_only_leaked = "USER_ONLY" in out["env"]
+    assert not user_only_leaked
     assert "user.sh" not in _commands(out["hooks"])
 
 

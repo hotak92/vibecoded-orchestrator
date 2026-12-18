@@ -117,10 +117,9 @@ pub fn run_deferral_payload_within(
             o.status,
             summarise_child_output(&o.stderr, &o.stdout)
         )),
-        Err(e @ crate::process::BoundedError::TimedOut { .. }) => Err(format!(
-            "{what} helper ({}) {e}",
-            python.display()
-        )),
+        Err(e @ crate::process::BoundedError::TimedOut { .. }) => {
+            Err(format!("{what} helper ({}) {e}", python.display()))
+        }
         Err(e) => Err(format!("{what} helper ({}) {e}", python.display())),
     }
 }
@@ -347,7 +346,10 @@ mod tests {
             Duration::from_millis(500),
         )
         .expect_err("a hung payload must be an Err");
-        assert!(started.elapsed() < Duration::from_secs(20), "the bound was not honoured");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the bound was not honoured"
+        );
         assert!(err.contains("timed out after"), "got: {err}");
         assert!(err.contains("deferral emit helper"), "got: {err}");
     }

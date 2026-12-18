@@ -56,8 +56,8 @@ fn repo_root() -> PathBuf {
 fn validate_manifest_binary_accepts_rl_v0_2_7_fixture() {
     vct_launcher_core::manifest::set_strict_manifest_for_test(true);
     let path = fixtures_dir().join("vct-rl-reranker.v0.2.7.json");
-    let raw = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
     let manifest = ModuleManifest::from_json(&raw)
         .unwrap_or_else(|e| panic!("v0.2.7 RL fixture must parse in strict mode: {}", e));
     assert_eq!(manifest.id, "vct-rl-reranker");
@@ -98,11 +98,14 @@ fn validate_manifest_binary_rejects_garbage_input() {
 /// realising it would break every paid module that uses it.
 #[test]
 fn schema_includes_tauri_command_variant() {
-    let schema_path = repo_root().join("docs").join("schemas").join("vct-module.schema.json");
+    let schema_path = repo_root()
+        .join("docs")
+        .join("schemas")
+        .join("vct-module.schema.json");
     let raw = std::fs::read_to_string(&schema_path)
         .unwrap_or_else(|e| panic!("read {}: {}", schema_path.display(), e));
-    let schema: serde_json::Value = serde_json::from_str(&raw)
-        .unwrap_or_else(|e| panic!("schema is not valid JSON: {}", e));
+    let schema: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("schema is not valid JSON: {}", e));
     let dump = schema.to_string();
     // We look for the literal `"tauri_command"` somewhere in the
     // schema's serialised form — schemars 0.8 emits the variant as
@@ -126,7 +129,10 @@ fn schema_includes_tauri_command_variant() {
 /// to keep the published surface clean.
 #[test]
 fn schema_includes_unsupported_control_variant() {
-    let schema_path = repo_root().join("docs").join("schemas").join("vct-module.schema.json");
+    let schema_path = repo_root()
+        .join("docs")
+        .join("schemas")
+        .join("vct-module.schema.json");
     let raw = std::fs::read_to_string(&schema_path)
         .unwrap_or_else(|e| panic!("read {}: {}", schema_path.display(), e));
     // This test name asks "includes" but the answer is "must NOT" — the
@@ -201,7 +207,10 @@ fn validate_for_container_start_passes_fully_valid_manifest() {
     assert!(
         warnings.is_empty(),
         "fully valid manifest must return no warnings, got: {:?}",
-        warnings.iter().map(|w| format!("{}: {}", w.field, w.message)).collect::<Vec<_>>()
+        warnings
+            .iter()
+            .map(|w| format!("{}: {}", w.field, w.message))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -231,7 +240,9 @@ fn validate_for_container_start_emits_deprecation_for_missing_container_name_tem
     }"#;
     let manifest = ModuleManifest::from_json(json).expect("valid manifest must parse");
     let warnings = manifest.validate_for_container_start();
-    let deprecation = warnings.iter().find(|w| w.field == "runtime.container_name_template");
+    let deprecation = warnings
+        .iter()
+        .find(|w| w.field == "runtime.container_name_template");
     assert!(
         deprecation.is_some(),
         "missing container_name_template must emit a deprecation warning"
@@ -323,7 +334,10 @@ fn validate_for_container_start_emits_error_for_missing_install_container_image(
                 error.is_some(),
                 "missing install.container.image must emit an Error-severity warning, \
                  got: {:?}",
-                warnings.iter().map(|w| format!("{}/{:?}", w.field, w.severity)).collect::<Vec<_>>()
+                warnings
+                    .iter()
+                    .map(|w| format!("{}/{:?}", w.field, w.severity))
+                    .collect::<Vec<_>>()
             );
         }
     }
@@ -385,24 +399,29 @@ fn validate_for_container_start_skips_cli_runtime() {
 #[test]
 fn validate_for_container_start_rl_reranker_v027_emits_deprecations_not_errors() {
     let path = fixtures_dir().join("vct-rl-reranker.v0.2.7.json");
-    let raw = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
     let manifest = ModuleManifest::from_json(&raw)
         .unwrap_or_else(|e| panic!("v0.2.7 RL fixture must parse: {}", e));
 
     let warnings = manifest.validate_for_container_start();
 
-    let errors: Vec<_> = warnings.iter()
+    let errors: Vec<_> = warnings
+        .iter()
         .filter(|w| w.severity == WarningSeverity::Error)
         .collect();
     assert!(
         errors.is_empty(),
         "RL Reranker v0.2.7 must produce 0 error warnings (backward compat), \
          got: {:?}",
-        errors.iter().map(|w| format!("{}: {}", w.field, w.message)).collect::<Vec<_>>()
+        errors
+            .iter()
+            .map(|w| format!("{}: {}", w.field, w.message))
+            .collect::<Vec<_>>()
     );
 
-    let deprecations: Vec<_> = warnings.iter()
+    let deprecations: Vec<_> = warnings
+        .iter()
         .filter(|w| w.severity == WarningSeverity::Deprecation)
         .collect();
     assert!(
@@ -415,11 +434,13 @@ fn validate_for_container_start_rl_reranker_v027_emits_deprecations_not_errors()
     let fields: Vec<&str> = deprecations.iter().map(|w| w.field.as_str()).collect();
     assert!(
         fields.contains(&"runtime.container_name_template"),
-        "must warn about missing container_name_template, got fields: {:?}", fields
+        "must warn about missing container_name_template, got fields: {:?}",
+        fields
     );
     assert!(
         fields.contains(&"runtime.image_ref"),
-        "must warn about missing image_ref, got fields: {:?}", fields
+        "must warn about missing image_ref, got fields: {:?}",
+        fields
     );
 }
 
@@ -435,11 +456,14 @@ fn validate_for_container_start_rl_reranker_v027_emits_deprecations_not_errors()
 #[test]
 fn exported_schema_matches_committed_copy() {
     let schema = schemars::schema_for!(ModuleManifest);
-    let mut generated = serde_json::to_string_pretty(&schema)
-        .expect("schemars output is always valid JSON");
+    let mut generated =
+        serde_json::to_string_pretty(&schema).expect("schemars output is always valid JSON");
     generated.push('\n');
 
-    let schema_path = repo_root().join("docs").join("schemas").join("vct-module.schema.json");
+    let schema_path = repo_root()
+        .join("docs")
+        .join("schemas")
+        .join("vct-module.schema.json");
     let committed = std::fs::read_to_string(&schema_path)
         .unwrap_or_else(|e| panic!("read {}: {}", schema_path.display(), e));
 
@@ -487,7 +511,10 @@ fn make_runtime_block_minimal() -> RuntimeBlock {
     }
 }
 
-fn make_container_install_block(tag_from_version: bool, _tag_ref: Option<&str>) -> ContainerInstallBlock {
+fn make_container_install_block(
+    tag_from_version: bool,
+    _tag_ref: Option<&str>,
+) -> ContainerInstallBlock {
     ContainerInstallBlock {
         image: "ghcr.io/example/my-module".into(),
         tag_from_version,
@@ -583,10 +610,7 @@ fn resolve_image_ref_synthesizes_with_tag_from_version_true() {
     let cib = make_container_install_block(true, None);
     let result = rt.resolve_image_ref(&cib, "0.2.7");
     // v0.2.49: canonical template form, NOT pre-rendered.
-    assert_eq!(
-        result,
-        "{install.container.image}:{install.container.tag}"
-    );
+    assert_eq!(result, "{install.container.image}:{install.container.tag}");
 }
 
 /// Missing `image_ref` + `tag_from_version=false` synthesizes the
@@ -598,10 +622,7 @@ fn resolve_image_ref_synthesizes_template_when_tag_from_version_false() {
     let cib = make_container_install_block(false, None);
     let result = rt.resolve_image_ref(&cib, "0.2.7");
     // Must be the exact template string the free-function can substitute.
-    assert_eq!(
-        result,
-        "{install.container.image}:{install.container.tag}"
-    );
+    assert_eq!(result, "{install.container.image}:{install.container.tag}");
 }
 
 /// v0.2.49 Bug B: Empty `image_ref` is treated as missing and
@@ -615,10 +636,7 @@ fn resolve_image_ref_synthesizes_when_empty() {
     let cib = make_container_install_block(true, None);
     let result = rt.resolve_image_ref(&cib, "1.0.0");
     // v0.2.49: canonical template form, NOT pre-rendered.
-    assert_eq!(
-        result,
-        "{install.container.image}:{install.container.tag}"
-    );
+    assert_eq!(result, "{install.container.image}:{install.container.tag}");
 }
 
 // ─── v0.2.97 (review R6 round 2): depends_on must name a known module ───
@@ -666,7 +684,11 @@ fn validate_manifest_requires_every_dependency_to_be_a_known_module() {
 
     let (code, text) = run_validate(&[needs]);
     assert_eq!(code, 1, "{}", text);
-    assert!(text.contains("vct-ghost") && text.contains("not known"), "{}", text);
+    assert!(
+        text.contains("vct-ghost") && text.contains("not known"),
+        "{}",
+        text
+    );
     assert!(!text.contains("vct-kg,"), "a bundled id is known: {}", text);
 
     let (code, text) = run_validate(&["--known-module", "vct-ghost", needs]);

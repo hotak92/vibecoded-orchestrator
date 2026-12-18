@@ -47,9 +47,9 @@ use crate::commands::installer::{
     clear_update_resume_deferral_if_solo, clear_update_resume_sentinel, collect_conflicted_files,
     collect_diverged_files, emit_progress, ensure_hub_stopped_for_update,
     handle_install_phase_exit, handle_merge_in_progress_refusal,
-    handle_untracked_overwrite_post_pull, installer_step_to_user_label, is_merge_or_rebase_conflict,
-    log_conflict_payload_return, log_generic_pull_failure, maybe_emit_pre_merge_deferrals,
-    pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha,
+    handle_untracked_overwrite_post_pull, installer_step_to_user_label,
+    is_merge_or_rebase_conflict, log_conflict_payload_return, log_generic_pull_failure,
+    maybe_emit_pre_merge_deferrals, pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha,
     record_install_spawn_failure, refuse_if_merge_or_rebase_in_progress,
     run_pre_merge_user_editable, write_autostash_pop_conflict_deferral,
     write_resume_sentinel_and_deferral, write_update_resume_sentinel, DivergedFiles,
@@ -57,7 +57,6 @@ use crate::commands::installer::{
 };
 use crate::commands::update_gate::UpdateInProgressGuard;
 use crate::services::binary_freshness::pre_pull_rename_running_binary;
-
 
 /// What the calling surface has to tell the pipeline about ITSELF.
 ///
@@ -91,7 +90,6 @@ pub(crate) struct UpdatePipelineOptions<'a> {
     /// pipeline collects.
     pub update_start_ms: i64,
 }
-
 
 /// Why the pipeline stopped, in terms of the CONDITION rather than of any one
 /// surface's payload string.
@@ -310,7 +308,6 @@ pub(crate) fn refill_canonical_binaries(renames: &PrePullRenames) {
     }
 }
 
-
 /// The one read-only refusal the hub stop can produce, run BEFORE the
 /// kill-sweep so it costs nothing: `<vct_root>/hub.pid` exists but cannot be
 /// read. `ensure_hub_stopped_for_update` refuses on exactly that condition
@@ -413,7 +410,10 @@ pub(crate) async fn pull_to_upstream(
                 renames.launcher.as_deref(),
                 renames.hub.as_deref(),
             );
-            return Err(UpdatePipelineError::Raw(format!("git rev-parse failed: {}", e)));
+            return Err(UpdatePipelineError::Raw(format!(
+                "git rev-parse failed: {}",
+                e
+            )));
         }
     };
     let pull_branch = pull_branch_state.name.clone();
@@ -484,9 +484,7 @@ pub(crate) async fn run_preflight_refusals(
         // The `_refused_merge_in_progress` audit row is the CALLER's to write:
         // every field of it is the caller's own pre-pipeline context, and it
         // lands before the caller returns, exactly as it does today.
-        return Err(UpdatePipelineError::MergeInProgress {
-            payload,
-        });
+        return Err(UpdatePipelineError::MergeInProgress { payload });
     }
 
     Ok(())
@@ -541,7 +539,6 @@ async fn reconcile_and_pull(
             emit_progress(window, stage, message, percentage);
         }
     };
-
 
     // v0.2.24 §A0 (2026-05-22): pre-merge user-editable files BEFORE
     // `git pull --ff-only`. Without this step, ANY local uncommitted
@@ -616,9 +613,10 @@ async fn reconcile_and_pull(
     // NoChange or PreservedWithUpstreamSidecar), keep the original
     // --ff-only behaviour: any non-FF in that case IS a genuine
     // divergence the user needs to confirm via the B4 modal.
-    let pre_merge_committed = crate::commands::git_user_editable_merge::any_outcome_produced_synthetic_commit(
-        &pre_merge_outcomes,
-    );
+    let pre_merge_committed =
+        crate::commands::git_user_editable_merge::any_outcome_produced_synthetic_commit(
+            &pre_merge_outcomes,
+        );
     // v0.2.56 (Defect A fix): when pre-merge did NOT synthesize a commit
     // (so the code below would otherwise pick `--ff-only`), the LOCAL
     // clone may STILL have diverged from upstream via COMMITTED local
@@ -766,10 +764,12 @@ async fn reconcile_and_pull(
     // Retained for the conflict-op label below (the post-pull conflict +
     // autostash-pop paths say "merge" for the real-merge arm, "rebase"
     // otherwise) — identical semantics to the pre-v0.2.71 boolean.
-    let auto_merge_committed_divergence = pull_plan
-        == crate::commands::git_user_editable_merge::PullPlan::RealMerge;
-    let pull_args =
-        pull_plan.pull_args(crate::commands::self_update::VCO_UPSTREAM_REMOTE, &pull_branch);
+    let auto_merge_committed_divergence =
+        pull_plan == crate::commands::git_user_editable_merge::PullPlan::RealMerge;
+    let pull_args = pull_plan.pull_args(
+        crate::commands::self_update::VCO_UPSTREAM_REMOTE,
+        &pull_branch,
+    );
     // v0.2.95 phase 2 — `LC_ALL=C` is NEW here, and it is a fix, not a tidy-up.
     //
     // Every classifier this function feeds (`is_merge_in_progress_refusal`,
@@ -924,8 +924,7 @@ async fn reconcile_and_pull(
             // single helper so future writers can't accidentally write
             // one without the other (v0.2.51 Bug A class).
             let sentinel_written =
-                write_resume_sentinel_and_deferral(&install_path, conflict_op, &pull_branch)
-                    .await;
+                write_resume_sentinel_and_deferral(&install_path, conflict_op, &pull_branch).await;
             let conflicted = collect_conflicted_files(&install_path).await;
             log_conflict_payload_return(surface, conflict_op, &conflicted, sentinel_written);
             return Err(UpdatePipelineError::Conflict {
@@ -1093,13 +1092,21 @@ async fn reconcile_and_pull(
                  {} unmerged file(s){} — {}. Routing to the {} modal.",
                 surface,
                 unmerged.len(),
-                if autostash_pop_failed { " + autostash-conflict marker" } else { "" },
+                if autostash_pop_failed {
+                    " + autostash-conflict marker"
+                } else {
+                    ""
+                },
                 if pop_conflict_after_success {
                     "the merge SUCCEEDED, only the autostash pop conflicted"
                 } else {
                     "an --autostash pop conflict (TOCTOU race)"
                 },
-                if pop_conflict_after_success { "autostash-pop" } else { "conflict" },
+                if pop_conflict_after_success {
+                    "autostash-pop"
+                } else {
+                    "conflict"
+                },
             );
             // Restore the running binary + hub (we renamed/stopped pre-pull)
             // so the user can keep using the launcher after they resolve.
@@ -1143,12 +1150,7 @@ async fn reconcile_and_pull(
                     ),
                     None => false,
                 };
-                log_conflict_payload_return(
-                    surface,
-                    "autostash-pop",
-                    &unmerged,
-                    sentinel_written,
-                );
+                log_conflict_payload_return(surface, "autostash-pop", &unmerged, sentinel_written);
                 return Err(UpdatePipelineError::AutostashPopConflict {
                     branch: pull_branch.clone(),
                     conflicted: unmerged,
@@ -1163,8 +1165,7 @@ async fn reconcile_and_pull(
                 "rebase"
             };
             let sentinel_written =
-                write_resume_sentinel_and_deferral(&install_path, conflict_op, &pull_branch)
-                    .await;
+                write_resume_sentinel_and_deferral(&install_path, conflict_op, &pull_branch).await;
             log_conflict_payload_return(surface, conflict_op, &unmerged, sentinel_written);
             return Err(UpdatePipelineError::Conflict {
                 operation: conflict_op,
@@ -1277,23 +1278,23 @@ async fn reconcile_and_pull(
             ));
         }
         Err(e) => {
-        abort_update_restore_binaries_and_hub(
-            &install_path,
-            pre_pull_renamed.as_deref(),
-            pre_pull_renamed_hub.as_deref(),
-        );
-        write_launcher_update_diverged_deferral(
-            &install_path,
-            &pull_branch,
-            LauncherUpdateDivergedKind::NonFastForward {
-                local_sha: read_head_sha(&install_path).await,
-                remote_sha: read_remote_sha(&install_path, &pull_branch).await,
-                detail: e.clone(),
-            },
-        );
-        // The `_complete` failure row is the CALLER's: every field of it is
-        // the caller's own pre-pipeline context.
-        return Err(UpdatePipelineError::HeadDidNotAdvance { detail: e });
+            abort_update_restore_binaries_and_hub(
+                &install_path,
+                pre_pull_renamed.as_deref(),
+                pre_pull_renamed_hub.as_deref(),
+            );
+            write_launcher_update_diverged_deferral(
+                &install_path,
+                &pull_branch,
+                LauncherUpdateDivergedKind::NonFastForward {
+                    local_sha: read_head_sha(&install_path).await,
+                    remote_sha: read_remote_sha(&install_path, &pull_branch).await,
+                    detail: e.clone(),
+                },
+            );
+            // The `_complete` failure row is the CALLER's: every field of it is
+            // the caller's own pre-pipeline context.
+            return Err(UpdatePipelineError::HeadDidNotAdvance { detail: e });
         }
     }
 
@@ -1340,7 +1341,8 @@ async fn stopped_on_conflict(
     conflicted: Vec<String>,
     detail: &str,
 ) -> UpdatePipelineError {
-    let sentinel_written = write_resume_sentinel_and_deferral(install_path, operation, branch).await;
+    let sentinel_written =
+        write_resume_sentinel_and_deferral(install_path, operation, branch).await;
     log_conflict_payload_return(surface, operation, &conflicted, sentinel_written);
     UpdatePipelineError::Conflict {
         operation,
@@ -1354,7 +1356,11 @@ async fn stopped_on_conflict(
 /// `git pull --autostash` can EXIT 0 with the stash pop conflicted (`UU`
 /// entries + a dangling stash). The index is the authority: unmerged entries
 /// route to the conflict modal; an autostash marker with none is a clean pop.
-async fn unmerged_after_success(install_path: &Path, surface: &'static str, output: &str) -> Vec<String> {
+async fn unmerged_after_success(
+    install_path: &Path,
+    surface: &'static str,
+    output: &str,
+) -> Vec<String> {
     let marker = output.contains("autostash resulted in conflicts")
         || output.contains("Applying autostash")
         || output.contains("could not apply autostash");
@@ -1396,15 +1402,23 @@ pub(crate) async fn merge_upstream(
     )
     .await
     {
-        tracing::warn!("[vct] {}: pre-merge fetch failed: {} — continuing", surface, e);
+        tracing::warn!(
+            "[vct] {}: pre-merge fetch failed: {} — continuing",
+            surface,
+            e
+        );
     }
     let pre_merge = run_pre_merge_user_editable(install_path, &branch).await;
     maybe_emit_pre_merge_deferrals(install_path, &pre_merge, &branch);
 
     progress(window, "Checking for untracked-file collisions...", 8.0);
-    crate::commands::installer::handle_untracked_collisions_pre_pull(install_path, "merge", &branch)
-        .await
-        .map_err(|payload| UpdatePipelineError::UntrackedCollision { payload })?;
+    crate::commands::installer::handle_untracked_collisions_pre_pull(
+        install_path,
+        "merge",
+        &branch,
+    )
+    .await
+    .map_err(|payload| UpdatePipelineError::UntrackedCollision { payload })?;
 
     progress(window, "Reconciling generated files to upstream...", 9.0);
     let gen_reconcile =
@@ -1436,19 +1450,27 @@ pub(crate) async fn merge_upstream(
     if !pull.status.success() {
         // The first click's merge is still in progress (v0.2.93 incident).
         if crate::commands::git_user_editable_merge::is_merge_in_progress_refusal(&combined) {
-            let payload =
-                handle_merge_in_progress_refusal(install_path, surface, &branch, "merge", &combined)
-                    .await;
-            return Err(UpdatePipelineError::MergeInProgress {
-                payload,
-            });
+            let payload = handle_merge_in_progress_refusal(
+                install_path,
+                surface,
+                &branch,
+                "merge",
+                &combined,
+            )
+            .await;
+            return Err(UpdatePipelineError::MergeInProgress { payload });
         }
         if is_merge_or_rebase_conflict(&combined) {
             let conflicted = collect_conflicted_files(install_path).await;
-            return Err(
-                stopped_on_conflict(install_path, surface, "merge", &branch, conflicted, &combined)
-                    .await,
-            );
+            return Err(stopped_on_conflict(
+                install_path,
+                surface,
+                "merge",
+                &branch,
+                conflicted,
+                &combined,
+            )
+            .await);
         }
         let stderr = String::from_utf8_lossy(&pull.stderr).to_string();
         log_generic_pull_failure(surface, "git pull (merge)", &stderr);
@@ -1460,9 +1482,15 @@ pub(crate) async fn merge_upstream(
 
     let unmerged = unmerged_after_success(install_path, surface, &combined).await;
     if !unmerged.is_empty() {
-        return Err(
-            stopped_on_conflict(install_path, surface, "merge", &branch, unmerged, &combined).await,
-        );
+        return Err(stopped_on_conflict(
+            install_path,
+            surface,
+            "merge",
+            &branch,
+            unmerged,
+            &combined,
+        )
+        .await);
     }
     if String::from_utf8_lossy(&pull.stdout).contains("Already up to date") {
         return Ok(RecoveryGitOp {
@@ -1501,9 +1529,13 @@ pub(crate) async fn rebase_onto_upstream(
     .map_err(|e| UpdatePipelineError::Raw(format!("git fetch failed: {}", e)))?;
 
     progress(window, "Checking for untracked-file collisions...", 15.0);
-    crate::commands::installer::handle_untracked_collisions_pre_pull(install_path, "rebase", &branch)
-        .await
-        .map_err(|payload| UpdatePipelineError::UntrackedCollision { payload })?;
+    crate::commands::installer::handle_untracked_collisions_pre_pull(
+        install_path,
+        "rebase",
+        &branch,
+    )
+    .await
+    .map_err(|payload| UpdatePipelineError::UntrackedCollision { payload })?;
 
     progress(window, "Rebasing local onto upstream...", 20.0);
     let upstream_ref = format!(
@@ -1522,10 +1554,15 @@ pub(crate) async fn rebase_onto_upstream(
     if !rebase.status.success() {
         if is_merge_or_rebase_conflict(&combined) {
             let conflicted = collect_conflicted_files(install_path).await;
-            return Err(
-                stopped_on_conflict(install_path, surface, "rebase", &branch, conflicted, &combined)
-                    .await,
-            );
+            return Err(stopped_on_conflict(
+                install_path,
+                surface,
+                "rebase",
+                &branch,
+                conflicted,
+                &combined,
+            )
+            .await);
         }
         let stderr = String::from_utf8_lossy(&rebase.stderr).to_string();
         log_generic_pull_failure(surface, "git rebase", &stderr);
@@ -1536,10 +1573,15 @@ pub(crate) async fn rebase_onto_upstream(
     }
     let unmerged = unmerged_after_success(install_path, surface, &combined).await;
     if !unmerged.is_empty() {
-        return Err(
-            stopped_on_conflict(install_path, surface, "rebase", &branch, unmerged, &combined)
-                .await,
-        );
+        return Err(stopped_on_conflict(
+            install_path,
+            surface,
+            "rebase",
+            &branch,
+            unmerged,
+            &combined,
+        )
+        .await);
     }
     let up_to_date = combined.contains("is up to date");
     Ok(RecoveryGitOp {
@@ -1633,7 +1675,12 @@ pub(crate) async fn classify_resume(install_path: &Path) -> ResumeVerdict {
     }
     let markers = detect_remaining_conflict_markers(install_path).await;
     if !markers.is_empty() {
-        let head_list = markers.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+        let head_list = markers
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
         let more = if markers.len() > 8 { ", …" } else { "" };
         let how = if sentinel.operation == "autostash-pop" {
             "For EACH file pick one side — `git checkout --ours -- <file>` (keep the update) or \
@@ -1775,7 +1822,9 @@ pub(crate) struct InstallProgressBand(std::sync::atomic::AtomicU32);
 
 impl InstallProgressBand {
     pub(crate) fn new() -> Self {
-        Self(std::sync::atomic::AtomicU32::new(INSTALL_PCT_START.to_bits()))
+        Self(std::sync::atomic::AtomicU32::new(
+            INSTALL_PCT_START.to_bits(),
+        ))
     }
 
     pub(crate) fn current(&self) -> f32 {
@@ -1828,11 +1877,8 @@ pub(crate) async fn run_install_py_update(
 ) -> Result<InstallPyRun, String> {
     // v0.2.95 phase 3 (WP-3): the ONE home for the spawn setup — interpreter,
     // `install.py`, `.silent()`, stdin-null, cwd and the UTF-8 pair.
-    let mut cmd = crate::commands::installer::install_py_command(
-        python_cmd,
-        install_path,
-        ["--update"],
-    );
+    let mut cmd =
+        crate::commands::installer::install_py_command(python_cmd, install_path, ["--update"]);
     // v0.2.15 (Agent D): install.py names this PID in the
     // `launcher_restart_required` deferral. Absence is a soft fallback.
     cmd.env("VCT_LAUNCHER_PID", std::process::id().to_string());
@@ -1882,9 +1928,8 @@ pub(crate) async fn run_install_py_update(
     // spawned when not disabled (`VCO_UPDATE_STALL_WARN_SECS=0`). State and
     // done-flag live OUTSIDE the futures: read_stdout feeds one, the
     // watchdog loop reads both, `tokio::join!` shares the `&` borrows.
-    let stall_warn_secs = resolve_stall_warn_secs(
-        std::env::var("VCO_UPDATE_STALL_WARN_SECS").ok().as_deref(),
-    );
+    let stall_warn_secs =
+        resolve_stall_warn_secs(std::env::var("VCO_UPDATE_STALL_WARN_SECS").ok().as_deref());
     let watchdog_state = match (stream_to, stall_warn_secs) {
         (Some(_), 0) => {
             tracing::debug!(
@@ -1908,7 +1953,9 @@ pub(crate) async fn run_install_py_update(
 
     let read_stdout = async {
         let mut buf = Vec::<u8>::new();
-        let Some(stdout) = stdout_pipe else { return buf };
+        let Some(stdout) = stdout_pipe else {
+            return buf;
+        };
         use tokio::io::{AsyncBufReadExt, BufReader};
         let mut reader = BufReader::new(stdout).lines();
         loop {
@@ -2003,11 +2050,9 @@ pub(crate) async fn run_install_py_update(
     };
 
     let run_watchdog = async {
-        if let (Some(state), Some(done), Some(window)) = (
-            watchdog_state.as_ref(),
-            watchdog_done.as_ref(),
-            stream_to,
-        ) {
+        if let (Some(state), Some(done), Some(window)) =
+            (watchdog_state.as_ref(), watchdog_done.as_ref(), stream_to)
+        {
             stall_watchdog_loop(
                 std::time::Duration::from_secs(stall_warn_secs),
                 std::time::Duration::from_millis(250),
@@ -2100,7 +2145,9 @@ const MIN_STALL_WARN_SECS: u64 = 30;
 /// disables the watchdog entirely, garbage falls back to the default
 /// (never disables on a typo), anything below the floor is clamped up.
 pub(crate) fn resolve_stall_warn_secs(env_val: Option<&str>) -> u64 {
-    let Some(raw) = env_val else { return DEFAULT_STALL_WARN_SECS };
+    let Some(raw) = env_val else {
+        return DEFAULT_STALL_WARN_SECS;
+    };
     match raw.trim().parse::<u64>() {
         Ok(0) => 0,
         Ok(n) => n.max(MIN_STALL_WARN_SECS),
@@ -2191,9 +2238,7 @@ async fn stall_watchdog_loop<F>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::git_user_editable_merge::tests::{
-        init_repo_pair, push_upstream_change,
-    };
+    use crate::commands::git_user_editable_merge::tests::{init_repo_pair, push_upstream_change};
     use std::process::{Command as StdCommand, Stdio};
 
     // ─── v0.2.106: the install band follows install.py's steps ───────────
@@ -2231,7 +2276,10 @@ mod tests {
             assert!((INSTALL_PCT_START..=INSTALL_PCT_END).contains(&p));
             last = p;
         }
-        assert_eq!(last, INSTALL_PCT_END, "the final `session ok` fills the band");
+        assert_eq!(
+            last, INSTALL_PCT_END,
+            "the final `session ok` fills the band"
+        );
         assert!(
             install_step_percentage("7c/10", "start").unwrap() > 60.0,
             "step 7 of 10 is well past the middle of the band, not pinned at 50"
@@ -2242,11 +2290,23 @@ mod tests {
     fn unnumbered_or_earlier_events_never_move_the_bar_back() {
         let band = InstallProgressBand::new();
         let p8 = band.advance("8/10", "start");
-        assert_eq!(band.advance("doctor", "start"), p8, "an un-numbered event keeps the value");
-        assert_eq!(band.advance("3/10", "ok"), p8, "an earlier step never moves it back");
+        assert_eq!(
+            band.advance("doctor", "start"),
+            p8,
+            "an un-numbered event keeps the value"
+        );
+        assert_eq!(
+            band.advance("3/10", "ok"),
+            p8,
+            "an earlier step never moves it back"
+        );
         assert_eq!(band.advance("session", "start"), p8);
         assert_eq!(install_step_percentage("register_mcps", "ok"), None);
-        assert_eq!(install_step_percentage("4/0", "ok"), None, "no division by zero");
+        assert_eq!(
+            install_step_percentage("4/0", "ok"),
+            None,
+            "no division by zero"
+        );
         assert_eq!(install_step_percentage("x/10", "ok"), None);
     }
 
@@ -2362,15 +2422,29 @@ mod tests {
         assert!(!run.success);
         assert_eq!(run.exit_code, Some(3));
         assert_eq!(run.signal, None);
-        assert_eq!(run.last_step.as_deref(), Some("[5/10]"), "marker from the full output");
-        assert!(run.stdout_tail.ends_with("ERROR: compose up failed"), "{:?}", run.stdout_tail);
+        assert_eq!(
+            run.last_step.as_deref(),
+            Some("[5/10]"),
+            "marker from the full output"
+        );
+        assert!(
+            run.stdout_tail.ends_with("ERROR: compose up failed"),
+            "{:?}",
+            run.stdout_tail
+        );
         assert!(run.stdout_tail.lines().count() <= STDOUT_TAIL_MAX_LINES);
-        assert!(!run.stdout_tail.contains("[5/10]"), "the tail is bounded, the marker is not");
+        assert!(
+            !run.stdout_tail.contains("[5/10]"),
+            "the tail is bounded, the marker is not"
+        );
     }
 
     #[test]
     fn bounded_tail_keeps_the_end_by_lines_then_bytes() {
-        let text = (1..=10).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
+        let text = (1..=10)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(bounded_tail(&text, 3, 1000), "l8\nl9\nl10");
         assert_eq!(bounded_tail(&text, 3, 3), "l10");
         assert_eq!(bounded_tail("", 3, 10), "");
@@ -2387,7 +2461,10 @@ mod tests {
         let pid = td.path().join("hub.pid");
         assert!(hub_stop_precheck_at(&pid).is_ok(), "absent = no hub");
         std::fs::write(&pid, "12345\n").unwrap();
-        assert!(hub_stop_precheck_at(&pid).is_ok(), "readable = the stop decides");
+        assert!(
+            hub_stop_precheck_at(&pid).is_ok(),
+            "readable = the stop decides"
+        );
         std::fs::remove_file(&pid).unwrap();
         std::fs::create_dir(&pid).unwrap(); // a directory cannot be read as a file
         let err = hub_stop_precheck_at(&pid).expect_err("unreadable refuses");
@@ -2576,20 +2653,32 @@ mod tests {
     fn every_migrated_surface_keeps_the_refusal_wording_it_shipped_with() {
         let boom = || Err("hub would not die".to_string());
         let cases: [(&str, Option<&str>, &str); 4] = [
-            ("update", Some("git pull"),
-             "Update aborted: could not stop vct-hub before git pull: hub would not die. \
-              Try again, or run `vct-hub --stop` manually."),
-            ("merge", Some("git pull"),
-             "Merge aborted: could not stop vct-hub before git pull: hub would not die. \
-              Try again, or run `vct-hub --stop` manually."),
-            ("rebase", Some("git rebase"),
-             "Rebase aborted: could not stop vct-hub before git rebase: hub would not die. \
-              Try again, or run `vct-hub --stop` manually."),
+            (
+                "update",
+                Some("git pull"),
+                "Update aborted: could not stop vct-hub before git pull: hub would not die. \
+              Try again, or run `vct-hub --stop` manually.",
+            ),
+            (
+                "merge",
+                Some("git pull"),
+                "Merge aborted: could not stop vct-hub before git pull: hub would not die. \
+              Try again, or run `vct-hub --stop` manually.",
+            ),
+            (
+                "rebase",
+                Some("git rebase"),
+                "Rebase aborted: could not stop vct-hub before git rebase: hub would not die. \
+              Try again, or run `vct-hub --stop` manually.",
+            ),
             // Resume runs no git command at all — its next step is install.py —
             // so it has always had the bare clause. `None` is what preserves it.
-            ("resume", None,
-             "Resume aborted: could not stop vct-hub: hub would not die. \
-              Try again, or run `vct-hub --stop` manually."),
+            (
+                "resume",
+                None,
+                "Resume aborted: could not stop vct-hub: hub would not die. \
+              Try again, or run `vct-hub --stop` manually.",
+            ),
         ];
         for (operation, before, expected) in cases {
             let got = gate_destructive_write_on_hub_stop(boom(), operation, before)
@@ -2625,7 +2714,6 @@ mod tests {
         (tmp, local)
     }
 
-
     /// The v0.2.58 NARROWING, on the arm that asks: a dirty tracked file
     /// upstream did NOT touch is not at risk, and refusing on it is the blunt
     /// proxy that made this surface refuse every orchestrator-root install.
@@ -2639,7 +2727,11 @@ mod tests {
         let seed = tmp.path().join("seed");
         // Upstream changes something ELSE, so there is a real pull to do.
         push_upstream_change(&seed, &local, "vco_lib/foo.py", "def upstream(): pass\n");
-        std::fs::write(local.join("README.md"), "# dirty, but nobody upstream cares\n").unwrap();
+        std::fs::write(
+            local.join("README.md"),
+            "# dirty, but nobody upstream cares\n",
+        )
+        .unwrap();
 
         let outcome = run_preflight_refusals(&local, "test_pipeline").await;
         assert!(
@@ -2675,18 +2767,12 @@ mod tests {
 
         let outcome = run_preflight_refusals(&local, "test_pipeline").await;
         assert!(
-            matches!(
-                outcome,
-                Err(UpdatePipelineError::MergeInProgress {
-                            ..
-                })
-            ),
+            matches!(outcome, Err(UpdatePipelineError::MergeInProgress { .. })),
             "a wedged clone must reopen on the merge, not be told about the dirt the \
              merge itself created; got {}",
             describe(&outcome)
         );
     }
-
 
     /// Name an outcome for a panic message without needing `Debug` on the enum
     /// (its payload variants carry rendered JSON, which would swamp the line).
@@ -2789,9 +2875,11 @@ mod tests {
              reconcile stood down by design; re-run at rest.)"
         );
         assert!(
-            outcome.db_audit.iter().any(|(op, detail)| op
-                == "test_pipeline_complete"
-                && detail.get("binary_stale").and_then(|b| b.as_bool()) == Some(true)),
+            outcome
+                .db_audit
+                .iter()
+                .any(|(op, detail)| op == "test_pipeline_complete"
+                    && detail.get("binary_stale").and_then(|b| b.as_bool()) == Some(true)),
             "and the staleness reaches the audit row the caller writes; rows: {:?}",
             outcome.db_audit
         );
@@ -2899,8 +2987,7 @@ mod tests {
             !got.is_empty(),
             "total silence must surface at least one notice"
         );
-        let max_notices =
-            (elapsed.as_millis() as f64 / stall.as_millis() as f64).floor() + 1.0;
+        let max_notices = (elapsed.as_millis() as f64 / stall.as_millis() as f64).floor() + 1.0;
         assert!(
             got.len() as f64 <= max_notices,
             "at most one notice per stall window of continued silence: {} notices \

@@ -183,13 +183,25 @@ pub async fn check_container_runtime_available() -> Result<RuntimeAvailability, 
 /// `requested_installed`, `alternative_usable`) and the stale-record
 /// reason (`not_switched`) — Python's wording, verbatim (M3).
 fn availability(verdict: &RuntimeVerdict, platform: String) -> RuntimeAvailability {
-    let available = verdict.resolved
-        && verdict.runtime.is_some()
-        && verdict.compose_form.is_some();
-    let detected = if available { verdict.runtime.clone() } else { None };
-    let install_url = if available { None } else { install_url_for(&platform) };
-    let pinned = if available { None } else { verdict.requested.clone() };
-    let pinned_via = pinned.as_ref().map(|_| pin_source_label(&verdict.requested_via));
+    let available = verdict.resolved && verdict.runtime.is_some() && verdict.compose_form.is_some();
+    let detected = if available {
+        verdict.runtime.clone()
+    } else {
+        None
+    };
+    let install_url = if available {
+        None
+    } else {
+        install_url_for(&platform)
+    };
+    let pinned = if available {
+        None
+    } else {
+        verdict.requested.clone()
+    };
+    let pinned_via = pinned
+        .as_ref()
+        .map(|_| pin_source_label(&verdict.requested_via));
     RuntimeAvailability {
         available,
         detected,
@@ -200,7 +212,11 @@ fn availability(verdict: &RuntimeVerdict, platform: String) -> RuntimeAvailabili
         pinned_via,
         pinned_installed: verdict.requested_installed,
         alternative_usable: verdict.alternative_usable.clone(),
-        not_switched: if available { None } else { verdict.not_switched.clone() },
+        not_switched: if available {
+            None
+        } else {
+            verdict.not_switched.clone()
+        },
     }
 }
 
@@ -213,7 +229,11 @@ fn pin_source_label(requested_via: &str) -> String {
         "env" => "VCT_CONTAINER_RUNTIME".to_string(),
         _ => vct_launcher_core::orchestrator_manifest::orchestrator_install_root()
             .map(|root| {
-                root.join("state").join("install").join("runtime.txt").display().to_string()
+                root.join("state")
+                    .join("install")
+                    .join("runtime.txt")
+                    .display()
+                    .to_string()
             })
             .unwrap_or_else(|| "state/install/runtime.txt".to_string()),
     }
@@ -570,7 +590,10 @@ mod tests {
             assert_eq!(r.detected.as_deref(), Some("podman"));
             assert!(r.install_url.is_none());
             assert!(
-                matches!(r.platform.as_str(), "linux" | "macos" | "windows" | "unknown"),
+                matches!(
+                    r.platform.as_str(),
+                    "linux" | "macos" | "windows" | "unknown"
+                ),
                 "platform must be a known value, got: {}",
                 r.platform
             );

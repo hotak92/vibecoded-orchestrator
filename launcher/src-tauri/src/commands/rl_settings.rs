@@ -84,18 +84,8 @@ impl From<ProjectOption> for SelectOption {
 // validate the value type (must be bool) and can log a typed audit
 // event (TODO Stream 3); the generic path accepts any JSON value.
 
-fn set_bool_flag(
-    db: &Db,
-    project_id: &str,
-    key: &str,
-    value: bool,
-) -> Result<(), String> {
-    db.set_setting(
-        project_id,
-        MODULE_ID,
-        key,
-        &serde_json::Value::Bool(value),
-    )
+fn set_bool_flag(db: &Db, project_id: &str, key: &str, value: bool) -> Result<(), String> {
+    db.set_setting(project_id, MODULE_ID, key, &serde_json::Value::Bool(value))
 }
 
 fn get_bool_flag(db: &Db, project_id: &str, key: &str) -> Result<bool, String> {
@@ -187,10 +177,7 @@ pub async fn set_rl_global_training_source_flag(
 
 /// Read back the persisted "Use global model (read-only)" flag.
 #[command]
-pub async fn get_rl_use_global(
-    project_id: String,
-    db: State<'_, Db>,
-) -> Result<bool, String> {
+pub async fn get_rl_use_global(project_id: String, db: State<'_, Db>) -> Result<bool, String> {
     if project_id.is_empty() {
         return Err("get_rl_use_global: project_id required".into());
     }
@@ -270,7 +257,9 @@ pub fn set_dual_embedding_write_all_slots_with_db(
     // it would otherwise RESOLVE on, so an already-off project no longer
     // gains a redundant row.
     db.set_dual_flag_for_project(project_id, DualFlag::WriteAllSlots, Some(value))?;
-    Ok(crate::commands::projects_v2::reproject_env_soft(db, project_id))
+    Ok(crate::commands::projects_v2::reproject_env_soft(
+        db, project_id,
+    ))
 }
 
 /// Set the per-project "write embeddings to ALL named-vector slots" flag.
@@ -351,7 +340,9 @@ pub fn set_dual_rl_log_enabled_with_db(
     // RESOLVE on, so a project inheriting a host-wide `write = true` keeps
     // inheriting instead of being silently pinned to an explicit row.
     db.set_dual_flag_for_project(project_id, DualFlag::RlLog, Some(value))?;
-    Ok(crate::commands::projects_v2::reproject_env_soft(db, project_id))
+    Ok(crate::commands::projects_v2::reproject_env_soft(
+        db, project_id,
+    ))
 }
 
 /// Set the per-project "also log RL events under the secondary embedding
@@ -412,7 +403,9 @@ pub fn set_dual_embedding_arctic_secondary_with_db(
     // `get_dual_embedding_write_all_slots`). Still cascade-free in both
     // directions — arctic-secondary is independent of the other two.
     db.set_dual_flag_for_project(project_id, DualFlag::ArcticSecondary, Some(value))?;
-    Ok(crate::commands::projects_v2::reproject_env_soft(db, project_id))
+    Ok(crate::commands::projects_v2::reproject_env_soft(
+        db, project_id,
+    ))
 }
 
 /// Set the per-project "also write embeddings into a secondary arctic slot"
@@ -450,7 +443,10 @@ pub async fn get_dual_embedding_arctic_secondary(
     if project_id.is_empty() {
         return Err("get_dual_embedding_arctic_secondary: project_id required".into());
     }
-    Ok(db.resolve_dual_flags(&project_id).arctic_secondary.effective)
+    Ok(db
+        .resolve_dual_flags(&project_id)
+        .arctic_secondary
+        .effective)
 }
 
 // ─── Reset / retrain (STUBS for Stream 2) ───────────────────────────────
@@ -484,8 +480,8 @@ pub async fn list_rl_global_training_source_projects(
     let projects = db.list_projects()?;
     let mut out = Vec::new();
     for project in projects {
-        let flag = get_bool_flag(&db, &project.id, "rl_global_training_source_flag")
-            .unwrap_or(false);
+        let flag =
+            get_bool_flag(&db, &project.id, "rl_global_training_source_flag").unwrap_or(false);
         if flag {
             out.push(ProjectOption {
                 value: project.id.clone(),
@@ -521,12 +517,7 @@ mod tests {
 
     /// Write a dual flag's raw per-project row, bypassing the coherence
     /// cascade — for seeding states the setters would refuse to produce.
-    fn set_dual_row(
-        db: &Db,
-        project_id: &str,
-        flag: DualFlag,
-        value: bool,
-    ) -> Result<(), String> {
+    fn set_dual_row(db: &Db, project_id: &str, flag: DualFlag, value: bool) -> Result<(), String> {
         db.set_setting(
             project_id,
             flag.module_id(),
@@ -626,8 +617,8 @@ mod tests {
         let projects = db.list_projects().unwrap();
         let mut out = Vec::new();
         for project in projects {
-            let flag = get_bool_flag(&db, &project.id, "rl_global_training_source_flag")
-                .unwrap_or(false);
+            let flag =
+                get_bool_flag(&db, &project.id, "rl_global_training_source_flag").unwrap_or(false);
             if flag {
                 out.push(project.id.clone());
             }
@@ -649,10 +640,8 @@ mod tests {
         let (db, ids) = open_db_with_projects(1);
         let p = &ids[0];
 
-        assert!(!dual_row(&db, p, DualFlag::WriteAllSlots)
-        .unwrap());
-        assert!(!dual_row(&db, p, DualFlag::RlLog)
-        .unwrap());
+        assert!(!dual_row(&db, p, DualFlag::WriteAllSlots).unwrap());
+        assert!(!dual_row(&db, p, DualFlag::RlLog).unwrap());
     }
 
     /// Per-project `true` overrides the default. Writing one flag does NOT
@@ -662,10 +651,8 @@ mod tests {
         let (db, ids) = open_db_with_projects(1);
         let p = &ids[0];
 
-        set_dual_row(&db, p, DualFlag::WriteAllSlots, true)
-        .unwrap();
-        assert!(dual_row(&db, p, DualFlag::WriteAllSlots)
-        .unwrap());
+        set_dual_row(&db, p, DualFlag::WriteAllSlots, true).unwrap();
+        assert!(dual_row(&db, p, DualFlag::WriteAllSlots).unwrap());
         // dual_rl_log untouched.
         assert!(!dual_row(&db, p, DualFlag::RlLog).unwrap());
     }
@@ -695,7 +682,8 @@ mod tests {
     fn dual_flag_setters_reproject_env_after_write() {
         let (db, ids) = open_db_with_projects(1);
         let p = &ids[0];
-        db.kg_set_access(p, "PeerProj_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(p, "PeerProj_KnowledgeGraph", "read")
+            .unwrap();
 
         let r_write = set_dual_embedding_write_all_slots_with_db(&db, p, true)
             .expect("dual-write setter must succeed");
@@ -705,8 +693,8 @@ mod tests {
             "dual-write setter must have run the env re-projection (populate)",
         );
 
-        let r_log = set_dual_rl_log_enabled_with_db(&db, p, true)
-            .expect("dual-log setter must succeed");
+        let r_log =
+            set_dual_rl_log_enabled_with_db(&db, p, true).expect("dual-log setter must succeed");
         assert_eq!(
             r_log.kg_access_list,
             vec!["PeerProj".to_string()],
@@ -723,8 +711,7 @@ mod tests {
         let p = &ids[0];
 
         // Sanity: both off to start.
-        assert!(!dual_row(&db, p, DualFlag::WriteAllSlots)
-        .unwrap());
+        assert!(!dual_row(&db, p, DualFlag::WriteAllSlots).unwrap());
 
         apply_set_dual_rl_log(&db, p, true).unwrap();
 
@@ -733,8 +720,7 @@ mod tests {
             "dual_rl_log must be true after enabling",
         );
         assert!(
-            dual_row(&db, p, DualFlag::WriteAllSlots)
-            .unwrap(),
+            dual_row(&db, p, DualFlag::WriteAllSlots).unwrap(),
             "enabling dual_rl_log must force-enable dual_embedding_write_all_slots",
         );
     }
@@ -755,8 +741,7 @@ mod tests {
         apply_set_dual_write(&db, p, false).unwrap();
 
         assert!(
-            !dual_row(&db, p, DualFlag::WriteAllSlots)
-            .unwrap(),
+            !dual_row(&db, p, DualFlag::WriteAllSlots).unwrap(),
             "dual_embedding_write_all_slots must be false after disable",
         );
         assert!(
@@ -772,8 +757,7 @@ mod tests {
     fn arctic_secondary_defaults_false() {
         let (db, ids) = open_db_with_projects(1);
         let p = &ids[0];
-        assert!(!dual_row(&db, p, DualFlag::ArcticSecondary)
-        .unwrap());
+        assert!(!dual_row(&db, p, DualFlag::ArcticSecondary).unwrap());
     }
 
     /// The arctic-secondary flag is INDEPENDENT: setting it does not touch the
@@ -785,11 +769,9 @@ mod tests {
 
         // Turn arctic-secondary ON — the other two must stay OFF.
         set_dual_embedding_arctic_secondary_with_db(&db, p, true).unwrap();
-        assert!(dual_row(&db, p, DualFlag::ArcticSecondary)
-        .unwrap());
+        assert!(dual_row(&db, p, DualFlag::ArcticSecondary).unwrap());
         assert!(
-            !dual_row(&db, p, DualFlag::WriteAllSlots)
-            .unwrap(),
+            !dual_row(&db, p, DualFlag::WriteAllSlots).unwrap(),
             "arctic-secondary must NOT force-enable write_all_slots",
         );
         assert!(
@@ -800,8 +782,7 @@ mod tests {
         // Enabling write_all_slots must NOT flip arctic-secondary off.
         set_dual_embedding_write_all_slots_with_db(&db, p, true).unwrap();
         assert!(
-            dual_row(&db, p, DualFlag::ArcticSecondary)
-            .unwrap(),
+            dual_row(&db, p, DualFlag::ArcticSecondary).unwrap(),
             "toggling write_all_slots must leave arctic-secondary untouched",
         );
 
@@ -809,8 +790,7 @@ mod tests {
         // leave arctic-secondary untouched (it's not part of that cascade).
         set_dual_embedding_write_all_slots_with_db(&db, p, false).unwrap();
         assert!(
-            dual_row(&db, p, DualFlag::ArcticSecondary)
-            .unwrap(),
+            dual_row(&db, p, DualFlag::ArcticSecondary).unwrap(),
             "the write_all_slots→dual_rl_log cascade must NOT reach arctic-secondary",
         );
     }
@@ -850,8 +830,7 @@ mod tests {
             .unwrap();
 
         // The raw rows are still absent — this is inheritance, not a write.
-        assert!(!dual_row(&db, p, DualFlag::WriteAllSlots)
-        .unwrap());
+        assert!(!dual_row(&db, p, DualFlag::WriteAllSlots).unwrap());
 
         let (write, _log, arctic) = effective_via_delegation(&db, p);
         assert!(
@@ -872,7 +851,10 @@ mod tests {
         set_dual_embedding_arctic_secondary_with_db(&db, p, false).unwrap();
 
         let (_w, _l, arctic) = effective_via_delegation(&db, p);
-        assert!(!arctic, "an explicit per-project OFF must survive a host-wide ON");
+        assert!(
+            !arctic,
+            "an explicit per-project OFF must survive a host-wide ON"
+        );
     }
 
     /// The cross-tier clamp reaches the legacy getters: a host-wide log
@@ -882,11 +864,11 @@ mod tests {
     fn getters_apply_the_cross_tier_clamp() {
         let (db, ids) = open_db_with_projects(1);
         let p = &ids[0];
-        db.set_dual_flag_global_default(DualFlag::RlLog, true).unwrap();
+        db.set_dual_flag_global_default(DualFlag::RlLog, true)
+            .unwrap();
         // Raw row write so the project tier holds write=false under a
         // host-wide log=true (the setter's own cascade would prevent it).
-        set_dual_row(&db, p, DualFlag::WriteAllSlots, false)
-        .unwrap();
+        set_dual_row(&db, p, DualFlag::WriteAllSlots, false).unwrap();
 
         let (write, log, _a) = effective_via_delegation(&db, p);
         assert!(!write);
@@ -902,7 +884,8 @@ mod tests {
     fn arctic_secondary_setter_reprojects_env() {
         let (db, ids) = open_db_with_projects(1);
         let p = &ids[0];
-        db.kg_set_access(p, "PeerProj_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(p, "PeerProj_KnowledgeGraph", "read")
+            .unwrap();
         let r = set_dual_embedding_arctic_secondary_with_db(&db, p, true)
             .expect("arctic-secondary setter must succeed");
         assert_eq!(

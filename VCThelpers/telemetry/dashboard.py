@@ -25,7 +25,7 @@ import json
 import sys
 from typing import List, Optional, Sequence
 
-from .consent import CONFIG_FILE, OPTIN_CATEGORIES, load_consent
+from .consent import CONFIG_FILE, OPTIN_CATEGORIES, SALT_KEY, load_consent
 from .queue import get_queue
 
 
@@ -175,7 +175,9 @@ def cmd_status(argv: List[str]) -> int:
     args = parser.parse_args(argv)
 
     q = get_queue()
-    consent = load_consent()
+    # The machine-hash salt is the key that makes the hash non-enumerable;
+    # it is never printed.
+    consent = {k: v for k, v in load_consent().items() if k != SALT_KEY}
     summary = {
         "consent_file": str(CONFIG_FILE),
         "consent": consent,
@@ -190,7 +192,7 @@ def cmd_status(argv: List[str]) -> int:
     print(f"Consent file: {CONFIG_FILE}")
     print(f"Consent version: {consent.get('consent_version', '<unset>')}")
     print(f"Granted at: {consent.get('granted_at', '<unset>')}")
-    print("Always-on: ON (license validation, version, session timestamps)")
+    print("Only the categories below are ever uploaded (and only while VCT_TELEMETRY is on).")
     for cat in OPTIN_CATEGORIES:
         flag = "ON " if consent.get(cat) else "off"
         print(f"  [{flag}] {cat}")

@@ -65,6 +65,7 @@ __all__ = [
     "parse_env_lines",
     "parse_managed_env_lines",
     "env_value",
+    "set_assignment",
     "upsert_env_key",
 ]
 
@@ -216,6 +217,44 @@ def env_value(
                 return v
             found = v
     return found
+
+
+def set_assignment(text: str, key: str, value: str, *, last: bool = False) -> str:
+    """``text`` with ONE assignment of ``key`` set to ``value``, every other
+    byte kept.
+
+    The line is found with THE line grammar (:func:`parse_env_line`, so an
+    ``export KEY=`` line counts and keeps its ``export`` and its indent):
+    the FIRST such line, or with ``last=True`` the LAST one — the line that
+    wins when the file is sourced. Only that line's text changes; it keeps
+    its own ending, so a CRLF file stays CRLF. With no such line,
+    ``KEY=value`` is appended, ending like the file's other lines, and a
+    file that had no trailing newline still has none. An empty ``text``
+    gives ``KEY=value\\n``.
+
+    Pure: the callers own the file (read with ``newline=""`` so line endings
+    survive, write through :func:`vco_lib.atomic.atomic_rewrite_text`).
+    Raises ``ValueError`` for a value with a line break.
+    """
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{key}: a value cannot contain a line break")
+    lines = text.splitlines(keepends=True)
+    hits = [i for i, line in enumerate(lines)
+            if (pair := parse_env_line(line)) is not None and pair[0] == key]
+    if hits:
+        i = hits[-1] if last else hits[0]
+        body = lines[i].rstrip("\r\n")
+        ending = lines[i][len(body):]
+        indent = body[: len(body) - len(body.lstrip())]
+        export = "export " if body.lstrip().startswith("export ") else ""
+        lines[i] = f"{indent}{export}{key}={value}{ending}"
+        return "".join(lines)
+    eol = "\r\n" if "\r\n" in text else "\n"
+    if not text:
+        return f"{key}={value}\n"
+    if text.endswith("\n"):
+        return f"{text}{key}={value}{eol}"
+    return f"{text}{eol}{key}={value}"
 
 
 def upsert_env_key(path: Path, key: str, value: Optional[str]) -> bool:

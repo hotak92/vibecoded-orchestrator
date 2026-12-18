@@ -28,11 +28,13 @@ def test_the_next_test_sees_no_agent_env():
     """The autouse guard must have cleared both keys before this test ran —
     the same contract ``_drop_staging_transcript_env`` pins for
     ``VCT_TRANSCRIPT_PATH``."""
-    assert "VCT_AGENT_ID" not in os.environ, (
+    agent_id_leaked = "VCT_AGENT_ID" in os.environ
+    assert not agent_id_leaked, (
         "VCT_AGENT_ID leaked from a prior test: conftest's _drop_agent_run_env "
         "guard is missing or not autouse"
     )
-    assert "VCT_BRIEF_TOOL_USE_ID" not in os.environ, (
+    tool_use_id_leaked = "VCT_BRIEF_TOOL_USE_ID" in os.environ
+    assert not tool_use_id_leaked, (
         "VCT_BRIEF_TOOL_USE_ID leaked from a prior test: conftest's "
         "_drop_agent_run_env guard is missing or not autouse"
     )

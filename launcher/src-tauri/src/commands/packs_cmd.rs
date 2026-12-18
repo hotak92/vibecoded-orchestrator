@@ -157,7 +157,11 @@ fn project_folder_of(db: &Db, project_id: &str) -> Result<(String, String, PathB
         .get_project(project_id)
         .map_err(|e| format!("get_project: {}", e))?
         .ok_or_else(|| format!("project '{}' not found", project_id))?;
-    Ok((project.name, project.folder_path.clone(), PathBuf::from(project.folder_path)))
+    Ok((
+        project.name,
+        project.folder_path.clone(),
+        PathBuf::from(project.folder_path),
+    ))
 }
 
 #[command]
@@ -175,12 +179,13 @@ pub async fn list_project_packs(
     // different clones; unify ONLY together with the existing
     // staleness-listing vs bundle-update split in projects_v2 (changing one
     // side alone would diverge the packs tab from its siblings).
-    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db.inner())
-        .ok_or_else(|| {
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db.inner()).ok_or_else(
+        || {
             "the orchestrator clone could not be located, so the packs catalogue \
              (vco_lib.packs) cannot be read — check the install"
                 .to_string()
-        })?;
+        },
+    )?;
     // Blocking-bounded spawn off the async executor (the command is async;
     // the child is not).
     tokio::task::spawn_blocking(move || {
@@ -228,7 +233,9 @@ pub async fn set_project_pack_enabled(
         );
     };
     let mut cmd = tokio::process::Command::new(&py_cmd).silent();
-    cmd.args(&argv).current_dir(&root).stdin(std::process::Stdio::null());
+    cmd.args(&argv)
+        .current_dir(&root)
+        .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -313,7 +320,12 @@ mod tests {
     /// other bundle spawn on the next base change.
     #[test]
     fn pack_argv_base_is_byte_identical_to_the_shared_update_builder() {
-        let pack_argv = pack_bundle_argv("/tmp/proj", "/tmp/root", "dev-advisors", PackAction::Install);
+        let pack_argv = pack_bundle_argv(
+            "/tmp/proj",
+            "/tmp/root",
+            "dev-advisors",
+            PackAction::Install,
+        );
         let base = crate::commands::projects_v2::build_bundle_argv(
             "/tmp/proj",
             "/tmp/root",
@@ -328,9 +340,17 @@ mod tests {
         assert_eq!(
             base,
             vec![
-                "-m", "vco_lib.project_init", "install-bundle", "--folder", "/tmp/proj",
-                "--orchestrator-root", "/tmp/root", "--project-folder", "/tmp/proj",
-                "--update", "--json",
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                "/tmp/proj",
+                "--orchestrator-root",
+                "/tmp/root",
+                "--project-folder",
+                "/tmp/proj",
+                "--update",
+                "--json",
             ],
             "the shared builder's Update argv changed — repin deliberately"
         );
@@ -338,11 +358,20 @@ mod tests {
 
     #[test]
     fn install_argv_carries_update_pack_and_json() {
-        let argv = pack_bundle_argv("/tmp/proj", "/tmp/root", "dev-advisors", PackAction::Install);
+        let argv = pack_bundle_argv(
+            "/tmp/proj",
+            "/tmp/root",
+            "dev-advisors",
+            PackAction::Install,
+        );
         // …--update BEFORE --json (Update-mode byte order)…
         let update_at = argv.iter().position(|a| a == "--update").unwrap();
         let json_at = argv.iter().position(|a| a == "--json").unwrap();
-        assert!(update_at < json_at, "update flag must precede --json: {:?}", argv);
+        assert!(
+            update_at < json_at,
+            "update flag must precede --json: {:?}",
+            argv
+        );
         // …and the pack flag AFTER --json with the pack name as its value.
         assert!(json_at < argv.len() - 2);
         assert_eq!(argv[argv.len() - 2], "--pack");
@@ -475,11 +504,18 @@ mod tests {
             .clone();
         let packs = parse_packs_status_reply(&reply)
             .expect("the Rust parser accepts the committed contract");
-        assert_eq!(packs.len(), 3, "fixture pins three packs (two full + one minimal)");
+        assert_eq!(
+            packs.len(),
+            3,
+            "fixture pins three packs (two full + one minimal)"
+        );
 
         let dev = &packs[0];
         assert_eq!(dev.name, "dev-advisors");
-        assert_eq!(dev.description, "Second-opinion advisors for development decisions");
+        assert_eq!(
+            dev.description,
+            "Second-opinion advisors for development decisions"
+        );
         assert_eq!(dev.members.len(), 5);
         assert!(!dev.installed);
         let ai = &packs[1];
@@ -510,7 +546,9 @@ mod tests {
         let raw = std::fs::read_to_string(contract_fixture()).expect("contract fixture");
         let fixture: JsonValue = serde_json::from_str(&raw).unwrap();
         let refusal = serde_json::to_string(
-            fixture.get("refusal_reply").expect("fixture carries refusal_reply"),
+            fixture
+                .get("refusal_reply")
+                .expect("fixture carries refusal_reply"),
         )
         .unwrap();
         let err = crate::services::vco_lib_bridge::parse_ok_reply_named(

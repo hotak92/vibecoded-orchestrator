@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.97 (service endpoints SSOT): the launcher DB's ``service_endpoints``
-rows are the ONE answer to "where is Weaviate / Ollama / code-embed?".
+rows are the ONE answer to "where is Weaviate / local models / code-embed?".
 
 * ``tests/fixtures/service_endpoint_parity.json`` is executed HERE against
   ``vco_lib.service_endpoints`` and in Rust against ``service_endpoints.rs``:
   the render, the absent-row default, and the ignored-input cases — every
   retired input (env vars, app_state port overrides, ``services.toml``,
   ``vct-config.toml``) put in place for real, the row still answering.
-* The Python writer enforces migration 047's CHECKs: the tests load the real
-  ``047_service_endpoints.sql`` and require ``validate_row`` and the schema to
+* The Python writer enforces the fully migrated schema's CHECKs: the tests
+  apply every shipped migration and require ``validate_row`` and the schema to
   agree on every case (risk R1: writer / schema drift).
 * ``apply_change`` runs its follow-up chain through injectable seams.
 * The projection, ``_apply_standalone_env`` and the conftest-seeded DB resolve
@@ -24,17 +24,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.common.launcher_db_fixture import make_launcher_db, set_app_state
+from tests.common.launcher_db_fixture import make_launcher_db, migration_files, set_app_state
 from vco_lib import service_endpoints as se
 from vco_lib.config_projection import project_env_from_db
 from vco_lib.service_adoption import write_services_toml
 
 REPO = Path(__file__).resolve().parent.parent
 TABLE = json.loads((REPO / "tests" / "fixtures" / "service_endpoint_parity.json").read_text())
-MIGRATION_047 = (
-    REPO / "launcher" / "src-tauri" / "vct-launcher-core" / "src" / "db" / "migrations"
-    / "047_service_endpoints.sql"
-)
 
 
 def _row(service: str, spec: dict, **extra) -> se.EndpointRow:
@@ -63,6 +59,7 @@ def test_constants_match_the_table() -> None:
     assert c["weaviate_grpc_default"] == se.DEFAULT_WEAVIATE_GRPC_PORT
     assert (c["default_scheme"], c["default_host"]) == (se.DEFAULT_SCHEME, se.DEFAULT_HOST)
     assert tuple(c["modes"]) == se.MODES
+    assert tuple(c["backends"]) == se.BACKENDS
     assert tuple(c["retired_inputs"]["env"]) == se.RETIRED_ENV_INPUTS
     assert c["retired_inputs"]["app_state_keys"] == list(se.RETIRED_APP_STATE_KEYS.values())
 
@@ -95,8 +92,11 @@ def test_absent_row_case(case, db: Path) -> None:
         if "expect_grpc_port" in case:
             assert se.machine_grpc_port(conn) == case["expect_grpc_port"]
     urls = se.machine_service_urls(db_path=db)
-    assert urls[f"{svc}_url"] == case["expect_url"]
-    assert urls[f"{svc}_port"] == case["expect_port"]
+    # The transport projection keeps its v0.2.110 keys until lane D adds the
+    # neutral aliases; the row identity itself is already local_models.
+    output_svc = {"local_models": "ollama"}.get(svc, svc)
+    assert urls[f"{output_svc}_url"] == case["expect_url"]
+    assert urls[f"{output_svc}_port"] == case["expect_port"]
 
 
 @pytest.mark.parametrize("case", TABLE["plan_cases"], ids=lambda c: c["name"])
@@ -108,6 +108,7 @@ def test_plan_case(case) -> None:
     rows = {svc: _row(svc, spec) for svc, spec in case["rows"].items() if spec is not None}
     p = se.plan(rows)
     assert p["managed_services"] == case["expect_managed_services"]
+    assert p["native_services"] == case.get("expect_native_services", [])
     assert p["adopted_containers"] == case["expect_adopted_containers"]
     for svc, want in case["expect_containers"].items():
         assert p["services"][svc]["container"] == want, svc
@@ -141,7 +142,7 @@ def test_ignored_input_case(case, db: Path, tmp_path: Path, monkeypatch: pytest.
     if case["row"] is not None:
         _write(db, _row(svc, case["row"]))
 
-    named = {"weaviate": se.machine_weaviate_url, "ollama": se.machine_ollama_url,
+    named = {"weaviate": se.machine_weaviate_url, "local_models": se.machine_local_models_url,
              "code_embed": se.machine_code_embed_url}[svc]
     conn = sqlite3.connect(db)
     try:
@@ -153,7 +154,10 @@ def test_ignored_input_case(case, db: Path, tmp_path: Path, monkeypatch: pytest.
     finally:
         conn.close()
     urls = se.machine_service_urls(db_path=db)
-    assert (urls[f"{svc}_url"], urls[f"{svc}_port"]) == (case["expect_url"], case["expect_port"])
+    output_svc = {"local_models": "ollama"}.get(svc, svc)
+    assert (urls[f"{output_svc}_url"], urls[f"{output_svc}_port"]) == (
+        case["expect_url"], case["expect_port"],
+    )
     if "expect_grpc_port" in case:
         assert urls["weaviate_grpc_port"] == case["expect_grpc_port"]
 
@@ -186,7 +190,12 @@ _VALID = dict(service="weaviate", mode="vco_managed", port=8081, grpc_port=50052
 #: the writer enforces (the schema is looser there by design).
 _CHECK_CASES = [
     ("unknown service", {"service": "qdrant"}, True),
+    ("retired Ollama service key", {"service": "ollama"}, True),
     ("unknown mode", {"mode": "adopt"}, True),
+    ("unknown backend", {"backend": "process"}, True),
+    ("native Weaviate", {"backend": "native"}, True),
+    ("native adopted local_models", {"service": "local_models", "mode": "adopted_external",
+                                     "grpc_port": None, "backend": "native"}, True),
     ("ftp scheme", {"scheme": "ftp"}, True),
     ("port 0", {"port": 0}, True),
     ("port 70000", {"port": 70000}, True),
@@ -205,13 +214,14 @@ _CHECK_CASES = [
 
 
 def _schema_accepts(row: se.EndpointRow) -> bool:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(MIGRATION_047.read_text())
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    for migration in migration_files():
+        conn.executescript(migration.read_text(encoding="utf-8"))
     try:
         conn.execute(
-            "INSERT INTO service_endpoints (service, mode, scheme, host, port, grpc_port, "
-            "container_name, source, updated_at) VALUES (?,?,?,?,?,?,?,?,0)",
-            (row.service, row.mode, row.scheme, row.host, row.port, row.grpc_port,
+            "INSERT INTO service_endpoints (service, mode, backend, scheme, host, port, grpc_port, "
+            "container_name, source, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0)",
+            (row.service, row.mode, row.backend, row.scheme, row.host, row.port, row.grpc_port,
              row.container_name, row.source),
         )
         return True
@@ -234,9 +244,13 @@ def test_writer_refuses_what_the_schema_refuses(name, overrides, schema_refuses)
     {**_VALID, "mode": "adopted_container", "container_name": "their_weaviate"},
     {**_VALID, "mode": "adopted_external", "scheme": "https", "host": "[::1]", "port": 443},
     {**_VALID, "source": "migrated:services.toml"},
+    {"service": "local_models", "mode": "vco_managed", "port": 11435, "source": "install_probe"},
+    {"service": "local_models", "mode": "vco_managed", "backend": "native", "port": 11435,
+     "source": "install_probe"},
     {"service": "code_embed", "mode": "vco_managed", "port": 11440, "source": "install_probe",
      "data_mount": {"kind": "bind", "source": "/data/hf", "destination": "/cache"}},
-], ids=["managed", "adopted-container", "ipv6-https", "migrated", "code-embed-bind"])
+], ids=["managed", "adopted-container", "ipv6-https", "migrated", "local-models",
+         "local-models-native", "code-embed-bind"])
 def test_writer_and_schema_accept_valid_rows(spec) -> None:
     row = se.EndpointRow(**spec)
     se.validate_row(row)
@@ -247,21 +261,35 @@ def test_writer_and_schema_accept_valid_rows(spec) -> None:
 
 
 def test_write_is_idempotent_and_distinguishes_propagating_changes(db: Path) -> None:
-    row = se.EndpointRow(service="ollama", mode="adopted_external", port=11434, source="install_probe")
+    row = se.EndpointRow(service="local_models", mode="adopted_external", port=11434, source="install_probe")
     first = se.write_rows([row], db_path=db, now_ms=1)
-    assert (first.written, first.propagating) == (["ollama"], ["ollama"])
+    assert (first.written, first.propagating) == (["local_models"], ["local_models"])
     assert se.write_rows([row], db_path=db, now_ms=2) == se.WriteResult()
-    assert se.load_rows(db)["ollama"].updated_at == 1, "an unchanged row is not rewritten"
+    assert se.load_rows(db)["local_models"].updated_at == 1, "an unchanged row is not rewritten"
     verified = dataclasses.replace(row, verified_at=5)
     third = se.write_rows([verified], db_path=db, now_ms=3)
-    assert (third.written, third.propagating) == (["ollama"], []), "verified_at reaches no surface"
+    assert (third.written, third.propagating) == (["local_models"], []), "verified_at reaches no surface"
     moved = dataclasses.replace(verified, port=11436)
-    assert se.write_rows([moved], db_path=db, now_ms=4).propagating == ["ollama"]
-    assert se.load_rows(db)["ollama"].port == 11436
+    assert se.write_rows([moved], db_path=db, now_ms=4).propagating == ["local_models"]
+    assert se.load_rows(db)["local_models"].port == 11436
+
+
+def test_backend_round_trips_and_a_backend_change_propagates(db: Path) -> None:
+    container = se.EndpointRow(
+        service="local_models", mode="vco_managed", port=11435, source="install_probe",
+    )
+    se.write_rows([container], db_path=db, now_ms=1)
+    assert se.load_rows(db)["local_models"].backend == "container"
+    native = dataclasses.replace(container, backend="native", container_name=None)
+    result = se.write_rows([native], db_path=db, now_ms=2)
+    assert result.propagating == ["local_models"]
+    stored = se.load_rows(db)["local_models"]
+    assert stored.backend == "native"
+    assert stored.to_json()["backend"] == "native"
 
 
 def test_one_invalid_row_writes_nothing(db: Path) -> None:
-    good = se.EndpointRow(service="ollama", mode="adopted_external", port=11434, source="install_probe")
+    good = se.EndpointRow(service="local_models", mode="adopted_external", port=11434, source="install_probe")
     bad = se.EndpointRow(service="weaviate", mode="vco_managed", port=8081, source="install_probe")
     with pytest.raises(se.InvalidEndpointRow):
         se.write_rows([good, bad], db_path=db)
@@ -276,7 +304,7 @@ def test_data_mount_round_trips(db: Path) -> None:
 
 
 def test_writer_needs_the_migrated_table(tmp_path: Path) -> None:
-    row = se.EndpointRow(service="ollama", mode="adopted_external", port=11434, source="install_probe")
+    row = se.EndpointRow(service="local_models", mode="adopted_external", port=11434, source="install_probe")
     with pytest.raises(se.ServiceRegistryUnavailable):
         se.write_rows([row], db_path=tmp_path / "absent.db")
     old = tmp_path / "old.db"
@@ -290,12 +318,12 @@ def test_writer_needs_the_migrated_table(tmp_path: Path) -> None:
 
 
 def test_apply_change_runs_the_chain_in_order(db: Path, tmp_path: Path) -> None:
-    se.write_rows([se.EndpointRow(service="ollama", mode="adopted_external", port=11434,
+    se.write_rows([se.EndpointRow(service="local_models", mode="adopted_external", port=11434,
                                   source="install_probe")], db_path=db)
     calls: list = []
     printed: list[str] = []
     report = se.apply_change(
-        ["ollama"], orchestrator_root=tmp_path / "orch", db_path=db,
+        ["local_models"], orchestrator_root=tmp_path / "orch", db_path=db,
         write_infra_env=lambda infra, rows: calls.append(("infra", infra, sorted(rows))),
         reproject=lambda path: calls.append(("reproject", path)),
         register_mcps=lambda root: calls.append(("register", root)) or True,
@@ -303,13 +331,13 @@ def test_apply_change_runs_the_chain_in_order(db: Path, tmp_path: Path) -> None:
         out=printed.append,
     )
     assert calls == [
-        ("infra", tmp_path / "orch" / "infrastructure", ["ollama"]),
+        ("infra", tmp_path / "orch" / "infrastructure", ["local_models"]),
         ("reproject", db),
         ("register", tmp_path / "orch"),
         ("root_files", tmp_path / "orch", db),
     ]
-    assert report.ok and report.changed == ["ollama"]
-    assert printed == ["ollama: http://localhost:11434 (external)"]
+    assert report.ok and report.changed == ["local_models"]
+    assert printed == ["local_models: http://localhost:11434 (external)"]
 
 
 def test_apply_change_with_nothing_changed_runs_nothing(db: Path, tmp_path: Path) -> None:
@@ -348,7 +376,7 @@ def test_commit_rows_propagates_only_propagating_changes(db: Path, tmp_path: Pat
         register_mcps=lambda _r: True,
         out=lambda _l: None,
     )
-    row = se.EndpointRow(service="ollama", mode="adopted_external", port=11434, source="install_probe")
+    row = se.EndpointRow(service="local_models", mode="adopted_external", port=11434, source="install_probe")
     se.commit_rows([row], orchestrator_root=tmp_path, db_path=db, **seams)
     se.commit_rows([dataclasses.replace(row, verified_at=9)], orchestrator_root=tmp_path, db_path=db, **seams)
     assert seen == ["reproject"], "a verified_at-only change runs no follow-up chain"
@@ -361,7 +389,7 @@ def _seed_mixed(db: Path) -> None:
     se.write_rows([
         se.EndpointRow(service="weaviate", mode="adopted_container", port=8080, grpc_port=50051,
                        container_name="their_weaviate", source="user_gui"),
-        se.EndpointRow(service="ollama", mode="adopted_external", port=11434, source="install_probe"),
+        se.EndpointRow(service="local_models", mode="adopted_external", port=11434, source="install_probe"),
         se.EndpointRow(service="code_embed", mode="vco_managed", port=21440, source="install_probe"),
     ], db_path=db)
 
@@ -374,9 +402,22 @@ def test_cli_plan_shell_names_only_vco_managed_services(db: Path, capsys) -> Non
     assert lines["VCO_ADOPTED_CONTAINERS"] == "their_weaviate"
     assert lines["VCO_WEAVIATE_MODE"] == "adopted_container"
     assert lines["VCO_WEAVIATE_GRPC_PORT"] == "50051"
-    assert lines["VCO_OLLAMA_CONTAINER"] == "''"
+    assert lines["VCO_LOCAL_MODELS_CONTAINER"] == "''"
     assert lines["VCO_CODE_EMBED_CONTAINER"] == "vco_code_embed"
     assert lines["VCO_CODE_EMBED_URL"] == "http://localhost:21440"
+
+
+def test_cli_plan_shell_separates_native_services(db: Path, capsys) -> None:
+    se.write_rows([se.EndpointRow(
+        service="local_models", mode="vco_managed", backend="native", port=11435,
+        source="install_probe", container_name="stale_container_name",
+    )], db_path=db)
+    assert se._main(["plan", "--shell", "--db-path", str(db)]) == 0
+    lines = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert lines["VCO_MANAGED_SERVICES"] == "'weaviate code_embed'"
+    assert lines["VCO_NATIVE_SERVICES"] == "local_models"
+    assert lines["VCO_LOCAL_MODELS_BACKEND"] == "native"
+    assert lines["VCO_LOCAL_MODELS_CONTAINER"] == "''"
 
 
 def test_cli_plan_with_no_rows_is_vcos_own_stack(tmp_path: Path, capsys) -> None:
@@ -393,9 +434,9 @@ def test_cli_show_and_resolve(db: Path, capsys) -> None:
     shown = json.loads(capsys.readouterr().out)
     assert shown["services"]["weaviate"]["url"] == "http://localhost:8080"
     assert shown["services"]["weaviate"]["row"]["container_name"] == "their_weaviate"
-    assert se._main(["resolve", "--service", "ollama", "--field", "port", "--db-path", str(db)]) == 0
+    assert se._main(["resolve", "--service", "local_models", "--field", "port", "--db-path", str(db)]) == 0
     assert capsys.readouterr().out.strip() == "11434"
-    assert se._main(["resolve", "--service", "ollama", "--field", "grpc_port", "--db-path", str(db)]) == 2
+    assert se._main(["resolve", "--service", "local_models", "--field", "grpc_port", "--db-path", str(db)]) == 2
 
 
 # ─── the projection and the standalone env read the rows ────────────────
@@ -420,7 +461,7 @@ def _env(db: Path, root: Path, **kw) -> dict:
 def test_projection_without_rows_is_the_compiled_default(project_db) -> None:
     env = _env(*project_db)
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://localhost:8081", "8081")
-    assert (env["OLLAMA_URL"], env["OLLAMA_PORT"]) == ("http://localhost:11435", "11435")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://localhost:11435", "11435")
     assert env["CODE_EMBED_SERVICE_URL"] == env["CODE_EMBED_URL"] == "http://localhost:11440"
 
 
@@ -434,14 +475,14 @@ def test_projection_emits_code_embed_service_url_from_the_row(project_db) -> Non
                        source="install_probe"),
         se.EndpointRow(service="weaviate", mode="adopted_external", host="weaviate.lan", port=8090,
                        grpc_port=50051, source="user_cli"),
-        se.EndpointRow(service="ollama", mode="adopted_external", host="gpu.lan", port=11434,
+        se.EndpointRow(service="local_models", mode="adopted_external", host="gpu.lan", port=11434,
                        source="user_cli"),
     ], db_path=db)
     env = _env(db, root)
     assert env["CODE_EMBED_SERVICE_URL"] == env["CODE_EMBED_URL"] == "http://127.0.0.1:21440"
     assert env["CODE_EMBED_PORT"] == "21440"
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://weaviate.lan:8090", "8090")
-    assert (env["OLLAMA_URL"], env["OLLAMA_PORT"]) == ("http://gpu.lan:11434", "11434")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://gpu.lan:11434", "11434")
 
 
 def test_projection_ignores_retired_inputs(project_db, monkeypatch) -> None:
@@ -459,7 +500,7 @@ def test_a_pinned_port_replaces_only_the_absent_rows_default(project_db) -> None
                                   port=8090, grpc_port=50051, source="user_cli")], db_path=db)
     env = _env(db, root, weaviate_port_default=18081, ollama_port_default=21435)
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://weaviate.lan:8090", "8090")
-    assert (env["OLLAMA_URL"], env["OLLAMA_PORT"]) == ("http://localhost:21435", "21435")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://localhost:21435", "21435")
 
 
 def test_a_pinned_url_is_used_as_given(project_db) -> None:
@@ -476,7 +517,7 @@ def test_standalone_env_uses_the_machine_resolver(tmp_path: Path, monkeypatch) -
     se.write_rows([
         se.EndpointRow(service="weaviate", mode="adopted_external", host="weaviate.lan", port=8090,
                        grpc_port=50051, source="user_cli"),
-        se.EndpointRow(service="ollama", mode="adopted_external", port=11434, source="user_cli"),
+        se.EndpointRow(service="local_models", mode="adopted_external", port=11434, source="user_cli"),
         se.EndpointRow(service="code_embed", mode="vco_managed", port=21440, source="install_probe"),
     ], db_path=db)
     monkeypatch.setenv("VCT_LAUNCHER_DB_PATH", str(db))
@@ -490,7 +531,7 @@ def test_standalone_env_uses_the_machine_resolver(tmp_path: Path, monkeypatch) -
         (folder / ".claude" / "settings.json").read_text())["env"]
     assert env["WEAVIATE_URL"] == "http://weaviate.lan:8090"
     assert env["WEAVIATE_PORT"] == "8090"
-    assert env["OLLAMA_URL"] == "http://localhost:11434"
+    assert env["LOCAL_MODELS_URL"] == "http://localhost:11434"
     assert env["CODE_EMBED_URL"] == env["CODE_EMBED_SERVICE_URL"] == "http://localhost:21440"
     assert env["CODE_EMBED_PORT"] == "21440"
 

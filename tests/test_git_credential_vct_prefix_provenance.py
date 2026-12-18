@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRED_HELPER = REPO_ROOT / "tools" / "vct-secrets" / "git-credential-vct"
@@ -238,5 +240,7 @@ def _git(repo: Path, *args: str) -> None:
         text=True,
         timeout=30,
         check=True,
-        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": str(repo)},
+        # child_env: the git child (which may invoke the credential helper)
+        # never inherits the developer's real credentials (v0.2.111).
+        env=child_env(GIT_CONFIG_GLOBAL="/dev/null", HOME=str(repo)),
     )

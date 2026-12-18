@@ -58,7 +58,7 @@ pub mod http_error;
 pub mod identity;
 // v0.2.62: continuous infra-container watchdog. Spawned from
 // `server::start_hub_server`; restarts down `vco_weaviate` /
-// `vco_ollama` / `vco_code_embed` that VCO manages (not user-adopted /
+// `vco_local_models` / `vco_code_embed` that VCO manages (not user-adopted /
 // paused), with crash-loop backoff. The launcher-only path used to be
 // the sole restarter (boot-time + SessionStart hook), so a mid-session
 // infra death went unhealed until the launcher restarted.
@@ -71,19 +71,25 @@ pub mod lockfile;
 pub mod mcp_liveness;
 pub mod mcp_tool_grants_api;
 pub mod module_identity;
+// v0.2.111: a running global module container follows its manifest env.
+pub mod module_env_follow;
 // v0.2.97 (lane V): the `runtime.health_check` poller — module up/down/unknown.
+pub mod module_db_api;
 pub mod module_health;
 pub mod module_supervisor;
-pub mod module_db_api;
 pub mod modules_api;
 // v0.2.106 (owner ruling 2026-11-11): the hub owns how long Ollama keeps a
 // model loaded — unloads idle models, serves the Services card's model list.
-pub mod ollama_lifetime;
+pub mod local_models_lifetime;
+// v0.2.111 PN-5: the hub holds the NATIVE local model server (Windows /
+// macOS) as its child when the `local_models` row is `backend = 'native'`:
+// starts it from `launch.json`, restarts it once, then records a deferral.
+pub mod local_models_native;
 // v0.2.76 Part 4 — per-project resolver tokens (`hub.token.<id>`) minted
 // at startup so `/env` + `/config` callers present a project-scoped
 // credential instead of the coarse hub-wide `hub.token`.
-pub mod project_tokens;
 pub mod project_state_api;
+pub mod project_tokens;
 pub mod retrieval_tuning_io;
 pub mod rl_events_api;
 pub mod secrets_api;

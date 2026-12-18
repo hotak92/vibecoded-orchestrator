@@ -38,7 +38,7 @@ REAL_COMPOSE = REPO_ROOT / "infrastructure" / "docker-compose.yml"
 
 
 def _row(service: str, mode: str = "vco_managed", **kw) -> se.EndpointRow:
-    defaults = {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+    defaults = {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
     kw.setdefault("port", defaults[service])
     kw.setdefault("source", "install_probe")
     if service == "weaviate":
@@ -51,7 +51,7 @@ def _row(service: str, mode: str = "vco_managed", **kw) -> se.EndpointRow:
 ADOPTED_ROWS = {
     "weaviate": _row("weaviate", "adopted_container", container_name="vco_weaviate",
                      source="migrated:legacy_compose"),
-    "ollama": _row("ollama", "adopted_container", container_name="vco_ollama",
+    "local_models": _row("local_models", "adopted_container", container_name="vco_local_models",
                    source="migrated:legacy_compose"),
     "code_embed": _row("code_embed"),
 }
@@ -70,23 +70,36 @@ class ComposeServicesTests(unittest.TestCase):
         self.assertEqual(sl.compose_services(ADOPTED_ROWS), ["code_embed"])
 
     def test_no_rows_means_vcos_own_stack(self):
-        self.assertEqual(sl.compose_services({}), ["weaviate", "ollama", "code_embed"])
+        self.assertEqual(sl.compose_services({}), ["weaviate", "local_models", "code_embed"])
 
     def test_a_disabled_managed_row_is_not_composed(self):
         rows = {"code_embed": _row("code_embed", enabled=False)}
-        self.assertEqual(sl.compose_services(rows), ["weaviate", "ollama"])
+        self.assertEqual(sl.compose_services(rows), ["weaviate", "local_models"])
 
     def test_external_ollama_is_neither_composed_nor_started(self):
-        rows = {"ollama": _row("ollama", "adopted_external", host="localhost", port=11434)}
-        self.assertNotIn("ollama", sl.compose_services(rows))
+        rows = {"local_models": _row("local_models", "adopted_external", host="localhost", port=11434)}
+        self.assertNotIn("local_models", sl.compose_services(rows))
         self.assertEqual([p.service for p in sl.container_policies(rows)],
                          ["weaviate", "code_embed"])
+
+    def test_native_local_models_are_separate_from_every_container_list(self):
+        rows = {"local_models": _row(
+            "local_models", backend="native", container_name="stale_container_name",
+        )}
+        p = sl.lifecycle_plan(rows)
+        self.assertEqual(p["native_services"], ["local_models"])
+        self.assertNotIn("local_models", p["managed_services"])
+        self.assertNotIn("local_models", p["compose_services"])
+        self.assertEqual(p["services"]["local_models"]["container"], "")
+        self.assertNotIn("local_models", [c.service for c in sl.container_policies(rows)])
+        self.assertEqual(sl.zombie_action(rows, "local_models"), "ignore")
+        self.assertIn("VCO_NATIVE_SERVICES=local_models", sl.lifecycle_shell_lines(p))
 
 
 class ComposeUpArgsTests(unittest.TestCase):
     def test_explicit_list_with_no_deps(self):
-        args, dropped = sl.compose_up_args(["weaviate", "ollama"])
-        self.assertEqual(args, ["up", "-d", "--no-deps", "weaviate", "ollama"])
+        args, dropped = sl.compose_up_args(["weaviate", "local_models"])
+        self.assertEqual(args, ["up", "-d", "--no-deps", "weaviate", "local_models"])
         self.assertEqual(dropped, [])
 
     def test_code_embed_carries_the_gpu_profile_and_build(self):
@@ -94,8 +107,8 @@ class ComposeUpArgsTests(unittest.TestCase):
         self.assertEqual(args, ["--profile", "gpu", "up", "-d", "--build", "--no-deps", "code_embed"])
 
     def test_cpu_mode_drops_code_embed(self):
-        args, dropped = sl.compose_up_args(["ollama", "code_embed"], gpu_mode="cpu")
-        self.assertEqual(args, ["up", "-d", "--no-deps", "ollama"])
+        args, dropped = sl.compose_up_args(["local_models", "code_embed"], gpu_mode="cpu")
+        self.assertEqual(args, ["up", "-d", "--no-deps", "local_models"])
         self.assertEqual(dropped, ["code_embed"])
 
     def test_an_empty_list_is_no_command_never_a_bare_up(self):
@@ -131,6 +144,25 @@ class ComposeUpArgsTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         printed = "".join(c.args[0] for c in out.write.call_args_list)
         self.assertEqual(printed.strip(), "")
+    def test_up_verb_never_composes_a_native_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            infra = Path(tmp)
+            shutil.copy(REAL_COMPOSE, infra / "docker-compose.yml")
+            calls: list[list[str]] = []
+
+            def forbidden(argv, **_kw):
+                calls.append(list(argv))
+                raise AssertionError(f"a native row reached the container engine: {argv}")
+
+            result = sl.up_services(
+                ["local_models"], compose_dir=infra, compose_argv=["podman", "compose"],
+                runtime="podman", rows={"local_models": _row("local_models", backend="native")},
+                run=forbidden, out=lambda _line: None,
+            )
+        self.assertEqual(result.refused, ["local_models"])
+        self.assertEqual(result.cleared, [])
+        self.assertIsNone(result.composed)
+        self.assertEqual(calls, [])
 
 
 # ===========================================================================
@@ -140,21 +172,21 @@ class ComposeUpArgsTests(unittest.TestCase):
 class ZombiePolicyTests(unittest.TestCase):
     def test_adopted_container_is_started_never_recreated(self):
         self.assertEqual(sl.zombie_action(ADOPTED_ROWS, "weaviate"), "start")
-        self.assertEqual(sl.zombie_action(ADOPTED_ROWS, "ollama"), "start")
+        self.assertEqual(sl.zombie_action(ADOPTED_ROWS, "local_models"), "start")
         self.assertEqual(sl.zombie_action(ADOPTED_ROWS, "code_embed"), "recreate")
 
     def test_adopted_without_autostart_is_left_alone(self):
-        rows = {"ollama": _row("ollama", "adopted_container", container_name="theirs",
+        rows = {"local_models": _row("local_models", "adopted_container", container_name="theirs",
                                autostart=False)}
-        self.assertEqual(sl.zombie_action(rows, "ollama"), "ignore")
+        self.assertEqual(sl.zombie_action(rows, "local_models"), "ignore")
 
     def test_policies_carry_the_rows_container_names(self):
         rows = {"weaviate": _row("weaviate", "adopted_container", container_name="my-weaviate")}
         pol = {p.service: p for p in sl.container_policies(rows)}
         self.assertEqual(pol["weaviate"].container, "my-weaviate")
         self.assertEqual((pol["weaviate"].on_missing, pol["weaviate"].on_stopped), ("report", "start"))
-        self.assertEqual(pol["ollama"].container, "vco_ollama")
-        self.assertEqual(pol["ollama"].on_missing, "compose")
+        self.assertEqual(pol["local_models"].container, "vco_local_models")
+        self.assertEqual(pol["local_models"].on_missing, "compose")
 
     def test_user_required_names_unknown_to_rows_are_start_only(self):
         pol = sl.container_policies(ADOPTED_ROWS, required=["vco_code_embed", "neo4j_x"])
@@ -166,7 +198,7 @@ class ZombiePolicyTests(unittest.TestCase):
         lines = sl.lifecycle_shell_lines(sl.lifecycle_plan(ADOPTED_ROWS))
         text = "\n".join(lines)
         self.assertIn("VCO_COMPOSE_SERVICES=code_embed", text)
-        self.assertIn("VCO_LC_CONTAINER=(vco_weaviate vco_ollama vco_code_embed)", text)
+        self.assertIn("VCO_LC_CONTAINER=(vco_weaviate vco_local_models vco_code_embed)", text)
         self.assertIn("VCO_LC_ON_ZOMBIE=(start start recreate)", text)
 
 
@@ -255,7 +287,7 @@ class WriteServiceKeysTests(unittest.TestCase):
         self.assertEqual(got["CODE_EMBED_PORT"], "11440")
         self.assertEqual(got["VCT_CODE_EMBED_CACHE_SOURCE"], "/srv/hf cache")
         self.assertNotIn("VCT_CODE_EMBED_VOLUME_NAME", got)
-        self.assertNotIn("OLLAMA_PORT", got)  # no ollama row: no statement
+        self.assertNotIn("LOCAL_MODELS_PORT", got)  # no ollama row: no statement
 
     def test_a_named_volume_cache_projects_the_volume_name(self):
         rows = {"code_embed": _row("code_embed", data_mount={
@@ -268,60 +300,90 @@ class WriteServiceKeysTests(unittest.TestCase):
     def test_adopted_rows_state_no_port_or_data_keys(self):
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="podman")
         got = self.keys()
-        for key in ("WEAVIATE_PORT", "WEAVIATE_GRPC_PORT", "OLLAMA_PORT",
+        for key in ("WEAVIATE_PORT", "WEAVIATE_GRPC_PORT", "LOCAL_MODELS_PORT",
                     "VCT_WEAVIATE_DATA_SOURCE", "VCT_OLLAMA_DATA_SOURCE"):
             self.assertNotIn(key, got)
 
     def test_adopted_ollama_url_uses_the_runtime_host_alias(self):
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="podman")
-        self.assertEqual(self.keys()["CODE_EMBED_OLLAMA_URL"],
+        self.assertEqual(self.keys()["CODE_EMBED_LOCAL_MODELS_URL"],
                          "http://host.containers.internal:11435")
         self.assertNotIn("VCT_CODE_EMBED_HOST_GATEWAY", self.keys())
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="docker")
         got = self.keys()
-        self.assertEqual(got["CODE_EMBED_OLLAMA_URL"], "http://vco-host-gateway:11435")
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://vco-host-gateway:11435")
         self.assertEqual(got["VCT_CODE_EMBED_HOST_GATEWAY"], "host-gateway")
 
     def test_an_unknown_runtime_writes_no_guess(self):
         with mock.patch.object(containers, "resolve",
                                return_value=SimpleNamespace(runtime=None)):
             result = compose_env.write_service_keys(self.tmp, ADOPTED_ROWS)
-        self.assertNotIn("CODE_EMBED_OLLAMA_URL", result.values)
+        self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", result.values)
         self.assertTrue(result.notes)
 
     def test_remote_external_ollama_url_is_its_own(self):
-        rows = {"ollama": _row("ollama", "adopted_external", host="gpu-box.lan", port=11434)}
+        rows = {"local_models": _row("local_models", "adopted_external", host="gpu-box.lan", port=11434)}
         compose_env.write_service_keys(self.tmp, rows, runtime="podman")
-        self.assertEqual(self.keys()["CODE_EMBED_OLLAMA_URL"], "http://gpu-box.lan:11434")
+        self.assertEqual(self.keys()["CODE_EMBED_LOCAL_MODELS_URL"], "http://gpu-box.lan:11434")
+
+    def test_native_local_models_use_the_host_alias_and_state_no_compose_keys(self):
+        rows = {"local_models": _row(
+            "local_models", backend="native", port=11435,
+            data_mount={"kind": "bind", "source": "/srv/models", "destination": "/root/.ollama"},
+        )}
+        compose_env.write_service_keys(self.tmp, rows, runtime="podman")
+        got = self.keys()
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://host.containers.internal:11435")
+        self.assertNotIn("LOCAL_MODELS_PORT", got)
+        self.assertNotIn("VCT_OLLAMA_DATA_SOURCE", got)
+        compose_env.write_service_keys(self.tmp, rows, runtime="docker")
+        got = self.keys()
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://vco-host-gateway:11435")
+        self.assertEqual(got["VCT_CODE_EMBED_HOST_GATEWAY"], "host-gateway")
 
     def test_user_lines_survive_and_a_stated_key_supersedes_its_user_line(self):
         self.env.write_text(
             "# mine\nVCT_VOLUMES_PATH=/data/vols\nWEAVIATE_PORT=9999\n"
-            "CODE_EMBED_OLLAMA_URL=http://my-host:1\n"
+            "CODE_EMBED_LOCAL_MODELS_URL=http://my-host:1\n"
             "# Managed-by-install.py: header\nCODE_EMBED_BACKEND=gpu\n",
             encoding="utf-8")
         result = compose_env.write_service_keys(
-            self.tmp, {"weaviate": _row("weaviate"), "ollama": _row("ollama")}, runtime="podman")
+            self.tmp, {"weaviate": _row("weaviate"), "local_models": _row("local_models")}, runtime="podman")
         got = self.keys()
         self.assertEqual(got["WEAVIATE_PORT"], "8081")
         self.assertEqual(result.superseded, {"WEAVIATE_PORT": "9999"})
         self.assertEqual(got["VCT_VOLUMES_PATH"], "/data/vols")
         self.assertEqual(got["CODE_EMBED_BACKEND"], "gpu")
         # Ollama is VCO's: the documented power-user override is not ours to touch.
-        self.assertEqual(got["CODE_EMBED_OLLAMA_URL"], "http://my-host:1")
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://my-host:1")
         self.assertEqual(self.env.read_text(encoding="utf-8").count("WEAVIATE_PORT="), 1)
 
     def test_a_no_longer_stated_block_key_leaves_the_block(self):
         compose_env.write_service_keys(self.tmp, ADOPTED_ROWS, runtime="podman")
-        self.assertIn("CODE_EMBED_OLLAMA_URL", self.keys())
-        rows = dict(ADOPTED_ROWS, ollama=_row("ollama"))
+        self.assertIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
+        rows = dict(ADOPTED_ROWS, local_models=_row("local_models"))
         compose_env.write_service_keys(self.tmp, rows, runtime="podman")
-        self.assertNotIn("CODE_EMBED_OLLAMA_URL", self.keys())
-        self.assertEqual(self.keys()["OLLAMA_PORT"], "11435")
+        self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
+        self.assertEqual(self.keys()["LOCAL_MODELS_PORT"], "11435")
+
+    def test_code_embed_reaches_the_container_the_managed_row_names(self):
+        """v0.2.111 (M6): before install's switch-over the local_models row is
+        VCO's own but still names the Ollama-era `vco_ollama` — the compose
+        default's `vco_local_models` does not exist yet, so code_embed is
+        pointed at the container that does. After the switch (the row names
+        `vco_local_models`) the key leaves and the compose default applies."""
+        before = {"local_models": _row("local_models", container_name="vco_ollama")}
+        compose_env.write_service_keys(self.tmp, before, runtime="podman")
+        got = self.keys()
+        self.assertEqual(got["CODE_EMBED_LOCAL_MODELS_URL"], "http://vco_ollama:11434")
+        self.assertEqual(got["LOCAL_MODELS_PORT"], "11435")
+        after = {"local_models": _row("local_models", container_name="vco_local_models")}
+        compose_env.write_service_keys(self.tmp, after, runtime="podman")
+        self.assertNotIn("CODE_EMBED_LOCAL_MODELS_URL", self.keys())
 
     def test_a_managed_row_without_an_observed_mount_leaves_a_user_knob(self):
         self.env.write_text("VCT_OLLAMA_DATA_SOURCE=/srv/models\n", encoding="utf-8")
-        compose_env.write_service_keys(self.tmp, {"ollama": _row("ollama")}, runtime="podman")
+        compose_env.write_service_keys(self.tmp, {"local_models": _row("local_models")}, runtime="podman")
         self.assertEqual(self.keys()["VCT_OLLAMA_DATA_SOURCE"], "/srv/models")
 
     def test_rerun_is_byte_identical(self):
@@ -422,6 +484,7 @@ class EmbedWorld:
         self.fetch: Callable[[str, float], Optional[dict]] = self._healthy
         self.config_rc = 0
         self.all_argv: list[list[str]] = []
+        self.up_kwargs: list[dict] = []
 
     # -- provider render from the .env on disk --------------------------------
     def _knob_mount(self) -> dict:
@@ -454,6 +517,7 @@ class EmbedWorld:
                    "volumes": {"code_embed_cache": {"name": m.get("Name", "vco_code_embed_cache")}}}
             return _cp(argv, self.config_rc, yaml.safe_dump(doc), "" if not self.config_rc else "bad")
         if "up" in argv:
+            self.up_kwargs.append(dict(kw))
             if argv[-1] != "code_embed":
                 raise AssertionError(f"compose up named more than code_embed: {argv}")
             m = self.up_mount_override or self._knob_mount()
@@ -602,6 +666,23 @@ class MigrateCodeEmbedTests(unittest.TestCase):
         self.assertNotIn("--build", ups[1])
         self.assertNotIn("--force-recreate", ups[1])
 
+    def test_installer_owned_rollback_revalidates_the_bind_host(self):
+        w = self.world()
+        w.up_mount_override = {"Type": "volume", "Name": "vco_code_embed_cache"}
+        from itertools import cycle
+        values = cycle(("0.0.0.0", "127.0.0.1"))
+        with mock.patch.object(compose_env, "compose_process_env",
+                               side_effect=lambda environ=None: {"VCT_BIND_HOST": next(values)}), \
+                mock.patch.object(compose_env, "manual_compose_command",
+                                  wraps=compose_env.manual_compose_command) as formatted:
+            result = self.migrate(w)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(len(self.ups(w)), 2)
+        self.assertEqual(formatted.call_count, 1)
+        self.assertEqual({w.up_kwargs[0]["env"]["VCT_BIND_HOST"],
+                          w.up_kwargs[1]["env"]["VCT_BIND_HOST"]},
+                         {"0.0.0.0", "127.0.0.1"})
+
     def test_foreign_owned_post_check_mismatch_rolls_back_under_the_owner(self):
         w = self.world(project=OWNER)
         w.up_mount_override = {"Type": "volume", "Name": "vco_code_embed_cache"}
@@ -650,7 +731,7 @@ class MigrateCodeEmbedTests(unittest.TestCase):
 
     def test_the_wrong_row_is_a_programming_error(self):
         with self.assertRaises(ValueError):
-            sl.migrate_code_embed(self.tmp, _row("ollama"))
+            sl.migrate_code_embed(self.tmp, _row("local_models"))
 
 
 # ===========================================================================
@@ -668,7 +749,7 @@ class AdoptionScopeTests(unittest.TestCase):
         w = EmbedWorld(self.tmp, cache={"kind": "bind", "source": str(self.cache)}, project=OWNER)
         (w.infra / "compose.override.yaml").write_text(
             "# Auto-generated by VCT (v0.2.96 service adoption).\n"
-            "services:\n  ollama:\n    environment:\n      OLLAMA_KEEP_ALIVE: 24h\n",
+            "services:\n  local_models:\n    environment:\n      OLLAMA_KEEP_ALIVE: 24h\n",
             encoding="utf-8")
         compose_env.write_service_keys(w.infra, {"code_embed": _row("code_embed", data_mount={
             "kind": "bind", "source": str(self.cache), "destination": "/cache"})}, runtime="podman")
@@ -688,7 +769,7 @@ class AdoptionScopeTests(unittest.TestCase):
         self.assertEqual(result.adopted, ["code_embed"])
         self.assertEqual(seen, ["code_embed"])
         doc = yaml.safe_load((w.infra / "compose.override.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(doc["services"]["ollama"]["environment"]["OLLAMA_KEEP_ALIVE"], "24h")
+        self.assertEqual(doc["services"]["local_models"]["environment"]["OLLAMA_KEEP_ALIVE"], "24h")
 
     def test_a_knob_that_disagrees_with_the_live_mount_is_refused_not_papered_over(self):
         w = EmbedWorld(self.tmp, cache={"kind": "bind", "source": str(self.cache)}, project=OWNER)
@@ -742,6 +823,9 @@ def _provider_config(argv: list[str], env_extra: dict) -> dict:
         (ctx / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("VCT_", "WEAVIATE_", "OLLAMA_", "CODE_EMBED_"))}
+        # v0.2.111 NETX: install always states the key file's path (the
+        # stanzas refuse to interpolate without it).
+        env["VCT_LOCAL_MODELS_KEY_FILE"] = str(tmp / "keys" / "local-models.key")
         env.update(env_extra)
         res = subprocess.run([*argv, "-f", "docker-compose.yml", "--profile", "gpu", "config"],
                              cwd=infra, env=env, capture_output=True, text=True, timeout=60)
@@ -800,6 +884,19 @@ class ComposeRenderTests(unittest.TestCase):
                 doc = _provider_config(argv, {"WEAVIATE_PORT": "18081", "WEAVIATE_GRPC_PORT": "15052"})
                 self.assertIn("18081", json.dumps(doc["services"]["weaviate"]["ports"]))
                 self.assertIn("15052", json.dumps(doc["services"]["weaviate"]["ports"]))
+
+    def test_every_port_binds_loopback_unless_the_opt_in_is_set(self):
+        """v0.2.111 NETX, rendered by the real providers (their own
+        interpolation, short or long port syntax)."""
+        for argv in _providers():
+            for bind in ("", "0.0.0.0"):
+                with self.subTest(provider=argv, bind=bind):
+                    doc = _provider_config(argv, {"VCT_BIND_HOST": bind} if bind else {})
+                    want = bind or "127.0.0.1"
+                    for name in ("weaviate", "local_models", "code_embed"):
+                        for port in doc["services"][name]["ports"]:
+                            ip = port.get("host_ip") if isinstance(port, dict) else port.split(":")[0]
+                            self.assertEqual(ip, want, (name, port))
 
 
 if __name__ == "__main__":  # pragma: no cover

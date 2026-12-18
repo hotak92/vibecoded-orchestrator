@@ -1409,6 +1409,37 @@ def _rm_guard_scan(cmd: str, confirms: list) -> tuple[bool, str]:
     return True, ""
 
 
+def _ps_rm_guard_scan(cmd: str, confirms: list) -> tuple[bool, str]:
+    """The structural delete guard for the PowerShell tool
+    (``vco_lib.rm_guard.scan_powershell``): the same Rule H / Rule N hand-off
+    gate the Bash guard uses, sharing one home for the messages and the
+    confirm-once store. The flat ``ps_remove_root`` rule has already refused
+    the drive / Windows / Users / profile roots; this adds the deeper recursive
+    delete (confirm-once) and the indeterminable target (confirm, no hand-off).
+    A broken install (no vco_lib) refuses a home-ish remove with the cause."""
+    if not re.search(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b", cmd):
+        return True, ""
+    try:
+        from vco_lib.rm_guard import HARD, hard_message, scan_powershell
+    except ImportError as exc:
+        if not re.search(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b"
+                         r"[^;|]*(?:\$home|\$env:userprofile|[a-z]:\\users"
+                         r"|/home/|~)", cmd):
+            return True, ""
+        return False, (
+            "[rm_guard] Refused: the rm guard could not load (import "
+            f"vco_lib.rm_guard failed: {exc}). This is a broken VCO install: "
+            "re-run the orchestrator's install / update so the hook runs with "
+            "the VCO venv, then retry."
+        )
+    findings = scan_powershell(cmd)
+    hard = [f.target for f in findings if f.tier == HARD]
+    if hard:
+        return False, hard_message(hard)
+    confirms.extend(findings)
+    return True, ""
+
+
 def _rm_confirm_decision(cmd: str, confirms: list) -> tuple[bool, str]:
     """ONE confirm-once decision per hook call (never per recursion level,
     so a payload scanned twice cannot consume two confirmations)."""
@@ -1435,9 +1466,62 @@ def check_command(cmd: str, _depth: int = 0, shell: str = "bash") -> tuple[bool,
     """
     confirms: list = []
     safe, reason = _check_command(cmd, _depth, shell, confirms)
-    if not safe or not confirms:
+    if safe and confirms:
+        safe, reason = _rm_confirm_decision(cmd, confirms)
+    if safe:
         return safe, reason
-    return _rm_confirm_decision(cmd, confirms)
+    return False, _with_delete_handoff(cmd, shell, reason)
+
+
+#: How a refused DELETE ends, by the tag its reason starts with (owner
+#: ruling 2026-12-13, narrowed by review R4-H1). The texts live in ONE
+#: home, ``vco_lib.rm_guard``:
+#:
+#: * ``"never"`` -- the target is never deleted by an agent: the structural
+#:   HARD tier and the flat text backstop (``[rm_root]``) and the PowerShell
+#:   drive / Windows / Users / profile roots (``[ps_remove_root]``). The
+#:   message ends with ``never_delete_note()`` and carries NO command: a
+#:   printed command is shipped code, and these are never handed on.
+#: * ``"after_retry"`` -- the confirm-once refusal of a resolved deeper path
+#:   (``[rm_confirm]``), including a resolved variable or loop value: the
+#:   identical retry first, then, if that retry is refused too,
+#:   ``user_handoff()`` with the exact command for the user. A target whose
+#:   variable or home marker is still unresolved ends with
+#:   ``UNRESOLVED_DELETE_NOTE`` instead and carries NO hand-off.
+_DELETE_ENDINGS: dict[str, str] = {
+    "[rm_root]": "never",
+    "[ps_remove_root]": "never",
+    "[rm_confirm]": "after_retry",
+}
+
+
+def _with_delete_handoff(cmd: str, shell: str, reason: str) -> str:
+    """``reason`` plus the closing line of a refused delete (see
+    :data:`_DELETE_ENDINGS`). Applied once, at the top level, so a hand-off
+    quotes the command the agent ran (never an inner ``bash -c`` payload),
+    and an inner never-delete target (``bash -c 'rm -rf ~'``) gets no
+    command at all."""
+    ending = next((v for tag, v in _DELETE_ENDINGS.items()
+                   if reason.startswith(tag)), None)
+    if ending is None:
+        return reason
+    try:
+        from vco_lib.rm_guard import (
+            UNRESOLVED_DELETE_NOTE, never_delete_note, user_handoff)
+    except ImportError as exc:
+        # Only the never-delete tags reach here (``[rm_confirm]`` needs
+        # vco_lib to be produced at all), so the fallback hands nothing on.
+        return (f"{reason}\n[rm_guard] The rest of this message could not "
+                f"load (import vco_lib.rm_guard failed: {exc}). This is a "
+                "broken VCO install: re-run the orchestrator's install / "
+                "update. Do not work around this refusal, and do not write a "
+                "delete command for the user: tell them in words what you "
+                "wanted to remove and why.")
+    if ending == "never":
+        return f"{reason}\n{never_delete_note()}"
+    if UNRESOLVED_DELETE_NOTE in reason:
+        return reason
+    return f"{reason}\n{user_handoff(cmd, shell, after_retry=True)}"
 
 
 def _check_command(cmd: str, _depth: int, shell: str,
@@ -1454,10 +1538,16 @@ def _check_command(cmd: str, _depth: int, shell: str,
         cmd if shell == "powershell" else _strip_heredoc_bodies(cmd), shell)
     if not safe:
         return safe, reason
-    # v0.2.105 rm guard (structural, Bash syntax only — the PowerShell tool
-    # keeps the flat backstop + its own ps_remove_root rule).
+    # v0.2.105 rm guard (structural, Bash syntax). The PowerShell tool keeps
+    # the flat backstop + its own ps_remove_root rule (run above) and adds the
+    # structural delete guard for the deeper / indeterminable shapes, sharing
+    # the Bash guard's Rule H / Rule N hand-off gate (v0.2.111 r4 follow-up).
     if shell != "powershell":
         safe, reason = _rm_guard_scan(_strip_heredoc_bodies(cmd), confirms)
+        if not safe:
+            return safe, reason
+    else:
+        safe, reason = _ps_rm_guard_scan(cmd, confirms)
         if not safe:
             return safe, reason
     # v0.2.88 (FP-heredoc): build two scan surfaces from the ORIGINAL command

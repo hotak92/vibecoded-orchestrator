@@ -128,14 +128,16 @@ LEDGER_MAX_BYTES = 50 * 1024 * 1024
 #: bytes — every real row is smaller, so the surviving tail is at most a
 #: quarter of the cap, never more. History: 545 (derived), 776 (v0.2.102, the
 #: effort pair), 792 (v0.2.106, the dated DeepSeek id) — all arithmetic that
-#: missed v0.2.105's compaction and account fields; v0.2.106 Q7 measures it.
-LEDGER_ROW_BYTES = 1008
+#: missed v0.2.105's compaction and account fields; v0.2.106 Q7 measures it
+#: (1008); v0.2.111 adds the vendor key NAME at its 64-character cap and its
+#: fallback flag (+107).
+LEDGER_ROW_BYTES = 1115
 
 #: What fraction of :data:`LEDGER_MAX_BYTES` survives a rotation. A quarter:
 #: enough recent history that a monitor restarted after a rotation still has
 #: context to show, and small enough that rotations are rare rather than one
-#: per write. At the default cap that is ``(52428800 // 4) // 1008`` =
-#: **13 003 lines**, about 12.5 MiB when every row is a maximal
+#: per write. At the default cap that is ``(52428800 // 4) // 1115`` =
+#: **11 755 lines**, about 12.5 MiB when every row is a maximal
 #: :data:`LEDGER_ROW_BYTES` row — at most a quarter of the cap, as intended;
 #: typical (smaller) rows keep the same LINE count and proportionally fewer
 #: bytes.
@@ -627,6 +629,14 @@ class UsageRecord:
     #: ``registry_unreadable``, or the login state (``absent``/``expired``/
     #: ``unreadable``). The access line carries the same word.
     account_fallback: Optional[str] = None
+    #: v0.2.111: the secret NAME of the vendor key that served this request —
+    #: never the key, never a prefix of it. ``None`` unless the vendor has a
+    #: key-name entry (``vco_lib.gateway_vendor_keys``); a vendor without one
+    #: writes ``null`` here, exactly as every row before the field existed.
+    vendor_key: Optional[str] = None
+    #: ``true`` when that key is not the entry's primary (it served as a
+    #: fallback); ``None`` otherwise.
+    vendor_key_fallback: Optional[bool] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -679,6 +689,8 @@ def build_record(
     account: Optional[str] = None,
     account_source: Optional[str] = None,
     account_fallback: Optional[str] = None,
+    vendor_key: Optional[str] = None,
+    vendor_key_fallback: Optional[bool] = None,
 ) -> UsageRecord:
     """Assemble one row. Pure — no clock unless the caller declines to pass one.
 
@@ -742,6 +754,8 @@ def build_record(
         account=account,
         account_source=account_source,
         account_fallback=account_fallback,
+        vendor_key=vendor_key,
+        vendor_key_fallback=vendor_key_fallback,
     )
 
 

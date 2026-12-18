@@ -6,7 +6,7 @@
 # Requires (any container engine):
 #   - ROCm kernel driver loaded on host (`rocm-smi` returns 0)
 #   - /dev/kfd and /dev/dri exist on the host
-#   - Ollama ROCm image. Pinned to the same upstream version family as
+#   - the llama.cpp ROCm image (server-rocm). Pinned to the same build as
 #     the base compose.yaml's CPU/CUDA image so the daemon protocol
 #     stays in sync. Bump deliberately when the base image is bumped.
 #
@@ -30,7 +30,7 @@
 #         `--group-add keep-groups` manually instead.
 #
 # References:
-#   - Ollama Docker docs: https://hub.docker.com/r/ollama/ollama
+#   - llama.cpp Docker images: https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md
 #   - AMD ROCm container guide: https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html
 #   - Podman GPU access: https://podman-desktop.io/docs/podman/gpu
 #
@@ -41,8 +41,8 @@
 #   nvidia-smi is probed before rocm-smi).
 
 services:
-  ollama:
-    image: docker.io/ollama/ollama:0.40.5-rocm
+  local_models:
+    image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:05ab2bf849128d7c1da625a3e4ce32a6033ebe04a724b77d35764f9f7906085e
     devices:
       - /dev/kfd
       - /dev/dri
@@ -50,7 +50,7 @@ services:
     # container runtime against the host's /etc/group at start time.
     # Numeric GIDs would be more portable but vary by distribution
     # (Ubuntu video=44, Fedora video=39, etc.) — group names are what
-    # the upstream Ollama docs use.
+    # the upstream container docs use.
     group_add:
       - video
       - render
@@ -58,7 +58,7 @@ services:
     # NVIDIA-only and would conflict with the device passthrough above.
 
   # code_embed has no ROCm build path today (CodeSage runs on CUDA or
-  # CPU only). AMD users get the Ollama-based code embedding fallback
+  # CPU only). AMD users get the local-model-server code embedding fallback
   # (jina-v2-base-code) automatically when install.py picks the "cpu"
   # embedding profile, which is the right behaviour until we either
   # ship a ROCm-built code_embed image or upstream sentence-transformers

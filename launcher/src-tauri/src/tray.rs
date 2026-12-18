@@ -27,9 +27,9 @@
 use std::time::Duration;
 
 use tauri::{
+    image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    image::Image,
     AppHandle, Emitter, Listener, Manager, Runtime,
 };
 
@@ -186,10 +186,7 @@ async fn hub_status_poll_loop<R: Runtime>(hub_label: MenuItem<R>, hub_stop: Menu
         .await
         .unwrap_or(crate::hub_status::HubStatus::NotRunning);
     let _ = hub_label.set_text(crate::hub_status::label(s));
-    let _ = hub_stop.set_enabled(matches!(
-        s,
-        crate::hub_status::HubStatus::Running { .. }
-    ));
+    let _ = hub_stop.set_enabled(matches!(s, crate::hub_status::HubStatus::Running { .. }));
 
     let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
     ticker.tick().await; // burn the immediate-fire tick
@@ -199,10 +196,7 @@ async fn hub_status_poll_loop<R: Runtime>(hub_label: MenuItem<R>, hub_stop: Menu
             .await
             .unwrap_or(crate::hub_status::HubStatus::NotRunning);
         let _ = hub_label.set_text(crate::hub_status::label(s));
-        let _ = hub_stop.set_enabled(matches!(
-            s,
-            crate::hub_status::HubStatus::Running { .. }
-        ));
+        let _ = hub_stop.set_enabled(matches!(s, crate::hub_status::HubStatus::Running { .. }));
     }
 }
 
@@ -222,13 +216,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // v0.2.21 Step 13: vct-hub status + Stop control. Mirrors the
     // services pill above — initial probe label is a placeholder
     // overwritten by the same background poller on first tick.
-    let hub_label = MenuItem::with_id(
-        app,
-        "hub_status",
-        "Hub: probing…",
-        false,
-        None::<&str>,
-    )?;
+    let hub_label = MenuItem::with_id(app, "hub_status", "Hub: probing…", false, None::<&str>)?;
     // "Stop background hub" item is initially DISABLED. The hub-status
     // poller flips it enabled when the hub is detected running, and
     // back to disabled when not-running/stale. We don't render the
@@ -444,7 +432,7 @@ fn recent_projects_submenu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Subm
 
 /// Snapshot of the three shared services we care about. Mirrors the
 /// shape of `installer::ServicesStatus` but with display names attached
-/// so the formatter can render "Weaviate, Ollama" without re-deriving
+/// so the formatter can render "Weaviate, Local models" without re-deriving
 /// them from URLs.
 struct ServiceSnapshot {
     services: Vec<(&'static str, bool)>,
@@ -473,7 +461,11 @@ async fn probe_one(url: &str) -> bool {
         Ok(c) => c,
         Err(_) => return false,
     };
-    matches!(client.get(url).send().await, Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()))
+    // v0.2.111 NETX: the local model server's listing carries its key.
+    let Ok(request) = vct_launcher_core::services::probe_http::get(&client, url) else {
+        return false;
+    };
+    matches!(request.send().await, Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()))
 }
 
 /// The tray's probe URLs: each service's health URL at its launcher.db
@@ -483,7 +475,11 @@ fn tray_probe_urls() -> (String, String, String) {
     use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
     use vct_launcher_core::services::service_status::health_url;
     let url = |s: CoreService| health_url(s, machine_row_from_disk(s).as_ref());
-    (url(CoreService::Weaviate), url(CoreService::Ollama), url(CoreService::CodeEmbed))
+    (
+        url(CoreService::Weaviate),
+        url(CoreService::LocalModels),
+        url(CoreService::CodeEmbed),
+    )
 }
 
 /// "Services: managed externally" — true when NO core service is VCO's own
@@ -509,7 +505,7 @@ async fn probe_services() -> ServiceSnapshot {
     );
 
     ServiceSnapshot {
-        services: vec![("Weaviate", w), ("Ollama", o), ("code-embed", c)],
+        services: vec![("Weaviate", w), ("Local models", o), ("code-embed", c)],
     }
 }
 
@@ -669,7 +665,11 @@ mod tests {
 
     #[test]
     fn label_none_running() {
-        let s = snap(&[("Weaviate", false), ("Ollama", false), ("code-embed", false)]);
+        let s = snap(&[
+            ("Weaviate", false),
+            ("Local models", false),
+            ("code-embed", false),
+        ]);
         assert_eq!(format_label(&s, false), "No services running");
         // externally_managed is irrelevant when nothing is up
         assert_eq!(format_label(&s, true), "No services running");
@@ -677,29 +677,51 @@ mod tests {
 
     #[test]
     fn label_all_running_owned() {
-        let s = snap(&[("Weaviate", true), ("Ollama", true), ("code-embed", true)]);
+        let s = snap(&[
+            ("Weaviate", true),
+            ("Local models", true),
+            ("code-embed", true),
+        ]);
         assert_eq!(format_label(&s, false), "Services: 3/3 running");
     }
 
     #[test]
     fn label_all_running_externally_managed() {
-        let s = snap(&[("Weaviate", true), ("Ollama", true), ("code-embed", true)]);
+        let s = snap(&[
+            ("Weaviate", true),
+            ("Local models", true),
+            ("code-embed", true),
+        ]);
         assert_eq!(format_label(&s, true), "Services: managed externally");
     }
 
     #[test]
     fn label_partial_running_lists_names() {
-        let s = snap(&[("Weaviate", true), ("Ollama", true), ("code-embed", false)]);
+        let s = snap(&[
+            ("Weaviate", true),
+            ("Local models", true),
+            ("code-embed", false),
+        ]);
         // Even if startup snapshot was "all up", a later partial state is
         // never "managed externally" — it's a real partial outage.
-        assert_eq!(format_label(&s, true), "Services: 2/3 (Weaviate, Ollama)");
-        assert_eq!(format_label(&s, false), "Services: 2/3 (Weaviate, Ollama)");
+        assert_eq!(
+            format_label(&s, true),
+            "Services: 2/3 (Weaviate, Local models)"
+        );
+        assert_eq!(
+            format_label(&s, false),
+            "Services: 2/3 (Weaviate, Local models)"
+        );
     }
 
     #[test]
     fn label_single_running() {
-        let s = snap(&[("Weaviate", false), ("Ollama", true), ("code-embed", false)]);
-        assert_eq!(format_label(&s, false), "Services: 1/3 (Ollama)");
+        let s = snap(&[
+            ("Weaviate", false),
+            ("Local models", true),
+            ("code-embed", false),
+        ]);
+        assert_eq!(format_label(&s, false), "Services: 1/3 (Local models)");
     }
 
     /// A status whose remote check SUCCEEDED — so `available` / `count` are
@@ -756,8 +778,7 @@ mod tests {
     #[test]
     fn update_label_unknown_wins_over_a_stale_count() {
         let mut s = upd(true, 7);
-        s.remote_check =
-            vct_launcher_core::check_state::CheckState::unknown("network unreachable");
+        s.remote_check = vct_launcher_core::check_state::CheckState::unknown("network unreachable");
         assert_eq!(format_update_label(&s), "⚠ Couldn't check for updates");
     }
 
@@ -885,8 +906,16 @@ mod tests {
     #[test]
     fn one_physical_left_click_restores_exactly_once() {
         let restores = [
-            tray_click_action(MouseButton::Left, MouseButtonState::Down, TRAY_MENU_ON_LEFT_CLICK),
-            tray_click_action(MouseButton::Left, MouseButtonState::Up, TRAY_MENU_ON_LEFT_CLICK),
+            tray_click_action(
+                MouseButton::Left,
+                MouseButtonState::Down,
+                TRAY_MENU_ON_LEFT_CLICK,
+            ),
+            tray_click_action(
+                MouseButton::Left,
+                MouseButtonState::Up,
+                TRAY_MENU_ON_LEFT_CLICK,
+            ),
         ]
         .into_iter()
         .filter(|a| *a == TrayClickAction::Restore)

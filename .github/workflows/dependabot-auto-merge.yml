@@ -10,7 +10,12 @@ name: Dependabot auto-merge
 # step runs. Branch names alone aren't trusted; the actor check is what
 # enforces the boundary.
 
-on: pull_request_target
+# `pull_request`, not `pull_request_target`: GitHub restricts
+# `pull_request_target` on public repositories by default (every run since
+# 2026-12-03 was a startup_failure), and Dependabot-triggered `pull_request`
+# runs accept the write permissions declared below (GitHub's documented
+# Dependabot auto-merge pattern).
+on: pull_request
 
 permissions:
   contents: write

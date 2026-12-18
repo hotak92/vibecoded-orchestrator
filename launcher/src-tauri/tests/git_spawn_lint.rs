@@ -139,8 +139,8 @@ fn scan(raw: &str) -> Vec<String> {
 #[test]
 fn installer_production_code_spawns_git_only_through_the_runner() {
     let path = installer_path();
-    let raw = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
 
     let findings = scan(&raw);
 

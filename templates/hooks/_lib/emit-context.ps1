@@ -142,10 +142,13 @@ function Get-VcoRequiredHookLibs {
 function Get-VcoHookLibRole {
     param([string]$Lib = "")
     $base = Split-Path $Lib -Leaf
-    $base = $base -replace '\.(sh|ps1)$', ''
+    $base = $base -replace '\.(sh|ps1|txt)$', ''
     switch ($base) {
         "route-touched-path" {
-            return "routing a touched path to kg-sync (knowledge/), the development collection (docs/) and the code-graph queue, so every Edit, Write and CLI write is being parsed and then dropped"
+            return "routing a touched path to kg-sync (knowledge/), the development collection (docs/, documents/, .claude/context/) and the code-graph queue, so every Edit, Write and CLI write is being parsed and then dropped"
+        }
+        "dev-doc-roots" {
+            return "deciding which files under docs/, documents/ and .claude/context/ sync into the development collection, so no edit there reaches Weaviate"
         }
         "bash-write-targets" {
             return "recovering the paths a shell command wrote, so no CLI write is even looked at -- a redirect, a heredoc, sed -i or patch into knowledge/ or docs/ now reaches Weaviate never"
@@ -155,6 +158,15 @@ function Get-VcoHookLibRole {
         }
         "inject-budget" {
             return "the injection wrappers' kill-switch fast path and per-turn budget probe, so VCO_INJECT_PROFILE=off no longer short-circuits before the spawn and every injection surface pays a full router run even while the user switched injection off"
+        }
+        "session-id" {
+            return "parsing and sanitising the hook payload's session id, so the per-session state a compaction should reset (dedup, reads, diff baselines) is left as it was"
+        }
+        "json-escape" {
+            return "escaping the JSON rows hooks write by hand, so those rows (the compaction log among them) are skipped"
+        }
+        "metrics-dir" {
+            return "resolving VCO's metrics directory, so the metrics rows that live there (the compaction log among them) are skipped"
         }
         default {
             return "part of this project's shipped hook library, and the hook that needs it has stopped doing its job"

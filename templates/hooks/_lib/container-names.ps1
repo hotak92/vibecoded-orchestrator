@@ -2,7 +2,7 @@
 # Canonical container-name registry for VCO infrastructure (Windows mirror).
 #
 # Single source of truth so the SessionStart hook and the bundled compose
-# file cannot disagree. Any rename of `vco_weaviate`/`vco_ollama`/
+# file cannot disagree. Any rename of `vco_weaviate`/`vco_local_models`/
 # `vco_code_embed` MUST happen here AND in:
 #   - vco_lib/containers.py (CANONICAL_CONTAINERS + HISTORICAL_ALIASES)
 #   - infrastructure/docker-compose.yml (container_name fields)
@@ -36,7 +36,7 @@
 # infrastructure/docker-compose.yml. If those names are changed, this file
 # must be updated in lockstep (see header comment for the full rename list).
 $VcoWeaviateContainer = "vco_weaviate"
-$VcoOllamaContainer   = "vco_ollama"
+$VcoLocalModelsContainer = "vco_local_models"
 $VcoCodeEmbedContainer = "vco_code_embed"   # v0.2.15 rename (was
                                             # vct_code_embed). Legacy
                                             # name lives in
@@ -61,6 +61,6 @@ if ($env:VCT_REQUIRED_CONTAINERS) {
 # scope 1 does not exist). `-Scope Script` is valid under BOTH dot-source and
 # `-File`, so a real failure surfaces instead of being masked.
 Set-Variable -Name VcoWeaviateContainer  -Value $VcoWeaviateContainer  -Scope Script
-Set-Variable -Name VcoOllamaContainer    -Value $VcoOllamaContainer    -Scope Script
+Set-Variable -Name VcoLocalModelsContainer -Value $VcoLocalModelsContainer -Scope Script
 Set-Variable -Name VcoCodeEmbedContainer -Value $VcoCodeEmbedContainer -Scope Script
 Set-Variable -Name VcoRequiredContainers -Value $VcoRequiredContainers -Scope Script

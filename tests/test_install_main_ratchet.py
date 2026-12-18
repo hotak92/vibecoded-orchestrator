@@ -395,16 +395,16 @@ _MAIN_SPAN_MAX = 1426
 # helpers became thin calls into `compose_provider`. Measured with `wc -l`.
 #
 # v0.2.100 WP-09 — re-pinned DOWN 22671 -> 22512 (-159). The Ollama wait +
-# pull moved to `vco_lib.ollama_pull` (install.py keeps two thin shims and the
+# pull moved to `vco_lib.local_models_ops` (install.py keeps two thin shims and the
 # testable `_ollama_models_step`), the pull list to `vco_lib.embedding_pull_plan`
-# (`_build_ollama_pull_list`, the profiles' static `embedding_models` and
+# (the retired pull-list builder, the profiles' static `embedding_models` and
 # `_OLLAMA_SERVED_EMBEDDING_MODELS` removed). Measured with `wc -l`.
 #
 # v0.2.100 WP-12 — re-pinned DOWN 22512 -> 22153 (-359). The seed phase and
 # the Weaviate write gate moved to `vco_lib.install_weaviate`, the resume/log
 # session parser (three hand copies: resume state, previous choices, state
 # hashes) to `vco_lib.install_resume`, the Ollama step-6/7 flow to
-# `vco_lib.ollama_pull.install_step`, the text-generation tier to one model.
+# `vco_lib.local_models_ops.install_step`, the text-generation tier to one model.
 # Measured with `wc -l`.
 # v0.2.100 WP-15 — re-pinned DOWN 22153 -> 22082: the zero-entry
 # UPDATE_DEFERRED.md stub writer was retired (owner rule F-W2-08(c)).
@@ -422,7 +422,26 @@ _MAIN_SPAN_MAX = 1426
 # 21822). The step-9 settings matrix `_configure_claude_settings` moved to
 # `vco_lib.self_install.configure_root_settings` (install.py keeps a thin shim
 # supplying PROJECT_ROOT, the defaults, the sentinel and the merge).
-_TOTAL_LINES_MAX = 21596
+# v0.2.111 lane A fix round — re-pinned DOWN 21596 -> 21594 (measured with
+# `wc -l`): the override rename lives in `vco_lib.service_adoption`
+# (`report_override_renames`, one call line at step [5b]) and the legacy-probe
+# volume table became one line.
+# v0.2.111 integration fix round — re-pinned DOWN 21594 -> 21583 (measured with
+# `wc -l`; the merged telemetry lane measured 21604 under the 21594 pin: its
+# +10 was the new install consent text). The prompt text and its question moved
+# to `vco_lib.telemetry_switch` (`INSTALL_PROMPT` / `ask_at_install`, beside the
+# switch it explains); `_telemetry_consent` keeps the flag / --yes / TTY rules
+# and one delegating call.
+# v0.2.111 P8 storage fix 3 — re-pinned DOWN 21583 -> 21555 (measured with
+# `wc -l`): `_persist_storage_choice` became a shim over
+# `vco_lib.install_storage.persist_storage_choice` (the pre-venv storage step,
+# its CLI-refusal handling and the fallback's models-directory refusal).
+# v0.2.111 PN-3 — re-pinned DOWN 21555 -> 21552 (measured with `wc -l`): the
+# podman install question went through `vco_lib.install_prompts.consent` (the
+# one "TTY asks; --yes/--quiet/no TTY is not consent" rule), which paid for the
+# one-line step [2c] call (`vco_lib.local_model_server.native.install_step`)
+# and its import; main()'s span is unchanged (the step 2b comment moved inline).
+_TOTAL_LINES_MAX = 21552
 
 
 def _measure() -> tuple:
