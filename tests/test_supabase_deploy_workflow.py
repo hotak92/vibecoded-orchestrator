@@ -83,6 +83,7 @@ def _find(steps: list[dict], name: str) -> dict:
 _SUBSTITUTIONS = (
     (r"inputs\.dry_run\s*==\s*true\b", "_DRY"),
     (r"inputs\.dry_run\s*!=\s*true\b", "not _DRY"),
+    (r"inputs\.dry_run\s*==\s*false\b", "not _DRY"),
     (r"!\s*inputs\.dry_run\b", "not _DRY"),
     (r"inputs\.dry_run\b", "_DRY"),
     (r"steps\.token_check\.outputs\.skip\s*!=\s*'true'", "not _SKIP"),

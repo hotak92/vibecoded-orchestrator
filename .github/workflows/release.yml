@@ -1680,4 +1680,3 @@ jobs:
     # repository variable and resolves directly in the called workflow.
     secrets:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-

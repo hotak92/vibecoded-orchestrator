@@ -286,7 +286,7 @@ jobs:
       # source-control rather than passed as a CLI flag. Future operators
       - name: Deploy edge functions
         id: deploy_functions
-        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run != true
+        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run == false
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
@@ -387,7 +387,7 @@ jobs:
       # proven with `--dry-run`) is described in this job's header comment.
       - name: Apply migrations
         id: apply_migrations
-        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run != true
+        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run == false
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
