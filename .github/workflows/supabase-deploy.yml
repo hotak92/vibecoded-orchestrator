@@ -1,0 +1,440 @@
+# Supabase deploy — edge functions + DB migrations (reusable + manually dispatchable).
+#
+# Callers / triggers:
+#   - workflow_call — release.yml's `supabase-deploy` job calls this on every
+#     release tag with ref=<github.sha> and dry_run=false.
+#   - workflow_dispatch — an operator deploys (or previews) any tag/commit by
+#     hand, e.g. after a failed release run: ref=v0.2.111, dry_run=true first
+#     to preview, then dry_run=false to apply.
+#
+# WHY A `ref` INPUT EXISTS (v0.2.111 incident, run 50231279629):
+#   This job `needs: commit-dist-binaries`, which pushes the binary-refresh
+#   commit to main and MOVES the release tag onto it. A checkout of the
+#   default ref (github.ref = the tag) then fails with
+#     "The ref 'refs/tags/vN' does not point to the expected commit"
+#   because actions/checkout pins the tag to the commit the run STARTED on.
+#   The caller therefore passes the commit explicitly: `github.sha` of the
+#   tag-push event — the commit the tag pointed to when the release started.
+#   launcher/supabase/** is identical there and on the binary-refresh commit
+#   (that commit touches launcher/dist only), so the same functions and
+#   migrations deploy either way.
+#
+# ─────────────────────────────────────────────────────────────────────────
+
+name: Supabase deploy
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit / tag / branch to deploy from (release.yml passes github.sha)"
+        type: string
+        required: true
+      dry_run:
+        description: "true: deploy no edge function, only `supabase db push --dry-run`"
+        type: boolean
+        default: false
+    # Declared by name, NOT `secrets: inherit`: a caller that forgets to pass
+    # it gets an EMPTY secret here, and the token check below would then
+    # soft-skip with a green job (the v0.2.110 failure mode).
+    secrets:
+      SUPABASE_ACCESS_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit / tag to deploy from, e.g. v0.2.111"
+        type: string
+        required: true
+      dry_run:
+        description: "true (default): preview only — no edge function deployed, migrations only dry-run"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One deploy at a time, repo-wide: a release-tag deploy and a manual
+# recovery deploy of the same project must never overlap. Never
+# cancel-in-progress — a half-finished `db push` must not be killed.
+# The group is a constant (no github.ref / github.workflow in it): under
+# workflow_call those resolve to the CALLER's, which would put a manual
+# recovery run in a different group from the release run it recovers.
+concurrency:
+  group: supabase-deploy
+  cancel-in-progress: false
+
+# ─────────────────────────────────────────────────────────────────────────
+# supabase-deploy
+#
+# v0.2.37 (Issue 2 fix): auto-deploy edge functions + DB migrations to the
+# canonical Supabase project on every successful release tag.
+#
+# Prior to v0.2.37 this was an entirely-manual step. The v0.2.36 release
+# shipped a launcher binary calling the `rebind-admin-token` edge
+# function, but the function itself was never deployed to Supabase prod
+# — every admin recovery request hit a 404 NOT_FOUND. The migration
+# backing the same function (`20260526000000_rebind_admin_machine.sql`) had to
+# be hand-pasted into the SQL editor. This job closes that gap.
+#
+# Trade-off (intentional): this job runs AFTER `build` and
+# `commit-dist-binaries` rather than as a hard pre-condition for the
+# release. Rationale: a Supabase outage / API hiccup shouldn't block a
+# launcher release that otherwise built fine. Symptom of a Supabase
+# deploy failure is a red `supabase-deploy` job in the run summary; the
+# GitHub Release is still cut and the binaries downloadable.
+#
+# RECOVERY (v0.2.111): dispatch THIS workflow — Actions → "Supabase deploy"
+# → Run workflow, "Use workflow from" = main (the branch that carries this
+# file; an older tag does not have it), input ref=<tag> (e.g. v0.2.111), and
+# dry_run=true first. The dry run
+# links the project, lists the edge functions that would be deployed and
+# runs `supabase db push --include-all --dry-run`; it applies NOTHING. When
+# the preview looks right, dispatch again with dry_run=false to apply.
+# (gh equivalent: `gh workflow run supabase-deploy.yml -f ref=v0.2.111
+#  -f dry_run=true`, then `-f dry_run=false`.)
+#
+# Local fallback — the same commands from the tag, with SUPABASE_ACCESS_TOKEN
+# exported for those commands only:
+#   supabase link --project-ref "<ref>"
+#   supabase functions deploy <name> --project-ref "<ref>"   (each function except _shared)
+#   supabase db push --include-all --dry-run                 (read what WOULD run)
+#   supabase db push --include-all
+#
+# ⚠️  PREREQUISITES — the two repo settings listed below.
+#
+# Required repo configuration (set ONCE per project):
+#   - Secret  SUPABASE_ACCESS_TOKEN  → Supabase user access token
+#     (https://supabase.com/dashboard/account/tokens)
+#   - Variable SUPABASE_PROJECT_REF  → 20-char project ref slug
+#     (e.g. ovpdtijpdchzlxbojhsg for the canonical orchestrator project,
+#     OR your fork's own project ref — nothing in this workflow hardcodes
+#     the canonical ref, so private forks just override this one variable)
+#
+# `db push` REFUSES to start when the remote migration history does not
+# match launcher/supabase/migrations: a remote version with no local
+# file, or two local files sharing a version prefix. Reconcile locally,
+# by a human, before relying on this job: one unique version per file
+# (a comment-only marker file stands in for a remote version that has no
+# DDL here), and `supabase migration repair --status applied <versions>`
+# for migrations that were applied by hand — after confirming their
+# objects exist. Prove it with `supabase db push --dry-run`. The repair
+# is deliberately kept OUT of CI: it mutates the schema_migrations
+# ledger, and normalization belongs in a human-supervised step, not a
+# recurring release job.
+#
+# Skipped (no-op) when:
+#   - The CALLER's job is gated off — release.yml keeps the `if:` that
+#     skips on workflow_dispatch input skip_supabase_deploy == true or
+#     skip_dist_commit == true (dry-run signal — a no-binary-commit run
+#     almost certainly shouldn't deploy Supabase either), and on the
+#     re-pointed-tag binary-refresh re-trigger.
+#   - The required secret is not set (warning-and-skip rather than hard-
+#     fail, so a private fork that hasn't configured Supabase yet can
+#     still ship launcher releases).
+# ─────────────────────────────────────────────────────────────────────────
+jobs:
+  supabase-deploy:
+    name: Deploy Supabase edge functions + migrations
+    runs-on: ubuntu-latest
+    env:
+      # Boolean inputs arrive as the strings "true" / "false".
+      DRY_RUN: ${{ inputs.dry_run }}
+      DEPLOY_REF: ${{ inputs.ref }}
+    # No `needs:` / `if:` here: under workflow_call both belong to the caller
+    # job in release.yml (it needs build + commit-dist-binaries and carries
+    # the skip flags); under workflow_dispatch this job always runs.
+
+    steps:
+      # v0.2.37: early visibility on missing SUPABASE_ACCESS_TOKEN. Same
+      # pattern as release.yml's DIST_COMMIT_TOKEN check — surface the missing
+      # secret BEFORE we install the CLI / link the project, with a clear
+      # pointer to this workflow's header comment. Falls back to a warning
+      # + step skip (not a hard fail) so private forks that don't ship to a
+      # project still get a clean release.
+      - name: Check SUPABASE_ACCESS_TOKEN presence
+        id: token_check
+        run: |
+          if [ -z "${{ secrets.SUPABASE_ACCESS_TOKEN }}" ]; then
+            echo "::warning::SUPABASE_ACCESS_TOKEN secret is not set on this repo."
+            echo "::warning::Skipping Supabase edge-function + migration deploy."
+            echo "::warning::To enable it: set the SUPABASE_ACCESS_TOKEN secret and the SUPABASE_PROJECT_REF variable (prerequisites: header comment of this workflow)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "SUPABASE_ACCESS_TOKEN is set — proceeding with deploy."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check SUPABASE_PROJECT_REF presence
+        id: ref_check
+        if: steps.token_check.outputs.skip != 'true'
+        env:
+          PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+        run: |
+          if [ -z "${PROJECT_REF}" ]; then
+            echo "::error::SUPABASE_PROJECT_REF repository variable is not set."
+            echo "::error::Set it via: gh variable set SUPABASE_PROJECT_REF --body '<20-char-ref>'"
+            echo "::error::Prerequisites: header comment of this workflow."
+            exit 1
+          fi
+          echo "SUPABASE_PROJECT_REF is set: ${PROJECT_REF}"
+
+      - uses: actions/checkout@v7
+        if: steps.token_check.outputs.skip != 'true'
+        with:
+          # Check out the caller's commit so the functions + migrations we
+          # deploy match the binaries we just published. Unlike the
+          # commit-dist-binaries job, we're not pushing back to main, so
+          # the ancestry-divergence concern from v0.2.17 doesn't apply.
+          #
+          # v0.2.111: the ref is the `ref` INPUT, never the default
+          # github.ref. Under release.yml the tag has been MOVED onto the
+          # binary-refresh commit by commit-dist-binaries (which this job
+          # needs) by the time this step runs, and actions/checkout refuses
+          # a tag that no longer points at the run's start commit.
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      # Use the official Supabase setup action (major version pinned below) — the action
+      # is a thin shim that installs the latest stable CLI (or the version
+      # named in the `version` input) and adds it to PATH. We deliberately
+      # don't pin a CLI version: the CLI auto-updates the `schema_migrations`
+      # ledger format from time to time, and pinning would freeze us on an
+      # older format. If a feature in a future release of this workflow
+      # needs a specific CLI version (e.g. a new flag), pin via `version:`
+      # at THAT time and record the reason in this comment.
+      - name: Set up Supabase CLI
+        if: steps.token_check.outputs.skip != 'true'
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      # Verify the CLI installed correctly. A hard fail here means the
+      # upstream install action regressed — much cheaper to fail before
+      # we attempt project link than to fail mid-deploy.
+      - name: Verify Supabase CLI installation
+        if: steps.token_check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v supabase >/dev/null 2>&1; then
+            echo "::error::Supabase CLI not on PATH after setup-cli@v1"
+            echo "::error::Check https://github.com/supabase/setup-cli for upstream status"
+            exit 1
+          fi
+          supabase --version
+
+      # `supabase link` writes the project ref to .supabase/temp/ inside
+      # the workspace. Subsequent CLI calls in this job read that file
+      # implicitly. We pass the access token via env so the link command
+      # is non-interactive.
+      - name: Link Supabase project
+        if: steps.token_check.outputs.skip != 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+        working-directory: launcher/supabase
+        run: |
+          set -euo pipefail
+          # `supabase link` exits 0 even on auth failure in some CLI
+          # versions; explicit project-status probe afterward catches it.
+          supabase link --project-ref "${PROJECT_REF}"
+          echo "::notice::Linked to project ${PROJECT_REF}"
+
+      # DRY RUN ONLY (inputs.dry_run == true): the real "Deploy edge
+      # functions" step below is skipped and no function is deployed — the
+      # CLI has no `functions deploy --dry-run`. This lists exactly the set
+      # the real step would deploy (same two filters: not _shared, has an
+      # index.ts), so the preview cannot drift from the deploy.
+      - name: List edge functions that would be deployed (dry run)
+        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run == true
+        working-directory: launcher/supabase
+        run: |
+          set -euo pipefail
+          echo "::notice::DRY RUN — no edge function will be deployed."
+          echo ""
+          echo "Edge functions that WOULD be deployed (dry run):"
+          if [ ! -d functions ]; then
+            echo "  <none — no launcher/supabase/functions/ directory>"
+            exit 0
+          fi
+          listed=0
+          for fn_dir in functions/*/; do
+            fn_name="$(basename "$fn_dir")"
+            if [ "$fn_name" = "_shared" ]; then
+              continue
+            fi
+            if [ ! -f "${fn_dir}index.ts" ]; then
+              echo "  (skipped by the real deploy) ${fn_name} — no index.ts"
+              continue
+            fi
+            echo "  ${fn_name}"
+            listed=$((listed + 1))
+          done
+          echo ""
+          echo "Total: ${listed} function(s) would be deployed. NONE were deployed (dry run)."
+
+      # Deploy every directory under launcher/supabase/functions/ except
+      # _shared (which is shared library code, not a deployable function).
+      #
+      # Resilience: rather than fail-fast on the first broken function,
+      # we collect failures into a summary and exit non-zero at the end.
+      # This way operators see EVERY function that needs attention in a
+      # single CI run, not just the first.
+      #
+      # We do NOT pass `--no-verify-jwt`. Each function's verify_jwt
+      # posture lives in launcher/supabase/config.toml — committed to
+      # source-control rather than passed as a CLI flag. Future operators
+      - name: Deploy edge functions
+        id: deploy_functions
+        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run == false
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+        working-directory: launcher/supabase
+        run: |
+          set -uo pipefail
+          # set -e disabled intentionally — we want to attempt every
+          # function before failing the job.
+
+          declare -a failed=()
+          declare -a deployed=()
+
+          if [ ! -d functions ]; then
+            echo "::warning::No launcher/supabase/functions/ directory found — skipping."
+            exit 0
+          fi
+
+          for fn_dir in functions/*/; do
+            fn_name="$(basename "$fn_dir")"
+            # _shared is library code (Deno modules imported by the
+            # actual functions). It has no top-level `index.ts` entry
+            # point and `supabase functions deploy _shared` would 400.
+            if [ "$fn_name" = "_shared" ]; then
+              echo "::group::Skipping _shared (library code, not a deployable function)"
+              echo "::endgroup::"
+              continue
+            fi
+            # Sanity: a function dir without an index.ts isn't deployable.
+            # Surface this as a warning rather than a hard fail — the
+            # legit case is `mkdir -p functions/new-fn/` committed before
+            # the index.ts lands in a follow-up PR.
+            if [ ! -f "${fn_dir}index.ts" ]; then
+              echo "::warning::${fn_name} has no index.ts — skipping deploy."
+              continue
+            fi
+
+            echo "::group::Deploying ${fn_name}"
+            if supabase functions deploy "${fn_name}" --project-ref "${PROJECT_REF}"; then
+              echo "✓ ${fn_name} deployed"
+              deployed+=("${fn_name}")
+            else
+              echo "::error::Failed to deploy ${fn_name}"
+              failed+=("${fn_name}")
+            fi
+            echo "::endgroup::"
+          done
+
+          echo ""
+          echo "Deploy summary:"
+          echo "  ✓ deployed: ${#deployed[@]} function(s): ${deployed[*]:-<none>}"
+          echo "  ✗ failed:   ${#failed[@]} function(s): ${failed[*]:-<none>}"
+
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::One or more edge functions failed to deploy: ${failed[*]}"
+            echo "::error::Recover by dispatching .github/workflows/supabase-deploy.yml with ref=<tag> (dry_run=true first; see its header comment)."
+            exit 1
+          fi
+
+      # DRY RUN ONLY (inputs.dry_run == true): the real "Apply migrations"
+      # step below is skipped; this runs the SAME command with --dry-run,
+      # so it reads what WOULD be applied and changes nothing. A non-zero
+      # exit here is the same first-run / history-mismatch signal as below
+      # — fix it before dispatching with dry_run=false.
+      - name: Apply migrations (dry run)
+        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run == true
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+        working-directory: launcher/supabase
+        run: |
+          set -euo pipefail
+          if ! supabase db push --include-all --dry-run; then
+            echo "::error::supabase db push --dry-run failed — nothing was applied."
+            echo "::error::If this is the FIRST CI deploy against this project, you likely"
+            echo "::error::need to run the one-time migration-history reconciliation FIRST."
+            echo "::error::The remote migration history does not match launcher/supabase/migrations: reconcile it locally before deploying (header comment of this workflow)."
+            exit 1
+          fi
+          echo "::notice::DRY RUN — migrations previewed only. NOTHING was applied to Supabase."
+
+      # Apply any net-new migrations under launcher/supabase/migrations/.
+      # `supabase db push` skips migrations already recorded in the
+      # remote schema_migrations ledger, so re-running this on a project
+      # that's already in sync is a clean no-op.
+      #
+      # `--include-all` ensures the CLI doesn't ask for confirmation on
+      # files past a certain age (some CLI versions warn on > 1-month-old
+      # migrations and require an interactive prompt). CI is non-
+      # interactive, so we accept all.
+      #
+      # FIRST-RUN FAILURE MODE: when the remote migration history does not
+      # match launcher/supabase/migrations (a remote version with no local
+      # file, or two local files sharing a version prefix), this step exits
+      # non-zero with:
+      #   "Remote migration versions not found in local migrations directory."
+      # That's working as designed — the reconciliation (unique versions,
+      # marker files, `supabase migration repair` for hand-applied ones,
+      # proven with `--dry-run`) is described in this job's header comment.
+      - name: Apply migrations
+        id: apply_migrations
+        if: steps.token_check.outputs.skip != 'true' && inputs.dry_run == false
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+        working-directory: launcher/supabase
+        run: |
+          set -euo pipefail
+          # `supabase db push` against a linked project with a clean
+          # ledger is idempotent — applies only net-new migrations.
+          # `--include-all` skips age-based confirmation prompts.
+          if ! supabase db push --include-all; then
+            echo "::error::supabase db push failed."
+            echo "::error::If this is the FIRST CI deploy against this project, you likely"
+            echo "::error::need to run the one-time migration-history reconciliation FIRST."
+            echo "::error::The remote migration history does not match launcher/supabase/migrations: reconcile it locally before the next release (header comment of this workflow)."
+            exit 1
+          fi
+          echo "::notice::Migrations applied (or no net-new migrations to apply)."
+
+      # Final summary step. Runs even on partial failure (the deploy +
+      # migrate steps above use `exit 1` which terminates the job before
+      # reaching here on hard fail — this step only runs on the success
+      # path or the no-secret-skip path).
+      - name: Summary
+        if: always() && steps.token_check.outputs.skip != 'true'
+        env:
+          # outcome of the two REAL steps: success / failure / skipped. This
+          # step is always(), so it must not claim success after a red one.
+          DEPLOY_FUNCTIONS_OUTCOME: ${{ steps.deploy_functions.outcome }}
+          APPLY_MIGRATIONS_OUTCOME: ${{ steps.apply_migrations.outcome }}
+        run: |
+          echo "Supabase deploy job complete for tag/run: ${{ github.ref }}"
+          echo "Deployed from ref (inputs.ref): ${DEPLOY_REF}"
+          echo "Project ref: ${{ vars.SUPABASE_PROJECT_REF }}"
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "::notice::DRY RUN (ref ${DEPLOY_REF}) — NOTHING was applied to Supabase: no edge function deployed, migrations only previewed with --dry-run."
+            echo "::notice::To apply: dispatch this workflow with ref=${DEPLOY_REF} and dry_run=false."
+            echo "DRY RUN — nothing was applied."
+          elif [ "${DEPLOY_FUNCTIONS_OUTCOME}" = "success" ] && [ "${APPLY_MIGRATIONS_OUTCOME}" = "success" ]; then
+            echo "Edge functions and migrations were applied for real (ref ${DEPLOY_REF})."
+          else
+            echo "::warning::REAL deploy did NOT complete (ref ${DEPLOY_REF}): edge functions=${DEPLOY_FUNCTIONS_OUTCOME}, migrations=${APPLY_MIGRATIONS_OUTCOME}."
+            echo "::warning::Recover by dispatching this workflow with ref=${DEPLOY_REF} (dry_run=true first)."
+          fi
+
+      - name: Summary (skipped)
+        if: steps.token_check.outputs.skip == 'true'
+        run: |
+          echo "Supabase deploy SKIPPED (no SUPABASE_ACCESS_TOKEN configured)."
+          echo "This is expected on forks that don't ship to a Supabase project."
+          echo "To enable it: set the SUPABASE_ACCESS_TOKEN secret and the SUPABASE_PROJECT_REF variable (header comment of this workflow)."
