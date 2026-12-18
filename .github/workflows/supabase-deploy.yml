@@ -97,9 +97,9 @@ concurrency:
 # Local fallback — the same commands from the tag, with SUPABASE_ACCESS_TOKEN
 # exported for those commands only:
 #   supabase link --project-ref "<ref>"
-#   supabase functions deploy <name> --project-ref "<ref>"   (each function except _shared)
+#   supabase functions deploy <name> --project-ref "<ref>" --yes   (each function except _shared)
 #   supabase db push --remote --include-all --dry-run                 (read what WOULD run)
-#   supabase db push --remote --include-all
+#   supabase db push --remote --include-all --yes
 #
 # ⚠️  PREREQUISITES — the two repo settings listed below.
 #
@@ -202,7 +202,11 @@ jobs:
       # --remote …"), so the unpinned `latest` silently pointed the v0.2.111
       # deploy at 127.0.0.1:54322. Every `db push` below passes `--remote`;
       # bump this pin deliberately, after reading the CLI changelog for
-      # `db push` / `link` / `functions deploy` changes.
+      # `db push` / `link` / `functions deploy` changes. CLI 3.x also refuses
+      # a production-target deploy without an interactive confirmation
+      # ("Confirmation required … stdout is not a terminal. Nothing was
+      # changed." — the first real v0.2.111 run): the two REAL commands pass
+      # `--yes`; the dry-run path never does.
       - name: Set up Supabase CLI
         if: steps.token_check.outputs.skip != 'true'
         uses: supabase/setup-cli@v3
@@ -324,7 +328,7 @@ jobs:
             fi
 
             echo "::group::Deploying ${fn_name}"
-            if supabase functions deploy "${fn_name}" --project-ref "${PROJECT_REF}"; then
+            if supabase functions deploy "${fn_name}" --project-ref "${PROJECT_REF}" --yes; then
               echo "✓ ${fn_name} deployed"
               deployed+=("${fn_name}")
             else
@@ -397,7 +401,7 @@ jobs:
           # `supabase db push` against a linked project with a clean
           # ledger is idempotent — applies only net-new migrations.
           # `--include-all` skips age-based confirmation prompts.
-          if ! supabase db push --remote --include-all; then
+          if ! supabase db push --remote --include-all --yes; then
             echo "::error::supabase db push failed."
             echo "::error::If this is the FIRST CI deploy against this project, you likely"
             echo "::error::need to run the one-time migration-history reconciliation FIRST."
