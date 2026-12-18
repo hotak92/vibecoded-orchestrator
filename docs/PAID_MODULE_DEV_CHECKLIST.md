@@ -10,7 +10,7 @@ The Vibecoded Orchestrator is AGPL-3.0. Paid modules (future modules; the RL rer
 - **Trust**: paying customers of the paid tier expect their cost to buy something that is not freely available. A leak invalidates that.
 - **IP**: training data, model weights, fine-tuning recipes, and proprietary algorithms are the unique value of the paid product. Once on GitHub, they are mirrored, forked, and indexed beyond recall.
 
-The defenses today (`.gitignore` blocking `paid-modules/`, nested-repo isolation, `ci.yml :: launcher-leak-check`) are robust **only if** every new module respects the same conventions. This doc is the per-module pre-flight that ensures they do.
+The defenses today (`.gitignore` blocking `paid-modules/`, nested-repo isolation, `ci.yml :: rust-post-build-checks`) are robust **only if** every new module respects the same conventions. This doc is the per-module pre-flight that ensures they do.
 
 Historical source: the v0.2.22 private-leak-audit (internal, not public). This doc codifies its Section E "Per-module dev checklist" as a permanent public contract.
 
@@ -203,7 +203,8 @@ Need a new substitution variable? **That requires a launcher rebuild** — by de
 
 ## CI guard
 
-The public repo's `.github/workflows/ci.yml` runs `launcher-leak-check`, which scans built launcher binaries for unexpected `/home/<user>/`, `/Users/<user>/`, and `C:\Users\<user>\` paths. The check is mirrored locally in `tests/test_launcher_leak_grep.py`.
+The public repo's `.github/workflows/ci.yml` runs `rust-post-build-checks`, whose Launcher binary
+leak-check step scans built launcher binaries for unexpected `/home/<user>/`, `/Users/<user>/`, and `C:\Users\<user>\` paths. The check is mirrored locally in `tests/test_launcher_leak_grep.py`.
 
 For paid-module leak surface specifically, the same workflow is extended with a source-level filename guard (see the v0.2.22 leak-audit Section C for the canonical pattern):
 

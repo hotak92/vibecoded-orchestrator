@@ -126,7 +126,8 @@ $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=<home> --remap-path-prefi
 Cargo concatenates the env-var RUSTFLAGS with the `[build] rustflags`
 in `.cargo/config.toml`, so both sets of remaps are applied.
 
-The `Launcher binary leak-check` CI job (in `.github/workflows/ci.yml`)
+The `Launcher binary leak-check` step of the `rust-post-build-checks` CI job
+(in `.github/workflows/ci.yml`)
 verifies the produced binary has zero matches for `^/home/<user>/`,
 `^/Users/<user>/`, or `C:\\Users\\<user>\\` patterns. CI builds on
 GitHub-hosted runners use the generic username `runner` so they pass

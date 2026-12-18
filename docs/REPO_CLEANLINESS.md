@@ -137,7 +137,8 @@ non-checkout sources because they're already curated.
 
 ## 5. CI grep-check for build-host path leaks
 
-`.github/workflows/ci.yml` has a `launcher-leak-check` job that
+`.github/workflows/ci.yml` has the `rust-post-build-checks` job (Launcher
+binary leak-check step) that
 runs `strings <binary> | grep -E '^/home/[^/]+/'` and similar on
 the freshly-built launcher. It fails the build if any non-generic
 path matches (the GitHub-hosted runner's `/home/runner/...` is
@@ -195,7 +196,7 @@ Adding a new path to either column requires:
 - `launcher/src-tauri/src/commands/installer.rs` →
   `copy_recursive_sync` and `has_git_root`
 - `launcher/src-tauri/.cargo/config.toml` — build-flag privacy
-- `.github/workflows/ci.yml` :: `launcher-leak-check` — regression
+- `.github/workflows/ci.yml` :: `rust-post-build-checks` — regression
   guard
 - `docs/VCT_SECRETS_PRIMITIVE.md` — secrets primitive design
 - `docs/CONTRIBUTING.md` (or root `CONTRIBUTING.md`) — contribution
