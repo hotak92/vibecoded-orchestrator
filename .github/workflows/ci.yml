@@ -116,15 +116,22 @@ on:
 permissions:
   contents: read
 
-# Keyed on the BRANCH: a release/** branch that also has a PR open to main
-# fires this workflow twice for the same commit (push + pull_request), and
-# the push's ref_name and the PR's head_ref are both that branch name. So
-# the later run replaces the earlier duplicate, AND a newer commit on the
-# branch replaces the older commit's runs (a commit-keyed group loses that
-# second win). Triggers are unchanged — branch protection keeps the same
-# check names. Pinned by tests/test_ci_concurrency_dedupe.py.
+# Keyed on the REPO + BRANCH. A release/** branch that also has a PR open to
+# main fires this workflow twice for the same commit (push + pull_request);
+# the push's `github.repository` + ref_name and the PR's head repo + head_ref
+# are the same pair, so the later run replaces the earlier duplicate, AND a
+# newer commit on the branch replaces the older commit's runs. The repo
+# segment keeps a fork PR (a head branch called `main`, or two forks'
+# `patch-1`) out of every other repo's group. Any OTHER event (schedule,
+# workflow_dispatch) gets a group of its own per run, so it can neither
+# cancel an automatic run nor be cancelled by one — GitHub reads
+# cancel-in-progress from the INCOMING run, so a flag-only exclusion would
+# still let a later push cancel such a run in progress. The `branch-` /
+# `event-` prefixes keep a branch NAMED `schedule` or `workflow_dispatch`
+# out of an event group. Pinned by tests/test_ci_concurrency_dedupe.py.
+# Triggers are unchanged — branch protection keeps the same check names.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && format('branch-{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) || format('event-{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: true
 
 jobs:

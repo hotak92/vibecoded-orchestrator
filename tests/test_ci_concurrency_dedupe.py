@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.111 — one CI run per branch commit, and the two post-rust CI checks share one job.
+"""v0.2.111 — one CI run per repo+branch commit, and the two post-rust CI checks share one job.
 
 A branch with a PR open to main used to run every push+pull_request workflow
 twice for the same commit: the concurrency group was keyed on `github.ref`,
 which differs between the push (the branch) and the pull_request (the merge
-ref), so the pair never collapsed. Keying on the BRANCH (`github.head_ref`
-on a PR, `github.ref_name` on a push) collapses the pair and still lets a
-newer commit replace the older commit's runs. Scheduled and dispatched runs
-get their own group, so they never cancel an automatic run or get cancelled
-by one. The triggers themselves are unchanged — the ruleset on main requires
-the same check names.
+ref), so the pair never collapsed. Keying on the REPO + BRANCH (the PR's head
+repository + `github.head_ref`, a push's `github.repository` + `ref_name`)
+collapses the pair, still lets a newer commit replace the older commit's runs,
+and keeps fork PRs out of every other repo's group. Scheduled and dispatched
+runs get a group of their own per run, so they never cancel an automatic run
+or get cancelled by one. The only trigger this cycle changed on purpose is
+installer-smoke's push (now main-only); the ruleset on main requires the same
+check names throughout.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -23,30 +26,27 @@ REPO = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO / ".github" / "workflows"
 
 # Every workflow that fires on push for a branch a PR can also be open from.
-BRANCH_KEYED_WORKFLOWS = (
+# All five share ONE group expression (NAMESPACED_GROUP below).
+NAMESPACED_WORKFLOWS = (
     "ci.yml",
     "installer-smoke.yml",
     "codeql.yml",
     "manifest-validate.yml",
     "native-local-models.yml",
 )
-# The branch key: a PR's head branch, else the pushed branch name.
-BRANCH_KEY = "${{ github.head_ref || github.ref_name }}"
-BRANCH_KEYED_GROUP = "${{ github.workflow }}-" + BRANCH_KEY
-
-# Workflows that also run on a non-push/PR event. Those events must get their
-# own group: GitHub reads cancel-in-progress from the INCOMING run, so a
-# flag-only exclusion would still let a later push cancel a scheduled or
-# dispatched run in progress.
-OTHER_EVENT_WORKFLOWS = {
-    "codeql.yml": "schedule",
-    "installer-smoke.yml": "workflow_dispatch",
-    "native-local-models.yml": "workflow_dispatch",
-}
-OWN_GROUP_EVENT_GUARD = (
-    "${{ github.workflow }}-${{ github.event_name != 'push' && github.event_name != 'pull_request' "
-    "&& github.event_name || (github.head_ref || github.ref_name) }}"
+NAMESPACED_GROUP = (
+    "${{ github.workflow }}-"
+    "${{ (github.event_name == 'push' || github.event_name == 'pull_request') "
+    "&& format('branch-{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, "
+    "github.head_ref || github.ref_name) "
+    "|| format('event-{0}-{1}', github.event_name, github.run_id) }}"
 )
+# Workflows that also run on a non-push/PR event.
+OTHER_EVENT_WORKFLOWS = {
+    "codeql.yml": {"schedule"},
+    "installer-smoke.yml": {"workflow_dispatch"},
+    "native-local-models.yml": {"workflow_dispatch"},
+}
 
 
 def _doc(name: str) -> dict:
@@ -66,57 +66,212 @@ def _workflow_names() -> list[str]:
     return sorted(p.name for p in WORKFLOWS.glob("*.yml"))
 
 
-@pytest.mark.parametrize("name", BRANCH_KEYED_WORKFLOWS)
-def test_push_and_pull_request_runs_of_one_branch_share_a_group(name: str) -> None:
+# --- a small evaluator for the ONE group expression the workflows use ---
+#
+# It reads the group text out of the workflow file, so a collision test below
+# exercises what CI runs, not a copy of it. Grammar it accepts (and asserts):
+#   ${{ github.workflow }}-<EXPR> }}          EXPR = <cond> && <term> || <term>
+#   <cond>  = ( PATH == 'lit' || PATH == 'lit' )
+#   <term>  = format('<lit with {n}>', ARG, ARG)   ARG = PATH || PATH
+#   PATH    = dotted `github.…` lookup; a missing segment is the empty string
+# GitHub semantics modelled: `&&`/`||` return operand values, '' is falsy.
+
+_PREFIX = "${{ github.workflow }}-${{ "
+_SUFFIX = " }}"
+
+
+def _split_top(text: str, sep: str) -> list[str]:
+    """Split on `sep` at depth 0 (outside parentheses and single quotes)."""
+    parts, depth, quote, current = [], 0, False, []
+    i = 0
+    while i < len(text):
+        two = text[i:i + len(sep)]
+        if not quote and depth == 0 and two == sep:
+            parts.append("".join(current))
+            current = []
+            i += len(sep)
+            continue
+        ch = text[i]
+        if ch == "'":
+            quote = not quote
+        elif not quote and ch == "(":
+            depth += 1
+        elif not quote and ch == ")":
+            depth -= 1
+        current.append(ch)
+        i += 1
+    parts.append("".join(current))
+    return [part.strip() for part in parts]
+
+
+def _lookup(ctx: dict, path: str) -> object:
+    value: object = ctx
+    for segment in path.split("."):
+        if isinstance(value, dict) and segment in value:
+            value = value[segment]
+        else:
+            return ""
+    return value
+
+
+def _eval_path_or(text: str, ctx: dict) -> str:
+    for part in _split_top(text, "||"):
+        value = _lookup(ctx, part)
+        if value:
+            return str(value)
+    return ""
+
+
+def _eval_term(text: str, ctx: dict) -> str:
+    match = re.fullmatch(r"format\('([^']*)', (.*)\)", text, re.S)
+    assert match, f"unsupported term: {text!r}"
+    args = [_eval_path_or(arg, ctx) for arg in _split_top(match.group(2), ",")]
+    return match.group(1).format(*args)
+
+
+_COMPARE = re.compile(r"(github\.[\w.]+) == '([^']*)'")
+
+
+def _group(group_expr: str, ctx: dict) -> str:
+    assert group_expr == NAMESPACED_GROUP, "the five workflows share one expression shape"
+    assert group_expr.startswith(_PREFIX) and group_expr.endswith(_SUFFIX)
+    left, right = _split_top(group_expr[len(_PREFIX):-len(_SUFFIX)], "||")
+    cond, term_if = _split_top(left, "&&")
+    assert cond.startswith("(") and cond.endswith(")")
+    automatic = False
+    for side in _split_top(cond[1:-1], "||"):
+        path, literal = _COMPARE.fullmatch(side).groups()
+        automatic = automatic or _lookup(ctx, path) == literal
+    return _eval_term(term_if, ctx) if automatic else _eval_term(right, ctx)
+
+
+def _full_group(name: str, ctx: dict) -> str:
+    return _lookup(ctx, "github.workflow") + "-" + _group(_doc(name)["concurrency"]["group"], ctx)
+
+
+# GitHub-shaped contexts. `github.event.pull_request` exists on pull_request
+# events only; on every other event the lookup below yields ''.
+UPSTREAM = "hotak92/vibecoded-orchestrator"
+
+
+def _push(branch: str, run_id: int = 1) -> dict:
+    return {"github": {
+        "workflow": "CI", "event_name": "push", "repository": UPSTREAM, "run_id": run_id,
+        "event": {}, "head_ref": "", "ref_name": branch,
+    }}
+
+
+def _pr(head_repo: str, head_branch: str, number: int = 7) -> dict:
+    return {"github": {
+        "workflow": "CI", "event_name": "pull_request", "repository": UPSTREAM, "run_id": number,
+        "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}, "ref": head_branch}}},
+        "head_ref": head_branch, "ref_name": f"{number}/merge",
+    }}
+
+
+def _other(event: str, branch: str = "main", run_id: int = 11) -> dict:
+    return {"github": {
+        "workflow": "CI", "event_name": event, "repository": UPSTREAM, "run_id": run_id,
+        "event": {}, "head_ref": "", "ref_name": branch,
+    }}
+
+
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
+def test_push_and_pull_request_runs_share_one_namespaced_group(name: str) -> None:
     triggers = _triggers(_doc(name))
     assert {"push", "pull_request"} <= set(triggers), f"{name}: no longer a push + PR workflow"
     concurrency = _doc(name)["concurrency"]
-    if name in OTHER_EVENT_WORKFLOWS:
-        assert concurrency["group"] == OWN_GROUP_EVENT_GUARD
-    else:
-        assert concurrency["group"] == BRANCH_KEYED_GROUP
+    assert concurrency["group"] == NAMESPACED_GROUP
     assert concurrency["cancel-in-progress"] is True
 
 
-def _simulate_group(workflow: str, group_expr: str, event: str, branch: str) -> str:
-    """Evaluate a group expression the way GitHub would for a simple event."""
-    if group_expr == BRANCH_KEYED_GROUP:
-        return f"{workflow}-{branch}"
-    assert group_expr == OWN_GROUP_EVENT_GUARD, group_expr
-    own_event = event not in ("push", "pull_request")
-    return f"{workflow}-{event if own_event else branch}"
-
-
-@pytest.mark.parametrize("name", BRANCH_KEYED_WORKFLOWS)
-def test_same_branch_collapses_and_newer_commit_replaces_older(name: str) -> None:
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
+def test_same_repo_push_and_pr_of_one_branch_collapse(name: str) -> None:
     """Push of commit A, PR of commit A, push of commit B on one branch: one group."""
-    group = _doc(name)["concurrency"]["group"]
-    push_a = _simulate_group("CI", group, "push", "release/v0.2.111")
-    pr_a = _simulate_group("CI", group, "pull_request", "release/v0.2.111")
-    push_b = _simulate_group("CI", group, "push", "release/v0.2.111")
-    assert push_a == pr_a == push_b == "CI-release/v0.2.111"
-    # A different branch never cancels this one's runs.
-    assert _simulate_group("CI", group, "push", "main") != push_a
+    push_a = _full_group(name, _push("release/v0.2.111"))
+    pr_a = _full_group(name, _pr(UPSTREAM, "release/v0.2.111"))
+    push_b = _full_group(name, _push("release/v0.2.111"))
+    assert push_a == pr_a == push_b == f"CI-branch-{UPSTREAM}-release/v0.2.111"
+    # Another branch of the same repo never cancels this one's runs.
+    assert _full_group(name, _push("main")) != push_a
 
 
-@pytest.mark.parametrize("name, event", sorted(OTHER_EVENT_WORKFLOWS.items()))
-def test_scheduled_and_dispatched_runs_never_share_a_group_with_push_or_pr(
-    name: str, event: str
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
+def test_a_push_has_no_pull_request_head_repo_so_it_falls_back(name: str) -> None:
+    push = _push("main")
+    assert _lookup(push, "github.event.pull_request.head.repo.full_name") == ""
+    assert _full_group(name, push) == f"CI-branch-{UPSTREAM}-main"
+
+
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
+def test_a_branch_named_like_an_event_never_lands_in_an_event_group(name: str) -> None:
+    """MED-1: a PR from a branch called `schedule` is not the weekly CodeQL run."""
+    for branch in ("schedule", "workflow_dispatch", "event-schedule", "event-schedule-1"):
+        pr = _full_group(name, _pr(UPSTREAM, branch))
+        push = _full_group(name, _push(branch))
+        assert pr.startswith(f"CI-branch-{UPSTREAM}-") and push == pr
+        for event in ("schedule", "workflow_dispatch"):
+            for run_id in (1, 999):
+                assert pr != _full_group(name, _other(event, run_id=run_id))
+
+
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
+def test_a_fork_pr_named_main_never_shares_the_upstream_main_group(name: str) -> None:
+    """MED-2: a fork's head branch `main` is not an upstream push to main."""
+    upstream_push = _full_group(name, _push("main"))
+    upstream_pr = _full_group(name, _pr(UPSTREAM, "main"))
+    assert upstream_push == upstream_pr
+    for fork in ("someone/vibecoded-orchestrator", "other/fork"):
+        fork_pr = _full_group(name, _pr(fork, "main"))
+        assert fork_pr == f"CI-branch-{fork}-main" != upstream_push
+
+
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
+def test_two_forks_same_branch_name_do_not_share_a_group(name: str) -> None:
+    first = _full_group(name, _pr("alice/vibecoded-orchestrator", "patch-1", number=1))
+    second = _full_group(name, _pr("bob/vibecoded-orchestrator", "patch-1", number=2))
+    assert first != second
+    # The same fork, same branch, two PRs is still one branch: one group.
+    assert first == _full_group(name, _pr("alice/vibecoded-orchestrator", "patch-1", number=3))
+
+
+@pytest.mark.parametrize("name, events", sorted(OTHER_EVENT_WORKFLOWS.items()))
+def test_scheduled_and_dispatched_runs_never_cancel_or_get_cancelled(
+    name: str, events: set[str]
 ) -> None:
-    assert event in _triggers(_doc(name)), f"{name} no longer runs on {event}"
-    group = _doc(name)["concurrency"]["group"]
-    own = _simulate_group("CI", group, event, "main")
-    assert own == f"CI-{event}"
-    for other_event in ("push", "pull_request"):
-        for branch in ("main", "release/v0.2.111"):
-            assert own != _simulate_group("CI", group, other_event, branch)
+    assert events <= set(_triggers(_doc(name))), f"{name} no longer runs on {events}"
+    automatic = [_full_group(name, ctx) for ctx in (
+        _push("main"), _push("release/v0.2.111"), _pr(UPSTREAM, "main"), _pr("fork/x", "schedule"),
+    )]
+    for event in sorted(events):
+        # Two runs of one event, plus one dispatched onto a branch called `schedule`.
+        own = [_full_group(name, _other(event, branch, run_id))
+               for run_id, branch in ((11, "main"), (12, "main"), (13, "schedule"))]
+        assert own[0] == f"CI-event-{event}-11"
+        assert len(set(own)) == len(own), "one group per run: no run of this event cancels another"
+        assert not set(own) & set(automatic)
 
 
-@pytest.mark.parametrize("name", BRANCH_KEYED_WORKFLOWS)
+@pytest.mark.parametrize("name", NAMESPACED_WORKFLOWS)
 def test_only_push_and_pr_events_exist_outside_the_guarded_workflows(name: str) -> None:
     """A new trigger must come with a decision: add it to OTHER_EVENT_WORKFLOWS."""
     extra = set(_triggers(_doc(name))) - {"push", "pull_request"}
-    assert extra == ({OTHER_EVENT_WORKFLOWS[name]} if name in OTHER_EVENT_WORKFLOWS else set())
+    assert extra == OTHER_EVENT_WORKFLOWS.get(name, set())
+
+
+def test_workflow_call_targets_keep_their_caller_aware_groups() -> None:
+    """install-smoke-* are called by release.yml: not push+PR, not touched here."""
+    assert {"workflow_call"} <= set(_triggers(_doc("install-smoke-tri-os.yml")))
+    assert {"workflow_call"} <= set(_triggers(_doc("install-smoke-release-zip.yml")))
+    groups = {name: _doc(name)["concurrency"]["group"] for name in
+              ("install-smoke-tri-os.yml", "install-smoke-release-zip.yml")}
+    assert groups == {
+        "install-smoke-tri-os.yml": "${{ github.workflow }}-${{ github.ref }}",
+        "install-smoke-release-zip.yml": "${{ github.workflow }}-${{ github.ref }}-release-zip",
+    }
+    callers = [p.name for p in WORKFLOWS.glob("*.yml") if "uses: ./.github/workflows/" in p.read_text(encoding="utf-8")]
+    assert callers == ["release.yml"]
+    assert "concurrency" not in _doc("release.yml")
 
 
 @pytest.mark.parametrize(
@@ -168,7 +323,7 @@ def test_no_tag_or_deploy_workflow_cancels_in_progress() -> None:
 
 def test_every_workflow_file_parses() -> None:
     names = _workflow_names()
-    assert set(BRANCH_KEYED_WORKFLOWS) <= set(names)
+    assert set(NAMESPACED_WORKFLOWS) <= set(names)
     for name in names:
         assert isinstance(_doc(name).get("jobs"), dict), name
 
