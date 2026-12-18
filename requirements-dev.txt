@@ -3,6 +3,7 @@
 # Testing (MIT)
 pytest>=9.0.3
 pytest-asyncio>=1.3.0
+pytest-xdist>=3.8
 
 # Linting (MIT)
 ruff==0.15.20  # exact: CI's Python (ruff) job installs this file; bump deliberately

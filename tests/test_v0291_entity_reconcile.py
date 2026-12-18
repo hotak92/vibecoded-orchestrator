@@ -1234,7 +1234,11 @@ def test_end_to_end_stuck_deferral_clears_after_a_reconciling_walk(
     monkeypatch.setattr(cr, "count_stale_rows",
                         lambda *a, **k: _owed_counts(analyzer, repo))
 
+    real_run = cr.subprocess.run
+
     def _walk(argv, **kw):
+        if "--revision-heal" not in argv:
+            return real_run(argv, **kw)
         analyzer.analyze_repository(repo)
         return types.SimpleNamespace(returncode=0)
 

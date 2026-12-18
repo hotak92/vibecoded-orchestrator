@@ -44,8 +44,10 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import shutil
@@ -57,6 +59,44 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+def _requested_test_shard() -> tuple[int, int] | None:
+    raw = os.environ.get("VCO_TEST_SHARD", "")
+    if not raw:
+        return None
+    try:
+        if not re.fullmatch(r"[0-9]+/[0-9]+", raw):
+            raise ValueError
+        shard_text, count_text = raw.split("/", 1)
+        shard, count = int(shard_text), int(count_text)
+        if count < 1 or not 0 <= shard < count:
+            raise ValueError
+    except ValueError:
+        raise pytest.UsageError(
+            f"VCO_TEST_SHARD must be i/N with 0 <= i < N; got {raw!r}"
+        ) from None
+    return shard, count
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    """Select one deterministic file-hash shard when VCO_TEST_SHARD=i/N."""
+    requested = _requested_test_shard()
+    if requested is None:
+        return
+    shard, count = requested
+    selected, deselected = [], []
+    for item in items:
+        path = Path(str(item.path)).resolve()
+        try:
+            key = path.relative_to(_REPO_ROOT).as_posix()
+        except ValueError:
+            key = path.as_posix()
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        target = selected if int(digest, 16) % count == shard else deselected
+        target.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
 
 
 # ─── W-SHADOW (v0.2.94): every test imports THIS checkout, never another ─────
