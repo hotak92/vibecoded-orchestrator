@@ -32,12 +32,22 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.env import process_state_fixture
 from vco_lib import code_embed_model as cem
 from vco_lib import host_probe
 from vco_lib import gpu_profile
 from vco_lib.embedding_selection import select_code_model_for_host
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# ``_reconcile_install_active_embedding`` writes BOTH ``ACTIVE_EMBEDDING`` and
+# ``EMBEDDING_MODEL`` into ``os.environ`` (install.py, by design). A test that
+# monkeypatches only the one it sets leaves the other in the process for every
+# later file on the xdist worker — ``EMBEDDING_MODEL=snowflake-arctic-embed2:latest``
+# reached ``test_telemetry_orchestrator_v0231`` in the v0.2.111 CI run. The
+# whole env is restored after each test, so a key the helper adds later is
+# covered too, and no test here starts from what another one left behind.
+_isolate_process_state = process_state_fixture("function")
 
 QWEN3 = "qwen3-embedding:0.6b"
 JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
