@@ -35,8 +35,16 @@ for _p in (str(REPO_ROOT), str(REPO_ROOT / "claude_mcp_servers")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from tests.common.env import process_state_fixture  # noqa: E402
 from vco_lib import embed_split as ES  # noqa: E402
 from vco_lib import embedding_fidelity as F  # noqa: E402
+
+# ``W8._load_sync_module`` (reached from ``_sync``) configures the module it
+# loads by writing the KG identity env — ``EMBEDDING_MODEL`` and
+# ``ACTIVE_EMBEDDING`` included — straight into ``os.environ``. Nothing else
+# restored them here, so they stayed in the process for every later file on
+# the xdist worker. The whole env is put back after this file.
+_isolate_process_state = process_state_fixture("module")
 
 DENSE_CHARS_PER_TOKEN = 1.5
 

@@ -20,6 +20,7 @@ work without numpy (pure python).
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -296,8 +297,14 @@ class RLClientRlUpdateActiveEmbeddingTest(unittest.TestCase):
         unreachable → project_id=None → tuple key `(emb, None)`; hub
         reachable → tuple key `(emb, <uuid>)`).
         """
-        import os
         import claude_mcp_servers.weaviate_mcp.server as srv
+
+        # This test rewrites and then POPS ACTIVE_EMBEDDING: restore the
+        # caller's env after it instead of leaving the key unset for every
+        # later test in the process.
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
 
         # Clear the instance cache so this test starts clean.
         srv._rl_client_instances.clear()
@@ -375,6 +382,16 @@ class RLTelemetryWriterEmbeddingFieldsTest(unittest.TestCase):
         """EmbeddingService.for_project raising → writer still gets
         non-empty embedding_source/model/dim from env defaults."""
         import claude_mcp_servers.weaviate_mcp.server as srv
+
+        # The writer prefers a LIVE env value over the module constants
+        # (v0.2.40 F2), so "env defaults" means neither key is set here: an
+        # EMBEDDING_MODEL an earlier test left in os.environ on this xdist
+        # worker answered instead (v0.2.111 CI: snowflake-arctic-embed2:latest).
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("EMBEDDING_MODEL", None)
+        os.environ.pop("ACTIVE_EMBEDDING", None)
 
         # Mock the EmbeddingService probe to always raise.
         with patch.object(srv, "ACTIVE_EMBEDDING", "qwen3"):
