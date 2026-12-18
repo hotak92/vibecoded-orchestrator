@@ -172,7 +172,7 @@ def test_real_deploy_steps_run_only_when_not_dry_run() -> None:
         assert not _runs(step, dry_run=True, skip=False), f"{step['name']!r} must not run in a dry run"
         assert not _runs(step, dry_run=False, skip=True), f"{step['name']!r} must not run without the token"
     assert "supabase functions deploy " in _deploy_commands(deploy)
-    assert "supabase db push --include-all" in _deploy_commands(migrate)
+    assert "supabase db push --remote --include-all" in _deploy_commands(migrate)
     assert "--dry-run" not in _deploy_commands(migrate)
 
 
@@ -190,7 +190,7 @@ def test_dry_run_path_deploys_no_function_and_pushes_nothing() -> None:
 
     # … and it is a real preview: the migrations dry-run runs and the
     # functions that would be deployed are listed.
-    preview = [s for s in running if "supabase db push --include-all --dry-run" in _deploy_commands(s)]
+    preview = [s for s in running if "supabase db push --remote --include-all --dry-run" in _deploy_commands(s)]
     assert len(preview) == 1, names
     listing = [s for s in running if "WOULD be deployed" in str(s.get("run", ""))]
     assert len(listing) == 1, names
@@ -239,3 +239,19 @@ def test_release_workflow_no_longer_inlines_the_deploy_steps() -> None:
     text = RELEASE_YML.read_text(encoding="utf-8")
     assert "supabase functions deploy" not in text
     assert "supabase db push --include-all\n" not in text
+
+
+def test_every_db_push_targets_the_linked_remote_and_the_cli_is_pinned() -> None:
+    """Supabase CLI 3.x defaults `db push` to the LOCAL stack (127.0.0.1:54322);
+    the unpinned `latest` CLI silently retargeted the v0.2.111 deploy there
+    (2026-12-18). Every executed `db push` must pass `--remote`, and the CLI
+    version must be a pinned release, never `latest`."""
+    doc = _load(DEPLOY_YML)
+    steps = next(iter(doc["jobs"].values()))["steps"]
+    pushes = [line.strip() for step in steps for line in str(step.get("run", "")).splitlines()
+              if "supabase db push" in line and not line.strip().startswith(("#", "echo"))]
+    assert len(pushes) == 2, pushes
+    assert all("--remote" in line for line in pushes), pushes
+    setup = next(step for step in steps if "supabase/setup-cli" in str(step.get("uses", "")))
+    version = str((setup.get("with") or {}).get("version", ""))
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
