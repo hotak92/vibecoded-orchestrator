@@ -160,6 +160,8 @@ def child_env(
     env = dict(os.environ if base is None else base)
     if base is None:
         env = {k: v for k, v in env.items() if not is_secret_shaped_env_key(k)}
+        # A nested pytest probe is a complete suite, not part of the outer CI shard.
+        env.pop("VCO_TEST_SHARD", None)
     prior = env.get("PYTHONPATH", "")
     root = str(REPO_ROOT)
     # v0.2.94 W-SHADOW: `claude_mcp_servers` is the SECOND import root and it

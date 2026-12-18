@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
+  workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
+  for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
+
+### Changed
+- CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
+  run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
+  `main` only. The launcher leak check and the managed-paths check run in one job.
+- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`), `VCO_TEST_SHARD=i/N` file sharding, and
+  four non-gating parallel shadow jobs in CI beside the serial `Python (pytest)` job, which now prints
+  `--durations=50`. The local pre-ship check runs pytest in parallel.
+
+### Removed
+- The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
+  pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
+
+
 ## [0.2.111] - 2026-12-17
 
 ### Added

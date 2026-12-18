@@ -394,8 +394,12 @@ echo "  [running pytest tests/ ...]"
 # green. Scrub the secret-shaped resolver vars from the pytest child's env so
 # the gate reflects the CI condition, not the launcher's own gh needs. `env -u`
 # only unsets for this child; the parent keeps GH_TOKEN for the later gh gates.
-if env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
-    PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:$PYTHONPATH}" "${_PYTEST_CMD[@]}" tests/ -q --tb=no > /tmp/preship-pytest.log 2>&1; then
+# The gate runs in parallel (pytest-xdist, a dev dependency): name the missing
+# plugin instead of letting pytest fail on an unrecognised `-n`.
+if ! "${_PYTEST_CMD[@]}" -c /dev/null --co -q -p xdist --version >/dev/null 2>&1; then
+    gate_fail "pytest tests/" "pytest-xdist is not installed for ${_PYTEST_CMD[*]} — pip install -r requirements-dev.txt"
+elif env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
+    PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:$PYTHONPATH}" "${_PYTEST_CMD[@]}" tests/ -q -n auto --dist loadfile --durations=50 --tb=no > /tmp/preship-pytest.log 2>&1; then
     gate_pass "pytest tests/"
 else
     gate_fail "pytest tests/" "See /tmp/preship-pytest.log (cmd: ${_PYTEST_CMD[*]})"
@@ -578,17 +582,8 @@ echo ""
 # ── Section 3: Repo-level checks ─────────────────────────────────────────────
 echo "--- Repo-level checks ---"
 
-# Gate 14: Allow auto-merge enabled (advisory — owner action, not code gate).
-echo "  [checking allow_auto_merge repo setting...]"
-AUTO_MERGE="$(gh api "/repos/$REPO" --jq '.allow_auto_merge' 2>/dev/null || echo "unknown")"
-if [ "$AUTO_MERGE" = "true" ]; then
-    gate_pass "allow_auto_merge = true (Dependabot auto-merge works)"
-elif [ "$AUTO_MERGE" = "unknown" ]; then
-    gate_warn "allow_auto_merge" "Could not check (gh api error)"
-else
-    gate_warn "allow_auto_merge = $AUTO_MERGE (advisory; Dependabot auto-merge workflow cannot merge)" \
-        "Owner-discretion. Triage Dependabot PRs first, then: gh api -X PATCH /repos/$REPO -f allow_auto_merge=true"
-fi
+# Gate 14 (allow_auto_merge) is retired (2026-12-18): the Dependabot auto-merge
+# workflow is deleted and Dependabot never blocks a release (owner ruling).
 
 # Gate 15: Open CodeQL error-severity alerts
 echo "  [checking open CodeQL alerts...]"
@@ -641,8 +636,10 @@ else
                 ;;
         esac
     done <<< "$DEPBOT_LINES"
+    # Owner ruling 2026-12-18: "dependabot should NEVER block a release/CI" —
+    # open alerts are reported for triage, never a FAIL.
     if [ "$_dep_n_crit_high" -gt 0 ]; then
-        gate_fail "Dependabot open alerts (critical/high = 0)" \
+        gate_warn "Dependabot open alerts (critical/high — advisory, never blocks)" \
             "$_dep_n_crit_high critical/high open alert(s) listed above. Remediation: fix the dependency, OR dismiss the alert WITH a dismissal reason AND an inline rationale comment next to the pin (see the transformers CVE-2026-4372 precedent in requirements.txt)."
     else
         gate_warn "Dependabot open alerts (medium/low only — advisory)" \

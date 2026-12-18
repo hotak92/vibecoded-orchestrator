@@ -46,9 +46,11 @@ pip install -r requirements.txt -r requirements-dev.txt
 
 Run tests:
 ```bash
-PYTHONPATH="$PWD" pytest           # Python suite — see the shadow trap below
+PYTHONPATH="$PWD" pytest -n auto --dist loadfile  # Python suite, parallel
 bash scripts/test-keychain-safe.sh # Rust workspace battery
 ```
+
+Use `PYTHONPATH="$PWD" pytest tests/ -q` for a serial run. The required CI pytest job remains serial for this rollout; a non-blocking, four-shard `pytest -n auto --dist loadfile` shadow job measures parallel safety and wall time before the gate switches.
 
 The `PYTHONPATH="$PWD"` prefix is not decoration. `install.py` installs `vco_lib` into the venv with `pip install -e .`, so a clean install imports it straight from the checkout. But a venv carried over from an older layout can hold a **non-editable COPY** of `vco_lib` in `site-packages` (a real directory, no `__editable__*.pth`), and that copy shadows the repo — so `pytest` silently tests yesterday's code and reports failures that vanish for no visible reason. Putting the repo root first on `PYTHONPATH` is what `scripts/pre-ship-check.sh` does for exactly this reason. If you see failures you cannot reproduce by reading the source, check for a shadowing copy first: `python -c "import vco_lib; print(vco_lib.__file__)"` must print a path inside your checkout, not inside `.venv/lib/`.
 

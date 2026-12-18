@@ -142,10 +142,12 @@ codegraph-ts-proto = [
 test = [
     "pytest >= 9.0.3",
     "pytest-asyncio >= 1.3.0",
+    "pytest-xdist >= 3.8",
 ]
 dev = [
     "pytest >= 9.0.3",
     "pytest-asyncio >= 1.3.0",
+    "pytest-xdist >= 3.8",
     "ruff >= 0.15.12",
     "pyright >= 1.1.409",
     # playwright is intentionally NOT pulled in by the dev extra — it
