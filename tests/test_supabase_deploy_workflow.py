@@ -255,3 +255,20 @@ def test_every_db_push_targets_the_linked_remote_and_the_cli_is_pinned() -> None
     setup = next(step for step in steps if "supabase/setup-cli" in str(step.get("uses", "")))
     version = str((setup.get("with") or {}).get("version", ""))
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+
+
+def test_real_commands_confirm_non_interactively_and_the_dry_run_never_does() -> None:
+    """CLI 3.x refuses a production deploy without interactive confirmation when
+    stdout is not a terminal (first real v0.2.111 run: all 8 functions refused,
+    "Nothing was changed"). The real `functions deploy` and `db push` pass
+    `--yes`; the dry-run preview must not."""
+    doc = _load(DEPLOY_YML)
+    steps = next(iter(doc["jobs"].values()))["steps"]
+    lines = [line.strip() for step in steps for line in str(step.get("run", "")).splitlines()
+             if line.strip().startswith(("if supabase", "if ! supabase", "supabase "))]
+    deploys = [line for line in lines if "supabase functions deploy" in line]
+    real_push = [line for line in lines if "supabase db push" in line and "--dry-run" not in line]
+    dry_push = [line for line in lines if "supabase db push" in line and "--dry-run" in line]
+    assert deploys and real_push and dry_push, lines
+    assert all("--yes" in line for line in deploys + real_push), deploys + real_push
+    assert not any("--yes" in line for line in dry_push), dry_push
