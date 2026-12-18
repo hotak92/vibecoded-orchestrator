@@ -638,7 +638,9 @@ def is_software_device(device: ListedDevice) -> bool:
 def parse_device_list(text: str) -> Optional[list[ListedDevice]]:
     """The devices ``llama-server --list-devices`` prints: the indented block
     after ``Available devices:``, one ``NAME: DESC (N MiB, M MiB free)`` line
-    per device or ``(none)`` (CPU-type devices are never printed).
+    per device or ``(none)``. CPU-type devices are never printed, but accelerator
+    rows are (macOS b13043: ``BLAS: Accelerate``); :func:`l1_verdict` ignores
+    every row that is not of the row's GPU kind.
 
     ``[]`` for ``(none)``; ``None`` when the output is no device list (no
     block, a block with no parseable entry, or ``(none)`` beside devices) —

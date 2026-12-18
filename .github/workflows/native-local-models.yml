@@ -143,10 +143,13 @@ jobs:
           if smoke["backend"] == "cpu":
               assert devices == [], "the Windows CPU build is expected to print (none)"
           else:
-              prefixes = gpu_verify.GPU_DEVICE_PREFIXES["metal"]
-              assert all(device.name.startswith(prefixes)
-                         and not gpu_verify.is_software_device(device) for device in devices)
-              print(f"Metal device rows accepted (an empty/(none) list is allowed): {len(devices)}")
+              # The product's own L1 decision. b13043 also lists accelerator rows
+              # (macOS: `BLAS: Accelerate`) that are not GPUs; l1_verdict ignores them.
+              verdict = gpu_verify.l1_verdict(devices, "metal")
+              print(verdict)
+              if devices:
+                  assert verdict.kind == gpu_verify.GPU_OK, verdict
+              print(f"Metal L1 verdict over {len(devices)} listed device row(s): {verdict.kind}")
           PY
 
       - name: Start, assert health and 401/200, then stop through VCO

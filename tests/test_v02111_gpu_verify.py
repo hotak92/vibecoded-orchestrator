@@ -885,3 +885,21 @@ def test_session_cli_writes_its_cache_only_on_an_installed_clone(tmp_path, monke
     else:
         assert seen["state_path"] is None and seen["emit"] is None
         assert not (tmp_path / ".claude").exists()
+
+
+def test_macos_b13043_device_list_with_an_accelerator_row_is_a_metal_ok() -> None:
+    """Real ``llama-server --list-devices`` output of b13043 on a hosted macOS
+    runner (v0.2.111 native CI, macos-15): an accelerator row is listed beside
+    the Metal device and must not turn the L1 verdict away from OK."""
+    from vco_lib import gpu_verify  # noqa: PLC0415
+
+    text = (
+        "Available devices:\n"
+        "  MTL0: Apple Paravirtual device (4778 MiB, 4778 MiB free)\n"
+        "  BLAS: Accelerate (0 MiB, 0 MiB free)\n"
+    )
+    devices = gpu_verify.parse_device_list(text)
+    assert [d.name for d in devices or []] == ["MTL0", "BLAS"]
+    verdict = gpu_verify.l1_verdict(devices, "metal")
+    assert verdict.kind == gpu_verify.GPU_OK, verdict
+    assert "MTL0" in verdict.evidence and "BLAS" not in verdict.evidence
