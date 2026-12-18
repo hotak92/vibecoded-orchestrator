@@ -22,7 +22,7 @@ import { walk, isIdent, registeredCommands } from './test-support/wiring-ast';
 // AST-parsing wiring tests are CPU-heavy; under CI load the default 5s timeout
 // flakes (the vitest-timeouts-under-load report). Give them headroom.
 vi.setConfig({ testTimeout: 20000 });
-import { loadRust } from './test-support/source-census';
+import { loadRustFile } from './test-support/source-census';
 
 type Node = Record<string, unknown>;
 
@@ -121,7 +121,7 @@ describe('+layout — the modal is mounted and asked at project startup', () => 
 
 describe('backend commands exist', () => {
   it('every command the controller invokes is registered in lib.rs', () => {
-    const lib = loadRust().find((f) => f.rel === 'src/lib.rs');
+    const lib = loadRustFile('src/lib.rs');
     expect(lib).toBeTruthy();
     const registered = new Set(registeredCommands(lib!));
     for (const cmd of ['codegraph_parser_offers', 'codegraph_parsers_install', 'codegraph_parsers_decline']) {
