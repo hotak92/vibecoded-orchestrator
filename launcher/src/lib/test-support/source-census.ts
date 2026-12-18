@@ -12,8 +12,8 @@
 // template/regex literal byte-for-byte, and blanks comments to spaces (line
 // breaks kept, so offsets and line numbers still line up).
 
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** `launcher/` — the census roots are all below it. */
@@ -244,6 +244,16 @@ export function loadRust(): SourceFile[] {
     .filter((abs) => !relPath(TAURI_ROOT, abs).split('/').includes('tests'))
     .map((abs) => sourceFile(relPath(TAURI_ROOT, abs), readFileSync(abs, 'utf-8'), 'rust'));
   return rustCache;
+}
+
+/** ONE Rust file under `src-tauri/` (`rel` as in {@link loadRust}), processed
+ *  exactly as `loadRust` does — for tests that need a single file: reading and
+ *  stripping the whole tree just to `.find()` one entry made such a test hit
+ *  vitest's 5 s timeout under CI load (2026-12-18). `undefined` when absent. */
+export function loadRustFile(rel: string): SourceFile | undefined {
+  const abs = resolve(TAURI_ROOT, rel);
+  if (!existsSync(abs)) return undefined;
+  return sourceFile(rel, readFileSync(abs, 'utf-8'), 'rust');
 }
 
 /** Every non-test `.ts`/`.svelte` under `launcher/src/`, comments stripped.
