@@ -89,7 +89,7 @@ concurrency:
 # file; an older tag does not have it), input ref=<tag> (e.g. v0.2.111), and
 # dry_run=true first. The dry run
 # links the project, lists the edge functions that would be deployed and
-# runs `supabase db push --include-all --dry-run`; it applies NOTHING. When
+# runs `supabase db push --remote --include-all --dry-run`; it applies NOTHING. When
 # the preview looks right, dispatch again with dry_run=false to apply.
 # (gh equivalent: `gh workflow run supabase-deploy.yml -f ref=v0.2.111
 #  -f dry_run=true`, then `-f dry_run=false`.)
@@ -98,8 +98,8 @@ concurrency:
 # exported for those commands only:
 #   supabase link --project-ref "<ref>"
 #   supabase functions deploy <name> --project-ref "<ref>"   (each function except _shared)
-#   supabase db push --include-all --dry-run                 (read what WOULD run)
-#   supabase db push --include-all
+#   supabase db push --remote --include-all --dry-run                 (read what WOULD run)
+#   supabase db push --remote --include-all
 #
 # ⚠️  PREREQUISITES — the two repo settings listed below.
 #
@@ -118,7 +118,7 @@ concurrency:
 # (a comment-only marker file stands in for a remote version that has no
 # DDL here), and `supabase migration repair --status applied <versions>`
 # for migrations that were applied by hand — after confirming their
-# objects exist. Prove it with `supabase db push --dry-run`. The repair
+# objects exist. Prove it with `supabase db push --remote --dry-run`. The repair
 # is deliberately kept OUT of CI: it mutates the schema_migrations
 # ledger, and normalization belongs in a human-supervised step, not a
 # recurring release job.
@@ -195,19 +195,19 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
 
-      # Use the official Supabase setup action (major version pinned below) — the action
-      # is a thin shim that installs the latest stable CLI (or the version
-      # named in the `version` input) and adds it to PATH. We deliberately
-      # don't pin a CLI version: the CLI auto-updates the `schema_migrations`
-      # ledger format from time to time, and pinning would freeze us on an
-      # older format. If a feature in a future release of this workflow
-      # needs a specific CLI version (e.g. a new flag), pin via `version:`
-      # at THAT time and record the reason in this comment.
+      # Use the official Supabase setup action (major version pinned below); it
+      # installs the CLI version named in `version:` and adds it to PATH.
+      # The CLI version IS pinned (2026-12-18): CLI 3.x made `db push` target
+      # the LOCAL stack by default ("Target: local stack · default; pass
+      # --remote …"), so the unpinned `latest` silently pointed the v0.2.111
+      # deploy at 127.0.0.1:54322. Every `db push` below passes `--remote`;
+      # bump this pin deliberately, after reading the CLI changelog for
+      # `db push` / `link` / `functions deploy` changes.
       - name: Set up Supabase CLI
         if: steps.token_check.outputs.skip != 'true'
         uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: 3.7.0
 
       # Verify the CLI installed correctly. A hard fail here means the
       # upstream install action regressed — much cheaper to fail before
@@ -358,8 +358,8 @@ jobs:
         working-directory: launcher/supabase
         run: |
           set -euo pipefail
-          if ! supabase db push --include-all --dry-run; then
-            echo "::error::supabase db push --dry-run failed — nothing was applied."
+          if ! supabase db push --remote --include-all --dry-run; then
+            echo "::error::supabase db push --remote --dry-run failed — nothing was applied (see the CLI output above for the target and the reason)."
             echo "::error::If this is the FIRST CI deploy against this project, you likely"
             echo "::error::need to run the one-time migration-history reconciliation FIRST."
             echo "::error::The remote migration history does not match launcher/supabase/migrations: reconcile it locally before deploying (header comment of this workflow)."
@@ -397,7 +397,7 @@ jobs:
           # `supabase db push` against a linked project with a clean
           # ledger is idempotent — applies only net-new migrations.
           # `--include-all` skips age-based confirmation prompts.
-          if ! supabase db push --include-all; then
+          if ! supabase db push --remote --include-all; then
             echo "::error::supabase db push failed."
             echo "::error::If this is the FIRST CI deploy against this project, you likely"
             echo "::error::need to run the one-time migration-history reconciliation FIRST."
