@@ -23,9 +23,12 @@
 #   cd launcher
 #   bash scripts/rebuild-dist-binary.sh
 #
-# CI workflow uses this same script for the "Launcher binary leak-check"
-# step (job `rust-post-build-checks`) to keep the build path identical
-# between local and CI.
+# CI does NOT run this script. The leak-check step of ci.yml's
+# `rust-post-build-checks` job builds with plain `cargo build --release`
+# (no tauri bundle, no frontend) under the same two remap layers this
+# script applies (its `Resolve RUSTFLAGS for path remapping` step +
+# .cargo/config.toml) and greps that binary; only `tauri build`, i.e. this
+# script, embeds the frontend the dist binary needs.
 
 set -euo pipefail
 

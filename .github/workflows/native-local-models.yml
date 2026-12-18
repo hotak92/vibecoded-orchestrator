@@ -27,14 +27,20 @@ on:
 permissions:
   contents: read
 
-# Keyed on the COMMIT: a release/** branch that also has a PR open to main
-# fires this workflow twice for the same SHA (push + pull_request), and a
-# ref-keyed group never matches across that pair. Both runs test the same
-# commit, so the later one replaces the earlier and the duplicate is
-# cancelled. Triggers are unchanged — branch protection keeps the same
+# Keyed on the BRANCH: a release/** branch that also has a PR open to main
+# fires this workflow twice for the same commit (push + pull_request), and
+# the push's ref_name and the PR's head_ref are both that branch name. So
+# the later run replaces the earlier duplicate, AND a newer commit on the
+# branch replaces the older commit's runs (a commit-keyed group loses that
+# second win). Triggers are unchanged — branch protection keeps the same
 # check names. Pinned by tests/test_ci_concurrency_dedupe.py.
+# Dispatched runs get their OWN group (`<workflow>-<event>`): a scheduled or
+# dispatched run can neither cancel an automatic run nor be cancelled by
+# one. The flag alone cannot give that — GitHub reads cancel-in-progress
+# from the INCOMING run, so a later push would still cancel a run of
+# another event in progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name != 'push' && github.event_name != 'pull_request' && github.event_name || (github.head_ref || github.ref_name) }}
   cancel-in-progress: true
 
 jobs:

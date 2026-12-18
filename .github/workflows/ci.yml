@@ -116,14 +116,15 @@ on:
 permissions:
   contents: read
 
-# Keyed on the COMMIT: a release/** branch that also has a PR open to main
-# fires this workflow twice for the same SHA (push + pull_request), and a
-# ref-keyed group never matches across that pair. Both runs test the same
-# commit, so the later one replaces the earlier and the duplicate is
-# cancelled. Triggers are unchanged — branch protection keeps the same
+# Keyed on the BRANCH: a release/** branch that also has a PR open to main
+# fires this workflow twice for the same commit (push + pull_request), and
+# the push's ref_name and the PR's head_ref are both that branch name. So
+# the later run replaces the earlier duplicate, AND a newer commit on the
+# branch replaces the older commit's runs (a commit-keyed group loses that
+# second win). Triggers are unchanged — branch protection keeps the same
 # check names. Pinned by tests/test_ci_concurrency_dedupe.py.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -241,27 +242,10 @@ jobs:
     # below; each check keeps its own step and its logic unchanged. Order
     # matters: the managed-paths step comes FIRST, before the RUSTFLAGS remap is
     # exported into the environment, so its debug-profile `cargo test` runs on
-    # the same terms it always did.
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: launcher/src-tauri
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install Tauri Linux build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev
-
+    # the same terms it always did. The leak-check steps depend on the shared
+    # setup only (`steps.setup`), NOT on the implicit success() default, so a
+    # red managed-paths step does not hide the leak result: both run, and the
+    # failed step still fails the job.
     # Closes follow-up #5. The third edge of the consistency triangle:
     # parses `orchestrator-managed-paths.txt` from BOTH a standalone
     # Python re-implementation AND the Rust binary, then diffs the
@@ -279,6 +263,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Tauri Linux build deps
+        id: setup
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -316,6 +301,7 @@ jobs:
       # RUSTFLAGS into the next step via GITHUB_ENV. Reference:
       # https://docs.github.com/en/actions/learn-github-actions/variables#default-environment-variables
       - name: Resolve RUSTFLAGS for path remapping
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           set -euo pipefail
           # $HOME is /home/runner on GitHub-hosted Linux runners.
@@ -327,6 +313,7 @@ jobs:
           echo "Resolved RUSTFLAGS: ${remap_flags}"
 
       - name: cargo build --release (no bundle)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           cargo build --release \
             --bin vct-launcher-temp \
@@ -340,6 +327,7 @@ jobs:
       # logs (failures point at one OS class), and easier to
       # extend without nested-group escaping nightmares.
       - name: Verify no developer paths in release binary
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           set -euo pipefail
           BIN=launcher/src-tauri/target/release/vct-launcher-temp
