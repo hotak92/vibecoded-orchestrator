@@ -195,15 +195,14 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
 
-      # Use the official Supabase setup action. Pinned to v1 — the action
+      # Use the official Supabase setup action (major version pinned below) — the action
       # is a thin shim that installs the latest stable CLI (or the version
       # named in the `version` input) and adds it to PATH. We deliberately
       # don't pin a CLI version: the CLI auto-updates the `schema_migrations`
       # ledger format from time to time, and pinning would freeze us on an
       # older format. If a feature in a future release of this workflow
       # needs a specific CLI version (e.g. a new flag), pin via `version:`
-      # at THAT time and document the bump in docs/operations/supabase-
-      # ci-deploy.md § "Known limitations".
+      # at THAT time and record the reason in this comment.
       - name: Set up Supabase CLI
         if: steps.token_check.outputs.skip != 'true'
         uses: supabase/setup-cli@v3
