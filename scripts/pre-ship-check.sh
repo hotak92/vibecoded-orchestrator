@@ -394,7 +394,11 @@ echo "  [running pytest tests/ ...]"
 # green. Scrub the secret-shaped resolver vars from the pytest child's env so
 # the gate reflects the CI condition, not the launcher's own gh needs. `env -u`
 # only unsets for this child; the parent keeps GH_TOKEN for the later gh gates.
-if env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
+# The gate runs in parallel (pytest-xdist, a dev dependency): name the missing
+# plugin instead of letting pytest fail on an unrecognised `-n`.
+if ! "${_PYTEST_CMD[@]}" -c /dev/null --co -q -p xdist --version >/dev/null 2>&1; then
+    gate_fail "pytest tests/" "pytest-xdist is not installed for ${_PYTEST_CMD[*]} — pip install -r requirements-dev.txt"
+elif env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
     PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:$PYTHONPATH}" "${_PYTEST_CMD[@]}" tests/ -q -n auto --dist loadfile --durations=50 --tb=no > /tmp/preship-pytest.log 2>&1; then
     gate_pass "pytest tests/"
 else
