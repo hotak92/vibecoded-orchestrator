@@ -41,6 +41,10 @@ name: Installer Smoke Test
 
 on:
   push:
+    # v0.2.111: main only. Without a branch filter every push to every PR
+    # branch ran the full smoke suite next to the pull_request run of the
+    # same commit; the pull_request run carries the gate on unmerged branches.
+    branches: [main]
     paths:
       - "install.py"
       # v0.2.54 Track E (Theme 6): broadened from specific vco_lib files
@@ -93,9 +97,15 @@ on:
 permissions:
   contents: read
 
+# Keyed on the COMMIT: a release/** branch that also has a PR open to main
+# fires this workflow twice for the same SHA (push + pull_request), and a
+# ref-keyed group never matches across that pair. Both runs test the same
+# commit, so the later one replaces the earlier and the duplicate is
+# cancelled. Triggers are unchanged — branch protection keeps the same
+# check names. Pinned by tests/test_ci_concurrency_dedupe.py.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   # ------------------------------------------------------------------ #

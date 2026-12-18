@@ -43,7 +43,7 @@
 # Strip removes most debug-symbol-derived path strings post-link;
 # this file's remaps cover the rodata-baked paths that strip can't
 # touch. CI verifies the combined effect with a `strings | grep`
-# regression check (.github/workflows/ci.yml :: launcher-leak-check).
+# regression check (.github/workflows/ci.yml :: rust-post-build-checks).
 
 [build]
 rustflags = [

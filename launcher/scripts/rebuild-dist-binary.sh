@@ -24,7 +24,8 @@
 #   bash scripts/rebuild-dist-binary.sh
 #
 # CI workflow uses this same script for the "Launcher binary leak-check"
-# job to keep the build path identical between local and CI.
+# step (job `rust-post-build-checks`) to keep the build path identical
+# between local and CI.
 
 set -euo pipefail
 
