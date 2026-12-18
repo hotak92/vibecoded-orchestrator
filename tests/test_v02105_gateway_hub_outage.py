@@ -396,7 +396,7 @@ class ResolverClassificationTests(unittest.TestCase):
     def test_a_timeout_and_a_dropped_connection_are_not(self) -> None:
         import requests
         for exc in (requests.Timeout("slow"), requests.ConnectionError("reset")):
-            with self.subTest(exc=exc):
+            with self.subTest(exc=type(exc).__name__):
                 err = self.PC._transport_error(exc, "x")
                 self.assertNotIsInstance(err, self.PC.HubNotRunning)
 

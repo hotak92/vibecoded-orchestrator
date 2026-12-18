@@ -395,7 +395,7 @@ echo "  [running pytest tests/ ...]"
 # the gate reflects the CI condition, not the launcher's own gh needs. `env -u`
 # only unsets for this child; the parent keeps GH_TOKEN for the later gh gates.
 if env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
-    PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:$PYTHONPATH}" "${_PYTEST_CMD[@]}" tests/ -q --tb=no > /tmp/preship-pytest.log 2>&1; then
+    PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:$PYTHONPATH}" "${_PYTEST_CMD[@]}" tests/ -q -n auto --dist loadfile --durations=50 --tb=no > /tmp/preship-pytest.log 2>&1; then
     gate_pass "pytest tests/"
 else
     gate_fail "pytest tests/" "See /tmp/preship-pytest.log (cmd: ${_PYTEST_CMD[*]})"

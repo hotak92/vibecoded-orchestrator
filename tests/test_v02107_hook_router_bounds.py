@@ -564,6 +564,7 @@ def test_hook_producer_passes_full_render_neighbour_floor_only_for_injection(
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     for profile, expected in (("read_code", 0.85), (None, None)):
         state: dict = {}
+        monkeypatch.delitem(sys.modules, "rl_kg_search", raising=False)
         install_fakes(server, search_pipeline, state=state, patch=monkeypatch.setattr,
                       cfg={"collections": ["Acme_KnowledgeGraph"],
                            "no_pending_staging": True})

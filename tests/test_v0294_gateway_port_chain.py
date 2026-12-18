@@ -538,9 +538,19 @@ class BindWritesBothFilesTests(_StateCase):
         self.set_env("VCT_MODEL_GATEWAY_HOST", "127.0.0.1")
         import logging
 
-        logger = logging.getLogger("model_router")
+        logger = logging.getLogger()
         before = list(logger.handlers)
-        self.addCleanup(lambda: logger.handlers.__setitem__(slice(None), before))
+        levels = {handler: handler.level for handler in before}
+
+        def restore_handlers() -> None:
+            for handler in list(logger.handlers):
+                if handler not in before:
+                    logger.removeHandler(handler)
+                    handler.close()
+            for handler, level in levels.items():
+                handler.setLevel(level)
+
+        self.addCleanup(restore_handlers)
 
     def test_the_daemon_records_the_port_it_actually_bound(self) -> None:
         """The whole point: a fallback that nobody can find is no fallback.

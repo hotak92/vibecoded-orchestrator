@@ -549,7 +549,7 @@ class ConfigResolutionTests(_TmpCase):
             config.token_path(), config.pid_path(), config.port_path(),
             config.export_path(), config.log_path(),
         ):
-            with self.subTest(path=path):
+            with self.subTest(path=str(path)):
                 self.assertTrue(str(path).startswith(str(self.dir)), str(path))
 
     def test_port_defaults_to_the_documented_value(self) -> None:

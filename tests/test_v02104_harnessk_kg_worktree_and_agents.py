@@ -308,7 +308,7 @@ def test_dotdot_cannot_escape_the_worktree_while_claiming_it(
 def test_relative_path_note_is_short(monkeypatch, tmp_path):
     _patch_server_for_store(monkeypatch, tmp_path, _FakeCollection())
     res = _store(_server())
-    assert len(res["path_note"]) < 160
+    assert len(res["path_note"].replace(str(tmp_path), "<base>")) < 100
 
 
 def test_symlinked_git_marker_does_not_claim_a_worktree(repo_and_worktree, tmp_path):
