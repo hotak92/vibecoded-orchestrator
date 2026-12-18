@@ -1,8 +1,8 @@
 {
   "binary_name": "vct-launcher.exe",
-  "built_at": "2026-12-07T18:46:56Z",
+  "built_at": "2026-12-18T05:53:15Z",
   "os": "windows-x64",
-  "size_bytes": 43142656,
-  "source_sha": "3ed1bd411f6fd734976a1a31be84911afd3c6edf",
-  "version": "0.2.110"
+  "size_bytes": 44229120,
+  "source_sha": "ac77efbce594f2526329cd228085dda64c37ee37",
+  "version": "0.2.111"
 }
