@@ -44,7 +44,7 @@ jobs:
             host_os: windows
             arch: x64
             backend: cpu
-          - os: macos-14
+          - os: macos-15  # macos-14 image retired by GitHub (2026-12: "not supported")
             host_os: macos
             arch: arm64
             backend: metal

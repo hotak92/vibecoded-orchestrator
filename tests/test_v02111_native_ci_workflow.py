@@ -24,7 +24,7 @@ def test_native_smoke_targets_the_requested_runners_and_triggers() -> None:
     rows = doc["jobs"]["native"]["strategy"]["matrix"]["include"]
     assert {(row["os"], row["host_os"], row["arch"], row["backend"]) for row in rows} == {
         ("windows-latest", "windows", "x64", "cpu"),
-        ("macos-14", "macos", "arm64", "metal"),
+        ("macos-15", "macos", "arm64", "metal"),
     }
     assert doc["jobs"]["native"]["runs-on"] == "${{ matrix.os }}"
     assert "continue-on-error" not in WORKFLOW.read_text(encoding="utf-8")
