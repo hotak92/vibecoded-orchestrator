@@ -1310,7 +1310,12 @@ class VendorKeyResolver:
         """
         if vendor.vendor_id not in self._hub_down_logged:
             self._hub_down_logged.add(vendor.vendor_id)
-            logger.warning(
+            from vco_lib.update_gate import hub_stopped_for_update  # noqa: PLC0415
+
+            # An update stopped the hub on purpose: expected, so not a warning
+            # (it buried the update's real error in its stderr tail).
+            logger.log(
+                logging.INFO if hub_stopped_for_update() else logging.WARNING,
                 "model-gateway: vendor %s key: vct-hub is NOT RUNNING, so the "
                 "OS keychain was never consulted (tried %s). This is a hub "
                 "outage, not a missing key — start it (the launcher starts it "

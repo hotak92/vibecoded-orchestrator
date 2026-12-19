@@ -54,7 +54,7 @@ choices = ["haiku", "sonnet", "opus"]
 gateway_rungs = [
     ["kimi", "k3.1-pro"],
     ["zai", "glm-5.4"],
-    ["qwen", "deepseek-v4.1-flash-1017"],
+    ["qwen", "deepseek-v4.1-flash-1214"],
 ]
 
 [prompt]

@@ -799,3 +799,14 @@ def test_the_sweep_still_deletes_exactly_the_file_that_is_gone(analyzer_mod, tmp
         (root / rel).write_text("x = 1\n")
     coll, deleted, failures = _sweep(analyzer_mod, root)
     assert (deleted, failures, coll.deleted) == (1, 0, ["f-b"])
+
+
+def test_a_too_old_weaviate_refusal_names_the_adopted_server_remedy(monkeypatch):
+    """The VCO update moves only a Weaviate VCO runs; an adopted one needs the
+    hand-over (or the user's own update) — the printed remedy must say so."""
+    monkeypatch.setattr(ws, "_server_version_text", lambda _url: "1.28.4")
+    err = ws._slot_add_refusal("Demo_CodeModule", ["qwen3_embed"], 422, b"", None)
+    text = str(err)
+    assert "Weaviate 1.28.4 cannot add" in text
+    assert "python -m vco_lib.service_endpoints hand-to-vco --service weaviate" in text
+    assert "Nothing was dropped" in text

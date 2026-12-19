@@ -23,13 +23,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
+from typing import Any, Optional, cast
 from unittest import mock
 
 import pytest
@@ -159,10 +160,10 @@ class World:
             raise op.PullFailed(f"{model}: no file")
 
     def clients(self):
-        def summary():
+        def summary() -> tuple[bool, str]:
             if isinstance(self.summary, Exception):
                 raise self.summary
-            return self.summary
+            return cast("tuple[bool, str]", self.summary)
         return lms.Clients(embed=lambda _m: self.vector, kg_query=lambda: self.kg,
                            summary=summary, http=self.server)
 
@@ -517,7 +518,8 @@ def test_the_5d_resume_verifier_needs_vco_ollama_gone(verdict, ok):
 # ─── install.py: hub stopped before [5b]; the step only with a registry ──
 
 
-def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
+def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False, embed_config=None):
+    embed_config = {} if embed_config is None else embed_config
     import install
 
     order: list = []
@@ -527,6 +529,8 @@ def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
     monkeypatch.setattr(install, "_stop_running_vct_hub_for_update", lambda _b: order.append("hub_stop"))
     monkeypatch.setattr("vco_lib.service_reconcile.reconcile",
                         lambda **_kw: order.append("reconcile") or result)
+    monkeypatch.setattr(install, "_write_infrastructure_env", lambda _cfg: order.append("infra_env"))
+    monkeypatch.setattr("vco_lib.compose_env.code_embed_body_template_drifted", lambda *_a: False)
     monkeypatch.setattr(lms, "install_step", lambda *_a, **_k: order.append("5d"))
     monkeypatch.setattr(install, "_SERVICE_ENDPOINTS",
                         {"rows": {}, "pinned": False, "weaviate_pending": False})
@@ -535,12 +539,12 @@ def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
     args = argparse.Namespace(update=update, yes=True, quiet=True, on_conflict=None, service=[],
                               no_hub=no_hub, skip_mcp_registration=False)
     assert install._reconcile_service_endpoints(
-        args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock()) is not None
+        args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock(), embed_config=embed_config) is not None
     return order
 
 
-def test_an_update_stops_the_hub_before_step_5b_and_runs_the_switch_after(monkeypatch):
-    assert _shim(monkeypatch) == ["hub_stop", "reconcile", "5d"]
+def test_an_update_stops_the_hub_writes_the_infra_env_then_runs_the_switch(monkeypatch):
+    assert _shim(monkeypatch) == ["hub_stop", "reconcile", "infra_env", "5d"]
 
 
 @pytest.mark.parametrize("kw", [{"update": False}, {"no_hub": True}])
@@ -548,11 +552,241 @@ def test_leave_alone_no_early_hub_stop_when_step_8_would_not_restart_it(monkeypa
     assert "hub_stop" not in _shim(monkeypatch, **kw)
 
 
+def test_prepare_models_mount_reports_the_drift_measured_before_its_own_write(tmp_path, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr("vco_lib.compose_env.code_embed_body_template_drifted",
+                        lambda _d, _c: not seen)  # drifted until the write converges it
+    assert lms.prepare_models_mount(tmp_path, {"k": 1}, seen.append) is True
+    assert seen == [{"k": 1}]
+
+
+def test_prepare_models_mount_writes_nothing_without_an_embed_config(tmp_path):
+    seen: list = []
+    assert lms.prepare_models_mount(tmp_path, None, seen.append) is None
+    assert seen == []
+
+
+def test_step_5_body_drift_plan_uses_the_pre_5d_answer(tmp_path, monkeypatch):
+    """The early .env write converges CODE_EMBED_OLLAMA_BODY; step 5 must still
+    recreate code_embed from the drift measured before it."""
+    from vco_lib import code_embed_image as cei
+
+    monkeypatch.setattr("vco_lib.compose_env.code_embed_body_template_drifted",
+                        lambda *_a: False)  # the file already converged
+    writes: list = []
+    rebuild: Any = SimpleNamespace(owned=True)
+
+    def plan(drifted: "bool | None" = None) -> tuple:
+        return cei.plan_body_template_recreate(
+            rebuild, force_separate=False, url="http://localhost:11440", infra_dir=tmp_path,
+            embed_config={}, services=[], write_env=writes.append, drifted=drifted)
+
+    assert plan() == ()
+    assert plan(True) == (cei.COMPOSE_SERVICE,)
+    assert plan(False) == ()
+    assert writes == [{}]
+
+
 def test_pinned_rows_skip_the_switch(monkeypatch):
     assert _shim(monkeypatch, pinned=True) == ["hub_stop", "reconcile"]
 
 
+@pytest.mark.real_model_provisioning
+def test_an_ollama_era_update_writes_the_models_mount_before_step_5d(world, monkeypatch):
+    """The REAL update order: [5b] must write infrastructure/.env before the
+    real machine provisioner resolves /models. Only the engine, the actual
+    file placement and the production clients are faked."""
+    import install
+    from vco_lib import embedding_pull_plan as epp
+    from vco_lib import launcher_db_writer as ldw
+    from vco_lib import service_reconcile as sr
+    from vco_lib import tool_search_dirs as tsd
+    from vco_lib.local_model_server import provision_wire as pw
+
+    infra = world.root / "infrastructure"
+    (infra / ".env").write_text("VCT_OLLAMA_DATA_SOURCE=vco_ollama_data\n", encoding="utf-8")
+    models = world.vct / "local-models"
+    monkeypatch.setenv("VCT_STATE_DIR", str(world.vct))
+    monkeypatch.setattr(install, "PROJECT_ROOT", world.root)
+    monkeypatch.setattr(install, "_SERVICE_ENDPOINTS",
+                        {"rows": {}, "pinned": False, "weaviate_pending": False})
+    monkeypatch.setattr(install, "_stop_running_vct_hub_for_update", lambda _b: None)
+    monkeypatch.setattr(install, "_get_compose_command", lambda _rt: ["podman", "compose"])
+    monkeypatch.setattr(install, "_subprocess_env_with_embedding", lambda: {})
+    monkeypatch.setattr(install, "_root_kg_decision", lambda: SimpleNamespace(name="kg"))
+    monkeypatch.setattr(install, "_resume_verified", lambda *_a: False)
+    monkeypatch.setattr(pw, "default_local_models_dir", lambda: models)
+    reconciled = SimpleNamespace(
+        lines=[], entries=[], abort=None, rows={"local_models": world.row}, pinned=False,
+        weaviate_pending=False, migrate_code_embed=False, disposition=lambda _s: "start")
+    monkeypatch.setattr(sr, "reconcile", lambda **_kw: reconciled)
+    monkeypatch.setattr(tsd, "run", world.engine)
+    monkeypatch.setattr(lms, "_session_lock", lambda: contextlib.nullcontext("acquired"))
+    monkeypatch.setattr(lms._Switch, "_guard", lambda _self, row, rows: world.guard(row, rows))
+    monkeypatch.setattr(lms._Switch, "_compose", lambda _self, rows: world.compose(rows))
+    monkeypatch.setattr(sl, "commit_without_mcp_registration", lambda *_a, **_k: world.commit)
+    monkeypatch.setattr(ldw, "write_app_state_key", lambda *_a, **_k: None)
+    monkeypatch.setattr(epp, "plan_from_machine",
+                        lambda _root: SimpleNamespace(embedding=(EMBED.id,), inference=()))
+    monkeypatch.setattr(lms, "production_clients", lambda *_a, **_k: world.clients())
+    placed: list[Path] = []
+
+    def place_without_download(self, model):
+        # ModelProvisioner._dest is the production local_models_dir lookup.
+        dest = self._dest()
+        placed.append(dest)
+        return pw.Result(model, pw.STATUS_PRESENT, str(dest / "model.gguf"), ""), ""
+
+    monkeypatch.setattr(pw.ModelProvisioner, "_place", place_without_download)
+    events: list = []
+    monkeypatch.setattr(install, "_log_install_event", lambda *a, **_k: events.append(a))
+    args = argparse.Namespace(update=True, yes=True, quiet=True, on_conflict=None, service=[],
+                              no_hub=False, skip_mcp_registration=False)
+    with mock.patch.dict(os.environ):
+        decisions = install._reconcile_service_endpoints(
+            args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock(), embed_config={})
+    assert decisions is not None
+    switch = next(event for event in events if event[0] == lms.STEP)
+    assert switch[1] == "ok", switch
+    assert placed == [models]
+    assert models.is_dir()
+    assert f"{pw.LOCAL_MODELS_SOURCE_KEY}={models}" in (infra / ".env").read_text(encoding="utf-8")
+    assert "vco_ollama" not in world.engine.boxes
+    assert world.engine.boxes["vco_local_models"]["running"] is True
+
+
+def test_the_update_5d_warning_names_the_cause_not_the_update_already_running(world, monkeypatch):
+    from vco_lib import embedding_pull_plan as epp
+
+    reason = ("VCT_LOCAL_MODELS_SOURCE is not set in infrastructure/.env, so the local model "
+              "container reads /models from the volume vco_local_models_data, which VCO does not "
+              "write from the host. Run `python install.py --update`: it points /models at "
+              "/models-dir and places the model files there")
+    monkeypatch.setattr(epp, "plan_from_machine",
+                        lambda _root: SimpleNamespace(embedding=(), inference=()))
+    monkeypatch.setattr(lms, "production_clients", lambda *_a, **_k: world.clients())
+    monkeypatch.setattr(lms, "switch_over",
+                        lambda *_a, **kw: lms._not_attempted(kw["out"], reason))
+    printed, events = [], []
+    res = lms.install_step(
+        world.root, runtime="podman", compose_argv=["podman", "compose"],
+        rows={"local_models": world.row}, report=None,
+        log_event=lambda *a, **_k: events.append(a), resumed=lambda _v: False,
+        python=sys.executable, env={}, kg_collection=lambda: "kg", ready_timeout_s=0,
+        run=world.engine, out=printed.append)
+    assert res.outcome == lms.NOT_ATTEMPTED
+    assert events[-1][:2] == (lms.STEP, "warn")
+    assert events[-1][2].startswith("step 5d did not complete: ")
+    text = "\n".join([*printed, events[-1][2]])
+    assert "VCT_LOCAL_MODELS_SOURCE is not set" in text
+    assert "python install.py --update" not in text
+
+
+def test_step_5_update_refusal_names_the_incomplete_switch_not_a_rerun(world, monkeypatch, capsys):
+    """The same guard keeps its old wording for hooks/watchdogs; only the
+    update already running gets the step-5d explanation."""
+    import install
+
+    monkeypatch.setattr(install, "PROJECT_ROOT", world.root)
+    rows = {
+        "weaviate": se.EndpointRow("weaviate", "vco_managed", 8081, "install_probe"),
+        "local_models": world.row,
+        "code_embed": se.EndpointRow("code_embed", "vco_managed", 11440, "install_probe"),
+    }
+    monkeypatch.setattr(install, "_SERVICE_ENDPOINTS",
+                        {"rows": rows, "pinned": True, "weaviate_pending": False})
+    monkeypatch.setattr(install, "_detect_existing_volume_paths", lambda: {})
+    monkeypatch.setattr(install, "_detect_existing_services", lambda *_a: {
+        "weaviate_url": None, "ollama_url": None, "code_embed_url": None})
+    from vco_lib import code_embed_image as cei
+    monkeypatch.setattr(cei, "plan_rebuild", lambda **_k: SimpleNamespace(
+        lines=[], build=False, recreate=[]))
+    monkeypatch.setattr(cei, "plan_body_template_recreate", lambda *_a, **_k: None)
+    monkeypatch.setattr(cei, "fold_config_recreate", lambda *_a, **_k: None)
+    alias = di.GuardResult(
+        service="local_models", verdict=di.PRESERVES, reason="",
+        live=di.LiveMount(di.LIVE_PRESENT, "vco_ollama", MOUNT))
+    monkeypatch.setattr(di, "guard_recreate", lambda *_a, **_k: alias)
+    # Every seam that reaches a REAL container engine fails the test loudly (a
+    # harness that missed one once stopped and started a live vco_ollama).
+    reached: list = []
+
+    def _forbidden(name):
+        def _seam(*_a, **_k):
+            reached.append(name)
+            raise AssertionError(f"real container engine reached through {name}")
+        return _seam
+
+    from vco_lib import containers as _ctr
+    from vco_lib import install_services_up as _isu
+    monkeypatch.setattr(_isu, "compose_up_step", _forbidden("install_services_up.compose_up_step"))
+    monkeypatch.setattr(_ctr, "find_existing_container", _forbidden("containers.find_existing_container"))
+    monkeypatch.setattr(install, "_weaviate_reclaim_env_drifted", _forbidden("_weaviate_reclaim_env_drifted"))
+    monkeypatch.setattr(install, "_get_compose_command", lambda _rt: ["podman", "compose"])
+    decisions = {
+        "weaviate": {"action": install.ACTION_ADOPT, "probe": install.PROBE_FOREIGN},
+        "local_models": {"action": install.ACTION_START, "probe": install.PROBE_NOT_RUNNING},
+        "code_embed": {"action": install.ACTION_ADOPT, "probe": install.PROBE_FOREIGN},
+    }
+    install._start_services(
+        mock.Mock(container_cmd="podman", has_gpu=False, gpu_vendor=None),
+        argparse.Namespace(update=True), {}, decisions=decisions)
+    printed = capsys.readouterr().out
+    assert "[refuse-recreate] local_models" in printed
+    assert "(step 5d) did not replace it" in printed
+    assert "python install.py --update" not in printed
+    assert "python install.py --update" in lms.held_reason("vco_ollama")
+    assert reached == []
+
+
 # ─── the production clients run in the venv, never in install.py's interpreter ─
+
+
+def test_the_kg_client_counts_the_real_search_printers_output():
+    """The verifier and CLI cannot drift apart: the run seam executes the REAL
+    search_knowledge printer in the detail mode the client argv requests, with
+    only Weaviate and the embedder faked."""
+    import importlib
+    import io
+    from tests.common.env import isolated_process_state
+    from tests.test_search_knowledge_access_list import _FakeClient, _FakeObj
+
+    scripts = REPO_ROOT / "templates" / "scripts"
+    helpers = REPO_ROOT / "claude_mcp_servers" / "scripts"
+    collection = "Alpha_KnowledgeGraph"
+    with isolated_process_state(
+            modules=("search_knowledge", "kg_access", "weaviate_mcp"),
+            prepend_sys_path=(helpers, scripts)):
+        os.environ["KG_COLLECTION"] = collection
+        os.environ["DUAL_EMBEDDING_ENABLED"] = "false"
+        os.environ.pop("SHARED_KG_COLLECTION", None)
+        os.environ.pop("VCT_KG_ACCESS_LIST", None)
+        sys.modules.pop("search_knowledge", None)
+        sys.modules.pop("kg_access", None)
+        sk = importlib.import_module("search_knowledge")
+
+        client = _FakeClient({collection: [_FakeObj("a real hit")]})
+        runs = []
+
+        def run(argv, **_kw):
+            detail = argv[argv.index("--detail") + 1]
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(sk, "get_weaviate_client", return_value=client), \
+                 mock.patch.object(sk._CollectionQueries, "vector",
+                                   lambda _self, _name: ([0.0] * 1024, "")), \
+                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                sk.search_knowledge(lms.KG_QUERY, limit=1, detail=detail,
+                                    collections=[collection])
+            runs.append(_cp(argv, 0, stdout.getvalue(), stderr.getvalue()))
+            return runs[-1]
+
+        clients = lms.production_clients(
+            REPO_ROOT, "http://localhost:11435", python="/venv/bin/python", env={},
+            kg_collection=lambda: collection, local_summary=False, run=run)
+        ok, detail = clients.kg_query()
+    assert ok, f"{detail}\nSTDOUT:\n{runs[-1].stdout}\nSTDERR:\n{runs[-1].stderr}"
+    assert "1 hit(s)" in detail
+    assert "a real hit" not in detail  # the count, not node content, is the verifier's answer
 
 
 def test_the_embed_client_is_a_child_of_the_given_interpreter(tmp_path, monkeypatch):

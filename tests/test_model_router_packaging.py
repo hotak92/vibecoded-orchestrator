@@ -417,9 +417,9 @@ class FreshVenvInstallTests(unittest.TestCase):
         # dated deepseek-v4.1-flash-1017 row added in v0.2.106 + the
         # qwen4-max-preview row added in v0.2.108 (owner 2026-11-23; it
         # became the production qwen4-max row in v0.2.110) + the glm-5.4
-        # row added in v0.2.110 (the installed copy must carry the SAME seed
-        # the checkout ships).
-        self.assertEqual(completed.stdout.strip(), "28")
+        # row added in v0.2.110 + the deepseek-v4.1-flash-1214 row added
+        # 2026-12-19 (the installed copy must carry the SAME seed).
+        self.assertEqual(completed.stdout.strip(), "29")
 
     def test_the_console_script_is_installed_and_executable(self) -> None:
         """A declared entry point that produces no runnable file is a promise."""

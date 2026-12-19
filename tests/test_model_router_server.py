@@ -1411,24 +1411,25 @@ class QwenVendorTests(GatewayTestBase):
             row["id"] for row in body["data"]
             if row["id"].startswith("claude-gw/qwen/")
         }
-        # The owner's advertised four qwen rows (nine declared minus two
-        # latest-hidden minus three curated-hidden; the DeepSeek flash is the
-        # dated 1017 build, owner 2026-11-10). The shared glm id carries
-        # [1m] — the context table keys the bare id and that id's verified
-        # window is 1M, whatever endpoint serves it.
+        # The owner's advertised four qwen rows (ten live-chat ids minus two
+        # latest-hidden minus four curated-hidden; the DeepSeek flash is the
+        # dated 1214 build). The shared glm id carries [1m] — the context
+        # table keys the bare id and that id's verified window is 1M,
+        # whatever endpoint serves it.
         self.assertEqual(ids, {
             qwen_catalog_id("qwen3.8-max"), qwen_catalog_id("qwen3.8-flash"),
             qwen_catalog_id("glm-5.3"),
-            qwen_catalog_id("deepseek-v4.1-flash-1017"),
+            qwen_catalog_id("deepseek-v4.1-flash-1214"),
         })
         hidden = body["_vct_catalog_hidden"]
-        # The two older same-family siblings plus the three curated-hidden
+        # The two older same-family siblings plus the four curated-hidden
         # ids are withheld, namespaced and REPORTED — the filter narrows the
         # picker, never the router.
         for withheld in (
             qwen_catalog_id("qwen3.7-max"), qwen_catalog_id("qwen3.6-flash"),
             qwen_catalog_id("qwen3.7-plus"), qwen_catalog_id("deepseek-v4-pro"),
             qwen_catalog_id("deepseek-v4.1-flash"),
+            qwen_catalog_id("deepseek-v4.1-flash-1017"),
         ):
             self.assertIn(withheld, hidden)
         # The ten excluded ids (eight non-chat ids plus two un-offered dated builds) are in NEITHER list: exclusion is not

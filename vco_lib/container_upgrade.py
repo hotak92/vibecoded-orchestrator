@@ -492,14 +492,20 @@ class ContainerEngine:
         manual = _compose_env.manual_compose_command(argv, cwd=infra)
         if up.ok:
             return True, manual
-        tail = (up.first_stderr or up.stderr or "").strip().splitlines()[-1:]
-        return False, (tail[0][:300] if tail else "compose up failed") \
-            + f" ({manual})"
+        return False, compose_error_summary(up.first_stderr or up.stderr or "") + f" ({manual})"
 
     def write_image_override(self, image: str) -> Path:
         return write_image_override(image)
 
     # -- Weaviate over HTTP ---------------------------------------------
+    def ensure_image(self, image: str) -> tuple[bool, str]:
+        """The pinned image present locally (pulled, with the shipped
+        rate-limit mirror fallback) — BEFORE anything is stopped: a pull that
+        fails after the old container is gone costs a rollback for nothing."""
+        from vco_lib import compose_image_prepull as _prepull  # noqa: PLC0415
+
+        return _prepull.ensure_image(self.runtime, image, run=self.run, note=self.log)
+
     def wait_ready(self, url: str, timeout_s: float) -> bool:
         deadline = self.monotonic() + max(0.0, timeout_s)
         while True:
@@ -654,7 +660,72 @@ def _backup_kept_entry(name: str, move: ImageMove, backup: str, runtime: str,
     )
 
 
+def compose_error_summary(stderr: str) -> str:
+    """The FIRST error line of a failed compose run, plus its last line when
+    that differs. The last line alone hides the cause: a failed ``podman
+    create`` (an image pull refused, a port in use) is followed by
+    ``podman start`` saying only "no container with name or ID … found"."""
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    if not lines:
+        return "compose up failed"
+    first = next((ln for ln in lines if "error" in ln.lower()), lines[-1])
+    parts = [first[:300]] + ([lines[-1][:300]] if lines[-1] != first else [])
+    return " … ".join(parts)
+
+
 def protect_weaviate_move(
+    *,
+    root: Path,
+    runtime: str,
+    row: Any,
+    container: Any,
+    engine: Optional[ContainerEngine] = None,
+    environ: Optional[Mapping[str, str]] = None,
+    state_file: Optional[Path] = None,
+    now: Optional[Callable[[], float]] = None,
+    log: Optional[LogFn] = None,
+) -> MoveOutcome:
+    """THE protected Weaviate move, under the watchdog pause marker.
+
+    The move stops the container on purpose; a running hub's watchdog (and the
+    launcher's services watcher) would otherwise "heal" it within seconds, and
+    the copy would then run against a live Weaviate — the 2026-12-19 field
+    ``hand-to-vco`` run (the hub is up there; only ``install.py --update`` stops
+    it). The marker is held for the whole move and removed afterwards, unless
+    the user had already paused Weaviate themselves."""
+    from vco_lib import service_adoption as _sa  # noqa: PLC0415
+    from vco_lib import watchdog_pause as _pause  # noqa: PLC0415
+
+    def run() -> MoveOutcome:
+        return _protect_weaviate_move(root=root, runtime=runtime, row=row, container=container,
+                                      engine=engine, environ=environ, state_file=state_file,
+                                      now=now, log=log)
+
+    if image_move(container.image, _sa.pinned_image("weaviate", Path(root))) is None:
+        return run()
+    say = log or (lambda _line: None)
+    paused_before = _pause.is_service_paused("weaviate")
+    created = False
+    if not paused_before:
+        try:
+            _pause.create_pause_marker("weaviate")
+            created = True
+        except OSError as exc:  # the move still runs; the watchdog may then heal mid-copy
+            say(f"  [weaviate] WARNING: the watchdog pause marker could not be written ({exc}); "
+                "a running hub may restart Weaviate during the move, and the copy check then "
+                "rolls it back")
+    try:
+        return run()
+    finally:
+        if created:
+            try:
+                _pause.remove_pause_marker("weaviate")
+            except OSError as exc:  # never replace the move's own outcome
+                say(f"  [weaviate] WARNING: the watchdog pause marker could not be removed "
+                    f"({exc}); delete {_pause.pause_marker_path('weaviate')} by hand")
+
+
+def _protect_weaviate_move(
     *,
     root: Path,
     runtime: str,
@@ -690,6 +761,11 @@ def protect_weaviate_move(
     url = _se.render_url("weaviate", row)
     say = out.say
     say(f"  [weaviate] moving {name} from {move.live} to {move.pinned} (VCO's own container)")
+    ready, why_not = eng.ensure_image(move.pinned)
+    if not ready:
+        return _refuse(out, name, move, (
+            f"the image {move.pinned} is not available ({why_not[:300]}), so nothing was "
+            "stopped"), "python install.py --update")
 
     if not container.running:
         # Counts need the old version answering: start it BY NAME first.

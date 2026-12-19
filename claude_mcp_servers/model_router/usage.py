@@ -117,7 +117,7 @@ LEDGER_MAX_BYTES = 50 * 1024 * 1024
 #: ``tests/test_v0295_gateway_usage_ledger.py::test_the_row_size_constant_is_a_row_the_code_builds``,
 #: so a new field or a longer id fails there instead of drifting here. It is
 #: an UPPER BOUND, not one realistic request: the longest namespaced ``[1m]``
-#: vendor id (``claude-gw/qwen/deepseek-v4.1-flash-1017[1m]``) shares the row
+#: vendor id (``claude-gw/qwen/deepseek-v4.1-flash-1214[1m]``) shares the row
 #: with the first-party account fields (a 32-character account id, the longest
 #: fallback reason) and a compaction value at its 64-character cap; UUID
 #: session/agent/parent ids, 7-digit counts in all four token fields, an
