@@ -492,14 +492,20 @@ class ContainerEngine:
         manual = _compose_env.manual_compose_command(argv, cwd=infra)
         if up.ok:
             return True, manual
-        tail = (up.first_stderr or up.stderr or "").strip().splitlines()[-1:]
-        return False, (tail[0][:300] if tail else "compose up failed") \
-            + f" ({manual})"
+        return False, compose_error_summary(up.first_stderr or up.stderr or "") + f" ({manual})"
 
     def write_image_override(self, image: str) -> Path:
         return write_image_override(image)
 
     # -- Weaviate over HTTP ---------------------------------------------
+    def ensure_image(self, image: str) -> tuple[bool, str]:
+        """The pinned image present locally (pulled, with the shipped
+        rate-limit mirror fallback) — BEFORE anything is stopped: a pull that
+        fails after the old container is gone costs a rollback for nothing."""
+        from vco_lib import compose_image_prepull as _prepull  # noqa: PLC0415
+
+        return _prepull.ensure_image(self.runtime, image, run=self.run, note=self.log)
+
     def wait_ready(self, url: str, timeout_s: float) -> bool:
         deadline = self.monotonic() + max(0.0, timeout_s)
         while True:
@@ -654,6 +660,19 @@ def _backup_kept_entry(name: str, move: ImageMove, backup: str, runtime: str,
     )
 
 
+def compose_error_summary(stderr: str) -> str:
+    """The FIRST error line of a failed compose run, plus its last line when
+    that differs. The last line alone hides the cause: a failed ``podman
+    create`` (an image pull refused, a port in use) is followed by
+    ``podman start`` saying only "no container with name or ID … found"."""
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    if not lines:
+        return "compose up failed"
+    first = next((ln for ln in lines if "error" in ln.lower()), lines[-1])
+    parts = [first[:300]] + ([lines[-1][:300]] if lines[-1] != first else [])
+    return " … ".join(parts)
+
+
 def protect_weaviate_move(
     *,
     root: Path,
@@ -730,6 +749,11 @@ def _protect_weaviate_move(
     url = _se.render_url("weaviate", row)
     say = out.say
     say(f"  [weaviate] moving {name} from {move.live} to {move.pinned} (VCO's own container)")
+    ready, why_not = eng.ensure_image(move.pinned)
+    if not ready:
+        return _refuse(out, name, move, (
+            f"the image {move.pinned} is not available ({why_not[:300]}), so nothing was "
+            "stopped"), "python install.py --update")
 
     if not container.running:
         # Counts need the old version answering: start it BY NAME first.

@@ -84,6 +84,12 @@ class FakeEngine:
                 return None, f"the object count of class {name} could not be read"
         return dict(self.data), ""
 
+    def ensure_image(self, image):
+        self.calls.append("ensure_image")
+        if "ensure_image" in self.fail:
+            return False, "toomanyrequests: rate limit (and the mirror failed)"
+        return True, ""
+
     def stop(self, _name):
         self.calls.append("stop")
         if "stop" in self.fail:
@@ -278,7 +284,7 @@ def test_an_older_own_container_is_moved_in_the_protected_order(root, tmp_path):
     # counts BEFORE the stop; guard (raft snapshot) and the copy BEFORE the
     # old container is removed and the new version first starts.
     assert eng.calls == [
-        "counts", "stop", "guard", f"create_volume:{backup}", "measure", "copy",
+        "ensure_image", "counts", "stop", "guard", f"create_volume:{backup}", "measure", "copy",
         "remove_container", "compose_up:pinned", "wait_ready", "indexes", "counts"]
     assert eng.image == PINNED and eng.data == CLASSES
     assert eng.backups[backup] == CLASSES           # the copy is KEPT
@@ -328,7 +334,7 @@ def test_an_unreadable_count_refuses_before_anything_is_stopped(root, tmp_path):
     eng.unreadable = {"Alpha_CodeFunction"}
     out = _move(root, eng, tmp_path)
     assert out.status == cu.REFUSED and out.blocks_recreate
-    assert eng.calls == ["counts"] and eng.running and eng.image == OLD
+    assert eng.calls == ["ensure_image", "counts"] and eng.running and eng.image == OLD
     assert "Alpha_CodeFunction" in out.entries[0].detected
     assert _cids(out) == [cu.CID_REFUSED]
 
@@ -338,7 +344,7 @@ def test_a_refused_guard_starts_the_old_container_again_and_copies_nothing(root,
     eng.guard_ok = False
     out = _move(root, eng, tmp_path)
     assert out.status == cu.REFUSED and out.blocks_recreate
-    assert eng.calls == ["counts", "stop", "guard", "start"]
+    assert eng.calls == ["ensure_image", "counts", "stop", "guard", "start"]
     assert eng.running and eng.image == OLD and eng.exists and eng.backups == {}
 
 
@@ -381,7 +387,7 @@ def test_a_stopped_own_container_is_started_by_name_to_be_counted(root, tmp_path
     eng = FakeEngine()
     eng.running = False
     out = _move(root, eng, tmp_path, container=_container(state="exited"))
-    assert eng.calls[:3] == ["start", "wait_ready", "counts"] and out.status == cu.MOVED
+    assert eng.calls[:4] == ["ensure_image", "start", "wait_ready", "counts"] and out.status == cu.MOVED
 
 
 def test_a_stopped_container_that_does_not_come_up_is_left_alone(root, tmp_path):
@@ -389,7 +395,7 @@ def test_a_stopped_container_that_does_not_come_up_is_left_alone(root, tmp_path)
     eng.running = False
     eng.fail = {"start"}
     out = _move(root, eng, tmp_path, container=_container(state="exited"))
-    assert out.status == cu.REFUSED and eng.calls == ["start"]
+    assert out.status == cu.REFUSED and eng.calls == ["ensure_image", "start"]
 
 
 # ─── verify pass vs rollback ────────────────────────────────────────────
@@ -1476,3 +1482,30 @@ def test_a_refused_move_removes_its_own_marker(root, tmp_path, monkeypatch):
     eng.fail = {"measure"}
     assert _move(root, eng, tmp_path).status == cu.REFUSED
     assert wp.is_service_paused("weaviate") is False
+
+
+
+def test_an_unavailable_image_refuses_before_anything_is_stopped(root, tmp_path):
+    """2026-12-19 field run: the pull happened inside compose AFTER the old
+    container was removed; a rate limit then cost a rollback for nothing."""
+    eng = FakeEngine()
+    eng.fail = {"ensure_image"}
+    out = _move(root, eng, tmp_path)
+    assert out.status == cu.REFUSED and "is not available" in out.reason
+    assert "stop" not in eng.calls and "copy" not in eng.calls
+    assert eng.running and eng.image == OLD and eng.backups == {}
+
+
+def test_the_image_is_ensured_before_the_old_container_is_stopped(root, tmp_path):
+    eng = FakeEngine()
+    assert _move(root, eng, tmp_path).status == cu.MOVED
+    assert eng.calls.index("ensure_image") < eng.calls.index("stop")
+
+
+def test_a_compose_failure_names_its_first_error_not_only_the_last_line():
+    stderr = ("Trying to pull cr.weaviate.io/x:1\n"
+              "Error: initializing source: toomanyrequests: rate limit\n"
+              'Error: no container with name or ID "vco_weaviate" found: no such container\n')
+    text = cu.compose_error_summary(stderr)
+    assert "toomanyrequests" in text and "no container with name" in text
+    assert cu.compose_error_summary("") == "compose up failed"

@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving Weaviate to the version VCO ships (`hand-to-vco`, or the move an update makes) no longer has its copy
   spoiled by the hub's watchdog: the move pauses the watchdog for Weaviate while it holds the container stopped, so
   the watchdog no longer restarts it in the middle of the data copy (which made every such move roll back).
+- The Weaviate move now makes sure the new image is on the machine (with the rate-limit mirror fallback) before it stops
+  anything: a pull refused after the old container was removed used to cost a full rollback. When compose fails, the
+  message now names its first error instead of only podman's last line ("no container with name or ID … found").
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
