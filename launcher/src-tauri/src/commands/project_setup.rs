@@ -59,6 +59,17 @@ pub struct SetupSupersededEvent {
     pub project_id: String,
 }
 
+/// Tell the frontend an older failed setup of `project_id` was resolved
+/// (soft-fail: an emit error never fails the bundle update that caused it).
+pub fn emit_setup_superseded(app: &AppHandle, project_id: &str) {
+    let _ = app.emit(
+        SETUP_SUPERSEDED_EVENT,
+        SetupSupersededEvent {
+            project_id: project_id.to_string(),
+        },
+    );
+}
+
 /// Re-entrancy live-window: how long a `running` row is presumed alive
 /// before a fresh setup is allowed to supersede it. A setup task that
 /// genuinely runs longer than this on a huge project is NOT killed (no

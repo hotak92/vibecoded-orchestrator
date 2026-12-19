@@ -14,7 +14,6 @@ use crate::commands::installer::{detect_system, find_local_repo_root};
 use crate::commands::kg_summary;
 use crate::commands::kg_sync;
 use crate::commands::project_env_settings;
-use crate::commands::project_setup::{SetupSupersededEvent, SETUP_SUPERSEDED_EVENT};
 use crate::db::kg_summaries::status as kg_summary_status;
 use crate::db::kg_syncs::status as kg_sync_status;
 use crate::db::models::{ModuleInstallRow, ProjectHost, ProjectRow};
@@ -2312,12 +2311,7 @@ pub(crate) async fn run_install_bundle_update_with_root(
                     project_id
                 );
                 if let Some(app) = app {
-                    let _ = app.emit(
-                        SETUP_SUPERSEDED_EVENT,
-                        SetupSupersededEvent {
-                            project_id: project_id.to_string(),
-                        },
-                    );
+                    crate::commands::project_setup::emit_setup_superseded(app, project_id);
                 }
             }
             Ok(_) => {}
