@@ -91,6 +91,11 @@ class TestTriStateProbe:
              model_selection.KeyState.ABSENT),
             (secrets.KeyResult(problem="busy", transient=True),
              model_selection.KeyState.UNAVAILABLE),
+            # A hub that is not running never consulted the keychain: that says
+            # nothing about the key (an update stops the hub on purpose), so the
+            # rendered rows must keep the last-known set, not drop the vendor.
+            (secrets.KeyResult(problem="hub not running", hub_unreachable=True),
+             model_selection.KeyState.UNAVAILABLE),
         ]
         for result, expected in cases:
             monkeypatch.setattr(secrets, "VendorKeyResolver",
@@ -585,3 +590,54 @@ class TestRefreshEngine:
 
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+class TestHubStoppedForUpdate:
+    """An update stops vct-hub on purpose: its hub-down probes are quiet."""
+
+    def test_marker_round_trip(self, monkeypatch):
+        from vco_lib import update_gate
+
+        monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
+        assert update_gate.hub_stopped_for_update() is False
+        update_gate.mark_hub_stopped_for_update()
+        assert update_gate.hub_stopped_for_update() is True
+        update_gate.clear_hub_stopped_for_update()
+        assert update_gate.hub_stopped_for_update() is False
+
+    def test_install_marks_on_stop_and_clears_on_healthy_restart(self, monkeypatch, tmp_path):
+        import install
+        from vco_lib import update_gate
+
+        monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
+        monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+        monkeypatch.setattr(install, "_hub_pid_from_lockfile", lambda: None)
+        assert install._stop_running_vct_hub_for_update(None) is False
+        assert update_gate.hub_stopped_for_update() is True
+        monkeypatch.setattr(install, "_probe_vct_hub_health", lambda *a, **k: False)
+        assert install._wait_for_vct_hub_health(0.0) is False
+        assert update_gate.hub_stopped_for_update() is True  # still down: still expected
+        monkeypatch.setattr(install, "_probe_vct_hub_health", lambda *a, **k: True)
+        assert install._wait_for_vct_hub_health(1.0) is True
+        assert update_gate.hub_stopped_for_update() is False
+
+    @pytest.mark.parametrize("during_update", [True, False])
+    def test_rl_toggle_probe_warns_only_outside_an_update(self, monkeypatch, capsys, tmp_path,
+                                                         during_update):
+        from vco_lib import claude_md_sections, project_config, update_gate
+
+        monkeypatch.setattr("vco_lib.rl_scoring_lock.rl_scoring_lock_reason", lambda: None)
+
+        def _down(_folder):
+            raise RuntimeError("hub GET failed: connection refused")
+
+        monkeypatch.setattr(project_config, "resolve", _down)
+        monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
+        if during_update:
+            update_gate.mark_hub_stopped_for_update()
+        try:
+            assert claude_md_sections._rl_renders(tmp_path) is True  # still renders
+        finally:
+            update_gate.clear_hub_stopped_for_update()
+        err = capsys.readouterr().err
+        assert ("RL per-project toggle probe failed" in err) is (not during_update)

@@ -319,8 +319,11 @@ def _rl_renders(folder: Path) -> bool:
 
         cfg = project_config.resolve(folder)
     except Exception as exc:  # noqa: BLE001 — hub down / not registered
-        _warn(f"RL per-project toggle probe failed for {folder}: {exc} — "
-              "rendering the RL section")
+        from vco_lib.update_gate import hub_stopped_for_update
+
+        if not hub_stopped_for_update():  # an update stops the hub on purpose
+            _warn(f"RL per-project toggle probe failed for {folder}: {exc} — "
+                  "rendering the RL section")
         return True
     return getattr(cfg, "rl_reranker_enabled_for_project", False) is True
 

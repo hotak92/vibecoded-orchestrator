@@ -281,3 +281,31 @@ def exit_if_update_in_progress(
     except Exception:  # noqa: BLE001 — stderr write must never crash
         pass
     sys.exit(EXIT_UPDATE_IN_PROGRESS)
+
+
+# ─── the hub stopped on purpose by a running update ────────────────────────
+#
+# install.py --update stops vct-hub before step [5b] (and again at 8a') and
+# starts the new binary at 8c. In between, every hub-backed probe in this
+# process and its children (key resolution, the CLAUDE.md RL toggle) finds the
+# hub down — expected, not a fault. The env var travels to every child; the
+# warnings those probes print drop to quiet lines while it is set, so the
+# run's real error is not buried under them (2026-12-19 field update).
+
+#: Set in install.py's own environment while the update holds the hub stopped.
+HUB_STOPPED_ENV = "VCT_HUB_STOPPED_FOR_UPDATE"
+
+
+def mark_hub_stopped_for_update() -> None:
+    """install.py: the update is about to stop the hub (inherited by children)."""
+    os.environ[HUB_STOPPED_ENV] = "1"
+
+
+def clear_hub_stopped_for_update() -> None:
+    """install.py: the hub answered again after step 8c."""
+    os.environ.pop(HUB_STOPPED_ENV, None)
+
+
+def hub_stopped_for_update() -> bool:
+    """Is the hub down because the running update stopped it?"""
+    return os.environ.get(HUB_STOPPED_ENV) == "1"

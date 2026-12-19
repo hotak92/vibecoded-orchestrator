@@ -641,10 +641,13 @@ def _slot_add_refusal(
         return SlotAddUnsupported(
             f"Weaviate {version} cannot add the named vector(s) "
             f"{', '.join(names)} to the existing collection {collection!r} "
-            f"(HTTP {status}). Update Weaviate to the version VCO ships (run "
-            "the VCO update, which moves VCO's own container to the pinned "
-            "image), then run this again. Nothing was dropped and nothing was "
-            "changed.")
+            f"(HTTP {status}). Update Weaviate to the version VCO ships, then "
+            "run this again: a Weaviate VCO runs is moved to the pinned image by "
+            "the VCO update; one VCO adopted (your own, or one started outside "
+            "VCO's compose) is never moved by it — hand it to VCO with `python "
+            "-m vco_lib.service_endpoints hand-to-vco --service weaviate` (same "
+            "protected move: copy, verify, rollback) or update it yourself. "
+            "Nothing was dropped and nothing was changed.")
     return SlotAddUnsupported(
         f"Weaviate{' ' + version if version else ''} refused to add the named "
         f"vector(s) {', '.join(names)} to {collection!r}: HTTP {status} "

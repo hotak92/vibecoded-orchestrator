@@ -18305,9 +18305,11 @@ def _wait_for_vct_hub_health(deadline_seconds: float = 10.0) -> bool:
     might collide with podman socket warmup on a freshly-rebooted
     machine. Steady-state response is sub-second.
     """
+    from vco_lib.update_gate import clear_hub_stopped_for_update
     end = time.time() + deadline_seconds
     while time.time() < end:
         if _probe_vct_hub_health():
+            clear_hub_stopped_for_update()  # the update's hub outage is over
             return True
         time.sleep(0.25)
     return False
@@ -18396,8 +18398,9 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
     from vco_lib.paths import vct_root_dir
+    from vco_lib.update_gate import mark_hub_stopped_for_update
     pid_file = vct_root_dir() / "hub.pid"
-
+    mark_hub_stopped_for_update()  # every hub probe until 8c is an expected outage
     pid = _hub_pid_from_lockfile()
     if pid is None:
         # Missing or malformed lockfile. Remove a malformed file so the

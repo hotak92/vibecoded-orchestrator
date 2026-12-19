@@ -441,7 +441,11 @@ _MAIN_SPAN_MAX = 1426
 # one "TTY asks; --yes/--quiet/no TTY is not consent" rule), which paid for the
 # one-line step [2c] call (`vco_lib.local_model_server.native.install_step`)
 # and its import; main()'s span is unchanged (the step 2b comment moved inline).
-_TOTAL_LINES_MAX = 21552
+# v0.2.111 post-release (field update 2026-12-19) — re-pinned UP 21552 -> 21555
+# (measured with `wc -l`): the hub stop for an update marks the expected outage
+# and step 8c's health poll clears it (vco_lib.update_gate, two imports + two
+# calls) so hub-down probes stop burying the run's real error.
+_TOTAL_LINES_MAX = 21555
 
 
 def _measure() -> tuple:
