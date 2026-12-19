@@ -519,6 +519,7 @@ def plan_body_template_recreate(
     services: Sequence[str],
     write_env,
     log_event=None,
+    drifted: Optional[bool] = None,
 ) -> tuple:
     """v0.2.103 R42-L1: converge an existing ``ollama``-backend code_embed onto
     the body template this checkout resolves. Returns the services to add to
@@ -540,10 +541,15 @@ def plan_body_template_recreate(
     its ``.env`` is refreshed (coordinator ruling, R42 fix round).
     The caller runs this BEFORE its recreate / data-identity guards, so a
     container another compose identity created is still never recreated.
+    *drifted*: the answer measured before an earlier ``.env`` write in the same
+    run converged the file (:func:`vco_lib.local_models_switch.prepare_models_mount`);
+    ``None`` measures it here.
     """
     from vco_lib.compose_env import code_embed_body_template_drifted  # noqa: PLC0415
 
-    if not code_embed_body_template_drifted(Path(infra_dir), embed_config):
+    if drifted is None:
+        drifted = code_embed_body_template_drifted(Path(infra_dir), embed_config)
+    if not drifted:
         return ()
     write_env(embed_config)
     if force_separate or not rebuild.owned or not url or COMPOSE_SERVICE in services:

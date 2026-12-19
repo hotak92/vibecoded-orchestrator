@@ -285,7 +285,9 @@ def vendor_key_state_probe() -> KeyStateProbe:
     Maps the resolver's :class:`~model_router.secrets.KeyResult` onto
     :class:`KeyState`: a resolved key → ``PRESENT``; the resolver's
     ``transient`` flag (the store could not be asked — keychain busy,
-    hub timing out) → ``UNAVAILABLE``; anything else → ``ABSENT``.
+    hub timing out) or ``hub_unreachable`` (the hub is not running, so the
+    keychain was never consulted) → ``UNAVAILABLE``; anything else →
+    ``ABSENT``.
 
     ``VendorKeyResolver.resolve`` never raises for an unreachable store — it
     returns a :class:`~model_router.secrets.KeyResult` whose ``key`` is
@@ -312,7 +314,10 @@ def vendor_key_state_probe() -> KeyStateProbe:
         result = resolver.resolve(VENDORS[vendor_id])
         if result.key:
             return KeyState.PRESENT
-        if result.transient:
+        # A busy store (transient) and a hub that is not running (the keychain
+        # was never consulted — an update stops it on purpose) both say nothing
+        # about the key: the rendered rows keep the last-known set.
+        if result.transient or getattr(result, "hub_unreachable", False):
             return KeyState.UNAVAILABLE
         return KeyState.ABSENT
 

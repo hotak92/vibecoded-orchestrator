@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The Ollama-to-llama.cpp switch no longer always rolls back because its knowledge-graph check misreads the search
+  output: the verifier now asks for the output mode whose header carries the result count.
+- An update from v0.2.110 no longer stops at step 7 with "Load-bearing embedding model(s) missing": the Ollama
+  container switch now runs after the model folder is configured, so its embedding files can be placed before the old
+  container is stopped.
+- An update no longer drops the GLM / Qwen / DeepSeek rows from the rendered model guidance: while the update has
+  vct-hub stopped, a vendor key that could not be looked up is "unknown", not "missing", so the last-known rows stay.
+  The hub-down notices an update prints for its own stopped hub are now quiet lines, so a failing step's real error is
+  no longer buried under them.
+- When an older Weaviate cannot add a named vector, the message now also covers a Weaviate VCO adopted (the update
+  never moves it): hand it to VCO with `python -m vco_lib.service_endpoints hand-to-vco --service weaviate`, or update
+  it yourself.
+- Moving Weaviate to the version VCO ships (`hand-to-vco`, or the move an update makes) no longer has its copy
+  spoiled by the hub's watchdog: the move pauses the watchdog for Weaviate while it holds the container stopped, so
+  the watchdog no longer restarts it in the middle of the data copy (which made every such move roll back).
+- The Weaviate move now makes sure the new image is on the machine (with the rate-limit mirror fallback) before it stops
+  anything: a pull refused after the old container was removed used to cost a full rollback. When compose fails, the
+  message now names its first error instead of only podman's last line ("no container with name or ID … found").
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.

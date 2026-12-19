@@ -504,8 +504,16 @@ def scrub_install_relaunch_env(env):
 
 
 def detached_child_env() -> dict:
-    """``os.environ`` without the relaunch record — the env of a long-lived child."""
-    return scrub_install_relaunch_env(os.environ.copy())
+    """``os.environ`` without the relaunch record — the env of a long-lived child.
+
+    Also without the update's hub-outage marker (``vco_lib.update_gate``): it
+    describes THIS run's deliberate hub stop, and a child that outlives the run
+    (the hub itself, the launcher) must report a later hub outage as real."""
+    from vco_lib.update_gate import HUB_STOPPED_ENV  # noqa: PLC0415
+
+    env = scrub_install_relaunch_env(os.environ.copy())
+    env.pop(HUB_STOPPED_ENV, None)
+    return env
 
 
 def is_running_inside_venv(venv_python, prefix: Optional[str] = None) -> bool:

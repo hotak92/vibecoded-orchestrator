@@ -166,6 +166,7 @@ from vco_lib import gateway_boot_render as _gateway_boot_render  # noqa: E402
 from vco_lib import containers as _containers  # noqa: E402
 from vco_lib import compose_provider as _compose_provider, compose_prereq as _compose_prereq  # noqa: E402
 from vco_lib import install_services_up as _isu  # noqa: E402
+from vco_lib import update_gate as _update_gate  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
 from vco_lib import install_services_guard as _svc_guard  # noqa: E402
 from vco_lib import install_prompts as _install_prompts  # noqa: E402
@@ -6035,12 +6036,7 @@ def main() -> int:
     # On a first-ever install the log dir doesn't exist yet (Step 8 creates
     # it) so this is a no-op until later — fine: 1/10 is also re-emitted
     # as part of _check_python_version().
-    _log_install_event(
-        "session", "start",
-        f"install.py {mode} mode",
-        data={"mode": mode, "resume_enabled": _RESUME_ENABLED,
-              "argv": _install_companions.redact_secret_argv(sys.argv[1:])},
-    )
+    _begin_install_session(mode, args)
 
     # Step 1: Check Python (resume: skipped only when the SAME interpreter passed it)
     if not _resume_verified("1/10", "Python + prerequisites", _install_resume.python_verifier()):
@@ -6164,7 +6160,7 @@ def main() -> int:
         # launcher.db (vco_lib.service_reconcile). VCO's own services are
         # started/recreated; an adopted Weaviate/Ollama is never touched; a
         # third-party Weaviate is never written into without consent.
-        decisions = _reconcile_service_endpoints(args, sysinfo, _deferral_report)
+        decisions = _reconcile_service_endpoints(args, sysinfo, _deferral_report, embed_config=embed_config)
         if decisions is None:
             return 1
 
@@ -6661,21 +6657,7 @@ def main() -> int:
               "or when the first Claude Code session starts in any "
               "installed project (via session-start-ensure-hub hook).")
     elif not getattr(args, "skip_mcp_registration", False):
-        try:
-            _deploy_and_start_vct_hub(
-                PROJECT_ROOT,
-                deferral_report=_deferral_report,
-                # v0.2.69 hub-staleness home #2: on a manual --update the
-                # GUI did not stop the hub first, so stop the running hub
-                # before the binary swap. A fresh install has no prior
-                # hub to swap → leave the idempotent start untouched.
-                stop_running_first=bool(getattr(args, "update", False)),
-            )
-        except Exception as exc:  # noqa: BLE001 — soft-fail by design
-            _log_install_event(
-                "deploy_vct_hub", "error",
-                f"unexpected exception: {exc}",
-            )
+        _start_hub_step(args, _deferral_report)
 
     if _schema_migrations_owed:  # v0.2.110 P4: after the hub created/migrated launcher.db
         _run_schema_migration_scripts(_deferral_report)
@@ -11277,7 +11259,7 @@ _STEP5_DECISION: dict = {
 
 
 def _reconcile_service_endpoints(
-    args: argparse.Namespace, sysinfo: "SystemInfo", deferral_report, *, runtime: "str | None" = "auto",
+    args: argparse.Namespace, sysinfo: "SystemInfo", deferral_report, *, runtime: "str | None" = "auto", embed_config: dict | None = None,
 ) -> "dict | None":
     """Step [5b]: record where Weaviate / the local model server / code-embed are reached.
 
@@ -11334,6 +11316,7 @@ def _reconcile_service_endpoints(
     if result.migrate_code_embed and rt:
         _migrate_code_embed_with_cache(result.rows["code_embed"], rt, deferral_report)
     if rt and update and not result.pinned:  # step [5d/10] (v0.2.111 P7); pins: no row to write
+        _SERVICE_ENDPOINTS["pre5d_body_drift"] = _lms.prepare_models_mount(PROJECT_ROOT / "infrastructure", embed_config, _write_infrastructure_env)
         _lms.install_step(PROJECT_ROOT, runtime=rt, compose_argv=lambda: _get_compose_command(rt), rows=_SERVICE_ENDPOINTS["rows"],
                           report=deferral_report, log_event=_log_install_event, resumed=lambda v: _resume_verified(
                               _lms.STEP, "Ollama-era switch", v), python=sys.executable, env=_subprocess_env_with_embedding(),
@@ -11745,7 +11728,7 @@ def _start_services(
     # v0.2.108: a recreate the rebuild already asked for does not absorb it — it becomes a CONFIG
     # recreate too, so a rebuild later refused for disk space still recreates (on the current image).
     _cei.fold_config_recreate(_cei.plan_body_template_recreate(
-        _rebuild, force_separate=force_separate, url=detected.get("code_embed_url"), infra_dir=infra_dir,
+        _rebuild, force_separate=force_separate, url=detected.get("code_embed_url"), infra_dir=infra_dir, drifted=_SERVICE_ENDPOINTS.get("pre5d_body_drift"),
         embed_config=embed_config,
         services=services_to_start + [s for s in services_to_recreate if s not in recreate_for_rebuild],
         write_env=_write_infrastructure_env, log_event=_log_install_event),
@@ -11765,7 +11748,7 @@ def _start_services(
     _refused = _di.guard_compose_set(
         services_to_start + services_to_recreate, runtime=sysinfo.container_cmd, infra_dir=infra_dir,
         compose_argv=lambda: _get_compose_command(sysinfo.container_cmd), compose_file=compose_file,
-        rows=_SERVICE_ENDPOINTS["rows"], deferral_report=deferral_report, log_event=_log_install_event)
+        rows=_SERVICE_ENDPOINTS["rows"], deferral_report=deferral_report, log_event=_log_install_event, during_update=getattr(args, "update", False) is True)
     services_to_start, services_to_recreate, recreate_for_rebuild, build_services = (
         [s for s in lst if s not in _refused]
         for lst in (services_to_start, services_to_recreate, recreate_for_rebuild, build_services))
@@ -18295,6 +18278,25 @@ def _probe_vct_hub_health(timeout: float = 0.5) -> bool:
     return probe_hub_health(timeout=timeout)
 
 
+def _begin_install_session(mode: str, args: argparse.Namespace) -> None:
+    """Log the session start and mark an update's own hub outage (vco_lib.update_gate)."""
+    _log_install_event("session", "start", f"install.py {mode} mode", data={
+        "mode": mode, "resume_enabled": _RESUME_ENABLED,
+        "argv": _install_companions.redact_secret_argv(sys.argv[1:])})
+    _update_gate.mark_if_update_restarts_hub(args)
+
+
+def _start_hub_step(args: argparse.Namespace, deferral_report) -> None:
+    """Step 8 (soft-fail); the update's hub-outage marker is cleared whatever happens."""
+    try:  # a manual --update stops the running hub before the binary swap (v0.2.69)
+        _deploy_and_start_vct_hub(PROJECT_ROOT, deferral_report=deferral_report,
+                                  stop_running_first=bool(getattr(args, "update", False)))
+    except Exception as exc:  # noqa: BLE001 — soft-fail by design
+        _log_install_event("deploy_vct_hub", "error", f"unexpected exception: {exc}")
+    finally:  # from here on a hub outage is real, never the update's own
+        _update_gate.clear_hub_stopped_for_update()
+
+
 def _wait_for_vct_hub_health(deadline_seconds: float = 10.0) -> bool:
     """Poll :func:`_probe_vct_hub_health` until it returns True or
     ``deadline_seconds`` elapses. Returns True on success, False on
@@ -18307,6 +18309,7 @@ def _wait_for_vct_hub_health(deadline_seconds: float = 10.0) -> bool:
     end = time.time() + deadline_seconds
     while time.time() < end:
         if _probe_vct_hub_health():
+            _update_gate.clear_hub_stopped_for_update()  # the update's hub outage is over
             return True
         time.sleep(0.25)
     return False
