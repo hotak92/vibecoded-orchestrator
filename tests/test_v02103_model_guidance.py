@@ -605,21 +605,51 @@ class TestHubStoppedForUpdate:
         update_gate.clear_hub_stopped_for_update()
         assert update_gate.hub_stopped_for_update() is False
 
-    def test_install_marks_on_stop_and_clears_on_healthy_restart(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("flags, marked", [
+        ({"update": True}, True),
+        ({"update": True, "no_hub": True}, False),
+        ({"update": True, "skip_mcp_registration": True}, False),
+        ({"update": False}, False),
+    ])
+    def test_the_run_start_marks_only_an_update_that_restarts_the_hub(self, monkeypatch, flags,
+                                                                      marked):
+        import argparse
+
         import install
         from vco_lib import update_gate
 
         monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
-        monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
-        monkeypatch.setattr(install, "_hub_pid_from_lockfile", lambda: None)
-        assert install._stop_running_vct_hub_for_update(None) is False
-        assert update_gate.hub_stopped_for_update() is True
-        monkeypatch.setattr(install, "_probe_vct_hub_health", lambda *a, **k: False)
-        assert install._wait_for_vct_hub_health(0.0) is False
-        assert update_gate.hub_stopped_for_update() is True  # still down: still expected
-        monkeypatch.setattr(install, "_probe_vct_hub_health", lambda *a, **k: True)
-        assert install._wait_for_vct_hub_health(1.0) is True
+        monkeypatch.setattr(install, "_log_install_event", lambda *a, **k: None)
+        args = argparse.Namespace(**{"update": False, "no_hub": False,
+                                     "skip_mcp_registration": False, **flags})
+        try:
+            install._begin_install_session("update", args)
+            assert update_gate.hub_stopped_for_update() is marked
+        finally:
+            update_gate.clear_hub_stopped_for_update()
+
+    @pytest.mark.parametrize("outcome", ["ok", "raises"])
+    def test_step_8_clears_the_marker_whatever_happens(self, monkeypatch, outcome):
+        import argparse
+
+        import install
+        from vco_lib import update_gate
+
+        def deploy(*_a, **_k):
+            if outcome == "raises":
+                raise RuntimeError("no hub binary")
+
+        monkeypatch.setattr(install, "_deploy_and_start_vct_hub", deploy)
+        monkeypatch.setattr(install, "_log_install_event", lambda *a, **k: None)
+        update_gate.mark_hub_stopped_for_update()
+        install._start_hub_step(argparse.Namespace(update=True), None)
         assert update_gate.hub_stopped_for_update() is False
+
+    def test_a_detached_child_never_inherits_the_marker(self, monkeypatch):
+        from vco_lib import install_companions, update_gate
+
+        monkeypatch.setenv(update_gate.HUB_STOPPED_ENV, "1")
+        assert update_gate.HUB_STOPPED_ENV not in install_companions.detached_child_env()
 
     @pytest.mark.parametrize("during_update", [True, False])
     def test_rl_toggle_probe_warns_only_outside_an_update(self, monkeypatch, capsys, tmp_path,

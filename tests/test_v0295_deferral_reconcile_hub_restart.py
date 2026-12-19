@@ -382,11 +382,13 @@ class InstallOrderingTests(unittest.TestCase):
                 lines.setdefault(node.func.id, []).append(node.lineno)
         self.assertIn("_post_install_probe_phase", lines,
                       "main() must still call the re-probe/doctor phase")
-        self.assertIn("_deploy_and_start_vct_hub", lines,
+        # Step 8 is _start_hub_step (it wraps _deploy_and_start_vct_hub and
+        # clears the update's hub-outage marker, 2026-12-19).
+        self.assertIn("_start_hub_step", lines,
                       "main() must still start the hub")
         self.assertGreater(
             min(lines["_post_install_probe_phase"]),
-            max(lines["_deploy_and_start_vct_hub"]),
+            max(lines["_start_hub_step"]),
             "the re-probe pass that can clear hub_restart_failed_after_abort "
             "must run AFTER the hub restart step of the same run — before it, "
             "the F1 branch could never see the hub it had just restarted",

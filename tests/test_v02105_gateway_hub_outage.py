@@ -401,9 +401,6 @@ class ResolverClassificationTests(unittest.TestCase):
                 self.assertNotIsInstance(err, self.PC.HubNotRunning)
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
 class HubStoppedByAnUpdateIsQuietTests(unittest.TestCase):
     """An update stops vct-hub on purpose: the hub-down line drops to INFO,
     so it no longer buries the run's real error in its stderr tail."""
@@ -447,3 +444,7 @@ class HubStoppedByAnUpdateIsQuietTests(unittest.TestCase):
         import logging
 
         self.assertEqual(self._levels(False), [logging.WARNING])
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

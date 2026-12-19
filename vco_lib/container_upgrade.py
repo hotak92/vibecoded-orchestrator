@@ -703,14 +703,26 @@ def protect_weaviate_move(
 
     if image_move(container.image, _sa.pinned_image("weaviate", Path(root))) is None:
         return run()
+    say = log or (lambda _line: None)
     paused_before = _pause.is_service_paused("weaviate")
+    created = False
     if not paused_before:
-        _pause.create_pause_marker("weaviate")
+        try:
+            _pause.create_pause_marker("weaviate")
+            created = True
+        except OSError as exc:  # the move still runs; the watchdog may then heal mid-copy
+            say(f"  [weaviate] WARNING: the watchdog pause marker could not be written ({exc}); "
+                "a running hub may restart Weaviate during the move, and the copy check then "
+                "rolls it back")
     try:
         return run()
     finally:
-        if not paused_before:
-            _pause.remove_pause_marker("weaviate")
+        if created:
+            try:
+                _pause.remove_pause_marker("weaviate")
+            except OSError as exc:  # never replace the move's own outcome
+                say(f"  [weaviate] WARNING: the watchdog pause marker could not be removed "
+                    f"({exc}); delete {_pause.pause_marker_path('weaviate')} by hand")
 
 
 def _protect_weaviate_move(

@@ -145,8 +145,9 @@ def held_reason(ref: str, *, during_update: bool = False) -> str:
         # for a container 5d never acts on.
         if ref == OLD_CONTAINER:
             return (f"the Ollama-era container '{ref}' still holds the data location: the switch "
-                    "to the local model server (step 5d) did not replace it, so step 5 cannot "
-                    "compose its replacement — the reason is on step 5d's line above")
+                    "to the local model server (step 5d) did not replace it in this run, so "
+                    "step 5 cannot compose its replacement; the local_models_migration_incomplete "
+                    "entry in UPDATE_DEFERRED.md says why when step 5d ran")
         return (f"the container '{ref}' (a name Ollama-era installs used) holds the data location; "
                 "VCO never stops a container under that name, which may be your own — stop or "
                 "remove it yourself")

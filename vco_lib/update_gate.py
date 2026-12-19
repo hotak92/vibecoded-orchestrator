@@ -50,7 +50,7 @@ import sys
 from pathlib import Path
 
 from vco_lib.atomic import atomic_write_json
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from vco_lib.paths import vct_root_dir
 
@@ -294,6 +294,16 @@ def exit_if_update_in_progress(
 
 #: Set in install.py's own environment while the update holds the hub stopped.
 HUB_STOPPED_ENV = "VCT_HUB_STOPPED_FOR_UPDATE"
+
+
+def mark_if_update_restarts_hub(args: Any) -> None:
+    """install.py's run start: an update that restarts the hub itself (step
+    8c; not ``--no-hub`` / ``--skip-mcp-registration``) holds it stopped from
+    the very start — the GUI stops the hub BEFORE install.py runs, so step 4c's
+    render already meets the outage."""
+    if getattr(args, "update", False) and not (
+            getattr(args, "no_hub", False) or getattr(args, "skip_mcp_registration", False)):
+        mark_hub_stopped_for_update()
 
 
 def mark_hub_stopped_for_update() -> None:

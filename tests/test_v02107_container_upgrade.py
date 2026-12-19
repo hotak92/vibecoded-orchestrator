@@ -1509,3 +1509,40 @@ def test_a_compose_failure_names_its_first_error_not_only_the_last_line():
     text = cu.compose_error_summary(stderr)
     assert "toomanyrequests" in text and "no container with name" in text
     assert cu.compose_error_summary("") == "compose up failed"
+
+
+def test_a_marker_that_cannot_be_written_never_blocks_or_replaces_the_move(
+        root, tmp_path, monkeypatch):
+    from vco_lib import watchdog_pause as wp
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+
+    def refuse(_service, *_a, **_k):
+        raise OSError("read-only state dir")
+
+    monkeypatch.setattr(wp, "create_pause_marker", refuse)
+    lines: list[str] = []
+    out = cu.protect_weaviate_move(
+        root=root, runtime="podman", row=ROW, container=_container(), engine=FakeEngine(),
+        environ={}, state_file=tmp_path / "state" / "container-upgrade.json",
+        now=lambda: 1_800_000_000.0, log=lines.append)
+    assert out.status == cu.MOVED
+    assert any("pause marker could not be written" in ln for ln in lines)
+
+
+def test_a_marker_that_cannot_be_removed_keeps_the_moves_outcome(root, tmp_path, monkeypatch):
+    from vco_lib import watchdog_pause as wp
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+
+    def refuse(_service, *_a, **_k):
+        raise OSError("busy")
+
+    monkeypatch.setattr(wp, "remove_pause_marker", refuse)
+    lines: list[str] = []
+    out = cu.protect_weaviate_move(
+        root=root, runtime="podman", row=ROW, container=_container(), engine=FakeEngine(),
+        environ={}, state_file=tmp_path / "state" / "container-upgrade.json",
+        now=lambda: 1_800_000_000.0, log=lines.append)
+    assert out.status == cu.MOVED
+    assert any("could not be removed" in ln for ln in lines)

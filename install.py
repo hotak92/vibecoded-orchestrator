@@ -166,6 +166,7 @@ from vco_lib import gateway_boot_render as _gateway_boot_render  # noqa: E402
 from vco_lib import containers as _containers  # noqa: E402
 from vco_lib import compose_provider as _compose_provider, compose_prereq as _compose_prereq  # noqa: E402
 from vco_lib import install_services_up as _isu  # noqa: E402
+from vco_lib import update_gate as _update_gate  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
 from vco_lib import install_services_guard as _svc_guard  # noqa: E402
 from vco_lib import install_prompts as _install_prompts  # noqa: E402
@@ -6035,12 +6036,7 @@ def main() -> int:
     # On a first-ever install the log dir doesn't exist yet (Step 8 creates
     # it) so this is a no-op until later — fine: 1/10 is also re-emitted
     # as part of _check_python_version().
-    _log_install_event(
-        "session", "start",
-        f"install.py {mode} mode",
-        data={"mode": mode, "resume_enabled": _RESUME_ENABLED,
-              "argv": _install_companions.redact_secret_argv(sys.argv[1:])},
-    )
+    _begin_install_session(mode, args)
 
     # Step 1: Check Python (resume: skipped only when the SAME interpreter passed it)
     if not _resume_verified("1/10", "Python + prerequisites", _install_resume.python_verifier()):
@@ -6661,21 +6657,7 @@ def main() -> int:
               "or when the first Claude Code session starts in any "
               "installed project (via session-start-ensure-hub hook).")
     elif not getattr(args, "skip_mcp_registration", False):
-        try:
-            _deploy_and_start_vct_hub(
-                PROJECT_ROOT,
-                deferral_report=_deferral_report,
-                # v0.2.69 hub-staleness home #2: on a manual --update the
-                # GUI did not stop the hub first, so stop the running hub
-                # before the binary swap. A fresh install has no prior
-                # hub to swap → leave the idempotent start untouched.
-                stop_running_first=bool(getattr(args, "update", False)),
-            )
-        except Exception as exc:  # noqa: BLE001 — soft-fail by design
-            _log_install_event(
-                "deploy_vct_hub", "error",
-                f"unexpected exception: {exc}",
-            )
+        _start_hub_step(args, _deferral_report)
 
     if _schema_migrations_owed:  # v0.2.110 P4: after the hub created/migrated launcher.db
         _run_schema_migration_scripts(_deferral_report)
@@ -18296,6 +18278,25 @@ def _probe_vct_hub_health(timeout: float = 0.5) -> bool:
     return probe_hub_health(timeout=timeout)
 
 
+def _begin_install_session(mode: str, args: argparse.Namespace) -> None:
+    """Log the session start and mark an update's own hub outage (vco_lib.update_gate)."""
+    _log_install_event("session", "start", f"install.py {mode} mode", data={
+        "mode": mode, "resume_enabled": _RESUME_ENABLED,
+        "argv": _install_companions.redact_secret_argv(sys.argv[1:])})
+    _update_gate.mark_if_update_restarts_hub(args)
+
+
+def _start_hub_step(args: argparse.Namespace, deferral_report) -> None:
+    """Step 8 (soft-fail); the update's hub-outage marker is cleared whatever happens."""
+    try:  # a manual --update stops the running hub before the binary swap (v0.2.69)
+        _deploy_and_start_vct_hub(PROJECT_ROOT, deferral_report=deferral_report,
+                                  stop_running_first=bool(getattr(args, "update", False)))
+    except Exception as exc:  # noqa: BLE001 — soft-fail by design
+        _log_install_event("deploy_vct_hub", "error", f"unexpected exception: {exc}")
+    finally:  # from here on a hub outage is real, never the update's own
+        _update_gate.clear_hub_stopped_for_update()
+
+
 def _wait_for_vct_hub_health(deadline_seconds: float = 10.0) -> bool:
     """Poll :func:`_probe_vct_hub_health` until it returns True or
     ``deadline_seconds`` elapses. Returns True on success, False on
@@ -18305,11 +18306,10 @@ def _wait_for_vct_hub_health(deadline_seconds: float = 10.0) -> bool:
     might collide with podman socket warmup on a freshly-rebooted
     machine. Steady-state response is sub-second.
     """
-    from vco_lib.update_gate import clear_hub_stopped_for_update
     end = time.time() + deadline_seconds
     while time.time() < end:
         if _probe_vct_hub_health():
-            clear_hub_stopped_for_update()  # the update's hub outage is over
+            _update_gate.clear_hub_stopped_for_update()  # the update's hub outage is over
             return True
         time.sleep(0.25)
     return False
@@ -18398,9 +18398,8 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
     from vco_lib.paths import vct_root_dir
-    from vco_lib.update_gate import mark_hub_stopped_for_update
     pid_file = vct_root_dir() / "hub.pid"
-    mark_hub_stopped_for_update()  # every hub probe until 8c is an expected outage
+
     pid = _hub_pid_from_lockfile()
     if pid is None:
         # Missing or malformed lockfile. Remove a malformed file so the
