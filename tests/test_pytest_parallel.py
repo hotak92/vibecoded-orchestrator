@@ -56,3 +56,34 @@ def test_shard_selector_does_not_leak_into_nested_pytest(monkeypatch) -> None:
     monkeypatch.setenv("VCO_TEST_SHARD", "0/4")
     assert "VCO_TEST_SHARD" not in child_env()
     assert child_env(VCO_TEST_SHARD="1/4")["VCO_TEST_SHARD"] == "1/4"
+
+
+def _ci_jobs() -> dict:
+    import yaml
+
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+
+
+def test_the_parallel_shards_are_the_pytest_gate() -> None:
+    jobs = _ci_jobs()
+    shards = jobs["python-shards"]
+    assert "continue-on-error" not in shards, "a shard failure must fail CI"
+    assert shards["strategy"]["matrix"]["shard"] == [0, 1, 2, 3]
+    assert shards["strategy"]["fail-fast"] is False
+    assert shards["env"]["VCO_TEST_SHARD"] == "${{ matrix.shard }}/4"
+    run = [s["run"] for s in shards["steps"] if s.get("name") == "pytest"]
+    assert run == ["pytest tests/ -q -n auto --dist loadfile --durations=50"]
+    # One pytest job runs the suite: no serial copy beside the shards.
+    pytest_jobs = [k for k, j in jobs.items()
+                   if any("pytest tests/" in str(s.get("run", "")) for s in j.get("steps", []))]
+    assert pytest_jobs == ["python-shards"]
+
+
+def test_the_required_pytest_check_fails_when_any_shard_fails() -> None:
+    gate = _ci_jobs()["python"]
+    assert gate["name"] == "Python (pytest)"  # the name the main-branch ruleset requires
+    assert gate["needs"] == "python-shards"
+    # Without it a failed shard SKIPS the gate, and a skipped required check counts as passing.
+    assert gate["if"] == "${{ !cancelled() }}"
+    script = gate["steps"][0]["run"]
+    assert 'test "${{ needs.python-shards.result }}" = "success"' in script
