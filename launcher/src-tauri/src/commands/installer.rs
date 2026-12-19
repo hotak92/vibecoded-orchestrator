@@ -10047,6 +10047,41 @@ MemAvailable:   23456789 kB
     }
 
     #[test]
+    fn test_inspect_orchestrator_at_module_repo_is_not_a_clone() {
+        // A paid/independent module's own repo carries a `vct-module.json`
+        // too (id = the module's id). It is a project folder the user may
+        // register, not an orchestrator clone: Add Project must accept it.
+        let p = tmp();
+        fs::write(
+            p.join("vct-module.json"),
+            r#"{"id":"vct-coordination","version":"3.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(p.join("CLAUDE.md"), "# module repo\n").unwrap();
+        let s = inspect_orchestrator_at(p.to_string_lossy().to_string());
+        assert!(
+            !s.installed,
+            "a module repo must not read as an orchestrator clone"
+        );
+        assert!(s.config_health.is_empty());
+        fs::remove_dir_all(&p).ok();
+    }
+
+    #[test]
+    fn test_inspect_orchestrator_at_orchestrator_id_is_a_clone() {
+        let p = tmp();
+        fs::write(
+            p.join("vct-module.json"),
+            r#"{"id":"orchestrator","version":"0.0.1"}"#,
+        )
+        .unwrap();
+        let s = inspect_orchestrator_at(p.to_string_lossy().to_string());
+        assert!(s.installed);
+        assert_eq!(s.version_status, "outdated");
+        fs::remove_dir_all(&p).ok();
+    }
+
+    #[test]
     fn test_inspect_orchestrator_at_corrupt_settings() {
         let p = tmp();
         // vct-module.json is the canonical VCO-clone marker (gates `installed`

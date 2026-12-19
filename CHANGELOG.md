@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
+  when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
   a failure newer than the update, and a setup still running keep their Retry or progress as before.
 - The Ollama-to-llama.cpp switch no longer always rolls back because its knowledge-graph check misreads the search

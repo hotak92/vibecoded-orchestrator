@@ -414,14 +414,16 @@
     }
     // Reject VCO clones up front. After the 2026-05-06 inspector fix,
     // `installed=true` means the folder has a `vct-module.json` (the
-    // canonical VCO-clone marker), which makes this folder an
-    // orchestrator clone, not a user project folder. Add Project is
+    // canonical VCO-clone marker) that is the orchestrator's own — a
+    // module repo's manifest (another `id`) is a project folder and is
+    // accepted. Such a folder is an orchestrator clone, not a user
+    // project folder. Add Project is
     // for registering project folders only — orchestrator
     // self-onboarding is a separate flow (OnboardingWizard).
     if (orchestratorState?.installed) {
       createError =
         'This folder appears to be a VCO orchestrator clone ' +
-        '(vct-module.json found). Add Project is for registering user ' +
+        '(its vct-module.json is the orchestrator\'s). Add Project is for registering user ' +
         "project folders, not orchestrator clones. If you're trying to " +
         "install or adopt the orchestrator, use the Wizard's " +
         'self-onboarding flow instead.';

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use tauri::command;
 
 use super::find_local_repo_root;
+use vct_launcher_core::services::install_root;
 
 // ---------------------------------------------------------------------------
 // Bug 20: inspect orchestrator state at a path. Used by the project-create
@@ -126,7 +127,15 @@ pub fn inspect_orchestrator_at(path: String) -> OrchestratorState {
     // project folder may have `.claude/` left behind by a non-destructive
     // unregister (PR #150) — that should NOT count as "orchestrator
     // installed here". Use the canonical marker only.
-    let installed = root.join("vct-module.json").exists();
+    //
+    // A module's own repo (vct-coordination, Transcrypt, …) carries a
+    // `vct-module.json` too, with ITS id: that is a project folder the user
+    // may register, not a clone. So a manifest that parses with a string id
+    // other than the orchestrator's is not a clone; an unreadable or id-less
+    // manifest still is (a damaged clone must keep reading as one).
+    let installed = root.join("vct-module.json").exists()
+        && install_root::manifest_id(&root)
+            .is_none_or(|id| id == install_root::ORCHESTRATOR_MODULE_ID);
 
     if !installed {
         return OrchestratorState {
