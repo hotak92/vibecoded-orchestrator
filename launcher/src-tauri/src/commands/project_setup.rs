@@ -46,6 +46,19 @@ use serde::Serialize;
 /// drives the global `OperationProgressBanner`.
 pub const SETUP_EVENT: &str = "project://setup-progress";
 
+/// Tauri event: an OLDER failed setup was resolved by a later successful
+/// bundle update. Deliberately NOT a [`SETUP_EVENT`]: a `done` progress event
+/// would raise a fresh "Setup complete" banner (and its toasts) for a project
+/// that is not even on screen. The frontend clears its banner only when the
+/// banner shows THIS project's failed setup.
+pub const SETUP_SUPERSEDED_EVENT: &str = "project://setup-superseded";
+
+/// Payload of [`SETUP_SUPERSEDED_EVENT`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SetupSupersededEvent {
+    pub project_id: String,
+}
+
 /// Re-entrancy live-window: how long a `running` row is presumed alive
 /// before a fresh setup is allowed to supersede it. A setup task that
 /// genuinely runs longer than this on a huge project is NOT killed (no

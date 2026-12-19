@@ -14,13 +14,10 @@ use crate::commands::installer::{detect_system, find_local_repo_root};
 use crate::commands::kg_summary;
 use crate::commands::kg_sync;
 use crate::commands::project_env_settings;
-use crate::commands::project_setup::{
-    SetupProgressEvent, SetupWarning, SetupWarningSeverity, SETUP_EVENT,
-};
+use crate::commands::project_setup::{SetupSupersededEvent, SETUP_SUPERSEDED_EVENT};
 use crate::db::kg_summaries::status as kg_summary_status;
 use crate::db::kg_syncs::status as kg_sync_status;
 use crate::db::models::{ModuleInstallRow, ProjectHost, ProjectRow};
-use crate::db::project_setups::{status as setup_status, STALE_SETUP_SUPERSEDED_WARNING};
 use crate::db::Db;
 use vct_launcher_core::process::CommandExt as _;
 
@@ -1995,7 +1992,7 @@ pub(crate) fn build_bundle_argv(
 /// client of this same CLI contract — a Python re-implementation, NOT a caller
 /// (cross-language; the shared thing is the argv shape + parse posture, per E7).
 ///
-/// Returns `(warnings, summary, successful_run_finished_at)`:
+/// Returns `(warnings, summary, successful_run_started_at)`:
 ///   - `warnings` is the same soft-fail surface both wrappers had (per-file
 ///     `errors[]`, prefixed `warnings[]`, parse-failure notice).
 ///   - `summary` is `None` in create mode (the caller discards it) and
@@ -2003,9 +2000,10 @@ pub(crate) fn build_bundle_argv(
 ///     populated in BOTH modes from `actions.adopt` — uniform honesty; create
 ///     runs first-install skip-existing today so adopt is ~0, but the surface
 ///     is not dishonest.
-///   - the timestamp is `Some` only for an update whose subprocess exited 0,
-///     emitted parseable JSON, and reported no `errors[]`; callers use it to
-///     resolve strictly older failed setup rows.
+///   - the timestamp (when the run STARTED) is `Some` only for an update
+///     whose subprocess exited 0 and printed install-bundle's envelope with an
+///     empty `errors[]`; callers use it to resolve failed setup rows that
+///     finished before the run began.
 ///
 /// `orchestrator_root_override`: test seam. `None` → `find_local_repo_root()`
 /// resolves BOTH the vco_lib root (cwd) and the templates root. `Some(p)` →
@@ -2119,6 +2117,9 @@ async fn run_install_bundle_core(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 
+    // The boundary a later supersede compares against: a failure that lands
+    // while this run is going is not "older" than it.
+    let run_started_at = chrono::Utc::now().timestamp_millis();
     let out = match cmd.output().await {
         Ok(o) => o,
         Err(e) => {
@@ -2129,7 +2130,7 @@ async fn run_install_bundle_core(
 
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let mut successful_run_finished_at = None;
+    let mut successful_run_started_at = None;
 
     match serde_json::from_str::<serde_json::Value>(&stdout) {
         Ok(v) => {
@@ -2143,11 +2144,17 @@ async fn run_install_bundle_core(
             if let Some(s) = summary.as_mut() {
                 *s = UpdateSummary::from_bundle_envelope(&v);
             }
+            // Success = an update that exited 0 AND printed install-bundle's
+            // envelope (an `errors` array, empty) — a bare `{}` / `null` on
+            // stdout proves nothing.
             if mode == BundleMode::Update
                 && out.status.success()
+                && v.get("errors")
+                    .and_then(|x| x.as_array())
+                    .is_some_and(|e| e.is_empty())
                 && summary.as_ref().is_some_and(|s| s.errors_count == 0)
             {
-                successful_run_finished_at = Some(chrono::Utc::now().timestamp_millis());
+                successful_run_started_at = Some(run_started_at);
             }
 
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
@@ -2199,7 +2206,7 @@ async fn run_install_bundle_core(
             warnings.push(mode.parse_failure_warning(&parse_err, &tail));
         }
     }
-    (warnings, summary, successful_run_finished_at)
+    (warnings, summary, successful_run_started_at)
 }
 
 /// Env var + value that hand an owed code-graph walk from the Python bundle
@@ -2293,36 +2300,22 @@ pub(crate) async fn run_install_bundle_update_with_root(
     orchestrator_root_override: Option<&Path>,
     setup_context: Option<(&Db, &str, Option<&AppHandle>)>,
 ) -> (Vec<String>, UpdateSummary) {
-    let (mut warnings, summary, successful_run_finished_at) =
+    let (mut warnings, summary, successful_run_started_at) =
         run_install_bundle_core(folder, orchestrator_root_override, BundleMode::Update).await;
-    if let (Some(finished_at), Some((db, project_id, app))) =
-        (successful_run_finished_at, setup_context)
+    if let (Some(started_at), Some((db, project_id, app))) =
+        (successful_run_started_at, setup_context)
     {
-        match db.supersede_stale_failed_project_setup(project_id, finished_at) {
+        match db.supersede_stale_failed_project_setup(project_id, started_at) {
             Ok(1) => {
                 tracing::info!(
                     "[vct] resolved stale failed setup for project {} after a later bundle update succeeded",
                     project_id
                 );
                 if let Some(app) = app {
-                    let project_name = db
-                        .get_project(project_id)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.name)
-                        .unwrap_or_else(|| project_id.to_string());
                     let _ = app.emit(
-                        SETUP_EVENT,
-                        SetupProgressEvent {
+                        SETUP_SUPERSEDED_EVENT,
+                        SetupSupersededEvent {
                             project_id: project_id.to_string(),
-                            project_name,
-                            status: setup_status::DONE.to_string(),
-                            phase: None,
-                            warnings: vec![SetupWarning {
-                                message: STALE_SETUP_SUPERSEDED_WARNING.to_string(),
-                                severity: SetupWarningSeverity::Info,
-                            }],
-                            error: None,
                         },
                     );
                 }

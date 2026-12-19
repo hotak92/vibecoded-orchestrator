@@ -45,7 +45,7 @@
 //! and continues writing per-project event files. See the
 //! `_rl_cache_and_rerank` call site for the consumer.
 
-use tauri::{command, AppHandle, Emitter, State};
+use tauri::{command, AppHandle, Emitter, Manager, State};
 
 use std::path::{Path, PathBuf};
 
@@ -867,6 +867,7 @@ pub async fn set_project_module_enabled(
     module_name: String,
     enabled: bool,
     db: State<'_, Db>,
+    app: AppHandle,
 ) -> Result<(), String> {
     db.set_project_module_enabled(&project_id, &module_name, enabled)?;
     db.audit(
@@ -896,7 +897,7 @@ pub async fn set_project_module_enabled(
     // the re-rendered CLAUDE.md's claim about it — to whenever the user next
     // updates. The decision of WHAT to deliver stays in Python
     // (`vco_lib.module_gated_delivery`); this only triggers the engine.
-    schedule_bundle_update_for_project(&db, &project_id, spawn_bundle_update);
+    schedule_bundle_update_for_project(&db, &project_id, |id, f| spawn_bundle_update(app, id, f));
 
     Ok(())
 }
@@ -917,6 +918,7 @@ pub async fn clear_project_module(
     project_id: String,
     module_name: String,
     db: State<'_, Db>,
+    app: AppHandle,
 ) -> Result<bool, String> {
     let cleared = db.clear_project_module(&project_id, &module_name)?;
     if !cleared {
@@ -935,7 +937,7 @@ pub async fn clear_project_module(
     // conditional block and the bundle delivery both read the row (or its
     // absence), so both must re-run. Soft-fail throughout.
     spawn_re_render_claude_md(&db, &project_id);
-    schedule_bundle_update_for_project(&db, &project_id, spawn_bundle_update);
+    schedule_bundle_update_for_project(&db, &project_id, |id, f| spawn_bundle_update(app, id, f));
     Ok(true)
 }
 
@@ -978,23 +980,16 @@ fn schedule_bundle_update_for_project(
 /// (`single_flight::bundle_engine_turn`, v0.2.100 W3R-06), which "Update all"
 /// and the per-project update share — a toggle during either WAITS and then
 /// delivers, instead of racing it (or being refused and losing the delivery).
-fn spawn_bundle_update(project_id: String, folder: PathBuf) {
+fn spawn_bundle_update(app: AppHandle, project_id: String, folder: PathBuf) {
     tauri::async_runtime::spawn(async move {
-        let db = crate::db::Db::open()
-            .map_err(|e| {
-                tracing::warn!(
-                    "[vct] module toggle: cannot open launcher DB to resolve a stale setup banner for {}: {}",
-                    project_id,
-                    e
-                );
-            })
-            .ok();
-        let setup_context = db.as_ref().map(|db| (db, project_id.as_str(), None));
+        // The launcher's managed DB (no second connection) and the app handle,
+        // so a stale failed-setup banner on screen is cleared too.
+        let db = app.state::<Db>();
         let (warnings, _summary) =
             crate::commands::projects_v2::run_install_bundle_update_with_root(
                 &folder,
                 None,
-                setup_context,
+                Some((&*db, project_id.as_str(), Some(&app))),
             )
             .await;
         for w in &warnings {
