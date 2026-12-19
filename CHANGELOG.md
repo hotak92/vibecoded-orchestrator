@@ -31,9 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
   run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
   `main` only. The launcher leak check and the managed-paths check run in one job.
-- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`), `VCO_TEST_SHARD=i/N` file sharding, and
-  four non-gating parallel shadow jobs in CI beside the serial `Python (pytest)` job, which now prints
-  `--durations=50`. The local pre-ship check runs pytest in parallel.
+- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`) and `VCO_TEST_SHARD=i/N` file sharding. CI
+  runs the suite as four gating shards (about 15-20 minutes instead of 85 for the former serial job); the required
+  `Python (pytest)` check passes only when every shard passed. The local pre-ship check runs pytest in parallel.
 
 ### Removed
 - The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
