@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
+  a failure newer than the update, and a setup still running keep their Retry or progress as before.
 - The Ollama-to-llama.cpp switch no longer always rolls back because its knowledge-graph check misreads the search
   output: the verifier now asks for the output mode whose header carries the result count.
 - An update from v0.2.110 no longer stops at step 7 with "Load-bearing embedding model(s) missing": the Ollama
