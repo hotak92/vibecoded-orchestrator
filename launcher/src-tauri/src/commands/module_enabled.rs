@@ -980,8 +980,23 @@ fn schedule_bundle_update_for_project(
 /// delivers, instead of racing it (or being refused and losing the delivery).
 fn spawn_bundle_update(project_id: String, folder: PathBuf) {
     tauri::async_runtime::spawn(async move {
+        let db = crate::db::Db::open()
+            .map_err(|e| {
+                tracing::warn!(
+                    "[vct] module toggle: cannot open launcher DB to resolve a stale setup banner for {}: {}",
+                    project_id,
+                    e
+                );
+            })
+            .ok();
+        let setup_context = db.as_ref().map(|db| (db, project_id.as_str(), None));
         let (warnings, _summary) =
-            crate::commands::projects_v2::run_install_bundle_update(&folder).await;
+            crate::commands::projects_v2::run_install_bundle_update_with_root(
+                &folder,
+                None,
+                setup_context,
+            )
+            .await;
         for w in &warnings {
             tracing::warn!("[vct] module toggle bundle update ({}): {}", project_id, w);
         }

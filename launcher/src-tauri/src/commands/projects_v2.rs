@@ -14,9 +14,13 @@ use crate::commands::installer::{detect_system, find_local_repo_root};
 use crate::commands::kg_summary;
 use crate::commands::kg_sync;
 use crate::commands::project_env_settings;
+use crate::commands::project_setup::{
+    SetupProgressEvent, SetupWarning, SetupWarningSeverity, SETUP_EVENT,
+};
 use crate::db::kg_summaries::status as kg_summary_status;
 use crate::db::kg_syncs::status as kg_sync_status;
 use crate::db::models::{ModuleInstallRow, ProjectHost, ProjectRow};
+use crate::db::project_setups::{status as setup_status, STALE_SETUP_SUPERSEDED_WARNING};
 use crate::db::Db;
 use vct_launcher_core::process::CommandExt as _;
 
@@ -1991,7 +1995,7 @@ pub(crate) fn build_bundle_argv(
 /// client of this same CLI contract — a Python re-implementation, NOT a caller
 /// (cross-language; the shared thing is the argv shape + parse posture, per E7).
 ///
-/// Returns `(warnings, summary)`:
+/// Returns `(warnings, summary, successful_run_finished_at)`:
 ///   - `warnings` is the same soft-fail surface both wrappers had (per-file
 ///     `errors[]`, prefixed `warnings[]`, parse-failure notice).
 ///   - `summary` is `None` in create mode (the caller discards it) and
@@ -1999,6 +2003,9 @@ pub(crate) fn build_bundle_argv(
 ///     populated in BOTH modes from `actions.adopt` — uniform honesty; create
 ///     runs first-install skip-existing today so adopt is ~0, but the surface
 ///     is not dishonest.
+///   - the timestamp is `Some` only for an update whose subprocess exited 0,
+///     emitted parseable JSON, and reported no `errors[]`; callers use it to
+///     resolve strictly older failed setup rows.
 ///
 /// `orchestrator_root_override`: test seam. `None` → `find_local_repo_root()`
 /// resolves BOTH the vco_lib root (cwd) and the templates root. `Some(p)` →
@@ -2011,7 +2018,7 @@ async fn run_install_bundle_core(
     folder: &Path,
     orchestrator_root_override: Option<&Path>,
     mode: BundleMode,
-) -> (Vec<String>, Option<UpdateSummary>) {
+) -> (Vec<String>, Option<UpdateSummary>, Option<i64>) {
     // v0.2.100 W3R-06: one engine per project folder — the per-project update,
     // "Update all" and the module toggle all arrive here and take turns.
     let _engine_turn = crate::commands::single_flight::bundle_engine_turn(folder).await;
@@ -2038,12 +2045,12 @@ async fn run_install_bundle_core(
         Ok(s) => s,
         Err(e) => {
             warnings.push(mode.detect_system_failed_warning(&e));
-            return (warnings, summary);
+            return (warnings, summary, None);
         }
     };
     if !system.has_python {
         warnings.push(mode.no_python_warning());
-        return (warnings, summary);
+        return (warnings, summary, None);
     }
 
     // Resolve TWO roots:
@@ -2058,7 +2065,7 @@ async fn run_install_bundle_core(
         Ok(p) => p,
         Err(e) => {
             warnings.push(mode.orch_root_not_found_warning(&e));
-            return (warnings, summary);
+            return (warnings, summary, None);
         }
     };
     let templates_root: PathBuf = match orchestrator_root_override {
@@ -2085,7 +2092,7 @@ async fn run_install_bundle_core(
     // tiers it probed and leaves the project unchanged.
     let Some(py_cmd) = resolve_python_for_vco_lib_local() else {
         warnings.push(mode.no_vco_lib_python_warning());
-        return (warnings, summary);
+        return (warnings, summary, None);
     };
     let mut cmd = tokio::process::Command::new(&py_cmd).silent();
     // Base argv — byte-identical to both pre-refactor mirrors. The per-mode
@@ -2116,12 +2123,13 @@ async fn run_install_bundle_core(
         Ok(o) => o,
         Err(e) => {
             warnings.push(mode.subprocess_start_failed_warning(&e));
-            return (warnings, summary);
+            return (warnings, summary, None);
         }
     };
 
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let mut successful_run_finished_at = None;
 
     match serde_json::from_str::<serde_json::Value>(&stdout) {
         Ok(v) => {
@@ -2134,6 +2142,12 @@ async fn run_install_bundle_core(
             // first-install skip-existing today = adopt ~0).
             if let Some(s) = summary.as_mut() {
                 *s = UpdateSummary::from_bundle_envelope(&v);
+            }
+            if mode == BundleMode::Update
+                && out.status.success()
+                && summary.as_ref().is_some_and(|s| s.errors_count == 0)
+            {
+                successful_run_finished_at = Some(chrono::Utc::now().timestamp_millis());
             }
 
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
@@ -2185,7 +2199,7 @@ async fn run_install_bundle_core(
             warnings.push(mode.parse_failure_warning(&parse_err, &tail));
         }
     }
-    (warnings, summary)
+    (warnings, summary, successful_run_finished_at)
 }
 
 /// Env var + value that hand an owed code-graph walk from the Python bundle
@@ -2219,7 +2233,7 @@ pub(crate) fn launcher_owns_codegraph_walk(
 // v0.2.63: `safe_add` threads the per-add "Safe add" flag through to the
 // Python `install-bundle` as `--safe-add`.
 pub(crate) async fn run_install_bundle(folder: &Path, safe_add: bool) -> Vec<String> {
-    let (warnings, _summary) =
+    let (warnings, _summary, _successful_run_finished_at) =
         run_install_bundle_core(folder, None, BundleMode::Create { safe_add }).await;
     warnings
 }
@@ -2242,8 +2256,13 @@ pub(crate) async fn run_install_bundle(folder: &Path, safe_add: bool) -> Vec<Str
 /// Never returns Err (parity with `run_install_bundle`). Hard environment
 /// failures (folder missing, project_id not in DB) are caught earlier in
 /// `update_project_v2`.
-pub(crate) async fn run_install_bundle_update(folder: &Path) -> (Vec<String>, UpdateSummary) {
-    run_install_bundle_update_with_root(folder, None).await
+pub(crate) async fn run_install_bundle_update(
+    folder: &Path,
+    db: &Db,
+    project_id: &str,
+    app: &AppHandle,
+) -> (Vec<String>, UpdateSummary) {
+    run_install_bundle_update_with_root(folder, None, Some((db, project_id, Some(app)))).await
 }
 
 // The bundle-update change detectors (BUNDLE_CONTENT_CHANGING_BUCKETS,
@@ -2272,9 +2291,49 @@ pub(crate) use change_detect::*;
 pub(crate) async fn run_install_bundle_update_with_root(
     folder: &Path,
     orchestrator_root_override: Option<&Path>,
+    setup_context: Option<(&Db, &str, Option<&AppHandle>)>,
 ) -> (Vec<String>, UpdateSummary) {
-    let (warnings, summary) =
+    let (mut warnings, summary, successful_run_finished_at) =
         run_install_bundle_core(folder, orchestrator_root_override, BundleMode::Update).await;
+    if let (Some(finished_at), Some((db, project_id, app))) =
+        (successful_run_finished_at, setup_context)
+    {
+        match db.supersede_stale_failed_project_setup(project_id, finished_at) {
+            Ok(1) => {
+                tracing::info!(
+                    "[vct] resolved stale failed setup for project {} after a later bundle update succeeded",
+                    project_id
+                );
+                if let Some(app) = app {
+                    let project_name = db
+                        .get_project(project_id)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.name)
+                        .unwrap_or_else(|| project_id.to_string());
+                    let _ = app.emit(
+                        SETUP_EVENT,
+                        SetupProgressEvent {
+                            project_id: project_id.to_string(),
+                            project_name,
+                            status: setup_status::DONE.to_string(),
+                            phase: None,
+                            warnings: vec![SetupWarning {
+                                message: STALE_SETUP_SUPERSEDED_WARNING.to_string(),
+                                severity: SetupWarningSeverity::Info,
+                            }],
+                            error: None,
+                        },
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) => warnings.push(format!(
+                "bundle update succeeded but the earlier failed setup banner could not be cleared: {}",
+                e
+            )),
+        }
+    }
     (warnings, summary.unwrap_or_default())
 }
 
@@ -3292,7 +3351,7 @@ pub async fn update_project_v2(
     .await;
 
     // 4. Bundle install in update mode. Manifest-driven drift detection.
-    let (bundle_warnings, summary) = run_install_bundle_update(&folder).await;
+    let (bundle_warnings, summary) = run_install_bundle_update(&folder, &db, &row.id, &app).await;
     for w in bundle_warnings {
         warnings.push(w);
     }
@@ -8678,10 +8737,9 @@ mod tests {
         rt.block_on(async {
             let held = crate::commands::single_flight::bundle_engine_turn(&proj).await;
             let p = proj.clone();
-            let engine =
-                tokio::spawn(
-                    async move { run_install_bundle_update_with_root(&p, Some(&p)).await },
-                );
+            let engine = tokio::spawn(async move {
+                run_install_bundle_update_with_root(&p, Some(&p), None).await
+            });
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             assert!(
                 !engine.is_finished(),
@@ -8752,6 +8810,32 @@ mod tests {
         )
         .unwrap();
 
+        // A failed setup from an earlier run must be resolved by THIS real
+        // successful bundle update, through the same wrapper the command uses.
+        let db = Db::open_in_memory().expect("in-memory db");
+        let setup_id = uuid::Uuid::new_v4().to_string();
+        let setup_slug = db.generate_unique_slug("Stale setup").unwrap();
+        db.insert_project(
+            &setup_id,
+            "Stale setup",
+            &proj.to_string_lossy(),
+            ProjectHost::Base,
+            &setup_slug,
+        )
+        .unwrap();
+        db.upsert_project_setup(
+            &setup_id,
+            crate::db::project_setups::status::FAILED,
+            Some(crate::db::project_setups::phase::BUNDLE),
+            Some(0),
+            Some(1),
+            Some(1),
+            None,
+            Some("old schema-migration parse failure"),
+            None,
+        )
+        .unwrap();
+
         // Run update_project_v2's inner subprocess wrapper. This is the
         // exact code path the public command takes after DB lookup,
         // overriding the orchestrator-root so the fake templates win
@@ -8760,8 +8844,11 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (warnings, summary) =
-            rt.block_on(run_install_bundle_update_with_root(&proj, Some(&fake_orch)));
+        let (warnings, summary) = rt.block_on(run_install_bundle_update_with_root(
+            &proj,
+            Some(&fake_orch),
+            Some((&db, setup_id.as_str(), None)),
+        ));
 
         // Hard contract: at least one overwrite (the bumped foo) + one
         // create (the brand_new.py).
@@ -8782,6 +8869,10 @@ mod tests {
             "no errors expected on clean update; warnings={:?}",
             warnings
         );
+        let setup = db.get_project_setup(&setup_id).unwrap().unwrap();
+        assert_eq!(setup.status, crate::db::project_setups::status::DONE);
+        assert_eq!(setup.finished_at, Some(1));
+        assert_eq!(setup.error_message, None);
 
         // The newly-shipped file actually landed on disk.
         assert!(proj
@@ -8843,8 +8934,11 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (_warnings, summary) =
-            rt.block_on(run_install_bundle_update_with_root(&proj, Some(&fake_orch)));
+        let (_warnings, summary) = rt.block_on(run_install_bundle_update_with_root(
+            &proj,
+            Some(&fake_orch),
+            None,
+        ));
 
         // No new shipped files, no user mods, identical templates: noop
         // + always_overwritten dominate.
@@ -9339,8 +9433,11 @@ mod tests {
             String::from_utf8_lossy(&seed.stderr)
         );
 
-        let (warnings, summary) =
-            rt.block_on(run_install_bundle_update_with_root(&proj, Some(&fake_orch)));
+        let (warnings, summary) = rt.block_on(run_install_bundle_update_with_root(
+            &proj,
+            Some(&fake_orch),
+            None,
+        ));
         // Update classified at least one op (noop/always-overwrite dominate on
         // an unchanged orchestrator) and produced no parse-failure warning
         // (which is what a dropped mode flag / broken argv would cause).
@@ -9425,7 +9522,8 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (warnings, summary) = rt.block_on(run_install_bundle_update(&proj));
+            let (warnings, summary) =
+                rt.block_on(run_install_bundle_update_with_root(&proj, None, None));
 
             // Restore perms so the cleanup `remove_dir_all` succeeds.
             let mut perms = std::fs::metadata(&blocked_dir).unwrap().permissions();
@@ -9457,7 +9555,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (warnings, summary) = rt.block_on(run_install_bundle_update(&bogus));
+        let (warnings, summary) =
+            rt.block_on(run_install_bundle_update_with_root(&bogus, None, None));
         // Python side emits an errors[] entry; the wrapper surfaces ≥1
         // warning. Summary is zeroed.
         assert!(

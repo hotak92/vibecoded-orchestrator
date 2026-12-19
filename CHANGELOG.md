@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- A later successful bundle update now clears a project's older failed-setup banner; current failures and active setups still keep their existing Retry/progress behavior.
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
