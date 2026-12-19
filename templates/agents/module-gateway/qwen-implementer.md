@@ -39,7 +39,7 @@ Where this lane fits:
 - It is the top rung because the vendor ranks it so: QwenCloud's latest-model
   guide names Qwen4-Max its recommended flagship (this lane pins its
   production id, qwen4-max), while deepseek-v4.1-flash (the
-  deepseek lanes pin its 1017 build) and qwen3.8-flash sit in the lightweight
+  deepseek lanes pin its 1214 build) and qwen3.8-flash sit in the lightweight
   tier. That is the vendor's tiering, not a VCO measurement.
 - Reach for it when one lane must hold several files in view at once, or when
   the cheap flash lane has already produced a lead that needs a second,

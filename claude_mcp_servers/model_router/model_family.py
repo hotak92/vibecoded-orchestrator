@@ -29,10 +29,10 @@ rule below), so a vendor's dated build ``<family>-0731`` parses as version
 ``(731,)`` and would outrank the newer ``<family>.1`` at ``(1,)`` under the
 latest-only filter. Since v0.2.106 that cannot reach a picker: every vendor
 row's LIVE list drops a dated build (:func:`is_dated_build`) before ranking
-unless the row explicitly offers that id (owner ruling 2026-09-22; the one
-offered dated build, ``deepseek-v4.1-flash-1017``, is pinned by owner
-decision 2026-11-10 and its undated sibling is curated-hidden, so the
-ordering between the two never decides what is published). This supersedes
+unless the row explicitly offers that id (owner ruling 2026-09-22). The
+current offered build is ``deepseek-v4.1-flash-1214``; legacy 1017 stays
+offered and routable but curated-hidden. Their tails parse as versions, so
+``(4, 1, 1214)`` outranks ``(4, 1, 1017)`` under latest-only. This supersedes
 the per-family ``catalog_exclude_prefixes`` entry that used to shield
 ``deepseek-v4-flash-0731`` alone. The parse itself is unchanged on purpose:
 reading ``MMDD`` as a date would also change which windows dated ids inherit

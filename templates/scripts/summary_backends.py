@@ -1657,8 +1657,8 @@ CLOUD_VENDOR_TIERS: tuple[str, ...] = ("zai", "qwen")
 
 #: Model overrides for tiers whose summary model is NOT the gateway
 #: FALLBACK_LADDER's cheap rung: on QwenCloud the summaries run on DeepSeek
-#: V4.1 Flash 1017 (owner 2026-11-24), the ladder's rung there is qwen3.8-flash.
-SUMMARY_TIER_MODELS: dict[str, str] = {"qwen": "deepseek-v4.1-flash-1017"}
+#: V4.1 Flash 1214 (1017 until 2026-12-19), the ladder's rung there is qwen3.8-flash.
+SUMMARY_TIER_MODELS: dict[str, str] = {"qwen": "deepseek-v4.1-flash-1214"}
 
 #: Resolved tier facts per vendor id (see :func:`_vendor_tier_state`), or an
 #: empty dict caching "known not selectable" so the miss is probed (and its

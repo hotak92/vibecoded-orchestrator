@@ -703,7 +703,7 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
             len([c for c in calls if "lists.acme.example" in c]), first,
         )
 
-    async def test_the_shipped_row_falls_back_to_its_ten_declared_ids(self) -> None:
+    async def test_the_shipped_row_falls_back_to_its_eleven_declared_ids(self) -> None:
         """The shipped Token-Plan row HAS discovery (``catalog_url``), so
         this drives its fallback: the injected fetch answers nothing, the
         row's declared ids answer instead, under the ``declared`` source.
@@ -712,8 +712,8 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
         curated-hidden ids hide under both filters; qwen4-max, declared
         since v0.2.110 in place of the retired preview id, parses as its
         own family and survives),
-        and ``all`` publishes the ten declared minus the curated-hidden
-        three. The shared glm ids
+        and ``all`` publishes the eleven declared minus the curated-hidden
+        four. The shared glm ids
         are published with the ``[1m]`` suffix — the context table keys on
         the bare id and those ids' verified window is 1M, whatever endpoint
         serves them."""
@@ -761,12 +761,10 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(full_catalog.sources["qwen"], cat.SOURCE_DECLARED)
 
     def test_the_shipped_static_ids_are_the_live_chat_set_plus_declared_only(self) -> None:
-        """The declared fallback is curated from the same probe: the twenty
-        live ids (2026-11-10) minus the ten excluded (eight non-chat ids and
-        two un-offered dated builds) and the retired glm-5.2, plus the
-        declared-only ids that postdate the probe (qwen4-max, v0.2.110) — with no drift in either direction: a stale
-        fallback would silently differ from the list the endpoint actually
-        serves."""
+        """The declared fallback matches the hand-written current payload:
+        the twenty live ids (2026-11-10) plus 1214 (live Messages probe
+        2026-12-19), minus ten excluded ids and retired glm-5.2, plus the
+        declared-only qwen4-max — with no drift in either direction."""
         assert_matches_shipped_row(self, VENDORS["qwen"])
 
 
@@ -815,12 +813,12 @@ class CatalogExcludePrefixTests(unittest.IsolatedAsyncioTestCase):
                     if e.id.startswith("claude-gw/qwen/")
                 }
                 chat = {"claude-gw/qwen/" + m for m in QWEN_CHAT_IDS}
-                hidden_three = {"claude-gw/qwen/" + m for m in QWEN_HIDDEN_IDS}
-                self.assertTrue(published <= chat - hidden_three, published - chat)
+                hidden_curated = {"claude-gw/qwen/" + m for m in QWEN_HIDDEN_IDS}
+                self.assertTrue(published <= chat - hidden_curated, published - chat)
                 if catalog_filter == cat.CATALOG_FILTER_ALL:
-                    self.assertEqual(published, chat - hidden_three,
-                                     "all minus the curated-hidden three")
-                for hid in hidden_three:
+                    self.assertEqual(published, chat - hidden_curated,
+                                     "all minus the curated-hidden four")
+                for hid in hidden_curated:
                     self.assertIn(hid, catalog.hidden)
                 listed = published | set(catalog.hidden)
                 for excluded in (*QWEN_EXCLUDED, *QWEN_RETIRED):

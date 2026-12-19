@@ -825,11 +825,11 @@ class ShippedDataInvariantTests(unittest.TestCase):
         ``[1m]`` spelling and each withheld sibling is reported under the id
         the user would have SEEN — the suffix, not the bare vendor id.
         Two hide as older same-family siblings (qwen3.7-max, qwen3.6-flash)
-        and three as curated-hidden (qwen3.7-plus, deepseek-v4-pro, and the
-        undated deepseek-v4.1-flash). The published DeepSeek flash is the
-        dated build ``deepseek-v4.1-flash-1017`` (owner 2026-11-10), the one
-        dated id the row offers; every other dated build is dropped from a
-        live list by rule (owner ruling 2026-09-22)."""
+        and four as curated-hidden (qwen3.7-plus, deepseek-v4-pro, the
+        undated deepseek-v4.1-flash, and legacy 1017). The published DeepSeek
+        flash is ``deepseek-v4.1-flash-1214``; 1017 stays hidden but routable
+        for rollback. Un-offered dated builds are dropped from a live list by
+        rule (owner ruling 2026-09-22)."""
         latest = asyncio.run(self.service.union(table=load_seed()))
         self.assertEqual(
             [row.id for row in latest.entries],
@@ -851,7 +851,7 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 f"claude-gw/qwen/qwen3.8-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.8-flash{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/glm-5.3{ONE_M_SUFFIX}",
-                f"claude-gw/qwen/deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
+                f"claude-gw/qwen/deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
                 # Kimi Code (owner ruling 2026-11-10: K3.1 Pro only), from
                 # its shipped snapshot block (the injected fetch answers
                 # nothing); its cited 1M window earns the [1m] spelling.
@@ -883,6 +883,7 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 "claude-gw/kimi/kimi-for-coding",
                 "claude-gw/kimi/kimi-for-coding-highspeed",
                 f"claude-gw/qwen/deepseek-v4-pro{ONE_M_SUFFIX}",
+                f"claude-gw/qwen/deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.6-flash{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.7-max{ONE_M_SUFFIX}",

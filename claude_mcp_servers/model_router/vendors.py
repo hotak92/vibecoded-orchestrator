@@ -428,16 +428,21 @@ VENDORS: Mapping[str, Vendor] = {
         # prefix keeps a future member with an unrecognised modality name
         # out). LIVE list only — the curated static_ids below need no filter.
         catalog_exclude_prefixes=("auto", "wan"),
-        # deepseek-v4.1-flash (undated) is hidden since v0.2.106 (owner
-        # 2026-11-10): QwenCloud serves it AND the dated build
-        # deepseek-v4.1-flash-1017 separately (live probes echo each id), and
-        # does not document which weights the undated id serves — so the
-        # dated id is the published DeepSeek flash (DeepSeek changelog
-        # https://api-docs.deepseek.com/updates/, 2026-10-17: V4.1-Flash
-        # upgraded to V4.1-Flash-1017, same architecture/prompt format, new
-        # weights). Hidden, not retired: an agent file still pinned to the
-        # undated id keeps answering until its bundle update.
-        catalog_hide_ids=("qwen3.7-plus", "deepseek-v4-pro", "deepseek-v4.1-flash"),
+        # deepseek-v4.1-flash-1214 is the published DeepSeek flash
+        # (2026-12-14 checkpoint; coordinator live Messages probe 2026-12-19:
+        # model echoed exactly, thinking + text blocks). The undated id stays
+        # curated-hidden because it re-points to 1214 on 2026-12-22, which
+        # would defeat the dated pin. The 1017 checkpoint is NOT retired:
+        # like the undated id it stays declared and routable for rollback,
+        # but is hidden from BOTH catalog filters. This differs from 0731,
+        # which was dropped by the dated-build rule when 1017 replaced it:
+        # 1017 remains an explicitly offered legacy id in static_ids below.
+        # The parser reads the tails as versions, so (4, 1, 1214) also
+        # outranks (4, 1, 1017) under the latest-only filter.
+        catalog_hide_ids=(
+            "qwen3.7-plus", "deepseek-v4-pro", "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-1017",
+        ),
         # The owner retired glm-5.2 in v0.2.100 (every route): the live list
         # still carries it, the gateway neither publishes nor routes it.
         # qwen4-max-preview (v0.2.110): the vendor retired the preview on
@@ -453,26 +458,22 @@ VENDORS: Mapping[str, Vendor] = {
         # server.py's model_echo_mismatches counter is the tripwire for an
         # undocumented one.
         alias_trap=False,
-        # The keyless / fetch-failed fallback, live-verified against the
-        # compatible-mode list (probe 2026-11-10): the twenty live ids minus
-        # the eight non-chat ids, the two un-offered dated builds and the
-        # retired glm-5.2. Publishing trims three more via catalog_hide_ids
-        # above. deepseek-v4.1-flash-1017 is listed HERE, which is what makes
-        # it an offered id the dated-build rule keeps (owner 2026-11-10: the
-        # one approved dated build). validate_registry requires static_ids
-        # on a catalog_url row. qwen4-max (v0.2.110: the shipped qwen
-        # implementers pin it) postdates that probe — a request through the
-        # gateway answered HTTP 200 with model=qwen4-max echoed (2026-11-27)
-        # — so it is declared here; a live fetch that lists it publishes it
-        # through the ordinary path. Its parsed family (qwen4-max: the digit
-        # is glued to the name, so no version is read) is distinct from
-        # qwen3.8-max's (qwen3-max), so the latest-only filter publishes both
-        # generations.
+        # The keyless / fetch-failed fallback, based on the compatible-mode
+        # list (probe 2026-11-10), plus later live-verified ids. Publishing
+        # trims four more via catalog_hide_ids above. The two dated DeepSeek
+        # ids are listed HERE, which keeps them offered under the dated-build
+        # rule: 1214 publishes, while legacy 1017 is curated-hidden above.
+        # validate_registry requires static_ids on a catalog_url row.
+        # qwen4-max (v0.2.110) postdates that probe — a request through the
+        # gateway answered HTTP 200 with model=qwen4-max echoed (2026-11-27).
+        # Its parsed family (qwen4-max) is distinct from qwen3.8-max's
+        # (qwen3-max), so the latest-only filter publishes both generations.
         static_ids=(
             "qwen4-max",
             "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus",
-            "qwen3.6-flash", "glm-5.3", "deepseek-v4.1-flash-1017",
-            "deepseek-v4.1-flash", "deepseek-v4-pro",
+            "qwen3.6-flash", "glm-5.3", "deepseek-v4.1-flash-1214",
+            "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash",
+            "deepseek-v4-pro",
         ),
         # No quota_url: the Token Plan is monthly credits with no endpoint
         # and no quota headers (probed 2026-09-23), so usage shows the

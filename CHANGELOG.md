@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
 
 ### Changed
+- DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
+  The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
   run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
   `main` only. The launcher leak check and the managed-paths check run in one job.

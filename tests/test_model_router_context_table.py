@@ -44,11 +44,12 @@ EXPECTED_VENDOR_SEED_IDS = {
     "glm-5-turbo", "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air",
 }
 
-#: The ten Token-Plan rows (owner order 2026-09-21, expanded 2026-09-22
+#: The eleven Token-Plan rows (owner order 2026-09-21, expanded 2026-09-22
 #: with the live compatible-mode probe's deepseek-v4.1-flash, 2026-11-10
 #: with its dated build deepseek-v4.1-flash-1017, 2026-11-23 with
 #: qwen4-max-preview — v0.2.108 — and v0.2.110, where that row became the
-#: production qwen4-max after the vendor retired the preview). ``glm-5.3``
+#: production qwen4-max after the vendor retired the preview; 2026-12-19
+#: with the dated build deepseek-v4.1-flash-1214). ``glm-5.3``
 #: is NOT duplicated here although that endpoint serves
 #: them too: lookup keys are bare ids and vendor-agnostic, and the rows
 #: above already carry the verified windows — a second row under another
@@ -57,9 +58,9 @@ EXPECTED_QWEN_SEED_IDS = {
     "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus",
     "qwen3.6-flash", "deepseek-v4-pro", "deepseek-v4-flash-0731",
     "deepseek-v4.1-flash",
-    # v0.2.106 (owner 2026-11-10): the published DeepSeek flash is the dated
-    # build; same architecture as the undated line, so the same figures.
-    "deepseek-v4.1-flash-1017",
+    # Dated DeepSeek rows: 1214 is current; legacy 1017 keeps its cited row
+    # because the gateway still routes it for rollback.
+    "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214",
     # v0.2.110: the production Qwen4-Max id, replacing v0.2.108's preview id
     # (vendor-retired 2026-11-25 and refused by name; it keeps no row, like
     # glm-5.2). The vendor's latest-model page states the figures.
@@ -287,6 +288,7 @@ class SeedTests(unittest.TestCase):
             "deepseek-v4-flash-0731": (1_000_000, 393_216),
             "deepseek-v4.1-flash": (1_000_000, 393_216),
             "deepseek-v4.1-flash-1017": (1_000_000, 393_216),
+            "deepseek-v4.1-flash-1214": (1_000_000, 393_216),
         }
         self.assertEqual(set(expected), EXPECTED_QWEN_SEED_IDS)
         for model_id, (window, max_output) in expected.items():

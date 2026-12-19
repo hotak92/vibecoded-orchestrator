@@ -1321,14 +1321,13 @@ mod tests {
 
         assert_eq!(
             rows.len(),
-            28,
+            29,
             "the cited GLM rows of handoff §7 minus glm-5.2 (owner-retired in \
              v0.2.100) plus glm-5.4 (v0.2.110), the four Claude 5 rows plus the three 5.5 rows \
              (v0.2.102: Opus/Sonnet owner-confirmed 2026-10-07, Haiku read \
-             from the models overview 2026-10-08), the ten qwen Token-Plan \
-             rows (eight from v0.2.96, plus deepseek-v4.1-flash-1017 in \
-             v0.2.106 and qwen4-max in v0.2.110, replacing v0.2.108's \
-             retired qwen4-max-preview), \
+             from the models overview 2026-10-08), the eleven qwen Token-Plan \
+             rows (eight from v0.2.96, deepseek-v4.1-flash-1017 in v0.2.106, \
+             qwen4-max in v0.2.110 and deepseek-v4.1-flash-1214 on 2026-12-19), \
              and the one Kimi Code row (k3.1-pro since the owner \
              ruling of 2026-11-10, replacing v0.2.102's k3)"
         );
@@ -1409,8 +1408,8 @@ mod tests {
             rows.iter().filter(|r| r.vendor == "qwen").collect();
         assert_eq!(
             qwen.len(),
-            10,
-            "the ten Token-Plan rows; no PAYG row exists"
+            11,
+            "the eleven Token-Plan rows (DeepSeek 1214 beside the hidden 1017); no PAYG row exists"
         );
         for row in &qwen {
             // v0.2.102 (S16-10): qwen3.8-max carries the endpoint's REAL
