@@ -666,6 +666,46 @@ def protect_weaviate_move(
     now: Optional[Callable[[], float]] = None,
     log: Optional[LogFn] = None,
 ) -> MoveOutcome:
+    """THE protected Weaviate move, under the watchdog pause marker.
+
+    The move stops the container on purpose; a running hub's watchdog (and the
+    launcher's services watcher) would otherwise "heal" it within seconds, and
+    the copy would then run against a live Weaviate — the 2026-12-19 field
+    ``hand-to-vco`` run (the hub is up there; only ``install.py --update`` stops
+    it). The marker is held for the whole move and removed afterwards, unless
+    the user had already paused Weaviate themselves."""
+    from vco_lib import service_adoption as _sa  # noqa: PLC0415
+    from vco_lib import watchdog_pause as _pause  # noqa: PLC0415
+
+    def run() -> MoveOutcome:
+        return _protect_weaviate_move(root=root, runtime=runtime, row=row, container=container,
+                                      engine=engine, environ=environ, state_file=state_file,
+                                      now=now, log=log)
+
+    if image_move(container.image, _sa.pinned_image("weaviate", Path(root))) is None:
+        return run()
+    paused_before = _pause.is_service_paused("weaviate")
+    if not paused_before:
+        _pause.create_pause_marker("weaviate")
+    try:
+        return run()
+    finally:
+        if not paused_before:
+            _pause.remove_pause_marker("weaviate")
+
+
+def _protect_weaviate_move(
+    *,
+    root: Path,
+    runtime: str,
+    row: Any,
+    container: Any,
+    engine: Optional[ContainerEngine] = None,
+    environ: Optional[Mapping[str, str]] = None,
+    state_file: Optional[Path] = None,
+    now: Optional[Callable[[], float]] = None,
+    log: Optional[LogFn] = None,
+) -> MoveOutcome:
     """Move VCO's own Weaviate *container* (its ``ContainerInfo``; *row* is
     its ``vco_managed`` row) onto the image VCO's compose pins — or decide,
     with the reason, that nothing is moved. See the module docstring for the

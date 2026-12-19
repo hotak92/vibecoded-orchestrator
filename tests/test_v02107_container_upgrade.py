@@ -1431,3 +1431,48 @@ def test_start_is_refused_while_the_one_off_still_runs(root):
     assert cu.ContainerEngine("podman", root, run=run, log=said.append).start(NAME) is False
     assert not [a for a in run.calls if a[1] == "start"]
     assert any("NOT started" in m for m in said)
+
+
+# ─── the watchdog must not "heal" Weaviate while the move holds it stopped ───
+
+
+def test_the_move_holds_the_watchdog_pause_marker_while_weaviate_is_stopped(
+        root, tmp_path, monkeypatch):
+    """2026-12-19 field run: `hand-to-vco` (hub up) stopped Weaviate, the hub
+    watchdog restarted it 4 s later and the copy ran against a live server."""
+    from vco_lib import watchdog_pause as wp
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+    eng = FakeEngine()
+    seen: list[bool] = []
+    real_stop = eng.stop
+
+    def stop(name):
+        seen.append(wp.is_service_paused("weaviate"))
+        return real_stop(name)
+
+    eng.stop = stop
+    out = _move(root, eng, tmp_path)
+    assert out.status == cu.MOVED
+    assert seen and all(seen), "Weaviate was stopped without the pause marker"
+    assert wp.is_service_paused("weaviate") is False, "the marker outlived the move"
+
+
+def test_a_pause_the_user_set_is_left_in_place(root, tmp_path, monkeypatch):
+    from vco_lib import watchdog_pause as wp
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+    wp.create_pause_marker("weaviate")
+    out = _move(root, FakeEngine(), tmp_path)
+    assert out.status == cu.MOVED
+    assert wp.is_service_paused("weaviate") is True
+
+
+def test_a_refused_move_removes_its_own_marker(root, tmp_path, monkeypatch):
+    from vco_lib import watchdog_pause as wp
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+    eng = FakeEngine()
+    eng.fail = {"measure"}
+    assert _move(root, eng, tmp_path).status == cu.REFUSED
+    assert wp.is_service_paused("weaviate") is False

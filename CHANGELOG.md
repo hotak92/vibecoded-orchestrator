@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When an older Weaviate cannot add a named vector, the message now also covers a Weaviate VCO adopted (the update
   never moves it): hand it to VCO with `python -m vco_lib.service_endpoints hand-to-vco --service weaviate`, or update
   it yourself.
+- Moving Weaviate to the version VCO ships (`hand-to-vco`, or the move an update makes) no longer has its copy
+  spoiled by the hub's watchdog: the move pauses the watchdog for Weaviate while it holds the container stopped, so
+  the watchdog no longer restarts it in the middle of the data copy (which made every such move roll back).
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
