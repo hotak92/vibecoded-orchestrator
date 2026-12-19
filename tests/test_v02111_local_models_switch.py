@@ -30,7 +30,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional, cast
+from typing import Any, Optional, cast
 from unittest import mock
 
 import pytest
@@ -518,7 +518,8 @@ def test_the_5d_resume_verifier_needs_vco_ollama_gone(verdict, ok):
 # ─── install.py: hub stopped before [5b]; the step only with a registry ──
 
 
-def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
+def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False, embed_config=None):
+    embed_config = {} if embed_config is None else embed_config
     import install
 
     order: list = []
@@ -529,6 +530,7 @@ def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
     monkeypatch.setattr("vco_lib.service_reconcile.reconcile",
                         lambda **_kw: order.append("reconcile") or result)
     monkeypatch.setattr(install, "_write_infrastructure_env", lambda _cfg: order.append("infra_env"))
+    monkeypatch.setattr("vco_lib.compose_env.code_embed_body_template_drifted", lambda *_a: False)
     monkeypatch.setattr(lms, "install_step", lambda *_a, **_k: order.append("5d"))
     monkeypatch.setattr(install, "_SERVICE_ENDPOINTS",
                         {"rows": {}, "pinned": False, "weaviate_pending": False})
@@ -537,7 +539,7 @@ def _shim(monkeypatch, *, update=True, no_hub=False, pinned=False):
     args = argparse.Namespace(update=update, yes=True, quiet=True, on_conflict=None, service=[],
                               no_hub=no_hub, skip_mcp_registration=False)
     assert install._reconcile_service_endpoints(
-        args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock()) is not None
+        args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock(), embed_config=embed_config) is not None
     return order
 
 
@@ -548,6 +550,41 @@ def test_an_update_stops_the_hub_writes_the_infra_env_then_runs_the_switch(monke
 @pytest.mark.parametrize("kw", [{"update": False}, {"no_hub": True}])
 def test_leave_alone_no_early_hub_stop_when_step_8_would_not_restart_it(monkeypatch, kw):
     assert "hub_stop" not in _shim(monkeypatch, **kw)
+
+
+def test_prepare_models_mount_reports_the_drift_measured_before_its_own_write(tmp_path, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr("vco_lib.compose_env.code_embed_body_template_drifted",
+                        lambda _d, _c: not seen)  # drifted until the write converges it
+    assert lms.prepare_models_mount(tmp_path, {"k": 1}, seen.append) is True
+    assert seen == [{"k": 1}]
+
+
+def test_prepare_models_mount_writes_nothing_without_an_embed_config(tmp_path):
+    seen: list = []
+    assert lms.prepare_models_mount(tmp_path, None, seen.append) is None
+    assert seen == []
+
+
+def test_step_5_body_drift_plan_uses_the_pre_5d_answer(tmp_path, monkeypatch):
+    """The early .env write converges CODE_EMBED_OLLAMA_BODY; step 5 must still
+    recreate code_embed from the drift measured before it."""
+    from vco_lib import code_embed_image as cei
+
+    monkeypatch.setattr("vco_lib.compose_env.code_embed_body_template_drifted",
+                        lambda *_a: False)  # the file already converged
+    writes: list = []
+    rebuild: Any = SimpleNamespace(owned=True)
+
+    def plan(drifted: "bool | None" = None) -> tuple:
+        return cei.plan_body_template_recreate(
+            rebuild, force_separate=False, url="http://localhost:11440", infra_dir=tmp_path,
+            embed_config={}, services=[], write_env=writes.append, drifted=drifted)
+
+    assert plan() == ()
+    assert plan(True) == (cei.COMPOSE_SERVICE,)
+    assert plan(False) == ()
+    assert writes == [{}]
 
 
 def test_pinned_rows_skip_the_switch(monkeypatch):
@@ -607,7 +644,7 @@ def test_an_ollama_era_update_writes_the_models_mount_before_step_5d(world, monk
                               no_hub=False, skip_mcp_registration=False)
     with mock.patch.dict(os.environ):
         decisions = install._reconcile_service_endpoints(
-            args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock())
+            args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock(), embed_config={})
     assert decisions is not None
     switch = next(event for event in events if event[0] == lms.STEP)
     assert switch[1] == "ok", switch
@@ -670,6 +707,22 @@ def test_step_5_update_refusal_names_the_incomplete_switch_not_a_rerun(world, mo
         service="local_models", verdict=di.PRESERVES, reason="",
         live=di.LiveMount(di.LIVE_PRESENT, "vco_ollama", MOUNT))
     monkeypatch.setattr(di, "guard_recreate", lambda *_a, **_k: alias)
+    # Every seam that reaches a REAL container engine fails the test loudly (a
+    # harness that missed one once stopped and started a live vco_ollama).
+    reached: list = []
+
+    def _forbidden(name):
+        def _seam(*_a, **_k):
+            reached.append(name)
+            raise AssertionError(f"real container engine reached through {name}")
+        return _seam
+
+    from vco_lib import containers as _ctr
+    from vco_lib import install_services_up as _isu
+    monkeypatch.setattr(_isu, "compose_up_step", _forbidden("install_services_up.compose_up_step"))
+    monkeypatch.setattr(_ctr, "find_existing_container", _forbidden("containers.find_existing_container"))
+    monkeypatch.setattr(install, "_weaviate_reclaim_env_drifted", _forbidden("_weaviate_reclaim_env_drifted"))
+    monkeypatch.setattr(install, "_get_compose_command", lambda _rt: ["podman", "compose"])
     decisions = {
         "weaviate": {"action": install.ACTION_ADOPT, "probe": install.PROBE_FOREIGN},
         "local_models": {"action": install.ACTION_START, "probe": install.PROBE_NOT_RUNNING},
@@ -680,9 +733,10 @@ def test_step_5_update_refusal_names_the_incomplete_switch_not_a_rerun(world, mo
         argparse.Namespace(update=True), {}, decisions=decisions)
     printed = capsys.readouterr().out
     assert "[refuse-recreate] local_models" in printed
-    assert "step 5d did not complete" in printed
+    assert "(step 5d) did not replace it" in printed
     assert "python install.py --update" not in printed
     assert "python install.py --update" in lms.held_reason("vco_ollama")
+    assert reached == []
 
 
 # ─── the production clients run in the venv, never in install.py's interpreter ─

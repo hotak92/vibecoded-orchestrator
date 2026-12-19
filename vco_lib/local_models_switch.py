@@ -81,6 +81,7 @@ __all__ = [
     "held_by_ollama_era",
     "held_reason",
     "install_step",
+    "prepare_models_mount",
     "production_clients",
     "switch_over",
     "switch_owed_entry",
@@ -139,12 +140,16 @@ def held_reason(ref: str, *, during_update: bool = False) -> str:
     data (``ref`` per :func:`held_by_ollama_era`). An update already running
     names the step that did not finish, not the command the user just ran."""
     if during_update:
+        # Step 5d replaces only vco_ollama, and skips entirely when the rows
+        # are pinned: name what holds the location, never "5d did not complete"
+        # for a container 5d never acts on.
         if ref == OLD_CONTAINER:
-            return (f"the Ollama-era container '{ref}' still holds the data location; step 5d did "
-                    "not complete, so step 5 cannot compose its replacement")
+            return (f"the Ollama-era container '{ref}' still holds the data location: the switch "
+                    "to the local model server (step 5d) did not replace it, so step 5 cannot "
+                    "compose its replacement — the reason is on step 5d's line above")
         return (f"the container '{ref}' (a name Ollama-era installs used) holds the data location; "
-                "step 5d did not complete, and VCO never stops a container under that name, which "
-                "may be your own — stop or remove it yourself")
+                "VCO never stops a container under that name, which may be your own — stop or "
+                "remove it yourself")
     if ref == OLD_CONTAINER:
         return (f"the Ollama-era container '{ref}' still holds the data location; the switch is "
                 "made only by `python install.py --update`")
@@ -432,8 +437,10 @@ _UPDATE_RERUN_ADVICE = re.compile(
 
 
 def _update_reason(reason: str) -> str:
-    """The cause for the update's own output; its deferral entry keeps the
-    rerun remedy, and automatic paths keep their original text."""
+    """The cause for the update's own output (printed lines, the log event and
+    the incomplete-switch row's ``detected``), without the advice to re-run the
+    update that is printing it. The row's ``command_to_apply`` keeps the rerun
+    remedy, and automatic paths keep their original text."""
     return _UPDATE_RERUN_ADVICE.sub("", reason).rstrip()
 
 
@@ -691,7 +698,9 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
         found = re.search(r"Found (\d+) results", res.stdout or "")
         hits = int(found.group(1)) if found else 0
         if res.returncode != 0 or hits < 1:
-            tail = " ".join(((res.stderr or res.stdout or "").strip().splitlines() or [""])[-1:])
+            lines = [ln for ln in (res.stderr or res.stdout or "").strip().splitlines()
+                     if ln.strip() and set(ln.strip()) != {"="}]
+            tail = lines[-1].strip() if lines else ""
             return False, f"{name}: {hits} hit(s), exit {res.returncode}{': ' + tail if tail else ''}"
         return True, f"{name}: {hits} hit(s)"
 
@@ -714,6 +723,25 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
     return Clients(embed=embed, kg_query=kg_query, summary=summary if local_summary else None)
 
 
+
+def prepare_models_mount(infra_dir: Path, embed_config: Optional[Mapping[str, Any]],
+                         write_env: Callable[[Any], None]) -> Optional[bool]:
+    """Write ``infrastructure/.env`` (install's ONE writer, *write_env*) before
+    step 5d, so the provisioner finds the ``/models`` host directory that step
+    5 would otherwise only write later. Returns whether the code_embed body
+    template had drifted BEFORE this write — the write converges it, so step
+    5's :func:`vco_lib.code_embed_image.plan_body_template_recreate` takes this
+    answer instead of re-reading the file. ``None`` (nothing written) when the
+    caller has no embed config."""
+    if embed_config is None:
+        return None
+    from vco_lib.compose_env import code_embed_body_template_drifted  # noqa: PLC0415
+
+    drifted = code_embed_body_template_drifted(Path(infra_dir), dict(embed_config))
+    write_env(embed_config)
+    return drifted
+
+
 def install_step(root: Path, *, runtime: str,
                  compose_argv: "Sequence[str] | Callable[[], Sequence[str]]",
                  rows: MutableMapping[str, Any], report: Any, log_event: Callable[..., Any],
@@ -727,7 +755,11 @@ def install_step(root: Path, *, runtime: str,
     outcome (``ok`` when switched or not needed — the resume ledger keeps the
     latest phase per step). After a switch, *rows* (the run's step-[5b] rows)
     carries the new ``local_models`` row: steps 6–7 restart and reload the
-    container it names (``local_models_ops._row_container``)."""
+    container it names (``local_models_ops._row_container``).
+
+    Precondition: ``infrastructure/.env`` already names the ``/models`` host
+    directory — install.py calls :func:`prepare_models_mount` first (a
+    v0.2.110 ``.env`` never had the key, and step 5's own write comes later)."""
     from vco_lib import embedding_pull_plan as _epp  # noqa: PLC0415
     from vco_lib import install_resume as _ir  # noqa: PLC0415
     from vco_lib import service_endpoints as _se  # noqa: PLC0415

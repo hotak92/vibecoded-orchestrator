@@ -11334,7 +11334,7 @@ def _reconcile_service_endpoints(
     if result.migrate_code_embed and rt:
         _migrate_code_embed_with_cache(result.rows["code_embed"], rt, deferral_report)
     if rt and update and not result.pinned:  # step [5d/10] (v0.2.111 P7); pins: no row to write
-        _write_infrastructure_env(embed_config or {})  # 5d's provisioner needs the mount before step 5 writes it
+        _SERVICE_ENDPOINTS["pre5d_body_drift"] = _lms.prepare_models_mount(PROJECT_ROOT / "infrastructure", embed_config, _write_infrastructure_env)
         _lms.install_step(PROJECT_ROOT, runtime=rt, compose_argv=lambda: _get_compose_command(rt), rows=_SERVICE_ENDPOINTS["rows"],
                           report=deferral_report, log_event=_log_install_event, resumed=lambda v: _resume_verified(
                               _lms.STEP, "Ollama-era switch", v), python=sys.executable, env=_subprocess_env_with_embedding(),
@@ -11746,7 +11746,7 @@ def _start_services(
     # v0.2.108: a recreate the rebuild already asked for does not absorb it — it becomes a CONFIG
     # recreate too, so a rebuild later refused for disk space still recreates (on the current image).
     _cei.fold_config_recreate(_cei.plan_body_template_recreate(
-        _rebuild, force_separate=force_separate, url=detected.get("code_embed_url"), infra_dir=infra_dir,
+        _rebuild, force_separate=force_separate, url=detected.get("code_embed_url"), infra_dir=infra_dir, drifted=_SERVICE_ENDPOINTS.get("pre5d_body_drift"),
         embed_config=embed_config,
         services=services_to_start + [s for s in services_to_recreate if s not in recreate_for_rebuild],
         write_env=_write_infrastructure_env, log_event=_log_install_event),
