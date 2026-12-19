@@ -124,7 +124,7 @@ def test_f1_live_catalogue_shape_serves_the_first_gateway_rung(
     assert d["base_url"] == "http://127.0.0.1:11460"
 
 
-DEEPSEEK = "claude-gw/qwen/deepseek-v4.1-flash-1017[1m]"
+DEEPSEEK = "claude-gw/qwen/deepseek-v4.1-flash-1214[1m]"
 
 
 @pytest.mark.parametrize("latched, expected", [
@@ -132,7 +132,7 @@ DEEPSEEK = "claude-gw/qwen/deepseek-v4.1-flash-1017[1m]"
     (("kg_reviewer:claude-gw/kimi/k3.1-pro", "kg_reviewer:claude-gw/glm-5.4"),
      DEEPSEEK),
     (("kg_reviewer:claude-gw/kimi/k3.1-pro", "kg_reviewer:claude-gw/glm-5.4",
-      "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1017"), None),
+      "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1214"), None),
 ])
 def test_f1_owner_order_walks_the_namespaced_rungs(
         chain, monkeypatch, latched, expected):
@@ -187,7 +187,7 @@ def test_f1_rung_ids_derive_from_model_router_and_match_shipped_agents(
         if m:
             agent_models.add(m.group(1))
     rungs = chain.gateway_rungs()
-    assert rungs == ("claude-gw/kimi/k3.1-pro", "claude-gw/glm-5.4", "claude-gw/qwen/deepseek-v4.1-flash-1017")
+    assert rungs == ("claude-gw/kimi/k3.1-pro", "claude-gw/glm-5.4", "claude-gw/qwen/deepseek-v4.1-flash-1214")
     for (vendor_id, bare), rung in zip(chain.GATEWAY_RUNG_MODELS, rungs):
         vendor = VENDORS[vendor_id]
         assert bare in (vendor.verified_ids or ()) + (vendor.static_ids or ()), (

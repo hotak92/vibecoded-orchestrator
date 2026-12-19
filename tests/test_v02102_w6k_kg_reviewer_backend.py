@@ -7,7 +7,7 @@ the CHOSEN Claude model (one machine-wide setting; these tests pin it to
 ``haiku`` through ``VCO_KG_REVIEW_MODEL`` so the chain mechanics stay the
 subject); when it is unavailable (a REAL signal — quota / 429 / auth /
 absent), fall back to the comparable gateway rungs
-``claude-gw/kimi/k3.1-pro[1m]`` → ``claude-gw/glm-5.4[1m]`` → ``claude-gw/qwen/deepseek-v4.1-flash-1017[1m]`` — each only when the
+``claude-gw/kimi/k3.1-pro[1m]`` → ``claude-gw/glm-5.4[1m]`` → ``claude-gw/qwen/deepseek-v4.1-flash-1214[1m]`` — each only when the
 LOCAL MODEL GATEWAY actually serves it (the catalogue is ASKED, never
 assumed) — and use OpenAI when the user enabled OpenAI for SUMMARIES. The
 retired flash rungs are covered in tests/test_v02103_kg_reviewer_safety.py.

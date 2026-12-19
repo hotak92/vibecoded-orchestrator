@@ -327,9 +327,9 @@ def test_unavailable_model_falls_back_to_kimi_first(chain, monkeypatch):
 
 def test_flash_only_gateway_means_skip(chain, monkeypatch):
     # A gateway serving only the cheap flash models (glm-5.3-flash,
-    # qwen3.8-flash) but NOT the reviewer's deepseek-1017 rung still skips.
+    # qwen3.8-flash) but NOT the reviewer's deepseek-1214 rung still skips.
     flash = frozenset(i for i in _live_ids()
-                      if "flash" in i and "1017" not in i)
+                      if "flash" in i and "1214" not in i)
     rig = _Rig(chain, monkeypatch, catalogue=flash)
     rig.latch("kg_reviewer:sonnet")
     d = rig.decide()
@@ -341,12 +341,12 @@ def test_every_comparable_rung_down_keeps_the_openai_consent_gate(
     rig = _Rig(chain, monkeypatch, catalogue=_live_ids(), consent=True)
     rig.latch("kg_reviewer:sonnet", "kg_reviewer:claude-gw/kimi/k3.1-pro",
               "kg_reviewer:claude-gw/glm-5.4",
-              "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1017")
+              "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1214")
     assert rig.decide()["mode"] == "openai"
     rig2 = _Rig(chain, monkeypatch, catalogue=_live_ids(), consent=False)
     rig2.latch("kg_reviewer:sonnet", "kg_reviewer:claude-gw/kimi/k3.1-pro",
                "kg_reviewer:claude-gw/glm-5.4",
-               "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1017")
+               "kg_reviewer:claude-gw/qwen/deepseek-v4.1-flash-1214")
     assert rig2.decide()["mode"] == "skip"
 
 

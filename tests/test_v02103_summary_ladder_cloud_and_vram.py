@@ -185,11 +185,11 @@ def _fake_registry(monkeypatch, sb, *, zai_key="", qwen_key=""):
 def test_vendor_state_model_is_the_gateway_cheap_rung(sb, monkeypatch):
     """The z.ai summary model comes from the gateway's own FALLBACK_LADDER
     (glm-5.3-flash, the cheap escalation rung); QwenCloud's is the explicit
-    SUMMARY_TIER_MODELS override, DeepSeek V4.1 Flash 1017 (owner
+    SUMMARY_TIER_MODELS override, DeepSeek V4.1 Flash 1214 (owner
     2026-11-24: summaries are bulk work, cheap fast models only)."""
     _fake_registry(monkeypatch, sb, zai_key="z", qwen_key="q")
     assert sb._vendor_summary_model("zai") == "glm-5.3-flash"
-    assert sb._vendor_summary_model("qwen") == "deepseek-v4.1-flash-1017"
+    assert sb._vendor_summary_model("qwen") == "deepseek-v4.1-flash-1214"
     assert sb._vendor_available("zai") and sb._vendor_available("qwen")
 
 

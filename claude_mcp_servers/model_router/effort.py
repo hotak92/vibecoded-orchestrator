@@ -165,11 +165,25 @@ EFFORT_POLICIES: Mapping[tuple[str, str], EffortPolicy] = {
             "the nearest accepted values; low/high/max pass through untouched."
         ),
     ),
-    # deepseek-v4.1-flash-1017 — THE published DeepSeek flash since v0.2.106
-    # (owner 2026-11-10) — follows the QwenCloud deepseek family: valid
-    # high/max, and the endpoint itself maps low/medium->high, xhigh->max.
-    # Those are VENDOR collapses (accepted, mapped server-side), so NOTHING is
-    # rewritten — recorded as data per the module rule.
+    # deepseek-v4.1-flash-1214 — THE published DeepSeek flash since
+    # 2026-12-19 — follows the QwenCloud deepseek family: valid high/max, and
+    # the endpoint itself maps low/medium->high, xhigh->max. Those are VENDOR
+    # collapses (accepted, mapped server-side), so NOTHING is rewritten.
+    ("qwen", "deepseek-v4.1-flash-1214"): EffortPolicy(
+        accepted=frozenset({"low", "medium", "high", "xhigh", "max"}),
+        translate={},
+        collapses={"low": "high", "medium": "high", "xhigh": "max"},
+        doc_url="https://docs.qwencloud.com/api-reference/chat/anthropic",
+        note=(
+            "Same QwenCloud deepseek family and collapses as 1017. Live "
+            "coordinator probe through the running gateway 2026-12-19: model "
+            "echoed as deepseek-v4.1-flash-1214, stop_reason end_turn, "
+            "thinking + text blocks, text OK (fixture "
+            "medium-qwen-deepseek-1214-2026-12-19.body)."
+        ),
+    ),
+    # Legacy 1017 stays routable for rollback although it is hidden from the
+    # picker; its live-probed effort policy therefore stays too.
     ("qwen", "deepseek-v4.1-flash-1017"): EffortPolicy(
         accepted=frozenset({"low", "medium", "high", "xhigh", "max"}),
         translate={},

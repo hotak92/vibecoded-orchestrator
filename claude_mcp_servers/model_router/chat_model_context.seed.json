@@ -167,7 +167,16 @@
       "window_1m": true,
       "text_only": false,
       "source": "https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models",
-      "source_note": "The published DeepSeek flash since v0.2.106 (owner 2026-11-10). The window cited is the V4.1 Flash line's on QwenCloud's per-model table (see deepseek-v4.1-flash above). Also cited: DeepSeek's changelog https://api-docs.deepseek.com/updates/ (2026-10-17), which upgrades V4.1-Flash to V4.1-Flash-1017 with the SAME architecture, tokenizer and prompt format — only the weights changed — so the window, the shared output/thinking budget and the image input of deepseek-v4.1-flash (row above, cited from QwenCloud's per-model table and DeepSeek page) carry over unchanged. QwenCloud lists this id on the subscription's live compatible-mode model list (probe 2026-11-10) and answers it as itself (live 200, model echoed exactly, fixture medium-qwen-deepseek-1017.body)."
+      "source_note": "Legacy DeepSeek flash, hidden from the picker since 2026-12-19 but still routable for rollback. The window cited is the V4.1 Flash line's on QwenCloud's per-model table (see deepseek-v4.1-flash above). Also cited: DeepSeek's changelog https://api-docs.deepseek.com/updates/ (2026-10-17), which upgrades V4.1-Flash to V4.1-Flash-1017 with the SAME architecture, tokenizer and prompt format — only the weights changed — so the window, the shared output/thinking budget and the image input of deepseek-v4.1-flash (row above) carry over unchanged. QwenCloud listed this id on the subscription's live compatible-mode model list (probe 2026-11-10) and answered it as itself (live 200, model echoed exactly, fixture medium-qwen-deepseek-1017.body)."
+    },
+    "deepseek-v4.1-flash-1214": {
+      "vendor": "qwen",
+      "context_window": 1000000,
+      "max_output": 393216,
+      "window_1m": true,
+      "text_only": false,
+      "source": "https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-1-flash",
+      "source_note": "The published DeepSeek flash since 2026-12-19. Alibaba Model Studio's per-model page states a 1,000,000-token context, 393,216-token (384K) shared output/thinking ceiling, thinking support and text+image input for deepseek-v4.1-flash-1214 (research report DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, read 2026-12-19). Coordinator live check through the running gateway on 2026-12-19: response type message, model echoed exactly, stop_reason end_turn, thinking + text blocks with text OK, and the same usage shape as 1017 (fixture medium-qwen-deepseek-1214-2026-12-19.body). The unsuffixed alias flips to this checkpoint on 2026-12-22, so the dated id stays pinned."
     },
     "k3.1-pro": {
       "vendor": "kimi",

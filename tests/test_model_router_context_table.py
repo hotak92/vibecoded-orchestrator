@@ -44,9 +44,10 @@ EXPECTED_VENDOR_SEED_IDS = {
     "glm-5-turbo", "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air",
 }
 
-#: The ten Token-Plan rows (owner order 2026-09-21, expanded 2026-09-22
+#: The eleven Token-Plan rows (owner order 2026-09-21, expanded 2026-09-22
 #: with the live compatible-mode probe's deepseek-v4.1-flash, 2026-11-10
-#: with its dated build deepseek-v4.1-flash-1017, 2026-11-23 with
+#: with its dated build deepseek-v4.1-flash-1017, 2026-12-19 with 1214,
+#: 2026-11-23 with
 #: qwen4-max-preview — v0.2.108 — and v0.2.110, where that row became the
 #: production qwen4-max after the vendor retired the preview). ``glm-5.3``
 #: is NOT duplicated here although that endpoint serves
@@ -57,9 +58,9 @@ EXPECTED_QWEN_SEED_IDS = {
     "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus",
     "qwen3.6-flash", "deepseek-v4-pro", "deepseek-v4-flash-0731",
     "deepseek-v4.1-flash",
-    # v0.2.106 (owner 2026-11-10): the published DeepSeek flash is the dated
-    # build; same architecture as the undated line, so the same figures.
-    "deepseek-v4.1-flash-1017",
+    # Dated DeepSeek rows: 1214 is current; legacy 1017 keeps its cited row
+    # because the gateway still routes it for rollback.
+    "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214",
     # v0.2.110: the production Qwen4-Max id, replacing v0.2.108's preview id
     # (vendor-retired 2026-11-25 and refused by name; it keeps no row, like
     # glm-5.2). The vendor's latest-model page states the figures.
@@ -112,6 +113,10 @@ QWEN4_MAX_SOURCE = (
     "https://docs.qwencloud.com/developer-guides/getting-started/latest-model"
 )
 
+DEEPSEEK_1214_SOURCE = (
+    "https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-1-flash"
+)
+
 #: Exactly the models whose official page states a 1M window.
 EXPECTED_1M_IDS = (
     {"glm-5.4", "glm-5.3", "glm-5.3-flash"}
@@ -120,8 +125,9 @@ EXPECTED_1M_IDS = (
     | EXPECTED_KIMI_SEED_IDS
 )
 
-#: Official documentation host per vendor id. A citation anywhere else is
-#: not a vendor page.
+#: Official documentation prefixes per vendor id. A citation anywhere else
+#: is not a vendor page. QwenCloud models may cite either the QwenCloud docs
+#: or Alibaba Model Studio's official per-model pages.
 #:
 #: ``anthropic`` moved to ``platform.claude.com``: the four Claude rows used to
 #: cite the bare ``https://docs.anthropic.com`` host (a citation that names no
@@ -131,11 +137,14 @@ EXPECTED_1M_IDS = (
 #: ``claude-fable-5-1`` the ``.../about-claude/models/overview`` index page
 #: because it has no page of its own (its note says so). This prefix is what
 #: keeps a reverted bare-domain citation failing.
-OFFICIAL_DOC_PREFIX = {
-    "zai": "https://docs.z.ai/",
-    "qwen": "https://docs.qwencloud.com/",
-    "anthropic": "https://platform.claude.com/",
-    "kimi": "https://www.kimi.com/code/docs/",
+OFFICIAL_DOC_PREFIXES = {
+    "zai": ("https://docs.z.ai/",),
+    "qwen": (
+        "https://docs.qwencloud.com/",
+        "https://www.alibabacloud.com/help/en/model-studio/",
+    ),
+    "anthropic": ("https://platform.claude.com/",),
+    "kimi": ("https://www.kimi.com/code/docs/",),
 }
 
 
@@ -155,10 +164,10 @@ class SeedTests(unittest.TestCase):
         """A row without a citation is a test failure, not a data choice."""
         for model_id, row in self.seed.rows.items():
             with self.subTest(model=model_id):
-                prefix = OFFICIAL_DOC_PREFIX.get(row.vendor)
-                self.assertIsNotNone(prefix, f"{model_id}: unknown vendor {row.vendor!r}")
+                prefixes = OFFICIAL_DOC_PREFIXES.get(row.vendor)
+                self.assertIsNotNone(prefixes, f"{model_id}: unknown vendor {row.vendor!r}")
                 self.assertTrue(
-                    row.source.startswith(prefix or "\0"),
+                    row.source.startswith(prefixes or ("\0",)),
                     f"{model_id} cites {row.source!r}, which is not an official "
                     f"{row.vendor} documentation URL",
                 )
@@ -287,6 +296,7 @@ class SeedTests(unittest.TestCase):
             "deepseek-v4-flash-0731": (1_000_000, 393_216),
             "deepseek-v4.1-flash": (1_000_000, 393_216),
             "deepseek-v4.1-flash-1017": (1_000_000, 393_216),
+            "deepseek-v4.1-flash-1214": (1_000_000, 393_216),
         }
         self.assertEqual(set(expected), EXPECTED_QWEN_SEED_IDS)
         for model_id, (window, max_output) in expected.items():
@@ -296,10 +306,11 @@ class SeedTests(unittest.TestCase):
                 self.assertEqual(row.context_window, window)
                 self.assertTrue(row.window_1m)
                 self.assertEqual(row.max_output, max_output)
-                expected_source = (
-                    QWEN4_MAX_SOURCE if model_id == "qwen4-max"
-                    else QWEN_PER_MODEL_SOURCE
-                )
+                expected_source = QWEN_PER_MODEL_SOURCE
+                if model_id == "qwen4-max":
+                    expected_source = QWEN4_MAX_SOURCE
+                elif model_id == "deepseek-v4.1-flash-1214":
+                    expected_source = DEEPSEEK_1214_SOURCE
                 self.assertEqual(
                     row.source, expected_source,
                     "a window must cite the page that states the PER-MODEL "

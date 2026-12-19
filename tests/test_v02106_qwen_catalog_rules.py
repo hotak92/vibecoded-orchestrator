@@ -2,27 +2,24 @@
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.106: the QwenCloud and z.ai picker rows, fed their LIVE lists.
 
-Two owner decisions of 2026-11-10 and one plan finding meet here.
+The QwenCloud picker rules and the dated DeepSeek checkpoints meet here.
 
-* **DeepSeek flash moves to the dated build** ``deepseek-v4.1-flash-1017``
-  (DeepSeek changelog https://api-docs.deepseek.com/updates/, 2026-10-17:
-  same architecture and prompt format, new weights). QwenCloud serves BOTH
-  that id and the undated ``deepseek-v4.1-flash``, separately, and does not
-  document which weights the undated id serves — so the dated id is THE
-  published flash and the undated one is curated-hidden (still routable by
-  name, so an agent file pinned to it before the update keeps answering).
-  Live probe 2026-11-10 (fixture ``medium-qwen-deepseek-1017.body``): HTTP
-  200, ``model`` echoed exactly, ``thinking`` + ``text`` blocks, effort
-  ``medium`` accepted.
+* **DeepSeek flash moves to the dated build** ``deepseek-v4.1-flash-1214``
+  (2026-12-14 checkpoint of the same Flash line). The undated id and legacy
+  1017 are curated-hidden but stay routable by name; only 1214 publishes.
+  Coordinator live probe 2026-12-19 (fixture
+  ``medium-qwen-deepseek-1214-2026-12-19.body``): ``model`` echoed exactly,
+  ``stop_reason=end_turn``, ``thinking`` + ``text`` blocks, text ``OK``, and
+  the same usage shape as 1017.
 * **Picker filters are RULES, not literal ids.** The live list of
   2026-11-10 (``qwen-models-live-2026-11-10.json``) carries a non-chat image
   model (``qwen-image-3.0-pro``) and a video model (``wan3.0-video``) that the
   old prefix list did not name, and two dated builds
   (``deepseek-v4-pro-0813``, ``deepseek-v4-flash-0731``) besides the pinned
   one. A dated build (``-MMDD`` / ``-YYYYMMDD`` tail) never reaches the
-  picker unless the row explicitly offers it (owner ruling 2026-09-22, with
-  the ONE owner-approved exception of 2026-11-10); a non-chat modality
-  (image / video / audio / asr / tts) never does.
+  picker unless the row explicitly offers it (owner ruling 2026-09-22; the
+  offered DeepSeek builds are current 1214 and hidden legacy 1017); a
+  non-chat modality (image / video / audio / asr / tts) never does.
 * **z.ai's FlashX ids are not on the Coding Plan** (z.ai docs
   https://docs.z.ai/guides/vlm/glm-5.3-flash: "GLM-5.3-FlashX is not yet
   available on the plan"): never published, never forwarded.
@@ -44,6 +41,7 @@ from model_router import catalog as cat
 from model_router import effort as E
 from model_router import routing
 from model_router.context_table import load_seed
+from model_router.model_family import parse_model_id
 from model_router.routing import ONE_M_SUFFIX, Route, RouteError
 from model_router.vendors import ANTHROPIC_FAMILY, VENDORS, Vendor
 
@@ -52,6 +50,10 @@ FIXTURES = REPO / "tests" / "fixtures" / "model_router"
 QWEN_LIVE = json.loads(
     (FIXTURES / "qwen-models-live-2026-11-10.json").read_text(encoding="utf-8"),
 )
+# Extend a copy of the historical list, not the fixture: 1214's availability
+# comes from the coordinator's live Messages probe on 2026-12-19, not a claim
+# that the November /v1/models response already carried it.
+QWEN_LIVE["data"].append({"id": "deepseek-v4.1-flash-1214"})
 ZAI_LIVE = json.loads(
     (FIXTURES / "zai-models-live-2026-11-10.json").read_text(encoding="utf-8"),
 )
@@ -74,6 +76,7 @@ QWEN_CURATED_HIDDEN = (
     f"{Q}qwen3.7-plus{ONE_M_SUFFIX}",
     f"{Q}deepseek-v4-pro{ONE_M_SUFFIX}",
     f"{Q}deepseek-v4.1-flash{ONE_M_SUFFIX}",
+    f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
 )
 
 QWEN_PUBLISHED_ALL = (
@@ -82,14 +85,14 @@ QWEN_PUBLISHED_ALL = (
     f"{Q}qwen3.8-max{ONE_M_SUFFIX}",
     f"{Q}qwen3.8-flash{ONE_M_SUFFIX}",
     f"{Q}glm-5.3{ONE_M_SUFFIX}",
-    f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
+    f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
 )
 
 QWEN_PUBLISHED_LATEST = (
     f"{Q}qwen3.8-max{ONE_M_SUFFIX}",
     f"{Q}qwen3.8-flash{ONE_M_SUFFIX}",
     f"{Q}glm-5.3{ONE_M_SUFFIX}",
-    f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
+    f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
 )
 
 ZAI_PUBLISHED = (f"{Z}glm-5.3{ONE_M_SUFFIX}", f"{Z}glm-5.3-flash{ONE_M_SUFFIX}")
@@ -140,7 +143,7 @@ def _spellings(model_id: str, namespace: str) -> tuple[str, ...]:
 
 
 class QwenLiveListTests(unittest.TestCase):
-    """The 2026-11-10 live list through the real catalog path."""
+    """The 2026-11-10 live list plus current 1214, through the real path."""
 
     def _check(self, catalog_filter: str, published: tuple[str, ...],
                extra_hidden: tuple[str, ...]) -> None:
@@ -168,9 +171,29 @@ class QwenLiveListTests(unittest.TestCase):
             (f"{Q}qwen3.7-max{ONE_M_SUFFIX}", f"{Q}qwen3.6-flash{ONE_M_SUFFIX}"),
         )
 
+    def test_latest_filter_publishes_1214_over_legacy_1017(self) -> None:
+        """The four-digit tails are versions: (4, 1, 1214) is newer than
+        (4, 1, 1017). The older checkpoint stays routable for rollback but
+        is curated out of the picker, like the undated id before it."""
+        payload = QWEN_LIVE
+        union = _union(VENDORS["qwen"], payload, cat.CATALOG_FILTER_LATEST)
+        published = {e.id for e in union.entries}
+        current = f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}"
+        legacy = f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}"
+        self.assertGreater(
+            parse_model_id(current).version,
+            parse_model_id(legacy).version,
+        )
+        self.assertIn(current, published)
+        self.assertNotIn(legacy, published)
+        self.assertIn(legacy, union.hidden)
+        decision = routing.route(legacy)
+        self.assertIsInstance(decision, Route)
+        assert isinstance(decision, Route)
+        self.assertEqual(decision.forward_model, "deepseek-v4.1-flash-1017")
+
     def test_the_keyless_fallback_publishes_the_same_flash(self) -> None:
-        """No key: the row's declared ids serve. The pinned dated build is
-        among them and the undated id is hidden, exactly as live."""
+        """No key: declared 1214 publishes; undated and 1017 stay hidden."""
         async def no_key(_vendor):
             return None
 
@@ -180,9 +203,11 @@ class QwenLiveListTests(unittest.TestCase):
             service.union(table=load_seed(), catalog_filter=cat.CATALOG_FILTER_ALL),
         )
         ids = {e.id for e in union.entries}
-        self.assertIn(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}", ids)
+        self.assertIn(f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}", ids)
         self.assertNotIn(f"{Q}deepseek-v4.1-flash{ONE_M_SUFFIX}", ids)
         self.assertIn(f"{Q}deepseek-v4.1-flash{ONE_M_SUFFIX}", union.hidden)
+        self.assertNotIn(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}", ids)
+        self.assertIn(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}", union.hidden)
 
 
 class GenericRuleTests(unittest.TestCase):
@@ -264,11 +289,11 @@ class ZaiLiveListTests(unittest.TestCase):
 
 class DeepSeekFlashRoutingTests(unittest.TestCase):
     def test_the_dated_build_routes_as_itself(self) -> None:
-        decision = routing.route(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}")
+        decision = routing.route(f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}")
         assert isinstance(decision, Route), decision
-        self.assertEqual(decision.forward_model, "deepseek-v4.1-flash-1017")
+        self.assertEqual(decision.forward_model, "deepseek-v4.1-flash-1214")
         valid, reason, _ = routing.validate_model_id(
-            f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
+            f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
         )
         self.assertTrue(valid, reason)
 
@@ -278,7 +303,7 @@ class DeepSeekFlashRoutingTests(unittest.TestCase):
         self.assertEqual(decision.forward_model, "deepseek-v4.1-flash")
 
     def test_effort_policy_covers_the_dated_build(self) -> None:
-        dated = E.EFFORT_POLICIES[("qwen", "deepseek-v4.1-flash-1017")]
+        dated = E.EFFORT_POLICIES[("qwen", "deepseek-v4.1-flash-1214")]
         self.assertEqual(dated.translate, {})
         self.assertEqual(
             dated.collapses, {"low": "high", "medium": "high", "xhigh": "max"},
@@ -286,6 +311,37 @@ class DeepSeekFlashRoutingTests(unittest.TestCase):
         self.assertIn("medium", dated.accepted)
 
     def test_live_probe_fixture_echoes_the_dated_id(self) -> None:
+        # Source: coordinator live check through the running gateway,
+        # 2026-12-19. Only the fields reported by that probe are transcribed.
+        body = json.loads(
+            (FIXTURES / "medium-qwen-deepseek-1214-2026-12-19.body").read_text(
+                encoding="utf-8",
+            ),
+        )
+        self.assertEqual(body["type"], "message")
+        self.assertEqual(body["model"], "deepseek-v4.1-flash-1214")
+        self.assertEqual(body["stop_reason"], "end_turn")
+        self.assertEqual(
+            [b["type"] for b in body["content"]], ["thinking", "text"],
+        )
+        self.assertEqual(body["content"][1]["text"], "OK")
+        self.assertEqual(
+            body["usage"],
+            {
+                "input_tokens": 35,
+                "output_tokens": 16,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+        )
+
+    def test_legacy_1017_keeps_its_route_policy_and_live_fixture(self) -> None:
+        decision = routing.route(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}")
+        assert isinstance(decision, Route), decision
+        self.assertEqual(decision.forward_model, "deepseek-v4.1-flash-1017")
+        policy = E.EFFORT_POLICIES[("qwen", "deepseek-v4.1-flash-1017")]
+        self.assertEqual(policy.collapses["medium"], "high")
         body = json.loads(
             (FIXTURES / "medium-qwen-deepseek-1017.body").read_text(encoding="utf-8"),
         )
@@ -294,12 +350,16 @@ class DeepSeekFlashRoutingTests(unittest.TestCase):
             [b["type"] for b in body["content"]], ["thinking", "text"],
         )
 
-    def test_seed_cites_a_1m_text_and_image_row(self) -> None:
-        row = load_seed().lookup("deepseek-v4.1-flash-1017", "qwen")
-        self.assertIsNotNone(row)
-        assert row is not None
-        self.assertEqual(row.context_window, 1_000_000)
-        self.assertTrue(row.window_1m)
+    def test_seed_cites_1m_text_and_image_rows_for_current_and_legacy(self) -> None:
+        for model_id in ("deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-1017"):
+            with self.subTest(model_id=model_id):
+                row = load_seed().lookup(model_id, "qwen")
+                self.assertIsNotNone(row)
+                assert row is not None
+                self.assertEqual(row.context_window, 1_000_000)
+                self.assertEqual(row.max_output, 393_216)
+                self.assertTrue(row.window_1m)
+                self.assertFalse(row.text_only)
 
 
 class ShippedAgentPinTests(unittest.TestCase):
@@ -316,7 +376,7 @@ class ShippedAgentPinTests(unittest.TestCase):
                 self.assertIsNotNone(match)
                 assert match is not None
                 self.assertEqual(
-                    match.group(1), f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
+                    match.group(1), f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
                 )
 
 

@@ -52,9 +52,9 @@ EXPECTED_SCORES = {
     # cited benchmark evidence (Code 7 -> 8, Tools 7 -> 8) — see the comment
     # above the row in model_selection.toml.
     "kimi-k3.1-pro": ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"],
-    # v0.2.106 (owner 2026-11-10): Tools 6 -> 7 from DeepSeek's own 1017-build
-    # figures (vendor-reported); every other cell unchanged.
-    "deepseek-v4.1-flash": ["7", "6", "7", "6", "9", "7", "7", "8", "7", "7", "10"],
+    # 2026-12-19: 1214 replaces 1017; scores are the research lane's proposal
+    # from DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, all public results max.
+    "deepseek-v4.1-flash": ["8", "7", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
     "sonnet": ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"],
     # v0.2.110: the production Qwen4-Max id (the preview id is retired);
     # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
@@ -69,7 +69,9 @@ EXPECTED_SCORES = {
 #: GLM-5.3 lost its dagger 2026-10-16 (owner): ~110 own medium-effort lanes.
 #: Kimi K3.1 Pro lost it in v0.2.110: a high-effort Terminal-Bench figure and
 #: a low-effort agent test now exist. GLM-5.4 has none: no results at all.
-EXPECTED_DAGGERS = {"qwen4-max", "glm-5.3-flash", "qwen3.8-flash"}
+EXPECTED_DAGGERS = {
+    "deepseek-v4.1-flash", "qwen4-max", "glm-5.3-flash", "qwen3.8-flash",
+}
 
 EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
                     "Instr", "LongCtx", "Docs", "Vision", "Cost"]
@@ -101,7 +103,7 @@ EXPECTED_NOTES = [
      "max, but well behind it on coding at medium. Not a default choice."),
     (('sonnet', 'glm-5.3', 'deepseek-v4.1-flash'),
      "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 "
-     "Flash (1017) on coding."),
+     "Flash 1214 on coding."),
     ('haiku',
      "**Haiku 5.5** — the fastest and cheapest Claude (≈165 tok/s, "
      "≈$0.05 per task at medium) with a 1M window: good for bulk, "
@@ -112,14 +114,18 @@ EXPECTED_NOTES = [
      "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on"
      " code."),
     ('deepseek-v4.1-flash',
-     "**DeepSeek V4.1 Flash (1017)** — fastest (≈209 tok/s, ≈1 s to "
-     "first token) and cheapest per task: default for research, surveys,"
-     " bulk and bounded implementation. The 1017 build is better on "
-     "agentic and terminal work and writes shorter answers than the "
-     "first V4.1 Flash (vendor-reported). Users report fragile tool "
-     "calls / loops on long runs — keep tasks bounded. Accurate as a "
-     "read-only verifier of bounded fix deltas: `deepseek-researcher` "
-     "takes fix-delta verifications and bounded code reviews."),
+     "**DeepSeek V4.1 Flash 1214** — ≈233 tok/s and ≈$0.43/task at max "
+     "effort on Artificial Analysis's coding-agent index. Its AA index "
+     "rose from 31 for 1017 to 41, but independent testing confirmed only "
+     "about half of the vendor's claimed gain. It emits about 50% more "
+     "output tokens per task than 1017, and third-party reports say "
+     "Alibaba's Anthropic-compatible path can hang for DeepSeek models, "
+     "so keep lanes bounded. For research, surveys, bulk and bounded "
+     "implementation, keep tasks bounded: users reported fragile tool "
+     "calls / loops on long runs on 1017. VCO's own 1017 lanes were "
+     "accurate as read-only verifiers of bounded fix deltas; those "
+     "own-lane findings were measured on 1017, and `deepseek-researcher` "
+     "still takes fix-delta verifications and bounded code reviews."),
     ('glm-5.4',
      "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input,"
      " 1M context, about a third fewer plan credits than GLM-5.3) and "
@@ -230,7 +236,7 @@ class TestProviderFilter:
         assert "the measured reference row for the GLM family" in md
         assert "GLM-5.3 as implementer" in md
         assert "6.9% of rollouts" in md
-        assert "DeepSeek V4.1 Flash (1017) (`" not in md and "Qwen3.8" not in md
+        assert "DeepSeek V4.1 Flash 1214 (`" not in md and "Qwen3.8" not in md
         assert "fragile tool calls" not in md
 
     def test_qwen_key_adds_qwen_vendor_rows_including_glm_5_3(self):
@@ -239,7 +245,7 @@ class TestProviderFilter:
         per-vendor-block."""
         md = model_selection.render_grid(providers=frozenset({"anthropic", "qwen"}))
         assert _rows_rendered(md) == set(CLAUDE_ROWS) | {
-            "GLM-5.3", "DeepSeek V4.1 Flash (1017)", "Qwen4-Max †",
+            "GLM-5.3", "DeepSeek V4.1 Flash 1214 †", "Qwen4-Max †",
             "Qwen3.8-Flash †",
         }
         assert "GLM-5.3-Flash" not in md
@@ -358,7 +364,7 @@ class TestGridData:
         every = frozenset(p for row in model_selection.load_grid().rows
                           for p in row.providers)
         full = model_selection.render_grid(providers=every)
-        assert "also trails GLM-5.3 and DeepSeek V4.1 Flash (1017)" in full
+        assert "also trails GLM-5.3 and DeepSeek V4.1 Flash 1214" in full
         assert "sits below the flash-tier vendor lanes" in full
 
     def test_all_of_must_be_a_boolean(self, tmp_path):

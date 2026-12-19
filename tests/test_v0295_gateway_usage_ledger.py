@@ -577,7 +577,8 @@ class LedgerTests(unittest.TestCase):
         with it. The pre-pair figure of 545 was a derived underestimate.
         v0.2.106: the published DeepSeek flash id grew to
         ``deepseek-v4.1-flash-1017`` (+5 bytes in each of three fields), so
-        the row is 791 + newline and the line count moved again.
+        the row is 791 + newline and the line count moved again. The current
+        1214 id has the same length, so this upper bound is unchanged.
         Q7 (v0.2.106): the figure is now MEASURED from a built row with every
         field at its maximum, v0.2.105's compaction and account fields
         included (1007 + newline) — see the test below. v0.2.111: the vendor
@@ -602,9 +603,9 @@ class LedgerTests(unittest.TestCase):
         uuid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
         record = U.build_record(
             session=uuid, agent=uuid, parent_agent=uuid,
-            requested="claude-gw/qwen/deepseek-v4.1-flash-1017[1m]",
+            requested="claude-gw/qwen/deepseek-v4.1-flash-1214[1m]",
             route="vendor:qwen",
-            forward="deepseek-v4.1-flash-1017",
+            forward="deepseek-v4.1-flash-1214",
             stream=True, status=200,
             totals={name: 9_999_999 for name in U.USAGE_FIELDS},
             usage_complete=True,
@@ -613,7 +614,7 @@ class LedgerTests(unittest.TestCase):
             now=datetime(2026, 11, 10, 23, 59, 59, tzinfo=timezone.utc),
             one_m_client=True,
             request_bytes=99_999_999,
-            fallback_from="vendor:qwen:deepseek-v4.1-flash-1017",
+            fallback_from="vendor:qwen:deepseek-v4.1-flash-1214",
             effort_requested="budget_tokens=8192",
             effort_forwarded="budget_tokens=8192",
             compaction="c" * U._COMPACTION_MAX_CHARS,
