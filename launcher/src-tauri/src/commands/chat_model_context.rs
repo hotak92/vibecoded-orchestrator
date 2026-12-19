@@ -1408,8 +1408,8 @@ mod tests {
             rows.iter().filter(|r| r.vendor == "qwen").collect();
         assert_eq!(
             qwen.len(),
-            10,
-            "the ten Token-Plan rows; no PAYG row exists"
+            11,
+            "the eleven Token-Plan rows (DeepSeek 1214 beside the hidden 1017); no PAYG row exists"
         );
         for row in &qwen {
             // v0.2.102 (S16-10): qwen3.8-max carries the endpoint's REAL

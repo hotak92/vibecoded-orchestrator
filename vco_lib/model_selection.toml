@@ -161,12 +161,14 @@ dagger = true
 reach_via = "deepseek-researcher / deepseek-implementer"
 providers = ["qwen"]
 # 2026-12-19: the dated 1214 checkpoint replaces 1017 on the same provider.
-# Scores are the research lane's proposal from the 2026-12-19 report. The
+# Code, Bulk and Tools move on the 2026-12-19 research (Code/Tools up on the
+# independent index and terminal results, Bulk down for ~50% more output
+# tokens); Debug stays at 1017's 6 (no debugging-specific evidence). The
 # dagger marks that every published 1214 result is at max effort; `*` marks
 # cells carried over without a new benchmark or three comparison reports.
 # Earlier own-lane evidence below was measured on 1017, not 1214.
 # The row `id` stays the model line's key (notes and tests reference it).
-scores = ["8", "7", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"]
+scores = ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"]
 
 [[row]]
 id = "sonnet"
@@ -245,7 +247,7 @@ text = "**Sonnet 5.5** is the most effort-sensitive model: near Opus at max, but
 [[note]]
 models = ["sonnet", "glm-5.3", "deepseek-v4.1-flash"]
 all_of = true
-text = "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 Flash 1214 on coding."
+text = "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 Flash on coding (measured on the 1017 build; no medium-effort 1214 data exists yet)."
 
 [[note]]
 models = ["haiku"]
@@ -258,7 +260,7 @@ text = "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on code.
 
 [[note]]
 models = ["deepseek-v4.1-flash"]
-text = "**DeepSeek V4.1 Flash 1214** — ≈233 tok/s and ≈$0.43/task at max effort on Artificial Analysis's coding-agent index. Its AA index rose from 31 for 1017 to 41, but independent testing confirmed only about half of the vendor's claimed gain. It emits about 50% more output tokens per task than 1017, and third-party reports say Alibaba's Anthropic-compatible path can hang for DeepSeek models, so keep lanes bounded. For research, surveys, bulk and bounded implementation, keep tasks bounded: users reported fragile tool calls / loops on long runs on 1017. VCO's own 1017 lanes were accurate as read-only verifiers of bounded fix deltas; those own-lane findings were measured on 1017, and `deepseek-researcher` still takes fix-delta verifications and bounded code reviews."
+text = "**DeepSeek V4.1 Flash 1214** — the cheapest lane per task and the default for research, surveys, bulk and bounded implementation. At max effort (the only published measurements) it runs at ≈233 tok/s for ≈$0.43 per task on Artificial Analysis's coding-agent index, and its index score rose from 31 (1017) to 41 — though independent testing confirmed only about half of the vendor's claimed gain, and it writes about 50% more output tokens per task than 1017 at that effort. Keep tasks bounded: users reported fragile tool calls and loops on long runs with 1017, and third-party reports say Alibaba's Anthropic-compatible path can hang for DeepSeek models. On VCO's own lanes (measured on 1017) it was accurate as a read-only verifier of bounded fix deltas, so `deepseek-researcher` still takes fix-delta verifications and bounded code reviews."
 
 [[note]]
 models = ["glm-5.4"]

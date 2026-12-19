@@ -54,7 +54,7 @@ EXPECTED_SCORES = {
     "kimi-k3.1-pro": ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"],
     # 2026-12-19: 1214 replaces 1017; scores are the research lane's proposal
     # from DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, all public results max.
-    "deepseek-v4.1-flash": ["8", "7", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
+    "deepseek-v4.1-flash": ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
     "sonnet": ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"],
     # v0.2.110: the production Qwen4-Max id (the preview id is retired);
     # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
@@ -103,7 +103,8 @@ EXPECTED_NOTES = [
      "max, but well behind it on coding at medium. Not a default choice."),
     (('sonnet', 'glm-5.3', 'deepseek-v4.1-flash'),
      "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 "
-     "Flash 1214 on coding."),
+     "Flash on coding (measured on the 1017 build; no medium-effort 1214 "
+     "data exists yet)."),
     ('haiku',
      "**Haiku 5.5** — the fastest and cheapest Claude (≈165 tok/s, "
      "≈$0.05 per task at medium) with a 1M window: good for bulk, "
@@ -114,18 +115,21 @@ EXPECTED_NOTES = [
      "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on"
      " code."),
     ('deepseek-v4.1-flash',
-     "**DeepSeek V4.1 Flash 1214** — ≈233 tok/s and ≈$0.43/task at max "
-     "effort on Artificial Analysis's coding-agent index. Its AA index "
-     "rose from 31 for 1017 to 41, but independent testing confirmed only "
-     "about half of the vendor's claimed gain. It emits about 50% more "
-     "output tokens per task than 1017, and third-party reports say "
-     "Alibaba's Anthropic-compatible path can hang for DeepSeek models, "
-     "so keep lanes bounded. For research, surveys, bulk and bounded "
-     "implementation, keep tasks bounded: users reported fragile tool "
-     "calls / loops on long runs on 1017. VCO's own 1017 lanes were "
-     "accurate as read-only verifiers of bounded fix deltas; those "
-     "own-lane findings were measured on 1017, and `deepseek-researcher` "
-     "still takes fix-delta verifications and bounded code reviews."),
+     "**DeepSeek V4.1 Flash 1214** — the cheapest lane per task and "
+     "the default for research, surveys, bulk and bounded "
+     "implementation. At max effort (the only published "
+     "measurements) it runs at ≈233 tok/s for ≈$0.43 per task on "
+     "Artificial Analysis's coding-agent index, and its index score "
+     "rose from 31 (1017) to 41 — though independent testing "
+     "confirmed only about half of the vendor's claimed gain, and it "
+     "writes about 50% more output tokens per task than 1017 at that "
+     "effort. Keep tasks bounded: users reported fragile tool calls "
+     "and loops on long runs with 1017, and third-party reports say "
+     "Alibaba's Anthropic-compatible path can hang for DeepSeek "
+     "models. On VCO's own lanes (measured on 1017) it was accurate "
+     "as a read-only verifier of bounded fix deltas, so "
+     "`deepseek-researcher` still takes fix-delta verifications and "
+     "bounded code reviews."),
     ('glm-5.4',
      "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input,"
      " 1M context, about a third fewer plan credits than GLM-5.3) and "
@@ -364,7 +368,7 @@ class TestGridData:
         every = frozenset(p for row in model_selection.load_grid().rows
                           for p in row.providers)
         full = model_selection.render_grid(providers=every)
-        assert "also trails GLM-5.3 and DeepSeek V4.1 Flash 1214" in full
+        assert "also trails GLM-5.3 and DeepSeek V4.1 Flash on coding (measured on the 1017 build" in full
         assert "sits below the flash-tier vendor lanes" in full
 
     def test_all_of_must_be_a_boolean(self, tmp_path):

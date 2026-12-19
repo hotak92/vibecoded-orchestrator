@@ -46,10 +46,10 @@ EXPECTED_VENDOR_SEED_IDS = {
 
 #: The eleven Token-Plan rows (owner order 2026-09-21, expanded 2026-09-22
 #: with the live compatible-mode probe's deepseek-v4.1-flash, 2026-11-10
-#: with its dated build deepseek-v4.1-flash-1017, 2026-12-19 with 1214,
-#: 2026-11-23 with
+#: with its dated build deepseek-v4.1-flash-1017, 2026-11-23 with
 #: qwen4-max-preview — v0.2.108 — and v0.2.110, where that row became the
-#: production qwen4-max after the vendor retired the preview). ``glm-5.3``
+#: production qwen4-max after the vendor retired the preview; 2026-12-19
+#: with the dated build deepseek-v4.1-flash-1214). ``glm-5.3``
 #: is NOT duplicated here although that endpoint serves
 #: them too: lookup keys are bare ids and vendor-agnostic, and the rows
 #: above already carry the verified windows — a second row under another
@@ -113,10 +113,6 @@ QWEN4_MAX_SOURCE = (
     "https://docs.qwencloud.com/developer-guides/getting-started/latest-model"
 )
 
-DEEPSEEK_1214_SOURCE = (
-    "https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-1-flash"
-)
-
 #: Exactly the models whose official page states a 1M window.
 EXPECTED_1M_IDS = (
     {"glm-5.4", "glm-5.3", "glm-5.3-flash"}
@@ -125,9 +121,8 @@ EXPECTED_1M_IDS = (
     | EXPECTED_KIMI_SEED_IDS
 )
 
-#: Official documentation prefixes per vendor id. A citation anywhere else
-#: is not a vendor page. QwenCloud models may cite either the QwenCloud docs
-#: or Alibaba Model Studio's official per-model pages.
+#: Official documentation host per vendor id. A citation anywhere else is
+#: not a vendor page.
 #:
 #: ``anthropic`` moved to ``platform.claude.com``: the four Claude rows used to
 #: cite the bare ``https://docs.anthropic.com`` host (a citation that names no
@@ -137,14 +132,11 @@ EXPECTED_1M_IDS = (
 #: ``claude-fable-5-1`` the ``.../about-claude/models/overview`` index page
 #: because it has no page of its own (its note says so). This prefix is what
 #: keeps a reverted bare-domain citation failing.
-OFFICIAL_DOC_PREFIXES = {
-    "zai": ("https://docs.z.ai/",),
-    "qwen": (
-        "https://docs.qwencloud.com/",
-        "https://www.alibabacloud.com/help/en/model-studio/",
-    ),
-    "anthropic": ("https://platform.claude.com/",),
-    "kimi": ("https://www.kimi.com/code/docs/",),
+OFFICIAL_DOC_PREFIX = {
+    "zai": "https://docs.z.ai/",
+    "qwen": "https://docs.qwencloud.com/",
+    "anthropic": "https://platform.claude.com/",
+    "kimi": "https://www.kimi.com/code/docs/",
 }
 
 
@@ -164,10 +156,10 @@ class SeedTests(unittest.TestCase):
         """A row without a citation is a test failure, not a data choice."""
         for model_id, row in self.seed.rows.items():
             with self.subTest(model=model_id):
-                prefixes = OFFICIAL_DOC_PREFIXES.get(row.vendor)
-                self.assertIsNotNone(prefixes, f"{model_id}: unknown vendor {row.vendor!r}")
+                prefix = OFFICIAL_DOC_PREFIX.get(row.vendor)
+                self.assertIsNotNone(prefix, f"{model_id}: unknown vendor {row.vendor!r}")
                 self.assertTrue(
-                    row.source.startswith(prefixes or ("\0",)),
+                    row.source.startswith(prefix or "\0"),
                     f"{model_id} cites {row.source!r}, which is not an official "
                     f"{row.vendor} documentation URL",
                 )
@@ -306,11 +298,10 @@ class SeedTests(unittest.TestCase):
                 self.assertEqual(row.context_window, window)
                 self.assertTrue(row.window_1m)
                 self.assertEqual(row.max_output, max_output)
-                expected_source = QWEN_PER_MODEL_SOURCE
-                if model_id == "qwen4-max":
-                    expected_source = QWEN4_MAX_SOURCE
-                elif model_id == "deepseek-v4.1-flash-1214":
-                    expected_source = DEEPSEEK_1214_SOURCE
+                expected_source = (
+                    QWEN4_MAX_SOURCE if model_id == "qwen4-max"
+                    else QWEN_PER_MODEL_SOURCE
+                )
                 self.assertEqual(
                     row.source, expected_source,
                     "a window must cite the page that states the PER-MODEL "

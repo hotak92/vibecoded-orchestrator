@@ -175,10 +175,12 @@ EFFORT_POLICIES: Mapping[tuple[str, str], EffortPolicy] = {
         collapses={"low": "high", "medium": "high", "xhigh": "max"},
         doc_url="https://docs.qwencloud.com/api-reference/chat/anthropic",
         note=(
-            "Same QwenCloud deepseek family and collapses as 1017. Live "
-            "coordinator probe through the running gateway 2026-12-19: model "
-            "echoed as deepseek-v4.1-flash-1214, stop_reason end_turn, "
-            "thinking + text blocks, text OK (fixture "
+            "The accepted set and the collapses are INHERITED from 1017 (same "
+            "QwenCloud deepseek family), not re-probed per effort for 1214. "
+            "What was probed live (coordinator, through the running gateway, "
+            "2026-12-19, one request at the default effort): the model is "
+            "served and echoed as deepseek-v4.1-flash-1214, stop_reason "
+            "end_turn, thinking + text blocks (fixture "
             "medium-qwen-deepseek-1214-2026-12-19.body)."
         ),
     ),

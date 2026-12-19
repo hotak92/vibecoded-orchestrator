@@ -175,8 +175,8 @@
       "max_output": 393216,
       "window_1m": true,
       "text_only": false,
-      "source": "https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-1-flash",
-      "source_note": "The published DeepSeek flash since 2026-12-19. Alibaba Model Studio's per-model page states a 1,000,000-token context, 393,216-token (384K) shared output/thinking ceiling, thinking support and text+image input for deepseek-v4.1-flash-1214 (research report DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, read 2026-12-19). Coordinator live check through the running gateway on 2026-12-19: response type message, model echoed exactly, stop_reason end_turn, thinking + text blocks with text OK, and the same usage shape as 1017 (fixture medium-qwen-deepseek-1214-2026-12-19.body). The unsuffixed alias flips to this checkpoint on 2026-12-22, so the dated id stays pinned."
+      "source": "https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models",
+      "source_note": "The published DeepSeek flash since 2026-12-19. QwenCloud's own model page (the Token Plan provider VCO routes through) lists deepseek-v4.1-flash-1214 with a 1M context, a 384k output budget shared with thinking (393,216 tokens), function calling, and image/video understanding (https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models, read 2026-12-19; image input is the page's claim, not re-probed). Coordinator live check through the running gateway on 2026-12-19: response type message, model echoed exactly, stop_reason end_turn, thinking + text blocks with text OK, and the same usage shape as 1017 (fixture medium-qwen-deepseek-1214-2026-12-19.body). The unsuffixed alias flips to this checkpoint on 2026-12-22, so the dated id stays pinned."
     },
     "k3.1-pro": {
       "vendor": "kimi",
