@@ -660,6 +660,7 @@ def guard_compose_set(
     run: Optional[RunFn] = None,
     out: LogFn = print,
     db_path: Optional[Path] = None,
+    during_update: bool = False,
 ) -> set[str]:
     """install.py step 5: the services of *services* compose may NOT touch.
     One :func:`guard_recreate` per named service (``--force-recreate`` applies
@@ -678,7 +679,7 @@ def guard_compose_set(
                            run=run, project=project, db_path=db_path)
         if g.row is not None:
             current[service] = g.row
-        compose_name_conflict(g, will_remove=False)
+        compose_name_conflict(g, will_remove=False, during_update=during_update)
         for note in g.notes:
             out(f"  [data] {service}: {note}")
         if g.ok:
@@ -695,7 +696,8 @@ def guard_compose_set(
     return refused
 
 
-def compose_name_conflict(result: GuardResult, *, will_remove: bool) -> bool:
+def compose_name_conflict(result: GuardResult, *, will_remove: bool,
+                          during_update: bool = False) -> bool:
     """A live container under a name VCO's compose does not create (a
     historical alias, W2R-05) holds the data: compose would create the
     canonical container BESIDE it, on the same data. Unless the caller
@@ -714,7 +716,8 @@ def compose_name_conflict(result: GuardResult, *, will_remove: bool) -> bool:
     from vco_lib import local_models_switch as _lms  # noqa: PLC0415
 
     if _lms.held_by_ollama_era(result.service, live.ref):
-        result.verdict, result.reason = REFUSE_UNKNOWN, _lms.held_reason(live.ref)
+        result.verdict, result.reason = REFUSE_UNKNOWN, _lms.held_reason(
+            live.ref, during_update=during_update)
         result.entry = _lms.switch_owed_entry(
             f"{result.service}: recreate refused — {result.reason}.")
         return True

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The Ollama-to-llama.cpp switch no longer always rolls back because its knowledge-graph check misreads the search
+  output: the verifier now asks for the output mode whose header carries the result count.
+- An update from v0.2.110 no longer stops at step 7 with "Load-bearing embedding model(s) missing": the Ollama
+  container switch now runs after the model folder is configured, so its embedding files can be placed before the old
+  container is stopped.
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.

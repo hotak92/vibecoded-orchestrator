@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field, replace
@@ -133,9 +134,17 @@ def held_by_ollama_era(service: str, ref: str) -> bool:
     return service == SERVICE and bool(ref) and ref in _containers.HISTORICAL_ALIASES[SERVICE]
 
 
-def held_reason(ref: str) -> str:
+def held_reason(ref: str, *, during_update: bool = False) -> str:
     """Why composing the local model service is refused while *ref* holds its
-    data (``ref`` per :func:`held_by_ollama_era`)."""
+    data (``ref`` per :func:`held_by_ollama_era`). An update already running
+    names the step that did not finish, not the command the user just ran."""
+    if during_update:
+        if ref == OLD_CONTAINER:
+            return (f"the Ollama-era container '{ref}' still holds the data location; step 5d did "
+                    "not complete, so step 5 cannot compose its replacement")
+        return (f"the container '{ref}' (a name Ollama-era installs used) holds the data location; "
+                "step 5d did not complete, and VCO never stops a container under that name, which "
+                "may be your own — stop or remove it yourself")
     if ref == OLD_CONTAINER:
         return (f"the Ollama-era container '{ref}' still holds the data location; the switch is "
                 "made only by `python install.py --update`")
@@ -417,7 +426,19 @@ def _unpause(paused_before: Mapping[str, bool], vct_root: Optional[Path], out: L
                 f"({exc}); delete {_pause.pause_marker_path(name, vct_root)} by hand")
 
 
+_UPDATE_RERUN_ADVICE = re.compile(
+    r"\s+Run `python install\.py --update`: it points /models at .*? and places the model files there"
+    r"|\s+and re-run `python install\.py --update`")
+
+
+def _update_reason(reason: str) -> str:
+    """The cause for the update's own output; its deferral entry keeps the
+    rerun remedy, and automatic paths keep their original text."""
+    return _UPDATE_RERUN_ADVICE.sub("", reason).rstrip()
+
+
 def _not_attempted(out: LogFn, why: str) -> SwitchResult:
+    why = _update_reason(why).rstrip(".")
     out(f"  [{STEP}] not done: {why}. {OLD_CONTAINER} was not stopped.")
     return SwitchResult(NOT_ATTEMPTED, why, [_incomplete_entry(
         f"{why}. The switch stopped there: {OLD_CONTAINER} was not stopped.")])
@@ -572,7 +593,7 @@ class _Switch:
         else:
             done.append(f"starting {OLD_CONTAINER} again FAILED (`{self.runtime} start "
                         f"{OLD_CONTAINER}`: {why}) — nothing serves the local model port; run that "
-                        "command, or `python install.py --update`")
+                        "command")
         note = self._restore_row()
         if not note:
             done.append(f"the {SERVICE} row names {self.original.container_name or OLD_CONTAINER} "
@@ -664,7 +685,7 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
         if not name:
             return False, "the orchestrator root's KG collection could not be decided"
         res = run([python, str(scripts / "search_knowledge.py"), "search", KG_QUERY,
-                   "--collection", name, "--limit", "1", "--detail", "titles"],
+                   "--collection", name, "--limit", "1", "--detail", "summary"],
                   capture_output=True, text=True, timeout=CLIENT_TIMEOUT_S, cwd=str(root),
                   env={**env, "KG_COLLECTION": name, "VCT_ORCHESTRATOR_ROOT": str(root)})
         found = re.search(r"Found (\d+) results", res.stdout or "")
@@ -740,6 +761,7 @@ def install_step(root: Path, *, runtime: str,
             report.add_entry(entry)
     if result.row is not None:
         rows[SERVICE] = result.row
-    log_event(STEP, "ok" if result.outcome in (NOT_NEEDED, SWITCHED) else "warn",
-              result.detail, data={"outcome": result.outcome})
+    succeeded = result.outcome in (NOT_NEEDED, SWITCHED)
+    detail = result.detail if succeeded else f"step 5d did not complete: {_update_reason(result.detail)}"
+    log_event(STEP, "ok" if succeeded else "warn", detail, data={"outcome": result.outcome})
     return result

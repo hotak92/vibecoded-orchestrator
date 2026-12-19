@@ -6164,7 +6164,7 @@ def main() -> int:
         # launcher.db (vco_lib.service_reconcile). VCO's own services are
         # started/recreated; an adopted Weaviate/Ollama is never touched; a
         # third-party Weaviate is never written into without consent.
-        decisions = _reconcile_service_endpoints(args, sysinfo, _deferral_report)
+        decisions = _reconcile_service_endpoints(args, sysinfo, _deferral_report, embed_config=embed_config)
         if decisions is None:
             return 1
 
@@ -11277,7 +11277,7 @@ _STEP5_DECISION: dict = {
 
 
 def _reconcile_service_endpoints(
-    args: argparse.Namespace, sysinfo: "SystemInfo", deferral_report, *, runtime: "str | None" = "auto",
+    args: argparse.Namespace, sysinfo: "SystemInfo", deferral_report, *, runtime: "str | None" = "auto", embed_config: dict | None = None,
 ) -> "dict | None":
     """Step [5b]: record where Weaviate / the local model server / code-embed are reached.
 
@@ -11334,6 +11334,7 @@ def _reconcile_service_endpoints(
     if result.migrate_code_embed and rt:
         _migrate_code_embed_with_cache(result.rows["code_embed"], rt, deferral_report)
     if rt and update and not result.pinned:  # step [5d/10] (v0.2.111 P7); pins: no row to write
+        _write_infrastructure_env(embed_config or {})  # 5d's provisioner needs the mount before step 5 writes it
         _lms.install_step(PROJECT_ROOT, runtime=rt, compose_argv=lambda: _get_compose_command(rt), rows=_SERVICE_ENDPOINTS["rows"],
                           report=deferral_report, log_event=_log_install_event, resumed=lambda v: _resume_verified(
                               _lms.STEP, "Ollama-era switch", v), python=sys.executable, env=_subprocess_env_with_embedding(),
@@ -11765,7 +11766,7 @@ def _start_services(
     _refused = _di.guard_compose_set(
         services_to_start + services_to_recreate, runtime=sysinfo.container_cmd, infra_dir=infra_dir,
         compose_argv=lambda: _get_compose_command(sysinfo.container_cmd), compose_file=compose_file,
-        rows=_SERVICE_ENDPOINTS["rows"], deferral_report=deferral_report, log_event=_log_install_event)
+        rows=_SERVICE_ENDPOINTS["rows"], deferral_report=deferral_report, log_event=_log_install_event, during_update=getattr(args, "update", False) is True)
     services_to_start, services_to_recreate, recreate_for_rebuild, build_services = (
         [s for s in lst if s not in _refused]
         for lst in (services_to_start, services_to_recreate, recreate_for_rebuild, build_services))
