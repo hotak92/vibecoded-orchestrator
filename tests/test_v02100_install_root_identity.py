@@ -39,6 +39,7 @@ from vco_lib.orchestrator_identity import (  # noqa: E402 — the Python home (F
     has_root_markers as _looks_like_orchestrator_root,
     is_orchestrator_clone,
     orchestrator_root_of,
+    path_is_inside_install_root,
 )
 
 MAX_WALK_LEVELS = 12  # must match install_root.rs MAX_WALK_LEVELS
@@ -161,6 +162,9 @@ ROOT_OF_CASES = [
     ("/opt/vco/claude_mcp_servers/.venv/bin/python", "/opt/vco"),
     (r"C:\Users\user\vco\.venv\Scripts\python.exe", r"C:\Users\user\vco"),
     ("c:/Users/user/vco/claude_mcp_servers/server.py", "c:/Users/user/vco"),
+    # A clone at the drive root must keep the separator: C: is drive-relative.
+    (r"C:\.venv\Scripts\python.exe", "C:\\"),
+    ("C:/claude_mcp_servers/server.py", "C:/"),
     (r"\\server\share\vco\.venv\Scripts\python.exe", r"\\server\share\vco"),
     # no whole-component marker
     ("/usr/bin/foo", None),
@@ -199,6 +203,12 @@ def test_orchestrator_root_of_holds_the_root_to_the_identity_rule(tmp_path):
     assert [str(p) for p in seen] == ["/elsewhere"]
     assert orchestrator_root_of("/usr/bin/foo", is_clone=record) is None
     assert len(seen) == 1
+
+
+def test_path_containment_agrees_with_the_shared_table():
+    rows = json.loads(FIXTURE.read_text(encoding="utf-8"))["containment"]
+    for row in rows:
+        assert path_is_inside_install_root(row["exe"], row["root"]) is row["inside"], row["name"]
 
 
 def test_rust_constants_match():

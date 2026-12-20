@@ -34,9 +34,9 @@
 //!      install.py::_detect_stale_mcp_entries).
 //!      Status reader (`stale_mcp_entries`) and action
 //!      (`rewrite_stale_mcp_entries`) share the core stale-path decision with
-//!      startup registration: only another identity-confirmed orchestrator
-//!      clone outside the current install_root is stale. The GUI keeps its own
-//!      suggested-path annotation and per-entry consent rewrite.
+//!      the `--rewrite-stale-mcps` CLI scan: an existing clone outside the
+//!      current install_root, or VCO's own entry whose old root is absent, is
+//!      stale. The GUI keeps its own suggested-path annotation and consent.
 //!
 //! All commands are soft-fail: status readers return a degraded report
 //! (e.g. "Weaviate not reachable") rather than erroring; action commands
@@ -63,7 +63,7 @@ use tauri::{command, State};
 use crate::db::Db;
 use crate::mcp_registration::{register_default_orchestrator_mcps, user_claude_json};
 use vct_launcher_core::process::CommandExt as _;
-use vct_launcher_core::services::stale_mcp::stale_mcp_path;
+use vct_launcher_core::services::stale_mcp::{install_marker_start, stale_mcp_path};
 
 /// Consent-token TTL for `run_schema_migrations`. Tokens issued by the
 /// FE expire after this window — long enough to cover a slow modal
@@ -1013,13 +1013,16 @@ fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<Stale
     let mut stale = Vec::new();
     for (name, entry) in servers {
         let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
-        let first_arg = entry
-            .get("args")
-            .and_then(|v| v.as_array())
+        let args_value = entry.get("args").and_then(|v| v.as_array());
+        let first_arg = args_value
             .and_then(|a| a.first())
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let Some(candidate) = stale_mcp_path(Path::new(install_root), cmd, first_arg) else {
+        let args: Vec<&str> = args_value
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let Some(candidate) = stale_mcp_path(Path::new(install_root), name, cmd, first_arg, &args)
+        else {
             continue;
         };
 
@@ -1033,25 +1036,22 @@ fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<Stale
     stale
 }
 
-/// Splice `install_root` over the prefix of `candidate` that comes
-/// before the first occurrence of `claude_mcp_servers` or `.venv`.
-/// Returns empty string when neither anchor is in the path.
+/// Splice `install_root` over the prefix before the FIRST whole `.venv` or
+/// `claude_mcp_servers` component, using the shared detector's marker split.
+/// Returns empty string when neither component is in the path.
 fn suggest_rewrite_path(candidate: &str, install_root: &str) -> String {
-    for anchor in ["claude_mcp_servers", ".venv"] {
-        if let Some(idx) = candidate.find(anchor) {
-            let suffix = &candidate[idx..];
-            let sep = if cfg!(target_os = "windows") {
-                "\\"
-            } else {
-                "/"
-            };
-            // Trim a trailing separator off install_root so we don't
-            // end up with `//`.
-            let trimmed = install_root.trim_end_matches('/').trim_end_matches('\\');
-            return format!("{}{}{}", trimmed, sep, suffix);
-        }
-    }
-    String::new()
+    let Some(idx) = install_marker_start(candidate) else {
+        return String::new();
+    };
+    let suffix = &candidate[idx..];
+    let sep = if cfg!(target_os = "windows") {
+        "\\"
+    } else {
+        "/"
+    };
+    // Trim a trailing separator off install_root so we don't end up with `//`.
+    let trimmed = install_root.trim_end_matches('/').trim_end_matches('\\');
+    format!("{}{}{}", trimmed, sep, suffix)
 }
 
 #[command]
@@ -1934,6 +1934,41 @@ mod tests {
     }
 
     #[test]
+    fn removed_clone_entry_gui_rewrite_uses_current_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("removed-vco");
+        let server = old.join("claude_mcp_servers/custom_mcp/server.py");
+        let target = tmp.path().join(".claude.json");
+        std::fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"custom-mcp": {"command": server}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let stale = detect_stale_mcp_entries(&install_root.to_string_lossy(), &target);
+        assert_eq!(stale.len(), 1);
+        let report = rewrite_stale_mcp_entries_at(
+            &[("custom-mcp".to_string(), true)],
+            &install_root.to_string_lossy(),
+            &target,
+        )
+        .unwrap();
+        assert_eq!(report.rewritten, vec!["custom-mcp"]);
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        let command = data["mcpServers"]["custom-mcp"]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.starts_with(install_root.to_string_lossy().as_ref()));
+        assert!(!command.contains("removed-vco"));
+    }
+
+    #[test]
     fn detect_stale_returns_empty_when_install_root_empty() {
         // Defensive: empty install_root should never produce false-positive
         // "everything is stale" results.
@@ -1980,6 +2015,24 @@ mod tests {
     fn suggest_rewrite_path_returns_empty_when_no_anchor() {
         let got = suggest_rewrite_path("/usr/bin/node", "/home/foo/vco");
         assert!(got.is_empty(), "expected empty, got: {}", got);
+    }
+
+    #[test]
+    fn suggest_rewrite_path_uses_first_whole_marker_component() {
+        let (new_root, old, want) = if cfg!(target_os = "windows") {
+            (
+                r"C:\users\acme\fresh",
+                r"C:\users\acme\old\.venv\claude_mcp_servers\python.exe",
+                r"C:\users\acme\fresh\.venv\claude_mcp_servers\python.exe",
+            )
+        } else {
+            (
+                "/home/acme/fresh",
+                "/home/acme/old/.venv/claude_mcp_servers/python",
+                "/home/acme/fresh/.venv/claude_mcp_servers/python",
+            )
+        };
+        assert_eq!(suggest_rewrite_path(old, new_root), want);
     }
 
     #[test]

@@ -1,42 +1,98 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 VibeCoded Tools
 //
-//! The ONE Rust stale-MCP path decision for the launcher's startup and GUI scans.
+//! The ONE Rust stale-MCP path decision for the `--rewrite-stale-mcps` CLI
+//! and GUI scans.
 //!
-//! A path is stale only when it is absolute, lies outside the current install
-//! root, has a whole `.venv` or `claude_mcp_servers` path component, and the
-//! directory above that marker passes the existing install-root identity rule.
-//! Another module's repository and a plain project virtualenv are not stale.
+//! A candidate is absolute, outside the current install root, and has a whole
+//! `.venv` or `claude_mcp_servers` path component. If the directory above that
+//! marker exists, it must pass the install-root identity rule. If it is
+//! positively absent, the entry must be VCO's own by disk-free name or launch
+//! shape. Another module's repository, a plain project virtualenv, and an
+//! unreadable candidate root are not stale.
 //!
 //! MUST MATCH `vco_lib/install_mcp.py::_scan_stale_mcp_entries` and
-//! `vco_lib/orchestrator_identity.py::orchestrator_root_of`. Launcher startup
-//! cannot assume a Python venv, so this is the Rust side of the existing
-//! rule-C identity mirror, not a new identity rule.
+//! `vco_lib/orchestrator_identity.py::orchestrator_root_candidate`. The
+//! launcher cannot assume a Python venv, so this is the Rust side of the
+//! existing rule-C identity mirror, not a new identity rule.
 
+use std::fs;
 use std::path::Path;
 
 use super::install_root::{exe_is_inside, is_orchestrator_clone};
+use crate::mcp_scan_rules::{uninstall_scrub_mcp_names, uninstall_scrub_shape_gated_mcp_names};
 
 /// Return the entry's stale `command` or `args[0]` path, or `None` when the
-/// entry does not point into another identity-confirmed orchestrator clone.
-/// Per-consumer annotations and rewrite suggestions stay in the callers.
+/// entry is not a leftover of another orchestrator install. All arguments are
+/// needed because a removed root can be identified by a later `-m` argument.
 pub fn stale_mcp_path<'a>(
     install_root: &Path,
+    name: &str,
     command: &'a str,
     first_arg: &'a str,
+    args: &[&str],
 ) -> Option<&'a str> {
-    stale_mcp_path_with(install_root, command, first_arg, is_orchestrator_clone)
+    stale_mcp_path_with_state(
+        install_root,
+        name,
+        command,
+        first_arg,
+        args,
+        disk_root_state,
+        is_orchestrator_clone,
+    )
 }
 
-/// Testable form of [`stale_mcp_path`]: Windows-shaped paths exercise the same
-/// string/path logic on every host with the identity disk probe injected.
+#[derive(Clone, Copy)]
+enum RootState {
+    Exists,
+    Missing,
+    Unreadable,
+}
+
+fn disk_root_state(root: &Path) -> RootState {
+    match fs::metadata(root) {
+        Ok(_) => RootState::Exists,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => RootState::Missing,
+        Err(_) => RootState::Unreadable,
+    }
+}
+
+/// Existing-root test form: injected identity probes simulate roots on disk.
+#[cfg(test)]
 fn stale_mcp_path_with<'a, F>(
     install_root: &Path,
+    name: &str,
     command: &'a str,
     first_arg: &'a str,
+    args: &[&str],
     is_clone: F,
 ) -> Option<&'a str>
 where
+    F: Fn(&Path) -> bool,
+{
+    stale_mcp_path_with_state(
+        install_root,
+        name,
+        command,
+        first_arg,
+        args,
+        |_| RootState::Exists,
+        is_clone,
+    )
+}
+
+fn stale_mcp_path_with_state<'a, S, F>(
+    install_root: &Path,
+    name: &str,
+    command: &'a str,
+    first_arg: &'a str,
+    args: &[&str],
+    root_state: S,
+    is_clone: F,
+) -> Option<&'a str>
+where
+    S: Fn(&Path) -> RootState,
     F: Fn(&Path) -> bool,
 {
     for candidate in [command, first_arg] {
@@ -49,11 +105,34 @@ where
         let Some(root) = install_root_candidate(candidate) else {
             continue;
         };
-        if is_clone(Path::new(root)) {
+        let owned = match root_state(Path::new(root)) {
+            RootState::Exists => is_clone(Path::new(root)),
+            RootState::Missing => removed_root_entry_is_vco(name, command, args),
+            RootState::Unreadable => false,
+        };
+        if owned {
             return Some(candidate);
         }
     }
     None
+}
+
+fn removed_root_entry_is_vco(name: &str, command: &str, args: &[&str]) -> bool {
+    let exclusive_name = uninstall_scrub_mcp_names().iter().any(|n| n == name)
+        && !uninstall_scrub_shape_gated_mcp_names()
+            .iter()
+            .any(|n| n == name);
+    if exclusive_name {
+        return true;
+    }
+    std::iter::once(command)
+        .chain(args.iter().copied())
+        .any(|value| {
+            value
+                .split(['/', '\\'])
+                .any(|component| component == "claude_mcp_servers")
+                || value.contains("claude_mcp_servers.")
+        })
 }
 
 /// Absolute POSIX, UNC, or Windows drive path under either separator.
@@ -65,9 +144,9 @@ fn looks_absolute_path(candidate: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
 }
 
-/// The directory above the FIRST whole-component install marker. A marker at
-/// the beginning has no root above it and therefore cannot identify a clone.
-fn install_root_candidate(candidate: &str) -> Option<&str> {
+/// Byte offset of the FIRST whole-component install marker. Shared with the
+/// GUI rewrite suggestion so detection and rewriting cannot split differently.
+pub fn install_marker_start(candidate: &str) -> Option<usize> {
     let bytes = candidate.as_bytes();
     let mut component_start = 0;
     for end in 0..=bytes.len() {
@@ -78,12 +157,32 @@ fn install_root_candidate(candidate: &str) -> Option<&str> {
             &candidate[component_start..end],
             ".venv" | "claude_mcp_servers"
         ) {
-            let root = candidate[..component_start].trim_end_matches(['\\', '/']);
-            return if root.is_empty() { None } else { Some(root) };
+            return Some(component_start);
         }
         component_start = end + 1;
     }
     None
+}
+
+/// The directory above the FIRST whole-component install marker. A marker at
+/// the beginning has no root above it and therefore cannot identify a clone.
+/// MUST MATCH `orchestrator_identity.py::orchestrator_root_candidate`.
+fn install_root_candidate(candidate: &str) -> Option<&str> {
+    let marker = install_marker_start(candidate)?;
+    let raw_root = &candidate[..marker];
+    let root = raw_root.trim_end_matches(['\\', '/']);
+    if raw_root.len() == 3
+        && root.len() == 2
+        && root.as_bytes()[0].is_ascii_alphabetic()
+        && root.as_bytes()[1] == b':'
+    {
+        return Some(raw_root);
+    }
+    if root.is_empty() {
+        None
+    } else {
+        Some(root)
+    }
 }
 
 #[cfg(test)]
@@ -95,6 +194,8 @@ mod tests {
 
     // MUST MATCH tests/test_stale_mcp_entry_clone_identity.py: these tests
     // intentionally carry the Python case names and cover the same corpus.
+    // Removed-root cases live in mcp_registration.rs so they also exercise
+    // the production name/args extraction and rewrite path.
 
     const CLONE_MANIFEST: &str = r#"{"id": "orchestrator", "version": "0.0.0"}"#;
     const MODULE_MANIFEST: &str = r#"{"id": "some-module", "version": "0.0.0"}"#;
@@ -123,7 +224,10 @@ mod tests {
         let repo = module_repo(tmp.path());
         let python = repo.join(".venv/bin/python").to_string_lossy().into_owned();
         let server = repo.join("mcp/server.py").to_string_lossy().into_owned();
-        assert_eq!(stale_mcp_path(&root, &python, &server), None);
+        assert_eq!(
+            stale_mcp_path(&root, "custom-mcp", &python, &server, &[&server]),
+            None
+        );
     }
 
     #[test]
@@ -135,7 +239,10 @@ mod tests {
             .join("plain-project/.venv/bin/python")
             .to_string_lossy()
             .into_owned();
-        assert_eq!(stale_mcp_path(&root, &python, "serve.py"), None);
+        assert_eq!(
+            stale_mcp_path(&root, "custom-mcp", &python, "serve.py", &["serve.py"]),
+            None
+        );
     }
 
     #[test]
@@ -150,7 +257,7 @@ mod tests {
         ] {
             let path = old.join(relative).to_string_lossy().into_owned();
             assert_eq!(
-                stale_mcp_path(&root, &path, "serve.py"),
+                stale_mcp_path(&root, "custom-mcp", &path, "serve.py", &["serve.py"]),
                 Some(path.as_str())
             );
         }
@@ -165,7 +272,46 @@ mod tests {
             .join("claude_mcp_servers/weaviate_mcp/server.py")
             .to_string_lossy()
             .into_owned();
-        assert_eq!(stale_mcp_path(&root, &python, &server), None);
+        assert_eq!(
+            stale_mcp_path(&root, "custom-mcp", &python, &server, &[&server]),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entry_through_symlinked_current_root_is_not_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = current_root(tmp.path());
+        let python = root.join(".venv/bin/python");
+        plant(&python, "#!/bin/sh\n");
+        let alias = tmp.path().join("current-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let candidate = alias
+            .join(".venv/bin/python")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            stale_mcp_path(&root, "weaviate-kg", &candidate, "serve.py", &["serve.py"],),
+            None
+        );
+    }
+
+    #[test]
+    fn windows_case_variant_of_current_root_is_not_stale() {
+        let root = Path::new(r"C:\Users\user\vco");
+        let command = r"c:\users\user\vco\.venv\Scripts\python.exe";
+        assert_eq!(
+            stale_mcp_path_with(
+                root,
+                "weaviate-kg",
+                command,
+                "serve.py",
+                &["serve.py"],
+                |_| true,
+            ),
+            None
+        );
     }
 
     #[test]
@@ -173,14 +319,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = current_root(tmp.path());
         let sibling = tmp.path().join("current-vco-tools");
+        fs::create_dir_all(&sibling).unwrap();
         let python = sibling
             .join(".venv/bin/python")
             .to_string_lossy()
             .into_owned();
-        assert_eq!(stale_mcp_path(&root, &python, "serve.py"), None);
+        assert_eq!(
+            stale_mcp_path(&root, "custom-mcp", &python, "serve.py", &["serve.py"]),
+            None
+        );
         plant(&sibling.join("vct-module.json"), CLONE_MANIFEST);
         assert_eq!(
-            stale_mcp_path(&root, &python, "serve.py"),
+            stale_mcp_path(&root, "custom-mcp", &python, "serve.py", &["serve.py"]),
             Some(python.as_str())
         );
     }
@@ -224,7 +374,14 @@ mod tests {
                 row["name"]
             );
             assert_eq!(
-                stale_mcp_path(&install_root, &python, "serve.py").is_some(),
+                stale_mcp_path(
+                    &install_root,
+                    "custom-mcp",
+                    &python,
+                    "serve.py",
+                    &["serve.py"]
+                )
+                .is_some(),
                 expected,
                 "stale row: {}",
                 row["name"]
@@ -250,7 +407,57 @@ mod tests {
         }
         let python = old.join(".venv/bin/python").to_string_lossy().into_owned();
         assert!(!is_orchestrator_clone(&old));
-        assert_eq!(stale_mcp_path(&install_root, &python, "serve.py"), None);
+        assert_eq!(
+            stale_mcp_path(
+                &install_root,
+                "custom-mcp",
+                &python,
+                "serve.py",
+                &["serve.py"]
+            ),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_candidate_root_is_not_stale() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = current_root(tmp.path());
+        let blocked = tmp.path().join("blocked");
+        let old = blocked.join("old-vco");
+        plant(&old.join("vct-module.json"), CLONE_MANIFEST);
+        let mut permissions = fs::metadata(&blocked).unwrap().permissions();
+        permissions.set_mode(0o000);
+        fs::set_permissions(&blocked, permissions).unwrap();
+        if fs::metadata(&old).is_ok() {
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+            return; // privileged test user: same skip as the Python case
+        }
+        let python = old.join(".venv/bin/python").to_string_lossy().into_owned();
+        let answer = stale_mcp_path(
+            &install_root,
+            "weaviate-kg",
+            &python,
+            "serve.py",
+            &["serve.py"],
+        );
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(answer, None);
+    }
+
+    #[test]
+    fn install_root_candidate_preserves_a_windows_drive_root_separator() {
+        assert_eq!(
+            install_root_candidate(r"C:\.venv\Scripts\python.exe"),
+            Some(r"C:\")
+        );
+        assert_eq!(
+            install_root_candidate("C:/claude_mcp_servers/server.py"),
+            Some("C:/")
+        );
     }
 
     #[test]
@@ -299,10 +506,17 @@ mod tests {
             r"\\server\share\old-vco".to_string(),
         ];
         for (command, first_arg, expected) in cases {
-            let got = stale_mcp_path_with(&install_root, &command, &first_arg, |dir| {
-                let key = containment_key(&dir.to_string_lossy());
-                known.iter().any(|root| containment_key(root) == key)
-            });
+            let got = stale_mcp_path_with(
+                &install_root,
+                "custom-mcp",
+                &command,
+                &first_arg,
+                &[first_arg.as_str()],
+                |dir| {
+                    let key = containment_key(&dir.to_string_lossy());
+                    known.iter().any(|root| containment_key(root) == key)
+                },
+            );
             assert_eq!(got.is_some(), expected, "Windows path: {command}");
         }
     }
@@ -319,9 +533,14 @@ mod tests {
         ];
         for (command, first_arg) in cases {
             assert_eq!(
-                stale_mcp_path_with(Path::new("/opt/current-vco"), command, first_arg, |_| {
-                    panic!("the identity disk probe must not be consulted")
-                }),
+                stale_mcp_path_with(
+                    Path::new("/opt/current-vco"),
+                    "custom-mcp",
+                    command,
+                    first_arg,
+                    &[first_arg],
+                    |_| panic!("the identity disk probe must not be consulted"),
+                ),
                 None
             );
         }

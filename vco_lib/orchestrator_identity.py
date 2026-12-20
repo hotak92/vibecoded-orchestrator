@@ -79,6 +79,30 @@ def is_orchestrator_clone(d: Path) -> bool:
     return has_root_markers(d) and manifest_id(d) == ORCHESTRATOR_MODULE_ID
 
 
+def orchestrator_root_candidate(path: str) -> Optional[str]:
+    """The directory above the first whole-component install marker.
+
+    Pure string logic under either separator. A Windows drive root keeps its
+    separator (``C:\\`` or ``C:/``): stripping it would produce the
+    drive-relative path ``C:``. MUST MATCH
+    ``stale_mcp.rs::install_root_candidate``.
+    """
+    marker = _INSTALL_MARKER_RE.search(path)
+    if marker is None:
+        return None
+    raw_root = path[: marker.start()]
+    root = raw_root.rstrip("\\/")
+    if (
+        marker.start() == 2
+        and len(root) == 2
+        and root[0].isascii()
+        and root[0].isalpha()
+        and root[1] == ":"
+    ):
+        return path[:3]
+    return root or None
+
+
 def orchestrator_root_of(
     path: str,
     is_clone: Optional[Callable[[Path], bool]] = None,
@@ -101,11 +125,70 @@ def orchestrator_root_of(
     defaults to :func:`is_orchestrator_clone`, resolved per call, and callers
     that must not touch the disk inject their own. Never raises.
     """
-    marker = _INSTALL_MARKER_RE.search(path)
-    if marker is None:
+    root = orchestrator_root_candidate(path)
+    if root is None:
         return None
-    root = path[: marker.start()].rstrip("\\/")
-    if not root:
-        return None  # the marker is the first component: nothing above it
     probe = is_clone if is_clone is not None else is_orchestrator_clone
     return root if probe(Path(root)) else None
+
+
+# ─── path containment (must match install_root.rs::exe_is_inside) ──────────
+
+_WINDOWS_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def looks_absolute_path(candidate: str) -> bool:
+    """Absolute POSIX, UNC, or Windows drive path under either separator."""
+    if not candidate:
+        return False
+    if candidate.startswith(("/", "\\\\")):
+        return True
+    return bool(_WINDOWS_DRIVE_ABS_RE.match(candidate))
+
+
+def _strip_windows_verbatim_prefix(value: str) -> str:
+    unc = "\\\\?\\UNC\\"
+    verbatim = "\\\\?\\"
+    if value.startswith(unc):
+        return "\\\\" + value[len(unc):]
+    if value.startswith(verbatim):
+        return value[len(verbatim):]
+    return value
+
+
+def _containment_key(value: str) -> str:
+    stripped = _strip_windows_verbatim_prefix(value)
+    windows_shaped = bool(re.match(r"^[A-Za-z]:", stripped)) or stripped.startswith("\\\\")
+    normalized = stripped.replace("\\", "/")
+    while len(normalized) > 1 and normalized.endswith("/"):
+        normalized = normalized[:-1]
+    return normalized.translate(_ASCII_LOWER) if windows_shaped else normalized
+
+
+def _canonical_containment_key(value: str) -> str:
+    if not value:
+        return ""
+    try:
+        resolved = str(Path(value).resolve(strict=True))
+    except (OSError, RuntimeError):
+        resolved = value
+    return _containment_key(resolved)
+
+
+def path_is_inside_install_root(candidate: str, install_root: str) -> bool:
+    """True iff ``candidate`` is the install root or is nested beneath it.
+
+    Both sides are canonicalised when possible, with the raw string as the
+    fallback for a missing/unresolvable path. Windows-shaped paths strip a
+    verbatim prefix and case-fold ASCII; POSIX paths stay case-sensitive.
+    This deliberately does not infer case-insensitivity for macOS filesystems.
+    MUST MATCH ``install_root.rs::exe_is_inside``.
+    """
+    if not looks_absolute_path(candidate):
+        return False
+    root = _canonical_containment_key(install_root)
+    if not root:
+        return False
+    cand = _canonical_containment_key(candidate)
+    return cand == root or cand.startswith(root.rstrip("/") + "/")

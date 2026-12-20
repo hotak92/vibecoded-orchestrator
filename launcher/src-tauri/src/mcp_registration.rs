@@ -929,9 +929,9 @@ fn entry_path_inside_install_root(entry: &serde_json::Value, install_root_str: &
 // re-prompt). Two-level backup is the Python side's responsibility.
 //
 // Stale-entry detection here uses the one core decision shared with the GUI:
-// only an absolute path outside this install whose `.venv` or
-// `claude_mcp_servers` parent is another identity-confirmed orchestrator clone
-// is stale. User-added MCPs and another module's own venv are left alone.
+// an existing marker parent must be another identity-confirmed orchestrator
+// clone; an absent one requires disk-free evidence that the entry is VCO's own.
+// User-added MCPs and another module's own venv are left alone.
 
 /// One entry the scan classified as stale.
 #[derive(Debug, Clone)]
@@ -997,13 +997,15 @@ pub fn scan_stale_mcp_entries(
             .get("command")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let first_arg = entry_obj
-            .get("args")
-            .and_then(|v| v.as_array())
+        let args_value = entry_obj.get("args").and_then(|v| v.as_array());
+        let first_arg = args_value
             .and_then(|arr| arr.first())
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let Some(candidate) = stale_mcp_path(install_root, cmd, first_arg) else {
+        let args: Vec<&str> = args_value
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let Some(candidate) = stale_mcp_path(install_root, name, cmd, first_arg, &args) else {
             continue;
         };
 
@@ -2147,6 +2149,153 @@ mod tests {
             format!(r#"{{"id": "{}", "version": "0.0.0"}}"#, id),
         )
         .unwrap();
+    }
+
+    fn scan_entry(name: &str, command: &str, args: &[&str]) -> Vec<StaleMcpEntry> {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let target = tmp.path().join(".claude.json");
+        let mut servers = serde_json::Map::new();
+        servers.insert(
+            name.to_string(),
+            serde_json::json!({"type": "stdio", "command": command, "args": args}),
+        );
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({"mcpServers": servers})).unwrap(),
+        )
+        .unwrap();
+        scan_stale_mcp_entries(&install_root, Some(&target))
+    }
+
+    #[test]
+    fn removed_clone_via_claude_mcp_servers_path_is_stale() {
+        let stale = scan_entry(
+            "custom-mcp",
+            "/removed-vco/claude_mcp_servers/custom_mcp/server.py",
+            &[],
+        );
+        assert_eq!(stale.len(), 1);
+        assert_eq!(
+            stale[0].stale_path,
+            "/removed-vco/claude_mcp_servers/custom_mcp/server.py"
+        );
+    }
+
+    #[test]
+    fn removed_clone_venv_with_server_first_arg_is_stale() {
+        let stale = scan_entry(
+            "custom-mcp",
+            "/removed-vco/.venv/bin/python",
+            &["/removed-vco/claude_mcp_servers/custom_mcp/server.py"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].stale_path, "/removed-vco/.venv/bin/python");
+    }
+
+    #[test]
+    fn removed_clone_venv_with_wrapper_module_arg_is_stale() {
+        let stale = scan_entry(
+            "custom-mcp",
+            "/removed-vco/.venv/bin/python",
+            &["-m", "claude_mcp_servers.wrappers.example_proxy"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].stale_path, "/removed-vco/.venv/bin/python");
+    }
+
+    #[test]
+    fn removed_clone_vco_exclusive_name_is_stale() {
+        let stale = scan_entry(
+            "weaviate-kg",
+            "/removed-vco/.venv/bin/python",
+            &["serve.py"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].stale_path, "/removed-vco/.venv/bin/python");
+    }
+
+    #[test]
+    fn removed_plain_project_venv_is_not_stale() {
+        assert!(scan_entry(
+            "project-mcp",
+            "/removed-project/.venv/bin/python",
+            &["serve.py"],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn removed_shape_gated_name_without_vco_shape_is_not_stale() {
+        assert!(scan_entry(
+            "playwright",
+            "/removed-project/.venv/bin/python",
+            &["serve.py"],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn present_clone_with_damaged_manifest_is_not_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("old-vco");
+        plant_stale_identity_manifest(&old, "orchestrator");
+        fs::write(old.join("vct-module.json"), "{not json").unwrap();
+        let python = old.join(".venv/bin/python");
+        let target = tmp.path().join(".claude.json");
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"weaviate-kg": {"command": python, "args": ["serve.py"]}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(scan_stale_mcp_entries(&install_root, Some(&target)).is_empty());
+    }
+
+    #[test]
+    fn removed_clone_entry_is_rewritten_to_current_install() {
+        let install_root = make_pseudo_install_root();
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("removed-vco");
+        let python = old.join(".venv/bin/python");
+        let server = old.join("claude_mcp_servers/weaviate_mcp/server.py");
+        let target = tmp.path().join(".claude.json");
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"weaviate-kg": {
+                    "type": "stdio", "command": python, "args": [server]
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let report = rewrite_stale_orchestrator_mcps(
+            &install_root,
+            ServicePorts::default(),
+            Some(&target),
+            None,
+            &["weaviate-kg".to_string()],
+        )
+        .unwrap();
+        assert_eq!(report.rewritten, vec!["weaviate-kg"]);
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        let entry = &data["mcpServers"]["weaviate-kg"];
+        assert!(entry["command"]
+            .as_str()
+            .unwrap()
+            .starts_with(install_root.to_string_lossy().as_ref()));
+        assert!(entry["args"][0]
+            .as_str()
+            .unwrap()
+            .starts_with(install_root.to_string_lossy().as_ref()));
+        fs::remove_dir_all(&install_root).ok();
     }
 
     #[test]

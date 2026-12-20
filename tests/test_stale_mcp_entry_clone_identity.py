@@ -9,13 +9,16 @@ registered as ``<repo>\\.venv\\Scripts\\python.exe <repo>\\...\\server.py``, was
 reported as a leftover of a previous orchestrator install and offered to
 ``--rewrite-stale-mcps``. The scan now requires the directory above the marker
 (``<root>/.venv/...``, ``<root>/claude_mcp_servers/...``) to pass the ONE
-install-root identity rule (``vco_lib.orchestrator_identity``).
+install-root identity rule (``vco_lib.orchestrator_identity``) when that root
+exists. If the old root is absent, only a VCO-exclusive name or a positive
+``claude_mcp_servers`` launch shape proves ownership.
 
 Posix shapes run against the real temp disk. Windows shapes (``C:\\``, ``c:/``,
 UNC) are pure path logic with the disk probe injected, so they hold on any
 host. No test touches the live ``~/.claude.json``.
 
-MUST MATCH ``launcher/src-tauri/vct-launcher-core/src/services/stale_mcp.rs``:
+MUST MATCH ``launcher/src-tauri/vct-launcher-core/src/services/stale_mcp.rs``
+and the removed-root cases in ``launcher/src-tauri/src/mcp_registration.rs``:
 the Rust unit tests carry these case names and cover the same corpus.
 """
 from __future__ import annotations
@@ -77,7 +80,11 @@ def _scan(servers: dict, base: Path, is_clone=None) -> list:
     target.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
     if is_clone is None:
         return _scan_stale_mcp_entries(install_root, target)
-    return _scan_stale_mcp_entries(install_root, target, is_clone=is_clone)
+    # Injected identity cases simulate roots that EXIST; removed-root cases
+    # above use the real disk probes so absence is positively established.
+    return _scan_stale_mcp_entries(
+        install_root, target, is_clone=is_clone, root_state=lambda _d: True
+    )
 
 
 def _flagged_paths(stale: list) -> list[str]:
@@ -113,6 +120,88 @@ def test_plain_project_venv_is_not_stale(tmp_path):
     assert _scan({"project-mcp": _entry(str(python), "serve.py")}, tmp_path) == []
 
 
+def test_removed_clone_via_claude_mcp_servers_path_is_stale(tmp_path):
+    path = tmp_path / "removed-vco" / "claude_mcp_servers" / "custom_mcp" / "server.py"
+    stale = _scan({"custom-mcp": _entry(str(path))}, tmp_path)
+    assert _flagged_paths(stale) == [str(path)]
+
+
+def test_removed_clone_venv_with_server_first_arg_is_stale(tmp_path):
+    old = tmp_path / "removed-vco"
+    python = old / ".venv" / "bin" / "python"
+    server = old / "claude_mcp_servers" / "custom_mcp" / "server.py"
+    stale = _scan({"custom-mcp": _entry(str(python), str(server))}, tmp_path)
+    assert _flagged_paths(stale) == [str(python)]
+
+
+def test_removed_clone_venv_with_wrapper_module_arg_is_stale(tmp_path):
+    python = tmp_path / "removed-vco" / ".venv" / "bin" / "python"
+    entry = _entry(str(python), "-m", "claude_mcp_servers.wrappers.example_proxy")
+    assert _flagged_paths(_scan({"custom-mcp": entry}, tmp_path)) == [str(python)]
+
+
+def test_removed_clone_vco_exclusive_name_is_stale(tmp_path):
+    python = tmp_path / "removed-vco" / ".venv" / "bin" / "python"
+    stale = _scan({"weaviate-kg": _entry(str(python), "serve.py")}, tmp_path)
+    assert _flagged_paths(stale) == [str(python)]
+
+
+def test_removed_plain_project_venv_is_not_stale(tmp_path):
+    python = tmp_path / "removed-project" / ".venv" / "bin" / "python"
+    assert _scan({"project-mcp": _entry(str(python), "serve.py")}, tmp_path) == []
+
+
+def test_removed_shape_gated_name_without_vco_shape_is_not_stale(tmp_path):
+    python = tmp_path / "removed-project" / ".venv" / "bin" / "python"
+    assert _scan({"playwright": _entry(str(python), "serve.py")}, tmp_path) == []
+
+
+def test_present_clone_with_damaged_manifest_is_not_stale(tmp_path):
+    old = tmp_path / "old-vco"
+    _plant(old / "vct-module.json", "{not json")
+    python = old / ".venv" / "bin" / "python"
+    assert _scan({"weaviate-kg": _entry(str(python), "serve.py")}, tmp_path) == []
+
+
+def test_unreadable_candidate_root_is_not_stale(tmp_path):
+    blocked = tmp_path / "blocked"
+    old = blocked / "old-vco"
+    _plant(old / "vct-module.json")
+    blocked.chmod(0o000)
+    try:
+        if os.access(old, os.F_OK):
+            pytest.skip("running with privileges that ignore file modes")
+        python = old / ".venv" / "bin" / "python"
+        assert _scan({"weaviate-kg": _entry(str(python), "serve.py")}, tmp_path) == []
+    finally:
+        blocked.chmod(0o700)
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks unavailable")
+def test_entry_through_symlinked_current_root_is_not_stale(tmp_path):
+    root = tmp_path / "current-vco"
+    _plant(root / "vct-module.json")
+    python = root / ".venv" / "bin" / "python"
+    _plant(python, "#!/bin/sh\n")
+    alias = tmp_path / "current-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    entry = _entry(str(alias / ".venv" / "bin" / "python"), "serve.py")
+    assert _scan({"weaviate-kg": entry}, tmp_path) == []
+
+
+def test_windows_case_variant_of_current_root_is_not_stale(tmp_path):
+    target = tmp_path / ".claude.json"
+    command = r"c:\users\user\vco\.venv\Scripts\python.exe"
+    target.write_text(
+        json.dumps({"mcpServers": {"weaviate-kg": _entry(command, "serve.py")}}),
+        encoding="utf-8",
+    )
+    stale = _scan_stale_mcp_entries(
+        Path(r"C:\Users\user\vco"), target, is_clone=lambda _d: True
+    )
+    assert stale == []
+
+
 @pytest.mark.parametrize("shape", ["venv", "claude_mcp_servers"])
 def test_another_orchestrator_clone_is_stale(tmp_path, shape):
     old = tmp_path / "old-vco"
@@ -136,6 +225,7 @@ def test_sibling_prefix_root_is_stale_only_when_it_is_a_clone(tmp_path):
     """M-3: ``<root>-tools`` is outside the current root (component boundary);
     it is stale exactly when it is itself an orchestrator clone."""
     sibling = tmp_path / "current-vco-tools"
+    sibling.mkdir()
     python = sibling / ".venv" / "bin" / "python"
     servers = {"weaviate-kg": _entry(str(python), "serve.py")}
     assert _scan(servers, tmp_path) == []
@@ -249,6 +339,20 @@ def test_detection_text_names_another_orchestrator_clone(tmp_path):
     (entry,) = report.entries
     assert entry.condition_id == "stale_mcp_entry"
     assert "another orchestrator clone" in entry.detected
+
+
+def test_detection_reports_a_removed_clone_entry(tmp_path):
+    server = tmp_path / "removed-vco" / "claude_mcp_servers" / "custom_mcp" / "server.py"
+    target = tmp_path / ".claude.json"
+    target.write_text(
+        json.dumps({"mcpServers": {"custom-mcp": _entry(str(server))}}),
+        encoding="utf-8",
+    )
+    report = DeferralReport()
+    _detect_stale_mcp_entries(tmp_path / "current-vco", target, report)
+    (entry,) = report.entries
+    assert entry.condition_id == "stale_mcp_entry"
+    assert str(server) in entry.detected
 
 
 def test_rewrite_path_never_sees_a_non_clone_entry(tmp_path):
