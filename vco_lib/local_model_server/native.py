@@ -293,7 +293,7 @@ def default_run(argv: Sequence[str], *, cwd: Optional[str] = None, timeout: int 
     """Run ``argv`` (a list, never a shell); ``(returncode, stdout+stderr)``."""
     try:
         proc = subprocess.run(list(argv), cwd=cwd, capture_output=True, **_text_kwargs(),
-                              errors="replace", timeout=timeout, check=False)
+                              timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return -1, str(exc)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")

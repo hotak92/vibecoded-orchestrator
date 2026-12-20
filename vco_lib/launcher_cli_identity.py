@@ -62,7 +62,7 @@ def _run(argv: Sequence[str]) -> str:
     """stdout of ``argv``, or ``""`` when it could not run. Never raises."""
     try:
         proc = subprocess.run(
-            list(argv), capture_output=True, **_text_kwargs(), errors="replace",
+            list(argv), capture_output=True, **_text_kwargs(),
             stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_SECONDS, check=False,
         )
     except (OSError, subprocess.SubprocessError, ValueError):

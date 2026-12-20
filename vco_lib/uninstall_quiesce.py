@@ -687,12 +687,12 @@ def _stdlib_identity(pid: int, *, platform: Optional[str] = None,
         return GatewayProc(pid, toks or None, exe)
     runner = run or subprocess.run
     res: Any = runner(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
-                      **_text_kwargs(), errors="replace", timeout=30)
+                      **_text_kwargs(), timeout=30)
     line = res.stdout.strip()
     if res.returncode != 0 or not line:
         return None  # ps exits 1 for an unknown pid
     comm_res: Any = runner(["ps", "-ww", "-o", "comm=", "-p", str(pid)], capture_output=True,
-                           **_text_kwargs(), errors="replace", timeout=30)
+                           **_text_kwargs(), timeout=30)
     comm = comm_res.stdout.strip()
     # `ps` gives ONE joined line, not argv: the whitespace split below breaks
     # a gateway path containing spaces, so the raw line travels alongside for

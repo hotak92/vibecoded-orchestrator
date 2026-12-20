@@ -111,6 +111,53 @@ def _has_safe_decoding(call: ast.Call) -> bool:
     return False
 
 
+def test_the_shared_kwargs_are_never_mixed_with_the_keys_they_set() -> None:
+    """``subprocess_text_kwargs()`` sets ``text``, ``encoding`` and ``errors``.
+    Spelling any of the three next to it is a ``TypeError: subprocess.run()
+    got multiple values for keyword argument`` at CALL time — nothing imports
+    or lints it away. A sweep that adds the helper beside an existing
+    ``errors="replace"`` produces exactly that (v0.2.112: the native model
+    server's own runner crashed install step 2c on macOS and Windows in CI
+    while every unit test stayed green).
+
+    MUTATION: add ``errors="replace"`` beside a ``**_text_kwargs()`` call —
+    red.
+    """
+    offenders: list[str] = []
+    for path in [REPO / "install.py", *sorted((REPO / "vco_lib").rglob("*.py"))]:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and _uses_shared_kwargs(node)):
+                continue
+            duplicated = sorted(
+                {keyword.arg for keyword in node.keywords if keyword.arg}
+                & {"text", "universal_newlines", "encoding", "errors"}
+            )
+            if duplicated:
+                offenders.append(
+                    f"{path.relative_to(REPO)}:{node.lineno} {duplicated}")
+    assert not offenders, (
+        "console_text.subprocess_text_kwargs() already sets text, encoding and "
+        f"errors; remove the duplicates: {offenders}"
+    )
+
+
+def test_the_native_server_runner_still_runs_a_command() -> None:
+    """The runner every native-model-server step goes through (install step
+    2c provisions the runtime through it). With the shared kwargs mixed with
+    their own ``errors`` it raised ``TypeError`` on the first call.
+
+    MUTATION: put ``errors="replace"`` back beside ``**_text_kwargs()`` in
+    ``vco_lib/local_model_server/native.py::default_run`` — red.
+    """
+    from vco_lib.local_model_server import native
+
+    returncode, output = native.default_run(
+        [sys.executable, "-c", "import sys; sys.stdout.write('ok')"], timeout=60)
+    assert returncode == 0, output
+    assert output == "ok"
+
+
 def test_install_and_vco_lib_have_no_locale_decoded_subprocess_reads() -> None:
     offenders: list[str] = []
     for path in [REPO / "install.py", *sorted((REPO / "vco_lib").rglob("*.py"))]:
