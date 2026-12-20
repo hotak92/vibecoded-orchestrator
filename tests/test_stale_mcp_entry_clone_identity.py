@@ -177,7 +177,9 @@ def test_unreadable_candidate_root_is_not_stale(tmp_path):
         blocked.chmod(0o700)
 
 
-@pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks unavailable")
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "symlink"), reason="POSIX symlink containment case"
+)
 def test_entry_through_symlinked_current_root_is_not_stale(tmp_path):
     root = tmp_path / "current-vco"
     _plant(root / "vct-module.json")
