@@ -62,6 +62,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from vco_lib import containers as _c
 from vco_lib import tool_search_dirs as _tsd
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "ComposeProvider",
@@ -304,7 +305,7 @@ def detect(
                                "docker compose plugin")
     # `podman compose` — ask it which provider it runs (positive evidence).
     try:
-        res = _run([*argv_t, "version"], capture_output=True, text=True,
+        res = _run([*argv_t, "version"], capture_output=True, **_text_kwargs(),
                    timeout=_PROBE_TIMEOUT_S)
         text = f"{res.stdout or ''}\n{res.stderr or ''}"
     except (subprocess.TimeoutExpired, OSError):
@@ -404,7 +405,7 @@ def reported_socket(runtime: str, *, run: Optional[RunFn] = None,
     try:
         res = _run([exe, "info", "--format",
                     "{{.Host.RemoteSocket.Path}}|{{.Host.RemoteSocket.Exists}}"],
-                   capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+                   capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -431,7 +432,7 @@ def _unit_listen_paths(run: RunFn, *, root: bool) -> list[str]:
     argv = (["systemctl", "show", SOCKET_UNIT, "--property=Listen", "--value"] if root
             else ["systemctl", "--user", "show", SOCKET_UNIT, "--property=Listen", "--value"])
     try:
-        res = run(argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+        res = run(argv, capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return []
     if res.returncode != 0:
@@ -526,7 +527,7 @@ def socket_status(
                             detail="socket file missing and systemctl is not available")
     try:
         res = _run(_systemctl_argv("is-active", root=root),
-                   capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+                   capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return SocketStatus(SOCKET_UNKNOWN, path=sock, unit=SOCKET_UNIT,
                             detail="`systemctl is-active podman.socket` could not run")
@@ -605,7 +606,7 @@ def podman_machine_init_and_start(*, run: Optional[RunFn] = None,
     machine_exists = False
     try:
         listed = _run(["podman", "machine", "list", "--format", "json"],
-                      capture_output=True, text=True, timeout=15)
+                      capture_output=True, **_text_kwargs(), timeout=15)
         if listed.returncode == 0:
             try:
                 machines = json.loads(listed.stdout or "[]")
@@ -618,7 +619,7 @@ def podman_machine_init_and_start(*, run: Optional[RunFn] = None,
         _log("  Podman machine not initialized; running `podman machine init` "
              "(this downloads ~500 MB; may take 2-5 min)...")
         try:
-            init = _run(["podman", "machine", "init"], capture_output=True, text=True,
+            init = _run(["podman", "machine", "init"], capture_output=True, **_text_kwargs(),
                         timeout=600)
         except subprocess.TimeoutExpired:
             return False, ("podman machine init timed out after 10 min; network down or VM "
@@ -631,7 +632,7 @@ def podman_machine_init_and_start(*, run: Optional[RunFn] = None,
                            f"{(init.stderr or '').strip()[:300]}")
         _log("  Podman machine initialized.")
     try:
-        start = _run(["podman", "machine", "start"], capture_output=True, text=True,
+        start = _run(["podman", "machine", "start"], capture_output=True, **_text_kwargs(),
                      timeout=120)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return False, f"podman machine start failed: {exc}"
@@ -693,7 +694,7 @@ def heal_socket(
         argv = _systemctl_argv(verb, root=_uid_v == 0)
         actions.append(" ".join(argv))
         try:
-            res = _run(argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+            res = _run(argv, capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
         except (subprocess.TimeoutExpired, OSError) as exc:
             return HealResult(False, actions, f"{' '.join(argv)} could not run: {exc}",
                               "compose_socket_heal_failed")

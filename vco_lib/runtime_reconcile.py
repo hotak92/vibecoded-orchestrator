@@ -200,6 +200,7 @@ from vco_lib import tool_search_dirs as _tsd
 from vco_lib.compose_env import DATA_KNOBS
 from vco_lib.deferral_report import DeferralEntry
 from vco_lib.envfile import parse_env_lines
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CID_RECORD_RECONCILED",
@@ -352,7 +353,7 @@ def record_explicit_choice(install_root: Path, runtime: str) -> Optional[str]:
 
 def _list_names(argv: Sequence[str], run: RunFn) -> Optional[set[str]]:
     try:
-        res = run(list(argv), capture_output=True, text=True, timeout=_LIST_TIMEOUT_S)
+        res = run(list(argv), capture_output=True, **_text_kwargs(), timeout=_LIST_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -364,7 +365,7 @@ def _list_output(argv: Sequence[str], run: RunFn) -> Optional[str]:
     """A bounded listing command's stdout (``None`` when it could not run or
     failed) — the raw-text sibling of :func:`_list_names`."""
     try:
-        res = run(list(argv), capture_output=True, text=True, timeout=_LIST_TIMEOUT_S)
+        res = run(list(argv), capture_output=True, **_text_kwargs(), timeout=_LIST_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -533,7 +534,7 @@ def _volume_project_label(runtime: str, volume: str, run: RunFn) -> Optional[str
     fmt = '{{index .Labels "' + _c.COMPOSE_PROJECT_LABEL + '"}}'
     try:
         res = run([runtime, "volume", "inspect", "--format", fmt, volume],
-                  capture_output=True, text=True, timeout=_LIST_TIMEOUT_S)
+                  capture_output=True, **_text_kwargs(), timeout=_LIST_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:

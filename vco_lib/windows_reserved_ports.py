@@ -48,6 +48,7 @@ import re
 import subprocess
 import sys
 from typing import List, Optional, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # A reserved range as (start_port, end_port), inclusive on both ends — which is
 # how `netsh` reports them ("Start Port" + "Number of Ports", expanded here to
@@ -158,7 +159,7 @@ def query_excluded_ranges() -> List[PortRange]:
         completed = subprocess.run(
             ["netsh", "int", "ipv4", "show", "excludedportrange", "tcp"],
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=10,
             # netsh is on the system PATH; no shell needed (and shell=False
             # avoids quoting hazards).
@@ -224,7 +225,7 @@ def reserve_port_persistent(port: int) -> bool:
                 "store=persistent",
             ],
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=15,
         )
     except (OSError, subprocess.SubprocessError):

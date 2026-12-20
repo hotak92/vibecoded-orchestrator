@@ -134,6 +134,7 @@ from vco_lib.settings_merge import (
     merge_hooks_block as _merge_hooks_for_bundle,  # noqa: F401  # pyright: ignore[reportUnusedImport] — deliberate re-export
     smart_merge_settings as _smart_merge_for_bundle,  # noqa: F401  # pyright: ignore[reportUnusedImport] — deliberate re-export
 )
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # Default Weaviate port. Canonical value lives in
 # ``vco_lib.weaviate_helpers`` (v0.2.77 Part 7a convergence); re-exported
@@ -2440,7 +2441,7 @@ def _attempt_container_restart(
         try:
             res = _sp.run(
                 [runtime, "start", container_name],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, **_text_kwargs(), timeout=15,
             )
             if res.returncode == 0:
                 _log(
@@ -4978,7 +4979,7 @@ def _run_rl_client_setup(folder: Path) -> dict:
             cmd,
             cwd=str(folder),
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=10,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:

@@ -76,6 +76,17 @@ def _ascii_error_handler(exc: UnicodeError) -> "tuple[str, int]":
     return to_console_ascii(exc.object[exc.start:exc.end]), exc.end
 
 
+def subprocess_text_kwargs() -> dict[str, Any]:
+    """Return shared kwargs for a locale-independent text-mode subprocess.
+
+    Child output is decoded as UTF-8 with ``errors="replace"``: a non-UTF-8
+    byte from a third-party tool becomes U+FFFD in a log line instead of
+    aborting an install. A fresh dictionary keeps one caller from mutating
+    another caller's decoding policy.
+    """
+    return {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+
 def console_print(*args: Any, file: Any = None, **kwargs: Any) -> bool:
     """``print`` that can never abort the caller (v0.2.106 field report).
 
@@ -162,4 +173,4 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
 
 
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
-           "stream_plan", "to_console_ascii"]
+           "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

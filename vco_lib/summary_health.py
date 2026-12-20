@@ -63,6 +63,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 if __package__ in (None, ""):  # direct-script execution fallback
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -302,7 +303,7 @@ def _default_spawn(argv: list, *, cwd: str, env: dict) -> int:
     """Run one generator child synchronously; return its exit code."""
     try:
         result = subprocess.run(
-            argv, cwd=cwd, env=env, capture_output=True, text=True,
+            argv, cwd=cwd, env=env, capture_output=True, **_text_kwargs(),
         )
         return result.returncode
     except OSError as exc:

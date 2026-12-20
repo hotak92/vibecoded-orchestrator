@@ -54,6 +54,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "ProcInfo", "GatewayProc", "stop_hub", "find_launchers", "stop_launchers",
@@ -201,7 +202,7 @@ def _stdlib_lister(*, platform: Optional[str] = None,
             out.append(ProcInfo(int(d.name), name, exe))
         return out
     res = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True,
-                         text=True, timeout=60, check=True)
+                         **_text_kwargs(), timeout=60, check=True)
     for line in res.stdout.splitlines():
         pid, _, comm = line.strip().partition(" ")
         if pid.isdigit():
@@ -258,7 +259,7 @@ def _gone(pid: int) -> bool:
     import subprocess
 
     res = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
-                         text=True, timeout=30)
+                         **_text_kwargs(), timeout=30)
     return res.returncode != 0 or res.stdout.strip().startswith("Z")
 
 
@@ -686,12 +687,12 @@ def _stdlib_identity(pid: int, *, platform: Optional[str] = None,
         return GatewayProc(pid, toks or None, exe)
     runner = run or subprocess.run
     res: Any = runner(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
-                      text=True, errors="replace", timeout=30)
+                      **_text_kwargs(), errors="replace", timeout=30)
     line = res.stdout.strip()
     if res.returncode != 0 or not line:
         return None  # ps exits 1 for an unknown pid
     comm_res: Any = runner(["ps", "-ww", "-o", "comm=", "-p", str(pid)], capture_output=True,
-                           text=True, errors="replace", timeout=30)
+                           **_text_kwargs(), errors="replace", timeout=30)
     comm = comm_res.stdout.strip()
     # `ps` gives ONE joined line, not argv: the whitespace split below breaks
     # a gateway path containing spaces, so the raw line travels alongside for

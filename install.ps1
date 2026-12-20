@@ -298,14 +298,20 @@ function Find-Python {
     foreach ($cmd in $candidates) {
         $found = Get-Command $cmd -ErrorAction SilentlyContinue
         if ($found) {
-            $version = & $cmd -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
-            if ($version) {
-                $parts = $version.Split(".")
-                $major = [int]$parts[0]
-                $minor = [int]$parts[1]
-                if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 11)) {
-                    return @{ Cmd = $cmd; Args = @() }
+            try {
+                $version = & $cmd -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $version) {
+                    $parts = $version.Split(".")
+                    $major = [int]$parts[0]
+                    $minor = [int]$parts[1]
+                    if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 11)) {
+                        return @{ Cmd = $cmd; Args = @() }
+                    }
                 }
+            } catch {
+                # A Microsoft Store alias or any other broken candidate is
+                # simply not a usable interpreter; try the next one.
+                continue
             }
         }
     }
@@ -313,9 +319,13 @@ function Find-Python {
     $pyLauncher = Get-Command "py" -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         foreach ($ver in @("3.13", "3.12", "3.11")) {
-            $version = & py "-$ver" -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
-            if ($LASTEXITCODE -eq 0 -and $version) {
-                return @{ Cmd = "py"; Args = @("-$ver") }
+            try {
+                $version = & py "-$ver" -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $version) {
+                    return @{ Cmd = "py"; Args = @("-$ver") }
+                }
+            } catch {
+                continue
             }
         }
     }

@@ -119,6 +119,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # Worktree-safe sys.path bootstrap: enrichment is also invoked directly via
 # `python -m vco_lib.embedding_enrichment` from the Tauri shell-out, where
@@ -1390,7 +1391,7 @@ def enrich_collections_for_slot_change(
                 cwd=str(root),
                 env=env,
                 capture_output=True,
-                text=True,
+                **_text_kwargs(),
             )
             returncode = getattr(proc, "returncode", 1)
             stdout = getattr(proc, "stdout", "") or ""

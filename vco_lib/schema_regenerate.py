@@ -63,6 +63,7 @@ from typing import Callable, Mapping, Optional
 from . import remedy_shell
 from . import artifact_version_registry as avr
 from . import schema_versions as sv
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -333,7 +334,7 @@ def _regenerate_shared_kg(
         env=script_env,
         timeout=_REGEN_TIMEOUT,
         capture_output=True,
-        text=True,
+        **_text_kwargs(),
     )
     stderr = proc.stderr or ""
     res.stderr_tail = _stderr_tail(stderr)
@@ -402,7 +403,7 @@ def _regenerate_per_project_collection(
         env=env,
         timeout=_REGEN_TIMEOUT,
         capture_output=True,
-        text=True,
+        **_text_kwargs(),
     )
     stdout = proc.stdout or ""
     stderr = proc.stderr or ""
@@ -515,7 +516,7 @@ def _regenerate_codegraph(
         env=env,
         timeout=_REGEN_TIMEOUT,
         capture_output=True,
-        text=True,
+        **_text_kwargs(),
     )
     res.stderr_tail = _stderr_tail(proc.stderr or "")
     if proc.returncode != 0:

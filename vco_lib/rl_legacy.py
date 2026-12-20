@@ -56,6 +56,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: The condition id (registered in ``vco_lib/deferral_conditions.toml``).
 CID_ENV_PIN_STALE = "rl_server_env_pin_stale"
@@ -449,7 +450,7 @@ def _schtasks_units(runner: Callable[[Sequence[str]], str], install_root: Path) 
 
 
 def _schtasks_default(argv: Sequence[str]) -> str:
-    return subprocess.run(list(argv), capture_output=True, text=True, timeout=20,
+    return subprocess.run(list(argv), capture_output=True, **_text_kwargs(), timeout=20,
                           check=False).stdout
 
 

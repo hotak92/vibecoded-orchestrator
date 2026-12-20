@@ -194,6 +194,7 @@ from vco_lib import kg_prune_result
 from vco_lib import kg_reviewer_pending as _pending
 from vco_lib.kg_reviewer_model import config
 from vco_lib.knowledge_residue import content_signature_of_file_bytes
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "Snapshot",
@@ -2356,7 +2357,7 @@ def resync_with(project_root: Path, log: Log,
                 [sys.executable, str(script), "--project-root",
                  str(project_root), *prune_args,
                  *[str(project_root / r) for r in rels]],
-                cwd=project_root, capture_output=True, text=True,
+                cwd=project_root, capture_output=True, **_text_kwargs(),
                 timeout=timeout_s, env=dict(os.environ),
                 stdin=subprocess.DEVNULL)
         except Exception as exc:  # noqa: BLE001 — soft-fail, logged

@@ -72,6 +72,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +322,7 @@ def _npm_view_version(package: str, *, npm_path: str) -> Optional[str]:
         completed = subprocess.run(
             args,
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=60,
             shell=False,
             check=False,

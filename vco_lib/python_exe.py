@@ -78,6 +78,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 from vco_lib.paths import looks_like_orchestrator_root
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +394,7 @@ def preflight(
             proc = run(
                 [str(python_exe), "-c", preflight_script(), *mods],
                 capture_output=True,
-                text=True,
+                **_text_kwargs(),
                 timeout=timeout,
                 cwd=neutral_cwd,
             )

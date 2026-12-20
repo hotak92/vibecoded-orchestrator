@@ -69,6 +69,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from vco_lib.paths import user_home, vct_root_dir
 from vco_lib.timeutil import utc_iso_now
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # ---------------------------------------------------------------------------
 # Service identities
@@ -543,7 +544,7 @@ def _enable_linger(on_event: EventSink) -> None:
     try:
         probe = subprocess.run(
             [loginctl, "show-user", user, "--property=Linger"],
-            check=False, capture_output=True, text=True, timeout=5,
+            check=False, capture_output=True, **_text_kwargs(), timeout=5,
         )
         already_lingering = "Linger=yes" in probe.stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -621,7 +622,7 @@ def register_macos(
     try:
         proc = subprocess.run(
             [launchctl, "bootstrap", target, str(plist_path)],
-            check=False, capture_output=True, text=True, timeout=10,
+            check=False, capture_output=True, **_text_kwargs(), timeout=10,
         )
         bootstrap_rc = proc.returncode
     except (OSError, subprocess.TimeoutExpired):
@@ -993,7 +994,7 @@ def status(
         try:
             out = subprocess.run(
                 [systemctl, "--user", "is-enabled", spec.unit_name],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.DISABLED
@@ -1012,7 +1013,7 @@ def status(
         try:
             out = subprocess.run(
                 [launchctl, "print", f"gui/{uid}/{spec.plist_label}"],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.DISABLED
@@ -1025,7 +1026,7 @@ def status(
         try:
             probe = subprocess.run(
                 [schtasks, "/Query", "/TN", spec.task_name],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.NOT_INSTALLED
@@ -1034,7 +1035,7 @@ def status(
         try:
             detail = subprocess.run(
                 [schtasks, "/Query", "/TN", spec.task_name, "/V", "/FO", "LIST"],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.ENABLED

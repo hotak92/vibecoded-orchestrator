@@ -69,6 +69,7 @@ from vco_lib.atomic import atomic_replace_staged
 # ``local-models``) has ONE home, the launch module the hub's supervisor asks
 # (``python -m vco_lib.local_model_server.launch paths --json``).
 from vco_lib.local_model_server.launch import runtime_root
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "AMD_DRIVER_URL", "CID_GPU_UNAVAILABLE", "CID_RUNTIME_MISSING", "Asset", "Host", "NVIDIA_DRIVER_URL",
@@ -291,7 +292,7 @@ def default_fetch(url: str) -> BinaryIO:
 def default_run(argv: Sequence[str], *, cwd: Optional[str] = None, timeout: int = 120) -> tuple[int, str]:
     """Run ``argv`` (a list, never a shell); ``(returncode, stdout+stderr)``."""
     try:
-        proc = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True,
+        proc = subprocess.run(list(argv), cwd=cwd, capture_output=True, **_text_kwargs(),
                               errors="replace", timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return -1, str(exc)

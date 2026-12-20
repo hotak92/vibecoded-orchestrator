@@ -71,6 +71,7 @@ from vco_lib.codegraph_path_reconcile import (
     reconcile_root,
 )
 from vco_lib.codegraph_row_classify import root_holds_entries
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Default per-path throttle between re-index ATTEMPTS (seconds).
 DEFAULT_MIN_INTERVAL_SECONDS = 3600
@@ -396,7 +397,7 @@ def git_head(path: str) -> Optional[str]:
     try:
         out = subprocess.run(
             ["git", "-C", path, "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -467,7 +468,7 @@ def run_analyzer(
     try:
         proc = subprocess.run(
             [python, analyzer, *argv],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, **_text_kwargs(), timeout=timeout,
             stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:

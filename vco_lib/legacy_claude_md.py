@@ -49,6 +49,7 @@ import tomllib
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Pattern, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 TABLE_PATH = Path(__file__).resolve().parent / "legacy_templates" / "claude_md.toml"
 #: The first release whose bundle wrapped CLAUDE.md in the managed markers.
@@ -321,7 +322,7 @@ def _version_key(tag: str) -> Tuple[int, ...]:
 
 def regenerate(repo: Path) -> str:
     tags = subprocess.run(["git", "tag", "-l", "v*"], cwd=repo, capture_output=True,
-                          text=True, check=True).stdout.split()
+                          **_text_kwargs(), check=True).stdout.split()
     tags = sorted((t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)
                    and _version_key(t) >= FIRST_MARKED_RELEASE), key=_version_key)
     seen: dict = {}

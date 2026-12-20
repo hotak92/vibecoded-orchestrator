@@ -54,6 +54,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from . import artifact_version_registry as avr
 from . import schema_versions as sv
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -830,7 +831,7 @@ def _apply_subprocess_edge(
             env=sub_env,
             stdout=subprocess.PIPE,
             stderr=None,
-            text=True,
+            **_text_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning(

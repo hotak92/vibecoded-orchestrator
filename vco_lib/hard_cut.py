@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 from vco_lib import remedy_shell
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -301,7 +302,7 @@ def hard_cut(
         fetch = run(
             ["git", "fetch", upstream_remote, tag],
             cwd=str(clone_root), env=sub_env, timeout=_GIT_TIMEOUT,
-            capture_output=True, text=True,
+            capture_output=True, **_text_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         res.error = f"git fetch {upstream_remote} {tag} failed to run ({exc})"
@@ -320,7 +321,7 @@ def hard_cut(
         reset = run(
             ["git", "reset", "--hard", tag],
             cwd=str(clone_root), env=sub_env, timeout=_GIT_TIMEOUT,
-            capture_output=True, text=True,
+            capture_output=True, **_text_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         res.error = (
@@ -360,7 +361,7 @@ def hard_cut(
         install = run(
             [resolve_or_current(install_root=clone_root), str(install_py), "--update"],
             cwd=str(clone_root), env=sub_env, timeout=_INSTALL_TIMEOUT,
-            capture_output=True, text=True,
+            capture_output=True, **_text_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         res.error = f"install.py --update failed to run ({exc})"

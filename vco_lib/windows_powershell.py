@@ -29,6 +29,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 STATE_OK = "ok"
 STATE_MISSING = "missing"
@@ -72,7 +73,7 @@ def _run_version(
     return run(
         [exe, "-NoProfile", "-Command",
          "$PSVersionTable.PSVersion.Major; $PSVersionTable.PSVersion.Minor"],
-        capture_output=True, text=True, timeout=timeout,
+        capture_output=True, **_text_kwargs(), timeout=timeout,
     )
 
 

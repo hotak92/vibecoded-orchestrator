@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
 from vco_lib.codegraph_rust_modules import add_rust_module_dependents
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: (analyzer collection attribute, anchor property) for every file-anchored
 #: code-graph collection. CodeModule keys the file on ``path``; the rest on
@@ -129,7 +130,7 @@ def filter_changed_files(
     if since_commit:
         rev_check = run(
             ['git', 'rev-parse', '--verify', f'{since_commit}^{{commit}}'],
-            cwd=repo_path, capture_output=True, text=True,
+            cwd=repo_path, capture_output=True, **_text_kwargs(),
         )
         if rev_check.returncode != 0:
             print(f"⚠️  --since-commit {since_commit} not found in {repo_path}; "
@@ -138,7 +139,7 @@ def filter_changed_files(
         lhs = since_commit
     try:
         result = run(['git', 'diff', '--name-only', lhs, 'HEAD'], cwd=repo_path,
-                     capture_output=True, text=True, check=True)
+                     capture_output=True, **_text_kwargs(), check=True)
     except subprocess.CalledProcessError:
         print("⚠️  Git not available or not a git repo, analyzing all files")
         return files
@@ -165,7 +166,7 @@ def git_deleted_paths(
     try:
         check = run(
             ["git", "rev-parse", "--verify", "--quiet", f"{lhs}^{{commit}}"],
-            cwd=source_root, capture_output=True, text=True,
+            cwd=source_root, capture_output=True, **_text_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return DeletedPaths(error=f"git unavailable: {exc}")
@@ -178,7 +179,7 @@ def git_deleted_paths(
         diff = run(
             ["git", "-c", "core.quotepath=off", "diff", "--name-status", "-M",
              "-z", lhs, "HEAD"],
-            cwd=source_root, capture_output=True, text=True,
+            cwd=source_root, capture_output=True, **_text_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return DeletedPaths(error=f"git diff failed: {exc}")
