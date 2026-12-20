@@ -371,7 +371,8 @@
     Orchestrator-clone notice (informational only).
 
     `inspect_orchestrator_at` returns `installed: true` only for actual VCO
-    clones (gated by `vct-module.json`), so normal project folders never see
+    clones (a `vct-module.json` that is not another module's), so normal project
+    folders and module repos never see
     this. v0.2.100 (owner Q1): the "Update orchestrator clone" button and its
     `update_orchestrator_at` file-copy are retired — copying the running
     install over another clone was a partial install by construction (no
