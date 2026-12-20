@@ -14,6 +14,9 @@ install-root identity rule (``vco_lib.orchestrator_identity``).
 Posix shapes run against the real temp disk. Windows shapes (``C:\\``, ``c:/``,
 UNC) are pure path logic with the disk probe injected, so they hold on any
 host. No test touches the live ``~/.claude.json``.
+
+MUST MATCH ``launcher/src-tauri/vct-launcher-core/src/services/stale_mcp.rs``:
+the Rust unit tests carry these case names and cover the same corpus.
 """
 from __future__ import annotations
 

@@ -32,13 +32,11 @@
 //!
 //!   3. **Stale-MCP rewrite** (PR-33 GUI surface; CLI gate lives in
 //!      install.py::_detect_stale_mcp_entries).
-//!      Status reader (`stale_mcp_entries`) re-implements the same
-//!      detection heuristic — flags `~/.claude.json mcpServers` entries
-//!      whose `command` or `args[0]` looks like a vco install layout
-//!      (`claude_mcp_servers` or `.venv` segments) BUT doesn't start
-//!      with the current install_root. Action (`rewrite_stale_mcp_entries`)
-//!      accepts a per-entry consent `Vec<(name, should_rewrite)>` and
-//!      surgically rewrites only the entries the user opted in for.
+//!      Status reader (`stale_mcp_entries`) and action
+//!      (`rewrite_stale_mcp_entries`) share the core stale-path decision with
+//!      startup registration: only another identity-confirmed orchestrator
+//!      clone outside the current install_root is stale. The GUI keeps its own
+//!      suggested-path annotation and per-entry consent rewrite.
 //!
 //! All commands are soft-fail: status readers return a degraded report
 //! (e.g. "Weaviate not reachable") rather than erroring; action commands
@@ -65,6 +63,7 @@ use tauri::{command, State};
 use crate::db::Db;
 use crate::mcp_registration::{register_default_orchestrator_mcps, user_claude_json};
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::services::stale_mcp::stale_mcp_path;
 
 /// Consent-token TTL for `run_schema_migrations`. Tokens issued by the
 /// FE expire after this window — long enough to cover a slow modal
@@ -991,11 +990,9 @@ pub struct RewriteReport {
     pub errors: Vec<String>,
 }
 
-/// Mirror of `install.py::_detect_stale_mcp_entries` heuristic, ported
-/// to Rust. Flags entries where `command` or `args[0]` looks like a vco
-/// install layout (contains `claude_mcp_servers` or `.venv` segments)
-/// BUT doesn't start with the current install_root. Returns the per-entry
-/// stale tuple list so the GUI can show a checkbox row per entry.
+/// Apply the ONE core stale-path decision and add the GUI's suggested rewrite.
+/// Only an entry pointing into another identity-confirmed orchestrator clone
+/// outside install_root is returned. The GUI shows a checkbox row per entry.
 fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<StaleMcpEntry> {
     if install_root.is_empty() {
         return Vec::new();
@@ -1015,55 +1012,23 @@ fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<Stale
 
     let mut stale = Vec::new();
     for (name, entry) in servers {
-        let cmd = entry
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
         let first_arg = entry
             .get("args")
             .and_then(|v| v.as_array())
             .and_then(|a| a.first())
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
+        let Some(candidate) = stale_mcp_path(Path::new(install_root), cmd, first_arg) else {
+            continue;
+        };
 
-        for candidate in [&cmd, &first_arg] {
-            if candidate.is_empty() {
-                continue;
-            }
-            // Must look like an absolute path (Unix `/`, Windows drive,
-            // UNC). Otherwise skip — bare `node` / `python` / user MCPs
-            // that don't anchor on disk aren't ours to migrate.
-            let looks_absolute = candidate.starts_with('/')
-                || candidate.starts_with("C:\\")
-                || candidate.starts_with("c:\\")
-                || candidate.starts_with("\\\\");
-            if !looks_absolute {
-                continue;
-            }
-            // Anchor: only flag paths that look like vco install
-            // layouts. Otherwise we'd flag every user-added MCP in
-            // /usr/bin/foo.
-            if !candidate.contains("claude_mcp_servers") && !candidate.contains(".venv") {
-                continue;
-            }
-            if candidate.starts_with(install_root) {
-                // Already inside install_root — not stale.
-                break;
-            }
-            // Build a suggested rewrite. Best-effort: anchor on the
-            // `claude_mcp_servers` / `.venv` substring and splice
-            // install_root in. Returns empty string when the
-            // substring isn't found cleanly.
-            let suggested = suggest_rewrite_path(candidate, install_root);
-            stale.push(StaleMcpEntry {
-                name: name.clone(),
-                current_path: candidate.clone(),
-                suggested_path: suggested,
-            });
-            break;
-        }
+        let suggested = suggest_rewrite_path(candidate, install_root);
+        stale.push(StaleMcpEntry {
+            name: name.clone(),
+            current_path: candidate.to_string(),
+            suggested_path: suggested,
+        });
     }
     stale
 }
@@ -1096,26 +1061,17 @@ pub async fn stale_mcp_entries(db: State<'_, Db>) -> Result<Vec<StaleMcpEntry>, 
     Ok(detect_stale_mcp_entries(&install_root, &claude_json))
 }
 
-#[command]
-pub async fn rewrite_stale_mcp_entries(
-    consent: Vec<(String, bool)>,
-    db: State<'_, Db>,
+fn rewrite_stale_mcp_entries_at(
+    consent: &[(String, bool)],
+    install_root: &str,
+    claude_json: &Path,
 ) -> Result<RewriteReport, String> {
-    let install_root = resolve_install_root(&db);
-    if install_root.is_empty() {
-        return Err(
-            "no install_root detected — open the launcher from a real install path \
-             before rewriting MCP entries"
-                .into(),
-        );
-    }
-    let claude_json = user_claude_json();
-    let raw = std::fs::read_to_string(&claude_json)
+    let raw = std::fs::read_to_string(claude_json)
         .map_err(|e| format!("read {}: {}", claude_json.display(), e))?;
     let mut parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| format!("parse {}: {}", claude_json.display(), e))?;
 
-    let stale = detect_stale_mcp_entries(&install_root, &claude_json);
+    let stale = detect_stale_mcp_entries(install_root, claude_json);
     let stale_map: HashMap<String, StaleMcpEntry> =
         stale.into_iter().map(|s| (s.name.clone(), s)).collect();
 
@@ -1128,7 +1084,7 @@ pub async fn rewrite_stale_mcp_entries(
         return Err("~/.claude.json has no mcpServers object".into());
     };
 
-    for (name, should_rewrite) in &consent {
+    for (name, should_rewrite) in consent {
         if !should_rewrite {
             skipped.push(name.clone());
             continue;
@@ -1187,24 +1143,12 @@ pub async fn rewrite_stale_mcp_entries(
             serde_json::to_string_pretty(&parsed).map_err(|e| format!("serialize: {}", e))?;
         // Backup first.
         let bak = claude_json.with_extension("json.bak");
-        let _ = std::fs::copy(&claude_json, &bak);
+        let _ = std::fs::copy(claude_json, &bak);
         let tmp = claude_json.with_extension("json.tmp");
         std::fs::write(&tmp, body).map_err(|e| format!("write tmp: {}", e))?;
-        std::fs::rename(&tmp, &claude_json)
+        std::fs::rename(&tmp, claude_json)
             .map_err(|e| format!("rename tmp -> claude.json: {}", e))?;
     }
-
-    let _ = db.audit(
-        "maintenance_rewrite_stale_mcp_entries",
-        None,
-        None,
-        &serde_json::json!({
-            "install_root": install_root,
-            "rewritten": rewritten.clone(),
-            "skipped": skipped.clone(),
-            "errors": errors.clone(),
-        }),
-    );
 
     Ok(RewriteReport {
         claude_json_path: claude_json.display().to_string(),
@@ -1212,6 +1156,37 @@ pub async fn rewrite_stale_mcp_entries(
         skipped,
         errors,
     })
+}
+
+#[command]
+pub async fn rewrite_stale_mcp_entries(
+    consent: Vec<(String, bool)>,
+    db: State<'_, Db>,
+) -> Result<RewriteReport, String> {
+    let install_root = resolve_install_root(&db);
+    if install_root.is_empty() {
+        return Err(
+            "no install_root detected — open the launcher from a real install path \
+             before rewriting MCP entries"
+                .into(),
+        );
+    }
+    let claude_json = user_claude_json();
+    let report = rewrite_stale_mcp_entries_at(&consent, &install_root, &claude_json)?;
+
+    let _ = db.audit(
+        "maintenance_rewrite_stale_mcp_entries",
+        None,
+        None,
+        &serde_json::json!({
+            "install_root": install_root,
+            "rewritten": report.rewritten.clone(),
+            "skipped": report.skipped.clone(),
+            "errors": report.errors.clone(),
+        }),
+    );
+
+    Ok(report)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1853,33 +1828,25 @@ mod tests {
         assert_eq!(idx, Some(false));
     }
 
+    fn plant_stale_identity_manifest(root: &Path, id: &str) {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(
+            root.join("vct-module.json"),
+            format!(r#"{{"id": "{}", "version": "0.0.0"}}"#, id),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn detect_stale_mcp_entries_flags_paths_outside_install_root() {
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-maintenance-detect-test-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let install_root = if cfg!(target_os = "windows") {
-            "C:\\Users\\foo\\vco"
-        } else {
-            "/home/foo/vco"
-        };
-        let stale_path = if cfg!(target_os = "windows") {
-            "C:\\Users\\foo\\old-vco\\claude_mcp_servers\\weaviate_mcp\\server.py"
-        } else {
-            "/home/foo/old-vco/claude_mcp_servers/weaviate_mcp/server.py"
-        };
-        let venv_py = if cfg!(target_os = "windows") {
-            "C:\\Users\\foo\\old-vco\\.venv\\Scripts\\python.exe"
-        } else {
-            "/home/foo/old-vco/.venv/bin/python"
-        };
-        let user_path = if cfg!(target_os = "windows") {
-            "C:\\Program Files\\Node\\node.exe"
-        } else {
-            "/usr/bin/node"
-        };
-
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old_root = tmp.path().join("old-vco");
+        plant_stale_identity_manifest(&old_root, "orchestrator");
+        let stale_path = old_root.join("claude_mcp_servers/weaviate_mcp/server.py");
+        let venv_py = old_root.join(".venv/bin/python");
+        let target = tmp.path().join("claude.json");
         let payload = serde_json::json!({
             "mcpServers": {
                 "weaviate-kg": {
@@ -1887,21 +1854,18 @@ mod tests {
                     "args": [stale_path],
                 },
                 "user-mcp": {
-                    "command": user_path,
+                    "command": "/usr/bin/node",
                     "args": ["/srv/user-mcp/server.js"],
                 },
                 "other-vco-mcp": {
-                    "command": format!("{}/.venv/bin/python", install_root),
+                    "command": install_root.join(".venv/bin/python"),
                     "args": ["-m", "claude_mcp_servers.weaviate_mcp.server"],
                 },
             }
         });
-        std::fs::write(&tmp, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+        std::fs::write(&target, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
 
-        let stale = detect_stale_mcp_entries(install_root, &tmp);
-        // `weaviate-kg` is stale (venv outside install_root).
-        // `other-vco-mcp` already anchored on install_root — not stale.
-        // `user-mcp` is /usr/bin/node — not vco-shaped, ignored.
+        let stale = detect_stale_mcp_entries(&install_root.to_string_lossy(), &target);
         assert_eq!(
             stale.len(),
             1,
@@ -1914,12 +1878,59 @@ mod tests {
             "suggested path should be set"
         );
         assert!(
-            stale[0].suggested_path.starts_with(install_root),
+            stale[0]
+                .suggested_path
+                .starts_with(install_root.to_string_lossy().as_ref()),
             "suggested path must anchor on install_root: {}",
             stale[0].suggested_path
         );
+    }
 
-        std::fs::remove_file(&tmp).ok();
+    #[test]
+    fn stale_mcp_entry_clone_identity_gui_ignores_module_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let module = tmp.path().join("some-module");
+        plant_stale_identity_manifest(&module, "some-module");
+        let python = module.join(".venv/bin/python");
+        let target = tmp.path().join("claude.json");
+        std::fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"some-module-mcp": {"command": python}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(detect_stale_mcp_entries(&install_root.to_string_lossy(), &target).is_empty());
+    }
+
+    #[test]
+    fn stale_mcp_entry_clone_identity_gui_rewrite_leaves_module_byte_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let module = tmp.path().join("some-module");
+        plant_stale_identity_manifest(&module, "some-module");
+        let python = module.join(".venv/bin/python");
+        let target = tmp.path().join(".claude.json");
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {"weaviate-kg": {"command": python}}
+        }))
+        .unwrap();
+        std::fs::write(&target, &body).unwrap();
+
+        let report = rewrite_stale_mcp_entries_at(
+            &[("weaviate-kg".to_string(), true)],
+            &install_root.to_string_lossy(),
+            &target,
+        )
+        .unwrap();
+        assert!(report.rewritten.is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!target.with_extension("json.bak").exists());
     }
 
     #[test]

@@ -167,6 +167,9 @@ pub mod native_lifecycle_timing;
 // bounded identity-checked exe walk; standby-aware, never writes launcher.db
 // while install.py holds it). Every launcher/hub root resolver delegates here.
 pub mod install_root;
+// The launcher's startup and GUI stale-MCP scans share this ONE decision:
+// outside the current root AND the marker's parent is an orchestrator clone.
+pub mod stale_mcp;
 // v0.2.102 W6-B2: the ONE `KEY=VALUE` env-file reader — the launcher's
 // `.claude/env` / `infrastructure/.env` reads and the hub watchdog's
 // `CODE_EMBED_IN_STACK` marker read share it.
