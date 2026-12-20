@@ -1001,9 +1001,16 @@ def emit_ambiguous_evidence_entry(
                 # json_set MERGES into the existing config_json (R8 nit): a
                 # wholesale overwrite would drop the evidence_repoint audit
                 # key or a prefix-adopt sentinel the row may already carry.
+                # The base must be an object: a binding with no extra config
+                # stores the JSON text `null`, which coalesce() keeps, and
+                # json_set on it writes nothing (the pick is then never
+                # recorded and this entry returns on every update); an empty
+                # or non-object value made the statement fail.
                 f"UPDATE project_kg_bindings SET collection_name = "
                 f"'{c.name}', config_json = "
-                f"json_set(coalesce(config_json, '{{}}'), "
+                f"json_set(CASE WHEN json_valid(config_json) AND "
+                f"json_type(config_json) = 'object' "
+                f"THEN config_json ELSE '{{}}' END, "
                 f"'$.manual_override', 'user-pick'), "
                 f"updated_at = strftime('%s','now') * 1000 "
                 f"WHERE project_id = '{r.project_id}' AND role = 'primary';"
