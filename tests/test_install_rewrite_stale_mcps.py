@@ -66,7 +66,15 @@ def _seed_stale_claude_json(target: Path, stale_root: Path,
     """Write a ``~/.claude.json`` file with a stale weaviate-kg entry
     (and optionally a non-orchestrator user-added MCP that MUST be
     preserved through any rewrite).
+
+    ``stale_root`` is made an orchestrator clone on disk (its
+    ``vct-module.json`` names the orchestrator): the stale scan flags a path
+    only when the directory above ``.venv`` / ``claude_mcp_servers`` passes
+    the install-root identity rule.
     """
+    stale_root.joinpath("vct-module.json").write_text(
+        '{"id": "orchestrator", "version": "0.0.0"}', encoding="utf-8"
+    )
     stale_python = stale_root / ".venv" / ("Scripts" if _IS_WINDOWS else "bin") \
         / ("python.exe" if _IS_WINDOWS else "python")
     stale_server = stale_root / "claude_mcp_servers" / "weaviate_mcp" / "server.py"

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- An update no longer reports another project's own MCP as a "stale" entry from a previous orchestrator install: an entry counts as stale
+  only when the directory above its `.venv` or `claude_mcp_servers` is another orchestrator clone, so a module's repository or a plain
+  project virtualenv is left alone and never offered to `--rewrite-stale-mcps`.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

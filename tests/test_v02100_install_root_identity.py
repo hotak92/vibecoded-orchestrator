@@ -38,6 +38,7 @@ from vco_lib.orchestrator_identity import (  # noqa: E402 — the Python home (F
     ORCHESTRATOR_MODULE_ID,
     has_root_markers as _looks_like_orchestrator_root,
     is_orchestrator_clone,
+    orchestrator_root_of,
 )
 
 MAX_WALK_LEVELS = 12  # must match install_root.rs MAX_WALK_LEVELS
@@ -151,6 +152,53 @@ def test_shipped_manifest_carries_the_orchestrator_id():
     """The real clone must satisfy the rule — otherwise every shipped launcher
     would refuse its own clone on the exe walk."""
     assert is_orchestrator_clone(REPO)
+
+
+ROOT_OF_CASES = [
+    ("/opt/vco/.venv/bin/python", "/opt/vco"),
+    ("/opt/vco/claude_mcp_servers/weaviate_mcp/server.py", "/opt/vco"),
+    # the marker nearest the root wins (legacy <root>/claude_mcp_servers/.venv)
+    ("/opt/vco/claude_mcp_servers/.venv/bin/python", "/opt/vco"),
+    (r"C:\Users\user\vco\.venv\Scripts\python.exe", r"C:\Users\user\vco"),
+    ("c:/Users/user/vco/claude_mcp_servers/server.py", "c:/Users/user/vco"),
+    (r"\\server\share\vco\.venv\Scripts\python.exe", r"\\server\share\vco"),
+    # no whole-component marker
+    ("/usr/bin/foo", None),
+    ("/opt/my.venv/bin/python", None),
+    ("/opt/claude_mcp_servers_backup/x.py", None),
+    # the marker is the first component: there is no directory above it
+    ("/.venv/bin/python", None),
+]
+
+
+@pytest.mark.parametrize("path, root", ROOT_OF_CASES)
+def test_orchestrator_root_of_splits_on_the_first_marker_component(path, root):
+    """Pure half: the directory above the first whole-component install
+    marker, under either separator — or None when there is none."""
+    assert orchestrator_root_of(path, is_clone=lambda d: True) == root
+
+
+def test_orchestrator_root_of_holds_the_root_to_the_identity_rule(tmp_path):
+    """Identity half: the candidate root counts only when
+    ``is_orchestrator_clone`` says so (the default probe, read per call)."""
+    clone = _rel(tmp_path, "clone")
+    _plant(tmp_path, {"clone/vct-module.json": "@orchestrator"})
+    module = _rel(tmp_path, "mod")
+    _plant(tmp_path, {"mod/vct-module.json": '{"id": "some-module"}'})
+    assert orchestrator_root_of(str(clone / ".venv" / "bin" / "python")) == str(clone)
+    assert orchestrator_root_of(str(module / ".venv" / "bin" / "python")) is None
+    assert orchestrator_root_of(str(tmp_path / "plain" / ".venv" / "bin" / "python")) is None
+    # An injected probe replaces the disk read; nothing above the marker, no probe.
+    seen: list[Path] = []
+
+    def record(d: Path) -> bool:
+        seen.append(d)
+        return True
+
+    assert orchestrator_root_of("/elsewhere/.venv/bin/python", is_clone=record) == "/elsewhere"
+    assert [str(p) for p in seen] == ["/elsewhere"]
+    assert orchestrator_root_of("/usr/bin/foo", is_clone=record) is None
+    assert len(seen) == 1
 
 
 def test_rust_constants_match():

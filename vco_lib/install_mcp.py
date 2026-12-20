@@ -39,6 +39,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 from vco_lib import mcp_scan_rules
 from vco_lib import playwright_mcp as _playwright_mcp
 from vco_lib.deferral_report import DeferralEntry, DeferralReport
+from vco_lib.orchestrator_identity import orchestrator_root_of as _orchestrator_root_of
 
 
 # ---------------------------------------------------------------------------
@@ -475,10 +476,15 @@ def remove_mcp_entries(
 def _scan_stale_mcp_entries(
     install_root: Path,
     claude_json: Path,
+    *,
+    is_clone: Optional[Callable[[Path], bool]] = None,
 ) -> list[tuple[str, str, dict]]:
     """Return a list of ``(mcp_name, stale_path, entry_dict)`` for every
     ``~/.claude.json mcpServers`` entry whose ``command`` or ``args[0]``
-    points at a vco-install-shaped path OUTSIDE the current install_root.
+    points into ANOTHER orchestrator clone: a vco-install-shaped path
+    (``<root>/.venv/...`` or ``<root>/claude_mcp_servers/...``) OUTSIDE the
+    current install_root whose ``<root>`` passes the install-root identity
+    rule.
 
     Pure function (no deferral side effects, no writes). Used by both
     :func:`_detect_stale_mcp_entries` (reports only) and
@@ -488,8 +494,12 @@ def _scan_stale_mcp_entries(
 
     Cross-OS path detection: absolute paths only (``/``, ``C:\\``,
     ``c:\\``, ``\\\\``-prefixed UNC). Anchored on the ``claude_mcp_servers``
-    or ``.venv`` directory tokens so user-added MCPs at ``/usr/bin/foo``
-    are NOT misclassified as orchestrator-stale.
+    or ``.venv`` directory components so user-added MCPs at ``/usr/bin/foo``
+    are NOT misclassified as orchestrator-stale — and the directory above
+    the marker must BE an orchestrator clone
+    (:func:`vco_lib.orchestrator_identity.orchestrator_root_of`), so another
+    project's own ``.venv`` is not either. ``is_clone`` is that rule's disk
+    probe; tests inject it.
     """
     if not claude_json.is_file():
         return []
@@ -516,18 +526,21 @@ def _scan_stale_mcp_entries(
         for candidate in (cmd, first_arg):
             if not candidate or not _looks_absolute_path(candidate):
                 continue
-            # Anchor: only flag paths that look like vco install layouts
-            # (claude_mcp_servers/ or .venv/). Otherwise we'd flag every
-            # user-added MCP that lives in /usr/bin/foo.
-            if "claude_mcp_servers" not in candidate and ".venv" not in candidate:
-                continue
             # M-3: component-aware boundary — a path OUTSIDE the current install
             # root is stale. A sibling-prefix path (<root>-tools/...) is now
             # correctly treated as outside (the raw startswith mis-read it as
             # inside and skipped flagging it).
-            if not _path_is_inside_install_root(candidate, install_root_str):
-                stale.append((name, candidate, entry))
-                break
+            if _path_is_inside_install_root(candidate, install_root_str):
+                continue
+            # Stale only when the path belongs to ANOTHER orchestrator clone:
+            # the directory above the install marker (claude_mcp_servers/ or
+            # .venv/) must pass the identity rule. A marker that merely sits in
+            # the path — another module's repo or a plain project venv — is
+            # that project's own MCP, never a leftover of a previous install.
+            if _orchestrator_root_of(candidate, is_clone=is_clone) is None:
+                continue
+            stale.append((name, candidate, entry))
+            break
     return stale
 
 
@@ -537,7 +550,7 @@ def _detect_stale_mcp_entries(
     deferral_report: "DeferralReport",
 ) -> None:
     """On --update, emit a deferral when ~/.claude.json mcpServers entries
-    point at directories outside the current install_root.
+    point into another orchestrator clone outside the current install_root.
 
     Detection-only path (no rewrite). The companion
     :func:`_rewrite_stale_mcp_entries` (PR-33) consumes the same
@@ -555,7 +568,8 @@ def _detect_stale_mcp_entries(
             condition_id="stale_mcp_entry",
             title="Stale ~/.claude.json MCP entries from a previous install",
             detected=(
-                f"~/.claude.json contains MCP entries that point at directories "
+                f"~/.claude.json contains MCP entries that point into another "
+                f"orchestrator clone (its `.venv` or `claude_mcp_servers`), "
                 f"outside the current install_root ({install_root_str}):\n\n"
                 + "\n".join(detected_lines)
                 + "\n\nThese were left behind by a previous orchestrator install "

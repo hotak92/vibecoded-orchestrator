@@ -707,7 +707,11 @@ class StaleMcpDetectionTests(unittest.TestCase):
             stale_root.mkdir()
             target = Path(td) / ".claude.json"
             # Seed a stale entry pointing at a different install path,
-            # with the recognisable claude_mcp_servers/ token.
+            # with the recognisable claude_mcp_servers/ token. The old root
+            # must be an orchestrator clone (identity rule) to read as stale.
+            (stale_root / "vct-module.json").write_text(
+                '{"id": "orchestrator", "version": "0.0.0"}', encoding="utf-8"
+            )
             stale_path = stale_root / "claude_mcp_servers" / "weaviate_mcp" / "server.py"
             target.write_text(
                 json.dumps({
