@@ -31,28 +31,43 @@ def _fake_python(bin_dir: Path, name: str, body_posix: str, body_windows: str) -
         path.chmod(0o755)
 
 
-@pytest.mark.parametrize("stub_exit", [0, 1], ids=["empty-output", "nonzero-exit"])
-def test_find_python_skips_a_failed_candidate(tmp_path: Path, stub_exit: int) -> None:
+def _run_probe_harness(
+    tmp_path: Path,
+    candidates: dict[str, tuple[str, str]],
+    *,
+    commands: tuple[str, ...] = ("python3", "python"),
+    declarations: str = "",
+) -> subprocess.CompletedProcess:
+    """Run ``Find-Python`` with fake interpreters; return the harness output.
+
+    *candidates* are fake executables on PATH. *declarations* is extra
+    PowerShell prepended to the harness (a function standing in for a
+    command); *commands* are the names the ``Get-Command`` stub answers for.
+    """
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if not pwsh:
         pytest.skip("pwsh/powershell not on PATH — covered by Windows CI")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _fake_python(bin_dir, "python3", f"exit {stub_exit}", f"@exit /b {stub_exit}")
-    _fake_python(bin_dir, "python", "printf 3.12", "@echo 3.12")
+    for name, (body_posix, body_windows) in candidates.items():
+        _fake_python(bin_dir, name, body_posix, body_windows)
 
     harness = tmp_path / "probe.ps1"
     harness.write_text(
         "\n".join(
             [
                 "$ErrorActionPreference = 'Stop'",
+                # On Windows PowerShell 5.1 a native command's stderr is a
+                # terminating error under "Stop" (and 7 also makes a
+                # non-zero exit one with this switch).
                 "if ($PSVersionTable.PSVersion.Major -ge 7) {",
                 "    $PSNativeCommandUseErrorActionPreference = $true",
                 "}",
+                declarations,
                 "function Get-Command {",
                 "    [CmdletBinding()] param([Parameter(Position=0)][string]$Name)",
-                "    if ($Name -eq 'python3' -or $Name -eq 'python') {",
+                "    if ($Name -in @(" + ", ".join(f"'{c}'" for c in commands) + ")) {",
                 "        return [pscustomobject]@{ Name = $Name }",
                 "    }",
                 "}",
@@ -67,7 +82,7 @@ def test_find_python_skips_a_failed_candidate(tmp_path: Path, stub_exit: int) ->
     )
     env = dict(os.environ)
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-    proc = subprocess.run(
+    return subprocess.run(
         [pwsh, *PWSH_BASE_FLAGS, "-NonInteractive", "-File", str(harness)],
         capture_output=True,
         encoding="utf-8",
@@ -75,7 +90,93 @@ def test_find_python_skips_a_failed_candidate(tmp_path: Path, stub_exit: int) ->
         timeout=30,
         env=env,
     )
+
+
+_HEALTHY = ("printf 3.12", "@echo 3.12")
+
+# (posix body, Windows body) of the FIRST candidate, python3.
+_CANDIDATES = {
+    # Guards: a candidate with no output or a non-zero exit is skipped.
+    "empty-output": ("printf ''", "@echo."),  # exits 0, prints nothing
+    "nonzero-exit": ("exit 1", "@exit /b 1"),
+    # A Microsoft Store alias: a line on stderr, exit 9009.
+    "stub-stderr": ("echo stub >&2\nexit 9009", "@echo stub 1>&2\r\n@exit /b 9009"),
+    # A healthy interpreter whose startup prints a note to stderr is
+    # ACCEPTED. Real-process form: on Windows PowerShell 5.1 that note is a
+    # terminating error under "Stop"; on PowerShell 7 it is not, so here
+    # this case guards the behaviour without proving it — the two
+    # "terminating-error" cases below do.
+    "healthy-stderr": ("echo note >&2\nprintf 3.12", "@echo note 1>&2\r\n@echo 3.12"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CANDIDATES))
+def test_find_python_judges_a_candidate_by_exit_code_and_stdout(
+    tmp_path: Path, case: str
+) -> None:
+    proc = _run_probe_harness(tmp_path, {"python3": _CANDIDATES[case], "python": _HEALTHY})
     assert proc.returncode == 0, (
         f"Find-Python aborted instead of trying python: {proc.stderr!r}"
     )
-    assert proc.stdout.strip().splitlines()[-1] == "python"
+    # One line on stdout: the chosen command, and nothing the first
+    # candidate wrote to stderr.
+    assert proc.stdout.strip().splitlines() == [
+        "python3" if case == "healthy-stderr" else "python"
+    ]
+
+
+# A command whose "stderr line" is an error record on the error stream —
+# what Windows PowerShell 5.1 makes of a native stderr line. Under "Stop"
+# (the harness's and install.ps1's preference) it terminates the call;
+# the probe must not judge a candidate by it.
+_STDERR_NOTE = "Write-Error 'sitecustomize: note'"
+
+
+def test_find_python_accepts_a_candidate_whose_stderr_is_a_terminating_error(
+    tmp_path: Path,
+) -> None:
+    """Regression: a healthy interpreter that prints a startup note to
+    stderr was skipped (caught, next candidate) under Windows PowerShell
+    5.1's ``$ErrorActionPreference = "Stop"``.
+
+    MUTATION: drop the relaxed preference around the native call in the
+    candidate loop of ``Find-Python`` — red (``exit 42``, no candidate).
+    """
+    proc = _run_probe_harness(
+        tmp_path,
+        {"python": _HEALTHY},
+        commands=("python3", "python"),
+        declarations=(
+            "function global:python3 { $global:LASTEXITCODE = 0; "
+            f"{_STDERR_NOTE}; '3.13' }}"
+        ),
+    )
+    assert proc.returncode == 0, (
+        f"Find-Python skipped a healthy interpreter that wrote to stderr: "
+        f"{proc.stderr!r}"
+    )
+    assert proc.stdout.strip().splitlines() == ["python3"]
+
+
+def test_py_launcher_accepts_a_version_whose_stderr_is_a_terminating_error(
+    tmp_path: Path,
+) -> None:
+    """Same regression for the ``py`` launcher branch.
+
+    MUTATION: drop the relaxed preference around the native call in the
+    ``py`` loop of ``Find-Python`` — red (``exit 42``, no candidate).
+    """
+    proc = _run_probe_harness(
+        tmp_path,
+        {},
+        commands=("py",),
+        declarations=(
+            "function global:py { $global:LASTEXITCODE = 0; "
+            f"{_STDERR_NOTE}; '3.13' }}"
+        ),
+    )
+    assert proc.returncode == 0, (
+        f"Find-Python skipped a healthy py launcher version that wrote to "
+        f"stderr: {proc.stderr!r}"
+    )
+    assert proc.stdout.strip().splitlines() == ["py"]

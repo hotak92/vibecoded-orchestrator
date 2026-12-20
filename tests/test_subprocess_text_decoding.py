@@ -13,6 +13,14 @@ import pytest
 from vco_lib import console_text
 
 REPO = Path(__file__).resolve().parents[1]
+#: The keyword arguments that switch a subprocess read to text mode.
+_TEXT_MODE_KEYWORDS = {"text", "universal_newlines"}
+
+#: Subprocess-shaped callee names. They do NOT mark a text-mode read (any
+#: ``alias = subprocess.Popen`` rebinding hides them): a literal ``True``
+#: for a text-mode keyword is flagged on every call, whatever its callee.
+#: They only widen the string form, because ``text="..."`` is an ordinary
+#: string parameter of unrelated APIs (``RenderResult(text="")``).
 _SUBPROCESS_FUNCTIONS = {
     "run",
     "Popen",
@@ -74,13 +82,17 @@ def _function_names(function: ast.expr) -> set[str]:
 
 
 def _is_text_mode(call: ast.Call) -> bool:
+    """A literal text-mode switch on *call*: ``text=True`` /
+    ``universal_newlines=True`` on ANY call; a string literal for either,
+    only through a subprocess-shaped name (see ``_SUBPROCESS_FUNCTIONS``)."""
+    subprocess_shaped = bool(_function_names(call.func) & _SUBPROCESS_FUNCTIONS)
     for keyword in call.keywords:
-        if keyword.arg not in {"text", "universal_newlines"}:
+        if keyword.arg not in _TEXT_MODE_KEYWORDS:
             continue
         if not isinstance(keyword.value, ast.Constant):
             continue
         value = keyword.value.value
-        if value is True or (keyword.arg == "text" and isinstance(value, str)):
+        if value is True or (subprocess_shaped and isinstance(value, str)):
             return True
     return False
 
@@ -96,19 +108,18 @@ def _uses_shared_kwargs(call: ast.Call) -> bool:
 
 
 def _has_safe_decoding(call: ast.Call) -> bool:
+    """The explicit ``encoding="utf-8"`` + ``errors="replace"`` pair, as
+    literals on the call. (A call through ``**subprocess_text_kwargs()``
+    carries no text-mode literal at all, so it never needs this.)"""
     keywords = {keyword.arg: keyword.value for keyword in call.keywords if keyword.arg}
     encoding = keywords.get("encoding")
     errors = keywords.get("errors")
-    if (
+    return bool(
         isinstance(encoding, ast.Constant)
         and encoding.value == "utf-8"
         and isinstance(errors, ast.Constant)
         and errors.value == "replace"
-    ):
-        return True
-    if _uses_shared_kwargs(call):
-        return True
-    return False
+    )
 
 
 def test_the_shared_kwargs_are_never_mixed_with_the_keys_they_set() -> None:
@@ -159,14 +170,29 @@ def test_the_native_server_runner_still_runs_a_command() -> None:
 
 
 def test_install_and_vco_lib_have_no_locale_decoded_subprocess_reads() -> None:
+    """Any call in install.py / vco_lib carrying a literal text-mode keyword
+    must carry the explicit UTF-8/replace pair, WHATEVER it is called
+    through: ``subprocess.run(...)``, ``_run(...)``, ``alias = Popen`` —
+    the callee's name proves nothing, the keyword does.
+
+    MUTATION: add ``_spawn = subprocess.Popen`` and a call
+    ``_spawn(["true"], capture_output=True, text=True)`` anywhere in
+    install.py — red (the pre-rewrite ratchet, keyed on callee names,
+    stayed green on exactly that).
+
+    MUTATION: drop ``errors="replace"`` from a literal-pair call — red.
+    ``text="..."`` (a string) counts only through a subprocess-shaped
+    name: it is a plain string parameter elsewhere (``RenderResult(text="")``
+    in ``vco_lib/rewire.py``), and flagging it on every call is a false
+    positive.
+    """
     offenders: list[str] = []
     for path in [REPO / "install.py", *sorted((REPO / "vco_lib").rglob("*.py"))]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
-                and _function_names(node.func) & _SUBPROCESS_FUNCTIONS
-                and (_is_text_mode(node) or _uses_shared_kwargs(node))
+                and _is_text_mode(node)
                 and not _has_safe_decoding(node)
             ):
                 offenders.append(f"{path.relative_to(REPO)}:{node.lineno}")

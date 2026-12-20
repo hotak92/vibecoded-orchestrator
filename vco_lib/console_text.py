@@ -10,9 +10,13 @@ the console's wide-character API whatever the code page). Whenever its
 output goes through a pipe or a file instead — a PowerShell wrapper
 capturing ``2>&1``, a parent decoding with ``text=True``, ``| Tee-Object``
 — the bytes are decoded by a reader whose code page Python cannot know:
-PowerShell uses the OEM code page (cp437/cp850), a Python parent the ANSI
-one (cp1252), the launcher UTF-8. Writing UTF-8 (what ``install.py`` used to
-force) or cp1252 (Python's default) is garbage to at least one of them.
+PowerShell uses the OEM code page (cp437/cp850), the launcher UTF-8, and
+a reader that is not VCO's may use the ANSI one (cp1252). Writing UTF-8
+(what ``install.py`` used to force) or cp1252 (Python's default) is garbage
+to at least one of them. VCO's own Python parents are not such readers:
+they read their children as UTF-8 with replacement
+(:func:`subprocess_text_kwargs`). The ASCII arm stays for the readers that
+are not VCO's — a PowerShell wrapper capturing ``2>&1``, ``| Tee-Object``.
 
 :func:`harden_stdio` therefore picks, per stream, on Windows only:
 
