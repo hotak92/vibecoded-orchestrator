@@ -851,8 +851,8 @@ pub fn stop_adopted_tree(pid: u32, start_token: &str, grace: Duration) -> bool {
         // Bounded like every other run under the supervisor lock
         // (`process::output_bounded`): an unbounded `status()` here was one
         // more wait the lifecycle timeouts could not account for.
-        let mut cmd = std::process::Command::new("taskkill");
-        cmd.silent().args(["/PID", &pid.to_string(), "/T", "/F"]);
+        let mut cmd = std::process::Command::new("taskkill").silent();
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
         let _ = crate::process::output_bounded(
             &mut cmd,
             None,
@@ -934,8 +934,8 @@ pub fn stop_child_tree(child: &mut Child, grace: Duration) -> bool {
         // below is the one wait in a tree stop that has no bound of its own:
         // it is a TERM in the lifecycle timeouts
         // (`native_lifecycle_timing::KILL_REAP_MS`), not a covered step.
-        let mut cmd = std::process::Command::new("taskkill");
-        cmd.silent().args(["/PID", &pid.to_string(), "/T", "/F"]);
+        let mut cmd = std::process::Command::new("taskkill").silent();
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
         let _ = crate::process::output_bounded(
             &mut cmd,
             None,
