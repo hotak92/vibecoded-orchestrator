@@ -120,6 +120,26 @@ def test_merge_keeps_the_protection_a_user_removed_off():
     assert settings_merge.smart_merge_settings(existing, template) == existing
 
 
+def test_merge_never_rewrites_a_users_allow_or_ask_list():
+    """Only ``deny`` carries a VCO-shipped rule forward. The same spelling in
+    a user's ``allow`` or ``ask`` list is their own decision and stays
+    byte-for-byte: rewriting it would newly permit (or newly prompt for)
+    exactly what it names."""
+    template = {"permissions": {"deny": ["Read(./.env)", *EDIT_RULES]}}
+    existing = {"permissions": {
+        "allow": [*DEAD_RULES, "Bash(git *)"],
+        "ask": [*DEAD_RULES],
+        "deny": ["Read(./.env)", *DEAD_RULES]}}
+    out = settings_merge.smart_merge_settings(existing, template)
+    assert out["permissions"]["allow"] == [*DEAD_RULES, "Bash(git *)"]
+    assert out["permissions"]["ask"] == list(DEAD_RULES)
+    assert out["permissions"]["deny"] == ["Read(./.env)", *EDIT_RULES]
+    # with nothing to carry forward in ``deny``, the file comes back unchanged
+    untouched = {"permissions": {"allow": [*DEAD_RULES], "ask": [*DEAD_RULES],
+                                 "deny": ["Read(./.env)"]}}
+    assert settings_merge.smart_merge_settings(untouched, template) == untouched
+
+
 @pytest.mark.parametrize("template", TEMPLATES, ids=[p.name for p in TEMPLATES])
 def test_bundle_update_of_a_project_on_the_old_template(tmp_path, template):
     """The bundle's own entry point (``project_init`` -> ``merge_settings_template``):

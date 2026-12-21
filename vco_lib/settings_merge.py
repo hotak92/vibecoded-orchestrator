@@ -115,29 +115,30 @@ SUPERSEDED_PERMISSION_RULES: dict[str, str] = {
 
 
 def _supersede_permission_rules(user: dict, superseded: dict[str, str]) -> dict:
-    """``user`` with every ``permissions`` list entry whose exact string VCO
+    """``user`` with every ``permissions.deny`` entry whose exact string VCO
     superseded (:data:`SUPERSEDED_PERMISSION_RULES`) replaced, in place, by
-    the current spelling — or dropped when the list already holds it. An
-    entry that is not byte-identical to a superseded rule is the user's and
-    stays. Returns ``user`` itself when nothing changes."""
+    the current spelling — or dropped when the list already holds it.
+
+    Only ``deny`` is rewritten. The same spelling in a user's ``allow`` or
+    ``ask`` list is the user's own decision and stays byte-for-byte: carrying
+    it forward there would newly permit (or newly prompt for) exactly the
+    edits it names. An entry that is not byte-identical to a superseded rule
+    is the user's and stays. Returns ``user`` itself when nothing changes."""
     perms = user.get("permissions")
-    if not isinstance(perms, dict):
+    entries = perms.get("deny") if isinstance(perms, dict) else None
+    if not isinstance(entries, list):
         return user
-    new_perms = dict(perms)
-    for key, entries in perms.items():
-        if not isinstance(entries, list):
-            continue
-        present = {e for e in entries if isinstance(e, str)}
-        out: list = []
-        for entry in entries:
-            current = (superseded.get(entry) if isinstance(entry, str) else None)
-            if current is None:
-                out.append(entry)
-            elif current not in present:
-                out.append(current)
-        if out != entries:
-            new_perms[key] = out
-    return user if new_perms == perms else {**user, "permissions": new_perms}
+    present = {e for e in entries if isinstance(e, str)}
+    out: list = []
+    for entry in entries:
+        current = superseded.get(entry) if isinstance(entry, str) else None
+        if current is None:
+            out.append(entry)
+        elif current not in present:
+            out.append(current)
+    if out == entries:
+        return user
+    return {**user, "permissions": {**perms, "deny": out}}
 
 
 def _entry_cmds(entry: Any) -> list[str]:
