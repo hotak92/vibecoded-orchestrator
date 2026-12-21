@@ -2129,6 +2129,34 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
+    /// The destructive gate answers what the Python side answers for a raw
+    /// candidate ending in `/`: its last component is a directory, so a
+    /// DANGLING symlink leaf is resolved and the path is not this install's.
+    /// MUST MATCH `test_dangling_parent_symlink_is_outside` (trailing-slash
+    /// rows) and `install_root::trailing_slash_dangling_leaf_symlink_is_outside`.
+    #[cfg(unix)]
+    #[test]
+    fn entry_path_gate_trailing_slash_dangling_leaf_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("link")).unwrap();
+        let inside = |candidate: String| {
+            entry_path_inside_install_root(
+                &serde_json::json!({"command": "python", "args": [candidate]}),
+                &root,
+            )
+        };
+        // ACT: never scrubbed as this install's own.
+        assert!(!inside(format!("{}/link/", root.display())));
+        // LEAVE-ALONE: the bare leaf written without the slash is kept as
+        // spelled, so that entry IS this install's. (A tail under the link —
+        // `link/.venv/bin/python` — is outside with or without a slash: the
+        // dangling-parent rule from the previous round.)
+        assert!(inside(format!("{}/link", root.display())));
+        assert!(!inside(format!("{}/link/.venv/bin/python", root.display())));
+    }
+
     /// The auto-scrub ownership gate is the shared containment, not a raw
     /// `C:\`-only prefix test: any drive letter, either side's case, and a
     /// sibling that merely shares the prefix stays outside. MUST MATCH

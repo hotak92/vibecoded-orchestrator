@@ -321,6 +321,14 @@ def test_dangling_parent_symlink_is_outside(tmp_path):
     # of the SAME root still points inside it.
     _symlink(root / "within", root / "not-created-yet")
     assert sits(str(root), str(root / "within" / ".venv" / "bin" / "python"))
+    # Parity row: a candidate written with a trailing `/` names its last
+    # component as a directory (an empty leaf in the split), so a DANGLING
+    # symlink there is resolved through its link text — outside. Without the
+    # slash the leaf is kept as spelled and reads inside; a dangling link that
+    # names a missing directory of the same root reads inside either way.
+    assert not sits(str(root), f"{root}/dangling/")
+    assert sits(str(root), str(root / "dangling"))
+    assert sits(str(root), f"{root}/within/")
     # Parity row: a symlink loop inside the root stays the lexical path (the
     # non-strict realpath gives up on it), so it reads inside, as in Rust.
     _symlink(root / "loop", "loop")

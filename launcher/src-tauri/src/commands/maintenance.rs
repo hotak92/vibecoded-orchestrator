@@ -63,6 +63,7 @@ use tauri::{command, State};
 use crate::db::Db;
 use crate::mcp_registration::{register_default_orchestrator_mcps, user_claude_json};
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::services::install_root::path_sits_inside;
 use vct_launcher_core::services::stale_mcp::{
     install_root_candidate, splice_stale_root, stale_mcp_path,
 };
@@ -1051,6 +1052,57 @@ fn suggest_rewrite_path(candidate: &str, install_root: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Where a planned splice lands: the entry's `command`, or `args[index]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpliceTarget {
+    Command,
+    Arg(usize),
+}
+
+/// Plan the rewrite of ONE entry: `install_root` spliced over `stale_root`
+/// (through `splice`) in every command and string argument it rewrites. A
+/// field the shared ownership gate calls INSIDE the stale root that the
+/// splice cannot rewrite refuses the WHOLE entry — the plan is the reason,
+/// so the caller changes no field of it and does not report it rewritten.
+/// A declined field outside the stale root is simply left alone.
+fn plan_entry_splices(
+    entry: &serde_json::Value,
+    stale_root: &str,
+    splice: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<(SpliceTarget, String)>, String> {
+    let mut fields: Vec<(SpliceTarget, &str)> = entry
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|command| (SpliceTarget::Command, command))
+        .into_iter()
+        .collect();
+    fields.extend(
+        entry
+            .get("args")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            // The index is the element's own: a non-string argument keeps
+            // its slot and is skipped, so a splice never lands one slot off.
+            .enumerate()
+            .filter_map(|(index, v)| v.as_str().map(|arg| (SpliceTarget::Arg(index), arg))),
+    );
+    let mut plan = Vec::new();
+    for (target, value) in fields {
+        match splice(value) {
+            Some(new) => plan.push((target, new)),
+            None if path_sits_inside(Path::new(stale_root), Path::new(value)) => {
+                return Err(format!(
+                    "`{value}` lies under the stale install root but cannot be rewritten; \
+                     the entry is left unchanged"
+                ));
+            }
+            None => {}
+        }
+    }
+    Ok(plan)
+}
+
 #[command]
 pub async fn stale_mcp_entries(db: State<'_, Db>) -> Result<Vec<StaleMcpEntry>, String> {
     let install_root = resolve_install_root(&db);
@@ -1097,10 +1149,14 @@ fn rewrite_stale_mcp_entries_at(
             ));
             continue;
         }
-        let Some(entry) = servers.get_mut(name).and_then(|v| v.as_object_mut()) else {
+        let Some(entry) = servers.get_mut(name) else {
             errors.push(format!("{}: entry vanished mid-rewrite", name));
             continue;
         };
+        if !entry.is_object() {
+            errors.push(format!("{}: entry vanished mid-rewrite", name));
+            continue;
+        }
 
         // The scan anchored on `current_path` (the command, or `args[0]`); the
         // entry must still carry it, or it changed under us.
@@ -1124,31 +1180,45 @@ fn rewrite_stale_mcp_entries_at(
         // argument, not only the one the scan anchored on. An entry whose
         // command and `args[0]` both name the old install would otherwise end
         // up half-rewritten (`<current>/.venv/bin/python /old/.../server.py`)
-        // and be reported "rewritten".
-        let mut spliced = false;
-        if let Some(command) = entry.get("command").and_then(|v| v.as_str()) {
-            if let Some(new) = splice_stale_root(command, stale_root, install_root) {
-                entry.insert("command".to_string(), serde_json::Value::String(new));
-                spliced = true;
+        // and be reported "rewritten". The plan is made before anything is
+        // written, and an inside field that cannot be spliced refuses the
+        // WHOLE entry: no field of it changes.
+        let plan = plan_entry_splices(entry, stale_root, |value| {
+            splice_stale_root(value, stale_root, install_root)
+        });
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(reason) => {
+                errors.push(format!("{}: {}", name, reason));
+                continue;
             }
-        }
-        if let Some(args) = entry.get_mut("args").and_then(|v| v.as_array_mut()) {
-            for arg in args.iter_mut() {
-                if let Some(new) = arg
-                    .as_str()
-                    .and_then(|value| splice_stale_root(value, stale_root, install_root))
-                {
-                    *arg = serde_json::Value::String(new);
-                    spliced = true;
-                }
-            }
-        }
-        if !spliced {
+        };
+        if plan.is_empty() {
             errors.push(format!(
                 "{}: no field lies under the stale install root",
                 name
             ));
             continue;
+        }
+        let Some(entry) = entry.as_object_mut() else {
+            errors.push(format!("{}: entry vanished mid-rewrite", name));
+            continue;
+        };
+        for (target, new) in plan {
+            match target {
+                SpliceTarget::Command => {
+                    entry.insert("command".to_string(), serde_json::Value::String(new));
+                }
+                SpliceTarget::Arg(index) => {
+                    if let Some(serde_json::Value::String(slot)) = entry
+                        .get_mut("args")
+                        .and_then(|v| v.as_array_mut())
+                        .and_then(|args| args.get_mut(index))
+                    {
+                        *slot = new;
+                    }
+                }
+            }
         }
         rewritten.push(name.clone());
     }
@@ -2006,6 +2076,151 @@ mod tests {
         assert!(!std::fs::read_to_string(&target)
             .unwrap()
             .contains("removed-vco"));
+    }
+
+    /// ONE entry naming the same old install two ways — the command through a
+    /// symlink alias, an argument directly — moves whole. Every field under
+    /// the old root takes the current install root and no old-root spelling
+    /// survives in either spelling; the entry used to be left half-rewritten
+    /// (`<current>/.venv/bin/python /old-real/.../server.py`) and still
+    /// reported "rewritten". If the rewrite cannot move the entry, it is
+    /// left untouched and reported — never partial AND "rewritten".
+    #[cfg(unix)]
+    #[test]
+    fn stale_mcp_entry_clone_identity_gui_rewrite_moves_alias_and_direct_fields_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let real = tmp.path().join("old-real");
+        plant_stale_identity_manifest(&real, "orchestrator");
+        let alias = tmp.path().join("old-alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let target = tmp.path().join(".claude.json");
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {"custom-mcp": {
+                "command": alias.join(".venv/bin/python"),
+                "args": [
+                    real.join("claude_mcp_servers/custom_mcp/server.py"),
+                    "-m",
+                    alias.join("plugins/custom/plugin.py")
+                ]
+            }}
+        }))
+        .unwrap();
+        std::fs::write(&target, &body).unwrap();
+
+        let install_root = install_root.to_string_lossy().into_owned();
+        let stale = detect_stale_mcp_entries(&install_root, &target);
+        assert_eq!(stale.len(), 1, "{:?}", stale);
+        let report = rewrite_stale_mcp_entries_at(
+            &[("custom-mcp".to_string(), true)],
+            &install_root,
+            &target,
+        )
+        .unwrap();
+        if report.rewritten.iter().any(|name| name == "custom-mcp") {
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+            let entry = &data["mcpServers"]["custom-mcp"];
+            assert_eq!(entry["command"], format!("{install_root}/.venv/bin/python"));
+            assert_eq!(
+                entry["args"][0],
+                format!("{install_root}/claude_mcp_servers/custom_mcp/server.py")
+            );
+            assert_eq!(entry["args"][1], "-m");
+            assert_eq!(
+                entry["args"][2],
+                format!("{install_root}/plugins/custom/plugin.py")
+            );
+            let written = std::fs::read_to_string(&target).unwrap();
+            for old_spelling in ["old-real", "old-alias"] {
+                assert!(
+                    !written.contains(old_spelling),
+                    "old-root spelling `{old_spelling}` survived: {written}"
+                );
+            }
+        } else {
+            // LEAVE-ALONE: not moved, so byte-identical and reported.
+            assert_eq!(std::fs::read(&target).unwrap(), body);
+            assert!(!report.errors.is_empty(), "{:?}", report.errors);
+        }
+    }
+
+    /// LEAVE-ALONE, whole entry: a field the ownership gate calls inside the
+    /// stale root that the splice cannot rewrite refuses the entry — the plan
+    /// is an error naming the field, so no field of it changes. The
+    /// production splice answers every inside field (`splice_stale_root`), so
+    /// the refusal is driven through the planning seam; the act half is the
+    /// same entry planned with the production splice.
+    #[test]
+    fn gui_rewrite_refuses_whole_entry_when_an_inside_field_cannot_be_spliced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("old-vco");
+        plant_stale_identity_manifest(&old, "orchestrator");
+        let stale_root = old.to_string_lossy().into_owned();
+        let install_root = install_root.to_string_lossy().into_owned();
+        let entry = serde_json::json!({
+            "command": format!("{stale_root}/.venv/bin/python"),
+            "args": [
+                format!("{stale_root}/claude_mcp_servers/custom_mcp/server.py"),
+                "-m",
+                format!("{stale_root}/plugins/custom/plugin.py")
+            ]
+        });
+        let production = |value: &str| splice_stale_root(value, &stale_root, &install_root);
+        let refused = plan_entry_splices(&entry, &stale_root, |value| {
+            if value.contains("server.py") {
+                None // an inside field the splice cannot rewrite
+            } else {
+                production(value)
+            }
+        })
+        .expect_err("an inside field that cannot be spliced refuses the whole entry");
+        assert!(refused.contains("server.py"), "{refused}");
+        assert!(refused.contains("left unchanged"), "{refused}");
+
+        // ACT half: the production splice plans EVERY field of the same entry.
+        let plan = plan_entry_splices(&entry, &stale_root, production).unwrap();
+        assert_eq!(plan.len(), 3, "{:?}", plan);
+
+        // A declined field OUTSIDE the stale root is no refusal, and an entry
+        // with nothing under the stale root is an empty plan.
+        let mixed = serde_json::json!({
+            "command": entry["command"].clone(),
+            "args": ["-m", "/elsewhere/keep.py"]
+        });
+        assert_eq!(
+            plan_entry_splices(&mixed, &stale_root, production)
+                .unwrap()
+                .len(),
+            1
+        );
+        // A non-string argument keeps its slot: the splice names its own index.
+        let numbered = serde_json::json!({
+            "command": entry["command"].clone(),
+            "args": [42, "-m", entry["args"][2].clone()]
+        });
+        assert_eq!(
+            plan_entry_splices(&numbered, &stale_root, production).unwrap(),
+            vec![
+                (
+                    SpliceTarget::Command,
+                    format!("{install_root}/.venv/bin/python")
+                ),
+                (
+                    SpliceTarget::Arg(2),
+                    format!("{install_root}/plugins/custom/plugin.py")
+                )
+            ]
+        );
+        let outside =
+            serde_json::json!({"command": "/usr/bin/node", "args": ["/srv/mcp/server.js"]});
+        assert!(plan_entry_splices(&outside, &stale_root, production)
+            .unwrap()
+            .is_empty());
     }
 
     /// LEAVE-ALONE: an entry the scan did not anchor on is never rewritten,

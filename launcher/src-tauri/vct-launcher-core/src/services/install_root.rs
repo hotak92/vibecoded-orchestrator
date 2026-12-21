@@ -258,10 +258,6 @@ fn windows_ownership_forms(value: &str) -> (String, String) {
     (key, spelled)
 }
 
-fn windows_ownership_key(value: &str) -> String {
-    windows_ownership_forms(value).0
-}
-
 fn lexical_host_path(path: &Path) -> PathBuf {
     let mut resolved = PathBuf::new();
     for component in path.components() {
@@ -354,52 +350,81 @@ fn deepest_existing(path: &Path) -> PathBuf {
     lexical_host_path(path)
 }
 
-/// A value's lexical ownership KEY (no realpath on any host: the Windows
-/// forms for a Windows-shaped value, the containment key otherwise) and, in
-/// lockstep, the same lexical normalisation keeping every component's
-/// original spelling. The two always have the same byte length and component
-/// boundaries. For a POSIX value they are identical: nothing is folded. Only
-/// the rewrite splice (`stale_mcp.rs::splice_stale_root`) uses the pair.
-pub(crate) fn lexical_ownership_forms(value: &str) -> (String, String) {
-    if windows_shaped(value) {
-        windows_ownership_forms(value)
+/// A POSIX value's ownership pair: nothing is folded, so the spelled form IS
+/// the key (verbatim prefix stripped, trailing separators dropped).
+fn posix_forms(resolved: &Path) -> (String, String) {
+    let key = containment_key(&resolved.to_string_lossy());
+    (key.clone(), key)
+}
+
+/// The ownership ROOT as a (KEY, SPELLED) pair: the KEY every containment
+/// answer compares ([`path_sits_inside`]) and, in lockstep (same byte length,
+/// same component boundaries), the same resolved form keeping every
+/// component's spelling. A Windows-shaped root takes the lexical pair on any
+/// host; a POSIX root is resolved whole. Only the rewrite splice
+/// (`stale_mcp.rs::splice_stale_root`) reads the pair.
+pub(crate) fn ownership_root_forms(root: &Path) -> (String, String) {
+    let raw = root.to_string_lossy();
+    if raw.is_empty() {
+        return (String::new(), String::new());
+    }
+    if windows_shaped(&raw) {
+        windows_ownership_forms(&raw)
     } else {
-        let key = containment_key(value);
-        (key.clone(), key)
+        posix_forms(&non_strict_realpath(root))
+    }
+}
+
+/// The ownership CANDIDATE as a (KEY, SPELLED) pair, the candidate side of
+/// [`ownership_root_forms`]: the lexical pair for a Windows-shaped value, or
+/// the resolved form below — the SAME one the containment answer compares, so
+/// a candidate the gate calls under a root always carries that root's key as
+/// its own leading bytes.
+pub(crate) fn ownership_candidate_forms(candidate: &Path) -> (String, String) {
+    let raw = candidate.to_string_lossy();
+    if raw.is_empty() || !looks_absolute_path(&raw) {
+        return (String::new(), String::new());
+    }
+    if windows_shaped(&raw) {
+        return windows_ownership_forms(&raw);
+    }
+    posix_forms(&resolved_candidate(candidate, &raw))
+}
+
+/// The form a POSIX candidate is judged by (MUST MATCH
+/// `orchestrator_identity.py::_ownership_candidate_key`).
+fn resolved_candidate(candidate: &Path, raw: &str) -> PathBuf {
+    // A raw candidate that ends in `/` names its last component as a
+    // directory (an empty leaf in Python's `os.path.split`): it is resolved
+    // whole, so a DANGLING symlink there is followed through its link text
+    // and cannot pass for a folder inside the root. The separators are
+    // dropped first because a trailing one makes the host follow the link
+    // in `symlink_metadata` too, which would hide it from the resolver.
+    if raw.ends_with('/') {
+        let trimmed = raw.trim_end_matches('/');
+        return non_strict_realpath(if trimmed.is_empty() {
+            Path::new("/")
+        } else {
+            Path::new(trimmed)
+        });
+    }
+    // Existing directories (including an alias OF the root) resolve whole;
+    // file leaves stay as spelled so a venv interpreter is not followed out.
+    if candidate.is_dir() {
+        return non_strict_realpath(candidate);
+    }
+    match (candidate.parent(), candidate.file_name()) {
+        (Some(parent), Some(leaf)) => non_strict_realpath(parent).join(leaf),
+        _ => non_strict_realpath(candidate),
     }
 }
 
 fn ownership_root_key(root: &Path) -> String {
-    let raw = root.to_string_lossy();
-    if raw.is_empty() {
-        return String::new();
-    }
-    if windows_shaped(&raw) {
-        windows_ownership_key(&raw)
-    } else {
-        containment_key(&non_strict_realpath(root).to_string_lossy())
-    }
+    ownership_root_forms(root).0
 }
 
 fn ownership_candidate_key(candidate: &Path) -> String {
-    let raw = candidate.to_string_lossy();
-    if raw.is_empty() || !looks_absolute_path(&raw) {
-        return String::new();
-    }
-    if windows_shaped(&raw) {
-        return windows_ownership_key(&raw);
-    }
-    // Existing directories (including an alias OF the root) resolve whole;
-    // file leaves stay as spelled so a venv interpreter is not followed out.
-    let resolved = if candidate.is_dir() {
-        non_strict_realpath(candidate)
-    } else {
-        match (candidate.parent(), candidate.file_name()) {
-            (Some(parent), Some(leaf)) => non_strict_realpath(parent).join(leaf),
-            _ => non_strict_realpath(candidate),
-        }
-    };
-    containment_key(&resolved.to_string_lossy())
+    ownership_candidate_forms(candidate).0
 }
 
 /// MCP-OWNERSHIP: does this absolute candidate path sit under `root`?
@@ -979,6 +1004,43 @@ mod tests {
             &root.join("within/.venv/bin/python")
         ));
         assert!(path_sits_inside(&root, &root.join("loop/.venv/bin/python")));
+    }
+
+    /// A raw POSIX candidate that ends in `/` names its last component as a
+    /// directory (an empty leaf in Python's `os.path.split`), so it is
+    /// resolved WHOLE: a dangling symlink there is followed through its link
+    /// text and reads outside. Rust used to keep that leaf and answer inside
+    /// where Python answered outside — and the auto-scrub gate consumes this
+    /// predicate. MUST MATCH the trailing-slash rows of
+    /// `test_dangling_parent_symlink_is_outside`.
+    #[cfg(unix)]
+    #[test]
+    fn trailing_slash_dangling_leaf_symlink_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("not-created-yet"), root.join("within")).unwrap();
+        assert!(
+            !tmp.path().join("outside").exists(),
+            "fixture: the link must dangle"
+        );
+        let slashed = |name: &str| PathBuf::from(format!("{}/{}", root.display(), name));
+        assert!(
+            slashed("link").is_dir() == false && slashed("link/").is_dir() == false,
+            "fixture: not a directory by either spelling"
+        );
+        // ACT: the trailing slash resolves the link, so the path leaves the root.
+        assert!(
+            !path_sits_inside(&root, &slashed("link/")),
+            "trailing slash: a dangling leaf symlink is outside"
+        );
+        // LEAVE-ALONE: without the slash the leaf is kept as spelled (the
+        // venv-interpreter rule), and a dangling link that names a missing
+        // directory of the SAME root still points inside it, slash or not.
+        assert!(path_sits_inside(&root, &slashed("link")));
+        assert!(path_sits_inside(&root, &slashed("within")));
+        assert!(path_sits_inside(&root, &slashed("within/")));
     }
 
     // ── v0.2.102 NB-R1: containment survives path indirection ──────────

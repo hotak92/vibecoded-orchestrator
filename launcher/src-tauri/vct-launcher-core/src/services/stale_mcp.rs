@@ -30,7 +30,8 @@ use std::path::Path;
 /// Shared absolute-path predicate, re-exported for the MCP registration gate.
 pub use super::install_root::looks_absolute_path;
 use super::install_root::{
-    is_orchestrator_clone, lexical_ownership_forms, path_sits_inside, windows_shaped,
+    is_orchestrator_clone, ownership_candidate_forms, ownership_root_forms, path_sits_inside,
+    windows_shaped,
 };
 use crate::mcp_scan_rules::{uninstall_scrub_mcp_names, uninstall_scrub_shape_gated_mcp_names};
 
@@ -220,28 +221,36 @@ pub fn install_root_candidate(candidate: &str) -> Option<&str> {
 /// `install_root` spliced over `stale_root` in `value`, or `None` when
 /// `value` does not sit under `stale_root` by the shared MCP-OWNERSHIP rule.
 ///
-/// The stale root is matched on the lexical ownership KEY (so verbatim,
-/// separator and case forms agree and `.`/`..` collapse), while the suffix
-/// is taken from that key's lockstep SPELLED form — the same normalisation,
-/// the same byte length and component boundaries — so every surviving
-/// component keeps the spelling the user wrote. `\` is the output separator
-/// only when a Windows-shaped value or install root is involved: on POSIX a
-/// backslash is a filename byte and stays one.
+/// The splice is taken from the SAME forms the ownership gate compares: the
+/// stale root's key and the candidate's resolved-parent-plus-preserved-leaf
+/// form (for a Windows-shaped value both are lexical, so verbatim, separator
+/// and case forms agree and `.`/`..` collapse). A value the gate calls inside
+/// therefore always carries the root's key as its leading bytes and yields
+/// its suffix, however the root is spelled — directly or through a symlink
+/// alias, with `.`/`..`. Before, the root was matched on the unresolved
+/// lexical form and an inside value spelled another way returned `None`.
+///
+/// The suffix is read from that form's lockstep SPELLED twin (same byte
+/// length, same component boundaries), so every surviving component keeps
+/// its spelling. The OUTPUT syntax follows the install root ALONE
+/// ([`windows_shaped`]): a Windows destination joins with `\` and a POSIX
+/// destination keeps `/` and any literal backslash in the suffix, whatever
+/// the stale value's own shape was.
 pub fn splice_stale_root(value: &str, stale_root: &str, install_root: &str) -> Option<String> {
     if !path_sits_inside(Path::new(stale_root), Path::new(value)) {
         return None;
     }
-    let (value_key, value_spelled) = lexical_ownership_forms(value);
-    let (root_key, _) = lexical_ownership_forms(stale_root);
+    let (root_key, _) = ownership_root_forms(Path::new(stale_root));
+    let (value_key, value_spelled) = ownership_candidate_forms(Path::new(value));
     let rest = value_key.strip_prefix(&root_key)?;
-    let suffix = value_spelled.get(root_key.len()..)?;
     // The root is whole components: what follows it is nothing or the next
     // component, never the tail of a longer name (`/d/older` under `/d/old`).
     if !rest.is_empty() && !rest.starts_with('/') {
         return None;
     }
+    let suffix = value_spelled.get(root_key.len()..)?;
     let suffix = suffix.strip_prefix('/').unwrap_or(suffix);
-    let windows = windows_shaped(install_root) || windows_shaped(value);
+    let windows = windows_shaped(install_root);
     let (trimmed, sep) = if windows {
         (
             install_root
@@ -728,6 +737,145 @@ mod tests {
         assert_eq!(
             splice_stale_root(r"C:\old", r"\\?\C:\old", r"D:\new"),
             Some(r"D:\new".to_string())
+        );
+    }
+
+    /// The OUTPUT syntax follows the install root alone. A Windows-shaped
+    /// stale value written into a POSIX install keeps `/` (it used to come
+    /// out as `\d\new\...`, because the stale value chose the separator).
+    #[test]
+    fn splice_output_syntax_follows_the_install_root() {
+        assert_eq!(
+            splice_stale_root(r"C:\old\.venv\Scripts\python.exe", r"C:\old", "/d/new"),
+            Some("/d/new/.venv/Scripts/python.exe".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(
+                r"C:\old\claude_mcp_servers\x\y/server.py",
+                r"C:\old",
+                "/d/new/"
+            ),
+            Some("/d/new/claude_mcp_servers/x/y/server.py".to_string())
+        );
+        // WIRING PIN (green before the fix): the reverse — a POSIX stale value
+        // into a Windows install — joins with `\`, and a verbatim install root
+        // keeps its prefix.
+        assert_eq!(
+            splice_stale_root("/d/old/.venv/bin/python", "/d/old", r"D:\new"),
+            Some(r"D:\new\.venv\bin\python".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(r"C:\old\Other.py", r"C:\old", r"\\?\D:\new"),
+            Some(r"\\?\D:\new\Other.py".to_string())
+        );
+        // A stale value under a Windows install root (same pair, both ways).
+        assert_eq!(
+            splice_stale_root("/d/old/.venv/bin/python", "/d/old", r"C:\new"),
+            Some(r"C:\new\.venv\bin\python".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(r"C:\old\x", r"C:\old", "/d/new"),
+            Some("/d/new/x".to_string())
+        );
+        // A stale ROOT and a value of DIFFERENT shapes are never one path:
+        // the gate is false before any output is built.
+        assert_eq!(splice_stale_root("/d/old/x", r"C:\old", "/d/new"), None);
+        assert_eq!(splice_stale_root(r"C:\old\x", "/d/old", "/d/new"), None);
+    }
+
+    /// The splice is taken from the SAME forms the ownership gate compares —
+    /// the stale root's RESOLVED key and the candidate's resolved parent plus
+    /// preserved leaf — so a field the gate calls inside always yields a
+    /// suffix, however the root is spelled: directly or through a symlink
+    /// alias, with a trailing separator, with `.`/`..`. It used to slice the
+    /// unresolved lexical forms and answer `None` for an inside field.
+    #[cfg(unix)]
+    #[test]
+    fn splice_uses_the_resolved_forms_the_ownership_gate_compares() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("old-real");
+        fs::create_dir_all(&real).unwrap();
+        let alias = tmp.path().join("old-alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let real = real.to_string_lossy().into_owned();
+        let alias = alias.to_string_lossy().into_owned();
+        let new = tmp.path().join("new").to_string_lossy().into_owned();
+        let python = format!("{new}/.venv/bin/python");
+        let server = format!("{new}/claude_mcp_servers/x/server.py");
+
+        // Root through the alias, value spelled directly: the reverse.
+        assert_eq!(
+            splice_stale_root(&server.replace(&new, &real), &alias, &new),
+            Some(server.clone())
+        );
+        assert_eq!(
+            splice_stale_root(&format!("{alias}/.venv/bin/python"), &real, &new),
+            Some(python.clone())
+        );
+        // Same spelling on both sides, directly and through the alias.
+        for root in [&real, &alias] {
+            for value_root in [&real, &alias] {
+                assert_eq!(
+                    splice_stale_root(&format!("{value_root}/.venv/bin/python"), root, &new),
+                    Some(python.clone())
+                );
+            }
+        }
+        // A trailing separator and `.`/`..` spellings of the root.
+        for root in [
+            format!("{real}/"),
+            format!("{alias}/"),
+            format!("{real}/./"),
+            format!("{alias}/missing/.."),
+        ] {
+            assert_eq!(
+                splice_stale_root(&format!("{real}/.venv/bin/python"), &root, &new),
+                Some(python.clone()),
+                "root {root}"
+            );
+        }
+        // `.`/`..` in the value collapse to the resolved spelling.
+        assert_eq!(
+            splice_stale_root(&format!("{alias}/missing/../.venv/bin/python"), &real, &new),
+            Some(python.clone())
+        );
+        // A trailing separator on the value is not carried into the output.
+        assert_eq!(
+            splice_stale_root(&format!("{alias}/tools/"), &real, &new),
+            Some(format!("{new}/tools"))
+        );
+        // The root is whole components: a sibling whose name merely starts
+        // with the alias is outside, and so is an escape through the alias.
+        assert_eq!(
+            splice_stale_root(&format!("{alias}-tools/x.py"), &alias, &new),
+            None
+        );
+        assert_eq!(
+            splice_stale_root(&format!("{alias}/../elsewhere/x.py"), &alias, &new),
+            None
+        );
+        // Resolving is what makes an escape visible, not only a spelling:
+        // `..` above a folder that links out of the install leaves it, and a
+        // directory argument that links out is outside by either spelling.
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, format!("{real}/sub")).unwrap();
+        std::os::unix::fs::symlink(&outside, format!("{real}/dir")).unwrap();
+        assert_eq!(
+            splice_stale_root(&format!("{real}/sub/../.venv/bin/python"), &real, &new),
+            None
+        );
+        assert_eq!(splice_stale_root(&format!("{real}/dir"), &real, &new), None);
+        assert_eq!(
+            splice_stale_root(&format!("{real}/dir/"), &real, &new),
+            None
+        );
+        // A venv interpreter whose leaf links out keeps its leaf: inside.
+        fs::create_dir_all(format!("{real}/.venv/bin")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/python3", format!("{real}/.venv/bin/python")).unwrap();
+        assert_eq!(
+            splice_stale_root(&format!("{real}/.venv/bin/python"), &alias, &new),
+            Some(python.clone())
         );
     }
 

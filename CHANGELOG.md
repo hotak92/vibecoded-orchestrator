@@ -26,7 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
   launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
   offered to either rewrite path, and the GUI rewrite now repoints every command and argument that names the old install, not
-  only the first path it found.
+  only the first path it found. Each of those fields is taken relative to the old install as the ownership rule resolves it, so
+  an entry that names the old install two ways (its command through a folder link, an argument directly) moves whole instead of
+  leaving the argument behind while the entry was reported rewritten; a field is written with the separators of the install it
+  moves to (a Windows stale path lands in a Linux or macOS install as a `/` path, not as `\d\new\...`); and a field the rule
+  places inside the old install but cannot rewrite leaves the whole entry unchanged and reports it, never part of it. A path
+  written with a trailing slash names a folder, so a broken link written that way is resolved as the command line resolves it
+  and is not taken for a folder of the install by the launcher's automatic removal.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
