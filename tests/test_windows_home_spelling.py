@@ -108,10 +108,10 @@ def _fixture_def(name: str):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != name:
             continue
         for deco in node.decorator_list:
-            if isinstance(deco, ast.Call) and ast.unparse(deco.func) in (
-                "pytest.fixture",
-                "fixture",
-            ):
+            # `@pytest.fixture(...)` is a Call; a bare `@pytest.fixture` is the
+            # attribute itself (no parentheses, no arguments).
+            target = ast.unparse(deco.func if isinstance(deco, ast.Call) else deco)
+            if target in ("pytest.fixture", "fixture"):
                 return node, deco
     return None
 
@@ -124,7 +124,9 @@ def test_the_home_fixture_is_autouse():
     assert found is not None, (
         f"`{FIXTURE_NAME}` is no longer a pytest fixture in tests/conftest.py"
     )
-    autouse = {kw.arg: kw.value for kw in found[1].keywords}.get("autouse")
+    deco = found[1]
+    keywords = {kw.arg: kw.value for kw in deco.keywords} if isinstance(deco, ast.Call) else {}
+    autouse = keywords.get("autouse")
     assert isinstance(autouse, ast.Constant) and autouse.value is True, (
         f"`{FIXTURE_NAME}` must be `@pytest.fixture(autouse=True)`: a test that "
         "fakes `$HOME` does not ask for it, so an opt-in fixture leaves every "
