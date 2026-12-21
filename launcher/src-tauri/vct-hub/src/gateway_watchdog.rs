@@ -1174,6 +1174,12 @@ mod tests {
     /// What each of a host's addresses reads when the gateway is stopped
     /// there and the OS refuses only after a timeout: Windows-shaped
     /// evidence, decided per address.
+    ///
+    /// The authority is NAMED, never asked of the host running the test: on
+    /// macOS a loopback timeout settles nothing, so `for_host_on_this_os`
+    /// turned a Windows scenario into `Unsettled` there (the macOS leg of the
+    /// `Rust probes (windows, macos)` job, 2026-12-22). A loopback address
+    /// has the same authority on Windows and on Linux.
     fn windows_stopped(addresses: &[&str], binds: fn(&str) -> bool) -> Vec<TargetReading> {
         addresses
             .iter()
@@ -1181,7 +1187,7 @@ mod tests {
                 reading_after_failed_request(
                     timed_out(),
                     address,
-                    BindAuthority::for_host_on_this_os(address),
+                    BindAuthority::LoopbackBindDecides,
                     binds,
                 )
             })
@@ -1218,9 +1224,10 @@ mod tests {
         // environment says the default. `127.0.0.1` is free — refused at
         // once, and it binds — but `::1` ACCEPTS: alive. Whichever order the
         // resolver gives, one accepted address makes the gateway not silent,
-        // so no ensure is spent and no false give-up follows.
+        // so no ensure is spent and no false give-up follows. Windows-shaped
+        // like `windows_stopped`, so the authority is named as it is there.
         let accepted =
-            reading_after_failed_request(Ok(()), V6, BindAuthority::for_host_on_this_os(V6), never);
+            reading_after_failed_request(Ok(()), V6, BindAuthority::LoopbackBindDecides, never);
         assert_eq!(accepted, TargetReading::Accepted);
         let free_v4 = windows_stopped(&[LOOPBACK], everything_binds);
         assert_eq!(free_v4, vec![TargetReading::Silent]);
