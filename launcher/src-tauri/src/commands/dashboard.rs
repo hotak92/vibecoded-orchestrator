@@ -864,7 +864,9 @@ async fn apply_mcp_to_claude_settings(config: &OrchestratorConfig) -> Result<(),
 //   - `VCT_STATE_DIR` overrides the launcher's state root → temp dir,
 //     so the test's orchestrator.json doesn't touch the real user's.
 //   - `HOME` is overridden so `user_claude_json()` resolves into the
-//     temp dir → the test's ~/.claude.json doesn't touch the real one.
+//     temp dir → the test's ~/.claude.json doesn't touch the real one. On
+//     Windows `HOME` steers nothing (known-folder API), so the fixture
+//     ALSO pins `VCT_CLAUDE_JSON_PATH` at the same file.
 //   - A process-wide Mutex serialises tests that mutate these env vars
 //     so parallel runs don't observe each other.
 //   - Keychain-touching tests serialise via the shared
@@ -936,11 +938,24 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let tmp_str = tmp.to_string_lossy().into_owned();
+        // `~/.claude.json` is pinned EXPLICITLY, at the same path the faked
+        // `$HOME` used to imply. On Windows the home dir comes from the
+        // known-folder API, which ignores `HOME`, so the override below was
+        // steering nothing there and these tests were rewriting the
+        // developer's REAL file (measured on Windows 11, v0.2.112). The
+        // variable is set through the sanctioned pair (`env_guard` here,
+        // `test_env::claude_json_guard` elsewhere) — never a bare
+        // `set_var` (tests/state_dir_env_lint.rs).
+        let claude_json = tmp.join(".claude.json").to_string_lossy().into_owned();
         // The keychain lock is taken BEFORE `env_guard`'s GLOBAL_ENV_MUTEX
         // here and nowhere the other way round — a consistent order.
         let env = vct_launcher_core::test_env::env_guard(&[
             ("VCT_STATE_DIR", Some(tmp_str.as_str())),
             ("HOME", Some(tmp_str.as_str())),
+            (
+                vct_launcher_core::test_env::CLAUDE_JSON_PATH_ENV,
+                Some(claude_json.as_str()),
+            ),
         ]);
         // Note: previous Fix #3 also isolated `VCT_SECRETS_DIR` here so
         // the keychain → ~/.vct-secrets/ bridge stayed in the temp dir.

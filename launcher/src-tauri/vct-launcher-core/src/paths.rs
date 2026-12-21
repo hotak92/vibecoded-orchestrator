@@ -510,6 +510,26 @@ mod tests {
         });
     }
 
+    /// PIN (v0.2.112): this crate's test binary starts ON the state-dir
+    /// floor — `VCT_STATE_DIR` set by the `[env]` row of
+    /// `launcher/src-tauri/.cargo/config.toml`, and not the real `~/.vct`.
+    ///
+    /// Nothing else enforces the floor: it is one config row, and with it
+    /// gone every unguarded `Db::open()` / `vct_root_dir()` write in this
+    /// binary lands on the developer's or the runner's real state dir
+    /// (measured: `cargo test -p vct-hub --lib` grew the real `launcher.db`
+    /// by 12 KB on a Windows machine). Red-proof: delete the row, this
+    /// fails. Sibling pin in `vct-hub`: `lockfile::tests::
+    /// this_test_binary_starts_on_the_state_dir_floor`.
+    #[test]
+    fn this_test_binary_starts_on_the_state_dir_floor() {
+        assert_eq!(
+            crate::test_env::state_dir_floor_problem(),
+            None,
+            "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
+        );
+    }
+
     #[test]
     fn which_on_path_finds_a_binary_placed_on_a_temp_path() {
         // Build a temp dir, drop an executable-named file in it, point

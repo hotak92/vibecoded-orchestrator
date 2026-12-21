@@ -841,6 +841,23 @@ mod tests {
         });
     }
 
+    /// PIN (v0.2.112): this crate's test binary starts ON the state-dir
+    /// floor — `VCT_STATE_DIR` set by the `[env]` row of
+    /// `launcher/src-tauri/.cargo/config.toml`, and not the real `~/.vct`.
+    /// Lives beside the lockfile tests because the hub's `hub.pid` /
+    /// `hub.token` / `launcher.db` writes are the ones the floor keeps off
+    /// the real state dir. Red-proof: delete the row, this fails. Sibling
+    /// pin in `vct-launcher-core`: `paths::tests::
+    /// this_test_binary_starts_on_the_state_dir_floor`.
+    #[test]
+    fn this_test_binary_starts_on_the_state_dir_floor() {
+        assert_eq!(
+            vct_launcher_core::test_env::state_dir_floor_problem(),
+            None,
+            "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
+        );
+    }
+
     #[test]
     fn acquire_reclaims_when_owner_dead() {
         with_state_dir(|root| {
