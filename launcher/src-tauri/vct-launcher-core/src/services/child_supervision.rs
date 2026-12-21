@@ -335,8 +335,9 @@ pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
     let connect = TcpStream::connect_timeout(&addr, timeout);
     let mut stream = match health_after_connect(
         connect,
+        "127.0.0.1",
         BindAuthority::for_host_on_this_os("127.0.0.1"),
-        || port_binds(port),
+        |address| single_address_binds(address, port),
     ) {
         Ok(s) => s,
         Err(reading) => return reading,
@@ -361,35 +362,39 @@ pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
 }
 
 /// What a failed connect to a `/health` endpoint means, with the connect
-/// outcome, the authority and the bind probe injected — the `/health` twin
-/// of [`occupied_after_connect`], on the SAME [`BindAuthority`] rule.
+/// outcome, the authority, the server's host and the bind probe injected —
+/// the `/health` twin of [`occupied_after_connect`], on the SAME
+/// [`BindAuthority`] rule. `binds` answers for ONE address; which addresses
+/// a free verdict must ask is the authority's answer
+/// ([`BindAuthority::free_verdict_binds`]), never the caller's.
 ///
 /// `Ok(stream)` hands the connected stream back for the HTTP read. Otherwise:
 ///
 /// * a REFUSED connect is [`HealthReading::Refused`] on every OS — the stack
 ///   said so;
 /// * a TIMEOUT (or any other connect error) is `Refused` only where the bind
-///   is AUTHORITATIVE for the address probed on this OS
-///   ([`BindAuthority::RefusedIsFinal`] / [`BindAuthority::BindDecides`]) AND
-///   a listener can bind that address right now: nothing holds it. Anywhere
-///   else — a bind that fails (something holds the port without accepting),
-///   a bind with no authority (macOS/BSD, [`BindAuthority::TimeoutIsOccupied`]),
-///   an address that cannot be probed — it stays `Unreadable`.
+///   is AUTHORITATIVE on this OS (every authority but
+///   [`BindAuthority::TimeoutIsOccupied`]) AND a listener can bind EVERY
+///   address the authority requires for `host` right now: nothing holds
+///   them. Anywhere else — a required bind that fails (something holds the
+///   port without accepting), a bind with no authority (macOS/BSD), an
+///   address that cannot be probed — it stays `Unreadable`.
 pub fn health_after_connect<T>(
     connect: std::io::Result<T>,
+    host: &str,
     authority: BindAuthority,
-    binds: impl FnOnce() -> bool,
+    binds: impl FnMut(&str) -> bool,
 ) -> Result<T, HealthReading> {
     match connect {
         Ok(stream) => Ok(stream),
         Err(e) => match (e.kind(), authority) {
             (std::io::ErrorKind::ConnectionRefused, _) => Err(HealthReading::Refused),
-            (_, BindAuthority::RefusedIsFinal | BindAuthority::BindDecides) => Err(if binds() {
+            (_, BindAuthority::TimeoutIsOccupied) => Err(HealthReading::Unreadable),
+            (_, authority) => Err(if authority.all_bind(host, binds) {
                 HealthReading::Refused
             } else {
                 HealthReading::Unreadable
             }),
-            (_, BindAuthority::TimeoutIsOccupied) => Err(HealthReading::Unreadable),
         },
     }
 }
@@ -417,14 +422,27 @@ pub fn port_binds(port: u16) -> bool {
     address_binds("127.0.0.1", port)
 }
 
-/// Can a listener BIND `(host, port)` right now?
+/// Can a server that binds `(host, port)` come up — can a listener bind,
+/// right now, EVERY address a free verdict must bind for that `host`
+/// ([`BindAuthority::free_verdict_binds`])?
 ///
 /// `host` is an IP literal — the `--host` the server about to be spawned
 /// will bind, never a name to resolve — so the probe stays on this machine.
 /// A value that is not an IP literal does not bind (`false`): an address that
-/// cannot be probed cannot be called free. The listener is dropped
-/// immediately, so this leaves nothing behind.
+/// cannot be probed cannot be called free. On Windows a server that does not
+/// bind loopback (the wildcard address in practice) must bind loopback BESIDE
+/// its own address: a wildcard bind there says nothing about a loopback
+/// listener, because the two coexist. Each listener is dropped before the
+/// next is tried, so this leaves nothing behind.
 pub fn address_binds(host: &str, port: u16) -> bool {
+    BindAuthority::for_host_on_this_os(host)
+        .all_bind(host, |address| single_address_binds(address, port))
+}
+
+/// Can a listener bind the ONE address `(host, port)` right now? The
+/// primitive [`address_binds`] asks once per required address; the rule of
+/// WHICH addresses to ask lives in [`BindAuthority`], not here.
+pub fn single_address_binds(host: &str, port: u16) -> bool {
     use std::net::{IpAddr, SocketAddr, TcpListener};
     host.parse::<IpAddr>()
         .ok()
@@ -432,25 +450,59 @@ pub fn address_binds(host: &str, port: u16) -> bool {
         .is_some()
 }
 
-/// What the two probes of [`port_occupied`] each prove, per (OS, the host
-/// the server will bind). `TcpListener::bind` sets `SO_REUSEADDR` on every
-/// non-Windows target and nothing on Windows; what that flag relaxes is the
-/// whole difference.
+/// What the probes of [`port_occupied`] each prove, per (OS, the host the
+/// server will bind) — and, through [`BindAuthority::free_verdict_binds`],
+/// WHICH addresses a "free" verdict must be able to bind. That is the whole
+/// difference between the OSes: `TcpListener::bind` sets `SO_REUSEADDR` on
+/// every non-Windows target and nothing on Windows, and Windows lets a
+/// WILDCARD bind coexist with a socket bound to one specific address on the
+/// same port (Linux does not; measured on Windows 11, build 26300).
+///
+/// The rule table — what must bind for a "free" verdict, by (OS, server
+/// host):
+///
+/// * **Linux, any host** — the server's own address. A wildcard bind
+///   collides with any listener on the port, wildcard or specific, so one
+///   question covers both.
+/// * **Windows, wildcard host** — BOTH the wildcard address AND
+///   `127.0.0.1`. A loopback listener that still accepts is "occupied"
+///   already, through the accepted-connect branch; the loopback bind covers
+///   a loopback socket that is bound but not accepting (on Windows that
+///   connect is refused only after about two seconds, past any probe
+///   budget) — the case where the hub would otherwise spawn a server that
+///   never becomes healthy on loopback, the address the hub probes and
+///   VCO's own clients use. A listener on ANOTHER interface's address alone
+///   (`<LAN-IP>:<port>`) leaves the port FREE: it coexists with the
+///   wildcard server there, so the server does come up and serves loopback
+///   and every other address except that one interface, which the other
+///   listener keeps.
+/// * **Windows, loopback host** — the loopback address. A refusal is final;
+///   a timeout is settled by that bind, which cannot coexist with another
+///   socket on the same address.
+/// * **macOS/BSD, any host** — the server's own address after a refusal,
+///   and nothing settles a timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindAuthority {
     /// Linux or Windows, server on loopback. A REFUSED connect is the whole
     /// answer (nothing listens on the address the server needs). Otherwise
-    /// the bind decides and is AUTHORITATIVE: on Linux a socket in LISTEN
-    /// state collides whatever its address, wildcard or loopback; on Windows
-    /// any socket holding the port collides (no reuse option is set).
+    /// the bind decides and is AUTHORITATIVE: two sockets cannot bind the
+    /// same specific address and port on either OS.
     RefusedIsFinal,
-    /// Linux or Windows, server on a wildcard address (`0.0.0.0`). A refusal
+    /// Linux, server on a wildcard (or any non-loopback) address. A refusal
     /// only clears loopback: another process may listen on one interface's
     /// address alone, which the server's wildcard bind would collide with.
     /// The bind is AUTHORITATIVE and decides after a refusal and a timeout
-    /// alike: Linux does not relax wildcard-versus-specific, Windows has no
-    /// reuse option, so it succeeds only when no listener holds the port.
+    /// alike: Linux does not relax wildcard-versus-specific, so the server's
+    /// own address is the one question and succeeds only when no listener
+    /// holds the port.
     BindDecides,
+    /// Windows, server on a wildcard (or any non-loopback) address. The
+    /// server's own address AND `127.0.0.1` must both bind: Windows lets a
+    /// wildcard bind coexist with a specific-address socket, so the wildcard
+    /// bind alone says nothing about a loopback listener. The binds are
+    /// AUTHORITATIVE after a refusal and a timeout alike (no reuse option is
+    /// set, and nothing holds either address without failing its bind).
+    HostAndLoopbackBind,
     /// macOS and BSD. There `SO_REUSEADDR` ALSO relaxes the wildcard-versus-
     /// specific check (the reasoning in the launcher's `model_gateway.rs`):
     /// a bind succeeds while a listener holds the port on the OTHER kind of
@@ -463,6 +515,24 @@ pub enum BindAuthority {
 }
 
 impl BindAuthority {
+    /// The addresses a FREE verdict must be able to bind for a server that
+    /// will bind `host` (its `--host`): the host itself, and — where the OS
+    /// lets the server's address coexist with a loopback socket
+    /// ([`BindAuthority::HostAndLoopbackBind`]) — `127.0.0.1` beside it.
+    /// The ONE home of that question; [`address_binds`], [`port_occupied`]
+    /// and [`health_status`] all ask exactly these and no other addresses.
+    pub fn free_verdict_binds<'a>(self, host: &'a str) -> impl Iterator<Item = &'a str> {
+        let also_loopback = matches!(self, Self::HostAndLoopbackBind).then_some(LOOPBACK);
+        std::iter::once(host).chain(also_loopback)
+    }
+
+    /// Can a listener bind every address [`Self::free_verdict_binds`] names
+    /// for `host`? `binds` answers for one address; asked in order, and
+    /// short-circuits on the first that fails.
+    pub fn all_bind(self, host: &str, mut binds: impl FnMut(&str) -> bool) -> bool {
+        self.free_verdict_binds(host).all(|address| binds(address))
+    }
+
     /// The authority of a bind for a server that will bind `host` (its
     /// `--host`), on the OS this binary runs on. Public for the hub's gateway
     /// watchdog, which asks the same of the model gateway's bind address.
@@ -478,10 +548,16 @@ impl BindAuthority {
         }
         match host.parse::<std::net::IpAddr>() {
             Ok(ip) if ip.is_loopback() => Self::RefusedIsFinal,
+            _ if cfg!(windows) => Self::HostAndLoopbackBind,
             _ => Self::BindDecides,
         }
     }
 }
+
+/// The loopback address a Windows wildcard server must bind beside its own
+/// ([`BindAuthority::HostAndLoopbackBind`]) — the address the hub probes
+/// and VCO's own clients use.
+const LOOPBACK: &str = "127.0.0.1";
 
 /// Is the port a server binding `(host, port)` needs already taken?
 ///
@@ -491,43 +567,58 @@ impl BindAuthority {
 ///
 /// * a connect to `127.0.0.1:<port>` (bounded by `timeout`) that is ACCEPTED
 ///   is `true`: something answers, whatever the server would bind;
-/// * otherwise a bind of `(host, port)` decides, with the weight
-///   [`BindAuthority`] gives it per (OS, host). A refusal alone frees the
-///   port only where the server binds loopback on Linux or Windows. On
-///   macOS/BSD an ambiguous timeout stays "occupied".
+/// * otherwise the binds [`BindAuthority::free_verdict_binds`] requires for
+///   `(host, port)` decide, with the weight [`BindAuthority`] gives them per
+///   (OS, host) — the server's own address on Linux and macOS, the wildcard
+///   address AND loopback on Windows, where the two coexist and a wildcard
+///   bind alone would clear a loopback listener that is bound but not
+///   accepting. A refusal alone frees the port only where the server binds
+///   loopback on Linux or Windows. On macOS/BSD an ambiguous timeout stays
+///   "occupied".
 ///
 /// Why a bind at all: on Windows a connect to a CLOSED loopback port is
 /// refused only after the stack's SYN retries, about two seconds (measured
 /// 2049 ms), longer than the supervisor's probe budget. Reading that timeout
 /// as "occupied" kept a free port from ever being started on, and reading it
 /// as "free" started a second server beside a listener on another address.
-/// A bind answers at once, and asked about the server's own address it says
-/// whether that server can come up.
+/// A bind answers at once, and asked about every address the server needs it
+/// says whether that server can come up.
 pub fn port_occupied(port: u16, host: &str, timeout: Duration) -> bool {
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let connect = TcpStream::connect_timeout(&addr, timeout).map(drop);
-    occupied_after_connect(connect, BindAuthority::for_host_on_this_os(host), || {
-        address_binds(host, port)
-    })
+    occupied_after_connect(
+        connect,
+        host,
+        BindAuthority::for_host_on_this_os(host),
+        |address| single_address_binds(address, port),
+    )
 }
 
 /// The decision of [`port_occupied`], with the connect outcome, the
-/// authority and the bind probe injected so every branch is unit-testable
-/// without a slow-refusing OS or a second interface.
+/// authority, the server's host and the bind probe injected so every branch
+/// is unit-testable without a slow-refusing OS, a second interface or
+/// Windows. `binds` answers for ONE address; which addresses a free verdict
+/// must ask is [`BindAuthority::free_verdict_binds`]'s answer for `host`,
+/// never the caller's.
 pub(crate) fn occupied_after_connect(
     connect: std::io::Result<()>,
+    host: &str,
     authority: BindAuthority,
-    binds: impl FnOnce() -> bool,
+    binds: impl FnMut(&str) -> bool,
 ) -> bool {
     match connect {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => match authority {
             BindAuthority::RefusedIsFinal => false,
-            BindAuthority::BindDecides | BindAuthority::TimeoutIsOccupied => !binds(),
+            BindAuthority::BindDecides
+            | BindAuthority::HostAndLoopbackBind
+            | BindAuthority::TimeoutIsOccupied => !authority.all_bind(host, binds),
         },
         Err(_) => match authority {
-            BindAuthority::RefusedIsFinal | BindAuthority::BindDecides => !binds(),
+            BindAuthority::RefusedIsFinal
+            | BindAuthority::BindDecides
+            | BindAuthority::HostAndLoopbackBind => !authority.all_bind(host, binds),
             BindAuthority::TimeoutIsOccupied => true,
         },
     }
@@ -973,128 +1064,60 @@ mod tests {
         Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
     }
 
-    use BindAuthority::{BindDecides, RefusedIsFinal, TimeoutIsOccupied};
+    use BindAuthority::{BindDecides, HostAndLoopbackBind, RefusedIsFinal, TimeoutIsOccupied};
 
-    #[test]
-    fn a_connect_timeout_on_a_port_that_binds_reads_refused() {
-        // Windows: a closed loopback port is refused after ~2 s, past the
-        // probe budget, so the connect times out. The bind is authoritative
-        // on Linux and Windows and succeeds: nothing listens.
-        for authority in [RefusedIsFinal, BindDecides] {
-            assert_eq!(
-                health_after_connect::<()>(timed_out(), authority, || true),
-                Err(HealthReading::Refused)
-            );
-        }
+    const WILDCARD: &str = "0.0.0.0";
+    const LOOPBACK: &str = "127.0.0.1";
+
+    /// One injected bind probe: answers per `answers` and records every
+    /// address it was asked about.
+    fn probe(
+        answers: fn(&str) -> bool,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        impl FnMut(&str) -> bool,
+    ) {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = std::rc::Rc::clone(&asked);
+        let probe = move |address: &str| {
+            record.borrow_mut().push(address.to_string());
+            answers(address)
+        };
+        (asked, probe)
     }
 
-    #[test]
-    fn a_connect_timeout_on_a_port_that_does_not_bind_stays_unreadable() {
-        // Something holds the port without accepting: "could not tell".
-        for authority in [RefusedIsFinal, BindDecides, TimeoutIsOccupied] {
-            assert_eq!(
-                health_after_connect::<()>(timed_out(), authority, || false),
-                Err(HealthReading::Unreadable)
-            );
-        }
+    fn asked(log: &std::rc::Rc<std::cell::RefCell<Vec<String>>>) -> Vec<String> {
+        log.borrow().clone()
     }
 
-    #[test]
-    fn a_connect_timeout_never_reads_refused_where_the_bind_has_no_authority() {
-        // macOS/BSD: the probe's bind succeeds under a stuck listener, so a
-        // timeout proves nothing whatever the bind says.
-        assert_eq!(
-            health_after_connect::<()>(timed_out(), TimeoutIsOccupied, || true),
-            Err(HealthReading::Unreadable)
-        );
+    fn wildcard_binds(address: &str) -> bool {
+        address == WILDCARD
     }
 
-    #[test]
-    fn a_refused_connect_is_refused_on_every_os_and_never_asks_the_bind() {
-        let never = || -> bool { panic!("the bind probe must not run after a refusal") };
-        for authority in [RefusedIsFinal, BindDecides, TimeoutIsOccupied] {
-            assert_eq!(
-                health_after_connect::<()>(refused(), authority, never),
-                Err(HealthReading::Refused)
-            );
-        }
+    fn loopback_binds(address: &str) -> bool {
+        address == LOOPBACK
     }
 
-    #[test]
-    fn a_connected_stream_is_handed_back_for_the_http_read() {
-        let stream = health_after_connect::<u8>(Ok(7), RefusedIsFinal, || {
-            panic!("the bind probe must not run after a connect")
-        });
-        assert_eq!(stream, Ok(7));
+    fn everything_binds(_: &str) -> bool {
+        true
     }
 
-    #[test]
-    fn a_connect_timeout_on_a_port_that_still_binds_is_free() {
-        // Windows refuses a closed loopback port only after ~2 s, past the
-        // probe budget: the timeout alone must not mark the port occupied —
-        // on Linux and Windows, for either address the server binds.
-        assert!(!occupied_after_connect(timed_out(), RefusedIsFinal, || {
-            true
-        }));
-        assert!(!occupied_after_connect(timed_out(), BindDecides, || true));
+    fn nothing_binds(_: &str) -> bool {
+        false
     }
 
-    #[test]
-    fn a_connect_timeout_on_a_port_that_does_not_bind_is_occupied() {
-        assert!(occupied_after_connect(timed_out(), RefusedIsFinal, || {
-            false
-        }));
-        assert!(occupied_after_connect(timed_out(), BindDecides, || false));
+    fn never(_: &str) -> bool {
+        panic!("the bind probe must not run")
     }
 
-    #[test]
-    fn a_listener_on_another_address_only_reads_occupied_for_a_wildcard_server() {
-        // Windows: a process listens on <LAN-IP>:<port> only. Loopback
-        // neither answers nor is refused inside the probe budget, and the
-        // OLD loopback bind succeeds; the server's own wildcard bind fails.
-        assert!(occupied_after_connect(timed_out(), BindDecides, || false));
-        // A refusal that does arrive inside the budget clears loopback only:
-        // the wildcard bind is still asked and still refuses.
-        assert!(occupied_after_connect(refused(), BindDecides, || false));
-        // The same listener under a server that binds loopback is not in its
-        // way: the refusal is final, the bind probe is not even asked.
-        assert!(!occupied_after_connect(refused(), RefusedIsFinal, || {
-            panic!("the bind probe must not run after a final refusal")
-        }));
-    }
-
-    #[test]
-    fn a_wildcard_listener_that_stopped_accepting_reads_occupied_on_macos() {
-        // macOS/BSD: SO_REUSEADDR lets the probe's wildcard bind succeed
-        // while the stuck wildcard listener holds the port, so neither probe
-        // can clear it; an ambiguous timeout stays occupied whatever the bind.
-        assert!(occupied_after_connect(
-            timed_out(),
-            TimeoutIsOccupied,
-            || true
-        ));
-        assert!(occupied_after_connect(
-            timed_out(),
-            TimeoutIsOccupied,
-            || false
-        ));
-        // A refusal there leaves the bind to decide, as the gateway's check does.
-        assert!(occupied_after_connect(refused(), TimeoutIsOccupied, || {
-            false
-        }));
-        assert!(!occupied_after_connect(
-            refused(),
-            TimeoutIsOccupied,
-            || true
-        ));
-    }
+    // ----- which addresses a free verdict must bind (the rule's one home) ---
 
     #[test]
     fn the_authority_follows_the_os_and_the_servers_own_address() {
         // The descriptor's two addresses on this OS; the other OSes are the
-        // injected cases above.
-        let loopback = BindAuthority::for_host_on_this_os("127.0.0.1");
-        let wildcard = BindAuthority::for_host_on_this_os("0.0.0.0");
+        // injected cases below.
+        let loopback = BindAuthority::for_host_on_this_os(LOOPBACK);
+        let wildcard = BindAuthority::for_host_on_this_os(WILDCARD);
         if cfg!(any(
             target_os = "macos",
             target_os = "freebsd",
@@ -1103,6 +1126,11 @@ mod tests {
             target_os = "dragonfly"
         )) {
             assert_eq!((loopback, wildcard), (TimeoutIsOccupied, TimeoutIsOccupied));
+        } else if cfg!(windows) {
+            // A wildcard bind coexists with a loopback socket there, so a
+            // wildcard server must bind loopback beside its own address.
+            assert_eq!(loopback, RefusedIsFinal);
+            assert_eq!(wildcard, HostAndLoopbackBind);
         } else {
             assert_eq!(loopback, RefusedIsFinal);
             assert_eq!(wildcard, BindDecides);
@@ -1113,11 +1141,335 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_connect_never_asks_the_bind_probe() {
-        let never = || -> bool { panic!("the bind probe must not run") };
+    fn a_free_verdict_binds_the_host_and_loopback_only_for_a_windows_wildcard_server() {
+        let both: Vec<&str> = HostAndLoopbackBind.free_verdict_binds(WILDCARD).collect();
+        assert_eq!(both, vec![WILDCARD, LOOPBACK]);
         for authority in [RefusedIsFinal, BindDecides, TimeoutIsOccupied] {
-            assert!(occupied_after_connect(Ok(()), authority, never));
+            let one: Vec<&str> = authority.free_verdict_binds(WILDCARD).collect();
+            assert_eq!(one, vec![WILDCARD], "one address on {authority:?}");
         }
+    }
+
+    #[test]
+    fn all_bind_asks_every_required_address_and_stops_at_the_first_failure() {
+        let (log, p) = probe(everything_binds);
+        assert!(HostAndLoopbackBind.all_bind(WILDCARD, p));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+
+        let (log, p) = probe(loopback_binds);
+        assert!(!HostAndLoopbackBind.all_bind(WILDCARD, p));
+        assert_eq!(
+            asked(&log),
+            vec![WILDCARD],
+            "loopback is not asked once the host fails"
+        );
+
+        let (log, p) = probe(wildcard_binds);
+        assert!(!HostAndLoopbackBind.all_bind(WILDCARD, p));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+
+        let (log, p) = probe(nothing_binds);
+        assert!(!BindDecides.all_bind(WILDCARD, p));
+        assert_eq!(asked(&log), vec![WILDCARD]);
+    }
+
+    // ----- port_occupied: the Windows wildcard server ----------------------
+
+    #[test]
+    fn a_windows_wildcard_server_is_occupied_when_loopback_does_not_bind() {
+        // Windows: a loopback socket holds the port without accepting. The
+        // connect is refused only after ~2 s (a timeout for the probe) or
+        // not at all, and the WILDCARD bind succeeds beside it — so the
+        // loopback bind must be asked, and refuses.
+        let (log, p) = probe(wildcard_binds);
+        assert!(occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+        let (log, p) = probe(wildcard_binds);
+        assert!(occupied_after_connect(
+            refused(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+        // A loopback listener that still accepts is occupied without a bind.
+        assert!(occupied_after_connect(
+            Ok(()),
+            WILDCARD,
+            HostAndLoopbackBind,
+            never
+        ));
+    }
+
+    #[test]
+    fn a_windows_wildcard_server_is_occupied_when_its_own_address_does_not_bind() {
+        let (log, p) = probe(loopback_binds);
+        assert!(occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(
+            asked(&log),
+            vec![WILDCARD],
+            "loopback is not asked once the wildcard fails"
+        );
+        let (log, p) = probe(nothing_binds);
+        assert!(occupied_after_connect(
+            refused(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD]);
+    }
+
+    #[test]
+    fn a_windows_wildcard_server_is_free_when_the_wildcard_and_loopback_both_bind() {
+        // Windows, closed port: the connect times out inside the probe; on a
+        // fast refusal it is refused. Nothing holds either address.
+        let (log, p) = probe(everything_binds);
+        assert!(!occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+        let (log, p) = probe(everything_binds);
+        assert!(!occupied_after_connect(
+            refused(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+    }
+
+    #[test]
+    fn a_windows_wildcard_server_is_free_beside_a_listener_on_another_interface() {
+        // Windows: a process listens on <LAN-IP>:<port> only. It coexists
+        // with the server's wildcard bind, so that bind succeeds, and
+        // loopback is free: the server comes up and serves loopback (the
+        // address the hub probes and VCO's clients use) and every other
+        // address but that one interface.
+        let (log, p) = probe(everything_binds);
+        assert!(!occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            HostAndLoopbackBind,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD, LOOPBACK]);
+    }
+
+    // ----- Linux and macOS: unchanged ---------------------------------------
+
+    #[test]
+    fn a_linux_wildcard_server_asks_its_own_address_only() {
+        // Linux: a wildcard bind collides with any listener on the port, so
+        // the one question covers a loopback listener too.
+        let (log, p) = probe(everything_binds);
+        assert!(!occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            BindDecides,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD]);
+        // A probe that binds the wildcard and refuses loopback still frees
+        // the Linux server: loopback is never asked there.
+        let (log, p) = probe(wildcard_binds);
+        assert!(!occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            BindDecides,
+            p
+        ));
+        assert_eq!(
+            asked(&log),
+            vec![WILDCARD],
+            "loopback is never asked on Linux"
+        );
+
+        // Linux: a process listens on <LAN-IP>:<port> only. Loopback is
+        // neither answered nor refused inside the probe budget, and the OLD
+        // loopback bind would succeed; the server's own wildcard bind fails.
+        let (log, p) = probe(nothing_binds);
+        assert!(occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            BindDecides,
+            p
+        ));
+        assert_eq!(asked(&log), vec![WILDCARD]);
+        // A refusal that does arrive inside the budget clears loopback only:
+        // the wildcard bind is still asked and still refuses.
+        assert!(occupied_after_connect(
+            refused(),
+            WILDCARD,
+            BindDecides,
+            nothing_binds
+        ));
+    }
+
+    #[test]
+    fn a_linux_server_on_loopback_is_decided_by_loopback_alone() {
+        let (log, p) = probe(everything_binds);
+        assert!(!occupied_after_connect(
+            timed_out(),
+            LOOPBACK,
+            RefusedIsFinal,
+            p
+        ));
+        assert_eq!(asked(&log), vec![LOOPBACK]);
+        assert!(occupied_after_connect(
+            timed_out(),
+            LOOPBACK,
+            RefusedIsFinal,
+            nothing_binds
+        ));
+        // A refusal is final: the bind probe is not even asked.
+        assert!(!occupied_after_connect(
+            refused(),
+            LOOPBACK,
+            RefusedIsFinal,
+            never
+        ));
+    }
+
+    #[test]
+    fn a_wildcard_listener_that_stopped_accepting_reads_occupied_on_macos() {
+        // macOS/BSD: SO_REUSEADDR lets the probe's wildcard bind succeed
+        // while the stuck wildcard listener holds the port, so neither probe
+        // can clear it; an ambiguous timeout stays occupied whatever the bind.
+        let (log, p) = probe(everything_binds);
+        assert!(occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            TimeoutIsOccupied,
+            p
+        ));
+        assert_eq!(
+            asked(&log),
+            Vec::<String>::new(),
+            "a timeout is never settled by a bind on macOS/BSD"
+        );
+        assert!(occupied_after_connect(
+            timed_out(),
+            WILDCARD,
+            TimeoutIsOccupied,
+            nothing_binds
+        ));
+        // A refusal there leaves the bind to decide, as the gateway's check does.
+        assert!(occupied_after_connect(
+            refused(),
+            WILDCARD,
+            TimeoutIsOccupied,
+            nothing_binds
+        ));
+        assert!(!occupied_after_connect(
+            refused(),
+            WILDCARD,
+            TimeoutIsOccupied,
+            everything_binds
+        ));
+    }
+
+    #[test]
+    fn an_accepted_connect_never_asks_the_bind_probe() {
+        for authority in [
+            RefusedIsFinal,
+            BindDecides,
+            HostAndLoopbackBind,
+            TimeoutIsOccupied,
+        ] {
+            assert!(occupied_after_connect(Ok(()), WILDCARD, authority, never));
+        }
+    }
+
+    // ----- health_status: the /health twin, on the same rule ---------------
+
+    #[test]
+    fn a_connect_timeout_on_a_port_that_binds_reads_refused() {
+        // Windows: a closed loopback port is refused after ~2 s, past the
+        // probe budget, so the connect times out. The bind is authoritative
+        // on Linux and Windows and succeeds: nothing listens.
+        for authority in [RefusedIsFinal, BindDecides, HostAndLoopbackBind] {
+            assert_eq!(
+                health_after_connect::<()>(timed_out(), LOOPBACK, authority, everything_binds),
+                Err(HealthReading::Refused)
+            );
+        }
+        // The Windows wildcard server's closed port: both its addresses bind.
+        assert_eq!(
+            health_after_connect::<()>(
+                timed_out(),
+                WILDCARD,
+                HostAndLoopbackBind,
+                everything_binds
+            ),
+            Err(HealthReading::Refused)
+        );
+    }
+
+    #[test]
+    fn a_connect_timeout_on_a_port_that_does_not_bind_stays_unreadable() {
+        // Something holds the port without accepting: "could not tell".
+        for authority in [
+            RefusedIsFinal,
+            BindDecides,
+            HostAndLoopbackBind,
+            TimeoutIsOccupied,
+        ] {
+            assert_eq!(
+                health_after_connect::<()>(timed_out(), WILDCARD, authority, nothing_binds),
+                Err(HealthReading::Unreadable)
+            );
+        }
+        // ... a loopback socket under a Windows wildcard server included: the
+        // wildcard bind succeeds, the loopback one refuses.
+        assert_eq!(
+            health_after_connect::<()>(timed_out(), WILDCARD, HostAndLoopbackBind, wildcard_binds),
+            Err(HealthReading::Unreadable)
+        );
+    }
+
+    #[test]
+    fn a_connect_timeout_never_reads_refused_where_the_bind_has_no_authority() {
+        // macOS/BSD: the probe's bind succeeds under a stuck listener, so a
+        // timeout proves nothing whatever the bind says.
+        assert_eq!(
+            health_after_connect::<()>(timed_out(), WILDCARD, TimeoutIsOccupied, everything_binds),
+            Err(HealthReading::Unreadable)
+        );
+    }
+
+    #[test]
+    fn a_refused_connect_is_refused_on_every_os_and_never_asks_the_bind() {
+        for authority in [
+            RefusedIsFinal,
+            BindDecides,
+            HostAndLoopbackBind,
+            TimeoutIsOccupied,
+        ] {
+            assert_eq!(
+                health_after_connect::<()>(refused(), WILDCARD, authority, never),
+                Err(HealthReading::Refused)
+            );
+        }
+    }
+
+    #[test]
+    fn a_connected_stream_is_handed_back_for_the_http_read() {
+        let stream = health_after_connect::<u8>(Ok(7), LOOPBACK, RefusedIsFinal, never);
+        assert_eq!(stream, Ok(7));
     }
 
     #[test]

@@ -11,10 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The native local model server (Windows, macOS) starts again: the hub no longer reads a free port as taken. On
   Windows a connect to a closed loopback port is refused only after about two seconds, past the hub's probe, and that
   timeout counted as "occupied" ("Port 11435 answers, but its pid record is not a proven orphan"), so the server never
-  came up. A timed-out connect is now decided by a bind attempt on the address the server itself binds (loopback on Linux,
-  the wildcard address on Windows and macOS), so a listener on another interface alone — or, on macOS, a wildcard listener
-  that stopped accepting — still reads as occupied and no second server is started; the launcher's gateway port check uses
-  the same probe.
+  came up. A timed-out connect is now decided by a bind attempt on every address the server itself needs — loopback on
+  Linux; on Windows the wildcard address AND loopback together, because a wildcard bind there coexists with a loopback
+  listener and proves nothing about it; on macOS the wildcard address — so a listener on another interface alone on Linux,
+  a loopback listener on Windows, or, on macOS, a wildcard listener that stopped accepting, still reads as occupied and no
+  second server is started; the launcher's gateway port check uses the same probe.
 - The hub's model-gateway watchdog works on Windows: a stopped gateway there timed out inside the watchdog's 1.5 s
   `/health` probe and was read as "could not tell", so it was never restarted. A failed probe is now settled by a
   connect-level check on the gateway's own bind address — a refusal, or a timeout followed by a successful bind, is
