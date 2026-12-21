@@ -1368,11 +1368,22 @@ pub async fn model_gateway_start(
 /// state dir are the ones the rest of this module uses — a second spawn
 /// recipe here would be a second set of things to keep in step.
 fn run_dogfood(port: u16) -> Option<serde_json::Value> {
-    // The `_or` resolver (lane D, `vct_launcher_core::python_resolve`): a
-    // machine whose venv resolution fails still gets a chance at the proof
-    // through whatever `python3` is on PATH, and a wrong interpreter simply
-    // fails the spawn — which is reported, not treated as evidence.
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib_or("python3");
+    // The vco_lib ladder, like every other `vco_lib` call here — and NO
+    // fallback. Until v0.2.112 a failed ladder handed the proof a bare
+    // `python3`: on a fresh Windows 11 that is the Microsoft Store stub, so
+    // the "proof" reported the stub's Store text instead of saying it could
+    // not run.
+    let python = match vct_launcher_core::python_resolve::resolve_python_for_vco_lib() {
+        Some(python) => python,
+        None => {
+            tracing::warn!(
+                "[vct] model gateway: dogfood proof did not run: no Python \
+                 interpreter with vco_lib (checked $VCT_VENV and the \
+                 orchestrator venvs)"
+            );
+            return None;
+        }
+    };
     let root = crate::commands::installer::find_local_repo_root().ok();
     let mut cmd = vscode_settings_command(&python, root.as_deref());
     cmd.arg("dogfood").arg("--port").arg(port.to_string());
