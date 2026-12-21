@@ -243,17 +243,38 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn fake_python(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
-        let p = dir.join(name);
-        std::fs::write(&p, body).unwrap();
-        #[cfg(unix)]
+    /// A fake interpreter: a `#!/bin/sh` file on Unix, a `.cmd` batch file
+    /// on Windows (v0.2.112 — the POSIX shim handed to `CreateProcess` fails
+    /// with os error 193, `ERROR_BAD_EXE_FORMAT`, so both spawn tests were
+    /// red there). Production hands this spawner the venv's
+    /// `Scripts\python.exe`, a real PE, so the fixture — not the product —
+    /// was the unportable part. `win_body` is written with CRLF and an
+    /// `@echo off` header; the script finds its files via `%~dp0`, so no
+    /// path is embedded in the text.
+    fn fake_python(dir: &std::path::Path, name: &str, body: &str, win_body: &str) -> PathBuf {
+        #[cfg(windows)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&p).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&p, perms).unwrap();
+            let _ = body;
+            let p = dir.join(format!("{name}.cmd"));
+            let mut lines = vec!["@echo off".to_string()];
+            lines.extend(win_body.lines().map(str::to_string));
+            std::fs::write(&p, lines.join("\r\n")).unwrap();
+            return p;
         }
-        p
+        #[cfg(not(windows))]
+        {
+            let _ = win_body;
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).unwrap();
+            }
+            p
+        }
     }
 
     #[test]
@@ -352,7 +373,15 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" > {:?}\nsleep 30\n",
             marker
         );
-        let python = fake_python(&dir, "fake-python", &body);
+        // Windows twin: `%*` is the whole argv, `ping -n 31` is the 30 s
+        // sleep (`timeout.exe` refuses a redirected / null stdin, which a
+        // detached child has).
+        let python = fake_python(
+            &dir,
+            "fake-python",
+            &body,
+            ">\"%~dp0argv.log\" echo %*\nping -n 31 127.0.0.1 >nul\n",
+        );
 
         let start = std::time::Instant::now();
         let pid = spawn_engine_start_cli_with(&python).expect("spawn must succeed");
@@ -382,6 +411,13 @@ mod tests {
         unsafe {
             libc::kill(pid as i32, libc::SIGKILL);
         }
+        // Windows: kill the cmd.exe running the shim AND its `ping` child.
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -399,7 +435,12 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let body = "#!/bin/sh\necho 'fake broken venv: No module named vco_lib' >&2\nexit 1\n";
-        let python = fake_python(&dir, "fake-python", body);
+        let python = fake_python(
+            &dir,
+            "fake-python",
+            body,
+            "1>&2 echo fake broken venv: No module named vco_lib\nexit /b 1\n",
+        );
 
         // Point the one root resolver at a scratch dir through the SANCTIONED
         // helper (sets VCT_STATE_DIR under GLOBAL_ENV_MUTEX and restores the
@@ -445,6 +486,14 @@ mod tests {
     // Linux only: the zombie is observed through /proc, which macOS/BSD do
     // not have — there the test would pass without checking anything.
     #[cfg(target_os = "linux")]
+    //
+    // `#[cfg(unix)]` (v0.2.112), not a silent pass: the assertion reads
+    // `/proc/<pid>/stat`, which does not exist on Windows — there the loop
+    // below would "pass" on its first iteration because the read fails, and
+    // the POSIX-shim fixture cannot even be spawned (`ERROR_BAD_EXE_FORMAT`).
+    // Windows has no zombie state to leave behind: an exited process whose
+    // last handle closed is gone. Listed as a skip on that platform.
+    #[cfg(unix)]
     #[test]
     fn the_exited_child_is_reaped_not_left_a_zombie() {
         // R19 F6 / R21 L2: `setsid` detaches the child's SESSION, not its
@@ -457,7 +506,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // Exits on its own immediately — there is nothing to wait for but
         // the reap itself.
-        let python = fake_python(&dir, "fake-python", "#!/bin/sh\nexit 0\n");
+        let python = fake_python(&dir, "fake-python", "#!/bin/sh\nexit 0\n", "");
 
         let pid = spawn_engine_start_cli_with(&python).expect("spawn must succeed");
 

@@ -338,6 +338,39 @@ mod tests {
     /// `--tag <ref>` to the same file. Lets the ensure step run its real
     /// argv against a real subprocess with no engine installed.
     fn fake_runtime(dir: &Path, present: bool) -> PathBuf {
+        #[cfg(windows)]
+        {
+            // The `.cmd` twin of the POSIX shim below, same contract. Batch
+            // files are written with CRLF (cmd.exe parses LF-only files
+            // unreliably around labels and blocks). The script finds its own
+            // state file next to itself (`%~dp0`), so no path is embedded in
+            // the text; "image inspect" is answered by a marker FILE rather
+            // than by grepping the state, and `build` appends `--tag <ref>`
+            // to the state file exactly as the POSIX shim does. The redirect
+            // is written BEFORE the command (`>>"%STATE%" echo …`): after it,
+            // `%7>>` would end in a digit next to `>>`, which cmd reads as a
+            // file-descriptor redirect.
+            let state = dir.join("state.txt");
+            std::fs::write(&state, if present { "present\n" } else { "" }).unwrap();
+            if present {
+                std::fs::write(dir.join("state.txt.present"), b"").unwrap();
+            }
+            let script = dir.join("fake-engine.cmd");
+            let body = [
+                "@echo off",
+                "set \"STATE=%~dp0state.txt\"",
+                "if not \"%1 %2\"==\"image inspect\" goto build",
+                "if exist \"%STATE%.present\" exit /b 0",
+                "exit /b 1",
+                ":build",
+                "if /i not \"%~1\"==\"build\" exit /b 0",
+                ">>\"%STATE%\" echo %6 %7",
+                "exit /b 0",
+            ]
+            .join("\r\n");
+            std::fs::write(&script, body).unwrap();
+            script
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -356,13 +389,18 @@ mod tests {
             std::fs::set_permissions(&script, perms).unwrap();
             script
         }
-        #[cfg(not(unix))]
+        // Other hosts (neither Windows nor Unix): the tests that need the
+        // fake engine are `cfg(any(unix, windows))` below, so this is
+        // unreachable. It panics only if a new platform is added without a
+        // shim — a compile-time-visible gap, never a silent pass.
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (dir, present);
-            unimplemented!("fake engine test is unix-only; covered by CI's linux runner")
+            panic!("no fake container engine for this platform");
         }
     }
 
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn a_present_image_is_not_rebuilt() {
         let root = checkout_with();
@@ -384,6 +422,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn a_missing_image_is_rebuilt_with_the_installer_build_argv() {
         let root = checkout_with();
@@ -405,10 +444,49 @@ mod tests {
         assert_eq!(state.trim(), "--tag localhost/vco-rl-reranker:0.3.0-cuda");
     }
 
+    ///
+    /// v0.2.112: the body used to sit WHOLLY inside `#[cfg(unix)]`, so on
+    /// Windows this test ran, asserted nothing and passed. The Windows
+    /// branch below runs the same assertions (it could not until the fake
+    /// engine stopped being `unimplemented!()` there).
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn a_build_failure_fails_the_ensure_loudly() {
         let root = checkout_with();
         // An "engine" whose build always fails.
+        #[cfg(windows)]
+        {
+            let script = root.path().join("failing-engine.cmd");
+            let body = [
+                "@echo off",
+                "if /i not \"%~1\"==\"build\" goto not_build",
+                "1>&2 echo boom",
+                "exit /b 7",
+                ":not_build",
+                "if /i \"%~1\"==\"image\" exit /b 1",
+                "exit /b 0",
+            ]
+            .join("\r\n");
+            std::fs::write(&script, body).unwrap();
+            let capture = crate::test_logs::LogCapture::start();
+            let err = ensure_bundled_image_in(
+                root.path(),
+                &manifest(),
+                Some(GpuMode::Cpu),
+                script.to_str().unwrap(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains("failed") && err.contains("boom"), "{err}");
+            let lines = capture.lines();
+            assert!(
+                lines.iter().any(|l| l.contains("build failed")
+                    && l.contains("exit=7")
+                    && l.contains("stderr_tail=boom")
+                    && l.contains("localhost/vco-rl-reranker:0.3.0-cpu")),
+                "no log line for the failed build: {lines:#?}"
+            );
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

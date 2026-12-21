@@ -1091,6 +1091,15 @@ mod tests {
             .expect("spawn cmd /c exit");
         let pid = child.id();
         let _ = child.wait();
+        // Close OUR handle before asking (v0.2.112). On Windows a process
+        // object outlives the process for as long as one handle to it is
+        // open: with `child` still alive here the pid kept answering
+        // `OpenProcess`, and the test failed on every Windows machine. A
+        // caller that has dropped its `Child` — what production does once
+        // it stops owning the process — sees the pid disappear; the
+        // handle-still-open case is pinned separately below
+        // (`an_exited_process_held_by_an_open_handle_is_dead`).
+        drop(child);
         // Small sleep to let the kernel reap zombie + free the PID
         // slot on Linux. 50ms is enough in practice; the test is
         // tolerant if not (we'd false-positive "alive" rarely, but
