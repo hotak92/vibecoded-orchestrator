@@ -58,7 +58,8 @@ pub fn start_if_not_running() -> LifecycleResult {
                      stopping it so the current binary takes over"
                 );
                 // Reuse the graceful stop path (signals the pid in the
-                // lockfile, polls up to 10s, escalates, releases the
+                // lockfile, waits up to
+                // `native_lifecycle_timing::HUB_STOP_TIMEOUT`, releases the
                 // lockfile). Soft-fail: if the stop did not free the
                 // lockfile, fall through — the spawn below would no-op on
                 // the old hub, no worse than pre-v0.2.69.
@@ -164,8 +165,10 @@ pub fn start_if_not_running() -> LifecycleResult {
 ///
 /// Read the lockfile. If absent → no hub running → exit 0. If present,
 /// send the running hub a TERM signal (Unix) or terminate by handle
-/// (Windows), then poll the lockfile for up to 10 s waiting for the
-/// child to release it.
+/// (Windows), then poll the lockfile for up to
+/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` waiting for the child to
+/// release it: an in-flight native local model server action may still hold
+/// the hub's supervisor when the signal arrives.
 ///
 /// We don't go through HTTP `/api/v1/internal/shutdown` yet — Step 15
 /// wires that endpoint. Until then, signal-based shutdown is the only

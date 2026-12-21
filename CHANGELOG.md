@@ -17,10 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same probe.
 - The native local model server now gets its `models.ini`: `launch.json` named the preset, but nothing wrote it. It is
   written beside `launch.json` whenever that is written (install, update, port move) and again by the hub before every
-  start, with the model files at their host paths. That write's budget, and the budget of the two `launch paths` runs a
-  worst-case restart can sit through (one on the supervisor loop's host, one on the restart's own), are part of the
-  launcher's restart timeout (160.5 s instead of 40.5 s, the hub-stop wait 177.5 s), so a slow-but-finishing write or path
-  lookup is no longer reported as a failed restart while the hub is still working.
+  start, with the model files at their host paths. That write's budget, the budget of the two `launch paths` runs a
+  worst-case restart can sit through (one on the supervisor loop's host, one on the restart's own) and the budget of the
+  two deferral payloads its two ticks can each run are part of the launcher's restart timeout (220.5 s instead of
+  40.5 s, the hub-stop wait 237.5 s), so a slow-but-finishing write, path lookup or deferral record is no longer
+  reported as a failed restart while the hub is still working. `python install.py --update` and the uninstall no longer
+  cut `vct-hub --stop` short of that hub-stop wait (they waited 15 s and 30 s) and force-killed or reported a hub that
+  was still legitimately stopping.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

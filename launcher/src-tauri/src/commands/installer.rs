@@ -3569,9 +3569,10 @@ fn stop_lockfile_hub_for_update(_install_path: &Path) -> Result<bool, String> {
         false
     };
 
-    // Poll up to 10 s for the pid to die. The `--stop` CLI itself
-    // already polls up to 10 s before returning, so by this point the
-    // hub almost certainly is dead — but defensively re-check.
+    // Poll up to 10 s for the pid to die. `--stop` has already waited out
+    // its own bound (`native_lifecycle_timing::HUB_STOP_TIMEOUT`) by the
+    // time it returns, so this only covers a hub that outlived it; the
+    // force-kill below therefore follows the hub's whole contract.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         if !pid_is_alive(pid) {

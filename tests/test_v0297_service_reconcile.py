@@ -1092,7 +1092,7 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
                        "--root", str(tmp_path), "--db-path", str(db)])
         assert rc == 0
         assert requests == [("/api/v1/services/local_models/restart", True)]
-        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [160.5]
+        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [220.5]
         assert se.load_rows(db)["local_models"].port == 11500
         descriptor = json.loads((models / "launch.json").read_text(encoding="utf-8"))
         assert descriptor["port"] == 11500
@@ -1100,6 +1100,23 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
         hub.shutdown()
         hub.server_close()
         thread.join(timeout=5)
+
+
+def test_python_mirrors_match_the_rust_lifecycle_timeouts():
+    """The Python mirrors MUST MATCH `native_lifecycle_timing` (Rust), whose
+    own computed timing test locks these numbers: the action timeout covers
+    the worst Restart (stops + probes + spawn + two preset writes + two
+    `launch paths` runs + two deferral payloads + margin) and the hub-stop
+    wait adds the final child stop and one more margin."""
+    from vco_lib import project_config
+
+    assert project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S == 220.5
+    assert project_config.HUB_STOP_TIMEOUT_S == 237.5
+    assert project_config.HUB_STOP_TIMEOUT_S > project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S
+    # The subprocess bound on a `vct-hub --stop` run: the hub's whole wait,
+    # rounded up, plus the spawn/lockfile-read slack — never below it.
+    assert project_config.HUB_STOP_CLI_TIMEOUT_S == 243
+    assert project_config.HUB_STOP_CLI_TIMEOUT_S > project_config.HUB_STOP_TIMEOUT_S
 
 
 def test_a_failed_native_descriptor_write_defers_and_still_propagates(tmp_path, monkeypatch):

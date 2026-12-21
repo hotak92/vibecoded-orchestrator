@@ -243,6 +243,29 @@ def test_stop_hub_waits_until_the_hub_is_gone(tmp_path):
     assert audit == [f"stopped vct-hub via `{hub} --stop`"]
 
 
+def test_stop_hub_bounds_the_cli_by_the_hub_stop_timeout_not_a_literal(tmp_path):
+    """`vct-hub --stop` waits HUB_STOP_TIMEOUT for an in-flight native local
+    model server action plus the final child stop. A 30 s cut returned None,
+    reported a WARN and fell to the idle wait while the hub was still
+    legitimately stopping."""
+    from vco_lib import project_config
+
+    hub = tmp_path / "vct-hub"
+    hub.write_text("")
+    running = iter([True, False, False])
+    seen: dict = {}
+
+    def runner(cmd, timeout=15):
+        seen["timeout"] = timeout
+        return 0
+
+    audit = uq.stop_hub([None, hub], hub_running=lambda: next(running, False),
+                        runner=runner, sleep=lambda s: None)
+    assert seen["timeout"] == project_config.HUB_STOP_CLI_TIMEOUT_S == 243
+    assert seen["timeout"] > project_config.HUB_STOP_TIMEOUT_S == 237.5
+    assert audit == [f"stopped vct-hub via `{hub} --stop`"]
+
+
 def test_stop_hub_without_a_binary_says_so(tmp_path):
     audit = uq.stop_hub([tmp_path / "missing"], hub_running=lambda: True, runner=lambda *a, **k: 0)
     assert audit and audit[0].startswith("WARN") and "no vct-hub binary" in audit[0]
