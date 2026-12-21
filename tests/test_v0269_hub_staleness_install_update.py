@@ -157,10 +157,10 @@ class StopRunningHubForUpdate(unittest.TestCase):
                 )
 
     def test_polite_stop_is_not_cut_short_of_the_hub_stop_timeout(self) -> None:
-        # `vct-hub --stop` waits HUB_STOP_TIMEOUT (an in-flight native local
-        # model server action, then the hub's final child stop) before it
-        # answers. A 15 s subprocess cut, then the 10 s poll, force-killed a
-        # hub that was still legitimately stopping.
+        # `vct-hub --stop` waits up to HUB_STOP_TIMEOUT (on Unix: an
+        # in-flight native local model server action, then the hub's final
+        # child stop) before it answers. A 15 s subprocess cut, then the
+        # 10 s poll, force-killed a hub that was still legitimately stopping.
         import tempfile
         from vco_lib import project_config
         with tempfile.TemporaryDirectory() as td:

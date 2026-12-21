@@ -32,6 +32,7 @@
 //! the launcher's copy AND against Python, which made a three-way agreement
 //! that had to be maintained in three places. One Rust home, one pin.
 
+use std::net::ToSocketAddrs as _;
 use std::path::{Path, PathBuf};
 
 use crate::paths::vct_root_dir;
@@ -45,17 +46,30 @@ pub const DEFAULT_GATEWAY_PORT: u16 = 11436;
 /// MUST MATCH the variable `model_router.config.explicit_port` reads.
 pub const PORT_ENV: &str = "VCT_MODEL_GATEWAY_PORT";
 
-/// Written by a RUNNING daemon, removed on its clean exit.
+/// Written by the daemon after its successful bind and NEVER deleted: it
+/// answers "where did this gateway last run?", not "is it running?" —
+/// readers resolve liveness by probing `/health`.
 /// MUST MATCH `model_router.config._PORT_BASENAME`.
 pub const PORT_BASENAME: &str = "model-gateway.port";
 
+/// The daemon's recorded bind host: its OWN effective `resolve_host()` (the
+/// name or literal it bound), written beside the port file at the same
+/// moment and, like it, never deleted. The ONE place the daemon's effective
+/// host exists: no boot registration carries `VCT_MODEL_GATEWAY_HOST` (the
+/// daemon inherits the environment of whatever started it), so a reader
+/// that assumes its own environment equals the daemon's can probe an
+/// address the gateway does not serve.
+/// MUST MATCH `model_router.config._HOST_BASENAME`.
+pub const HOST_BASENAME: &str = "model-gateway.host";
+
 /// The address the daemon BINDS when nothing pins one. A literal, never a
-/// name: the hub's watchdog asks the OS about this exact address.
+/// name: the probes ask the OS about this exact address.
 /// MUST MATCH `model_router.config.DEFAULT_HOST`.
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 
 /// The daemon's bind-address override. The daemon refuses anything but a
-/// loopback value.
+/// host that resolves to loopback addresses ONLY (`localhost` and `::1` are
+/// accepted beside `127.0.0.1`).
 /// MUST MATCH the variable `model_router.config.resolve_host` reads.
 pub const HOST_ENV: &str = "VCT_MODEL_GATEWAY_HOST";
 
@@ -76,6 +90,12 @@ pub const GATEWAY_SERVICE: &str = "vct-model-gateway";
 /// The running daemon's port file.
 pub fn port_path() -> PathBuf {
     vct_root_dir().join(PORT_BASENAME)
+}
+
+/// The daemon's recorded host. Beside the port file by design: same
+/// directory, same question ("where did it last run?"), one other field.
+pub fn host_path() -> PathBuf {
+    vct_root_dir().join(HOST_BASENAME)
 }
 
 /// The launcher's last-started-port record. Beside the port file by design:
@@ -123,17 +143,133 @@ pub fn resolve_port() -> u16 {
         .unwrap_or(DEFAULT_GATEWAY_PORT)
 }
 
-/// The address the daemon binds, as THIS process's environment says —
-/// [`HOST_ENV`] when set to a non-blank value, else [`DEFAULT_HOST`]. Read the
-/// way `model_router.config.resolve_host` reads it (trimmed, blank = unset).
-/// The loopback-refusal is the DAEMON's to make: an unpinned or unusable
-/// value only means the caller's bind probe finds nothing to ask.
-pub fn resolve_host() -> String {
+/// The daemon's recorded host: the first non-blank line of
+/// [`host_path`], or `None` (absent, empty — the daemon has not run here,
+/// or its record is unreadable).
+pub fn recorded_host() -> Option<String> {
+    std::fs::read_to_string(host_path())
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
+/// The address the daemon binds as THIS process's environment says —
+/// [`HOST_ENV`] when set to a non-blank value, else nothing.
+pub fn env_host() -> Option<String> {
     std::env::var(HOST_ENV)
         .ok()
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
+}
+
+/// The gateway's EFFECTIVE host: the one its daemon RECORDED (the daemon's
+/// own `model_router.config.resolve_host`, which is what it bound), else
+/// this process's [`HOST_ENV`], else [`DEFAULT_HOST`]. The record wins
+/// because the daemon's environment need not equal the reader's. Read the
+/// way `resolve_host` reads the variable (trimmed, blank = unset). The
+/// loopback-refusal is the DAEMON's to make: an unpinned or unusable value
+/// only means the caller's probe finds nothing to ask ([`gateway_targets`]).
+pub fn resolve_host() -> String {
+    resolve_host_with(recorded_host(), env_host())
+}
+
+/// [`resolve_host`] with both sources injected.
+pub fn resolve_host_with(recorded: Option<String>, env_host: Option<String>) -> String {
+    let trim = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    recorded
+        .and_then(trim)
+        .or(env_host.and_then(trim))
         .unwrap_or_else(|| DEFAULT_HOST.to_string())
+}
+
+/// Why a host names no address a probe may ask. The daemon refuses to BIND
+/// such a host (`model_router.config.HostNotLoopbackError`), so nothing is
+/// probed and nothing can be called silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotLoopback;
+
+/// Every loopback address a gateway binding `host` serves on — the SAME
+/// rule the daemon binds by (`model_router.__main__._bind_socket`: EVERY
+/// distinct address `getaddrinfo` returns for the host, all-or-nothing).
+/// A literal is that one address; a NAME is every address it resolves to,
+/// and every one of them must be loopback or the host is [`NotLoopback`]
+/// (`model_router.config.is_loopback`). Deduplicated, in resolver order.
+/// The ONE home of that rule: the hub's watchdog and the launcher's own
+/// port check both ask it, so they cannot disagree about which addresses
+/// are the gateway's.
+pub fn gateway_targets(host: &str) -> Result<Vec<std::net::IpAddr>, NotLoopback> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return literal_targets(ip);
+    }
+    let resolved: Result<Vec<std::net::IpAddr>, std::io::Error> = (host, 0u16)
+        .to_socket_addrs()
+        .map(|addrs| addrs.map(|a| a.ip()).collect());
+    targets_from(&resolved.unwrap_or_default())
+}
+
+/// A literal host: loopback is probed, anything else is refused.
+fn literal_targets(ip: std::net::IpAddr) -> Result<Vec<std::net::IpAddr>, NotLoopback> {
+    targets_from(&[ip])
+}
+
+/// The loopback-only, all-or-nothing rule over the addresses a host names.
+fn targets_from(resolved: &[std::net::IpAddr]) -> Result<Vec<std::net::IpAddr>, NotLoopback> {
+    if resolved.is_empty() || !resolved.iter().all(|ip| ip.is_loopback()) {
+        return Err(NotLoopback);
+    }
+    let mut targets = Vec::with_capacity(resolved.len());
+    for ip in resolved {
+        if !targets.contains(ip) {
+            targets.push(*ip);
+        }
+    }
+    Ok(targets)
+}
+
+/// [`gateway_targets`] with the name resolution injected: `host` as a
+/// literal is decided here, a name's addresses come from `resolve`.
+pub fn targets_with(
+    host: &str,
+    resolve: impl FnOnce(&str) -> Result<Vec<std::net::IpAddr>, NotLoopback>,
+) -> Result<Vec<std::net::IpAddr>, NotLoopback> {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => literal_targets(ip),
+        Err(_) => resolve(host).and_then(|addrs| targets_from(&addrs)),
+    }
+}
+
+/// Can a gateway that binds every address in `targets` bind `port` — does a
+/// listener bind each of them right now? Asked with
+/// `child_supervision::single_address_binds`, the one bind primitive.
+pub fn gateway_binds(port: u16, targets: &[std::net::IpAddr]) -> bool {
+    gateway_binds_with(targets, |ip| {
+        crate::services::child_supervision::single_address_binds(&ip.to_string(), port)
+    })
+}
+
+/// [`gateway_binds`] with the one-address bind probe injected.
+pub fn gateway_binds_with(
+    targets: &[std::net::IpAddr],
+    binds: impl FnMut(&std::net::IpAddr) -> bool,
+) -> bool {
+    !targets.is_empty() && targets.iter().all(binds)
+}
+
+/// Can a gateway bind `port` on every loopback address its EFFECTIVE host
+/// names ([`resolve_host`], [`gateway_targets`])? `false` for a host that is
+/// not loopback: a gateway binds nothing there, so nothing is free for it.
+/// The launcher's own port check and the hub's watchdog ask this same
+/// question of the same addresses.
+pub fn gateway_port_binds(port: u16) -> bool {
+    match gateway_targets(&resolve_host()) {
+        Ok(targets) => gateway_binds(port, &targets),
+        Err(NotLoopback) => false,
+    }
 }
 
 /// The loopback base URL for a gateway on `port`.
@@ -198,11 +334,145 @@ mod tests {
     #[test]
     fn the_bind_address_defaults_to_the_daemons_own_loopback_literal() {
         // Only the unpinned case: another test in this process may hold the
-        // env var, and a pinned value is the daemon's to validate.
-        if std::env::var(HOST_ENV).is_err() {
-            assert_eq!(resolve_host(), DEFAULT_HOST);
-        }
+        // env var, and a pinned value is the daemon's to validate; and with
+        // no daemon record on this machine's state dir.
+        use crate::test_env::with_state_dir;
+        with_state_dir(|_root| {
+            if std::env::var(HOST_ENV).is_err() {
+                assert_eq!(resolve_host(), DEFAULT_HOST);
+            }
+        });
         assert!(DEFAULT_HOST.parse::<std::net::IpAddr>().is_ok());
+    }
+
+    // ----- the daemon's effective host and the addresses it serves on -----
+
+    #[test]
+    fn the_recorded_host_wins_over_the_environment_and_the_default() {
+        assert_eq!(
+            resolve_host_with(Some("::1".into()), Some("localhost".into())),
+            "::1",
+            "the daemon's own record beats whatever the reader's environment says"
+        );
+        assert_eq!(
+            resolve_host_with(None, Some(" localhost ".into())),
+            "localhost"
+        );
+        assert_eq!(resolve_host_with(None, Some("  ".into())), DEFAULT_HOST);
+        assert_eq!(resolve_host_with(None, None), DEFAULT_HOST);
+        assert_eq!(
+            resolve_host_with(Some("localhost".into()), None),
+            "localhost"
+        );
+    }
+
+    #[test]
+    fn a_damaged_host_record_reads_as_no_record() {
+        use crate::test_env::with_state_dir;
+        with_state_dir(|root| {
+            assert_eq!(recorded_host(), None, "absent");
+            let path = root.join(HOST_BASENAME);
+            assert_eq!(path, host_path());
+            std::fs::write(&path, "\n \n").unwrap();
+            assert_eq!(recorded_host(), None, "blank lines only");
+            std::fs::write(&path, "localhost\n").unwrap();
+            assert_eq!(recorded_host().as_deref(), Some("localhost"));
+            std::fs::write(&path, "::1").unwrap();
+            assert_eq!(
+                recorded_host().as_deref(),
+                Some("::1"),
+                "no trailing newline"
+            );
+        });
+    }
+
+    const V6: std::net::IpAddr = std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+    const V4: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn a_literal_host_is_its_own_address_and_a_non_loopback_one_is_refused() {
+        assert_eq!(
+            targets_with("127.0.0.1", |_| panic!("a literal is never resolved")),
+            Ok(vec![V4])
+        );
+        assert_eq!(
+            targets_with("::1", |_| panic!("a literal is never resolved")),
+            Ok(vec![V6])
+        );
+        // The daemon refuses to bind these (`HostNotLoopbackError`), so a
+        // probe must refuse them too — never probe, never call them silent.
+        for refused in ["0.0.0.0", "::", "192.0.2.1"] {
+            assert_eq!(
+                targets_with(refused, |_| panic!("must be refused before resolving")),
+                Err(NotLoopback)
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_is_every_loopback_address_it_resolves_to_and_only_loopback() {
+        assert_eq!(
+            targets_with("localhost", |_| Ok(vec![V6, V4])),
+            Ok(vec![V6, V4]),
+            "the daemon binds every address the name has, in resolver order"
+        );
+        assert_eq!(
+            targets_with("localhost", |_| Ok(vec![V4, V4])),
+            Ok(vec![V4]),
+            "deduplicated"
+        );
+        // One non-loopback answer refuses the whole host, as `is_loopback` does.
+        assert_eq!(
+            targets_with("localhost", |_| Ok(vec![V4, "192.0.2.1".parse().unwrap()])),
+            Err(NotLoopback)
+        );
+        assert_eq!(
+            targets_with("localhost", |_| Ok(vec![])),
+            Err(NotLoopback),
+            "a name that resolves to nothing"
+        );
+        assert_eq!(
+            targets_with("localhost", |_| Err(NotLoopback)),
+            Err(NotLoopback),
+            "a name that does not resolve"
+        );
+    }
+
+    #[test]
+    fn localhost_resolves_to_loopback_addresses_on_this_machine() {
+        // The real resolver, on the one name the daemon documents: whatever
+        // it answers here must be loopback and non-empty, or the watchdog
+        // could never settle a `localhost` gateway on this machine.
+        let targets = gateway_targets("localhost").expect("localhost is loopback");
+        assert!(!targets.is_empty());
+        assert!(targets.iter().all(|ip| ip.is_loopback()), "{targets:?}");
+        assert_eq!(gateway_targets(DEFAULT_HOST).ok(), Some(vec![V4]));
+        assert_eq!(gateway_targets("192.0.2.1"), Err(NotLoopback));
+    }
+
+    #[test]
+    fn a_gateway_binds_only_when_every_one_of_its_addresses_binds() {
+        use std::cell::Cell;
+        let asked = Cell::new(0);
+        let both = |_: &std::net::IpAddr| {
+            asked.set(asked.get() + 1);
+            true
+        };
+        assert!(gateway_binds_with(&[V6, V4], both));
+        assert_eq!(asked.get(), 2);
+        let none = |_: &std::net::IpAddr| true;
+        assert!(
+            !gateway_binds_with(&[], none),
+            "no address is nothing to bind"
+        );
+        assert!(
+            !gateway_binds_with(&[V6, V4], |ip| *ip == V6),
+            "the IPv4 address is held"
+        );
+        assert!(
+            !gateway_binds_with(&[V6, V4], |ip| *ip == V4),
+            "the IPv6 address is held"
+        );
     }
 
     /// The (C)-tier mirror's obligation: these literals must still be the ones
@@ -232,6 +502,10 @@ mod tests {
             format!("env_int(\"{}\"", PORT_ENV),
             format!("DEFAULT_HOST = \"{}\"", DEFAULT_HOST),
             format!("os.environ.get(\"{}\")", HOST_ENV),
+            // The daemon's recorded host and the loopback-only
+            // half of the loopback-target rule `gateway_targets` mirrors.
+            format!("_HOST_BASENAME = \"{}\"", HOST_BASENAME),
+            "def is_loopback(host: str) -> bool:".to_string(),
         ] {
             assert!(
                 py.contains(&needle),
@@ -239,6 +513,24 @@ mod tests {
                  claude_mcp_servers/model_router/config.py — move BOTH sides, \
                  or every Rust reader probes a port nothing serves",
                 needle
+            );
+        }
+        // The other half lives where the daemon binds: every address the
+        // host names, and the write of the host record beside the port file.
+        let main_path = repo.join("claude_mcp_servers/model_router/__main__.py");
+        if !main_path.is_file() {
+            return;
+        }
+        let py = std::fs::read_to_string(main_path).unwrap();
+        for needle in [
+            "socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)".to_string(),
+            "_write_owner_only(host_path()".to_string(),
+        ] {
+            assert!(
+                py.contains(&needle),
+                "the mirrored rule `...{needle}...` is no longer in \
+                 claude_mcp_servers/model_router/__main__.py — move BOTH sides, \
+                 or the probes ask addresses the gateway does not serve",
             );
         }
     }

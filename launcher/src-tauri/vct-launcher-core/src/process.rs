@@ -693,8 +693,12 @@ pub fn output_bounded(
     };
     // The pipes reach EOF once every holder exits. A detached grandchild that
     // inherited them would keep them open past the child's own exit, so the
-    // wait for EOF is itself bounded; what was read by then is kept.
-    let grace = std::time::Duration::from_secs(2);
+    // wait for EOF is itself bounded; what was read by then is kept. At
+    // most two graces past the outcome (one per pipe, waited for in turn):
+    // that overhead is a term of the native lifecycle timeouts
+    // (`native_lifecycle_timing::PIPE_DRAIN_MS`, which IS this grace), pinned
+    // by the test with a grandchild that keeps both pipes open.
+    let grace = crate::services::native_lifecycle_timing::PIPE_DRAIN_GRACE;
     for _ in 0..2 {
         if done_rx.recv_timeout(grace).is_err() {
             break;
@@ -732,7 +736,9 @@ pub fn output_bounded(
 }
 
 /// Kill `child` — on POSIX its whole process group ([`output_bounded`] made
-/// it a group leader) — and reap it.
+/// it a group leader) — and reap it. The reap (`wait`) has no deadline of
+/// its own: it is the one unbounded wait in a run, carried as a term in the
+/// native lifecycle timeouts (`native_lifecycle_timing::KILL_REAP_MS`).
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
@@ -1329,6 +1335,71 @@ mod bounded_tests {
         )
         .expect("ran");
         assert_eq!(out.stdout.len(), 2_000_000);
+    }
+
+    /// The runner's REAL overhead past a run's limit, with a detached
+    /// grandchild holding the pipes — the lifecycle timeouts count exactly
+    /// this (`native_lifecycle_timing::PIPE_DRAIN_MS`: two graces at most,
+    /// one per pipe). A `setsid` perl puts each holder in another session,
+    /// where the runner's group kill cannot reach it.
+    #[cfg(unix)]
+    #[test]
+    fn a_grandchild_holding_the_pipes_costs_at_most_two_drain_graces() {
+        use crate::services::native_lifecycle_timing::{PIPE_DRAIN_GRACE, PIPE_DRAIN_MS};
+        let pipe_drain = Duration::from_millis(PIPE_DRAIN_MS);
+        const OTHER_SESSION: &str = "perl -e 'use POSIX qw(setsid); setsid(); ";
+        let limit = Duration::from_millis(200);
+        let slack = Duration::from_secs(3);
+
+        // Both pipes held past the deadline: one full grace is waited, and
+        // the call returns as soon as it runs out — not one grace per pipe.
+        let started = Instant::now();
+        let err = output_bounded(
+            &mut sh(&format!(
+                "{OTHER_SESSION}exec(\"sleep\", \"8\")' & sleep 30"
+            )),
+            None,
+            limit,
+        )
+        .expect_err("must time out");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, BoundedError::TimedOut { .. }), "{err:?}");
+        assert!(
+            elapsed >= limit + PIPE_DRAIN_GRACE,
+            "a pipe still held must cost its full grace: {elapsed:?}"
+        );
+        assert!(
+            elapsed < limit + PIPE_DRAIN_GRACE + slack,
+            "both pipes are waited for together: {elapsed:?}"
+        );
+
+        // stdout released 1 s after the spawn (well past the limit), stderr
+        // still held: the second wait starts when the first pipe closes and
+        // runs its own full grace — more than one grace past the limit in
+        // all, up to two: the figure the timeouts count.
+        let released = Duration::from_secs(1);
+        assert!(released > limit);
+        let started = Instant::now();
+        let err = output_bounded(
+            &mut sh(&format!(
+                "{OTHER_SESSION}exec(\"sleep\", \"1\")' >&1 2>/dev/null & \
+                 {OTHER_SESSION}exec(\"sleep\", \"8\")' >/dev/null & \
+                 sleep 30"
+            )),
+            None,
+            limit,
+        )
+        .expect_err("must time out");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, BoundedError::TimedOut { .. }), "{err:?}");
+        assert!(
+            elapsed >= released + PIPE_DRAIN_GRACE,
+            "the second pipe's grace starts when the first closes: {elapsed:?}"
+        );
+        assert!(
+            elapsed < limit + pipe_drain + slack,
+            "two graces at most: {elapsed:?}"
+        );
     }
 
     #[test]

@@ -51,8 +51,12 @@
 //! Only the child THIS hub holds or re-adopted — its pid checked against the
 //! pid file record and its exact process start token — is ever signalled;
 //! nothing is killed by name or by port. The hub's graceful shutdown
-//! shutdown ([`shutdown`], called from `main.rs` after SIGTERM — which is what
-//! `vct-hub --stop` and uninstall's quiesce step send) stops it too.
+//! ([`shutdown`], called from `main.rs` after SIGTERM — which is what
+//! `vct-hub --stop` and uninstall's quiesce step send on Unix) stops it too.
+//! On Windows `vct-hub --stop` is `TerminateProcess` instead and runs none of
+//! this: an in-flight action is interrupted, and the child is left to the
+//! orphan design above ([`proven_dead_hub_orphan`]; `lifecycle::stop` says
+//! exactly what becomes of it).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -844,8 +848,12 @@ impl NativeSupervisor {
             }
         }
         // Asked about the address THIS server binds (`launch.host`): on
-        // Windows and macOS that is the wildcard address, where a listener
-        // on another interface alone would collide with the spawn.
+        // Windows and macOS that is the wildcard address. A listener on
+        // another interface alone leaves the port FREE on both (it coexists
+        // with the wildcard server there); on Linux the wildcard bind
+        // collides with it, and on Windows a LOOPBACK socket makes the
+        // loopback bind the verdict also asks fail. `BindAuthority` has the
+        // rule table.
         let port_occupied = cs::port_occupied(launch.port, &launch.host, PROBE_TIMEOUT);
         if self.replace_gave_up {
             if port_occupied {

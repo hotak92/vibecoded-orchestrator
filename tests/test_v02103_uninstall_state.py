@@ -244,10 +244,10 @@ def test_stop_hub_waits_until_the_hub_is_gone(tmp_path):
 
 
 def test_stop_hub_bounds_the_cli_by_the_hub_stop_timeout_not_a_literal(tmp_path):
-    """`vct-hub --stop` waits HUB_STOP_TIMEOUT for an in-flight native local
-    model server action plus the final child stop. A 30 s cut returned None,
-    reported a WARN and fell to the idle wait while the hub was still
-    legitimately stopping."""
+    """`vct-hub --stop` waits up to HUB_STOP_TIMEOUT (on Unix: an in-flight
+    native local model server action plus the final child stop). A 30 s cut
+    returned None, reported a WARN and fell to the idle wait while the hub
+    was still legitimately stopping."""
     from vco_lib import project_config
 
     hub = tmp_path / "vct-hub"
@@ -261,8 +261,8 @@ def test_stop_hub_bounds_the_cli_by_the_hub_stop_timeout_not_a_literal(tmp_path)
 
     audit = uq.stop_hub([None, hub], hub_running=lambda: next(running, False),
                         runner=runner, sleep=lambda s: None)
-    assert seen["timeout"] == project_config.HUB_STOP_CLI_TIMEOUT_S == 243
-    assert seen["timeout"] > project_config.HUB_STOP_TIMEOUT_S == 237.5
+    assert seen["timeout"] == project_config.HUB_STOP_CLI_TIMEOUT_S == 362
+    assert seen["timeout"] > project_config.HUB_STOP_TIMEOUT_S == 356.5
     assert audit == [f"stopped vct-hub via `{hub} --stop`"]
 
 

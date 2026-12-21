@@ -950,11 +950,17 @@ pub(crate) fn port_answers(port: u16) -> bool {
     }
 }
 
-/// Can a listener BIND this loopback port right now? The shared probe in
-/// `vct_launcher_core::services::child_supervision` — the hub's native local
-/// model server asks the same question through `port_occupied`, so the two
-/// availability rules cannot drift apart.
-pub(crate) use vct_launcher_core::services::child_supervision::port_binds;
+/// Can a listener BIND this port right now, on every loopback address the
+/// gateway binds? The shared rule in `vct_launcher_core::services::
+/// model_gateway_port::gateway_port_binds` — every address of the gateway's
+/// EFFECTIVE host (the daemon's recorded one, else the environment, else
+/// `127.0.0.1`), each asked through the same `child_supervision` bind
+/// primitive the hub's native local model server uses. The hub's gateway
+/// watchdog asks the same addresses whether the gateway is silent, so the
+/// starter's "free" and the watchdog's "nothing there" cannot disagree about
+/// which addresses are the gateway's (a daemon bound to `::1` only, or to
+/// both of `localhost`).
+pub(crate) use vct_launcher_core::services::model_gateway_port::gateway_port_binds as port_binds;
 
 /// Is this loopback port free for a gateway to bind? The composition, with
 /// both probes injected so the ORDER and the short-circuit are unit-testable
@@ -978,8 +984,9 @@ where
 ///      `127.0.0.1:P` there SUCCEEDS while another process listens on
 ///      `0.0.0.0:P`. The starter would then hand the daemon an address it
 ///      cannot serve on, and report a start that never happened.
-///   2. [`port_binds`] — can a listener take it? Catches the occupant that
-///      holds a port without accepting, which no connect can see.
+///   2. [`port_binds`] — can a listener take it, on every loopback address
+///      the gateway binds? Catches the occupant that holds a port without
+///      accepting, which no connect can see.
 ///
 /// The connect probe can only ever turn "free" into "taken", never the other
 /// way round, so this is a strict tightening of the previous bind-only

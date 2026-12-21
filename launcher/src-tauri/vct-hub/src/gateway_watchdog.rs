@@ -113,12 +113,13 @@ use crate::modules_api::LauncherDbHandle;
 // uses below (and the tests) read unchanged.
 pub use vct_launcher_core::services::model_gateway_port::{
     read_port_file, resolve_host, resolve_port, DEFAULT_GATEWAY_PORT, DEFAULT_HOST,
-    GATEWAY_SERVICE, HOST_ENV, LAST_PORT_BASENAME, PORT_BASENAME, PORT_ENV,
+    GATEWAY_SERVICE, HOST_BASENAME, HOST_ENV, LAST_PORT_BASENAME, PORT_BASENAME, PORT_ENV,
 };
 
 use vct_launcher_core::services::child_supervision::{
-    health_after_connect, single_address_binds, BindAuthority,
+    health_after_connect, single_address_binds, BindAuthority, HealthReading,
 };
+use vct_launcher_core::services::model_gateway_port::{gateway_targets, NotLoopback};
 
 // ─── Watchdog configuration ─────────────────────────────────────────────
 
@@ -158,15 +159,23 @@ pub const DORMANT_RECHECK_SECS: u64 = 600;
 const ENSURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `/health` probe timeout. Loopback answers or refuses in microseconds; this
-/// only bounds a blackholed 127.0.0.1.
+/// only bounds a blackholed address.
 ///
-/// NOT the whole tick. A request that fails is followed by one connect-level
-/// probe under the same bound ([`verdict_after_failed_request`]), so one tick
-/// is at most `2 × HEALTH_TIMEOUT + ENSURE_TIMEOUT` = 63 s: 3 s of probing
-/// and a 60 s ensure. The second 1 500 ms is spent only on a FAILED request,
-/// which is also the only case that can lead to an ensure — a serving
-/// gateway costs one probe and no subprocess, as before.
+/// NOT the whole tick. Every address the gateway serves on costs at most TWO
+/// such bounds — the request, and on a FAILED request one connect-level
+/// probe under the same bound ([`verdict_after_failed_request`]) — and one
+/// tick is at most `2 × addresses × HEALTH_TIMEOUT + ENSURE_TIMEOUT`:
+/// 63 s for the one address of a literal host, 66 s for the two of
+/// `localhost` (its IPv6 and IPv4 loopback). The second bound per address is
+/// spent only on a FAILED request, which is also the only case that can
+/// lead to an ensure — a serving gateway costs one request and no
+/// subprocess, as before. Pinned by `the_worst_case_tick_is_two_probes_and_one_ensure`.
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Loopback addresses a NAME can add beside the literal ones: `localhost`
+/// resolves to the IPv6 and the IPv4 loopback. The tick bound above counts
+/// with this number.
+const MAX_LOOPBACK_TARGETS_OF_A_NAME: u32 = 2;
 
 /// `app_state` key holding the hub's last gateway verdict, as JSON.
 ///
@@ -205,7 +214,7 @@ impl GatewayWatchdogConfig {
 
 // ─── The /health probe ──────────────────────────────────────────────────
 
-/// What a tick saw on the port.
+/// What a tick saw on the gateway's addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthProbe {
     /// A gateway answered `/health` and named itself.
@@ -215,12 +224,14 @@ pub enum HealthProbe {
     /// fall back to a different one — a background task must not silently
     /// move where this machine's gateway lives.
     Foreign,
-    /// Nothing listens on the gateway's address: the OS REFUSED the connect,
-    /// or (Windows: a closed port is refused only after ~2 s) refused it by
-    /// timing out where a bind then proved the address free.
+    /// Nothing listens on ANY address the gateway binds: on every one of
+    /// them the OS REFUSED the connect, or (Windows: a closed port is
+    /// refused only after ~2 s) it timed out where a bind then proved the
+    /// address free.
     Silent,
-    /// Timeout or no answer from something that ACCEPTED the connect, or a
-    /// connect outcome the bind could not settle. Skipped — the infra
+    /// Timeout or no answer from something that ACCEPTED the connect, a
+    /// connect outcome the bind could not settle on any address, or a host
+    /// that names no loopback address to ask. Skipped — the infra
     /// watchdog's `ProbeError` lesson: collapsing "I could not tell" into
     /// "down" is how a probe storm becomes a restart storm.
     Ambiguous,
@@ -242,55 +253,132 @@ pub fn classify_health(success: bool, service: Option<&str>) -> HealthProbe {
     }
 }
 
-/// Probe `http://127.0.0.1:<port>/health`. Never panics.
+/// Probe the gateway where it binds: `http://<address>:<port>/health` on
+/// EVERY loopback address its effective host names ([`resolve_host`] — the
+/// daemon's recorded host, else the environment, else the default — through
+/// [`gateway_targets`], the daemon's own all-addresses rule). Never panics.
 ///
-/// A request that FAILS is not read off the request error: on Windows a
-/// connect to a closed loopback port is refused only after about two
-/// seconds, so a STOPPED gateway times out inside [`HEALTH_TIMEOUT`] and the
-/// request error is the same "no answer" a slow live gateway gives. Only
-/// [`verdict_after_failed_request`]'s connect-level evidence can say `Silent`.
+/// The first address that answers settles the tick (`Serving` or
+/// `Foreign`). An address whose request FAILS is not read off the request
+/// error: on Windows a connect to a closed loopback port is refused only
+/// after about two seconds, so a STOPPED gateway times out inside
+/// [`HEALTH_TIMEOUT`] and the request error is the same "no answer" a slow
+/// live gateway gives. Only [`verdict_after_failed_request`]'s
+/// connect-level evidence can say that address is silent, and the tick is
+/// [`HealthProbe::Silent`] only when EVERY address is ([`verdict_after_targets`]).
+/// A host that names no loopback address is `Ambiguous` without a probe:
+/// the daemon refuses to bind it, so there is nothing to ask.
 pub async fn probe_health(port: u16) -> HealthProbe {
+    let targets = match gateway_targets(&resolve_host()) {
+        Ok(targets) => targets,
+        Err(NotLoopback) => return HealthProbe::Ambiguous,
+    };
     let client = match vct_launcher_core::services::loopback_http::client(HEALTH_TIMEOUT) {
         Ok(c) => c,
         Err(_) => return HealthProbe::Ambiguous,
     };
-    let url = format!("http://127.0.0.1:{}/health", port);
-    match client.get(&url).send().await {
-        Ok(resp) => {
-            let success = resp.status().is_success();
-            let body = resp.json::<serde_json::Value>().await.ok();
-            let service = body
-                .as_ref()
-                .and_then(|v| v.get("service"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            classify_health(success, service.as_deref())
+    let mut readings: Vec<TargetReading> = Vec::with_capacity(targets.len());
+    for target in targets {
+        let addr = std::net::SocketAddr::new(target, port);
+        let url = format!("http://{addr}/health");
+        match client.get(&url).send().await {
+            Ok(resp) => {
+                let success = resp.status().is_success();
+                let body = resp.json::<serde_json::Value>().await.ok();
+                let service = body
+                    .as_ref()
+                    .and_then(|v| v.get("service"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                return classify_health(success, service.as_deref());
+            }
+            Err(_) => {
+                // Blocking connect, bounded by HEALTH_TIMEOUT, off the runtime.
+                let reading = tokio::task::spawn_blocking(move || {
+                    let host = target.to_string();
+                    verdict_address(
+                        std::net::TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT).map(drop),
+                        &host,
+                        port,
+                    )
+                })
+                .await;
+                readings.push(reading.unwrap_or(TargetReading::Unsettled));
+            }
         }
-        Err(_) => {
-            // Blocking connect, bounded by HEALTH_TIMEOUT, off the runtime.
-            let host = resolve_host();
-            tokio::task::spawn_blocking(move || {
-                let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
-                verdict_after_failed_request(
-                    std::net::TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT).map(drop),
-                    host.as_str(),
-                    BindAuthority::for_host_on_this_os(host.as_str()),
-                    |address| single_address_binds(address, port),
-                )
-            })
-            .await
-            .unwrap_or(HealthProbe::Ambiguous)
-        }
+    }
+    verdict_after_targets(readings)
+}
+
+/// What ONE of the gateway's addresses said after its `/health` request
+/// failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetReading {
+    /// Proven silent: the OS REFUSED the connect, or it timed out where the
+    /// binds the address requires on this OS all succeeded.
+    Silent,
+    /// The connect was ACCEPTED: something is there (alive but slow).
+    Accepted,
+    /// Could not tell: a timeout the bind could not settle, a required bind
+    /// that failed, an address that is not an IP literal.
+    Unsettled,
+}
+
+/// One address's reading, with the connect outcome, the authority, the
+/// host and the bind probe injected — the same evidence
+/// [`health_after_connect`] weighs for the hub's native local model server.
+pub fn reading_after_failed_request(
+    connect: std::io::Result<()>,
+    host: &str,
+    authority: BindAuthority,
+    binds: impl FnMut(&str) -> bool,
+) -> TargetReading {
+    match health_after_connect(connect, host, authority, binds) {
+        Err(HealthReading::Refused) => TargetReading::Silent,
+        Ok(()) => TargetReading::Accepted,
+        Err(_) => TargetReading::Unsettled,
     }
 }
 
-/// What a FAILED `/health` request means, with the connect-level evidence
-/// injected: `connect` is a fresh `TcpStream::connect_timeout` to the port,
-/// `authority`, `host` and `binds` describe the gateway's own bind address
-/// (the daemon's `VCT_MODEL_GATEWAY_HOST`, default `127.0.0.1`) through
+/// One address's reading after a failed request, with the real connect and
+/// bind probes.
+fn verdict_address(connect: std::io::Result<()>, host: &str, port: u16) -> TargetReading {
+    reading_after_failed_request(
+        connect,
+        host,
+        BindAuthority::for_host_on_this_os(host),
+        |a| single_address_binds(a, port),
+    )
+}
+
+/// The gateway's verdict from every address's reading after its request
+/// failed: `Silent` ONLY when the list is not empty and every address is
+/// [`TargetReading::Silent`]. One address that accepted or could not be
+/// settled, or an empty list (a host with no loopback address), is
+/// `Ambiguous` — a gateway alive on one of its addresses must never be
+/// started a second time beside itself.
+pub fn verdict_after_targets(readings: impl IntoIterator<Item = TargetReading>) -> HealthProbe {
+    let mut any = false;
+    let mut all_silent = true;
+    for reading in readings {
+        any = true;
+        all_silent &= reading == TargetReading::Silent;
+    }
+    if any && all_silent {
+        HealthProbe::Silent
+    } else {
+        HealthProbe::Ambiguous
+    }
+}
+
+/// What a FAILED `/health` request means on ONE of the gateway's addresses,
+/// with the connect-level evidence injected: `connect` is a fresh
+/// `TcpStream::connect_timeout` to the port, `authority`, `host` and `binds`
+/// describe that address (from the daemon's recorded host or
+/// `VCT_MODEL_GATEWAY_HOST`, default `127.0.0.1`) through
 /// `child_supervision`'s one rule — the hub's native local model server reads
 /// its `/health` the same way ([`health_after_connect`]). `binds` answers for
-/// ONE address; which addresses a `Silent` verdict must ask is
+/// ONE address; which addresses a silent verdict must ask is
 /// [`BindAuthority::free_verdict_binds`]'s answer for `host` (on Windows a
 /// wildcard gateway must bind loopback beside the wildcard, since the two
 /// coexist there), never this caller's.
@@ -308,12 +396,9 @@ pub fn verdict_after_failed_request(
     authority: BindAuthority,
     binds: impl FnMut(&str) -> bool,
 ) -> HealthProbe {
-    match health_after_connect(connect, host, authority, binds) {
-        Err(vct_launcher_core::services::child_supervision::HealthReading::Refused) => {
-            HealthProbe::Silent
-        }
-        _ => HealthProbe::Ambiguous,
-    }
+    verdict_after_targets([reading_after_failed_request(
+        connect, host, authority, binds,
+    )])
 }
 
 /// Does this tick's reading reach the ensure path? Only `Silent` does, and
@@ -971,7 +1056,7 @@ mod tests {
         let probe = verdict_after_failed_request(
             timed_out(),
             LOOPBACK,
-            BindAuthority::RefusedIsFinal,
+            BindAuthority::LoopbackBindDecides,
             everything_binds,
         );
         assert_eq!(probe, HealthProbe::Silent);
@@ -1019,7 +1104,7 @@ mod tests {
     #[test]
     fn a_linux_refusal_is_silent() {
         for authority in [
-            BindAuthority::RefusedIsFinal,
+            BindAuthority::LoopbackBindDecides,
             BindAuthority::BindDecides,
             BindAuthority::HostAndLoopbackBind,
             BindAuthority::TimeoutIsOccupied,
@@ -1036,8 +1121,12 @@ mod tests {
         // The request timed out, but the connect is ACCEPTED: something is
         // there. A second gateway on a live one is the worse failure.
         let st = SupervisorState::default();
-        let probe =
-            verdict_after_failed_request(Ok(()), LOOPBACK, BindAuthority::RefusedIsFinal, never);
+        let probe = verdict_after_failed_request(
+            Ok(()),
+            LOOPBACK,
+            BindAuthority::LoopbackBindDecides,
+            never,
+        );
         assert_eq!(probe, HealthProbe::Ambiguous);
         assert!(!ensure_eligible(probe, &st, 0));
         // Nor when the timeout is not even the request's (body unreadable).
@@ -1050,7 +1139,7 @@ mod tests {
     fn a_listener_that_holds_the_port_without_accepting_is_ambiguous() {
         // Timeout, and the gateway's own address cannot be bound: occupied.
         for authority in [
-            BindAuthority::RefusedIsFinal,
+            BindAuthority::LoopbackBindDecides,
             BindAuthority::BindDecides,
             BindAuthority::HostAndLoopbackBind,
             BindAuthority::TimeoutIsOccupied,
@@ -1079,6 +1168,124 @@ mod tests {
         }
     }
 
+    const V6: &str = "::1";
+    const LAN: &str = "192.0.2.1";
+
+    /// What each of a host's addresses reads when the gateway is stopped
+    /// there and the OS refuses only after a timeout: Windows-shaped
+    /// evidence, decided per address.
+    fn windows_stopped(addresses: &[&str], binds: fn(&str) -> bool) -> Vec<TargetReading> {
+        addresses
+            .iter()
+            .map(|address| {
+                reading_after_failed_request(
+                    timed_out(),
+                    address,
+                    BindAuthority::for_host_on_this_os(address),
+                    binds,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_windows_stopped_gateway_on_localhost_is_silent_and_reaches_the_ensure() {
+        // Windows, `VCT_MODEL_GATEWAY_HOST=localhost`, gateway stopped. The
+        // name is BOTH loopback addresses; on each the request and the
+        // connect-level probe time out (the refusal needs ~2 s) and the bind
+        // is authoritative and succeeds. Every address proven silent — the
+        // verdict the single-address probe could never reach (it parsed the
+        // NAME, found no address to ask, and stayed ambiguous forever).
+        let targets =
+            vct_launcher_core::services::model_gateway_port::targets_with("localhost", |_| {
+                Ok(vec![V6.parse().unwrap(), LOOPBACK.parse().unwrap()])
+            })
+            .expect("loopback");
+        assert_eq!(targets.len(), 2);
+        let readings = windows_stopped(&[V6, LOOPBACK], everything_binds);
+        assert_eq!(readings, vec![TargetReading::Silent, TargetReading::Silent]);
+        let probe = verdict_after_targets(readings);
+        assert_eq!(probe, HealthProbe::Silent);
+        assert!(
+            ensure_eligible(probe, &SupervisorState::default(), 0),
+            "a stopped gateway must be re-ensured"
+        );
+    }
+
+    #[test]
+    fn a_live_gateway_on_ipv6_loopback_only_is_never_silent() {
+        // A daemon bound to `::1` only, recorded as such while the hub's own
+        // environment says the default. `127.0.0.1` is free — refused at
+        // once, and it binds — but `::1` ACCEPTS: alive. Whichever order the
+        // resolver gives, one accepted address makes the gateway not silent,
+        // so no ensure is spent and no false give-up follows.
+        let accepted =
+            reading_after_failed_request(Ok(()), V6, BindAuthority::for_host_on_this_os(V6), never);
+        assert_eq!(accepted, TargetReading::Accepted);
+        let free_v4 = windows_stopped(&[LOOPBACK], everything_binds);
+        assert_eq!(free_v4, vec![TargetReading::Silent]);
+        for readings in [
+            vec![accepted, free_v4[0]],
+            vec![free_v4[0], accepted],
+            vec![accepted],
+        ] {
+            let probe = verdict_after_targets(readings);
+            assert_eq!(probe, HealthProbe::Ambiguous);
+            assert!(!ensure_eligible(probe, &SupervisorState::default(), 0));
+        }
+    }
+
+    #[test]
+    fn a_gateway_is_silent_only_when_every_address_is_silent() {
+        use TargetReading::{Accepted, Silent, Unsettled};
+        // Mixed: one address silent, the other held without accepting (its
+        // bind fails) or on an OS where a timeout settles nothing.
+        assert_eq!(
+            verdict_after_targets([Silent, Unsettled]),
+            HealthProbe::Ambiguous
+        );
+        assert_eq!(
+            verdict_after_targets([Unsettled, Silent]),
+            HealthProbe::Ambiguous
+        );
+        assert_eq!(
+            verdict_after_targets([Silent, Accepted]),
+            HealthProbe::Ambiguous
+        );
+        assert_eq!(verdict_after_targets([Silent, Silent]), HealthProbe::Silent);
+        assert_eq!(verdict_after_targets([Silent]), HealthProbe::Silent);
+        // No address at all — a host that names no loopback address — is
+        // not "every address is silent".
+        assert_eq!(verdict_after_targets([]), HealthProbe::Ambiguous);
+        assert_eq!(verdict_after_targets([Unsettled]), HealthProbe::Ambiguous);
+        assert_eq!(verdict_after_targets([Accepted]), HealthProbe::Ambiguous);
+    }
+
+    #[test]
+    fn a_host_that_is_not_loopback_is_refused_and_never_probed() {
+        // The daemon refuses to bind it (`HostNotLoopbackError`): the
+        // targets are refused before any probe, and no verdict follows.
+        use vct_launcher_core::services::model_gateway_port as home;
+        for host in [WILDCARD, LAN, "::"] {
+            assert_eq!(
+                home::gateway_targets(host),
+                Err(home::NotLoopback),
+                "{host}"
+            );
+        }
+        assert_eq!(
+            verdict_after_targets([]),
+            HealthProbe::Ambiguous,
+            "a refused host reaches no probe and no silence"
+        );
+        // A name with one non-loopback answer is refused whole.
+        let mixed = vec![LOOPBACK.parse().unwrap(), LAN.parse().unwrap()];
+        assert_eq!(
+            home::targets_with("localhost", |_| Ok(mixed)),
+            Err(home::NotLoopback)
+        );
+    }
+
     #[test]
     fn a_bind_address_that_is_no_ip_literal_is_never_silent_on_a_timeout() {
         // `VCT_MODEL_GATEWAY_HOST=localhost`: there is no address to ask, so
@@ -1096,9 +1303,16 @@ mod tests {
 
     #[test]
     fn the_worst_case_tick_is_two_probes_and_one_ensure() {
-        // 3 s of probing + the 60 s ensure. Pinned so a longer HEALTH_TIMEOUT
-        // or ENSURE_TIMEOUT is a deliberate decision, not a drift.
+        // A literal host: one address, 3 s of probing + the 60 s ensure. A
+        // name: one more request and one more probe per extra loopback
+        // address — `localhost` has two. Pinned so a longer HEALTH_TIMEOUT,
+        // ENSURE_TIMEOUT or a wider name is a deliberate decision, not a drift.
         assert_eq!(HEALTH_TIMEOUT * 2 + ENSURE_TIMEOUT, Duration::from_secs(63));
+        assert_eq!(MAX_LOOPBACK_TARGETS_OF_A_NAME, 2);
+        assert_eq!(
+            HEALTH_TIMEOUT * 2 * MAX_LOOPBACK_TARGETS_OF_A_NAME + ENSURE_TIMEOUT,
+            Duration::from_secs(66)
+        );
     }
 
     // ----- port resolution -----
@@ -1120,9 +1334,11 @@ mod tests {
         assert_eq!(GATEWAY_SERVICE, home::GATEWAY_SERVICE);
         assert_eq!(DEFAULT_HOST, home::DEFAULT_HOST);
         assert_eq!(HOST_ENV, home::HOST_ENV);
+        assert_eq!(HOST_BASENAME, home::HOST_BASENAME);
         // The bind address the watchdog asks about is the daemon's own.
         assert_eq!(DEFAULT_HOST, "127.0.0.1");
         assert_eq!(HOST_ENV, "VCT_MODEL_GATEWAY_HOST");
+        assert_eq!(HOST_BASENAME, "model-gateway.host");
         // Not vacuous: a `pub use` of a name this module also DECLARED would
         // not compile, so the only way to reintroduce a local copy is to drop
         // the re-export — at which point these comparisons are against two

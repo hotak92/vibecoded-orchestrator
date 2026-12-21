@@ -18397,7 +18397,7 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     --stop`` (lockfile-driven), poll 10 s, then SIGKILL / TerminateProcess;
     clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
-    from vco_lib import project_config
+    from vco_lib import native_lifecycle_timing as _native_timing
     pid_file = _paths.vct_root_dir() / "hub.pid"
 
     pid = _hub_pid_from_lockfile()
@@ -18429,12 +18429,12 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     # Polite stop first, via the resolved binary. Lockfile-driven: the binary
     # signals whatever PID owns hub.pid, so the freshly-deployed binary stops
     # the old process. Soft-fail to the signal path on any error. Bounded by
-    # the hub's own stop wait: `--stop` waits out an in-flight native action.
+    # the hub's own stop wait (Unix: an in-flight native action first; Windows: at once).
     if binary is not None and binary.is_file():
         try:
             subprocess.run(
                 [str(binary), "--stop"],
-                timeout=project_config.HUB_STOP_CLI_TIMEOUT_S,
+                timeout=_native_timing.HUB_STOP_CLI_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -18446,8 +18446,8 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         print("  vct-hub binary unavailable for polite --stop; will "
               "signal the pid directly.")
 
-    # Poll up to 10 s for the pid to die: `--stop` has already waited out
-    # its own bound, so this only covers a hub that outlived it.
+    # Poll up to 10 s for the pid to die: `--stop` already waited out its own
+    # bound (Unix) or terminated the hub (Windows); this covers a hub that outlived it.
     deadline = time.time() + 10.0
     while time.time() < deadline:
         if not _pid_is_alive_for_deferral(pid):

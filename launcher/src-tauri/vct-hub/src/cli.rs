@@ -11,10 +11,10 @@
 //!                                        immediately; else start
 //!                                        detached + exit 0 (the spawned
 //!                                        child takes over)
-//!   vct-hub --stop                     → ask the running hub to shut
-//!                                        down via /api/v1/internal/shutdown
-//!                                        (Step 15) or SIGTERM, then wait
-//!                                        up to 10s for hub.pid removal
+//!   vct-hub --stop                     → SIGTERM the running hub (Unix)
+//!                                        and wait up to HUB_STOP_TIMEOUT
+//!                                        for hub.pid removal; terminate
+//!                                        it at once (Windows)
 //!   vct-hub --status                   → report Running(pid) / NotRunning /
 //!                                        Stale(pid) on stdout
 //!
@@ -119,7 +119,10 @@ Usage:
                                exit 0.
   vct-hub --stop               Stop the running hub. Exits 0 on success or
                                when no hub was running. Exits 1 if a hub
-                               was running and refused to stop within 10s.
+                               was running and did not stop in time. On
+                               Unix it first lets an in-flight native
+                               local model server action finish; on
+                               Windows it terminates the hub at once.
   vct-hub --status             Print Running/NotRunning/Stale on stdout.
                                Exits 0 if running, 1 if not running,
                                2 if stale (pid file present but owner dead).

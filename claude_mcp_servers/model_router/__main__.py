@@ -631,6 +631,7 @@ def _serve(port_override: Optional[int]) -> int:
         GatewayConfig,
         HostNotLoopbackError,
         explicit_port,
+        host_path,
         last_port_path,
         log_path,
         pid_path,
@@ -791,6 +792,9 @@ def _serve(port_override: Optional[int]) -> int:
         # get is what sends every reader at somebody else's service.
         _write_owner_only(port_path(), f"{port}\n", strict=False)
         _write_owner_only(last_port_path(), f"{port}\n", strict=False)
+        # The host this daemon binds (a name or a literal): the readers'
+        # only source for the addresses the gateway serves on.
+        _write_owner_only(host_path(), f"{config.host}\n", strict=False)
         logger.info(
             "model-gateway: listening on %s (token: %s)",
             ", ".join(

@@ -93,9 +93,10 @@ pub enum StopOutcome {
 /// uses to START the hub. Synchronous — the Tauri command that wraps
 /// this MUST be invoked from a blocking task so it doesn't stall the
 /// async runtime. `--stop` itself blocks up to
-/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` (237.5 s: an in-flight native
-/// local model server action, then the hub's final child stop) waiting for
-/// the hub's graceful-shutdown path, so callers should plan for that.
+/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` (minutes: on Unix an
+/// in-flight native local model server action, then the hub's final child
+/// stop; on Windows the hub is terminated at once and it only waits for the
+/// process to be gone), so callers should plan for that.
 pub fn stop() -> StopOutcome {
     let Some(bin) = crate::hub_launcher::find_hub_binary() else {
         return StopOutcome::BinaryNotFound;

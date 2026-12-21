@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sqlite3
 import sys
@@ -1092,7 +1093,7 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
                        "--root", str(tmp_path), "--db-path", str(db)])
         assert rc == 0
         assert requests == [("/api/v1/services/local_models/restart", True)]
-        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [220.5]
+        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [327.5]
         assert se.load_rows(db)["local_models"].port == 11500
         descriptor = json.loads((models / "launch.json").read_text(encoding="utf-8"))
         assert descriptor["port"] == 11500
@@ -1102,20 +1103,81 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
         thread.join(timeout=5)
 
 
+def _rust_u64_constants(source: str) -> dict:
+    """``pub const NAME: u64 = <expr>;`` out of a Rust source, each
+    expression evaluated over the constants it names. The numbers come from
+    ONE place — the Rust file — so a Python literal that no longer equals
+    the Rust value fails here, whatever the Rust test asserts."""
+    import re
+
+    body = re.sub(r"//[^\n]*", "", source)  # line comments
+    values: dict = {}
+    # `=\s*` and the flattening: rustfmt puts a long expression on the lines
+    # after the `=`, indented.
+    for name, expr in re.findall(r"pub const (\w+): u64 =\s*([^;]+);", body):
+        expr = " ".join(expr.split())
+        def resolve(match: "re.Match[str]") -> str:
+            other = match.group(0)
+            assert other in values, f"{name} uses {other}, which is not an earlier u64 constant"
+            return f"({values[other]})"
+
+        expression = re.sub(r"\b[A-Za-z_]\w*\b", resolve, expr)
+        values[name] = eval(expression, {"__builtins__": {}})  # noqa: S307 - the repo's own file, `+`/`*` only
+    return values
+
+
 def test_python_mirrors_match_the_rust_lifecycle_timeouts():
-    """The Python mirrors MUST MATCH `native_lifecycle_timing` (Rust), whose
-    own computed timing test locks these numbers: the action timeout covers
-    the worst Restart (stops + probes + spawn + two preset writes + two
-    `launch paths` runs + two deferral payloads + margin) and the hub-stop
-    wait adds the final child stop and one more margin."""
+    """The Python mirrors MUST MATCH `native_lifecycle_timing` (Rust). The
+    Rust numbers are READ from the Rust file and evaluated — the action
+    timeout covers the worst Restart (three tree stops, three probes, two
+    spawn allowances, two preset writes, two `launch paths` runs, two
+    deferral payloads, the runner's overhead around those six runs and the
+    margin); the hub-stop wait adds one tree stop and one more margin."""
     from vco_lib import project_config
 
-    assert project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S == 220.5
-    assert project_config.HUB_STOP_TIMEOUT_S == 237.5
+    rust = (
+        REPO_ROOT / "launcher/src-tauri/vct-launcher-core/src/services"
+        / "native_lifecycle_timing.rs"
+    ).read_text(encoding="utf-8")
+    ms = _rust_u64_constants(rust)
+
+    # Not vacuous: the derivation's terms are all there and enter the sum.
+    for term in (
+        "TREE_STOPS_PER_RESTART", "TREE_STOP_MS", "HEALTH_PROBE_MS", "SPAWNS_PER_RESTART",
+        "SPAWN_ALLOWANCE_MS", "PATHS_RUNS_MS", "PRESET_WRITES_MS", "DEFERRAL_PAYLOADS_MS",
+        "BOUNDED_RUNS_PER_RESTART", "BOUNDED_RUN_OVERHEAD_MS", "PIPE_DRAIN_MS", "KILL_REAP_MS",
+        "TASKKILL_BUDGET_MS", "IPC_MARGIN_MS",
+    ):
+        assert term in ms, term
+    assert ms["BOUNDED_RUNS_PER_RESTART"] == 6
+    assert ms["SPAWNS_PER_RESTART"] == 2
+    assert (
+        ms["ACTION_CLIENT_TIMEOUT_MS"]
+        == ms["TREE_STOPS_PER_RESTART"] * ms["TREE_STOP_MS"]
+        + 3 * ms["HEALTH_PROBE_MS"]
+        + ms["SPAWNS_PER_RESTART"] * ms["SPAWN_ALLOWANCE_MS"]
+        + ms["PATHS_RUNS_MS"] + ms["PRESET_WRITES_MS"] + ms["DEFERRAL_PAYLOADS_MS"]
+        + ms["BOUNDED_RUNS_PER_RESTART"] * ms["BOUNDED_RUN_OVERHEAD_MS"]
+        + ms["IPC_MARGIN_MS"]
+    )
+    assert (
+        ms["HUB_STOP_TIMEOUT_MS"]
+        == ms["ACTION_CLIENT_TIMEOUT_MS"] + ms["TREE_STOP_MS"] + ms["IPC_MARGIN_MS"]
+    )
+
+    # The mirrors' ONE Python home is the stdlib-only leaf `install.py` reads;
+    # `project_config` re-exports the same names.
+    from vco_lib import native_lifecycle_timing as leaf
+
+    assert leaf.NATIVE_ACTION_CLIENT_TIMEOUT_S == ms["ACTION_CLIENT_TIMEOUT_MS"] / 1000
+    assert leaf.HUB_STOP_TIMEOUT_S == ms["HUB_STOP_TIMEOUT_MS"] / 1000
+    assert project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S == leaf.NATIVE_ACTION_CLIENT_TIMEOUT_S
+    assert project_config.HUB_STOP_TIMEOUT_S == leaf.HUB_STOP_TIMEOUT_S
+    assert project_config.HUB_STOP_CLI_TIMEOUT_S == leaf.HUB_STOP_CLI_TIMEOUT_S
     assert project_config.HUB_STOP_TIMEOUT_S > project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S
     # The subprocess bound on a `vct-hub --stop` run: the hub's whole wait,
     # rounded up, plus the spawn/lockfile-read slack — never below it.
-    assert project_config.HUB_STOP_CLI_TIMEOUT_S == 243
+    assert project_config.HUB_STOP_CLI_TIMEOUT_S == math.ceil(project_config.HUB_STOP_TIMEOUT_S) + 5
     assert project_config.HUB_STOP_CLI_TIMEOUT_S > project_config.HUB_STOP_TIMEOUT_S
 
 

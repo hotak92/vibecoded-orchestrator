@@ -85,7 +85,6 @@ Caching
 from __future__ import annotations
 
 import errno
-import math
 import os
 import sys
 import threading
@@ -99,6 +98,11 @@ import requests.adapters
 
 from vco_lib.hub_ensure import DEFAULT_HUB_PORT as _HUB_DEFAULT_PORT
 from vco_lib.hub_ensure import resolve_hub_port
+from vco_lib.native_lifecycle_timing import (
+    HUB_STOP_CLI_TIMEOUT_S,
+    HUB_STOP_TIMEOUT_S,
+    NATIVE_ACTION_CLIENT_TIMEOUT_S,
+)
 from vco_lib.paths import vct_root_dir
 
 
@@ -135,24 +139,10 @@ HUB_DISCOVERY_TTL_SECONDS: float = 5.0
 #: while still failing fast when the launcher isn't running.
 _CONNECT_TIMEOUT_SECONDS: float = 2.0
 _READ_TIMEOUT_SECONDS: float = 5.0
-#: Python mirror of Rust `native_lifecycle_timing::ACTION_CLIENT_TIMEOUT`
-#: (220_500 ms — the stop/restart sequence plus two preset writes, two
-#: `launch paths` runs and two deferral payloads — locked by its own computed
-#: timing test). Used only for native service actions whose legitimate
-#: stop/restart sequence exceeds 5 s.
-NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 220.5
-#: Python mirror of Rust `native_lifecycle_timing::HUB_STOP_TIMEOUT`
-#: (`HUB_STOP_TIMEOUT_MS`, 237_500 ms). MUST MATCH that constant: the time
-#: `vct-hub --stop` waits for an in-flight native action to release the hub's
-#: supervisor and for the hub's final child stop. No caller may cut that
-#: wait shorter and report the hub as stuck while it is still stopping.
-HUB_STOP_TIMEOUT_S: float = 237.5
-#: Subprocess bound for one `vct-hub --stop` run: the hub's own wait (rounded
-#: up — it is not a whole second) plus the process spawn and lockfile read
-#: that precede it inside the CLI. Every Python caller that runs the CLI
-#: bounds it with this, never a literal: the CLI returns by itself once its
-#: wait has run out.
-HUB_STOP_CLI_TIMEOUT_S: int = math.ceil(HUB_STOP_TIMEOUT_S) + 5
+# The native local model server's lifecycle timeouts (`NATIVE_ACTION_CLIENT_TIMEOUT_S`,
+# `HUB_STOP_TIMEOUT_S`, `HUB_STOP_CLI_TIMEOUT_S`) live in the stdlib-only leaf
+# `vco_lib.native_lifecycle_timing` — `install.py` imports that leaf in-process —
+# and are re-exported here unchanged for the readers that already use this module.
 
 #: v0.2.102 (W6-AB): READ timeout for a SECRET read (``/env`` and the
 #: ``by-path`` lookup that precedes it). The hub answers a secret read from
@@ -1975,9 +1965,12 @@ __all__ = [
     "FieldNotFound",
     "Forbidden",
     "HUB_DISCOVERY_TTL_SECONDS",
+    "HUB_STOP_CLI_TIMEOUT_S",
+    "HUB_STOP_TIMEOUT_S",
     "HubNotResponding",
     "HubNotRunning",
     "HubUnreachable",
+    "NATIVE_ACTION_CLIENT_TIMEOUT_S",
     "ProjectConfig",
     "SECRET_READ_TIMEOUT_SECONDS",
     "ProjectNotFound",

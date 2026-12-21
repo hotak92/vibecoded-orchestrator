@@ -57,10 +57,11 @@ pub fn start_if_not_running() -> LifecycleResult {
                     "[vct-hub] running hub is a stale or foreign binary; \
                      stopping it so the current binary takes over"
                 );
-                // Reuse the graceful stop path (signals the pid in the
-                // lockfile, waits up to
-                // `native_lifecycle_timing::HUB_STOP_TIMEOUT`, releases the
-                // lockfile). Soft-fail: if the stop did not free the
+                // Reuse the stop path (signals the pid in the lockfile,
+                // waits up to `native_lifecycle_timing::HUB_STOP_TIMEOUT` —
+                // for the hub's graceful shutdown on Unix, for the process
+                // to be gone after its termination on Windows — and
+                // releases the lockfile). Soft-fail: if the stop did not free the
                 // lockfile, fall through — the spawn below would no-op on
                 // the old hub, no worse than pre-v0.2.69.
                 match stop() {
@@ -164,11 +165,24 @@ pub fn start_if_not_running() -> LifecycleResult {
 /// `vct-hub --stop`.
 ///
 /// Read the lockfile. If absent → no hub running → exit 0. If present,
-/// send the running hub a TERM signal (Unix) or terminate by handle
-/// (Windows), then poll the lockfile for up to
-/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` waiting for the child to
-/// release it: an in-flight native local model server action may still hold
-/// the hub's supervisor when the signal arrives.
+/// stop the running hub, then poll for up to
+/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` and fail if it is still
+/// there when that runs out. What the stop IS depends on the OS:
+///
+/// * **Unix** — SIGTERM. The hub's graceful shutdown waits for an in-flight
+///   native local model server action to release its supervisor, then stops
+///   its own child; the wait is sized for that whole sequence, so a
+///   legitimate action is not cut short.
+/// * **Windows** — `TerminateProcess`: the hub ends AT ONCE. Nothing waits
+///   for an in-flight action; it is interrupted wherever it is. The native
+///   child is left to the existing orphan design (`local_models_native.rs`,
+///   `proven_dead_hub_orphan`): the next hub's tick re-adopts a server whose
+///   pid record names a dead recording hub, or replaces an older runtime —
+///   both on start-token and argv proof. A server the hub had spawned but
+///   not yet recorded has no record to prove it: it reads `PortTaken`, is
+///   left untouched and reported. The poll below only waits for the process
+///   to be gone. No graceful Windows shutdown request exists: the hub has no
+///   shutdown IPC this CLI could use.
 ///
 /// We don't go through HTTP `/api/v1/internal/shutdown` yet — Step 15
 /// wires that endpoint. Until then, signal-based shutdown is the only
@@ -234,10 +248,12 @@ pub fn stop() -> LifecycleResult {
     }
 
     // A native Restart may still hold the supervisor mutex when SIGTERM
-    // arrives. Hub shutdown waits for that action, then stops its own child.
-    // Wait for the computed action bound + final tree stop + margin. This is
-    // the code that enforces the former "stop grace must not outlast hub stop"
-    // invariant; exceeding it is an error, never a silent successful stop.
+    // arrives (Unix). Hub shutdown waits for that action, then stops its own
+    // child. Wait for the computed action bound + final tree stop + margin.
+    // On Windows the hub was terminated above and this only waits for the
+    // process to be gone. This is the code that enforces the former "stop
+    // grace must not outlast hub stop" invariant; exceeding it is an error,
+    // never a silent successful stop.
     let deadline = std::time::Instant::now()
         + vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT;
     while std::time::Instant::now() < deadline {
@@ -252,7 +268,7 @@ pub fn stop() -> LifecycleResult {
     }
 
     LifecycleResult::Err(format!(
-        "hub pid {} did not exit within {:.1}s of SIGTERM",
+        "hub pid {} did not exit within {:.1}s of the stop signal",
         pid,
         vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT.as_secs_f64()
     ))

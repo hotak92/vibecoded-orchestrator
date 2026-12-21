@@ -1484,9 +1484,17 @@ fn the_paths_reply_is_parsed_strictly() {
 #[test]
 fn the_python_paths_command_answers_the_shape_parsed_here() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let Some(python) =
-        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().or_else(python3)
-    else {
+    // The interpreter the production bridge itself spawns
+    // (`local_models_key::LaunchCli`: `resolve_python_for_vco_lib`, the venv's
+    // `Scripts\\python.exe` on Windows). NEVER a bare `python3` from PATH as
+    // a fallback: on a fresh Windows 11 that is the Microsoft Store alias
+    // stub, which prints its own message and fails the test.
+    let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
+        println!(
+            "SKIP: the_python_paths_command_answers_the_shape_parsed_here — no VCO interpreter \
+             resolves in this environment (no VCT_VENV, no install root venv); \
+             nothing was spawned."
+        );
         return;
     };
     let state = tempfile::tempdir().unwrap();

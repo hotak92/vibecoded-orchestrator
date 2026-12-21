@@ -106,11 +106,12 @@ def _default_runner(cmd: Sequence[str], timeout: int = 15) -> Optional[int]:
 def _hub_stop_cli_timeout_s() -> int:
     """Subprocess bound for one ``vct-hub --stop``.
 
-    The hub's ``--stop`` waits ``HUB_STOP_TIMEOUT`` (an in-flight native
-    local model server action may still hold its supervisor, then the final
-    child stop) before it answers, so the caller must wait at least that
-    long: a literal cut it at 30 s, reported a WARN and fell to the idle
-    wait while the hub was still legitimately stopping.
+    The hub's ``--stop`` waits up to ``HUB_STOP_TIMEOUT`` before it answers
+    (on Unix an in-flight native local model server action may still hold
+    its supervisor, then the final child stop; on Windows it terminates the
+    hub at once), so the caller must wait at least that long: a literal cut
+    it at 30 s, reported a WARN and fell to the idle wait while the hub was
+    still legitimately stopping.
     """
     from vco_lib import project_config
 
