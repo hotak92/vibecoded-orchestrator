@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Added
+- CI: a Windows-native Rust leg (`Rust (cargo test --lib, windows-latest)`) runs the unit suites of the launcher core
+  and the hub on `windows-latest`, as a blocking check. Until now `cargo test` ran only on Linux, so tests that depend
+  on POSIX fixtures, on `Command` debug output, or on the host having a working container runtime were red on a real
+  Windows machine while every CI run was green. The launcher crate itself joins the leg after its own Windows triage.
+
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
@@ -33,8 +38,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
+- On Windows, a process that has already exited is no longer reported as running while another program still holds a
+  handle to it (the usual state right after its parent has waited for it). The launcher and the hub use that check
+  before they reclaim a stopped hub's lockfile, before they treat a server as stopped, and when they sweep dead
+  processes; each of them now sees such a process as gone. A process that exits with code 259 is still read as
+  running while a handle to it is open.
 
 ### Changed
+- For developers: `cargo test` in `launcher/src-tauri` no longer touches the real `~/.vct`. Cargo now starts every
+  process with `VCT_STATE_DIR` pointing at the repo-local `launcher/src-tauri/target/vct-test-state` (an exported
+  `VCT_STATE_DIR` still wins), and a test per crate fails when that setting is removed. One side effect, by design: a
+  developer binary started with `cargo run` now defaults to that same state dir, so its state stays apart from the
+  installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
+  `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected. The launcher's `~/.claude.json`
+  resolver also reads `VCT_CLAUDE_JSON_PATH` first, which lets its tests stay off the real file on Windows.
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
   The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
