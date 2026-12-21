@@ -29,7 +29,9 @@ use std::path::Path;
 
 /// Shared absolute-path predicate, re-exported for the MCP registration gate.
 pub use super::install_root::looks_absolute_path;
-use super::install_root::{is_orchestrator_clone, lexical_ownership_key, path_sits_inside};
+use super::install_root::{
+    is_orchestrator_clone, lexical_ownership_forms, path_sits_inside, windows_shaped,
+};
 use crate::mcp_scan_rules::{uninstall_scrub_mcp_names, uninstall_scrub_shape_gated_mcp_names};
 
 /// Return the entry's stale `command` or `args[0]` path, or `None` when the
@@ -217,26 +219,43 @@ pub fn install_root_candidate(candidate: &str) -> Option<&str> {
 
 /// `install_root` spliced over `stale_root` in `value`, or `None` when
 /// `value` does not sit under `stale_root` by the shared MCP-OWNERSHIP rule.
-/// Both strings are normalised BEFORE the suffix is taken, so mixed verbatim,
-/// separator and case forms cannot produce an invalid slice or a wrong offset.
+///
+/// The stale root is matched on the lexical ownership KEY (so verbatim,
+/// separator and case forms agree and `.`/`..` collapse), while the suffix
+/// is taken from that key's lockstep SPELLED form — the same normalisation,
+/// the same byte length and component boundaries — so every surviving
+/// component keeps the spelling the user wrote. `\` is the output separator
+/// only when a Windows-shaped value or install root is involved: on POSIX a
+/// backslash is a filename byte and stays one.
 pub fn splice_stale_root(value: &str, stale_root: &str, install_root: &str) -> Option<String> {
     if !path_sits_inside(Path::new(stale_root), Path::new(value)) {
         return None;
     }
-    let value_key = lexical_ownership_key(value);
-    let root_key = lexical_ownership_key(stale_root);
+    let (value_key, value_spelled) = lexical_ownership_forms(value);
+    let (root_key, _) = lexical_ownership_forms(stale_root);
     let rest = value_key.strip_prefix(&root_key)?;
-    let suffix = rest.strip_prefix('/').unwrap_or(rest);
-    let trimmed = install_root.trim_end_matches(['/', '\\']);
-    if suffix.is_empty() {
-        return Some(trimmed.to_string());
+    let suffix = value_spelled.get(root_key.len()..)?;
+    // The root is whole components: what follows it is nothing or the next
+    // component, never the tail of a longer name (`/d/older` under `/d/old`).
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
     }
-    let sep = if install_root.contains('\\') || value.contains('\\') {
-        '\\'
+    let suffix = suffix.strip_prefix('/').unwrap_or(suffix);
+    let windows = windows_shaped(install_root) || windows_shaped(value);
+    let (trimmed, sep) = if windows {
+        (
+            install_root
+                .trim_end_matches(['/', '\\'])
+                .replace('/', "\\"),
+            '\\',
+        )
     } else {
-        '/'
+        (install_root.trim_end_matches('/').to_string(), '/')
     };
-    let suffix = if sep == '\\' {
+    if suffix.is_empty() {
+        return Some(trimmed);
+    }
+    let suffix = if windows {
         suffix.replace('/', "\\")
     } else {
         suffix.to_string()
@@ -611,14 +630,92 @@ mod tests {
             None
         );
         assert_eq!(splice_stale_root("claude_mcp_servers.x", old, new), None);
-        // Windows shapes: separators and case follow `containment_key`.
+        // Windows shapes: `\` separators; the components keep their spelling.
         assert_eq!(
             splice_stale_root(
                 r"C:\Users\u\vco-old\.venv\Scripts\python.exe",
                 r"C:\Users\u\vco-old",
                 r"D:\vco\"
             ),
-            Some(format!(r"D:\vco\.venv\scripts\python.exe"))
+            Some(format!(r"D:\vco\.venv\Scripts\python.exe"))
+        );
+    }
+
+    /// A backslash is a filename byte on POSIX: it neither selects `\` as the
+    /// separator nor disappears from the suffix.
+    #[test]
+    fn splice_keeps_a_posix_backslash_literal() {
+        assert_eq!(
+            splice_stale_root(
+                "/d/old/claude_mcp_servers/x\\y/server.py",
+                "/d/old",
+                "/d/new"
+            ),
+            Some("/d/new/claude_mcp_servers/x\\y/server.py".to_string())
+        );
+        // A sibling whose NAME carries one is not under the stale root.
+        assert_eq!(
+            splice_stale_root("/d/old\\tools/other.py", "/d/old", "/d/new"),
+            None
+        );
+    }
+
+    /// The suffix is taken component by component, so a Windows-shaped value
+    /// keeps the spelling of every component while the stale root still
+    /// matches without regard to case, separator or verbatim prefix.
+    #[test]
+    fn splice_preserves_component_spelling() {
+        assert_eq!(
+            splice_stale_root(
+                r"C:\old\claude_mcp_servers\MyModule\Server.JS",
+                r"C:\old",
+                r"D:\new"
+            ),
+            Some(r"D:\new\claude_mcp_servers\MyModule\Server.JS".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(r"c:/OLD\Other\File.PY", r"C:\old", "D:/new/"),
+            Some(r"D:\new\Other\File.PY".to_string())
+        );
+        // `.`/`..` in the value collapse; the surviving components keep their case.
+        assert_eq!(
+            splice_stale_root(
+                r"C:\old\x\..\.venv\Scripts\python.exe",
+                r"c:\OLD",
+                r"D:\new\"
+            ),
+            Some(r"D:\new\.venv\Scripts\python.exe".to_string())
+        );
+        // `..` in the stale root.
+        assert_eq!(
+            splice_stale_root(r"C:\old\Other.py", r"C:\old\x\..", r"D:\new"),
+            Some(r"D:\new\Other.py".to_string())
+        );
+        // Mixed verbatim / plain, either side, with a case difference.
+        assert_eq!(
+            splice_stale_root(r"\\?\C:\old\Other.py", r"c:\old", r"D:\new"),
+            Some(r"D:\new\Other.py".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(r"C:\old\Other.py", r"\\?\C:\OLD", r"D:\new"),
+            Some(r"D:\new\Other.py".to_string())
+        );
+        // A drive root, a UNC root, and a drive-relative value (not absolute).
+        assert_eq!(
+            splice_stale_root(r"C:\.venv\Scripts\python.exe", r"C:\", r"D:\"),
+            Some(r"D:\.venv\Scripts\python.exe".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(
+                r"\\srv\share\old\Other.py",
+                r"\\srv\share\old",
+                r"\\srv\share\new"
+            ),
+            Some(r"\\srv\share\new\Other.py".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(r"c:old\x\other.py", r"c:old\x", r"d:\new"),
+            None
         );
     }
 

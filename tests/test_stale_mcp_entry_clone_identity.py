@@ -438,6 +438,81 @@ def test_temp_config_symlink_chain_scan_auto_scrub_and_uninstall(tmp_path):
     assert data["custom-third-party"]["command"] == str(third_party_python)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash IS the separator")
+def test_posix_sibling_with_a_backslash_in_its_name_is_never_scrubbed(tmp_path):
+    """The destructive consequence of the ownership rule, not only the
+    predicate. ``current-vco\\tools`` is a sibling directory of the install
+    root (``\\`` is a filename byte on POSIX): the ordinary update's auto-scrub
+    and the uninstall scrub must both leave its entries alone."""
+    root = tmp_path / "current-vco"
+    _plant(root / "vct-module.json")
+    sibling = tmp_path / "current-vco\\tools"
+    sibling_python = _plant(sibling / ".venv" / "bin" / "python", "#!/bin/sh\n")
+    servers = {
+        "mermaid": _entry(str(sibling_python), "-m", "claude_mcp_servers.wrappers.mermaid_proxy"),
+        "excalidraw": _entry(str(sibling_python), "-m", "claude_mcp_servers.wrappers.excalidraw_proxy"),
+        "playwright": _entry(str(sibling_python), "serve.py"),
+    }
+    target = tmp_path / ".claude.json"
+    target.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+    assert _install_mcp.auto_scrub_mcp_entries(root, target) == []
+    assert _install_mcp.uninstall_scrub_mcp_names(root, target) == []
+    assert json.loads(target.read_text(encoding="utf-8"))["mcpServers"] == servers
+    assert not orchestrator_identity.path_sits_inside_install_root(str(root), str(sibling_python))
+
+
+def test_venv_directory_symlinked_out_of_the_clone_never_costs_an_entry(tmp_path):
+    """WIRING PIN (green before and after F1d — it fixes nothing, it records
+    the limit). A clone whose ``.venv`` directory is a symlink to a venv
+    outside it makes that install's OWN entries read outside the root. Every
+    deleting caller acts on INSIDE only, so for the CURRENT install nothing
+    is removed; the stale scan only reports them. For a REMOVED install the
+    same paths read inside it and are scrubbed as that install's leftovers,
+    symlink or not."""
+    root = tmp_path / "current-vco"
+    _plant(root / "vct-module.json")
+    shared = tmp_path / "shared-venv"
+    _plant(shared / "bin" / "python", "#!/bin/sh\n")
+    _symlink(root / ".venv", shared, target_is_directory=True)
+    removed = tmp_path / "removed-vco"
+    target = tmp_path / ".claude.json"
+    names = ["mermaid", "excalidraw", "playwright"]
+    for install_root in (root, removed):
+        python = install_root / ".venv" / "bin" / "python"
+        servers = {
+            "mermaid": _entry(str(python), "-m", "claude_mcp_servers.wrappers.mermaid_proxy"),
+            "excalidraw": _entry(str(python), "-m", "claude_mcp_servers.wrappers.excalidraw_proxy"),
+            "playwright": _entry(str(python), "serve.py"),
+        }
+
+        def write() -> None:
+            target.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+        def on_disk() -> list[str]:
+            return list(json.loads(target.read_text(encoding="utf-8"))["mcpServers"])
+
+        if install_root == root:
+            assert not _install_mcp._mcp_entry_path_inside_install_root(
+                servers["mermaid"], install_root
+            )
+            write()
+            assert _install_mcp.auto_scrub_mcp_entries(root, target) == []
+            assert on_disk() == names
+            assert _install_mcp.uninstall_scrub_mcp_names(root, target) == []
+            # Report only: the scan names them and the file is untouched.
+            assert [name for name, _, _ in _scan_stale_mcp_entries(root, target)] == names
+            assert on_disk() == names
+        else:
+            assert _install_mcp._mcp_entry_path_inside_install_root(
+                servers["mermaid"], install_root
+            )
+            write()
+            assert _install_mcp.uninstall_scrub_mcp_names(removed, target) == names
+            assert _install_mcp.auto_scrub_mcp_entries(removed, target) == names[:2]
+            assert on_disk() == ["playwright"]
+
+
 # ── callers: detection text and the rewrite path ──────────────────────────
 
 

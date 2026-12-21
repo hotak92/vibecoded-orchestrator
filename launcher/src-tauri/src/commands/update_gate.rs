@@ -1227,9 +1227,10 @@ pub fn vco_own_mcp_script<S: AsRef<str>>(argv: &[S], root: &Path) -> Option<&'st
         return None;
     };
     // One comparison key for both sides (`install_root::containment_key`:
-    // `/` separators, no `\\?\` prefix, no trailing separator, Windows-shaped
-    // paths lowercased).
-    use vct_launcher_core::services::install_root::containment_key;
+    // no `\\?\` prefix, no trailing separator, and `/` separators with
+    // lowercased ASCII only for Windows-shaped values — on POSIX a backslash
+    // is a filename byte, so a sibling whose name carries one is not `root`).
+    use vct_launcher_core::services::install_root::{containment_key, windows_shaped};
     let script = containment_key(script);
     if path_components(&script)
         .iter()
@@ -1245,9 +1246,17 @@ pub fn vco_own_mcp_script<S: AsRef<str>>(argv: &[S], root: &Path) -> Option<&'st
     if !root_is_absolute {
         return None;
     }
-    VCO_STDIO_MCP_SCRIPTS.iter().copied().find(|rel| {
-        script == containment_key(&format!("{}/{rel}", root.trim_end_matches(['/', '\\'])))
-    })
+    // A trailing `\` is a separator only on a Windows-shaped root; on a POSIX
+    // root it is the last byte of the root's own name.
+    let root_trimmed = if windows_shaped(&root) {
+        root.trim_end_matches(['/', '\\'])
+    } else {
+        root.trim_end_matches('/')
+    };
+    VCO_STDIO_MCP_SCRIPTS
+        .iter()
+        .copied()
+        .find(|rel| script == containment_key(&format!("{}/{rel}", root_trimmed)))
 }
 
 /// Why the boot reaper left an MCP-shaped process alone.
@@ -3086,6 +3095,25 @@ mod tests {
         .is_none());
         // A relative root proves nothing.
         assert!(own(OWN_WEAVIATE, "vco").is_none());
+        // POSIX: a backslash is a filename byte, so a sibling install whose
+        // NAME carries one is not this root — whichever side spells it.
+        assert!(own(
+            &[
+                OWN_WEAVIATE[0],
+                "/opt/vco\\claude_mcp_servers/weaviate_mcp/server.py"
+            ],
+            ROOT
+        )
+        .is_none());
+        assert!(own(OWN_WEAVIATE, "/opt/vco\\").is_none());
+        assert!(own(
+            &[
+                "/opt/vco\\a/.venv/bin/python",
+                "/opt/vco\\a/claude_mcp_servers/weaviate_mcp/server.py"
+            ],
+            "/opt/vco\\a"
+        )
+        .is_some());
     }
 
     #[test]

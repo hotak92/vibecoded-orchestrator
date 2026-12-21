@@ -17,7 +17,8 @@ MCP ownership is deliberately separate from executable FILE IDENTITY: the
 stale/deprecated scans, uninstall scrub and env strip call
 ``path_sits_inside_install_root``. It resolves a candidate's parent
 non-strictly and keeps its leaf (a venv interpreter may point outside), while
-Windows-shaped strings are normalised lexically without host-disk access.
+Windows-shaped strings are normalised lexically without host-disk access and
+a POSIX backslash stays a filename byte (never folded to a separator).
 
 The decision helpers are functions of their inputs; explicit I/O helpers
 include the JSON writers and the read-only stale-entry scan, whose answer also

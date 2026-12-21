@@ -24,12 +24,14 @@ heuristic, not identity. Anything that must know "this IS the orchestrator
 install" (a pointer written into other projects, the install root) uses
 :func:`is_orchestrator_clone`.
 
-Containment has two separate questions. :func:`path_is_inside_install_root`
-mirrors the launcher's FILE-IDENTITY guard and follows the whole candidate.
+Containment has two separate questions, and only one lives here.
 :func:`path_sits_inside_install_root` is the MCP-OWNERSHIP predicate: it
 resolves the candidate's parent non-strictly but keeps its leaf, so a venv's
-``python -> python3 -> /usr/bin/python3`` stays inside its install. Windows-
-shaped ownership paths are normalised lexically, never through the host disk.
+``python -> python3 -> /usr/bin/python3`` stays inside its install. The
+launcher's FILE-IDENTITY guard (the self-update precondition, which follows
+the whole candidate) is Rust-only: ``install_root.rs::exe_is_inside``.
+Windows-shaped paths are normalised lexically, never through the host disk;
+on POSIX a backslash is a filename byte and is never folded to a separator.
 """
 from __future__ import annotations
 
@@ -132,17 +134,26 @@ def _strip_windows_verbatim_prefix(value: str) -> str:
 
 
 def _windows_shaped(value: str) -> bool:
+    """The ONE shape predicate: a drive letter or a UNC head (verbatim prefix
+    stripped). MUST MATCH ``install_root.rs::windows_shaped``."""
     stripped = _strip_windows_verbatim_prefix(value)
     return bool(_WINDOWS_DRIVE_RE.match(stripped)) or stripped.startswith("\\\\")
 
 
 def _containment_key(value: str) -> str:
-    """String key for FILE IDENTITY; ownership adds realpath/lexical rules."""
+    """Comparison key: verbatim prefix stripped, trailing separators dropped.
+
+    Separators are folded and ASCII case is folded ONLY for Windows-shaped
+    values. On POSIX ``\\`` is an ordinary filename byte: folding it made
+    ``<root>\\tools`` collapse onto ``<root>/tools``, so a sibling directory
+    read as the install itself. MUST MATCH ``install_root.rs::containment_key``.
+    """
     stripped = _strip_windows_verbatim_prefix(value)
-    normalized = stripped.replace("\\", "/")
+    windows = _windows_shaped(value)
+    normalized = stripped.replace("\\", "/") if windows else stripped
     while len(normalized) > 1 and normalized.endswith("/"):
         normalized = normalized[:-1]
-    return normalized.translate(_ASCII_LOWER) if _windows_shaped(value) else normalized
+    return normalized.translate(_ASCII_LOWER) if windows else normalized
 
 
 def _windows_ownership_key(value: str) -> str:
@@ -184,17 +195,6 @@ def _nonstrict_realpath(value: str) -> str:
         return os.path.normpath(os.path.abspath(value))
 
 
-def _file_identity_key(value: str) -> str:
-    """Whole path resolved: the self-update guard answers FILE identity."""
-    if not value:
-        return ""
-    try:
-        resolved = str(Path(value).resolve(strict=True))
-    except (OSError, RuntimeError):
-        resolved = value
-    return _containment_key(resolved)
-
-
 def _ownership_root_key(value: str) -> str:
     if not value:
         return ""
@@ -220,29 +220,17 @@ def _inside_key(candidate: str, root: str) -> bool:
     return bool(root) and (candidate == root or candidate.startswith(root.rstrip("/") + "/"))
 
 
-def path_is_inside_install_root(candidate: str, install_root: str) -> bool:
-    """FILE-IDENTITY parity mirror of ``install_root.rs::exe_is_inside``.
-
-    The WHOLE candidate is resolved, so an executable symlinked from inside the
-    clone to a file outside it is outside. MCP ownership must call
-    :func:`path_sits_inside_install_root` instead.
-    """
-    if not looks_absolute_path(candidate):
-        return False
-    return _inside_key(
-        _file_identity_key(candidate), _file_identity_key(install_root)
-    )
-
-
 def path_sits_inside_install_root(install_root: str, candidate: str) -> bool:
     """MCP-OWNERSHIP: does this absolute path sit under the install root?
 
     The root is resolved whole. A file candidate's parent gets a NON-STRICT
-    realpath (existing symlinks and ``..`` included) and its leaf stays as
-    spelled, with no raw fallback. An existing directory candidate is resolved
-    whole so ``candidate == root`` also holds through a directory alias.
-    Windows-shaped strings are collapsed and ASCII-case-folded lexically on
-    every host. MUST MATCH ``install_root.rs::path_sits_inside``.
+    realpath (existing symlinks and ``..`` included, and a symlink whose
+    target is missing is followed through its link text, never taken as
+    lexical evidence) and its leaf stays as spelled, with no raw fallback. An
+    existing directory candidate is resolved whole so ``candidate == root``
+    also holds through a directory alias. Windows-shaped strings are collapsed
+    and ASCII-case-folded lexically on every host; a POSIX backslash stays a
+    filename byte. MUST MATCH ``install_root.rs::path_sits_inside``.
     """
     if not looks_absolute_path(candidate):
         return False

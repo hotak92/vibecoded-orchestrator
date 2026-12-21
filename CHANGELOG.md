@@ -17,7 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
   `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). Ownership resolves the
   parent even when the tail is missing, so `..` and symlink escapes stay outside; Windows-shaped paths are lexical and never
-  resolved against the host's working directory. The self-update guard separately follows the whole executable path, so an
+  resolved against the host's working directory. A backslash is a separator only in Windows-shaped paths: on Linux and macOS
+  it is an ordinary filename character, so a sibling folder whose name contains one (`<install>\tools` beside `<install>`)
+  is not the install, and its own MCP entries are no longer removed by the update or by uninstall. A symlink whose target
+  is missing is followed through its target text, so it cannot pass for a folder inside the install (the command line and
+  the launcher now agree on it). The self-update guard separately follows the whole executable path, so an
   in-clone symlink to an external binary is refused. The launcher's automatic
   removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
   launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
