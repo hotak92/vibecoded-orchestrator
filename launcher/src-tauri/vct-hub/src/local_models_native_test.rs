@@ -24,6 +24,8 @@ struct FakeHost {
     resolves: usize,
     /// How many times the supervisor asked for `models.ini` before a spawn.
     preset_writes: usize,
+    /// How many times the supervisor asked for the launch paths.
+    paths_resolutions: usize,
     /// When set, `write_preset` fails with this text.
     preset_error: Option<String>,
     /// When set, `write_preset` is the PRODUCTION delegate (`HubHost`'s),
@@ -57,6 +59,7 @@ impl NativeHost for FakeHost {
         Ok(())
     }
     fn paths(&mut self) -> Result<NativePaths, String> {
+        self.paths_resolutions += 1;
         Ok(self.paths.clone())
     }
     fn log_path(&self) -> PathBuf {
@@ -179,6 +182,7 @@ fn fixture() -> Option<Fixture> {
             emits: Vec::new(),
             resolves: 0,
             preset_writes: 0,
+            paths_resolutions: 0,
             preset_error: None,
             production_preset: None,
         },
@@ -1130,6 +1134,27 @@ fn every_spawn_writes_the_preset_first() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(matches!(s.tick(&mut f.host), Tick::Respawned(_)));
     assert_eq!(f.host.preset_writes, 2, "and again before the respawn");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_start_resolves_the_paths_once() {
+    // `native_lifecycle_timing::PATHS_RUNS_PER_RESTART` counts one
+    // `launch paths` run for the explicit start: a user Restart asks its
+    // host for the paths exactly once, and a Start over a running server
+    // (already serving) does not resolve at all.
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert_eq!(f.host.paths_resolutions, 1, "the first start resolves once");
+    assert!(wait_until(10, || healthy(f.port)));
+    assert!(s.user_action(&mut f.host, "restart").unwrap().running);
+    assert_eq!(f.host.paths_resolutions, 2, "the restart resolves once");
+    assert!(s.user_action(&mut f.host, "start").unwrap().running);
+    assert_eq!(
+        f.host.paths_resolutions, 2,
+        "a running server is not re-resolved"
+    );
 }
 
 #[cfg(unix)]

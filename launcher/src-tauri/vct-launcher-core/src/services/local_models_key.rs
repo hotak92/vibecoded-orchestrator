@@ -25,13 +25,17 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::process::CommandExt as _;
-use crate::services::native_lifecycle_timing::PRESET_WRITE_BUDGET;
+use crate::services::native_lifecycle_timing::{PATHS_RESOLVE_BUDGET, PRESET_WRITE_BUDGET};
 
 /// What a missing key tells the user to run.
 pub const REMEDY: &str = "python install.py --update";
 /// How long a failed path resolution (no Python, no install root) is not
 /// retried — a probe loop must not start an interpreter every few seconds.
 pub const RESOLVE_RETRY: Duration = Duration::from_secs(600);
+/// The model gateway's key-path lookup ([`key_path`]): one `launch paths`
+/// run per process, outside the hub's supervisor lock and part of no
+/// Restart, so it keeps its own limit. The hub's lifecycle run of the same
+/// command is bounded by [`native_lifecycle_timing::PATHS_RESOLVE_BUDGET`].
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Where `python -m vco_lib.local_model_server.launch` runs: the orchestrator
@@ -84,11 +88,12 @@ impl LaunchCli {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// [`launch_paths_reply`] here.
-    pub fn paths_reply(&self) -> Result<String, String> {
+    /// [`launch_paths_reply`] here, under
+    /// [`native_lifecycle_timing::PATHS_RESOLVE_BUDGET`].
+    pub fn paths_reply(&self, limit: Duration) -> Result<String, String> {
         self.run(
             ["-m", "vco_lib.local_model_server.launch", "paths", "--json"],
-            RESOLVE_TIMEOUT,
+            limit,
         )
     }
 
@@ -117,9 +122,12 @@ static KEY_PATH: Mutex<Option<Resolved>> = Mutex::new(None);
 /// `python -m vco_lib.local_model_server.launch paths --json`, run from the
 /// orchestrator clone (`vco_lib` resolves from that cwd); its stdout. The one
 /// Rust bridge to the Python path rules of the local model server (the hub's
-/// native supervisor parses the same reply).
+/// native supervisor parses the same reply). The hub runs it with the
+/// supervisor held, before a start: its limit IS
+/// [`native_lifecycle_timing::PATHS_RESOLVE_BUDGET`], the term
+/// [`native_lifecycle_timing::ACTION_CLIENT_TIMEOUT_MS`] carries for it.
 pub fn launch_paths_reply() -> Result<String, String> {
-    LaunchCli::resolve()?.paths_reply()
+    LaunchCli::resolve()?.paths_reply(PATHS_RESOLVE_BUDGET)
 }
 
 /// `python -m vco_lib.local_model_server.launch preset --json`: write the
@@ -172,7 +180,10 @@ pub fn key_path() -> Result<PathBuf, String> {
         Some(Resolved::Failed(at, why)) if at.elapsed() < RESOLVE_RETRY => return Err(why.clone()),
         _ => {}
     }
-    match launch_paths_reply().and_then(|out| parse_key_path(&out)) {
+    match LaunchCli::resolve()
+        .and_then(|cli| cli.paths_reply(RESOLVE_TIMEOUT))
+        .and_then(|out| parse_key_path(&out))
+    {
         Ok(p) => {
             *g = Some(Resolved::Path(p.clone()));
             Ok(p)

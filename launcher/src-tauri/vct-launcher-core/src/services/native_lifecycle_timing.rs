@@ -33,15 +33,39 @@ pub const PRESET_WRITES_PER_RESTART: u64 = 2;
 pub const PRESET_WRITES_MS: u64 = PRESET_WRITES_PER_RESTART * PRESET_WRITE_BUDGET_MS;
 pub const PRESET_WRITE_BUDGET: Duration = Duration::from_millis(PRESET_WRITE_BUDGET_MS);
 
+/// One `launch paths --json` run: Python answering the launch descriptor's
+/// paths, which the hub's native supervisor asks for before a start, with
+/// the supervisor held (`HubHost::paths`). This is the run's own limit too
+/// (`local_models_key::launch_paths_reply` runs under it), so the contract
+/// below and the runner cannot drift apart.
+pub const PATHS_RESOLVE_BUDGET_MS: u64 = 30_000;
+/// How many `launch paths` runs one worst Restart can perform, each on a
+/// DIFFERENT `HubHost` (a success is cached per instance, never shared):
+///
+/// 1. the in-flight tick's start, on the supervisor loop's host. That host
+///    resolves cold at most once per hub process (a hub just started), so
+///    a Restart arriving behind its very first tick waits for this run.
+/// 2. the explicit start, on the host `service_action` builds for this one
+///    call: always cold, so always exactly one run. No start path resolves
+///    twice, and a failed run is not retried inside the action.
+///
+/// The loop's host and the action's are two instances, so neither run can
+/// serve the other.
+pub const PATHS_RUNS_PER_RESTART: u64 = 2;
+pub const PATHS_RUNS_MS: u64 = PATHS_RUNS_PER_RESTART * PATHS_RESOLVE_BUDGET_MS;
+pub const PATHS_RESOLVE_BUDGET: Duration = Duration::from_millis(PATHS_RESOLVE_BUDGET_MS);
+
 /// Worst explicit Restart: wait behind an in-flight tick that may replace an
 /// orphan, stop the held child, then probe and replace a proven orphan before
 /// spawning. Three tree stops and three probes therefore precede the spawn
-/// allowance, and each of the two spawns is preceded by one preset write.
-/// The launcher must not time out while the hub is still acting.
+/// allowance, and each of the two spawns is preceded by one preset write and
+/// one `launch paths` run (the tick's on the loop's host, the start's on the
+/// action's own). The launcher must not time out while the hub is still acting.
 pub const ACTION_CLIENT_TIMEOUT_MS: u64 = 3 * (STOP_GRACE_MS + STOP_CONFIRM_MS)
     + 3 * HEALTH_PROBE_MS
     + SPAWN_ALLOWANCE_MS
     + PRESET_WRITES_MS
+    + PATHS_RUNS_MS
     + IPC_MARGIN_MS;
 pub const ACTION_CLIENT_TIMEOUT: Duration = Duration::from_millis(ACTION_CLIENT_TIMEOUT_MS);
 
@@ -74,7 +98,13 @@ mod tests {
         // its own budget allows.
         let required = required + PRESET_WRITES_MS;
         assert_eq!(PRESET_WRITES_MS, 2 * PRESET_WRITE_BUDGET_MS);
-        assert_eq!(required, 100_500);
+        assert_eq!(required, 100_500, "without the launch paths runs");
+        // One `launch paths` run before each of the two spawns — the
+        // in-flight tick's on the loop's host, the explicit start's on the
+        // action's own — each as slow as its own budget allows.
+        let required = required + PATHS_RUNS_MS;
+        assert_eq!(PATHS_RUNS_MS, 2 * PATHS_RESOLVE_BUDGET_MS);
+        assert_eq!(required, 160_500);
         assert_eq!(ACTION_CLIENT_TIMEOUT_MS, required);
         assert!(ACTION_CLIENT_TIMEOUT > Duration::from_secs(8));
     }
@@ -82,8 +112,8 @@ mod tests {
     #[test]
     fn hub_stop_waits_for_an_in_flight_action_and_the_final_child_stop() {
         let final_child_stop = STOP_GRACE_MS + STOP_CONFIRM_MS;
-        assert_eq!(ACTION_CLIENT_TIMEOUT_MS, 100_500);
-        assert_eq!(HUB_STOP_TIMEOUT_MS, 117_500);
+        assert_eq!(ACTION_CLIENT_TIMEOUT_MS, 160_500);
+        assert_eq!(HUB_STOP_TIMEOUT_MS, 177_500);
         assert_eq!(
             HUB_STOP_TIMEOUT,
             ACTION_CLIENT_TIMEOUT + Duration::from_millis(final_child_stop + IPC_MARGIN_MS)
