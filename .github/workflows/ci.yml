@@ -258,19 +258,26 @@ jobs:
           real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
           echo "python3 on PATH: $(command -v python3)"; echo "real: $real"; "$real" -VV
           i=0
-          for kind in hardlink symlink; do
-            for py in "$(command -v python3)" "$real"; do
-              i=$((i+1)); bin="$d/$i"; mkdir -p "$bin"
-              if [ "$kind" = hardlink ]; then ln "$py" "$bin/llama-server"; else ln -s "$py" "$bin/llama-server"; fi
-              "$bin/llama-server" "$script" --host 127.0.0.1 --port 28451 --api-key-file "$d/key" > "$bin/out.txt" 2>&1 &
-              pid=$!
-              sleep 5
-              alive=no; kill -0 "$pid" 2>/dev/null && alive=yes
-              echo "== $kind <- $py : pid=$pid alive=$alive health='$(curl -s -m 2 http://127.0.0.1:28451/health)'"
-              head -12 "$bin/out.txt"
-              kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; sleep 1
-            done
-          done
+          # One server: `pre` runs first (port history), then the server; up to 25 s of /health polling.
+          try_server() {
+            i=$((i+1)); bin="$d/$i"; mkdir -p "$bin"; label="$1"; port="$2"; pre="$3"
+            eval "$pre"
+            "$bin/llama-server" "$script" --host 127.0.0.1 --port "$port" --api-key-file "$d/key" > "$bin/out.txt" 2>&1 &
+            pid=$!; got=""; t0=$(date +%s)
+            for n in $(seq 1 50); do got="$(curl -s -m 1 "http://127.0.0.1:$port/health")"; [ -n "$got" ] && break; sleep 0.5; done
+            alive=no; kill -0 "$pid" 2>/dev/null && alive=yes
+            echo "== $label : port=$port waited=$(( $(date +%s) - t0 ))s alive=$alive health='$got'"
+            ps -o stat,etime,wchan,command -p "$pid" 2>/dev/null | tail -1 | cut -c1-160
+            lsof -nP -a -p "$pid" 2>/dev/null | grep -E 'TCP|UDP' | head -4
+            head -8 "$bin/out.txt"
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+          }
+          ln "$real" "$d/A-llama-server" 2>/dev/null; mkdir -p "$d/A"; ln "$real" "$d/A/llama-server"
+          mkdir -p "$d/B" "$d/C" "$d/D"; ln "$real" "$d/B/llama-server"; ln "$real" "$d/C/llama-server"; ln -s "$real" "$d/D/llama-server"
+          try_server "A fresh port, hard link" 28461 "true"
+          try_server "B SAME port after A was killed (A had served a request)" 28461 "true"
+          try_server "C fresh port that was just bound and closed by another process (free_port pattern)" 28462 "python3 -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 28462)); s.close()'"
+          try_server "D fresh port, symlink" 28463 "true"
       - name: cargo test (the affected filters only, not the full suite)
         # The workspace root manifest lives in launcher/src-tauri, like the `rust` job's cwd.
         working-directory: launcher/src-tauri
