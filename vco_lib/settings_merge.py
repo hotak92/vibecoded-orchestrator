@@ -125,7 +125,9 @@ def _supersede_permission_rules(user: dict, superseded: dict[str, str]) -> dict:
     edits it names. An entry that is not byte-identical to a superseded rule
     is the user's and stays. Returns ``user`` itself when nothing changes."""
     perms = user.get("permissions")
-    entries = perms.get("deny") if isinstance(perms, dict) else None
+    if not isinstance(perms, dict):
+        return user
+    entries = perms.get("deny")
     if not isinstance(entries, list):
         return user
     present = {e for e in entries if isinstance(e, str)}
