@@ -35,6 +35,12 @@ using this ladder at all. Having fixed that, the two sides now decide the same
 thing on every install/update path, and a silent divergence would put us back
 where we started — with one half of the system spawning a python the other half
 would have rejected.
+
+v0.2.112: the same file answers a SECOND question, and that half is pinned
+here too rather than by a second parity test — the bootstrap interpreter
+("which REAL system Python can run a stdlib-only child such as
+``install.py``?"). Its candidate order is data, the same C-tier mirror for the
+same reason, and the data lives in ``python_exe.py`` beside the ladder's.
 """
 
 from __future__ import annotations
@@ -343,6 +349,83 @@ class FourWayLadderParity(unittest.TestCase):
             seen, expected,
             "the ps1 ladder's venv layouts (or their order) drifted",
         )
+
+
+class BootstrapCandidateParity(unittest.TestCase):
+    """v0.2.112: the bootstrap candidate order, Python against Rust.
+
+    Two needs, two answers, one file each side. The ladder above answers
+    "which interpreter can import ``vco_lib``"; the bootstrap table answers
+    "which REAL system Python can run a stdlib-only child". On a fresh
+    Windows 11 the bare ``python`` / ``python3`` on PATH are Microsoft Store
+    stubs, which is why the Rust side PROBES every candidate instead of
+    trusting a name — and why ``py`` is asked for Python 3 (bare ``py`` starts
+    the machine's DEFAULT Python).
+    """
+
+    def _rust_table(self, name: str) -> list[tuple[str, tuple[str, ...]]]:
+        """``(program, leading_args)`` per entry of the Rust ``const`` table."""
+        src = _rust_source()
+        m = re.search(
+            rf"pub const {name}: &\[BootstrapCandidate\] = &\[(.*?)\n\];",
+            src,
+            re.S,
+        )
+        assert m is not None, f"python_resolve.rs no longer declares {name}"
+        entries = [
+            (program, tuple(re.findall(r'"([^"]*)"', args)))
+            for program, args in re.findall(
+                r'candidate\("([^"]+)", &\[([^\]]*)\]\)', m.group(1)
+            )
+        ]
+        self.assertTrue(
+            entries, f"extracted no entries from {name} — a parity test that "
+            "extracts nothing passes forever",
+        )
+        return entries
+
+    def test_windows_bootstrap_candidates_match_in_order(self):
+        # The shape that matters, said in words: `py` FIRST and pinned to 3.
+        self.assertEqual(px.WINDOWS_BOOTSTRAP_CANDIDATES[0], ("py", ("-3",)))
+        self.assertEqual(
+            self._rust_table("BOOTSTRAP_CANDIDATES_WINDOWS"),
+            list(px.WINDOWS_BOOTSTRAP_CANDIDATES),
+            "the Windows bootstrap candidate order (or its leading args) "
+            "drifted between python_exe.py and python_resolve.rs",
+        )
+
+    def test_posix_bootstrap_candidates_match_in_order(self):
+        self.assertEqual(
+            self._rust_table("BOOTSTRAP_CANDIDATES_POSIX"),
+            list(px.POSIX_BOOTSTRAP_CANDIDATES),
+            "the POSIX bootstrap candidate order drifted between "
+            "python_exe.py and python_resolve.rs",
+        )
+
+    def test_the_floor_and_the_file_names_match(self):
+        src = _rust_source()
+        m = re.search(
+            r"pub const BOOTSTRAP_MIN_VERSION: \(u32, u32\) = \((\d+), (\d+)\);",
+            src,
+        )
+        assert m is not None, "python_resolve.rs no longer declares BOOTSTRAP_MIN_VERSION"
+        self.assertEqual(
+            (int(m.group(1)), int(m.group(2))), px.BOOTSTRAP_MIN_VERSION,
+            "the lowest version a bootstrap interpreter may report drifted",
+        )
+        m = re.search(r"pub const BOOTSTRAP_FILE_SUFFIXES: &\[&str\] = &\[([^\]]*)\];", src)
+        assert m is not None, "python_resolve.rs no longer declares BOOTSTRAP_FILE_SUFFIXES"
+        self.assertEqual(tuple(re.findall(r'"([^"]*)"', m.group(1))), px.BOOTSTRAP_FILE_SUFFIXES)
+
+    def test_the_probe_is_written_once(self):
+        """One probe for every candidate: a second inline copy would be a
+        second place for the Store-stub rule to be forgotten."""
+        src = _rust_source()
+        self.assertEqual(src.count("pub const BOOTSTRAP_PROBE: &str"), 1)
+        probe = re.search(r'pub const BOOTSTRAP_PROBE: &str = "([^"]+)";', src)
+        assert probe is not None, "python_resolve.rs no longer declares BOOTSTRAP_PROBE"
+        self.assertIn("sys.version_info", probe.group(1), "the probe reports the version")
+        self.assertIn("sys.executable", probe.group(1), "the probe names the interpreter it is")
 
 
 if __name__ == "__main__":
