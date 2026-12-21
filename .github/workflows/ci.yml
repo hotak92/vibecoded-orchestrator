@@ -242,6 +242,35 @@ jobs:
       # a runner temp dir so no test reads or writes the runner's own `~/.vct`.
       # Single-threaded like the keychain-safe wrapper (the launcher's
       # keychain-touching tests crashed gnome-keyring under parallel runs).
+      # TEMPORARY DIAGNOSTIC (2026-12-22) — remove before merge. On the macOS
+      # runner 28 `local_models_native` tests never see their fake server come
+      # up (the fixture nulls the child's output). This runs the fixture's
+      # own mechanism — the interpreter installed as `llama-server` — with the
+      # output kept, hard link and symlink alike.
+      - name: Fake-server fixture diagnostic (macOS only; temporary)
+        if: matrix.os == 'macos-latest'
+        working-directory: launcher/src-tauri
+        run: |
+          set -uo pipefail
+          d="$(mktemp -d)"
+          printf 'diag-key\n' > "$d/key"
+          script="$PWD/../../../tests/common/fake_llama_server.py"
+          real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
+          echo "python3 on PATH: $(command -v python3)"; echo "real: $real"; "$real" -VV
+          i=0
+          for kind in hardlink symlink; do
+            for py in "$(command -v python3)" "$real"; do
+              i=$((i+1)); bin="$d/$i"; mkdir -p "$bin"
+              if [ "$kind" = hardlink ]; then ln "$py" "$bin/llama-server"; else ln -s "$py" "$bin/llama-server"; fi
+              "$bin/llama-server" "$script" --host 127.0.0.1 --port 28451 --api-key-file "$d/key" > "$bin/out.txt" 2>&1 &
+              pid=$!
+              sleep 5
+              alive=no; kill -0 "$pid" 2>/dev/null && alive=yes
+              echo "== $kind <- $py : pid=$pid alive=$alive health='$(curl -s -m 2 http://127.0.0.1:28451/health)'"
+              head -12 "$bin/out.txt"
+              kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; sleep 1
+            done
+          done
       - name: cargo test (the affected filters only, not the full suite)
         # The workspace root manifest lives in launcher/src-tauri, like the `rust` job's cwd.
         working-directory: launcher/src-tauri
