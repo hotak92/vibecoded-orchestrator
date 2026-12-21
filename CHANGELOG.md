@@ -27,7 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hub asks every loopback address that host names — so a gateway on `localhost` is restarted on Windows too, and one
   bound to `::1` only is no longer mistaken for a stopped one on `127.0.0.1`. The launcher's gateway port check asks
   the same addresses. The hub reads the native local model server's `/health` the same way, so a closed port is
-  reported as "nothing listens yet" instead of "unreadable".
+  reported as "nothing listens yet" instead of "unreadable". A damaged copy of that host record (a truncated
+  or non-loopback line no daemon could have written) is ignored instead of refusing every gateway start; and an
+  uninstall removes the record with the gateway's other three files.
 - The native local model server now gets its `models.ini`: `launch.json` named the preset, but nothing wrote it. It is
   written beside `launch.json` whenever that is written (install, update, port move) and again by the hub before every
   start, with the model files at their host paths. That write's budget, the budget of the two `launch paths` runs a

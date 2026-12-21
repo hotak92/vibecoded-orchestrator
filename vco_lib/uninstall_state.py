@@ -71,6 +71,7 @@ VCO_OWNED_NAMES = frozenset({
     *VCO_STATE_MARKERS, "hub.bind", "launcher-update-state.json", "launcher_errors.jsonl",
     "services-watcher.jsonl", "services.json", "storage.toml", "model-gateway",
     "model-gateway.pid", "model-gateway.port", "model-gateway.last-port", "keyring.pace",
+    "model-gateway.host",
     "install.py.lock", "install-manifest.json", "update.lock.json", "update.log",
     "summary_backend_breaker.json", "summary-cli-isolation-cache.json", "codegraph-parsers.json",
     "license.key", "rl_archive", "bundled_manifests", "wait_guard",

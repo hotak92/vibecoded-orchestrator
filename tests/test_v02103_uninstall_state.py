@@ -152,6 +152,23 @@ def test_an_explicit_state_dir_with_vco_files_is_accepted(home, tmp_path):
     assert plan.refused is None
 
 
+def test_an_explicit_state_dir_loses_the_gateway_records_and_nothing_of_the_user(home, tmp_path):
+    """A custom state dir is emptied by NAME. The daemon's four records are
+    VCO's (`model-gateway.host` is the one added in v0.2.112); a file the user
+    put beside them is not."""
+    root = _state(tmp_path / "custom-state")
+    records = ("model-gateway.pid", "model-gateway.port", "model-gateway.last-port", "model-gateway.host")
+    for name in records:
+        (root / name).write_text("x")
+    (root / "model-gateway.howto.md").write_text("user")
+    plan = us.build_plan(root=root, home=home, env={"VCT_STATE_DIR": str(root)},
+                         launcher_db=root / "launcher.db")
+    assert plan.refused is None
+    us.execute(plan)
+    assert not any((root / name).exists() for name in records)
+    assert (root / "model-gateway.howto.md").exists()
+
+
 def test_a_refused_dir_still_loses_launcher_db_and_its_siblings_by_name(home, tmp_path):
     """Refusal falls back to the exact names the old step [3] removed —
     launcher.db now WITH its -wal/-shm — and nothing else in the dir."""

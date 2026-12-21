@@ -170,12 +170,22 @@ pub fn env_host() -> Option<String> {
 /// because the daemon's environment need not equal the reader's. Read the
 /// way `resolve_host` reads the variable (trimmed, blank = unset). The
 /// loopback-refusal is the DAEMON's to make: an unpinned or unusable value
-/// only means the caller's probe finds nothing to ask ([`gateway_targets`]).
+/// only means the caller's probe finds nothing to ask ([`gateway_targets`])
+/// — except a recorded one, which is skipped when unusable
+/// ([`resolve_host_with`]).
 pub fn resolve_host() -> String {
     resolve_host_with(recorded_host(), env_host())
 }
 
 /// [`resolve_host`] with both sources injected.
+///
+/// A recorded value that names no address a probe may ask ([`gateway_targets`]
+/// refuses it) is no evidence and is SKIPPED: the daemon refuses to BIND such
+/// a host, so it never wrote that line — the record is damaged. Obeyed, it
+/// answered every port check "not free", refused every start, and left no
+/// daemon able to run and rewrite it. The environment pin gets no such
+/// pardon: it is this process's own configuration, and its refusal is the
+/// caller's to see.
 pub fn resolve_host_with(recorded: Option<String>, env_host: Option<String>) -> String {
     let trim = |value: String| {
         let value = value.trim().to_string();
@@ -183,6 +193,7 @@ pub fn resolve_host_with(recorded: Option<String>, env_host: Option<String>) -> 
     };
     recorded
         .and_then(trim)
+        .filter(|record| gateway_targets(record).is_ok())
         .or(env_host.and_then(trim))
         .unwrap_or_else(|| DEFAULT_HOST.to_string())
 }
@@ -364,6 +375,26 @@ mod tests {
             resolve_host_with(Some("localhost".into()), None),
             "localhost"
         );
+    }
+
+    #[test]
+    fn a_damaged_host_record_names_no_loopback_address_and_is_skipped() {
+        // Literals only: the test must not ask a resolver anything.
+        let lan = "192.0.2.10";
+        for damaged in [lan, "0.0.0.0"] {
+            assert_eq!(
+                resolve_host_with(Some(damaged.into()), None),
+                DEFAULT_HOST,
+                "{damaged}: a record no daemon could have written is no record"
+            );
+            assert_eq!(
+                resolve_host_with(Some(damaged.into()), Some("::1".into())),
+                "::1",
+                "{damaged}: the environment pin is the next evidence"
+            );
+        }
+        // The environment pin is NOT given that pardon.
+        assert_eq!(resolve_host_with(None, Some(lan.into())), lan);
     }
 
     #[test]

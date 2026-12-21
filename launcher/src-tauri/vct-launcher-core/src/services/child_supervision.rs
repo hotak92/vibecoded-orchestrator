@@ -379,6 +379,14 @@ pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
 ///   them. Anywhere else — a required bind that fails (something holds the
 ///   port without accepting), a bind with no authority (macOS/BSD), an
 ///   address that cannot be probed — it stays `Unreadable`.
+///
+/// The one asymmetry with [`occupied_after_connect`] is a decision, kept:
+/// there a refusal is still followed by the binds; here it is final. On
+/// Linux a socket that is bound without listening refuses exactly like a
+/// closed port, so a `/health` read can say `Refused` where the occupied
+/// check proves the port taken. What bounds it: a caller that acts on the
+/// reading goes through the starter's own free check, whose bind half
+/// fails there — one refused attempt, never a second daemon.
 pub fn health_after_connect<T>(
     connect: std::io::Result<T>,
     host: &str,
