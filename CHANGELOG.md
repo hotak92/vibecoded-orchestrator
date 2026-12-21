@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
+- The rule that keeps the agent from overwriting a project's `.env` works again: every project's
+  `.claude/settings.json` denied `Write(./.env)` and `Write(./.env.*)`, which current Claude Code never matches
+  (`/doctor` warned "only Edit(path) rules are"), so the protection was off. Both rules are now shipped as
+  `Edit(./.env)` / `Edit(./.env.*)`. On update, an existing project's two `Write(...)` entries are rewritten in place
+  to the `Edit(...)` ones (dropped when the `Edit(...)` one is already there); the rest of its deny list, including a
+  rule it removed on purpose, is left as it is.
 
 ### Changed
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).

@@ -83,7 +83,61 @@ from vco_lib.parked_hooks import (
     live_hook_registrations,
 )
 
-__all__ = ["merge_hooks_block", "smart_merge_settings", "strip_shipped_hooks"]
+__all__ = ["SUPERSEDED_PERMISSION_RULES", "merge_hooks_block", "smart_merge_settings",
+           "strip_shipped_hooks"]
+
+#: Permission rules VCO once shipped in the settings templates and has
+#: superseded with another spelling of the same rule — ``{as shipped then:
+#: as shipped now}``. The bundle merge is user-wins on a list, so this is the
+#: one place an updated project's ``permissions`` lists pick the new spelling
+#: up (``retired_allow`` below is the drop-only sibling, for retired MCPs).
+#:
+#: ``Write(./.env)`` / ``Write(./.env.*)`` (every release before the fix) are
+#: never matched by Claude Code's file permission checks: only ``Edit(path)``
+#: rules are, and an Edit rule covers every file-editing tool. Its ``/doctor``
+#: says so for each of them ("Write(./.env) is not matched by file permission
+#: checks — only Edit(path) rules are. Use Edit(./.env) instead (Edit rules
+#: cover all file-editing tools)"), and the 2.1.285 build carries the same
+#: normaliser. VCO's minimum supported Claude Code is ``2.1.139``
+#: (``vco_lib.claude_cli.MIN_EXEC_FORM_CLAUDE_CODE_VERSION``); no build that
+#: old was at hand to read, so the old spelling is not kept beside the new
+#: one as a hedge: on a current Claude Code it only raises that warning, and
+#: the Edit rule is the form the official settings reference documents
+#: without a version gate ("Read and Edit deny rules apply to Claude's
+#: built-in file tools").
+#:
+#: Pinned by ``tests/test_settings_deny_env_edit_rule.py``: a key is a rule
+#: the CURRENT templates no longer ship, a value one they do.
+SUPERSEDED_PERMISSION_RULES: dict[str, str] = {
+    "Write(./.env)": "Edit(./.env)",
+    "Write(./.env.*)": "Edit(./.env.*)",
+}
+
+
+def _supersede_permission_rules(user: dict, superseded: dict[str, str]) -> dict:
+    """``user`` with every ``permissions`` list entry whose exact string VCO
+    superseded (:data:`SUPERSEDED_PERMISSION_RULES`) replaced, in place, by
+    the current spelling — or dropped when the list already holds it. An
+    entry that is not byte-identical to a superseded rule is the user's and
+    stays. Returns ``user`` itself when nothing changes."""
+    perms = user.get("permissions")
+    if not isinstance(perms, dict):
+        return user
+    new_perms = dict(perms)
+    for key, entries in perms.items():
+        if not isinstance(entries, list):
+            continue
+        present = {e for e in entries if isinstance(e, str)}
+        out: list = []
+        for entry in entries:
+            current = (superseded.get(entry) if isinstance(entry, str) else None)
+            if current is None:
+                out.append(entry)
+            elif current not in present:
+                out.append(current)
+        if out != entries:
+            new_perms[key] = out
+    return user if new_perms == perms else {**user, "permissions": new_perms}
 
 
 def _entry_cmds(entry: Any) -> list[str]:
@@ -169,6 +223,13 @@ def smart_merge_settings(
     VCO retired what it pointed at. A user's own allow entry is untouched
     unless it is byte-identical to a retired pattern.
 
+    ``SUPERSEDED_PERMISSION_RULES`` (the same authority): a rule VCO shipped
+    in a spelling Claude Code does not match is rewritten to the current
+    spelling before the merge (:func:`_supersede_permission_rules`). Without
+    this a project updated from an older release would keep the dead rule
+    for good — the list is the user's, so the template cannot deliver the
+    corrected one.
+
     ``duplicate_groups`` (v0.2.105): accumulator the hooks merge appends one
     record to per duplicate-group decision it took — folded, redundant, or
     left alone because it holds the user's own command. Threaded through the
@@ -180,6 +241,7 @@ def smart_merge_settings(
             kept = [e for e in perms["allow"] if e not in retired_allow]
             if len(kept) != len(perms["allow"]):
                 user = {**user, "permissions": {**perms, "allow": kept}}
+    user = _supersede_permission_rules(user, SUPERSEDED_PERMISSION_RULES)
     out = dict(user)
     for key, tval in template.items():
         if key not in out:
