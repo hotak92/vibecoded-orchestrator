@@ -21,9 +21,20 @@ struct FakeHost {
     log: PathBuf,
     emits: Vec<String>,
     resolves: usize,
+    /// How many times the supervisor asked for `models.ini` before a spawn.
+    preset_writes: usize,
+    /// When set, `write_preset` fails with this text.
+    preset_error: Option<String>,
 }
 
 impl NativeHost for FakeHost {
+    fn write_preset(&mut self) -> Result<(), String> {
+        if let Some(e) = &self.preset_error {
+            return Err(e.clone());
+        }
+        self.preset_writes += 1;
+        Ok(())
+    }
     fn row(&self) -> Option<ServiceEndpointRow> {
         self.row.clone()
     }
@@ -159,6 +170,8 @@ fn fixture() -> Option<Fixture> {
             log: root.join("logs").join(LOG_BASENAME),
             emits: Vec::new(),
             resolves: 0,
+            preset_writes: 0,
+            preset_error: None,
         },
         _dir: dir,
         root,
@@ -1091,6 +1104,43 @@ fn a_child_crashing_before_an_alive_tick_has_its_log_bounded() {
     );
     assert_eq!(s.tick(&mut f.host), Tick::NotDue);
     assert!(std::fs::metadata(&f.host.log).unwrap().len() <= LOG_CAP_BYTES);
+}
+
+#[cfg(unix)]
+#[test]
+fn every_spawn_writes_the_preset_first() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert_eq!(
+        f.host.preset_writes, 1,
+        "models.ini is written before the first start"
+    );
+    assert!(wait_until(10, || healthy(f.port)));
+    crash(&s, f.port);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(matches!(s.tick(&mut f.host), Tick::Respawned(_)));
+    assert_eq!(f.host.preset_writes, 2, "and again before the respawn");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preset_that_cannot_be_written_starts_nothing() {
+    let Some(mut f) = fixture() else { return };
+    f.host.preset_error = Some("disk full".to_string());
+    let mut s = sup();
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("disk full"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(s.held_pid().is_none());
+    assert!(refused(f.port), "no server without its preset");
+    assert_eq!(f.host.emits.len(), 1, "the refusal is reported");
+    assert!(
+        f.host.emits[0].contains("models.ini"),
+        "{}",
+        f.host.emits[0]
+    );
 }
 
 #[cfg(unix)]

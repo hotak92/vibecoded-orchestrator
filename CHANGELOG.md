@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The native local model server (Windows, macOS) starts again: the hub no longer reads a free port as taken. On
+  Windows a connect to a closed loopback port is refused only after about two seconds, past the hub's probe, and that
+  timeout counted as "occupied" ("Port 11435 answers, but its pid record is not a proven orphan"), so the server never
+  came up. A timed-out connect is now decided by a bind attempt; the launcher's gateway port check uses the same probe.
+- The native local model server now gets its `models.ini`: `launch.json` named the preset, but nothing wrote it. It is
+  written beside `launch.json` whenever that is written (install, update, port move) and again by the hub before every
+  start, with the model files at their host paths.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

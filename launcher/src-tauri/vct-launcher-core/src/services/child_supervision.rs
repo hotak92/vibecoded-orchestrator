@@ -364,16 +364,48 @@ fn parse_status_line(head: &[u8]) -> Option<u16> {
     parts.next()?.parse::<u16>().ok()
 }
 
-/// Is anything accepting connections on `127.0.0.1:<port>`? A refused connect
-/// is `false`; anything else (accepted, or a timeout that cannot rule a
-/// listener out) is `true` — the conservative answer for "may I start a server
-/// on this port".
+/// Can a listener BIND `127.0.0.1:<port>` right now?
+///
+/// The question that predicts whether a server about to be spawned comes up,
+/// and the only one that sees a port held by something that is listening but
+/// not accepting. The listener is dropped immediately, so this leaves nothing
+/// behind. The ONE home of this probe: the launcher's model-gateway port check
+/// and [`port_occupied`] (the hub's native local model server) both call it.
+pub fn port_binds(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// Is anything accepting connections on `127.0.0.1:<port>`?
+///
+/// * an accepted connect is `true`;
+/// * a REFUSED connect is `false` — authoritatively nothing listening;
+/// * any other outcome (a timeout above all) cannot rule a listener out by
+///   itself, so the bind probe decides: a port that still binds is free
+///   (`false`), one that does not is held (`true`).
+///
+/// Why the bind and not a longer timeout: on Windows a connect to a CLOSED
+/// loopback port is refused only after the stack's SYN retries, about two
+/// seconds (measured 2049 ms), longer than the supervisor's probe budget. The
+/// old rule read that timeout as "occupied", so a free port could never be
+/// started on and the native local model server never came up. A bind answers
+/// at once on every OS and cannot be outlasted by a slow refusal.
 pub fn port_occupied(port: u16, timeout: Duration) -> bool {
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => true,
-        Err(e) => e.kind() != std::io::ErrorKind::ConnectionRefused,
+    let connect = TcpStream::connect_timeout(&addr, timeout).map(drop);
+    occupied_after_connect(connect, || port_binds(port))
+}
+
+/// The decision of [`port_occupied`], with the connect outcome and the bind
+/// probe injected so every branch is unit-testable without a slow-refusing OS.
+pub(crate) fn occupied_after_connect(
+    connect: std::io::Result<()>,
+    binds: impl FnOnce() -> bool,
+) -> bool {
+    match connect {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => false,
+        Err(_) => !binds(),
     }
 }
 
@@ -803,6 +835,49 @@ mod tests {
             HealthReading::Refused
         );
         assert!(!port_occupied(port, Duration::from_millis(500)));
+    }
+
+    fn timed_out() -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
+    }
+
+    #[test]
+    fn a_connect_timeout_on_a_port_that_still_binds_is_free() {
+        // Windows refuses a closed loopback port only after ~2 s, past the
+        // probe budget: the timeout alone must not mark the port occupied.
+        assert!(!occupied_after_connect(timed_out(), || true));
+    }
+
+    #[test]
+    fn a_connect_timeout_on_a_port_that_does_not_bind_is_occupied() {
+        assert!(occupied_after_connect(timed_out(), || false));
+    }
+
+    #[test]
+    fn an_accepted_or_refused_connect_never_asks_the_bind_probe() {
+        let never = || -> bool { panic!("the bind probe must not run") };
+        assert!(occupied_after_connect(Ok(()), never));
+        let refused = Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
+        assert!(!occupied_after_connect(refused, never));
+    }
+
+    #[test]
+    fn a_live_listener_is_occupied_and_does_not_bind() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(!port_binds(port));
+        assert!(port_occupied(port, Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn a_closed_port_is_free_even_when_the_refusal_is_slower_than_the_probe() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        // 1 ms: shorter than any OS's refusal, so on Windows this exercises
+        // the timeout branch the old rule read as "occupied".
+        assert!(!port_occupied(port, Duration::from_millis(1)));
     }
 
     #[test]

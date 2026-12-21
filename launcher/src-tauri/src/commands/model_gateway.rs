@@ -950,15 +950,11 @@ pub(crate) fn port_answers(port: u16) -> bool {
     }
 }
 
-/// Can a listener BIND this loopback port right now?
-///
-/// The question that predicts whether the daemon we are about to spawn comes
-/// up, and the only one that sees a port held by something that is listening
-/// but not accepting. The listener is dropped immediately, so this leaves
-/// nothing behind.
-pub(crate) fn port_binds(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
+/// Can a listener BIND this loopback port right now? The shared probe in
+/// `vct_launcher_core::services::child_supervision` — the hub's native local
+/// model server asks the same question through `port_occupied`, so the two
+/// availability rules cannot drift apart.
+pub(crate) use vct_launcher_core::services::child_supervision::port_binds;
 
 /// Is this loopback port free for a gateway to bind? The composition, with
 /// both probes injected so the ORDER and the short-circuit are unit-testable

@@ -45,12 +45,33 @@ static KEY_PATH: Mutex<Option<Resolved>> = Mutex::new(None);
 /// Rust bridge to the Python path rules of the local model server (the hub's
 /// native supervisor parses the same reply).
 pub fn launch_paths_reply() -> Result<String, String> {
+    run_launch_cli("paths")
+}
+
+/// `python -m vco_lib.local_model_server.launch preset --json`: write the
+/// native server's `models.ini` beside `launch.json`. The hub's native
+/// supervisor runs it before every spawn (the preset is rendered by Python,
+/// the one home of the router's model table).
+pub fn write_native_preset() -> Result<(), String> {
+    let stdout = run_launch_cli("preset")?;
+    let v: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|e| format!("launch preset: not JSON ({e}): {}", stdout.trim()))?;
+    if v.get("ok").and_then(|o| o.as_bool()) != Some(true) {
+        return Err(format!("launch preset: not ok: {}", stdout.trim()));
+    }
+    Ok(())
+}
+
+/// `python -m vco_lib.local_model_server.launch <command> --json`, run from
+/// the orchestrator clone; its stdout. The ONE place this crate starts that
+/// module, for every subcommand.
+fn run_launch_cli(command: &str) -> Result<String, String> {
     let root = crate::orchestrator_manifest::orchestrator_install_root()
         .ok_or("cannot locate the orchestrator clone from the running binary")?;
     let python = crate::python_resolve::resolve_python_for_vco_lib()
         .ok_or("no Python interpreter for vco_lib (a broken install)")?;
     let mut cmd = Command::new(&python).silent();
-    cmd.args(["-m", "vco_lib.local_model_server.launch", "paths", "--json"])
+    cmd.args(["-m", "vco_lib.local_model_server.launch", command, "--json"])
         .current_dir(&root);
     let out = crate::process::output_bounded(&mut cmd, None, RESOLVE_TIMEOUT).map_err(|e| {
         format!(
@@ -60,8 +81,9 @@ pub fn launch_paths_reply() -> Result<String, String> {
     })?;
     if !out.status.success() {
         return Err(format!(
-            "vco_lib.local_model_server.launch paths exited {}: {}",
+            "vco_lib.local_model_server.launch {command} exited {}: {} {}",
             out.status,
+            String::from_utf8_lossy(&out.stdout).trim(),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }

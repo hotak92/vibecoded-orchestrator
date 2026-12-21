@@ -540,6 +540,11 @@ pub trait NativeHost {
     /// Set or clear the shared deliberate-stop marker for a user action.
     fn set_paused(&mut self, paused: bool) -> Result<(), String>;
     fn paths(&mut self) -> Result<NativePaths, String>;
+    /// Write the router preset (`models.ini`) the descriptor's
+    /// `--models-preset` names, from the current model registry. Called before
+    /// EVERY spawn (first start and respawn): the models the server serves
+    /// change as they are provisioned, and a start without the file fails.
+    fn write_preset(&mut self) -> Result<(), String>;
     fn log_path(&self) -> PathBuf;
     /// Write the [`DEFERRAL_ID`] row.
     fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String>;
@@ -893,6 +898,16 @@ impl NativeSupervisor {
                 }
             }
         }
+        if let Err(e) = host.write_preset() {
+            self.note(&format!(
+                "not started: models.ini could not be written: {e}"
+            ));
+            self.report_unsupervised(
+                host,
+                format!("The native server's models.ini could not be written: {e}"),
+            );
+            return Tick::Refused(e);
+        }
         let log = host.log_path();
         match spawn_launch(&launch, &log) {
             Ok(child) => {
@@ -1022,6 +1037,8 @@ impl NativeSupervisor {
                     "port {port} answers for a process this hub does not hold; adopting nothing"
                 ));
             }
+            host.write_preset()
+                .map_err(|e| format!("models.ini could not be written: {e}"))?;
             let child = spawn_launch(&launch, &log)?;
             started = Some((launch, paths));
             Ok(child)
@@ -1321,6 +1338,10 @@ impl NativeHost for HubHost {
                 Err(e)
             }
         }
+    }
+
+    fn write_preset(&mut self) -> Result<(), String> {
+        vct_launcher_core::services::local_models_key::write_native_preset()
     }
 
     fn log_path(&self) -> PathBuf {
