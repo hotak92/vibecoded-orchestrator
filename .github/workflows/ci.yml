@@ -243,6 +243,8 @@ jobs:
       # Single-threaded like the keychain-safe wrapper (the launcher's
       # keychain-touching tests crashed gnome-keyring under parallel runs).
       - name: cargo test (the affected filters only, not the full suite)
+        # The workspace root manifest lives in launcher/src-tauri, like the `rust` job's cwd.
+        working-directory: launcher/src-tauri
         env:
           VCT_STATE_DIR: ${{ runner.temp }}/vct-state
         run: |
