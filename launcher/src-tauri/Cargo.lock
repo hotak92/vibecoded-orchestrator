@@ -5596,6 +5596,7 @@ dependencies = [
  "chrono",
  "directories",
  "dunce",
+ "embed-resource",
  "futures",
  "gethostname",
  "globset",

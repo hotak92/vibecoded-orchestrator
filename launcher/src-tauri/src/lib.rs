@@ -8,6 +8,20 @@
 // depend on Tauri runtime types (`AppHandle`, `Manager`, `State`,
 // `Window`, `Emitter`) or on this crate's `commands::` Tauri-command
 // surface.
+
+// v0.2.112: on Windows this library's unit-test harness is the one executable of the package that
+// gets no application manifest. `tauri_build` links the manifest into the release binary with
+// `cargo:rustc-link-arg-bins` (binaries only), and cargo routes no build-script directive to a
+// lib's unit-test harness alone (`build.rs` says why a plain `cargo:rustc-link-lib` is not an
+// option: it would put a second manifest into the release binary). Without a manifest the harness
+// loads Common-Controls 5.82 and exits 0xC0000139 before its first test, because
+// `TaskDialogIndirect` does not exist there. So the harness asks for the manifest itself: compiled
+// only under `cfg(test)`, this block adds the manifest-only resource `build.rs` compiles to the
+// harness's link line and to nothing else. The name is the `.rc` stem (`TEST_MANIFEST_RC` in
+// `build.rs`): embed-resource names the compiled file `<name>.lib` (MSVC) / `lib<name>.a` (GNU).
+#[cfg(all(test, windows))]
+#[link(name = "vct_launcher_temp_test_manifest", kind = "static")]
+extern "C" {}
 mod commands;
 mod hub_launcher;
 mod hub_status;
