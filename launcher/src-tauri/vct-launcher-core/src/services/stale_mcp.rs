@@ -650,8 +650,11 @@ mod tests {
         );
     }
 
-    /// A backslash is a filename byte on POSIX: it neither selects `\` as the
-    /// separator nor disappears from the suffix.
+    /// A backslash is a filename byte in a POSIX-shaped value, on EVERY host:
+    /// it neither selects `\` as the separator nor disappears from the
+    /// suffix. The first assertion is the Windows regression of F1e — natively
+    /// on Windows the suffix came back as `claude_mcp_servers/x/y/server.py`,
+    /// because the "spelled" form went through the host's `Path` parsing.
     #[test]
     fn splice_keeps_a_posix_backslash_literal() {
         assert_eq!(
@@ -662,10 +665,44 @@ mod tests {
             ),
             Some("/d/new/claude_mcp_servers/x\\y/server.py".to_string())
         );
-        // A sibling whose NAME carries one is not under the stale root.
+        // A sibling whose NAME carries one is not under the stale root, with
+        // a trailing separator on the root too.
         assert_eq!(
             splice_stale_root("/d/old\\tools/other.py", "/d/old", "/d/new"),
             None
+        );
+        assert_eq!(
+            splice_stale_root("/d/old\\tools/other.py", "/d/old/", "/d/new"),
+            None
+        );
+        // A root whose own name ends in one is that directory only: the next
+        // component follows a `/`, the backslash stays part of the name.
+        assert_eq!(
+            splice_stale_root("/d/old\\/.venv/bin/python", "/d/old\\", "/d/new"),
+            Some("/d/new/.venv/bin/python".to_string())
+        );
+        assert_eq!(
+            splice_stale_root("/d/old/.venv/bin/python", "/d/old\\", "/d/new"),
+            None
+        );
+        assert_eq!(
+            splice_stale_root("/d/old\\.venv/bin/python", "/d/old\\", "/d/new"),
+            None
+        );
+        // A parent carrying one is a folder of the stale root: its child moves.
+        assert_eq!(
+            splice_stale_root("/d/old/p\\q/child.py", "/d/old/p\\q", "/d/new"),
+            Some("/d/new/child.py".to_string())
+        );
+        // `..` is lexical next to a backslash: it climbs out of the sibling
+        // above, and only of the folder inside the root.
+        assert_eq!(
+            splice_stale_root("/d/old\\tools/../x.py", "/d/old", "/d/new"),
+            None
+        );
+        assert_eq!(
+            splice_stale_root("/d/old/a\\b/../c.py", "/d/old", "/d/new"),
+            Some("/d/new/c.py".to_string())
         );
     }
 

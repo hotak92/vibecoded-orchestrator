@@ -2079,12 +2079,13 @@ mod tests {
     }
 
     /// ONE entry naming the same old install two ways — the command through a
-    /// symlink alias, an argument directly — moves whole. Every field under
-    /// the old root takes the current install root and no old-root spelling
-    /// survives in either spelling; the entry used to be left half-rewritten
-    /// (`<current>/.venv/bin/python /old-real/.../server.py`) and still
-    /// reported "rewritten". If the rewrite cannot move the entry, it is
-    /// left untouched and reported — never partial AND "rewritten".
+    /// symlink alias, an argument directly — moves whole, and this test pins
+    /// the MOVE: the entry is reported rewritten with no error, every field
+    /// under the old root takes the current install root, and no old-root
+    /// spelling survives in either spelling. The entry used to be left
+    /// half-rewritten (`<current>/.venv/bin/python /old-real/.../server.py`)
+    /// and still reported "rewritten". (A refusal is the other test's
+    /// business: `gui_rewrite_refuses_whole_entry_when_an_inside_field_cannot_be_spliced`.)
     #[cfg(unix)]
     #[test]
     fn stale_mcp_entry_clone_identity_gui_rewrite_moves_alias_and_direct_fields_together() {
@@ -2108,6 +2109,9 @@ mod tests {
         }))
         .unwrap();
         std::fs::write(&target, &body).unwrap();
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("old-real"));
 
         let install_root = install_root.to_string_lossy().into_owned();
         let stale = detect_stale_mcp_entries(&install_root, &target);
@@ -2118,32 +2122,33 @@ mod tests {
             &target,
         )
         .unwrap();
-        if report.rewritten.iter().any(|name| name == "custom-mcp") {
-            assert!(report.errors.is_empty(), "{:?}", report.errors);
-            let data: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
-            let entry = &data["mcpServers"]["custom-mcp"];
-            assert_eq!(entry["command"], format!("{install_root}/.venv/bin/python"));
-            assert_eq!(
-                entry["args"][0],
-                format!("{install_root}/claude_mcp_servers/custom_mcp/server.py")
+        // MOVED and reported as moved — never refused, never merely "safe".
+        assert_eq!(
+            report.rewritten,
+            vec!["custom-mcp".to_string()],
+            "errors: {:?}",
+            report.errors
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        let entry = &data["mcpServers"]["custom-mcp"];
+        assert_eq!(entry["command"], format!("{install_root}/.venv/bin/python"));
+        assert_eq!(
+            entry["args"][0],
+            format!("{install_root}/claude_mcp_servers/custom_mcp/server.py")
+        );
+        assert_eq!(entry["args"][1], "-m");
+        assert_eq!(
+            entry["args"][2],
+            format!("{install_root}/plugins/custom/plugin.py")
+        );
+        let written = std::fs::read_to_string(&target).unwrap();
+        for old_spelling in ["old-real", "old-alias"] {
+            assert!(
+                !written.contains(old_spelling),
+                "old-root spelling `{old_spelling}` survived: {written}"
             );
-            assert_eq!(entry["args"][1], "-m");
-            assert_eq!(
-                entry["args"][2],
-                format!("{install_root}/plugins/custom/plugin.py")
-            );
-            let written = std::fs::read_to_string(&target).unwrap();
-            for old_spelling in ["old-real", "old-alias"] {
-                assert!(
-                    !written.contains(old_spelling),
-                    "old-root spelling `{old_spelling}` survived: {written}"
-                );
-            }
-        } else {
-            // LEAVE-ALONE: not moved, so byte-identical and reported.
-            assert_eq!(std::fs::read(&target).unwrap(), body);
-            assert!(!report.errors.is_empty(), "{:?}", report.errors);
         }
     }
 

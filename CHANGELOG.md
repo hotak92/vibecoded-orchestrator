@@ -17,8 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
   `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). Ownership resolves the
   parent even when the tail is missing, so `..` and symlink escapes stay outside; Windows-shaped paths are lexical and never
-  resolved against the host's working directory. A backslash is a separator only in Windows-shaped paths: on Linux and macOS
-  it is an ordinary filename character, so a sibling folder whose name contains one (`<install>\tools` beside `<install>`)
+  resolved against the host's working directory. A backslash is a separator only in Windows-shaped paths: in a POSIX-shaped
+  path it is an ordinary filename character, whichever system the launcher runs on (the launcher splits such a path at `/`
+  only; on Windows it used to take the byte for a separator, treat that sibling as the install and rewrite such an argument
+  with `/` in its place), so a sibling folder whose name contains one (`<install>\tools` beside `<install>`)
   is not the install, and its own MCP entries are no longer removed by the update or by uninstall. A symlink whose target
   is missing is followed through its target text, so it cannot pass for a folder inside the install (the command line and
   the launcher now agree on it). The self-update guard separately follows the whole executable path, so an

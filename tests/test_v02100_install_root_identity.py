@@ -293,6 +293,24 @@ def test_posix_backslash_is_a_filename_byte_not_a_separator(tmp_path):
     assert not sits(str(backslash_root), str(tmp_path / "other-vco" / ".venv" / "x"))
     assert not sits(str(tmp_path / "other-vco"), str(backslash_root / ".venv" / "x"))
 
+    # String rows shared with ``install_root.rs::posix_backslash_is_a_filename_byte_on_every_host``
+    # (lexical on both sides, no disk). The Rust side answers them by splitting at ``/`` ONLY, on
+    # every host — its host ``Path`` parsing used to split at ``\`` on Windows. This mirror needs
+    # the POSIX ``os.path`` and is skipped on Windows with the rest of the test.
+    assert not sits("/d/old", "/d/old\\tools/other.py")
+    assert sits("/d/old", "/d/old/a\\b/.venv/bin/python")
+    assert sits("/d/old\\", "/d/old\\/.venv/bin/python")
+    assert not sits("/d/old\\", "/d/old/.venv/bin/python")
+    assert not sits("/d/old", "/d/old\\.venv/bin/python")
+    assert not sits("/d/old\\", "/d/old\\.venv/bin/python")
+    assert sits("/d/old", "/d/old/p\\q/.venv/bin/python")
+    assert not sits("/d/old", "/d/old\\tools/../x/python")
+    assert sits("/d/old", "/d/old/a\\b/../c/python")
+    assert not sits("/d/old/", "/d/old\\tools/other.py")
+    assert sits("/d/old/", "/d/old/a\\b/.venv/bin/python")
+    assert not sits("/d/old", "/d/old\\tools/")
+    assert sits("/d/old", "/d/old/a\\b/")
+
     # Windows-shaped values keep folding, case-folding and the verbatim strip.
     assert sits(r"C:\old", r"C:\old\.venv\Scripts\python.exe")
     assert sits(r"c:\OLD", r"C:/old/.venv/Scripts/python.exe")

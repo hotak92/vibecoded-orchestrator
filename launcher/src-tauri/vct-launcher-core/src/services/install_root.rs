@@ -52,7 +52,8 @@
 //! boot path cannot shell out to `python -m vco_lib` (no venv is guaranteed
 //! at launcher boot), which is why this is not rule A.
 
-use std::path::{Component, Path, PathBuf};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 /// `app_state` key holding the cached install root. The launcher's
@@ -258,102 +259,103 @@ fn windows_ownership_forms(value: &str) -> (String, String) {
     (key, spelled)
 }
 
-fn lexical_host_path(path: &Path) -> PathBuf {
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::RootDir | Component::Prefix(_) => resolved.push(component.as_os_str()),
-            Component::Normal(part) => resolved.push(part),
-        }
-    }
-    resolved
-}
-
-/// Symlink hops [`non_strict_realpath`] follows through link text before it
+/// Symlink hops [`posix_realpath`] follows through link text before it
 /// answers lexically (the budget `canonicalize` keeps too).
 const MAX_LINK_HOPS: usize = 40;
 
-/// Resolve the deepest existing ancestor, then append the missing tail with
-/// `.`/`..` applied lexically to that canonical base. Unlike `canonicalize`,
-/// this also answers for a missing tail; unlike a raw fallback, a symlink or
-/// `..` before that tail still takes effect.
-///
-/// A symlink whose target is missing is the one shape `canonicalize` rejects
-/// without the path being simply absent: the ancestor walk would step over
-/// it and answer lexically INSIDE the directory that carries the link. So it
-/// is followed through its link text and resolved again, which is what
-/// Python's non-strict `realpath` does (MUST MATCH
-/// `orchestrator_identity.py::_nonstrict_realpath`). A link whose text cannot
-/// be read, or a loop longer than [`MAX_LINK_HOPS`], keeps the lexical answer
-/// of the path reached so far — again as Python does.
-fn non_strict_realpath(path: &Path) -> PathBuf {
-    let mut pending = path.to_path_buf();
-    for _ in 0..MAX_LINK_HOPS {
-        let Some(link) = pending
-            .ancestors()
-            .find(|ancestor| is_unresolved_symlink(ancestor))
-        else {
-            break;
-        };
-        let Ok(target) = std::fs::read_link(&link) else {
-            break;
-        };
-        let mut next = if target.is_absolute() {
-            target
-        } else {
-            link.parent()
-                .map(|parent| parent.join(&target))
-                .unwrap_or(target)
-        };
-        if let Ok(rest) = pending.strip_prefix(&link) {
-            next.push(rest);
-        }
-        pending = next;
-    }
-    deepest_existing(&pending)
+/// The components of a POSIX-shaped path TEXT: `/` is the ONLY separator and
+/// `\` an ordinary character, on every host. Empty components and `.` are
+/// dropped; `..` is kept for the caller to apply.
+fn posix_split(value: &str) -> VecDeque<String> {
+    value
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(String::from)
+        .collect()
 }
 
-/// A symlink `canonicalize` cannot resolve (its target is missing, or itself
-/// unresolvable). Never true for a path that is merely absent or unreadable.
-fn is_unresolved_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|meta| meta.file_type().is_symlink())
+/// The resolved components joined back into a path text: from the root for a
+/// rooted value, bare otherwise.
+fn posix_join(rooted: bool, kept: &[String]) -> String {
+    if rooted {
+        format!("/{}", kept.join("/"))
+    } else {
+        kept.join("/")
+    }
+}
+
+/// A POSIX-shaped path looked up on the host. A path carrying `\` cannot
+/// exist on Windows (the byte is reserved there), so on that host it has
+/// nothing to resolve and is lexical by construction.
+fn posix_host_path(value: &str) -> Option<&Path> {
+    if cfg!(windows) && value.contains('\\') {
+        None
+    } else {
+        Some(Path::new(value))
+    }
+}
+
+fn posix_is_dir(value: &str) -> bool {
+    posix_host_path(value)
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.is_dir())
         .unwrap_or(false)
-        && std::fs::canonicalize(path).is_err()
 }
 
-fn deepest_existing(path: &Path) -> PathBuf {
-    for ancestor in path.ancestors() {
-        if let Ok(base) = std::fs::canonicalize(ancestor) {
-            let mut resolved = base;
-            if let Ok(rest) = path.strip_prefix(ancestor) {
-                for component in rest.components() {
-                    match component {
-                        Component::CurDir => {}
-                        Component::ParentDir => {
-                            resolved.pop();
-                        }
-                        Component::RootDir | Component::Prefix(_) => {
-                            resolved.push(component.as_os_str())
-                        }
-                        Component::Normal(part) => resolved.push(part),
-                    }
+/// A NON-STRICT realpath for a POSIX-shaped value, by POSIX rules on EVERY
+/// host. It never goes through Rust's host `Path` parsing, which splits at
+/// `\` on Windows and turned a POSIX filename byte into a separator there.
+/// Each component is resolved in turn: a symlink is replaced by its link text
+/// (an absolute target from the root, a relative one from the link's folder)
+/// whether or not the target exists, which is what Python's non-strict
+/// `realpath` does (MUST MATCH `orchestrator_identity.py::_nonstrict_realpath`
+/// on POSIX). A component that is not a readable link — absent, unreadable,
+/// past the hop budget — stays as spelled, and `..` pops what precedes it.
+/// A relative value is folded lexically only: nothing on disk is consulted.
+fn posix_realpath(value: &str) -> String {
+    let rooted = value.starts_with('/');
+    let mut rest = posix_split(value);
+    let mut kept: Vec<String> = Vec::new();
+    let mut hops = 0;
+    while let Some(component) = rest.pop_front() {
+        if component == ".." {
+            kept.pop();
+            continue;
+        }
+        let mut candidate = posix_join(rooted, &kept);
+        if rooted || !kept.is_empty() {
+            candidate.push('/');
+        }
+        candidate.push_str(&component);
+        let link = if rooted && hops < MAX_LINK_HOPS {
+            posix_host_path(&candidate)
+                .and_then(|path| std::fs::read_link(path).ok())
+                .map(|target| target.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        match link {
+            // On Windows a link may name its target in the host's own syntax;
+            // that text is not a POSIX path, so the link is not followed.
+            Some(target) if !(cfg!(windows) && windows_shaped(&target)) => {
+                hops += 1;
+                if target.starts_with('/') {
+                    kept.clear();
                 }
+                let mut next = posix_split(&target);
+                next.extend(rest);
+                rest = next;
             }
-            return resolved;
+            _ => kept.push(component),
         }
     }
-    lexical_host_path(path)
+    posix_join(rooted, &kept)
 }
 
 /// A POSIX value's ownership pair: nothing is folded, so the spelled form IS
 /// the key (verbatim prefix stripped, trailing separators dropped).
-fn posix_forms(resolved: &Path) -> (String, String) {
-    let key = containment_key(&resolved.to_string_lossy());
+fn posix_forms(resolved: &str) -> (String, String) {
+    let key = containment_key(resolved);
     (key.clone(), key)
 }
 
@@ -361,8 +363,8 @@ fn posix_forms(resolved: &Path) -> (String, String) {
 /// answer compares ([`path_sits_inside`]) and, in lockstep (same byte length,
 /// same component boundaries), the same resolved form keeping every
 /// component's spelling. A Windows-shaped root takes the lexical pair on any
-/// host; a POSIX root is resolved whole. Only the rewrite splice
-/// (`stale_mcp.rs::splice_stale_root`) reads the pair.
+/// host; a POSIX root is resolved whole, by POSIX rules on every host. Only
+/// the rewrite splice (`stale_mcp.rs::splice_stale_root`) reads the pair.
 pub(crate) fn ownership_root_forms(root: &Path) -> (String, String) {
     let raw = root.to_string_lossy();
     if raw.is_empty() {
@@ -371,7 +373,7 @@ pub(crate) fn ownership_root_forms(root: &Path) -> (String, String) {
     if windows_shaped(&raw) {
         windows_ownership_forms(&raw)
     } else {
-        posix_forms(&non_strict_realpath(root))
+        posix_forms(&posix_realpath(&raw))
     }
 }
 
@@ -388,34 +390,37 @@ pub(crate) fn ownership_candidate_forms(candidate: &Path) -> (String, String) {
     if windows_shaped(&raw) {
         return windows_ownership_forms(&raw);
     }
-    posix_forms(&resolved_candidate(candidate, &raw))
+    posix_forms(&resolved_candidate(&raw))
 }
 
 /// The form a POSIX candidate is judged by (MUST MATCH
 /// `orchestrator_identity.py::_ownership_candidate_key`).
-fn resolved_candidate(candidate: &Path, raw: &str) -> PathBuf {
+fn resolved_candidate(raw: &str) -> String {
     // A raw candidate that ends in `/` names its last component as a
     // directory (an empty leaf in Python's `os.path.split`): it is resolved
     // whole, so a DANGLING symlink there is followed through its link text
     // and cannot pass for a folder inside the root. The separators are
-    // dropped first because a trailing one makes the host follow the link
-    // in `symlink_metadata` too, which would hide it from the resolver.
+    // dropped first: with one left on, the host would follow the link in
+    // `read_link`'s lookup too, which would hide it from the resolver.
     if raw.ends_with('/') {
         let trimmed = raw.trim_end_matches('/');
-        return non_strict_realpath(if trimmed.is_empty() {
-            Path::new("/")
-        } else {
-            Path::new(trimmed)
-        });
+        return posix_realpath(if trimmed.is_empty() { "/" } else { trimmed });
     }
     // Existing directories (including an alias OF the root) resolve whole;
     // file leaves stay as spelled so a venv interpreter is not followed out.
-    if candidate.is_dir() {
-        return non_strict_realpath(candidate);
+    if posix_is_dir(raw) {
+        return posix_realpath(raw);
     }
-    match (candidate.parent(), candidate.file_name()) {
-        (Some(parent), Some(leaf)) => non_strict_realpath(parent).join(leaf),
-        _ => non_strict_realpath(candidate),
+    match raw.rsplit_once('/') {
+        Some((parent, leaf)) if !leaf.is_empty() => {
+            let mut resolved = posix_realpath(if parent.is_empty() { "/" } else { parent });
+            if !resolved.ends_with('/') {
+                resolved.push('/');
+            }
+            resolved.push_str(leaf);
+            resolved
+        }
+        _ => posix_realpath(raw),
     }
 }
 
@@ -432,7 +437,8 @@ fn ownership_candidate_key(candidate: &Path) -> String {
 /// The root resolves whole. A file candidate's parent gets a NON-STRICT
 /// realpath and its leaf stays as spelled, with no raw fallback. Windows-
 /// shaped paths collapse `.`/`..` and ASCII-case-fold purely lexically, and
-/// on POSIX a backslash is a filename byte, never a separator. This
+/// on every host a backslash in a POSIX-shaped value is a filename byte,
+/// never a separator. This
 /// deliberately does NOT answer the self-update guard's FILE-IDENTITY
 /// question ([`exe_is_inside`]). MUST MATCH
 /// `orchestrator_identity.py::path_sits_inside_install_root`.
@@ -970,6 +976,38 @@ mod tests {
             &backslash_root,
             &plain.join("launcher/dist/app")
         ));
+    }
+
+    /// The POSIX backslash rule holds on EVERY host, by construction: a
+    /// POSIX-shaped value is split at `/` only, never through the host's
+    /// `Path` parsing (which splits at `\` on Windows and read the byte as a
+    /// separator there, so the sibling below came out INSIDE on that host).
+    /// String-only, so it runs on Windows too. MUST MATCH the POSIX rows of
+    /// `test_posix_backslash_is_a_filename_byte_not_a_separator`.
+    #[test]
+    fn posix_backslash_is_a_filename_byte_on_every_host() {
+        let sits =
+            |root: &str, candidate: &str| path_sits_inside(Path::new(root), Path::new(candidate));
+        // ACT: the sibling whose NAME carries one is outside; its inside twin
+        // (the byte in a folder INSIDE the install) is inside.
+        assert!(!sits("/d/old", "/d/old\\tools/other.py"));
+        assert!(sits("/d/old", "/d/old/a\\b/.venv/bin/python"));
+        // A root whose own name ends in one is that directory only (the next
+        // component follows a `/`, the backslash stays part of the name).
+        assert!(sits("/d/old\\", "/d/old\\/.venv/bin/python"));
+        assert!(!sits("/d/old\\", "/d/old/.venv/bin/python"));
+        assert!(!sits("/d/old", "/d/old\\.venv/bin/python"));
+        assert!(!sits("/d/old\\", "/d/old\\.venv/bin/python"));
+        // A parent carrying one is a folder of the install, no boundary.
+        assert!(sits("/d/old", "/d/old/p\\q/.venv/bin/python"));
+        // `..` is lexical: the byte opens no extra level to climb out of.
+        assert!(!sits("/d/old", "/d/old\\tools/../x/python"));
+        assert!(sits("/d/old", "/d/old/a\\b/../c/python"));
+        // A trailing separator on either side changes nothing.
+        assert!(!sits("/d/old/", "/d/old\\tools/other.py"));
+        assert!(sits("/d/old/", "/d/old/a\\b/.venv/bin/python"));
+        assert!(!sits("/d/old", "/d/old\\tools/"));
+        assert!(sits("/d/old", "/d/old/a\\b/"));
     }
 
     /// A symlink whose target is missing is followed through its link text:
