@@ -25,6 +25,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::process::CommandExt as _;
+use crate::services::native_lifecycle_timing::PRESET_WRITE_BUDGET;
 
 /// What a missing key tells the user to run.
 pub const REMEDY: &str = "python install.py --update";
@@ -32,6 +33,79 @@ pub const REMEDY: &str = "python install.py --update";
 /// retried — a probe loop must not start an interpreter every few seconds.
 pub const RESOLVE_RETRY: Duration = Duration::from_secs(600);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where `python -m vco_lib.local_model_server.launch` runs: the orchestrator
+/// clone (its cwd — `vco_lib` resolves from there) and its interpreter.
+#[derive(Debug, Clone)]
+pub struct LaunchCli {
+    root: PathBuf,
+    python: PathBuf,
+}
+
+impl LaunchCli {
+    /// An explicit clone and interpreter (tests drive the real bridge
+    /// against a fixture).
+    pub fn new(root: impl Into<PathBuf>, python: impl Into<PathBuf>) -> Self {
+        LaunchCli {
+            root: root.into(),
+            python: python.into(),
+        }
+    }
+
+    /// The running binary's clone and its vco interpreter.
+    pub fn resolve() -> Result<Self, String> {
+        let root = crate::orchestrator_manifest::orchestrator_install_root()
+            .ok_or("cannot locate the orchestrator clone from the running binary")?;
+        let python = crate::python_resolve::resolve_python_for_vco_lib()
+            .ok_or("no Python interpreter for vco_lib (a broken install)")?;
+        Ok(LaunchCli { root, python })
+    }
+
+    /// Run one `-m vco_lib.local_model_server.launch <subcommand> --json`
+    /// argv here, bounded by `limit`; its stdout. `argv` is a LITERAL at
+    /// every call site (the subcommand is not a variable): the argv-contract
+    /// test (`tests/test_v0297_vco_lib_argv_contract.py`) reads those
+    /// literals and parses them with the module's own parser, which takes
+    /// only `paths` and `preset`.
+    fn run(&self, argv: [&str; 4], limit: Duration) -> Result<String, String> {
+        let mut cmd = Command::new(&self.python).silent();
+        cmd.args(argv).current_dir(&self.root);
+        let out = crate::process::output_bounded(&mut cmd, None, limit)
+            .map_err(|e| format!("{} {}: {e}", self.python.display(), argv.join(" ")))?;
+        if !out.status.success() {
+            return Err(format!(
+                "vco_lib.local_model_server.launch {} exited {}: {} {}",
+                argv[2],
+                out.status,
+                String::from_utf8_lossy(&out.stdout).trim(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// [`launch_paths_reply`] here.
+    pub fn paths_reply(&self) -> Result<String, String> {
+        self.run(
+            ["-m", "vco_lib.local_model_server.launch", "paths", "--json"],
+            RESOLVE_TIMEOUT,
+        )
+    }
+
+    /// [`write_native_preset`] here, under
+    /// [`native_lifecycle_timing::PRESET_WRITE_BUDGET`].
+    pub fn write_native_preset(&self) -> Result<(), String> {
+        parse_preset_reply(&self.run(
+            [
+                "-m",
+                "vco_lib.local_model_server.launch",
+                "preset",
+                "--json",
+            ],
+            PRESET_WRITE_BUDGET,
+        )?)
+    }
+}
 
 enum Resolved {
     Path(PathBuf),
@@ -45,7 +119,7 @@ static KEY_PATH: Mutex<Option<Resolved>> = Mutex::new(None);
 /// Rust bridge to the Python path rules of the local model server (the hub's
 /// native supervisor parses the same reply).
 pub fn launch_paths_reply() -> Result<String, String> {
-    run_launch_cli("paths")
+    LaunchCli::resolve()?.paths_reply()
 }
 
 /// `python -m vco_lib.local_model_server.launch preset --json`: write the
@@ -53,41 +127,17 @@ pub fn launch_paths_reply() -> Result<String, String> {
 /// supervisor runs it before every spawn (the preset is rendered by Python,
 /// the one home of the router's model table).
 pub fn write_native_preset() -> Result<(), String> {
-    let stdout = run_launch_cli("preset")?;
+    LaunchCli::resolve()?.write_native_preset()
+}
+
+/// The `launch preset --json` reply: `{"ok": true, ...}`.
+fn parse_preset_reply(stdout: &str) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|e| format!("launch preset: not JSON ({e}): {}", stdout.trim()))?;
     if v.get("ok").and_then(|o| o.as_bool()) != Some(true) {
         return Err(format!("launch preset: not ok: {}", stdout.trim()));
     }
     Ok(())
-}
-
-/// `python -m vco_lib.local_model_server.launch <command> --json`, run from
-/// the orchestrator clone; its stdout. The ONE place this crate starts that
-/// module, for every subcommand.
-fn run_launch_cli(command: &str) -> Result<String, String> {
-    let root = crate::orchestrator_manifest::orchestrator_install_root()
-        .ok_or("cannot locate the orchestrator clone from the running binary")?;
-    let python = crate::python_resolve::resolve_python_for_vco_lib()
-        .ok_or("no Python interpreter for vco_lib (a broken install)")?;
-    let mut cmd = Command::new(&python).silent();
-    cmd.args(["-m", "vco_lib.local_model_server.launch", command, "--json"])
-        .current_dir(&root);
-    let out = crate::process::output_bounded(&mut cmd, None, RESOLVE_TIMEOUT).map_err(|e| {
-        format!(
-            "{} -m vco_lib.local_model_server.launch: {e}",
-            python.display()
-        )
-    })?;
-    if !out.status.success() {
-        return Err(format!(
-            "vco_lib.local_model_server.launch {command} exited {}: {} {}",
-            out.status,
-            String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The `api_key` path in a `launch paths --json` reply.
@@ -254,6 +304,17 @@ mod tests {
         assert!(parse_key_path(r#"{"ok": true, "launch": "/a"}"#).is_err());
         assert!(parse_key_path(r#"{"ok": false, "api_key": "/k"}"#).is_err()); // vco-secret-scan: test-placeholder
         assert!(parse_key_path("not json").is_err());
+    }
+
+    #[test]
+    fn a_preset_reply_must_say_ok() {
+        assert_eq!(
+            parse_preset_reply("{\"ok\": true, \"preset\": \"/m/models.ini\"}\n"),
+            Ok(())
+        );
+        assert!(parse_preset_reply("{\"ok\": false, \"error\": \"disk full\"}").is_err());
+        assert!(parse_preset_reply("not json").is_err());
+        assert!(parse_preset_reply("").is_err());
     }
 
     #[test]

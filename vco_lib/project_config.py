@@ -135,9 +135,10 @@ HUB_DISCOVERY_TTL_SECONDS: float = 5.0
 _CONNECT_TIMEOUT_SECONDS: float = 2.0
 _READ_TIMEOUT_SECONDS: float = 5.0
 #: Python mirror of Rust `native_lifecycle_timing::ACTION_CLIENT_TIMEOUT`
-#: (40_500 ms, locked by its own computed timing test). Used only for native
-#: service actions whose legitimate stop/restart sequence exceeds 5 s.
-NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 40.5
+#: (100_500 ms — the stop/restart sequence plus two preset writes — locked
+#: by its own computed timing test). Used only for native service actions
+#: whose legitimate stop/restart sequence exceeds 5 s.
+NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 100.5
 
 #: v0.2.102 (W6-AB): READ timeout for a SECRET read (``/env`` and the
 #: ``by-path`` lookup that precedes it). The hub answers a secret read from

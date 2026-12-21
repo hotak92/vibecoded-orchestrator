@@ -372,40 +372,121 @@ fn parse_status_line(head: &[u8]) -> Option<u16> {
 /// behind. The ONE home of this probe: the launcher's model-gateway port check
 /// and [`port_occupied`] (the hub's native local model server) both call it.
 pub fn port_binds(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    address_binds("127.0.0.1", port)
 }
 
-/// Is anything accepting connections on `127.0.0.1:<port>`?
+/// Can a listener BIND `(host, port)` right now?
 ///
-/// * an accepted connect is `true`;
-/// * a REFUSED connect is `false` — authoritatively nothing listening;
-/// * any other outcome (a timeout above all) cannot rule a listener out by
-///   itself, so the bind probe decides: a port that still binds is free
-///   (`false`), one that does not is held (`true`).
+/// `host` is an IP literal — the `--host` the server about to be spawned
+/// will bind, never a name to resolve — so the probe stays on this machine.
+/// A value that is not an IP literal does not bind (`false`): an address that
+/// cannot be probed cannot be called free. The listener is dropped
+/// immediately, so this leaves nothing behind.
+pub fn address_binds(host: &str, port: u16) -> bool {
+    use std::net::{IpAddr, SocketAddr, TcpListener};
+    host.parse::<IpAddr>()
+        .ok()
+        .and_then(|ip| TcpListener::bind(SocketAddr::new(ip, port)).ok())
+        .is_some()
+}
+
+/// What the two probes of [`port_occupied`] each prove, per (OS, the host
+/// the server will bind). `TcpListener::bind` sets `SO_REUSEADDR` on every
+/// non-Windows target and nothing on Windows; what that flag relaxes is the
+/// whole difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindAuthority {
+    /// Linux or Windows, server on loopback. A REFUSED connect is the whole
+    /// answer (nothing listens on the address the server needs). Otherwise
+    /// the bind decides and is AUTHORITATIVE: on Linux a socket in LISTEN
+    /// state collides whatever its address, wildcard or loopback; on Windows
+    /// any socket holding the port collides (no reuse option is set).
+    RefusedIsFinal,
+    /// Linux or Windows, server on a wildcard address (`0.0.0.0`). A refusal
+    /// only clears loopback: another process may listen on one interface's
+    /// address alone, which the server's wildcard bind would collide with.
+    /// The bind is AUTHORITATIVE and decides after a refusal and a timeout
+    /// alike: Linux does not relax wildcard-versus-specific, Windows has no
+    /// reuse option, so it succeeds only when no listener holds the port.
+    BindDecides,
+    /// macOS and BSD. There `SO_REUSEADDR` ALSO relaxes the wildcard-versus-
+    /// specific check (the reasoning in the launcher's `model_gateway.rs`):
+    /// a bind succeeds while a listener holds the port on the OTHER kind of
+    /// address — a loopback listener under a wildcard bind, a wildcard
+    /// listener that stopped accepting under a loopback bind. The bind is
+    /// therefore NOT authoritative: after a refusal it still decides (the
+    /// gateway's "answers AND binds"), but a TIMED-OUT connect stays
+    /// "occupied", whatever the bind says.
+    TimeoutIsOccupied,
+}
+
+impl BindAuthority {
+    /// The authority of a bind for a server that will bind `host` (its
+    /// `--host`), on the OS this binary runs on.
+    pub(crate) fn for_host_on_this_os(host: &str) -> Self {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        )) {
+            return Self::TimeoutIsOccupied;
+        }
+        match host.parse::<std::net::IpAddr>() {
+            Ok(ip) if ip.is_loopback() => Self::RefusedIsFinal,
+            _ => Self::BindDecides,
+        }
+    }
+}
+
+/// Is the port a server binding `(host, port)` needs already taken?
 ///
-/// Why the bind and not a longer timeout: on Windows a connect to a CLOSED
-/// loopback port is refused only after the stack's SYN retries, about two
-/// seconds (measured 2049 ms), longer than the supervisor's probe budget. The
-/// old rule read that timeout as "occupied", so a free port could never be
-/// started on and the native local model server never came up. A bind answers
-/// at once on every OS and cannot be outlasted by a slow refusal.
-pub fn port_occupied(port: u16, timeout: Duration) -> bool {
+/// The server about to be spawned binds `host` — the descriptor's `--host`:
+/// loopback on Linux, the wildcard address on Windows and macOS — so the
+/// probe asks about THAT address, never a fixed loopback one. Two probes:
+///
+/// * a connect to `127.0.0.1:<port>` (bounded by `timeout`) that is ACCEPTED
+///   is `true`: something answers, whatever the server would bind;
+/// * otherwise a bind of `(host, port)` decides, with the weight
+///   [`BindAuthority`] gives it per (OS, host). A refusal alone frees the
+///   port only where the server binds loopback on Linux or Windows. On
+///   macOS/BSD an ambiguous timeout stays "occupied".
+///
+/// Why a bind at all: on Windows a connect to a CLOSED loopback port is
+/// refused only after the stack's SYN retries, about two seconds (measured
+/// 2049 ms), longer than the supervisor's probe budget. Reading that timeout
+/// as "occupied" kept a free port from ever being started on, and reading it
+/// as "free" started a second server beside a listener on another address.
+/// A bind answers at once, and asked about the server's own address it says
+/// whether that server can come up.
+pub fn port_occupied(port: u16, host: &str, timeout: Duration) -> bool {
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let connect = TcpStream::connect_timeout(&addr, timeout).map(drop);
-    occupied_after_connect(connect, || port_binds(port))
+    occupied_after_connect(connect, BindAuthority::for_host_on_this_os(host), || {
+        address_binds(host, port)
+    })
 }
 
-/// The decision of [`port_occupied`], with the connect outcome and the bind
-/// probe injected so every branch is unit-testable without a slow-refusing OS.
+/// The decision of [`port_occupied`], with the connect outcome, the
+/// authority and the bind probe injected so every branch is unit-testable
+/// without a slow-refusing OS or a second interface.
 pub(crate) fn occupied_after_connect(
     connect: std::io::Result<()>,
+    authority: BindAuthority,
     binds: impl FnOnce() -> bool,
 ) -> bool {
     match connect {
         Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => false,
-        Err(_) => !binds(),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => match authority {
+            BindAuthority::RefusedIsFinal => false,
+            BindAuthority::BindDecides | BindAuthority::TimeoutIsOccupied => !binds(),
+        },
+        Err(_) => match authority {
+            BindAuthority::RefusedIsFinal | BindAuthority::BindDecides => !binds(),
+            BindAuthority::TimeoutIsOccupied => true,
+        },
     }
 }
 
@@ -834,31 +915,113 @@ mod tests {
             health_status(port, Duration::from_millis(500)),
             HealthReading::Refused
         );
-        assert!(!port_occupied(port, Duration::from_millis(500)));
+        assert!(!port_occupied(
+            port,
+            "127.0.0.1",
+            Duration::from_millis(500)
+        ));
     }
 
     fn timed_out() -> std::io::Result<()> {
         Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
     }
 
+    fn refused() -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+    }
+
+    use BindAuthority::{BindDecides, RefusedIsFinal, TimeoutIsOccupied};
+
     #[test]
     fn a_connect_timeout_on_a_port_that_still_binds_is_free() {
         // Windows refuses a closed loopback port only after ~2 s, past the
-        // probe budget: the timeout alone must not mark the port occupied.
-        assert!(!occupied_after_connect(timed_out(), || true));
+        // probe budget: the timeout alone must not mark the port occupied —
+        // on Linux and Windows, for either address the server binds.
+        assert!(!occupied_after_connect(timed_out(), RefusedIsFinal, || {
+            true
+        }));
+        assert!(!occupied_after_connect(timed_out(), BindDecides, || true));
     }
 
     #[test]
     fn a_connect_timeout_on_a_port_that_does_not_bind_is_occupied() {
-        assert!(occupied_after_connect(timed_out(), || false));
+        assert!(occupied_after_connect(timed_out(), RefusedIsFinal, || {
+            false
+        }));
+        assert!(occupied_after_connect(timed_out(), BindDecides, || false));
     }
 
     #[test]
-    fn an_accepted_or_refused_connect_never_asks_the_bind_probe() {
+    fn a_listener_on_another_address_only_reads_occupied_for_a_wildcard_server() {
+        // Windows: a process listens on <LAN-IP>:<port> only. Loopback
+        // neither answers nor is refused inside the probe budget, and the
+        // OLD loopback bind succeeds; the server's own wildcard bind fails.
+        assert!(occupied_after_connect(timed_out(), BindDecides, || false));
+        // A refusal that does arrive inside the budget clears loopback only:
+        // the wildcard bind is still asked and still refuses.
+        assert!(occupied_after_connect(refused(), BindDecides, || false));
+        // The same listener under a server that binds loopback is not in its
+        // way: the refusal is final, the bind probe is not even asked.
+        assert!(!occupied_after_connect(refused(), RefusedIsFinal, || {
+            panic!("the bind probe must not run after a final refusal")
+        }));
+    }
+
+    #[test]
+    fn a_wildcard_listener_that_stopped_accepting_reads_occupied_on_macos() {
+        // macOS/BSD: SO_REUSEADDR lets the probe's wildcard bind succeed
+        // while the stuck wildcard listener holds the port, so neither probe
+        // can clear it; an ambiguous timeout stays occupied whatever the bind.
+        assert!(occupied_after_connect(
+            timed_out(),
+            TimeoutIsOccupied,
+            || true
+        ));
+        assert!(occupied_after_connect(
+            timed_out(),
+            TimeoutIsOccupied,
+            || false
+        ));
+        // A refusal there leaves the bind to decide, as the gateway's check does.
+        assert!(occupied_after_connect(refused(), TimeoutIsOccupied, || {
+            false
+        }));
+        assert!(!occupied_after_connect(
+            refused(),
+            TimeoutIsOccupied,
+            || true
+        ));
+    }
+
+    #[test]
+    fn the_authority_follows_the_os_and_the_servers_own_address() {
+        // The descriptor's two addresses on this OS; the other OSes are the
+        // injected cases above.
+        let loopback = BindAuthority::for_host_on_this_os("127.0.0.1");
+        let wildcard = BindAuthority::for_host_on_this_os("0.0.0.0");
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        )) {
+            assert_eq!((loopback, wildcard), (TimeoutIsOccupied, TimeoutIsOccupied));
+        } else {
+            assert_eq!(loopback, RefusedIsFinal);
+            assert_eq!(wildcard, BindDecides);
+        }
+        // IPv6 loopback is loopback; a name is no address to probe.
+        assert_eq!(BindAuthority::for_host_on_this_os("::1"), loopback);
+        assert_eq!(BindAuthority::for_host_on_this_os("localhost"), wildcard);
+    }
+
+    #[test]
+    fn an_accepted_connect_never_asks_the_bind_probe() {
         let never = || -> bool { panic!("the bind probe must not run") };
-        assert!(occupied_after_connect(Ok(()), never));
-        let refused = Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
-        assert!(!occupied_after_connect(refused, never));
+        for authority in [RefusedIsFinal, BindDecides, TimeoutIsOccupied] {
+            assert!(occupied_after_connect(Ok(()), authority, never));
+        }
     }
 
     #[test]
@@ -866,7 +1029,21 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         assert!(!port_binds(port));
-        assert!(port_occupied(port, Duration::from_millis(500)));
+        assert!(port_occupied(port, "127.0.0.1", Duration::from_millis(500)));
+        // Asked about the wildcard address the server binds on Windows and
+        // macOS, the same listener is seen too.
+        assert!(!address_binds("0.0.0.0", port));
+        assert!(port_occupied(port, "0.0.0.0", Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn an_address_that_is_not_an_ip_literal_is_never_called_free() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert!(!address_binds("localhost", port));
+        assert!(port_occupied(port, "localhost", Duration::from_millis(1)));
     }
 
     #[test]
@@ -877,7 +1054,9 @@ mod tests {
         };
         // 1 ms: shorter than any OS's refusal, so on Windows this exercises
         // the timeout branch the old rule read as "occupied".
-        assert!(!port_occupied(port, Duration::from_millis(1)));
+        assert!(!port_occupied(port, "127.0.0.1", Duration::from_millis(1)));
+        assert!(!port_occupied(port, "0.0.0.0", Duration::from_millis(1)));
+        assert!(address_binds("0.0.0.0", port));
     }
 
     #[test]

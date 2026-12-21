@@ -5,8 +5,9 @@
 //! binary behind a copied interpreter inside the scratch runtime root, so the
 //! descriptor path is also the LIVE executable identity. Every process
 //! signalled here was spawned by the test or by the supervisor under test; no
-//! environment variable is mutated (the host is a fake), so no env lock is
-//! taken.
+//! environment variable is mutated (the host is a fake; the one test that runs
+//! the production preset delegate points it at a fixture by path), so no env
+//! lock is taken.
 
 use super::*;
 use std::io::{Read, Write};
@@ -25,12 +26,19 @@ struct FakeHost {
     preset_writes: usize,
     /// When set, `write_preset` fails with this text.
     preset_error: Option<String>,
+    /// When set, `write_preset` is the PRODUCTION delegate (`HubHost`'s),
+    /// writing through `cli` instead of only counting the calls.
+    production_preset: Option<HubHost>,
 }
 
 impl NativeHost for FakeHost {
     fn write_preset(&mut self) -> Result<(), String> {
         if let Some(e) = &self.preset_error {
             return Err(e.clone());
+        }
+        if let Some(hub) = &mut self.production_preset {
+            self.preset_writes += 1;
+            return hub.write_preset();
         }
         self.preset_writes += 1;
         Ok(())
@@ -172,6 +180,7 @@ fn fixture() -> Option<Fixture> {
             resolves: 0,
             preset_writes: 0,
             preset_error: None,
+            production_preset: None,
         },
         _dir: dir,
         root,
@@ -1121,6 +1130,126 @@ fn every_spawn_writes_the_preset_first() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(matches!(s.tick(&mut f.host), Tick::Respawned(_)));
     assert_eq!(f.host.preset_writes, 2, "and again before the respawn");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launch_carries_the_host_the_server_binds() {
+    // The port probe asks about THIS address: loopback on Linux, the
+    // wildcard address on Windows and macOS (`native_host` in the Python
+    // descriptor writer).
+    let Some(f) = fixture() else { return };
+    assert_eq!(load_launch(&f.host.paths).unwrap().host, "127.0.0.1");
+
+    let key_file = f.root.join("local-models.key");
+    write_raw_launch(
+        &f,
+        &serde_json::json!({
+            "exe": f.exe.to_string_lossy(),
+            "argv": [fake_server_script().to_string_lossy(),
+                     "--host", "0.0.0.0", "--port", f.port.to_string(),
+                     "--api-key-file", key_file.to_string_lossy()],
+            "env": {},
+            "cwd": "",
+            "port": f.port,
+        })
+        .to_string(),
+    );
+    assert_eq!(load_launch(&f.host.paths).unwrap().host, "0.0.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_production_preset_write_puts_models_ini_on_disk_before_every_spawn() {
+    use vct_launcher_core::db::Db;
+    use vct_launcher_core::services::local_models_key::LaunchCli;
+
+    let Some(mut f) = fixture() else { return };
+    // The production delegate (`HubHost::write_preset`), pointed at a
+    // stand-in for `python -m vco_lib.local_model_server.launch` that writes
+    // the real file under the fixture's clone.
+    let cli = install_fake_preset_cli(&f.root);
+    let db = Db::open_in_memory().expect("in-memory db");
+    f.host.production_preset = Some(HubHost::with_preset_cli(
+        LauncherDbHandle(Arc::new(db)),
+        LaunchCli::new(&f.root, &cli),
+    ));
+    let preset = f.root.join("local-models").join("models.ini");
+    assert!(!preset.exists());
+    let body = || std::fs::read_to_string(&preset).unwrap().trim().to_string();
+
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert_eq!(f.host.preset_writes, 1);
+    assert_eq!(
+        body(),
+        "models.ini write #1",
+        "the file the descriptor's --models-preset names is on disk"
+    );
+    assert!(wait_until(10, || healthy(f.port)));
+
+    crash(&s, f.port);
+    std::thread::sleep(Duration::from_millis(300));
+    // The probe file the first server wrote at startup: gone, so a preset
+    // written AFTER the respawn would be caught by the stand-in.
+    std::fs::remove_file(f.root.join("env-probe")).unwrap();
+    assert!(matches!(s.tick(&mut f.host), Tick::Respawned(_)));
+    assert_eq!(f.host.preset_writes, 2);
+    assert_eq!(
+        body(),
+        "models.ini write #2",
+        "rewritten before the respawn"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("preset-cli-calls")).unwrap(),
+        // One call per spawn, each with the argv the Python CLI takes.
+        "-m vco_lib.local_model_server.launch preset --json\n\
+         -m vco_lib.local_model_server.launch preset --json\n"
+    );
+}
+
+/// A stand-in for `python -m vco_lib.local_model_server.launch`, written as
+/// an executable script under `root` (the clone the bridge runs it in). For
+/// `preset --json` it writes `models.ini` the way the real CLI does, and it
+/// REFUSES when a server of this fixture was already spawned (the fake
+/// server's `FAKE_LLAMA_ENV_PROBE` file exists): a preset written after its
+/// spawn fails the start instead of passing the test.
+#[cfg(unix)]
+fn install_fake_preset_cli(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("fake-launch-cli");
+    std::fs::write(
+        &path,
+        "#!/bin/sh
+\
+         printf '%s\n' \"$*\" >> preset-cli-calls
+\
+         if [ \"$*\" != '-m vco_lib.local_model_server.launch preset --json' ]; then
+\
+             printf '{\"ok\":false,\"error\":\"unexpected argv: %s\"}\n' \"$*\"
+\
+             exit 2
+\
+         fi
+\
+         if [ -e env-probe ]; then
+\
+             printf '{\"ok\":false,\"error\":\"the server was spawned before its preset was written\"}\n'
+\
+             exit 1
+\
+         fi
+\
+         mkdir -p local-models
+\
+         echo \"models.ini write #$(wc -l < preset-cli-calls | tr -d ' ')\" > local-models/models.ini
+\
+         printf '{\"ok\":true,\"preset\":\"%s/local-models/models.ini\"}\n' \"$PWD\"
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
 }
 
 #[cfg(unix)]

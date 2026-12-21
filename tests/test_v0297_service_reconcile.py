@@ -1092,7 +1092,7 @@ def test_native_move_cli_updates_row_descriptor_and_restarts_the_fake_hub(tmp_pa
                        "--root", str(tmp_path), "--db-path", str(db)])
         assert rc == 0
         assert requests == [("/api/v1/services/local_models/restart", True)]
-        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [40.5]
+        assert timeouts == [project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S] == [100.5]
         assert se.load_rows(db)["local_models"].port == 11500
         descriptor = json.loads((models / "launch.json").read_text(encoding="utf-8"))
         assert descriptor["port"] == 11500

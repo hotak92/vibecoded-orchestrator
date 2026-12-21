@@ -160,6 +160,10 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
     pub port: u16,
+    /// The descriptor's `--host`: the address the server binds (loopback on
+    /// Linux, the wildcard address on Windows and macOS), and the address
+    /// the port probe asks about before a spawn.
+    pub host: String,
 }
 
 /// Read and check `paths.launch`. `Err` carries the refusal, worded for the
@@ -203,6 +207,9 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
     for flag in ["--host", "--port"] {
         one_arg_value(&d.argv, flag, "the descriptor argv").map_err(|why| malformed(&why))?;
     }
+    let host = one_arg_value(&d.argv, "--host", "the descriptor argv")
+        .map_err(|why| malformed(&why))?
+        .to_string();
     let root = dunce::canonicalize(&paths.runtime_root).map_err(|e| {
         format!(
             "the native runtime root {} is not there ({e}); refusing {}",
@@ -275,6 +282,7 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
         env: d.env,
         cwd,
         port: d.port,
+        host,
     })
 }
 
@@ -835,7 +843,10 @@ impl NativeSupervisor {
                 return Tick::Refused(why);
             }
         }
-        let port_occupied = cs::port_occupied(launch.port, PROBE_TIMEOUT);
+        // Asked about the address THIS server binds (`launch.host`): on
+        // Windows and macOS that is the wildcard address, where a listener
+        // on another interface alone would collide with the spawn.
+        let port_occupied = cs::port_occupied(launch.port, &launch.host, PROBE_TIMEOUT);
         if self.replace_gave_up {
             if port_occupied {
                 return Tick::GaveUp;
@@ -1032,7 +1043,7 @@ impl NativeSupervisor {
                     launch.port, port
                 ));
             }
-            if cs::port_occupied(port, PROBE_TIMEOUT) {
+            if cs::port_occupied(port, &launch.host, PROBE_TIMEOUT) {
                 return Err(format!(
                     "port {port} answers for a process this hub does not hold; adopting nothing"
                 ));
@@ -1260,6 +1271,10 @@ pub struct HubHost {
     db: LauncherDbHandle,
     paths: Option<NativePaths>,
     paths_failed: Option<(Instant, String)>,
+    /// Tests: an explicit clone and interpreter for the preset write, so the
+    /// real delegate runs against a fixture instead of the running binary's.
+    #[cfg(test)]
+    preset_cli: Option<vct_launcher_core::services::local_models_key::LaunchCli>,
 }
 
 impl HubHost {
@@ -1268,6 +1283,22 @@ impl HubHost {
             db,
             paths: None,
             paths_failed: None,
+            #[cfg(test)]
+            preset_cli: None,
+        }
+    }
+
+    /// Tests: a host whose preset write runs `cli`.
+    #[cfg(test)]
+    pub(crate) fn with_preset_cli(
+        db: LauncherDbHandle,
+        cli: vct_launcher_core::services::local_models_key::LaunchCli,
+    ) -> Self {
+        HubHost {
+            db,
+            paths: None,
+            paths_failed: None,
+            preset_cli: Some(cli),
         }
     }
 }
@@ -1341,6 +1372,10 @@ impl NativeHost for HubHost {
     }
 
     fn write_preset(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(cli) = &self.preset_cli {
+            return cli.write_native_preset();
+        }
         vct_launcher_core::services::local_models_key::write_native_preset()
     }
 
