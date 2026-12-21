@@ -10,9 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - An update and the launcher's own stale-MCP scan no longer report another project's own MCP as a "stale" entry from a previous
   orchestrator install: when the directory above an entry's `.venv` or `claude_mcp_servers` exists, it must be another
-  orchestrator clone. When that install no longer exists, one of VCO's own entries is still reported from its exclusive MCP name
-  or VCO launch shape. The command-line and launcher GUI rewrites follow the same rule, so a module's repository or a plain
-  project virtualenv is left alone and never offered to either rewrite path.
+  orchestrator clone. When that install no longer exists, one of VCO's own entries is still reported from an exclusive MCP name
+  (not `search` or `ollama`: a user may run their own, so those need VCO's launch shape) or from VCO launch shape. A root that
+  cannot be reached (an offline network share) counts as unknown, not as removed. The install's own entries are no longer
+  mistaken for leftovers: whether a path is inside the install now resolves the folder it sits in and keeps its last component as
+  written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
+  `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). The launcher's automatic
+  removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
+  launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
+  offered to either rewrite path, and the GUI rewrite now repoints every command and argument that names the old install, not
+  only the first path it found.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

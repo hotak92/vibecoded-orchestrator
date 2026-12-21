@@ -7,9 +7,10 @@
 //! A candidate is absolute, outside the current install root, and has a whole
 //! `.venv` or `claude_mcp_servers` path component. If the directory above that
 //! marker exists, it must pass the install-root identity rule. If it is
-//! positively absent, the entry must be VCO's own by disk-free name or launch
-//! shape. Another module's repository, a plain project virtualenv, and an
-//! unreadable candidate root are not stale.
+//! positively absent, the entry must be VCO's own by disk-free evidence: an
+//! MCP id no user would legitimately run themselves, or VCO's launch shape.
+//! Another module's repository, a plain project virtualenv, and an unreadable
+//! or unreachable candidate root are not stale.
 //!
 //! MUST MATCH `vco_lib/install_mcp.py::_scan_stale_mcp_entries` and
 //! `vco_lib/orchestrator_identity.py::orchestrator_root_candidate`. The
@@ -17,9 +18,10 @@
 //! existing rule-C identity mirror, not a new identity rule.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
-use super::install_root::{exe_is_inside, is_orchestrator_clone};
+use super::install_root::{containment_key, exe_is_inside, is_orchestrator_clone};
 use crate::mcp_scan_rules::{uninstall_scrub_mcp_names, uninstall_scrub_shape_gated_mcp_names};
 
 /// Return the entry's stale `command` or `args[0]` path, or `None` when the
@@ -43,7 +45,7 @@ pub fn stale_mcp_path<'a>(
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootState {
     Exists,
     Missing,
@@ -53,8 +55,28 @@ enum RootState {
 fn disk_root_state(root: &Path) -> RootState {
     match fs::metadata(root) {
         Ok(_) => RootState::Exists,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => RootState::Missing,
-        Err(_) => RootState::Unreadable,
+        Err(e) => root_state_from_error(&e),
+    }
+}
+
+/// Win32 error codes that say a NETWORK location could not be reached, not
+/// that a directory is absent: 53 ERROR_BAD_NETPATH, 67 ERROR_BAD_NET_NAME,
+/// 1231 ERROR_NETWORK_UNREACHABLE, 1232 ERROR_REQ_NOT_ACCEP. Windows reports
+/// an unreachable share as "not found", so the error KIND alone would read a
+/// UNC root as positively absent.
+/// MUST MATCH `_NETWORK_UNREACHABLE_WINERRORS` in `vco_lib/install_mcp.py`.
+const NETWORK_UNREACHABLE_WINERRORS: [i32; 4] = [53, 67, 1231, 1232];
+
+/// "Absent" only for a positively confirmed miss; every other failure
+/// (permissions, an unreachable network root) leaves the root unknown.
+/// MUST MATCH `_candidate_root_state` in `vco_lib/install_mcp.py`.
+fn root_state_from_error(error: &io::Error) -> RootState {
+    if NETWORK_UNREACHABLE_WINERRORS.contains(&error.raw_os_error().unwrap_or(0)) {
+        return RootState::Unreadable;
+    }
+    match error.kind() {
+        io::ErrorKind::NotFound => RootState::Missing,
+        _ => RootState::Unreadable,
     }
 }
 
@@ -117,11 +139,21 @@ where
     None
 }
 
+/// MCP ids the uninstall-scrub table lists as VCO-exclusive that are ALSO
+/// names a user may legitimately run themselves (a paper-search MCP, a local
+/// Ollama server). They are VCO's own only while their launch shape says so:
+/// once an old install root is gone, the name alone proves nothing. VCO's own
+/// `search` entry still carries a `claude_mcp_servers` path or module in its
+/// command or arguments, so the shape rule keeps catching it.
+/// MUST MATCH `_REMOVED_ROOT_DUAL_USE_MCP_NAMES` in `vco_lib/install_mcp.py`.
+const REMOVED_ROOT_DUAL_USE_MCP_NAMES: [&str; 2] = ["search", "ollama"];
+
 fn removed_root_entry_is_vco(name: &str, command: &str, args: &[&str]) -> bool {
     let exclusive_name = uninstall_scrub_mcp_names().iter().any(|n| n == name)
         && !uninstall_scrub_shape_gated_mcp_names()
             .iter()
-            .any(|n| n == name);
+            .any(|n| n == name)
+        && !REMOVED_ROOT_DUAL_USE_MCP_NAMES.contains(&name);
     if exclusive_name {
         return true;
     }
@@ -135,8 +167,11 @@ fn removed_root_entry_is_vco(name: &str, command: &str, args: &[&str]) -> bool {
         })
 }
 
-/// Absolute POSIX, UNC, or Windows drive path under either separator.
-fn looks_absolute_path(candidate: &str) -> bool {
+/// Absolute POSIX, UNC, or Windows drive path under either separator. The
+/// auto-scrub ownership gate (`mcp_registration.rs`) shares it so both Rust
+/// readers agree on "absolute". MUST MATCH
+/// `orchestrator_identity.py::looks_absolute_path`.
+pub fn looks_absolute_path(candidate: &str) -> bool {
     if candidate.starts_with('/') || candidate.starts_with(r"\\") {
         return true;
     }
@@ -145,8 +180,8 @@ fn looks_absolute_path(candidate: &str) -> bool {
 }
 
 /// Byte offset of the FIRST whole-component install marker. Shared with the
-/// GUI rewrite suggestion so detection and rewriting cannot split differently.
-pub fn install_marker_start(candidate: &str) -> Option<usize> {
+/// rewrite splice below so detection and rewriting cannot split differently.
+fn install_marker_start(candidate: &str) -> Option<usize> {
     let bytes = candidate.as_bytes();
     let mut component_start = 0;
     for end in 0..=bytes.len() {
@@ -167,7 +202,7 @@ pub fn install_marker_start(candidate: &str) -> Option<usize> {
 /// The directory above the FIRST whole-component install marker. A marker at
 /// the beginning has no root above it and therefore cannot identify a clone.
 /// MUST MATCH `orchestrator_identity.py::orchestrator_root_candidate`.
-fn install_root_candidate(candidate: &str) -> Option<&str> {
+pub fn install_root_candidate(candidate: &str) -> Option<&str> {
     let marker = install_marker_start(candidate)?;
     let raw_root = &candidate[..marker];
     let root = raw_root.trim_end_matches(['\\', '/']);
@@ -185,10 +220,47 @@ fn install_root_candidate(candidate: &str) -> Option<&str> {
     }
 }
 
+/// `install_root` spliced over `stale_root` in `value`, or `None` when
+/// `value` does not lie under `stale_root` (a sibling that merely shares its
+/// prefix does not, under either separator; Windows-shaped paths compare
+/// case-insensitively). The ONE splice every rewrite uses: an entry whose
+/// command AND an argument both name the old install must not come out
+/// half-rewritten (`<current>/.venv/bin/python /old/.../server.py`).
+pub fn splice_stale_root(value: &str, stale_root: &str, install_root: &str) -> Option<String> {
+    let within = |v: &str| {
+        let v = containment_key(v);
+        let r = containment_key(stale_root);
+        v == r || v.starts_with(&format!("{}/", r.trim_end_matches('/')))
+    };
+    if !within(value) {
+        return None;
+    }
+    // The separator `value` itself used behind the stale root is kept, so a
+    // Windows-shaped path stays Windows-shaped on any host.
+    let rest = &value[stale_root.len()..];
+    let (sep, suffix) = match rest.as_bytes().first() {
+        Some(separator @ (b'/' | b'\\')) => (*separator as char, &rest[1..]),
+        // `value` IS the stale root: nothing follows it.
+        _ => (
+            if cfg!(target_os = "windows") {
+                '\\'
+            } else {
+                '/'
+            },
+            rest,
+        ),
+    };
+    let trimmed = install_root.trim_end_matches(['/', '\\']);
+    Some(if suffix.is_empty() {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}{sep}{suffix}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::install_root::containment_key;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -293,6 +365,49 @@ mod tests {
             .into_owned();
         assert_eq!(
             stale_mcp_path(&root, "weaviate-kg", &candidate, "serve.py", &["serve.py"],),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn current_install_venv_python_symlink_chain_is_not_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = current_root(tmp.path());
+        let outside = tmp.path().join("system-python");
+        plant(&outside, "#!/bin/sh\n");
+        let venv_bin = root.join(".venv/bin");
+        fs::create_dir_all(&venv_bin).unwrap();
+        std::os::unix::fs::symlink(&outside, venv_bin.join("python3")).unwrap();
+        std::os::unix::fs::symlink("python3", venv_bin.join("python")).unwrap();
+        let python = venv_bin.join("python").to_string_lossy().into_owned();
+        assert_eq!(
+            stale_mcp_path(
+                &root,
+                "weaviate-kg",
+                &python,
+                "-m",
+                &["-m", "claude_mcp_servers.weaviate_mcp.server"],
+            ),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_current_root_with_missing_leaf_is_not_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = current_root(tmp.path());
+        fs::create_dir_all(root.join(".venv/bin")).unwrap();
+        let alias = tmp.path().join("current-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let candidate = alias
+            .join(".venv/bin/python")
+            .to_string_lossy()
+            .into_owned();
+        assert!(!Path::new(&candidate).exists());
+        assert_eq!(
+            stale_mcp_path(&root, "weaviate-kg", &candidate, "serve.py", &["serve.py"]),
             None
         );
     }
@@ -446,6 +561,78 @@ mod tests {
         );
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(answer, None);
+    }
+
+    /// An unreachable network root is "unknown", never "positively absent":
+    /// Windows reports it as a not-found error. MUST MATCH
+    /// `test_network_shaped_missing_root_is_unknown`.
+    #[test]
+    fn network_shaped_not_found_leaves_the_root_unknown() {
+        for code in NETWORK_UNREACHABLE_WINERRORS {
+            assert_eq!(
+                root_state_from_error(&io::Error::from_raw_os_error(code)),
+                RootState::Unreadable,
+                "winerror {code}"
+            );
+        }
+        // A plain miss IS positively absent (ENOENT on POSIX, ERROR_FILE_NOT_FOUND
+        // and ERROR_PATH_NOT_FOUND on Windows).
+        assert_eq!(
+            root_state_from_error(&io::Error::from_raw_os_error(2)),
+            RootState::Missing
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            root_state_from_error(&io::Error::from_raw_os_error(3)),
+            RootState::Missing
+        );
+        // Anything else (permissions, I/O) stays unknown.
+        assert_eq!(
+            root_state_from_error(&io::Error::from_raw_os_error(13)),
+            RootState::Unreadable
+        );
+        assert_eq!(
+            root_state_from_error(&io::Error::other("I/O error")),
+            RootState::Unreadable
+        );
+    }
+
+    /// Every string field of an entry is spliced when it lies under the stale
+    /// root, and only then.
+    #[test]
+    fn splice_rewrites_every_field_under_the_stale_root() {
+        let old = "/removed-vco";
+        let new = "/current-vco";
+        assert_eq!(
+            splice_stale_root("/removed-vco/.venv/bin/python", old, new),
+            Some("/current-vco/.venv/bin/python".to_string())
+        );
+        assert_eq!(
+            splice_stale_root("/removed-vco/claude_mcp_servers/x/server.py", old, new),
+            Some("/current-vco/claude_mcp_servers/x/server.py".to_string())
+        );
+        // A field under a marker-less part of the same root moves too.
+        assert_eq!(
+            splice_stale_root("/removed-vco/other/script.py", old, new),
+            Some("/current-vco/other/script.py".to_string())
+        );
+        // LEAVE-ALONE: not under the stale root.
+        assert_eq!(splice_stale_root("-m", old, new), None);
+        assert_eq!(splice_stale_root("/removed-vco-tools/x.py", old, new), None);
+        assert_eq!(
+            splice_stale_root("/elsewhere/.venv/bin/python", old, new),
+            None
+        );
+        assert_eq!(splice_stale_root("claude_mcp_servers.x", old, new), None);
+        // Windows shapes: separators and case follow `containment_key`.
+        assert_eq!(
+            splice_stale_root(
+                r"C:\Users\u\vco-old\.venv\Scripts\python.exe",
+                r"C:\Users\u\vco-old",
+                r"D:\vco\"
+            ),
+            Some(format!(r"D:\vco\.venv\Scripts\python.exe"))
+        );
     }
 
     #[test]

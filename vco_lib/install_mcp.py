@@ -486,24 +486,48 @@ def remove_mcp_entries(
     return (list(result or []), [])
 
 
+#: Win32 error codes that say a NETWORK location could not be reached, not
+#: that a directory is absent: 53 ERROR_BAD_NETPATH, 67 ERROR_BAD_NET_NAME,
+#: 1231 ERROR_NETWORK_UNREACHABLE, 1232 ERROR_REQ_NOT_ACCEP. A `FileNotFoundError`
+#: carrying one of them leaves a UNC root's existence unknown.
+#: MUST MATCH `stale_mcp.rs::NETWORK_UNREACHABLE_WINERRORS`.
+_NETWORK_UNREACHABLE_WINERRORS: frozenset[int] = frozenset({53, 67, 1231, 1232})
+
+
 def _candidate_root_state(root: Path) -> Optional[bool]:
     """True=exists, False=absent, None=unreadable/indeterminate.
 
     ``Path.exists()`` cannot distinguish absence from permission denial; the
-    stale-entry fallback is safe only for positively confirmed absence.
-    """
+    stale-entry fallback is safe only for positively confirmed absence. On
+    Windows an unreachable network root surfaces as a "not found" error too:
+    that is "unknown" (the entry is NOT stale), never "absent"."""
     try:
         root.stat()
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if getattr(exc, "winerror", None) in _NETWORK_UNREACHABLE_WINERRORS:
+            return None
         return False
     except OSError:
         return None
     return True
 
 
+#: MCP ids the uninstall-scrub table lists as VCO-exclusive that are ALSO
+#: names a user may legitimately run themselves (a paper-search MCP, a local
+#: Ollama server). They are VCO's own only while their launch shape says so:
+#: once an old install root is gone, the name alone proves nothing. VCO's own
+#: `search` entry still carries a `claude_mcp_servers` path or module in its
+#: command or arguments, so the shape rule keeps catching it.
+#: MUST MATCH `stale_mcp.rs::REMOVED_ROOT_DUAL_USE_MCP_NAMES`.
+_REMOVED_ROOT_DUAL_USE_MCP_NAMES: frozenset[str] = frozenset({"search", "ollama"})
+
+
 def _removed_root_entry_is_vco(name: str, command: str, args: list[str]) -> bool:
     """Disk-free ownership evidence for an entry whose old root is absent."""
-    if name in _VCO_EXCLUSIVE_MCP_NAMES:
+    if (
+        name in _VCO_EXCLUSIVE_MCP_NAMES
+        and name not in _REMOVED_ROOT_DUAL_USE_MCP_NAMES
+    ):
         return True
     return any(
         _VCO_SERVER_COMPONENT_RE.search(value) is not None
@@ -526,10 +550,11 @@ def _scan_stale_mcp_entries(
     root and have a whole ``.venv`` / ``claude_mcp_servers`` path component.
     When the directory above that marker exists, it must pass the install-root
     identity rule. When it is positively absent, the entry must instead be
-    VCO's own by disk-free evidence: a VCO-exclusive MCP id, or a
-    ``claude_mcp_servers`` path component / module prefix in its command or
-    any argument. An unreadable root and a present root with a damaged or
-    other-module manifest are not stale.
+    VCO's own by disk-free evidence: a VCO-exclusive MCP id that is not one a
+    user may legitimately run (see :data:`_REMOVED_ROOT_DUAL_USE_MCP_NAMES`),
+    or a ``claude_mcp_servers`` path component / module prefix in its command
+    or any argument. An unreadable or unreachable root and a present root with
+    a damaged or other-module manifest are not stale.
 
     Read-only (no deferral side effects, no writes); its answer depends on
     candidate-root manifests and path metadata. Used by both
@@ -889,7 +914,10 @@ def _scan_deprecated_mcp_entries(
 # Ownership gate: five of the scrub names are VCO-EXCLUSIVE ids
 # (weaviate-kg / search / ollama / code-embedding / vct-coordination) — an
 # entry by that name is unambiguously ours, so it is removed by NAME (the
-# pre-v0.2.83 behavior, unchanged). The other three
+# pre-v0.2.83 behavior, unchanged; this scrub runs on a live install). The
+# stale scan of a REMOVED install root is stricter for `search` / `ollama`
+# (`_REMOVED_ROOT_DUAL_USE_MCP_NAMES`): there the name alone is no ownership
+# evidence. The other three
 # (mermaid / excalidraw / playwright) are ALSO legitimate third-party MCP
 # ids, so they are removed ONLY when the on-disk entry is positively
 # VCO-shaped — otherwise a user's own mermaid/excalidraw/playwright would be

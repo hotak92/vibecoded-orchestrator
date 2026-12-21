@@ -145,6 +145,26 @@ class TestActScrubsVcoShapedEntries(_ScrubTestBase):
         self.assertIn("mermaid", removed)
         self.assertIn("excalidraw", removed)
 
+    def test_venv_python_symlink_chain_entries_are_scrubbed(self) -> None:
+        outside = self.root / "system-python"
+        outside.write_text("#!/bin/sh\n", encoding="utf-8")
+        venv_bin = self.install_root / ".venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        # Skipped only on a host that cannot create a symlink (the same rule
+        # as the stale-MCP symlink cases); a Windows host that can, runs it.
+        try:
+            (venv_bin / "python3").symlink_to(outside)
+            (venv_bin / "python").symlink_to("python3")
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"this host cannot create a symlink: {exc}")
+        self._write({
+            "weaviate-kg": {"command": self._vco_python(), "args": ["serve.py"]},
+            "mermaid": self._vco_wrapper_entry(
+                "claude_mcp_servers.wrappers.mermaid_proxy"
+            ),
+        })
+        self.assertEqual(set(self._scrub()), {"weaviate-kg", "mermaid"})
+
     def test_vco_shaped_playwright_npx_fingerprint_removed(self) -> None:
         # VCO's playwright is `npx -y @playwright/mcp@latest` (no install-root
         # path). The exact fingerprint IS positively VCO-shaped → scrubbed.

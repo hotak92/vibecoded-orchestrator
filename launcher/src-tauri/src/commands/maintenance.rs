@@ -63,7 +63,9 @@ use tauri::{command, State};
 use crate::db::Db;
 use crate::mcp_registration::{register_default_orchestrator_mcps, user_claude_json};
 use vct_launcher_core::process::CommandExt as _;
-use vct_launcher_core::services::stale_mcp::{install_marker_start, stale_mcp_path};
+use vct_launcher_core::services::stale_mcp::{
+    install_root_candidate, splice_stale_root, stale_mcp_path,
+};
 
 /// Consent-token TTL for `run_schema_migrations`. Tokens issued by the
 /// FE expire after this window — long enough to cover a slow modal
@@ -991,8 +993,11 @@ pub struct RewriteReport {
 }
 
 /// Apply the ONE core stale-path decision and add the GUI's suggested rewrite.
-/// Only an entry pointing into another identity-confirmed orchestrator clone
-/// outside install_root is returned. The GUI shows a checkbox row per entry.
+/// An entry is returned when its command or `args[0]` lies outside the current
+/// install root, under a `.venv` / `claude_mcp_servers` component that belongs
+/// to another identity-confirmed orchestrator clone — or to a removed install
+/// the entry is provably VCO's own (exclusive name, or VCO launch shape). The
+/// GUI shows a checkbox row per entry.
 fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<StaleMcpEntry> {
     if install_root.is_empty() {
         return Vec::new();
@@ -1036,22 +1041,14 @@ fn detect_stale_mcp_entries(install_root: &str, claude_json: &Path) -> Vec<Stale
     stale
 }
 
-/// Splice `install_root` over the prefix before the FIRST whole `.venv` or
-/// `claude_mcp_servers` component, using the shared detector's marker split.
-/// Returns empty string when neither component is in the path.
+/// Splice `install_root` over the stale install root of `candidate` (the
+/// directory above its FIRST whole `.venv` or `claude_mcp_servers` component,
+/// by the shared detector's marker split). Returns empty string when neither
+/// component is in the path. The same splice the rewrite below applies.
 fn suggest_rewrite_path(candidate: &str, install_root: &str) -> String {
-    let Some(idx) = install_marker_start(candidate) else {
-        return String::new();
-    };
-    let suffix = &candidate[idx..];
-    let sep = if cfg!(target_os = "windows") {
-        "\\"
-    } else {
-        "/"
-    };
-    // Trim a trailing separator off install_root so we don't end up with `//`.
-    let trimmed = install_root.trim_end_matches('/').trim_end_matches('\\');
-    format!("{}{}{}", trimmed, sep, suffix)
+    install_root_candidate(candidate)
+        .and_then(|stale_root| splice_stale_root(candidate, stale_root, install_root))
+        .unwrap_or_default()
 }
 
 #[command]
@@ -1105,33 +1102,52 @@ fn rewrite_stale_mcp_entries_at(
             continue;
         };
 
-        // Rewrite the command field IF it currently matches
-        // `current_path`. Otherwise rewrite `args[0]`. Mirrors the
-        // detection heuristic exactly.
-        let cmd_matches = entry
-            .get("command")
-            .and_then(|v| v.as_str())
-            .map(|s| s == stale_entry.current_path)
-            .unwrap_or(false);
-        if cmd_matches {
-            entry.insert(
-                "command".to_string(),
-                serde_json::Value::String(stale_entry.suggested_path.clone()),
-            );
-        } else if let Some(args) = entry.get_mut("args").and_then(|v| v.as_array_mut()) {
-            if let Some(first) = args.first_mut() {
-                if first.as_str() == Some(stale_entry.current_path.as_str()) {
-                    *first = serde_json::Value::String(stale_entry.suggested_path.clone());
-                } else {
-                    errors.push(format!("{}: args[0] no longer matches", name));
-                    continue;
-                }
-            } else {
-                errors.push(format!("{}: empty args array", name));
-                continue;
+        // The scan anchored on `current_path` (the command, or `args[0]`); the
+        // entry must still carry it, or it changed under us.
+        let still_anchored = {
+            let command = entry.get("command").and_then(|v| v.as_str());
+            let args = entry.get("args").and_then(|v| v.as_array());
+            command == Some(stale_entry.current_path.as_str())
+                || args.and_then(|a| a.first()).and_then(|v| v.as_str())
+                    == Some(stale_entry.current_path.as_str())
+        };
+        if !still_anchored {
+            errors.push(format!("{}: stale path no longer matches", name));
+            continue;
+        }
+        let Some(stale_root) = install_root_candidate(&stale_entry.current_path) else {
+            errors.push(format!("{}: no stale install root in its path", name));
+            continue;
+        };
+        // Splice the current install root over the STALE root in EVERY string
+        // field of the entry that lies under it — the command and each
+        // argument, not only the one the scan anchored on. An entry whose
+        // command and `args[0]` both name the old install would otherwise end
+        // up half-rewritten (`<current>/.venv/bin/python /old/.../server.py`)
+        // and be reported "rewritten".
+        let mut spliced = false;
+        if let Some(command) = entry.get("command").and_then(|v| v.as_str()) {
+            if let Some(new) = splice_stale_root(command, stale_root, install_root) {
+                entry.insert("command".to_string(), serde_json::Value::String(new));
+                spliced = true;
             }
-        } else {
-            errors.push(format!("{}: no command/args path found", name));
+        }
+        if let Some(args) = entry.get_mut("args").and_then(|v| v.as_array_mut()) {
+            for arg in args.iter_mut() {
+                if let Some(new) = arg
+                    .as_str()
+                    .and_then(|value| splice_stale_root(value, stale_root, install_root))
+                {
+                    *arg = serde_json::Value::String(new);
+                    spliced = true;
+                }
+            }
+        }
+        if !spliced {
+            errors.push(format!(
+                "{}: no field lies under the stale install root",
+                name
+            ));
             continue;
         }
         rewritten.push(name.clone());
@@ -1939,12 +1955,21 @@ mod tests {
         let install_root = tmp.path().join("current-vco");
         plant_stale_identity_manifest(&install_root, "orchestrator");
         let old = tmp.path().join("removed-vco");
+        let python = old.join(".venv/bin/python");
         let server = old.join("claude_mcp_servers/custom_mcp/server.py");
+        // An argument under the stale root but outside the install markers,
+        // and one that is not a path at all: the first moves, the second stays.
+        let extra = old.join("plugins/custom/plugin.py");
         let target = tmp.path().join(".claude.json");
         std::fs::write(
             &target,
             serde_json::to_vec_pretty(&serde_json::json!({
-                "mcpServers": {"custom-mcp": {"command": server}}
+                "mcpServers": {"custom-mcp": {
+                    "type": "stdio",
+                    "command": python,
+                    "args": [server, "-m", extra, "/elsewhere/keep.py"],
+                    "env": {"KEEP": "me"}
+                }}
             }))
             .unwrap(),
         )
@@ -1958,14 +1983,59 @@ mod tests {
             &target,
         )
         .unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(report.rewritten, vec!["custom-mcp"]);
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
-        let command = data["mcpServers"]["custom-mcp"]["command"]
-            .as_str()
-            .unwrap();
-        assert!(command.starts_with(install_root.to_string_lossy().as_ref()));
-        assert!(!command.contains("removed-vco"));
+        let entry = &data["mcpServers"]["custom-mcp"];
+        let root = install_root.to_string_lossy().into_owned();
+        // EVERY field under the stale root is spliced: the command and both
+        // path arguments.
+        assert_eq!(entry["command"], format!("{root}/.venv/bin/python"));
+        assert_eq!(
+            entry["args"][0],
+            format!("{root}/claude_mcp_servers/custom_mcp/server.py")
+        );
+        assert_eq!(entry["args"][2], format!("{root}/plugins/custom/plugin.py"));
+        // LEAVE-ALONE: a non-path argument, a path outside the stale root, and
+        // the rest of the entry.
+        assert_eq!(entry["args"][1], "-m");
+        assert_eq!(entry["args"][3], "/elsewhere/keep.py");
+        assert_eq!(entry["env"]["KEEP"], "me");
+        assert_eq!(entry["type"], "stdio");
+        assert!(!std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("removed-vco"));
+    }
+
+    /// LEAVE-ALONE: an entry the scan did not anchor on is never rewritten,
+    /// and a declined one is only reported.
+    #[test]
+    fn gui_rewrite_skips_unconsented_and_unknown_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("removed-vco");
+        let python = old.join(".venv/bin/python");
+        let target = tmp.path().join(".claude.json");
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {"custom-mcp": {"command": python}}
+        }))
+        .unwrap();
+        std::fs::write(&target, &body).unwrap();
+        let report = rewrite_stale_mcp_entries_at(
+            &[
+                ("custom-mcp".to_string(), false),
+                ("not-registered".to_string(), true),
+            ],
+            &install_root.to_string_lossy(),
+            &target,
+        )
+        .unwrap();
+        assert_eq!(report.skipped, vec!["custom-mcp"]);
+        assert_eq!(report.rewritten, Vec::<String>::new());
+        assert_eq!(report.errors, vec!["not-registered: not in stale set"]);
+        assert_eq!(std::fs::read(&target).unwrap(), body);
     }
 
     #[test]

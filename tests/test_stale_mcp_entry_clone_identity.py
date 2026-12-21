@@ -10,8 +10,9 @@ reported as a leftover of a previous orchestrator install and offered to
 ``--rewrite-stale-mcps``. The scan now requires the directory above the marker
 (``<root>/.venv/...``, ``<root>/claude_mcp_servers/...``) to pass the ONE
 install-root identity rule (``vco_lib.orchestrator_identity``) when that root
-exists. If the old root is absent, only a VCO-exclusive name or a positive
-``claude_mcp_servers`` launch shape proves ownership.
+exists. If the old root is absent, only a VCO-exclusive name (one no user
+would legitimately run themselves — ``search`` and ``ollama`` are not) or a
+positive ``claude_mcp_servers`` launch shape proves ownership.
 
 Posix shapes run against the real temp disk. Windows shapes (``C:\\``, ``c:/``,
 UNC) are pure path logic with the disk probe injected, so they hold on any
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from unittest import mock
@@ -35,7 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import install  # type: ignore  # noqa: E402
 from vco_lib import orchestrator_identity  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
+from vco_lib import install_mcp as _install_mcp  # noqa: E402
 from vco_lib.install_mcp import (  # noqa: E402
+    _candidate_root_state,
     _detect_stale_mcp_entries,
     _scan_stale_mcp_entries,
 )
@@ -100,6 +104,18 @@ def _probe(clone_roots: list[str]):
     return lambda d: norm(str(d)) in known
 
 
+def _symlink(link: Path, target, **kwargs) -> None:
+    """Create a symlink, or skip the test on a host that cannot create one.
+
+    The symlink cases are containment cases, not POSIX-only cases: a Windows
+    host that can create symlinks (Developer Mode, or an elevated user) runs
+    them, and only the host whose ``symlink_to`` raises skips."""
+    try:
+        link.symlink_to(target, **kwargs)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"this host cannot create a symlink: {exc}")
+
+
 def _never_probed(d: Path) -> bool:
     raise AssertionError(f"the disk probe must not be consulted for {d}")
 
@@ -146,6 +162,61 @@ def test_removed_clone_vco_exclusive_name_is_stale(tmp_path):
     assert _flagged_paths(stale) == [str(python)]
 
 
+@pytest.mark.parametrize("name", ["search", "ollama"])
+def test_removed_root_dual_use_name_alone_is_not_stale(tmp_path, name):
+    python = tmp_path / "removed-project" / ".venv" / "bin" / "python"
+    assert _scan({name: _entry(str(python), "serve.py")}, tmp_path) == []
+
+
+def test_removed_root_dual_use_names_match_rust():
+    """One list per language, next to the rule: the Python set and the Rust
+    const carry the same ids."""
+    rust = (
+        REPO / "launcher/src-tauri/vct-launcher-core/src/services/stale_mcp.rs"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"REMOVED_ROOT_DUAL_USE_MCP_NAMES:\s*\[&str;\s*\d+\]\s*=\s*\[(.*?)\];",
+        rust,
+        re.DOTALL,
+    )
+    assert match, "stale_mcp.rs lost REMOVED_ROOT_DUAL_USE_MCP_NAMES"
+    rust_names = set(re.findall(r'"([^"]+)"', match.group(1)))
+    assert rust_names == set(_install_mcp._REMOVED_ROOT_DUAL_USE_MCP_NAMES) == {
+        "search",
+        "ollama",
+    }
+
+
+def test_removed_root_search_with_vco_launch_shape_is_stale(tmp_path):
+    old = tmp_path / "removed-vco"
+    python = old / ".venv" / "bin" / "python"
+    server = old / "claude_mcp_servers" / "search_mcp" / "wrapper.sh"
+    stale = _scan({"search": _entry(str(python), str(server))}, tmp_path)
+    assert _flagged_paths(stale) == [str(python)]
+
+
+class _WindowsFileNotFound(FileNotFoundError):
+    """What Windows raises: a ``FileNotFoundError`` carrying a Win32 code."""
+
+    def __init__(self, winerror: int) -> None:
+        super().__init__(winerror, "root unavailable")
+        self.winerror = winerror
+
+
+@pytest.mark.parametrize("winerror", [53, 67, 1231, 1232])
+def test_network_shaped_missing_root_is_unknown(winerror):
+    """53 ERROR_BAD_NETPATH, 67 ERROR_BAD_NET_NAME, 1231 ERROR_NETWORK_UNREACHABLE,
+    1232 ERROR_REQ_NOT_ACCEP: an unreachable network root is "unknown", so the
+    entry is NOT stale (MUST MATCH ``network_shaped_not_found_leaves_the_root_unknown``)."""
+    with mock.patch.object(Path, "stat", side_effect=_WindowsFileNotFound(winerror)):
+        assert _candidate_root_state(Path(r"\\server\share\removed-vco")) is None
+
+
+def test_positively_missing_root_is_absent():
+    with mock.patch.object(Path, "stat", side_effect=_WindowsFileNotFound(2)):
+        assert _candidate_root_state(Path("removed-vco")) is False
+
+
 def test_removed_plain_project_venv_is_not_stale(tmp_path):
     python = tmp_path / "removed-project" / ".venv" / "bin" / "python"
     assert _scan({"project-mcp": _entry(str(python), "serve.py")}, tmp_path) == []
@@ -177,17 +248,39 @@ def test_unreadable_candidate_root_is_not_stale(tmp_path):
         blocked.chmod(0o700)
 
 
-@pytest.mark.skipif(
-    os.name == "nt" or not hasattr(os, "symlink"), reason="POSIX symlink containment case"
-)
 def test_entry_through_symlinked_current_root_is_not_stale(tmp_path):
     root = tmp_path / "current-vco"
     _plant(root / "vct-module.json")
     python = root / ".venv" / "bin" / "python"
     _plant(python, "#!/bin/sh\n")
     alias = tmp_path / "current-alias"
-    alias.symlink_to(root, target_is_directory=True)
+    _symlink(alias, root, target_is_directory=True)
     entry = _entry(str(alias / ".venv" / "bin" / "python"), "serve.py")
+    assert _scan({"weaviate-kg": entry}, tmp_path) == []
+
+
+def test_current_install_venv_python_symlink_chain_is_not_stale(tmp_path):
+    root = tmp_path / "current-vco"
+    _plant(root / "vct-module.json")
+    outside = _plant(tmp_path / "system-python", "#!/bin/sh\n")
+    venv_bin = root / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    _symlink(venv_bin / "python3", outside)
+    python = venv_bin / "python"
+    _symlink(python, "python3")
+    entry = _entry(str(python), "-m", "claude_mcp_servers.weaviate_mcp.server")
+    assert _scan({"weaviate-kg": entry}, tmp_path) == []
+
+
+def test_symlinked_current_root_with_missing_leaf_is_not_stale(tmp_path):
+    root = tmp_path / "current-vco"
+    _plant(root / "vct-module.json")
+    (root / ".venv" / "bin").mkdir(parents=True)
+    alias = tmp_path / "current-alias"
+    _symlink(alias, root, target_is_directory=True)
+    candidate = alias / ".venv" / "bin" / "python"
+    assert not candidate.exists()
+    entry = _entry(str(candidate), "serve.py")
     assert _scan({"weaviate-kg": entry}, tmp_path) == []
 
 

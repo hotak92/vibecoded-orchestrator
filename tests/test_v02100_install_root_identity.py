@@ -38,7 +38,6 @@ from vco_lib.orchestrator_identity import (  # noqa: E402 — the Python home (F
     ORCHESTRATOR_MODULE_ID,
     has_root_markers as _looks_like_orchestrator_root,
     is_orchestrator_clone,
-    orchestrator_root_of,
     path_is_inside_install_root,
 )
 
@@ -155,60 +154,66 @@ def test_shipped_manifest_carries_the_orchestrator_id():
     assert is_orchestrator_clone(REPO)
 
 
-ROOT_OF_CASES = [
-    ("/opt/vco/.venv/bin/python", "/opt/vco"),
-    ("/opt/vco/claude_mcp_servers/weaviate_mcp/server.py", "/opt/vco"),
-    # the marker nearest the root wins (legacy <root>/claude_mcp_servers/.venv)
-    ("/opt/vco/claude_mcp_servers/.venv/bin/python", "/opt/vco"),
-    (r"C:\Users\user\vco\.venv\Scripts\python.exe", r"C:\Users\user\vco"),
-    ("c:/Users/user/vco/claude_mcp_servers/server.py", "c:/Users/user/vco"),
-    # A clone at the drive root must keep the separator: C: is drive-relative.
-    (r"C:\.venv\Scripts\python.exe", "C:\\"),
-    ("C:/claude_mcp_servers/server.py", "C:/"),
-    (r"\\server\share\vco\.venv\Scripts\python.exe", r"\\server\share\vco"),
-    # no whole-component marker
-    ("/usr/bin/foo", None),
-    ("/opt/my.venv/bin/python", None),
-    ("/opt/claude_mcp_servers_backup/x.py", None),
-    # the marker is the first component: there is no directory above it
-    ("/.venv/bin/python", None),
-]
-
-
-@pytest.mark.parametrize("path, root", ROOT_OF_CASES)
-def test_orchestrator_root_of_splits_on_the_first_marker_component(path, root):
-    """Pure half: the directory above the first whole-component install
-    marker, under either separator — or None when there is none."""
-    assert orchestrator_root_of(path, is_clone=lambda d: True) == root
-
-
-def test_orchestrator_root_of_holds_the_root_to_the_identity_rule(tmp_path):
-    """Identity half: the candidate root counts only when
-    ``is_orchestrator_clone`` says so (the default probe, read per call)."""
-    clone = _rel(tmp_path, "clone")
-    _plant(tmp_path, {"clone/vct-module.json": "@orchestrator"})
-    module = _rel(tmp_path, "mod")
-    _plant(tmp_path, {"mod/vct-module.json": '{"id": "some-module"}'})
-    assert orchestrator_root_of(str(clone / ".venv" / "bin" / "python")) == str(clone)
-    assert orchestrator_root_of(str(module / ".venv" / "bin" / "python")) is None
-    assert orchestrator_root_of(str(tmp_path / "plain" / ".venv" / "bin" / "python")) is None
-    # An injected probe replaces the disk read; nothing above the marker, no probe.
-    seen: list[Path] = []
-
-    def record(d: Path) -> bool:
-        seen.append(d)
-        return True
-
-    assert orchestrator_root_of("/elsewhere/.venv/bin/python", is_clone=record) == "/elsewhere"
-    assert [str(p) for p in seen] == ["/elsewhere"]
-    assert orchestrator_root_of("/usr/bin/foo", is_clone=record) is None
-    assert len(seen) == 1
-
-
 def test_path_containment_agrees_with_the_shared_table():
     rows = json.loads(FIXTURE.read_text(encoding="utf-8"))["containment"]
     for row in rows:
         assert path_is_inside_install_root(row["exe"], row["root"]) is row["inside"], row["name"]
+
+
+def _symlink(link: Path, target, **kwargs) -> None:
+    """Create a symlink, or skip the test on a host that cannot create one
+    (same rule as the stale-MCP symlink cases: only the host whose
+    ``symlink_to`` raises skips)."""
+    try:
+        link.symlink_to(target, **kwargs)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"this host cannot create a symlink: {exc}")
+
+
+def _venv_python_symlink_chain(root: Path, system_python: Path) -> Path:
+    """The standard ``python -m venv`` layout: ``<root>/.venv/bin/python`` is a
+    symlink to ``python3`` beside it, which is itself a symlink to the system
+    interpreter OUTSIDE the root."""
+    venv_bin = root / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    system_python.parent.mkdir(parents=True, exist_ok=True)
+    system_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    _symlink(venv_bin / "python3", system_python)
+    python = venv_bin / "python"
+    _symlink(python, "python3")
+    return python
+
+
+def test_containment_is_about_the_path_not_the_leaf_symlink(tmp_path):
+    """The current install's own launcher ``<root>/.venv/bin/python`` must read
+    as inside the root although the file it names is the system interpreter.
+    Pre-fix the leaf was resolved too, so VCO's own MCP entries read as
+    "another install"."""
+    root = tmp_path / "vco"
+    root.mkdir()
+    python = _venv_python_symlink_chain(root, tmp_path / "usr" / "bin" / "python3.12")
+    assert python.resolve() != python
+    assert not python.resolve().is_relative_to(root)
+    assert path_is_inside_install_root(str(python), str(root))
+    # Control: a path that genuinely sits outside the root stays outside.
+    outside = tmp_path / "other" / ".venv" / "bin" / "python"
+    assert not path_is_inside_install_root(str(outside), str(root))
+
+
+def test_containment_resolves_the_parent_of_a_missing_leaf(tmp_path):
+    """An entry spelled through a symlink ALIAS of the root is inside it even
+    when its leaf is gone (the pre-fix raw fallback flagged it stale)."""
+    root = tmp_path / "vco"
+    (root / ".venv" / "bin").mkdir(parents=True)
+    alias = tmp_path / "vco-alias"
+    _symlink(alias, root, target_is_directory=True)
+    candidate = alias / ".venv" / "bin" / "python"
+    assert not candidate.exists()
+    assert path_is_inside_install_root(str(candidate), str(root))
+    # And symmetrically: the root named through the alias, the entry spelled real.
+    real = root / ".venv" / "bin" / "python"
+    assert path_is_inside_install_root(str(real), str(alias))
+    assert path_is_inside_install_root(str(candidate), str(alias))
 
 
 def test_rust_constants_match():

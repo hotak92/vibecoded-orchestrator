@@ -160,8 +160,17 @@ pub fn containment_key(p: &str) -> String {
 /// legitimate self-update. The fixture rows use literal strings, and
 /// canonicalisation only ever resolves paths that exist, so those rows are
 /// unaffected.
+///
+/// The ROOT is resolved whole (it is a directory: a symlinked root is an
+/// alias of the clone it names). The `exe` side resolves its PARENT only and
+/// keeps its leaf as spelled — containment is about the PATH, not the file
+/// it names. Resolving the leaf followed the virtualenv's `python` symlink
+/// out to the system interpreter, which read the current install's own MCP
+/// launchers (`<root>/.venv/bin/python`) as outside the install: the stale
+/// scan flagged them and the uninstall scrub left them behind. MUST match
+/// `vco_lib/orchestrator_identity.py::path_is_inside_install_root`.
 pub fn exe_is_inside(root: &Path, exe: &Path) -> bool {
-    let r = canonical_containment_key(root);
+    let r = canonical_dir_key(root);
     let e = canonical_containment_key(exe);
     if r.is_empty() {
         return false;
@@ -171,9 +180,28 @@ pub fn exe_is_inside(root: &Path, exe: &Path) -> bool {
 
 /// [`containment_key`] of `p`'s canonical form when `p` can be resolved,
 /// else of the raw string (see the NB-R1 note on [`exe_is_inside`]).
-fn canonical_containment_key(p: &Path) -> String {
+fn canonical_dir_key(p: &Path) -> String {
     containment_key(
         &std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy(),
+    )
+}
+
+/// [`containment_key`] with `p`'s PARENT canonicalised and `p`'s leaf kept
+/// as spelled (see [`exe_is_inside`]). The raw string is the fallback when
+/// there is no parent or it cannot be resolved. MUST match
+/// `orchestrator_identity.py::_canonical_containment_key`.
+fn canonical_containment_key(p: &Path) -> String {
+    let resolved = match (p.parent(), p.file_name()) {
+        (Some(parent), Some(leaf)) => std::fs::canonicalize(parent).map(|dir| dir.join(leaf)),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no parent directory",
+        )),
+    };
+    containment_key(
+        &resolved
             .unwrap_or_else(|_| p.to_path_buf())
             .to_string_lossy(),
     )
@@ -653,6 +681,41 @@ mod tests {
             .join("linux-x64")
             .join("vct-launcher");
         assert!(exe_is_inside(&real, &exe_via_link));
+    }
+
+    /// Containment is about the PATH, not the file the leaf names. The
+    /// standard `python -m venv` layout is `<root>/.venv/bin/python ->
+    /// python3 -> <system interpreter>`, so resolving the leaf read the current
+    /// install's own MCP launchers as OUTSIDE the install (the stale scan
+    /// flagged them). MUST MATCH the Python cases in
+    /// tests/test_v02100_install_root_identity.py.
+    #[cfg(unix)]
+    #[test]
+    fn exe_whose_leaf_is_a_symlink_out_of_the_clone_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let system = tmp.path().join("usr/bin/python3.12");
+        std::fs::create_dir_all(system.parent().unwrap()).unwrap();
+        std::fs::write(&system, b"#!/bin/sh\n").unwrap();
+        let venv_bin = root.join(".venv/bin");
+        std::fs::create_dir_all(&venv_bin).unwrap();
+        std::os::unix::fs::symlink(&system, venv_bin.join("python3")).unwrap();
+        std::os::unix::fs::symlink("python3", venv_bin.join("python")).unwrap();
+        let python = venv_bin.join("python");
+        assert!(std::fs::canonicalize(&python).unwrap() == system);
+        assert!(exe_is_inside(&root, &python));
+        // A path through a symlink ALIAS of the root whose leaf is gone: the
+        // parent resolves, the leaf is kept.
+        let alias = tmp.path().join("vco-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let gone = alias.join(".venv/bin/gone");
+        assert!(!gone.exists());
+        assert!(exe_is_inside(&root, &gone));
+        assert!(exe_is_inside(&alias, &gone));
+        // LEAVE-ALONE: a genuinely outside path stays outside.
+        let outside = tmp.path().join("other/.venv/bin/python");
+        assert!(!exe_is_inside(&root, &outside));
     }
 
     /// LEAVE-ALONE half: an exe genuinely outside the clone stays outside,

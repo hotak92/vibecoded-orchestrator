@@ -15,12 +15,6 @@ venv is guaranteed there (a rule-C mirror). Both sides run
 ``tests/fixtures/install_root_cases.json`` —
 ``tests/test_v02100_install_root_identity.py`` drives THIS module with it.
 
-"Which clone does this path belong to" is
-:func:`orchestrator_root_of`: a registered path such as ``<root>/.venv/bin/python``
-belongs to a clone iff the directory above its install marker passes
-``is_orchestrator_clone`` — a marker under another module's repository or a
-plain project venv belongs to no orchestrator.
-
 Related but deliberately different predicate:
 :func:`vco_lib.paths.looks_like_orchestrator_root` answers "is ``.claude/``
 first-party SOURCE in this tree" (``vco_lib/`` + ``.claude/``) for code-graph
@@ -35,7 +29,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 ORCHESTRATOR_MODULE_ID = "orchestrator"  # must match install_root.rs ORCHESTRATOR_MODULE_ID
 MANIFEST_NAME = "vct-module.json"
@@ -103,35 +97,6 @@ def orchestrator_root_candidate(path: str) -> Optional[str]:
     return root or None
 
 
-def orchestrator_root_of(
-    path: str,
-    is_clone: Optional[Callable[[Path], bool]] = None,
-) -> Optional[str]:
-    """The orchestrator clone ``path`` belongs to, as the root's own string, or
-    ``None`` when it belongs to none.
-
-    ``path`` is one absolute path of an MCP entry (``command`` or ``args[0]``).
-    The directory above its first whole-component install marker
-    (:data:`INSTALL_PATH_MARKERS` — ``<root>/.venv/...`` and
-    ``<root>/claude_mcp_servers/...`` both give ``<root>``) is the root
-    candidate, and it counts only when it passes :func:`is_orchestrator_clone`.
-    So a marker under a directory whose ``vct-module.json`` names another
-    module, or under a plain project venv, belongs to no orchestrator clone —
-    and a damaged or id-less manifest answers exactly what the identity rule
-    answers.
-
-    The split is pure string logic on either separator, so ``C:\\``, ``c:/`` and
-    UNC shapes resolve on any host. ``is_clone`` is the disk probe; it
-    defaults to :func:`is_orchestrator_clone`, resolved per call, and callers
-    that must not touch the disk inject their own. Never raises.
-    """
-    root = orchestrator_root_candidate(path)
-    if root is None:
-        return None
-    probe = is_clone if is_clone is not None else is_orchestrator_clone
-    return root if probe(Path(root)) else None
-
-
 # ─── path containment (must match install_root.rs::exe_is_inside) ──────────
 
 _WINDOWS_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -166,7 +131,10 @@ def _containment_key(value: str) -> str:
     return normalized.translate(_ASCII_LOWER) if windows_shaped else normalized
 
 
-def _canonical_containment_key(value: str) -> str:
+def _canonical_root_key(value: str) -> str:
+    """Containment key of the install ROOT: a directory, resolved whole, so a
+    root named through a directory symlink keys as the directory it names.
+    The raw normalised key is the fallback when it cannot be resolved."""
     if not value:
         return ""
     try:
@@ -176,18 +144,47 @@ def _canonical_containment_key(value: str) -> str:
     return _containment_key(resolved)
 
 
+def _canonical_containment_key(value: str) -> str:
+    """Containment key of a candidate PATH: its parent directory is resolved
+    and its leaf is kept as spelled.
+
+    Resolving the leaf would answer "where does the FILE live", and the file
+    is not what containment is about: in the standard ``python -m venv`` layout
+    ``<root>/.venv/bin/python -> python3 -> /usr/bin/python3.12``, so a resolved
+    leaf put the CURRENT install's own MCP launchers outside the install (the
+    stale scan flagged them, the uninstall scrub left them behind). Only an
+    absolute path is resolved — on POSIX the parent of a ``C:\\...`` string is
+    ``.`` — and a parent that cannot be resolved (missing, unreadable) falls
+    back to the normalised key.
+    MUST MATCH ``install_root.rs::canonical_containment_key``.
+    """
+    if not value:
+        return ""
+    path = Path(value)
+    if path.is_absolute():
+        try:
+            resolved = str(path.parent.resolve(strict=True) / path.name)
+        except (OSError, RuntimeError):
+            resolved = value
+    else:
+        resolved = value
+    return _containment_key(resolved)
+
+
 def path_is_inside_install_root(candidate: str, install_root: str) -> bool:
     """True iff ``candidate`` is the install root or is nested beneath it.
 
     Both sides are canonicalised when possible, with the raw string as the
-    fallback for a missing/unresolvable path. Windows-shaped paths strip a
-    verbatim prefix and case-fold ASCII; POSIX paths stay case-sensitive.
-    This deliberately does not infer case-insensitivity for macOS filesystems.
-    MUST MATCH ``install_root.rs::exe_is_inside``.
+    fallback for a missing/unresolvable path: the root whole, the candidate's
+    parent (its leaf is kept as spelled — containment is about the PATH, not
+    the file it names; see :func:`_canonical_containment_key`). Windows-shaped
+    paths strip a verbatim prefix and case-fold ASCII; POSIX paths stay
+    case-sensitive. This deliberately does not infer case-insensitivity for
+    macOS filesystems. MUST MATCH ``install_root.rs::exe_is_inside``.
     """
     if not looks_absolute_path(candidate):
         return False
-    root = _canonical_containment_key(install_root)
+    root = _canonical_root_key(install_root)
     if not root:
         return False
     cand = _canonical_containment_key(candidate)
