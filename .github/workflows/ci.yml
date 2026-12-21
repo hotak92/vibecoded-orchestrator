@@ -254,7 +254,7 @@ jobs:
           set -uo pipefail
           d="$(mktemp -d)"
           printf 'diag-key\n' > "$d/key"
-          script="$PWD/../../../tests/common/fake_llama_server.py"
+          script="$PWD/../../tests/common/fake_llama_server.py"; ls -l "$script"
           real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
           echo "python3 on PATH: $(command -v python3)"; echo "real: $real"; "$real" -VV
           i=0
@@ -268,7 +268,7 @@ jobs:
               alive=no; kill -0 "$pid" 2>/dev/null && alive=yes
               echo "== $kind <- $py : pid=$pid alive=$alive health='$(curl -s -m 2 http://127.0.0.1:28451/health)'"
               head -12 "$bin/out.txt"
-              kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; sleep 1
+              kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; sleep 1
             done
           done
       - name: cargo test (the affected filters only, not the full suite)
