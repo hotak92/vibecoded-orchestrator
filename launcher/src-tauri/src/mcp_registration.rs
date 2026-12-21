@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 // appeared (`commands::artifact_tool`, which edits `~/.claude/settings.json`);
 // extracting was the alternative to a second copy drifting from this one.
 use crate::json_file::{acquire_lock, atomic_write_json, read_json_or_empty, BackupPolicy};
-use vct_launcher_core::services::install_root::exe_is_inside;
+use vct_launcher_core::services::install_root::path_sits_inside;
 use vct_launcher_core::services::stale_mcp::{looks_absolute_path, stale_mcp_path};
 
 /// Backup policy for `~/.claude.json`: refreshed on every write. This file is
@@ -881,12 +881,12 @@ fn scrub_auto_scrub_mcp_entries(claude_json: &Path, install_root: &Path) -> Vec<
 }
 
 /// True iff an MCP entry's `command` or `args[0]` is an absolute path inside
-/// `install_root`. This is the SAME containment the stale scan and the
-/// self-update precondition use (`install_root::exe_is_inside`, which
-/// canonicalises the root whole and the candidate's parent, case-folds
-/// Windows-shaped paths and accepts every drive letter) — no second Rust copy
-/// of the rule. Mirrors the `_path_is_inside_install_root` gate on the Python
-/// side so both languages agree on what "VCO's entry" means.
+/// `install_root`. This is the SAME MCP-OWNERSHIP containment the stale scan
+/// uses (`install_root::path_sits_inside`, which resolves the candidate's
+/// parent non-strictly and keeps its leaf); the self-update precondition uses
+/// the separate whole-file identity rule. Windows-shaped paths are lexical and
+/// case-folded, so every drive letter works without host-disk access. Mirrors
+/// the `_path_sits_inside_install_root` gate on the Python side.
 fn entry_path_inside_install_root(entry: &serde_json::Value, install_root: &Path) -> bool {
     let command = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
     let first_arg = entry
@@ -898,7 +898,7 @@ fn entry_path_inside_install_root(entry: &serde_json::Value, install_root: &Path
     [command, first_arg].iter().any(|candidate| {
         !candidate.is_empty()
             && looks_absolute_path(candidate)
-            && exe_is_inside(install_root, Path::new(candidate))
+            && path_sits_inside(install_root, Path::new(candidate))
     })
 }
 

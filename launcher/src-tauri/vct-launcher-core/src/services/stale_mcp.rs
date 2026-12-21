@@ -4,7 +4,13 @@
 //! The ONE Rust stale-MCP path decision for the `--rewrite-stale-mcps` CLI
 //! and GUI scans.
 //!
-//! A candidate is absolute, outside the current install root, and has a whole
+//! MCP ownership is separate from executable FILE IDENTITY. Candidates must
+//! be absolute and pass `install_root::path_sits_inside`: a non-strict realpath
+//! of the parent plus the un-followed leaf, or purely lexical normalisation
+//! for Windows-shaped strings. Thus venv interpreter links stay inside while
+//! symlink/`..` escapes and missing tails outside the root stay outside.
+//!
+//! A candidate is outside the current install root and has a whole
 //! `.venv` or `claude_mcp_servers` path component. If the directory above that
 //! marker exists, it must pass the install-root identity rule. If it is
 //! positively absent, the entry must be VCO's own by disk-free evidence: an
@@ -21,7 +27,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::install_root::{containment_key, exe_is_inside, is_orchestrator_clone};
+/// Shared absolute-path predicate, re-exported for the MCP registration gate.
+pub use super::install_root::looks_absolute_path;
+use super::install_root::{is_orchestrator_clone, lexical_ownership_key, path_sits_inside};
 use crate::mcp_scan_rules::{uninstall_scrub_mcp_names, uninstall_scrub_shape_gated_mcp_names};
 
 /// Return the entry's stale `command` or `args[0]` path, or `None` when the
@@ -121,7 +129,7 @@ where
         if !looks_absolute_path(candidate) {
             continue;
         }
-        if exe_is_inside(install_root, Path::new(candidate)) {
+        if path_sits_inside(install_root, Path::new(candidate)) {
             continue;
         }
         let Some(root) = install_root_candidate(candidate) else {
@@ -139,9 +147,8 @@ where
     None
 }
 
-/// MCP ids the uninstall-scrub table lists as VCO-exclusive that are ALSO
-/// names a user may legitimately run themselves (a paper-search MCP, a local
-/// Ollama server). They are VCO's own only while their launch shape says so:
+/// MCP ids the LIVE uninstall still scrubs by name that are ALSO names a user
+/// may legitimately run themselves (a paper-search MCP, a local Ollama server). They are VCO's own only while their launch shape says so:
 /// once an old install root is gone, the name alone proves nothing. VCO's own
 /// `search` entry still carries a `claude_mcp_servers` path or module in its
 /// command or arguments, so the shape rule keeps catching it.
@@ -165,18 +172,6 @@ fn removed_root_entry_is_vco(name: &str, command: &str, args: &[&str]) -> bool {
                 .any(|component| component == "claude_mcp_servers")
                 || value.contains("claude_mcp_servers.")
         })
-}
-
-/// Absolute POSIX, UNC, or Windows drive path under either separator. The
-/// auto-scrub ownership gate (`mcp_registration.rs`) shares it so both Rust
-/// readers agree on "absolute". MUST MATCH
-/// `orchestrator_identity.py::looks_absolute_path`.
-pub fn looks_absolute_path(candidate: &str) -> bool {
-    if candidate.starts_with('/') || candidate.starts_with(r"\\") {
-        return true;
-    }
-    let b = candidate.as_bytes();
-    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
 }
 
 /// Byte offset of the FIRST whole-component install marker. Shared with the
@@ -221,46 +216,38 @@ pub fn install_root_candidate(candidate: &str) -> Option<&str> {
 }
 
 /// `install_root` spliced over `stale_root` in `value`, or `None` when
-/// `value` does not lie under `stale_root` (a sibling that merely shares its
-/// prefix does not, under either separator; Windows-shaped paths compare
-/// case-insensitively). The ONE splice every rewrite uses: an entry whose
-/// command AND an argument both name the old install must not come out
-/// half-rewritten (`<current>/.venv/bin/python /old/.../server.py`).
+/// `value` does not sit under `stale_root` by the shared MCP-OWNERSHIP rule.
+/// Both strings are normalised BEFORE the suffix is taken, so mixed verbatim,
+/// separator and case forms cannot produce an invalid slice or a wrong offset.
 pub fn splice_stale_root(value: &str, stale_root: &str, install_root: &str) -> Option<String> {
-    let within = |v: &str| {
-        let v = containment_key(v);
-        let r = containment_key(stale_root);
-        v == r || v.starts_with(&format!("{}/", r.trim_end_matches('/')))
-    };
-    if !within(value) {
+    if !path_sits_inside(Path::new(stale_root), Path::new(value)) {
         return None;
     }
-    // The separator `value` itself used behind the stale root is kept, so a
-    // Windows-shaped path stays Windows-shaped on any host.
-    let rest = &value[stale_root.len()..];
-    let (sep, suffix) = match rest.as_bytes().first() {
-        Some(separator @ (b'/' | b'\\')) => (*separator as char, &rest[1..]),
-        // `value` IS the stale root: nothing follows it.
-        _ => (
-            if cfg!(target_os = "windows") {
-                '\\'
-            } else {
-                '/'
-            },
-            rest,
-        ),
-    };
+    let value_key = lexical_ownership_key(value);
+    let root_key = lexical_ownership_key(stale_root);
+    let rest = value_key.strip_prefix(&root_key)?;
+    let suffix = rest.strip_prefix('/').unwrap_or(rest);
     let trimmed = install_root.trim_end_matches(['/', '\\']);
-    Some(if suffix.is_empty() {
-        trimmed.to_string()
+    if suffix.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    let sep = if install_root.contains('\\') || value.contains('\\') {
+        '\\'
     } else {
-        format!("{trimmed}{sep}{suffix}")
-    })
+        '/'
+    };
+    let suffix = if sep == '\\' {
+        suffix.replace('/', "\\")
+    } else {
+        suffix.to_string()
+    };
+    Some(format!("{trimmed}{sep}{suffix}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::install_root::containment_key;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -631,7 +618,19 @@ mod tests {
                 r"C:\Users\u\vco-old",
                 r"D:\vco\"
             ),
-            Some(format!(r"D:\vco\.venv\Scripts\python.exe"))
+            Some(format!(r"D:\vco\.venv\scripts\python.exe"))
+        );
+    }
+
+    #[test]
+    fn mixed_verbatim_plain_splice() {
+        assert_eq!(
+            splice_stale_root(r"\\?\C:\old\other.py", r"C:\old", r"D:\new"),
+            Some(r"D:\new\other.py".to_string())
+        );
+        assert_eq!(
+            splice_stale_root(r"C:\old", r"\\?\C:\old", r"D:\new"),
+            Some(r"D:\new".to_string())
         );
     }
 

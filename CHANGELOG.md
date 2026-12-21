@@ -15,7 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot be reached (an offline network share) counts as unknown, not as removed. The install's own entries are no longer
   mistaken for leftovers: whether a path is inside the install now resolves the folder it sits in and keeps its last component as
   written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
-  `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). The launcher's automatic
+  `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). Ownership resolves the
+  parent even when the tail is missing, so `..` and symlink escapes stay outside; Windows-shaped paths are lexical and never
+  resolved against the host's working directory. The self-update guard separately follows the whole executable path, so an
+  in-clone symlink to an external binary is refused. The launcher's automatic
   removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
   launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
   offered to either rewrite path, and the GUI rewrite now repoints every command and argument that names the old install, not

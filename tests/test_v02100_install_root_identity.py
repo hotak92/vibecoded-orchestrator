@@ -24,6 +24,8 @@ exact, unlike ``vco_lib.project_identity.normalise_for_match``.
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,7 @@ from vco_lib.orchestrator_identity import (  # noqa: E402 — the Python home (F
     has_root_markers as _looks_like_orchestrator_root,
     is_orchestrator_clone,
     path_is_inside_install_root,
+    path_sits_inside_install_root,
 )
 
 MAX_WALK_LEVELS = 12  # must match install_root.rs MAX_WALK_LEVELS
@@ -184,36 +187,102 @@ def _venv_python_symlink_chain(root: Path, system_python: Path) -> Path:
     return python
 
 
-def test_containment_is_about_the_path_not_the_leaf_symlink(tmp_path):
-    """The current install's own launcher ``<root>/.venv/bin/python`` must read
-    as inside the root although the file it names is the system interpreter.
-    Pre-fix the leaf was resolved too, so VCO's own MCP entries read as
-    "another install"."""
+def test_venv_chain_inside_root_is_inside(tmp_path):
+    """MCP ownership keeps the venv leaf; FILE IDENTITY follows it outside."""
     root = tmp_path / "vco"
     root.mkdir()
     python = _venv_python_symlink_chain(root, tmp_path / "usr" / "bin" / "python3.12")
     assert python.resolve() != python
     assert not python.resolve().is_relative_to(root)
-    assert path_is_inside_install_root(str(python), str(root))
-    # Control: a path that genuinely sits outside the root stays outside.
+    assert path_sits_inside_install_root(str(root), str(python))
+    assert not path_is_inside_install_root(str(python), str(root))
     outside = tmp_path / "other" / ".venv" / "bin" / "python"
-    assert not path_is_inside_install_root(str(outside), str(root))
+    assert not path_sits_inside_install_root(str(root), str(outside))
 
 
-def test_containment_resolves_the_parent_of_a_missing_leaf(tmp_path):
-    """An entry spelled through a symlink ALIAS of the root is inside it even
-    when its leaf is gone (the pre-fix raw fallback flagged it stale)."""
+def test_dotdot_escape_is_outside_with_missing_or_present_tail(tmp_path):
+    root = tmp_path / "vco"
+    root.mkdir()
+    candidate = root / ".." / "third-party" / ".venv" / "bin" / "python"
+    assert not path_sits_inside_install_root(str(root), str(candidate))
+    present = tmp_path / "third-party" / ".venv" / "bin" / "python"
+    present.parent.mkdir(parents=True)
+    present.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert not path_sits_inside_install_root(str(root), str(candidate))
+
+
+def test_symlinked_parent_escape_is_outside_with_missing_or_present_tail(tmp_path):
+    root = tmp_path / "vco"
+    root.mkdir()
+    other = tmp_path / "other-clone"
+    other.mkdir()
+    _symlink(root / "alias", other, target_is_directory=True)
+    candidate = root / "alias" / ".venv" / "bin" / "python"
+    assert not path_sits_inside_install_root(str(root), str(candidate))
+    present = other / ".venv" / "bin" / "python"
+    present.parent.mkdir(parents=True)
+    present.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert not path_sits_inside_install_root(str(root), str(candidate))
+
+
+def test_dotdot_after_symlink_uses_the_alias_target(tmp_path):
+    root = tmp_path / "vco"
+    root.mkdir()
+    other = tmp_path / "elsewhere" / "clone"
+    other.mkdir(parents=True)
+    _symlink(root / "alias", other, target_is_directory=True)
+    candidate = root / "alias" / ".." / "x" / "python"
+    assert not path_sits_inside_install_root(str(root), str(candidate))
+    present = tmp_path / "elsewhere" / "x" / "python"
+    present.parent.mkdir(parents=True)
+    present.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert not path_sits_inside_install_root(str(root), str(candidate))
+
+
+def test_root_and_candidate_aliases_agree(tmp_path):
     root = tmp_path / "vco"
     (root / ".venv" / "bin").mkdir(parents=True)
     alias = tmp_path / "vco-alias"
     _symlink(alias, root, target_is_directory=True)
-    candidate = alias / ".venv" / "bin" / "python"
-    assert not candidate.exists()
-    assert path_is_inside_install_root(str(candidate), str(root))
-    # And symmetrically: the root named through the alias, the entry spelled real.
     real = root / ".venv" / "bin" / "python"
-    assert path_is_inside_install_root(str(real), str(alias))
-    assert path_is_inside_install_root(str(candidate), str(alias))
+    through_alias = alias / ".venv" / "bin" / "python"
+    for root_value, candidate in (
+        (root, real), (alias, real), (root, through_alias), (alias, through_alias)
+    ):
+        assert path_sits_inside_install_root(str(root_value), str(candidate))
+
+
+def test_candidate_equal_to_root_is_inside(tmp_path):
+    root = tmp_path / "vco"
+    root.mkdir()
+    alias = tmp_path / "vco-alias"
+    _symlink(alias, root, target_is_directory=True)
+    for root_value, candidate in ((root, root), (root, alias), (alias, root), (alias, alias)):
+        assert path_sits_inside_install_root(str(root_value), str(candidate))
+
+
+def test_relative_candidate_is_outside():
+    assert not path_sits_inside_install_root(
+        "relative-root", "relative-root/.venv/bin/python"
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX literal-directory probe")
+def test_windows_shapes_ignore_the_host_cwd(tmp_path):
+    literal = Path.cwd() / f"C:\\vco-ownership-{uuid.uuid4().hex}"
+    root = str(literal.name)
+    candidate = root + r"\.venv\bin\python"
+    before = path_sits_inside_install_root(root, candidate)
+    literal.mkdir()
+    try:
+        after = path_sits_inside_install_root(root, candidate)
+    finally:
+        literal.rmdir()
+    assert before is True
+    assert after == before
+    assert not path_sits_inside_install_root(
+        r"C:\old", r"C:\old\..\third-party\.venv\bin\python"
+    )
 
 
 def test_rust_constants_match():

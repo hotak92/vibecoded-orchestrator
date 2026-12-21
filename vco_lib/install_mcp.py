@@ -13,6 +13,12 @@ layer that install.py used to host inline. This module owns:
 * the stale-entry + deprecated-entry scan / detect helpers + the interactive
   consent driver.
 
+MCP ownership is deliberately separate from executable FILE IDENTITY: the
+stale/deprecated scans, uninstall scrub and env strip call
+``path_sits_inside_install_root``. It resolves a candidate's parent
+non-strictly and keeps its leaf (a venv interpreter may point outside), while
+Windows-shaped strings are normalised lexically without host-disk access.
+
 The decision helpers are functions of their inputs; explicit I/O helpers
 include the JSON writers and the read-only stale-entry scan, whose answer also
 depends on candidate-root manifests and path metadata. There are no
@@ -47,7 +53,7 @@ from vco_lib.orchestrator_identity import (
     orchestrator_root_candidate as _orchestrator_root_candidate,
 )
 from vco_lib.orchestrator_identity import (
-    path_is_inside_install_root as _path_is_inside_install_root,
+    path_sits_inside_install_root as _path_sits_inside_install_root,
 )
 
 
@@ -136,8 +142,9 @@ _UNINSTALL_SCRUB_MCP_NAMES: tuple[str, ...] = mcp_scan_rules.uninstall_scrub_mcp
 
 # The subset of _UNINSTALL_SCRUB_MCP_NAMES removed ONLY when the on-disk entry
 # is positively VCO-shaped (these three ids are also valid third-party MCP
-# names, so a bare name match cannot prove ownership). The remaining scrub
-# names are VCO-exclusive ids and are removed by name.
+# names, so a bare name match cannot prove ownership). The remaining names are
+# the ids the LIVE uninstall still scrubs by name; search and ollama are not
+# VCO-exclusive, so the removed-root stale scan applies a stricter shape rule.
 _UNINSTALL_SCRUB_SHAPE_GATED: frozenset[str] = frozenset(
     mcp_scan_rules.uninstall_scrub_shape_gated_mcp_names()
 )
@@ -512,9 +519,8 @@ def _candidate_root_state(root: Path) -> Optional[bool]:
     return True
 
 
-#: MCP ids the uninstall-scrub table lists as VCO-exclusive that are ALSO
-#: names a user may legitimately run themselves (a paper-search MCP, a local
-#: Ollama server). They are VCO's own only while their launch shape says so:
+#: MCP ids the LIVE uninstall still scrubs by name that are ALSO names a user
+#: may legitimately run themselves (a paper-search MCP, a local Ollama server). They are VCO's own only while their launch shape says so:
 #: once an old install root is gone, the name alone proves nothing. VCO's own
 #: `search` entry still carries a `claude_mcp_servers` path or module in its
 #: command or arguments, so the shape rule keeps catching it.
@@ -602,7 +608,7 @@ def _scan_stale_mcp_entries(
                 continue
             # Component-aware containment also canonicalises symlink aliases
             # and case-folds Windows-shaped paths, matching the Rust decision.
-            if _path_is_inside_install_root(candidate, install_root_str):
+            if _path_sits_inside_install_root(install_root_str, candidate):
                 continue
             root = _orchestrator_root_candidate(candidate)
             if root is None:
@@ -890,7 +896,7 @@ def _scan_deprecated_mcp_entries(
                 continue
             # M-3: component-aware inside-root check (a sibling-prefix path like
             # <root>-tools/... no longer matches) + any drive letter.
-            if _path_is_inside_install_root(candidate, install_root_str):
+            if _path_sits_inside_install_root(install_root_str, candidate):
                 matched_path = candidate
                 break
         if not matched_path:
@@ -911,11 +917,11 @@ def _scan_deprecated_mcp_entries(
 # unit-testable function (no writes, no PROJECT_ROOT reads) — install.py's
 # _run_uninstall is the thin orchestration shim that reads/writes the JSON.
 #
-# Ownership gate: five of the scrub names are VCO-EXCLUSIVE ids
-# (weaviate-kg / search / ollama / code-embedding / vct-coordination) — an
-# entry by that name is unambiguously ours, so it is removed by NAME (the
-# pre-v0.2.83 behavior, unchanged; this scrub runs on a live install). The
-# stale scan of a REMOVED install root is stricter for `search` / `ollama`
+# Ownership gate: the LIVE uninstall still scrubs these five ids by name
+# (weaviate-kg / search / ollama / code-embedding / vct-coordination). They are
+# not all VCO-exclusive: a user may run their own search or Ollama MCP. This
+# scrub runs on a live install and retains the pre-v0.2.83 by-name behaviour.
+# The stale scan of a REMOVED install root is stricter for `search` / `ollama`
 # (`_REMOVED_ROOT_DUAL_USE_MCP_NAMES`): there the name alone is no ownership
 # evidence. The other three
 # (mermaid / excalidraw / playwright) are ALSO legitimate third-party MCP
@@ -937,9 +943,9 @@ def _scan_deprecated_mcp_entries(
 # a ``D:\...`` VCO path fell through). These two helpers are the ONE home for
 # both concerns — every path-inside-install-root scanner routes through them.
 
-# ``_looks_absolute_path`` and ``_path_is_inside_install_root`` are imported
+# ``_looks_absolute_path`` and ``_path_sits_inside_install_root`` are imported
 # from ``vco_lib.orchestrator_identity`` above. That module owns the shared
-# cross-OS containment rule; every scanner below uses the same two aliases.
+# cross-OS ownership rule; every scanner below uses the same two aliases.
 
 
 def _mcp_entry_path_inside_install_root(entry: dict, install_root: Path) -> bool:
@@ -963,7 +969,7 @@ def _mcp_entry_path_inside_install_root(entry: dict, install_root: Path) -> bool
     for candidate in (cmd, first_arg):
         if not candidate:
             continue
-        if _path_is_inside_install_root(candidate, install_root_str):
+        if _path_sits_inside_install_root(install_root_str, candidate):
             return True
     return False
 
@@ -1003,7 +1009,7 @@ def uninstall_scrub_mcp_names(
     uninstaller should remove.
 
     A name is removed when it is a VCO scrub name AND either
-      (a) it is a VCO-EXCLUSIVE id (removed by name), or
+      (a) it is an id the LIVE uninstall scrubs by name, or
       (b) it is a shape-gated id (mermaid/excalidraw/playwright) whose on-disk
           entry is positively VCO-shaped.
 
@@ -1033,7 +1039,7 @@ def uninstall_scrub_mcp_names(
                 name, entry, install_root
             ):
                 continue
-        # VCO-exclusive id (or a confirmed-VCO shape-gated id) → remove.
+        # Live-uninstall by-name id (or a confirmed-VCO shape-gated id) → remove.
         to_remove.append(name)
     return to_remove
 

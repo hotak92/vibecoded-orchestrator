@@ -404,6 +404,40 @@ def test_no_marker_component_never_reaches_the_disk(tmp_path, command, first_arg
     assert _scan({"mcp": _entry(command, first_arg)}, tmp_path, _never_probed) == []
 
 
+def test_temp_config_symlink_chain_scan_auto_scrub_and_uninstall(tmp_path):
+    root = tmp_path / "current-vco"
+    _plant(root / "vct-module.json")
+    system_python = _plant(tmp_path / "system-python", "#!/bin/sh\n")
+    venv_bin = root / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    _symlink(venv_bin / "python3", system_python)
+    _symlink(venv_bin / "python", "python3")
+    current_python = str(venv_bin / "python")
+
+    old = tmp_path / "removed-vco"
+    old_python = old / ".venv" / "bin" / "python"
+    old_server = old / "claude_mcp_servers" / "custom_mcp" / "server.py"
+    third_party_python = _plant(
+        tmp_path / "third-party" / ".venv" / "bin" / "python", "#!/bin/sh\n"
+    )
+    target = tmp_path / ".claude.json"
+    target.write_text(json.dumps({"mcpServers": {
+        "weaviate-kg": _entry(current_python, "serve.py"),
+        "mermaid": _entry(current_python, "-m", "claude_mcp_servers.wrappers.mermaid_proxy"),
+        "custom-mcp": _entry(str(old_python), str(old_server)),
+        "custom-third-party": _entry(str(third_party_python), "serve.py"),
+    }}), encoding="utf-8")
+
+    stale = _scan_stale_mcp_entries(root, target)
+    assert [name for name, _path, _entry in stale] == ["custom-mcp"]
+    assert _install_mcp.auto_scrub_mcp_entries(root, target) == ["mermaid"]
+    assert _install_mcp.uninstall_scrub_mcp_names(root, target) == ["weaviate-kg"]
+    data = json.loads(target.read_text(encoding="utf-8"))["mcpServers"]
+    assert data["weaviate-kg"]["command"] == current_python
+    assert data["custom-mcp"]["command"] == str(old_python)
+    assert data["custom-third-party"]["command"] == str(third_party_python)
+
+
 # ── callers: detection text and the rewrite path ──────────────────────────
 
 

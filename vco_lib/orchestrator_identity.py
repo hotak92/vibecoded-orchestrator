@@ -23,10 +23,18 @@ checkouts and test trees that carry no manifest, so it is a structural
 heuristic, not identity. Anything that must know "this IS the orchestrator
 install" (a pointer written into other projects, the install root) uses
 :func:`is_orchestrator_clone`.
+
+Containment has two separate questions. :func:`path_is_inside_install_root`
+mirrors the launcher's FILE-IDENTITY guard and follows the whole candidate.
+:func:`path_sits_inside_install_root` is the MCP-OWNERSHIP predicate: it
+resolves the candidate's parent non-strictly but keeps its leaf, so a venv's
+``python -> python3 -> /usr/bin/python3`` stays inside its install. Windows-
+shaped ownership paths are normalised lexically, never through the host disk.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -97,9 +105,10 @@ def orchestrator_root_candidate(path: str) -> Optional[str]:
     return root or None
 
 
-# ─── path containment (must match install_root.rs::exe_is_inside) ──────────
+# ─── two containment questions (must match install_root.rs) ───────────────
 
 _WINDOWS_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
@@ -122,19 +131,61 @@ def _strip_windows_verbatim_prefix(value: str) -> str:
     return value
 
 
-def _containment_key(value: str) -> str:
+def _windows_shaped(value: str) -> bool:
     stripped = _strip_windows_verbatim_prefix(value)
-    windows_shaped = bool(re.match(r"^[A-Za-z]:", stripped)) or stripped.startswith("\\\\")
+    return bool(_WINDOWS_DRIVE_RE.match(stripped)) or stripped.startswith("\\\\")
+
+
+def _containment_key(value: str) -> str:
+    """String key for FILE IDENTITY; ownership adds realpath/lexical rules."""
+    stripped = _strip_windows_verbatim_prefix(value)
     normalized = stripped.replace("\\", "/")
     while len(normalized) > 1 and normalized.endswith("/"):
         normalized = normalized[:-1]
-    return normalized.translate(_ASCII_LOWER) if windows_shaped else normalized
+    return normalized.translate(_ASCII_LOWER) if _windows_shaped(value) else normalized
 
 
-def _canonical_root_key(value: str) -> str:
-    """Containment key of the install ROOT: a directory, resolved whole, so a
-    root named through a directory symlink keys as the directory it names.
-    The raw normalised key is the fallback when it cannot be resolved."""
+def _windows_ownership_key(value: str) -> str:
+    """Purely lexical Windows key: no Path/stat/realpath host-disk access."""
+    stripped = _strip_windows_verbatim_prefix(value).replace("\\", "/")
+    drive = _WINDOWS_DRIVE_RE.match(stripped) is not None
+    unc = stripped.startswith("//")
+    prefix = stripped[:2] if drive else ("//" if unc else "")
+    rest = stripped[2:] if drive else stripped
+    rooted = drive and rest.startswith("/")
+    parts: list[str] = []
+    protected = 2 if unc else 0
+    for part in rest.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            if len(parts) > protected:
+                parts.pop()
+            elif not rooted and not unc:
+                parts.append(part)
+            continue
+        parts.append(part)
+    if drive:
+        key = prefix + ("/" if rooted else "") + "/".join(parts)
+    elif unc:
+        key = "//" + "/".join(parts)
+    else:
+        key = "/".join(parts)
+    if key not in ("/", "//"):
+        key = key.rstrip("/")
+    return key.translate(_ASCII_LOWER)
+
+
+def _nonstrict_realpath(value: str) -> str:
+    """Non-strict realpath with a lexical (never raw-string) error fallback."""
+    try:
+        return os.path.realpath(value)
+    except (OSError, RuntimeError):
+        return os.path.normpath(os.path.abspath(value))
+
+
+def _file_identity_key(value: str) -> str:
+    """Whole path resolved: the self-update guard answers FILE identity."""
     if not value:
         return ""
     try:
@@ -144,48 +195,55 @@ def _canonical_root_key(value: str) -> str:
     return _containment_key(resolved)
 
 
-def _canonical_containment_key(value: str) -> str:
-    """Containment key of a candidate PATH: its parent directory is resolved
-    and its leaf is kept as spelled.
-
-    Resolving the leaf would answer "where does the FILE live", and the file
-    is not what containment is about: in the standard ``python -m venv`` layout
-    ``<root>/.venv/bin/python -> python3 -> /usr/bin/python3.12``, so a resolved
-    leaf put the CURRENT install's own MCP launchers outside the install (the
-    stale scan flagged them, the uninstall scrub left them behind). Only an
-    absolute path is resolved — on POSIX the parent of a ``C:\\...`` string is
-    ``.`` — and a parent that cannot be resolved (missing, unreadable) falls
-    back to the normalised key.
-    MUST MATCH ``install_root.rs::canonical_containment_key``.
-    """
+def _ownership_root_key(value: str) -> str:
     if not value:
         return ""
-    path = Path(value)
-    if path.is_absolute():
-        try:
-            resolved = str(path.parent.resolve(strict=True) / path.name)
-        except (OSError, RuntimeError):
-            resolved = value
-    else:
-        resolved = value
-    return _containment_key(resolved)
+    if _windows_shaped(value):
+        return _windows_ownership_key(value)
+    return _containment_key(_nonstrict_realpath(value))
+
+
+def _ownership_candidate_key(value: str) -> str:
+    if not value or not looks_absolute_path(value):
+        return ""
+    if _windows_shaped(value):
+        return _windows_ownership_key(value)
+    # An existing directory (including an alias OF the root) is resolved whole.
+    # A file leaf is not followed: venv interpreters point outside the install.
+    if os.path.isdir(value):
+        return _containment_key(_nonstrict_realpath(value))
+    parent, leaf = os.path.split(value)
+    return _containment_key(os.path.join(_nonstrict_realpath(parent), leaf))
+
+
+def _inside_key(candidate: str, root: str) -> bool:
+    return bool(root) and (candidate == root or candidate.startswith(root.rstrip("/") + "/"))
 
 
 def path_is_inside_install_root(candidate: str, install_root: str) -> bool:
-    """True iff ``candidate`` is the install root or is nested beneath it.
+    """FILE-IDENTITY parity mirror of ``install_root.rs::exe_is_inside``.
 
-    Both sides are canonicalised when possible, with the raw string as the
-    fallback for a missing/unresolvable path: the root whole, the candidate's
-    parent (its leaf is kept as spelled — containment is about the PATH, not
-    the file it names; see :func:`_canonical_containment_key`). Windows-shaped
-    paths strip a verbatim prefix and case-fold ASCII; POSIX paths stay
-    case-sensitive. This deliberately does not infer case-insensitivity for
-    macOS filesystems. MUST MATCH ``install_root.rs::exe_is_inside``.
+    The WHOLE candidate is resolved, so an executable symlinked from inside the
+    clone to a file outside it is outside. MCP ownership must call
+    :func:`path_sits_inside_install_root` instead.
     """
     if not looks_absolute_path(candidate):
         return False
-    root = _canonical_root_key(install_root)
-    if not root:
+    return _inside_key(
+        _file_identity_key(candidate), _file_identity_key(install_root)
+    )
+
+
+def path_sits_inside_install_root(install_root: str, candidate: str) -> bool:
+    """MCP-OWNERSHIP: does this absolute path sit under the install root?
+
+    The root is resolved whole. A file candidate's parent gets a NON-STRICT
+    realpath (existing symlinks and ``..`` included) and its leaf stays as
+    spelled, with no raw fallback. An existing directory candidate is resolved
+    whole so ``candidate == root`` also holds through a directory alias.
+    Windows-shaped strings are collapsed and ASCII-case-folded lexically on
+    every host. MUST MATCH ``install_root.rs::path_sits_inside``.
+    """
+    if not looks_absolute_path(candidate):
         return False
-    cand = _canonical_containment_key(candidate)
-    return cand == root or cand.startswith(root.rstrip("/") + "/")
+    return _inside_key(_ownership_candidate_key(candidate), _ownership_root_key(install_root))
