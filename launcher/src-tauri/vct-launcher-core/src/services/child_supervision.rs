@@ -322,17 +322,24 @@ impl HealthReading {
 /// `GET http://127.0.0.1:<port>/health`, bounded by `timeout` per step. A
 /// blocking read with no HTTP client behind it, so a caller on a plain thread
 /// (or inside `spawn_blocking`) needs no runtime. Only the status line is read.
+///
+/// A failed connect is read by [`health_after_connect`], asked about the
+/// address probed here (`127.0.0.1`): on Windows a CLOSED loopback port is
+/// refused only after about two seconds, past any probe budget, so a plain
+/// timeout used to read `Unreadable` there. The loopback bind settles it.
 pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+    let connect = TcpStream::connect_timeout(&addr, timeout);
+    let mut stream = match health_after_connect(
+        connect,
+        BindAuthority::for_host_on_this_os("127.0.0.1"),
+        || port_binds(port),
+    ) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            return HealthReading::Refused;
-        }
-        Err(_) => return HealthReading::Unreadable,
+        Err(reading) => return reading,
     };
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
@@ -353,6 +360,40 @@ pub fn health_status(port: u16, timeout: Duration) -> HealthReading {
     parse_status_line(&head).map_or(HealthReading::Unreadable, HealthReading::Status)
 }
 
+/// What a failed connect to a `/health` endpoint means, with the connect
+/// outcome, the authority and the bind probe injected — the `/health` twin
+/// of [`occupied_after_connect`], on the SAME [`BindAuthority`] rule.
+///
+/// `Ok(stream)` hands the connected stream back for the HTTP read. Otherwise:
+///
+/// * a REFUSED connect is [`HealthReading::Refused`] on every OS — the stack
+///   said so;
+/// * a TIMEOUT (or any other connect error) is `Refused` only where the bind
+///   is AUTHORITATIVE for the address probed on this OS
+///   ([`BindAuthority::RefusedIsFinal`] / [`BindAuthority::BindDecides`]) AND
+///   a listener can bind that address right now: nothing holds it. Anywhere
+///   else — a bind that fails (something holds the port without accepting),
+///   a bind with no authority (macOS/BSD, [`BindAuthority::TimeoutIsOccupied`]),
+///   an address that cannot be probed — it stays `Unreadable`.
+pub fn health_after_connect<T>(
+    connect: std::io::Result<T>,
+    authority: BindAuthority,
+    binds: impl FnOnce() -> bool,
+) -> Result<T, HealthReading> {
+    match connect {
+        Ok(stream) => Ok(stream),
+        Err(e) => match (e.kind(), authority) {
+            (std::io::ErrorKind::ConnectionRefused, _) => Err(HealthReading::Refused),
+            (_, BindAuthority::RefusedIsFinal | BindAuthority::BindDecides) => Err(if binds() {
+                HealthReading::Refused
+            } else {
+                HealthReading::Unreadable
+            }),
+            (_, BindAuthority::TimeoutIsOccupied) => Err(HealthReading::Unreadable),
+        },
+    }
+}
+
 /// The status code of an `HTTP/1.x NNN …` status line.
 fn parse_status_line(head: &[u8]) -> Option<u16> {
     let text = String::from_utf8_lossy(head);
@@ -369,8 +410,9 @@ fn parse_status_line(head: &[u8]) -> Option<u16> {
 /// The question that predicts whether a server about to be spawned comes up,
 /// and the only one that sees a port held by something that is listening but
 /// not accepting. The listener is dropped immediately, so this leaves nothing
-/// behind. The ONE home of this probe: the launcher's model-gateway port check
-/// and [`port_occupied`] (the hub's native local model server) both call it.
+/// behind. The ONE home of this probe: the launcher's model-gateway port check,
+/// [`port_occupied`] and [`health_status`] (the hub's native local model
+/// server) and the hub's gateway watchdog all call it.
 pub fn port_binds(port: u16) -> bool {
     address_binds("127.0.0.1", port)
 }
@@ -395,7 +437,7 @@ pub fn address_binds(host: &str, port: u16) -> bool {
 /// non-Windows target and nothing on Windows; what that flag relaxes is the
 /// whole difference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BindAuthority {
+pub enum BindAuthority {
     /// Linux or Windows, server on loopback. A REFUSED connect is the whole
     /// answer (nothing listens on the address the server needs). Otherwise
     /// the bind decides and is AUTHORITATIVE: on Linux a socket in LISTEN
@@ -422,8 +464,9 @@ pub(crate) enum BindAuthority {
 
 impl BindAuthority {
     /// The authority of a bind for a server that will bind `host` (its
-    /// `--host`), on the OS this binary runs on.
-    pub(crate) fn for_host_on_this_os(host: &str) -> Self {
+    /// `--host`), on the OS this binary runs on. Public for the hub's gateway
+    /// watchdog, which asks the same of the model gateway's bind address.
+    pub fn for_host_on_this_os(host: &str) -> Self {
         if cfg!(any(
             target_os = "macos",
             target_os = "freebsd",
@@ -931,6 +974,59 @@ mod tests {
     }
 
     use BindAuthority::{BindDecides, RefusedIsFinal, TimeoutIsOccupied};
+
+    #[test]
+    fn a_connect_timeout_on_a_port_that_binds_reads_refused() {
+        // Windows: a closed loopback port is refused after ~2 s, past the
+        // probe budget, so the connect times out. The bind is authoritative
+        // on Linux and Windows and succeeds: nothing listens.
+        for authority in [RefusedIsFinal, BindDecides] {
+            assert_eq!(
+                health_after_connect::<()>(timed_out(), authority, || true),
+                Err(HealthReading::Refused)
+            );
+        }
+    }
+
+    #[test]
+    fn a_connect_timeout_on_a_port_that_does_not_bind_stays_unreadable() {
+        // Something holds the port without accepting: "could not tell".
+        for authority in [RefusedIsFinal, BindDecides, TimeoutIsOccupied] {
+            assert_eq!(
+                health_after_connect::<()>(timed_out(), authority, || false),
+                Err(HealthReading::Unreadable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_connect_timeout_never_reads_refused_where_the_bind_has_no_authority() {
+        // macOS/BSD: the probe's bind succeeds under a stuck listener, so a
+        // timeout proves nothing whatever the bind says.
+        assert_eq!(
+            health_after_connect::<()>(timed_out(), TimeoutIsOccupied, || true),
+            Err(HealthReading::Unreadable)
+        );
+    }
+
+    #[test]
+    fn a_refused_connect_is_refused_on_every_os_and_never_asks_the_bind() {
+        let never = || -> bool { panic!("the bind probe must not run after a refusal") };
+        for authority in [RefusedIsFinal, BindDecides, TimeoutIsOccupied] {
+            assert_eq!(
+                health_after_connect::<()>(refused(), authority, never),
+                Err(HealthReading::Refused)
+            );
+        }
+    }
+
+    #[test]
+    fn a_connected_stream_is_handed_back_for_the_http_read() {
+        let stream = health_after_connect::<u8>(Ok(7), RefusedIsFinal, || {
+            panic!("the bind probe must not run after a connect")
+        });
+        assert_eq!(stream, Ok(7));
+    }
 
     #[test]
     fn a_connect_timeout_on_a_port_that_still_binds_is_free() {

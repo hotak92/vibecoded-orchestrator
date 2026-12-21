@@ -18398,8 +18398,7 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
     from vco_lib import project_config
-    from vco_lib.paths import vct_root_dir
-    pid_file = vct_root_dir() / "hub.pid"
+    pid_file = _paths.vct_root_dir() / "hub.pid"
 
     pid = _hub_pid_from_lockfile()
     if pid is None:
@@ -18427,12 +18426,10 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     print(f"  vct-hub running (pid {pid}); stopping it before binary "
           "swap so the new build takes over.")
 
-    # Polite stop first, via the resolved binary. Lockfile-driven: the
-    # binary signals whatever PID owns hub.pid, so the freshly-deployed
-    # binary correctly stops the old process. Soft-fail to the signal
-    # path on any error. Bounded by the hub's own stop wait: `--stop`
-    # waits for an in-flight native local model server action before it
-    # answers, and a 15 s cut force-killed a hub that was still stopping.
+    # Polite stop first, via the resolved binary. Lockfile-driven: the binary
+    # signals whatever PID owns hub.pid, so the freshly-deployed binary stops
+    # the old process. Soft-fail to the signal path on any error. Bounded by
+    # the hub's own stop wait: `--stop` waits out an in-flight native action.
     if binary is not None and binary.is_file():
         try:
             subprocess.run(
@@ -18449,9 +18446,8 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         print("  vct-hub binary unavailable for polite --stop; will "
               "signal the pid directly.")
 
-    # Poll up to 10 s for the pid to die. `--stop` has already waited out
-    # its own bound by the time it returns, so this only covers a hub that
-    # outlived it; the force-kill below follows the hub's whole contract.
+    # Poll up to 10 s for the pid to die: `--stop` has already waited out
+    # its own bound, so this only covers a hub that outlived it.
     deadline = time.time() + 10.0
     while time.time() < deadline:
         if not _pid_is_alive_for_deferral(pid):

@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the wildcard address on Windows and macOS), so a listener on another interface alone — or, on macOS, a wildcard listener
   that stopped accepting — still reads as occupied and no second server is started; the launcher's gateway port check uses
   the same probe.
+- The hub's model-gateway watchdog works on Windows: a stopped gateway there timed out inside the watchdog's 1.5 s
+  `/health` probe and was read as "could not tell", so it was never restarted. A failed probe is now settled by a
+  connect-level check on the gateway's own bind address — a refusal, or a timeout followed by a successful bind, is
+  the only evidence that nothing listens; a gateway that accepts but answers slowly is still left alone (one tick is
+  at most 3 s of probing plus the 60 s ensure). The hub reads the native local model server's `/health` the same way,
+  so a closed port is reported as "nothing listens yet" instead of "unreadable".
 - The native local model server now gets its `models.ini`: `launch.json` named the preset, but nothing wrote it. It is
   written beside `launch.json` whenever that is written (install, update, port move) and again by the hub before every
   start, with the model files at their host paths. That write's budget, the budget of the two `launch paths` runs a

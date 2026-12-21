@@ -44,7 +44,11 @@
 //!
 //! 1. **`/health` on the resolved port.** Answering as `vct-model-gateway`
 //!    means there is nothing to do, and that is the steady state, so the
-//!    common tick spawns no subprocess at all.
+//!    common tick spawns no subprocess at all. A FAILED request is not read
+//!    as "down" by itself: [`verdict_after_failed_request`] asks the OS
+//!    (connect, then the gateway's own bind address) and only a refusal, or
+//!    a timeout the bind settles, is `Silent`. On Windows a stopped gateway
+//!    takes that second path on every tick.
 //! 2. **A miss spends one budgeted attempt on
 //!    `python -m vco_lib.gateway_ensure ensure --json`** — the SAME entry
 //!    point the SessionStart hook calls. No start logic is re-implemented
@@ -107,8 +111,12 @@ use crate::modules_api::LauncherDbHandle;
 // Re-exported rather than referenced through the path everywhere, so the many
 // uses below (and the tests) read unchanged.
 pub use vct_launcher_core::services::model_gateway_port::{
-    read_port_file, resolve_port, DEFAULT_GATEWAY_PORT, GATEWAY_SERVICE, LAST_PORT_BASENAME,
-    PORT_BASENAME, PORT_ENV,
+    read_port_file, resolve_host, resolve_port, DEFAULT_GATEWAY_PORT, DEFAULT_HOST,
+    GATEWAY_SERVICE, HOST_ENV, LAST_PORT_BASENAME, PORT_BASENAME, PORT_ENV,
+};
+
+use vct_launcher_core::services::child_supervision::{
+    address_binds, health_after_connect, BindAuthority,
 };
 
 // ─── Watchdog configuration ─────────────────────────────────────────────
@@ -150,6 +158,13 @@ const ENSURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `/health` probe timeout. Loopback answers or refuses in microseconds; this
 /// only bounds a blackholed 127.0.0.1.
+///
+/// NOT the whole tick. A request that fails is followed by one connect-level
+/// probe under the same bound ([`verdict_after_failed_request`]), so one tick
+/// is at most `2 × HEALTH_TIMEOUT + ENSURE_TIMEOUT` = 63 s: 3 s of probing
+/// and a 60 s ensure. The second 1 500 ms is spent only on a FAILED request,
+/// which is also the only case that can lead to an ensure — a serving
+/// gateway costs one probe and no subprocess, as before.
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// `app_state` key holding the hub's last gateway verdict, as JSON.
@@ -199,9 +214,12 @@ pub enum HealthProbe {
     /// fall back to a different one — a background task must not silently
     /// move where this machine's gateway lives.
     Foreign,
-    /// The connection was REFUSED: authoritatively nothing there.
+    /// Nothing listens on the gateway's address: the OS REFUSED the connect,
+    /// or (Windows: a closed port is refused only after ~2 s) refused it by
+    /// timing out where a bind then proved the address free.
     Silent,
-    /// Timeout, or a body that could not be read. Skipped — the infra
+    /// Timeout or no answer from something that ACCEPTED the connect, or a
+    /// connect outcome the bind could not settle. Skipped — the infra
     /// watchdog's `ProbeError` lesson: collapsing "I could not tell" into
     /// "down" is how a probe storm becomes a restart storm.
     Ambiguous,
@@ -224,6 +242,12 @@ pub fn classify_health(success: bool, service: Option<&str>) -> HealthProbe {
 }
 
 /// Probe `http://127.0.0.1:<port>/health`. Never panics.
+///
+/// A request that FAILS is not read off the request error: on Windows a
+/// connect to a closed loopback port is refused only after about two
+/// seconds, so a STOPPED gateway times out inside [`HEALTH_TIMEOUT`] and the
+/// request error is the same "no answer" a slow live gateway gives. Only
+/// [`verdict_after_failed_request`]'s connect-level evidence can say `Silent`.
 pub async fn probe_health(port: u16) -> HealthProbe {
     let client = match vct_launcher_core::services::loopback_http::client(HEALTH_TIMEOUT) {
         Ok(c) => c,
@@ -241,9 +265,54 @@ pub async fn probe_health(port: u16) -> HealthProbe {
                 .map(str::to_string);
             classify_health(success, service.as_deref())
         }
-        Err(e) if e.is_connect() => HealthProbe::Silent,
-        Err(_) => HealthProbe::Ambiguous,
+        Err(_) => {
+            // Blocking connect, bounded by HEALTH_TIMEOUT, off the runtime.
+            let host = resolve_host();
+            tokio::task::spawn_blocking(move || {
+                let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+                verdict_after_failed_request(
+                    std::net::TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT).map(drop),
+                    BindAuthority::for_host_on_this_os(&host),
+                    || address_binds(&host, port),
+                )
+            })
+            .await
+            .unwrap_or(HealthProbe::Ambiguous)
+        }
     }
+}
+
+/// What a FAILED `/health` request means, with the connect-level evidence
+/// injected: `connect` is a fresh `TcpStream::connect_timeout` to the port,
+/// `authority` and `binds` describe the gateway's own bind address (the
+/// daemon's `VCT_MODEL_GATEWAY_HOST`, default `127.0.0.1`) through
+/// `child_supervision`'s one rule — the hub's native local model server reads
+/// its `/health` the same way ([`health_after_connect`]).
+///
+/// `Silent` needs POSITIVE evidence that nothing listens: a refused connect,
+/// or a timed-out one followed by a successful bind where the bind is
+/// authoritative (Linux and Windows). Everything else — a connect that is
+/// ACCEPTED (alive but slow: the worst thing to do here is start a second
+/// gateway), a bind that fails, a timeout on macOS/BSD where the bind proves
+/// nothing, an address that is not an IP literal — stays `Ambiguous`.
+pub fn verdict_after_failed_request(
+    connect: std::io::Result<()>,
+    authority: BindAuthority,
+    binds: impl FnOnce() -> bool,
+) -> HealthProbe {
+    match health_after_connect(connect, authority, binds) {
+        Err(vct_launcher_core::services::child_supervision::HealthReading::Refused) => {
+            HealthProbe::Silent
+        }
+        _ => HealthProbe::Ambiguous,
+    }
+}
+
+/// Does this tick's reading reach the ensure path? Only `Silent` does, and
+/// only while the attempt budget allows it. Pure, so "a stopped gateway is
+/// re-ensured and a slow one is not" is testable without a socket or a db.
+pub fn ensure_eligible(probe: HealthProbe, state: &SupervisorState, now: u64) -> bool {
+    matches!(probe, HealthProbe::Silent) && state.may_attempt(now)
 }
 
 // ─── Reading `vco_lib.gateway_ensure` ───────────────────────────────────
@@ -659,7 +728,7 @@ async fn run_one_tick(db: &LauncherDbHandle, state: &mut SupervisorState, now: u
         HealthProbe::Silent => {}
     }
 
-    if !state.may_attempt(now) {
+    if !ensure_eligible(probe, state, now) {
         return;
     }
 
@@ -856,6 +925,113 @@ mod tests {
         assert_eq!(classify_health(true, None), HealthProbe::Ambiguous);
     }
 
+    // ----- a failed request: what the OS says, per branch -----
+
+    fn timed_out() -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
+    }
+
+    fn refused() -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+    }
+
+    #[test]
+    fn a_windows_stopped_gateway_is_silent_and_reaches_the_ensure() {
+        // Windows, gateway stopped: the request timed out at 1 500 ms, and
+        // so does the connect-level probe (the refusal needs ~2 s). The
+        // gateway binds loopback, the bind is authoritative there and
+        // succeeds: nothing listens.
+        let probe =
+            verdict_after_failed_request(timed_out(), BindAuthority::RefusedIsFinal, || true);
+        assert_eq!(probe, HealthProbe::Silent);
+        assert!(
+            ensure_eligible(probe, &SupervisorState::default(), 0),
+            "a stopped gateway must be re-ensured"
+        );
+    }
+
+    #[test]
+    fn a_linux_refusal_is_silent() {
+        for authority in [
+            BindAuthority::RefusedIsFinal,
+            BindAuthority::BindDecides,
+            BindAuthority::TimeoutIsOccupied,
+        ] {
+            assert_eq!(
+                verdict_after_failed_request(refused(), authority, || {
+                    panic!("a refusal needs no bind")
+                }),
+                HealthProbe::Silent
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_but_slow_gateway_is_ambiguous_and_never_ensured() {
+        // The request timed out, but the connect is ACCEPTED: something is
+        // there. A second gateway on a live one is the worse failure.
+        let st = SupervisorState::default();
+        let probe = verdict_after_failed_request(Ok(()), BindAuthority::RefusedIsFinal, || {
+            panic!("an accepted connect needs no bind")
+        });
+        assert_eq!(probe, HealthProbe::Ambiguous);
+        assert!(!ensure_eligible(probe, &st, 0));
+        // Nor when the timeout is not even the request's (body unreadable).
+        assert!(!ensure_eligible(HealthProbe::Ambiguous, &st, 0));
+        assert!(!ensure_eligible(HealthProbe::Foreign, &st, 0));
+        assert!(!ensure_eligible(HealthProbe::Serving, &st, 0));
+    }
+
+    #[test]
+    fn a_listener_that_holds_the_port_without_accepting_is_ambiguous() {
+        // Timeout, and the gateway's own address cannot be bound: occupied.
+        for authority in [
+            BindAuthority::RefusedIsFinal,
+            BindAuthority::BindDecides,
+            BindAuthority::TimeoutIsOccupied,
+        ] {
+            assert_eq!(
+                verdict_after_failed_request(timed_out(), authority, || false),
+                HealthProbe::Ambiguous
+            );
+        }
+    }
+
+    #[test]
+    fn a_timeout_on_macos_is_never_silent_however_the_bind_answers() {
+        // macOS/BSD: SO_REUSEADDR lets the probe bind under a stuck listener,
+        // so a timeout proves nothing, bind or no bind.
+        assert_eq!(
+            verdict_after_failed_request(timed_out(), BindAuthority::TimeoutIsOccupied, || true),
+            HealthProbe::Ambiguous
+        );
+        assert_eq!(
+            verdict_after_failed_request(timed_out(), BindAuthority::TimeoutIsOccupied, || false),
+            HealthProbe::Ambiguous
+        );
+    }
+
+    #[test]
+    fn a_bind_address_that_is_no_ip_literal_is_never_silent_on_a_timeout() {
+        // `VCT_MODEL_GATEWAY_HOST=localhost`: there is no address to ask, so
+        // the timeout alone must not conclude anything.
+        assert_eq!(
+            verdict_after_failed_request(
+                timed_out(),
+                BindAuthority::for_host_on_this_os("localhost"),
+                || false
+            ),
+            HealthProbe::Ambiguous
+        );
+    }
+
+    #[test]
+    fn the_worst_case_tick_is_two_probes_and_one_ensure() {
+        // 3 s of probing + the 60 s ensure. Pinned so a longer HEALTH_TIMEOUT
+        // or ENSURE_TIMEOUT is a deliberate decision, not a drift.
+        assert_eq!(HEALTH_TIMEOUT * 2 + ENSURE_TIMEOUT, Duration::from_secs(63));
+    }
+
     // ----- port resolution -----
     //
     // The reader's damage tolerance and the parity pin against
@@ -873,6 +1049,11 @@ mod tests {
         assert_eq!(PORT_BASENAME, home::PORT_BASENAME);
         assert_eq!(LAST_PORT_BASENAME, home::LAST_PORT_BASENAME);
         assert_eq!(GATEWAY_SERVICE, home::GATEWAY_SERVICE);
+        assert_eq!(DEFAULT_HOST, home::DEFAULT_HOST);
+        assert_eq!(HOST_ENV, home::HOST_ENV);
+        // The bind address the watchdog asks about is the daemon's own.
+        assert_eq!(DEFAULT_HOST, "127.0.0.1");
+        assert_eq!(HOST_ENV, "VCT_MODEL_GATEWAY_HOST");
         // Not vacuous: a `pub use` of a name this module also DECLARED would
         // not compile, so the only way to reintroduce a local copy is to drop
         // the re-export — at which point these comparisons are against two

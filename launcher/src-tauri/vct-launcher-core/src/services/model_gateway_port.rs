@@ -49,6 +49,16 @@ pub const PORT_ENV: &str = "VCT_MODEL_GATEWAY_PORT";
 /// MUST MATCH `model_router.config._PORT_BASENAME`.
 pub const PORT_BASENAME: &str = "model-gateway.port";
 
+/// The address the daemon BINDS when nothing pins one. A literal, never a
+/// name: the hub's watchdog asks the OS about this exact address.
+/// MUST MATCH `model_router.config.DEFAULT_HOST`.
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+
+/// The daemon's bind-address override. The daemon refuses anything but a
+/// loopback value.
+/// MUST MATCH the variable `model_router.config.resolve_host` reads.
+pub const HOST_ENV: &str = "VCT_MODEL_GATEWAY_HOST";
+
 /// The launcher's record of the port it last STARTED a gateway on. Never
 /// deleted, so a stopped gateway that had fallen off the default port stays
 /// findable — the daemon unlinks its own port file on a clean exit, and
@@ -113,6 +123,19 @@ pub fn resolve_port() -> u16 {
         .unwrap_or(DEFAULT_GATEWAY_PORT)
 }
 
+/// The address the daemon binds, as THIS process's environment says —
+/// [`HOST_ENV`] when set to a non-blank value, else [`DEFAULT_HOST`]. Read the
+/// way `model_router.config.resolve_host` reads it (trimmed, blank = unset).
+/// The loopback-refusal is the DAEMON's to make: an unpinned or unusable
+/// value only means the caller's bind probe finds nothing to ask.
+pub fn resolve_host() -> String {
+    std::env::var(HOST_ENV)
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string())
+}
+
 /// The loopback base URL for a gateway on `port`.
 ///
 /// `127.0.0.1`, never `localhost`: the gateway REFUSES a non-loopback bind and
@@ -172,6 +195,16 @@ mod tests {
         assert!(!health_url(11436).contains("0.0.0.0"));
     }
 
+    #[test]
+    fn the_bind_address_defaults_to_the_daemons_own_loopback_literal() {
+        // Only the unpinned case: another test in this process may hold the
+        // env var, and a pinned value is the daemon's to validate.
+        if std::env::var(HOST_ENV).is_err() {
+            assert_eq!(resolve_host(), DEFAULT_HOST);
+        }
+        assert!(DEFAULT_HOST.parse::<std::net::IpAddr>().is_ok());
+    }
+
     /// The (C)-tier mirror's obligation: these literals must still be the ones
     /// the DAEMON uses. Reads the Python source.
     ///
@@ -197,6 +230,8 @@ mod tests {
             // so this pins the expression the daemon actually evaluates (the
             // shared reader `vco_lib.env_values.env_int` since v0.2.102).
             format!("env_int(\"{}\"", PORT_ENV),
+            format!("DEFAULT_HOST = \"{}\"", DEFAULT_HOST),
+            format!("os.environ.get(\"{}\")", HOST_ENV),
         ] {
             assert!(
                 py.contains(&needle),
