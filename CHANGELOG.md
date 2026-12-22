@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-zero, or returns no version, and tries the next interpreter instead of aborting.
 - Install, update, and doctor subprocess output is decoded as UTF-8 with replacement for invalid bytes, so a
   third-party tool's non-UTF-8 output can no longer raise `UnicodeDecodeError` or lose a step's output on Windows.
+- Docker Desktop installed for the current user only on Windows (`%LOCALAPPDATA%\Programs\DockerDesktop`, its `docker` CLI in
+  `resources\bin`) is no longer reported as missing by `install.py` and the launcher: the CLI lookup now knows that folder, and the
+  engine auto-start finds `Docker Desktop.exe` there when no machine-wide install exists (a machine-wide install still wins).
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

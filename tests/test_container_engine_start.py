@@ -40,6 +40,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from vco_lib import container_engine_start as ces  # noqa: E402
 from vco_lib import containers as _c  # noqa: E402
 from vco_lib import compose_provider as _cp  # noqa: E402
+from vco_lib import tool_search_dirs as tsd  # noqa: E402
+
+
+class _SpawnedOnce(Exception):
+    """Raised by a recording ``popen``: the launch was reached, stop here."""
 
 
 def _resolution(state, *, installed=None, requested=None, requested_installed=False,
@@ -357,6 +362,102 @@ class TryStartDockerDaemonTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not found at the canonical install locations", detail)
 
+    # -- Docker Desktop installed for the CURRENT user (Windows) -----------
+
+    def _per_user_exe(self, tmp_path: Path) -> tuple[dict, Path]:
+        """A Docker Desktop installed for the current user: the folder under
+        LOCALAPPDATA, ``Docker Desktop.exe`` at its root, no machine install."""
+        exe = (tmp_path / "local" / ces.DOCKER_DESKTOP_PER_USER_DIR
+               / "Docker Desktop.exe")
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"x")
+        return {"ProgramFiles": str(tmp_path / "pf"), "LOCALAPPDATA": str(tmp_path / "local")}, exe
+
+    @staticmethod
+    def _spawned_popen(seen: list):
+        def _popen(argv, **kw):
+            seen.append((argv, kw))
+            raise _SpawnedOnce()
+        return _popen
+
+    def _run_starter(self, env: dict, popen) -> tuple[bool, str]:
+        with mock.patch.object(ces, "_DETACHED_CHILDREN", []):
+            return ces.try_start_docker_daemon(
+                system="Windows", env=env,
+                which=lambda n: f"/bin/{n}" if n == "docker" else None,
+                popen=popen, reachable=lambda: False, wait_s=0.0)
+
+    def test_windows_starts_a_per_user_docker_desktop(self):
+        r"""The current installer's per-user default
+        (``%LOCALAPPDATA%\Programs\DockerDesktop``) is a canonical location:
+        with no machine install the starter finds the exe there."""
+        with tempfile.TemporaryDirectory() as td:
+            env, exe = self._per_user_exe(Path(td))
+            seen: list = []
+            with self.assertRaises(_SpawnedOnce):
+                self._run_starter(env, self._spawned_popen(seen))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0][-1], str(exe))
+
+    def test_the_machine_install_starts_first_when_both_exist(self):
+        """The per-user folder is ADDED to the candidates: a machine install
+        (Program Files) keeps its precedence."""
+        with tempfile.TemporaryDirectory() as td:
+            env, _user = self._per_user_exe(Path(td))
+            exe = Path(td) / "pf" / "Docker" / "Docker" / "Docker Desktop.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"x")
+            seen: list = []
+            with self.assertRaises(_SpawnedOnce):
+                self._run_starter(env, self._spawned_popen(seen))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0][-1], str(exe))
+
+    def test_the_legacy_local_appdata_install_outranks_the_per_user_one(self):
+        with tempfile.TemporaryDirectory() as td:
+            env, _user = self._per_user_exe(Path(td))
+            legacy = Path(td) / "local" / "Docker" / "Docker Desktop.exe"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(b"x")
+            seen: list = []
+            with self.assertRaises(_SpawnedOnce):
+                self._run_starter(env, self._spawned_popen(seen))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0][-1], str(legacy))
+
+    def test_no_docker_desktop_anywhere_keeps_the_promise_of_its_error(self):
+        """With none of the canonical locations holding the exe the starter
+        still says so, in the same words, and spawns nothing."""
+        with tempfile.TemporaryDirectory() as td:
+            ok, detail = self._run_starter(
+                {"ProgramFiles": str(Path(td) / "pf"),
+                 "LOCALAPPDATA": str(Path(td) / "local")},
+                lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no spawn expected")))
+        self.assertEqual(ok, False)
+        self.assertEqual(
+            detail,
+            "Docker Desktop.exe not found at the canonical install locations; "
+            "start Docker Desktop from the Start Menu.")
+
+    def test_an_unset_localappdata_skips_the_per_user_candidate(self):
+        r"""F8, for the new candidate too: no LOCALAPPDATA means no probe, so
+        a cwd-relative ``Programs\DockerDesktop\Docker Desktop.exe`` decoy
+        is never started."""
+        with tempfile.TemporaryDirectory() as td:
+            decoy = Path(td) / "cwd" / ces.DOCKER_DESKTOP_PER_USER_DIR / "Docker Desktop.exe"
+            decoy.parent.mkdir(parents=True)
+            decoy.write_bytes(b"x")
+            prev_cwd = os.getcwd()
+            os.chdir(decoy.parent.parent)
+            try:
+                ok, detail = self._run_starter(
+                    {"ProgramFiles": str(Path(td) / "none"), "LOCALAPPDATA": ""},
+                    lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no spawn expected")))
+            finally:
+                os.chdir(prev_cwd)
+        self.assertFalse(ok)
+        self.assertIn("not found at the canonical install locations", detail)
+
     def test_linux_is_not_automated(self):
         ok, detail = ces.try_start_docker_daemon(
             system="Linux", which=lambda n: f"/bin/{n}" if n == "docker" else None)
@@ -402,6 +503,65 @@ class TryStartDockerDaemonTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(clock.slept, [])
         self.assertIn("launch attempted", detail)
+
+
+class PerUserDockerCliLookupTests(unittest.TestCase):
+    """The ``docker`` CLI of a per-user Docker Desktop, through the shared
+    table (``vco_lib/tool_search_dirs.toml``), on a real filesystem: pure
+    path logic with the OS and the environment injected, so it runs on Linux
+    (there a backslash is an ordinary character, so the table's
+    ``${LOCALAPPDATA}\\Programs\\DockerDesktop\\resources\\bin`` names one
+    directory the test can really create)."""
+
+    def _machine(self, tmp_path: Path, *, docker_on_path: bool, docker_per_user: bool = True):
+        """A Windows machine whose environment holds only LOCALAPPDATA and a
+        one-directory PATH; ``docker`` where the flags say."""
+        inherited = tmp_path / "inherited"
+        inherited.mkdir()
+        env = {"LOCALAPPDATA": str(tmp_path / "local"), "PATH": str(inherited)}
+        [per_user] = [d for d, _p in tsd.search_entries(os_name="windows", home=None, env=env)
+                      if "DockerDesktop" in d]
+        for make, target in ((docker_on_path, inherited / "docker"),
+                             (docker_per_user, Path(per_user) / "docker")):
+            if make:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"x")
+                target.chmod(0o755)
+        return env, str(inherited / "docker"), str(Path(per_user) / "docker")
+
+    @staticmethod
+    def _which(name: str, env: dict):
+        with mock.patch.object(tsd.platform, "system", return_value="Windows"):
+            return tsd.which(name, env=env)
+
+    def test_which_finds_the_per_user_cli_off_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            env, _on_path, cli = self._machine(Path(td), docker_on_path=False)
+            self.assertEqual(self._which("docker", env), cli)
+
+    def test_a_docker_on_the_path_wins(self):
+        with tempfile.TemporaryDirectory() as td:
+            env, on_path, _cli = self._machine(Path(td), docker_on_path=True)
+            self.assertEqual(self._which("docker", env), on_path)
+
+    def test_no_docker_anywhere_is_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            env, _on_path, _cli = self._machine(Path(td), docker_on_path=False, docker_per_user=False)
+            self.assertIsNone(self._which("docker", env))
+
+    def test_the_table_entry_is_the_two_constants_joined(self):
+        """The table is data and cannot read the starter's constants: its
+        Windows entry MUST be ``${LOCALAPPDATA}`` + the per-user folder + the
+        CLI dir, each joined with a backslash, right after the machine-wide
+        Docker Desktop entry."""
+        env = {"LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local", "ProgramFiles": "C:\\Program Files"}
+        entries = tsd.search_entries(os_name="windows", home=None, env=env)
+        joined = "\\".join(("C:\\Users\\u\\AppData\\Local", ces.DOCKER_DESKTOP_PER_USER_DIR,
+                            ces.DOCKER_DESKTOP_CLI_DIR))
+        self.assertEqual(
+            entries[:2],
+            [("C:\\Program Files\\Docker\\Docker\\resources\\bin", tsd.PLACEMENT_APPEND),
+             (joined, tsd.PLACEMENT_APPEND)])
 
 
 class RealLauncherDbReaderTests(unittest.TestCase):

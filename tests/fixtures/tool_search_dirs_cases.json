@@ -73,6 +73,7 @@
       },
       "expect": [
         ["C:\\Program Files\\Docker\\Docker\\resources\\bin", "append"],
+        ["C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin", "append"],
         ["C:\\Program Files\\RedHat\\Podman", "append"],
         ["C:\\Users\\u\\AppData\\Local\\Programs\\Podman", "append"]
       ]
@@ -302,12 +303,59 @@
         "C:\\Windows\\system32",
         "C:\\Windows",
         "C:\\Program Files\\Docker\\Docker\\resources\\bin",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin",
         "C:\\Program Files\\RedHat\\Podman",
         "C:\\Users\\u\\AppData\\Local\\Programs\\Podman"
       ],
       "binaries": ["C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"],
       "resolve": "docker.exe",
       "expect": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"
+    },
+    {
+      "name": "a_windows_task_path_reaches_a_per_user_docker_desktop",
+      "_why": "Docker Desktop installed for the current user keeps its CLI under %LOCALAPPDATA%\\Programs\\DockerDesktop; a Scheduled Task or service PATH lacks it.",
+      "os": "windows",
+      "home": null,
+      "env": {
+        "ProgramFiles": "C:\\Program Files",
+        "LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local"
+      },
+      "path": ["C:\\Windows\\system32", "C:\\Windows"],
+      "expect_path": [
+        "C:\\Windows\\system32",
+        "C:\\Windows",
+        "C:\\Program Files\\Docker\\Docker\\resources\\bin",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin",
+        "C:\\Program Files\\RedHat\\Podman",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\Podman"
+      ],
+      "binaries": ["C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe"],
+      "resolve": "docker.exe",
+      "expect": "C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe"
+    },
+    {
+      "name": "a_docker_on_the_path_wins_over_a_per_user_docker_desktop",
+      "os": "windows",
+      "home": null,
+      "env": {
+        "ProgramFiles": "C:\\Program Files",
+        "LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local"
+      },
+      "path": ["C:\\Windows\\system32", "C:\\Tools\\bin"],
+      "expect_path": [
+        "C:\\Windows\\system32",
+        "C:\\Tools\\bin",
+        "C:\\Program Files\\Docker\\Docker\\resources\\bin",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin",
+        "C:\\Program Files\\RedHat\\Podman",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\Podman"
+      ],
+      "binaries": [
+        "C:\\Tools\\bin\\docker.exe",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe"
+      ],
+      "resolve": "docker.exe",
+      "expect": "C:\\Tools\\bin\\docker.exe"
     },
     {
       "name": "a_graphical_launch_dir_already_on_path_is_never_moved",
@@ -421,6 +469,7 @@
       "expect_path": [
         "C:\\Windows\\system32",
         "c:/program files/docker/docker/resources/bin/",
+        "C:\\Users\\u\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin",
         "C:\\Program Files\\RedHat\\Podman",
         "C:\\Users\\u\\AppData\\Local\\Programs\\Podman"
       ],

@@ -141,6 +141,11 @@ windows = [
     # or user PATH, so it is normally present already; appended for a
     # Scheduled Task or service started with a different PATH.
     { dir = "${ProgramFiles}\\Docker\\Docker\\resources\\bin", placement = "append" },
+    # Docker Desktop installed for the current user (its CLI dir). MUST MATCH
+    # the joined constants DOCKER_DESKTOP_PER_USER_DIR and
+    # DOCKER_DESKTOP_CLI_DIR in vco_lib/container_engine_start.py — this table
+    # is data and cannot read them.
+    { dir = "${LOCALAPPDATA}\\Programs\\DockerDesktop\\resources\\bin", placement = "append" },
     { dir = "${ProgramFiles}\\RedHat\\Podman", placement = "append" },
     { dir = "${LOCALAPPDATA}\\Programs\\Podman", placement = "append" },
 ]
