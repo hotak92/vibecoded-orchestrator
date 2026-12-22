@@ -449,11 +449,7 @@ fn recorded_exe_inside_runtime_root(recorded: &Path, canonical_root: &Path) -> b
     let resolved = recorded
         .parent()
         .and_then(|parent| dunce::canonicalize(parent).ok())
-        .and_then(|parent| {
-            recorded
-                .file_name()
-                .map(|name| parent.join(name))
-        });
+        .and_then(|parent| recorded.file_name().map(|name| parent.join(name)));
     match resolved {
         Some(path) => lexical_runtime_member(&path, canonical_root),
         None => lexical_runtime_member(recorded, canonical_root),
