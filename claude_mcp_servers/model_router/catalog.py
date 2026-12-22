@@ -95,10 +95,11 @@ from .model_family import (
     is_older_sibling,
     parse_model_id,
 )
-from .routing import ONE_M_SUFFIX, advertised_id, with_1m
+from .routing import ONE_M_SUFFIX, Route, advertised_id, route, with_1m
 from .vendors import (
     DEFAULT_ANTHROPIC_VERSION,
     OAUTH_BETA,
+    VENDORS,
     AnthropicFamily,
     Vendor,
     is_catalog_hidden,
@@ -1011,6 +1012,44 @@ def _exclude_by_rule(
     )
 
 
+def superseding_model_id(
+    model_id: str, vendors: Mapping[str, Vendor] = VENDORS,
+) -> Optional[str]:
+    """The newer id the latest-only picker publishes INSTEAD of gateway id
+    ``model_id``, spelled like it (namespace, ``[1m]``), or ``None``.
+
+    For a definition that pins a model still routable by name but withheld
+    from the picker because a newer member of its family exists (a pin to
+    ``qwen3.8-max`` once ``qwen4-max`` ships). Judged on the row's OFFERED
+    ids (:func:`model_router.vendors.offered_ids`, no fetch), skipping the
+    curated-hidden ones — the same family and version order as
+    :func:`_latest_only`. A first-party id, an unknown id, or the newest of
+    its family answers ``None``.
+    """
+    decision = route(model_id, vendors)
+    if not isinstance(decision, Route) or decision.vendor is None:
+        return None
+    vendor = decision.vendor
+    mine = parse_model_id(decision.forward_model, vendors)
+    if not mine.family:
+        return None
+    mine_key = (mine.version, mine.date or "")
+    best: Optional[str] = None
+    best_key: Optional[tuple[tuple[int, ...], str]] = None
+    for other in sorted(offered_ids(vendor)):
+        if is_catalog_hidden(vendor, other):
+            continue
+        parts = parse_model_id(other, vendors)
+        if parts.family != mine.family:
+            continue
+        key = (parts.version, parts.date or "")
+        if key > mine_key and (best_key is None or key > best_key):
+            best, best_key = other, key
+    if best is None:
+        return None
+    return advertised_id(vendor, best, decision.one_m_requested)
+
+
 @dataclass
 class _FamilyCache:
     entries: tuple[CatalogEntry, ...] = ()
@@ -1630,6 +1669,7 @@ __all__ = [
     "resolve_family_windows",
     "resolve_window",
     "short_tokens",
+    "superseding_model_id",
     "to_models_response",
     "with_usage_labels",
 ]
