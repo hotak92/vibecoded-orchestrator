@@ -314,6 +314,93 @@ fn is_blocklisted_agent_file(path: &Path) -> bool {
     AGENT_FILE_STEM_BLOCKLIST.iter().any(|b| *b == stem)
 }
 
+// ─── The shipped set: which agent / skill files VCO's bundle delivered ───
+//
+// v0.2.112. populate mirrors every agent and skill it finds in a project and,
+// until now, labelled each one `bundled` — a skill the PROJECT owns included —
+// and warned about a missing `model:` on all of them as if a stale bundle had
+// dropped it ("bundled skill … has no `model:` … re-propagate the bundle").
+//
+// The shipped set is NOT a second name list beside `BUNDLED_MCP_NAMES`: it is
+// the record the bundle engine itself keeps, `<folder>/.claude/.vco-manifest.json`
+// → `files`, the same map "Update bundle" reads to tell an untouched shipped
+// file from a modified one. Same discriminator shape as the MCP rows
+// (`is_bundled_mcp` → `bundled` / `user`): a file the manifest shipped is
+// `bundled`; any other is the project's own (`project`).
+//
+// No manifest at all (the bundle never ran here, or no longer tracks the
+// folder) ships nothing, so every file is the project's own. A manifest that
+// is present but unreadable is evidence neither way: rows keep the label they
+// always had, rather than a parse error relabelling VCO's files.
+
+/// The project's shipped set, read once per populate pass.
+#[derive(Debug)]
+enum ShippedSet {
+    /// The manifest's `files` keys (project-relative, `/`-separated).
+    Known(std::collections::HashSet<String>),
+    /// The manifest exists but could not be read or parsed.
+    Unreadable,
+}
+
+impl ShippedSet {
+    fn load(folder_path: &Path) -> Self {
+        let path = folder_path.join(".claude").join(".vco-manifest.json");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Self::Known(std::collections::HashSet::new());
+            }
+            Err(_) => return Self::Unreadable,
+        };
+        let manifest: JsonValue = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return Self::Unreadable,
+        };
+        Self::Known(
+            manifest
+                .get("files")
+                .and_then(|v| v.as_object())
+                .map(|files| {
+                    files
+                        .keys()
+                        // Manifest keys can be Windows-shaped (the pack
+                        // removal compares POSIX too): one form for lookup.
+                        .map(|k| k.replace('\\', "/"))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    fn is_shipped(&self, rel: &str) -> bool {
+        matches!(self, Self::Known(files) if files.contains(rel))
+    }
+
+    fn unreadable(&self) -> bool {
+        matches!(self, Self::Unreadable)
+    }
+}
+
+/// The row `source` for an agent / skill file: `bundled` when the bundle
+/// shipped it (or the shipped set could not be read), `project` otherwise.
+fn item_source(shipped: &ShippedSet, rel: &str) -> &'static str {
+    if shipped.unreadable() || shipped.is_shipped(rel) {
+        "bundled"
+    } else {
+        "project"
+    }
+}
+
+/// A file's key in the manifest's `files` map: its path relative to the
+/// project folder, `/`-separated on every OS (the bundle engine writes POSIX
+/// keys). A path outside the folder keys nothing.
+fn manifest_rel_path(folder_path: &Path, path: &Path) -> String {
+    path.strip_prefix(folder_path)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 fn populate_agents(
     project_id: &str,
     folder_path: &Path,
@@ -334,6 +421,7 @@ fn populate_agents(
             return;
         }
     };
+    let shipped = ShippedSet::load(folder_path);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
@@ -415,7 +503,12 @@ fn populate_agents(
         // (Claude Code reads model from the frontmatter directly, so
         // missing model just means Claude Code falls back to its own
         // session default).
-        if model.is_none() {
+        //
+        // v0.2.112: only a SHIPPED agent gets that warning. A missing
+        // `model:` is valid for the project's own agent, and "re-propagate
+        // the bundle" is no remedy for it.
+        let source = item_source(&shipped, &manifest_rel_path(folder_path, &path));
+        if model.is_none() && source == "bundled" {
             report.warnings.push(format!(
                 "bundled agent {} has no `model:` frontmatter at {} \
                  — GUI will render Model column as `—`. If unexpected, \
@@ -429,7 +522,7 @@ fn populate_agents(
         if let Err(e) = db.register_project_agent(
             project_id,
             &agent_name,
-            "bundled",
+            source,
             None,
             model.as_deref(),
             Some(&path_str),
@@ -634,6 +727,7 @@ fn populate_skills(
             return;
         }
     };
+    let shipped = ShippedSet::load(folder_path);
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -687,7 +781,10 @@ fn populate_skills(
         // bundled SKILL.md files without a `model:` frontmatter render as
         // `—` in the GUI. Emit a warning so the user can correlate to a
         // stale bundle. Registration proceeds; missing model is valid.
-        if model.is_none() {
+        // v0.2.112: only a SHIPPED skill gets that warning — see the
+        // shipped-set notes above `populate_agents`.
+        let source = item_source(&shipped, &manifest_rel_path(folder_path, &skill_md));
+        if model.is_none() && source == "bundled" {
             report.warnings.push(format!(
                 "bundled skill {} has no `model:` frontmatter at {} \
                  — GUI will render Model column as `—`. If unexpected, \
@@ -701,7 +798,7 @@ fn populate_skills(
         if let Err(e) = db.register_project_skill(
             project_id,
             &skill_name,
-            "bundled",
+            source,
             None,
             model.as_deref(),
             Some(&path_str),
@@ -1400,6 +1497,28 @@ mod tests {
         std::fs::write(d.join("SKILL.md"), content).unwrap();
     }
 
+    /// The bundle engine's record of what it shipped into `folder`: a
+    /// `.vco-manifest.json` whose `files` map lists exactly `shipped` (the
+    /// real file also carries a hash + template source per key; populate
+    /// reads the keys only).
+    fn write_shipped_manifest(folder: &Path, shipped: &[&str]) {
+        let files: serde_json::Map<String, JsonValue> = shipped
+            .iter()
+            .map(|rel| {
+                (
+                    (*rel).to_string(),
+                    serde_json::json!({ "sha256": "0".repeat(64), "source": "templates/x" }),
+                )
+            })
+            .collect();
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        std::fs::write(
+            folder.join(".claude").join(".vco-manifest.json"),
+            serde_json::json!({ "schema_version": 1, "files": files, "packs": {} }).to_string(),
+        )
+        .unwrap();
+    }
+
     fn scratch_dir(tag: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
             "vct-populate-{}-{}",
@@ -1495,7 +1614,9 @@ mod tests {
             .find(|a| a.agent_name == "example-agent")
             .unwrap();
         assert_eq!(example_agent.model.as_deref(), Some("sonnet"));
-        assert_eq!(example_agent.source, "bundled");
+        // v0.2.112: this fixture folder has no bundle manifest, so nothing
+        // in it was shipped — the agent is the project's own.
+        assert_eq!(example_agent.source, "project");
         assert!(example_agent.enabled);
         assert!(example_agent
             .file_path
@@ -1735,6 +1856,12 @@ mod tests {
             "",
         );
         write_agent_file(&agents_dir, "keeper.md", "name: keeper\nmodel: sonnet", "");
+        // Both agents are SHIPPED ones (v0.2.112: only a shipped file is
+        // registered `bundled`, and only `bundled` rows are ever pruned).
+        write_shipped_manifest(
+            &folder,
+            &[".claude/agents/retired-agent.md", ".claude/agents/keeper.md"],
+        );
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -1867,6 +1994,10 @@ mod tests {
         write_skill_dir(&skills_dir, "retired-skill", "name: retired-skill");
         write_skill_dir(&skills_dir, "disabled-skill", "name: disabled-skill");
         write_skill_dir(&disabled_dir, "disabled-skill", "name: disabled-skill");
+        write_shipped_manifest(
+            &folder,
+            &[".claude/skills/retired-skill/SKILL.md"],
+        );
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -1908,6 +2039,7 @@ mod tests {
         let agents_dir = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
         write_agent_file(&agents_dir, "foo.md", "name: foo\nmodel: sonnet", "");
+        write_shipped_manifest(&folder, &[".claude/agents/foo.md"]);
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -2045,6 +2177,9 @@ mod tests {
     /// `—`. That's a valid render (model is genuinely missing) but
     /// almost always indicates a stale user bundle. The scanner emits
     /// a warning in `report.warnings` so the user can correlate.
+    /// (v0.2.112: the fixture is a SHIPPED agent — the manifest lists it —
+    /// because only a shipped one draws the warning; see
+    /// `populate_labels_and_warns_only_shipped_agents_and_skills`.)
     #[test]
     fn populate_agents_warns_when_model_missing_from_frontmatter() {
         let folder = scratch_dir("agents-no-model");
@@ -2056,6 +2191,7 @@ mod tests {
             "name: stale-bundle\ndescription: bundle without model",
             "# body",
         );
+        write_shipped_manifest(&folder, &[".claude/agents/stale-bundle.md"]);
 
         let db = make_db_with_project("p1", "P");
         let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -2095,6 +2231,7 @@ mod tests {
             "stale-skill",
             "name: stale-skill\ndescription: no model field",
         );
+        write_shipped_manifest(&folder, &[".claude/skills/stale-skill/SKILL.md"]);
 
         let db = make_db_with_project("p1", "P");
         let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -2102,6 +2239,7 @@ mod tests {
         assert_eq!(report.skills_inserted, 1);
         let rows = db.list_project_skills("p1").unwrap();
         assert!(rows[0].model.is_none());
+        assert_eq!(rows[0].source, "bundled");
 
         let has_warning = report.warnings.iter().any(|w| {
             w.contains("stale-skill")
@@ -2114,6 +2252,147 @@ mod tests {
             report.warnings
         );
 
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    // ─── v0.2.112: the shipped set decides `bundled` and the warning ─────
+
+    /// ACT + LEAVE-ALONE: one shipped skill and one project skill (both
+    /// without `model:`), same for agents. Only the shipped ones are
+    /// `bundled`; the project's own are `project`; only the shipped ones
+    /// draw the "no `model:`" warning — "re-propagate the bundle" is no
+    /// remedy for a file the project itself owns.
+    #[test]
+    fn populate_labels_and_warns_only_shipped_agents_and_skills() {
+        let folder = scratch_dir("shipped-set");
+        let agents_dir = folder.join(".claude/agents");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        write_agent_file(
+            &agents_dir,
+            "shipped-agent.md",
+            "name: shipped-agent\ndescription: shipped, no model",
+            "# body",
+        );
+        write_agent_file(
+            &agents_dir,
+            "own-agent.md",
+            "name: own-agent\ndescription: the project's own, no model",
+            "# body",
+        );
+        write_skill_dir(&skills_dir, "shipped-skill", "name: shipped-skill");
+        write_skill_dir(&skills_dir, "own-skill", "name: own-skill");
+        write_shipped_manifest(
+            &folder,
+            &[
+                ".claude/agents/shipped-agent.md",
+                ".claude/skills/shipped-skill/SKILL.md",
+            ],
+        );
+
+        let db = make_db_with_project("p1", "P");
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        assert_eq!(report.agents_inserted, 2);
+        assert_eq!(report.skills_inserted, 2);
+        let source_of = |name: &str| {
+            db.list_project_agents("p1")
+                .unwrap()
+                .iter()
+                .find(|a| a.agent_name == name)
+                .map(|a| a.source.clone())
+                .or_else(|| {
+                    db.list_project_skills("p1")
+                        .unwrap()
+                        .iter()
+                        .find(|s| s.skill_name == name)
+                        .map(|s| s.source.clone())
+                })
+                .unwrap_or_else(|| panic!("no row for {}", name))
+        };
+        assert_eq!(source_of("shipped-agent"), "bundled");
+        assert_eq!(source_of("shipped-skill"), "bundled");
+        assert_eq!(source_of("own-agent"), "project");
+        assert_eq!(source_of("own-skill"), "project");
+
+        let model_warnings: Vec<&String> = report
+            .warnings
+            .iter()
+            .filter(|w| w.contains("no `model:` frontmatter"))
+            .collect();
+        assert!(
+            model_warnings.iter().any(|w| w.contains("bundled agent shipped-agent ")),
+            "the shipped agent must be warned about: {:?}",
+            report.warnings
+        );
+        assert!(
+            model_warnings
+                .iter()
+                .any(|w| w.contains("bundled skill shipped-skill ")),
+            "the shipped skill must be warned about: {:?}",
+            report.warnings
+        );
+        assert_eq!(
+            model_warnings.len(),
+            2,
+            "only the two shipped files may warn: {:?}",
+            report.warnings
+        );
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("own-agent")),
+            "the project's own agent must not be warned about: {:?}",
+            report.warnings
+        );
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("own-skill")),
+            "the project's own skill must not be warned about: {:?}",
+            report.warnings
+        );
+
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// LEAVE-ALONE: a manifest that is present but unreadable is evidence
+    /// neither way — rows keep the label they always had (`bundled`), so a
+    /// parse error never relabels VCO's own files as the project's.
+    #[test]
+    fn unreadable_manifest_keeps_the_bundled_label() {
+        let folder = scratch_dir("shipped-set-unreadable");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        write_skill_dir(&skills_dir, "some-skill", "name: some-skill\nmodel: haiku");
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        std::fs::write(
+            folder.join(".claude").join(".vco-manifest.json"),
+            "{ not json",
+        )
+        .unwrap();
+
+        let db = make_db_with_project("p1", "P");
+        populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        let rows = db.list_project_skills("p1").unwrap();
+        assert_eq!(rows[0].skill_name, "some-skill");
+        assert_eq!(rows[0].source, "bundled");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// Manifest keys can be Windows-shaped (`packs.py` compares them POSIX);
+    /// a backslash key must still match the shipped file on every OS.
+    #[test]
+    fn windows_shaped_manifest_keys_match_a_shipped_file() {
+        let folder = scratch_dir("shipped-set-win-keys");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        write_skill_dir(&skills_dir, "some-skill", "name: some-skill\nmodel: haiku");
+        write_shipped_manifest(&folder, &[".claude\\skills\\some-skill\\SKILL.md"]);
+
+        let db = make_db_with_project("p1", "P");
+        populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        let rows = db.list_project_skills("p1").unwrap();
+        assert_eq!(rows[0].source, "bundled");
         std::fs::remove_dir_all(&folder).ok();
     }
 
