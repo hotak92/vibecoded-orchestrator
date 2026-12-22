@@ -1502,6 +1502,24 @@ pub(crate) fn run_user_action(
         .map_err(ServiceActionError::Failed)
 }
 
+/// One tick of the supervisor loop, behind the shutdown gate. The gate is
+/// read UNDER the supervisor lock: a tick that queued behind an in-flight
+/// action when the trigger was set must not win the lock ahead of
+/// [`shutdown`] and start a child outside the stop's budget. An action
+/// already in flight finishes inside its own budget, and `shutdown` (waiting
+/// on the same lock) then stops the child.
+pub(crate) fn gated_tick(
+    supervisor: &Mutex<NativeSupervisor>,
+    host: &mut dyn NativeHost,
+    shutting_down: &dyn Fn() -> bool,
+) -> Tick {
+    let mut s = supervisor.lock().unwrap_or_else(|p| p.into_inner());
+    if shutting_down() {
+        return Tick::Closed;
+    }
+    s.tick(host)
+}
+
 /// Spawn the supervisor loop. Called once from `server::start_hub_server`.
 pub fn spawn_local_models_native(db: LauncherDbHandle) {
     if !parse_enabled(std::env::var(ENV_ENABLED).ok().as_deref()) {
@@ -1529,16 +1547,8 @@ pub fn spawn_local_models_native(db: LauncherDbHandle) {
             let supervisor = supervisor.clone();
             let host = host.clone();
             let ticked = tokio::task::spawn_blocking(move || {
-                // The shutdown trigger is set: this loop starts nothing any
-                // more. An action already in flight finishes inside its own
-                // budget, and `shutdown` (waiting on the same lock) then
-                // stops the child.
-                if crate::shutdown::is_requested() {
-                    return Tick::Closed;
-                }
-                let mut s = supervisor.lock().unwrap_or_else(|p| p.into_inner());
                 let mut h = host.lock().unwrap_or_else(|p| p.into_inner());
-                s.tick(&mut *h)
+                gated_tick(&supervisor, &mut *h, &crate::shutdown::is_requested)
             })
             .await;
             match ticked {

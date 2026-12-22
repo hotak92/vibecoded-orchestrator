@@ -613,6 +613,52 @@ fn after_the_shutdown_trigger_no_native_action_starts_and_close_stops_the_child(
     );
 }
 
+/// The supervisor loop reads the shutdown gate under the supervisor lock: a
+/// tick queued behind an in-flight action when the trigger is set starts
+/// nothing once it gets the lock.
+#[test]
+fn a_tick_queued_behind_an_action_starts_nothing_after_the_shutdown_trigger() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let supervisor = Mutex::new(NativeSupervisor::default());
+    let (triggered, gate_read) = (AtomicBool::new(false), AtomicBool::new(false));
+    let host = || FakeHost {
+        row: None,
+        paused: false,
+        auto_restart: true,
+        paths: NativePaths {
+            launch: PathBuf::new(),
+            runtime_root: PathBuf::new(),
+            pid_file: PathBuf::new(),
+            api_key: PathBuf::new(),
+        },
+        log: PathBuf::new(),
+        emits: vec![],
+        resolves: 0,
+        preset_writes: 0,
+        paths_resolutions: 0,
+        preset_error: None,
+        production_preset: None,
+    };
+    let gate = || {
+        gate_read.store(true, Ordering::SeqCst);
+        triggered.load(Ordering::SeqCst)
+    };
+    // The gate open: the tick runs.
+    assert_eq!(gated_tick(&supervisor, &mut host(), &gate), Tick::Inactive);
+    gate_read.store(false, Ordering::SeqCst);
+
+    std::thread::scope(|scope| {
+        let in_flight = supervisor.lock().unwrap();
+        let queued = scope.spawn(|| gated_tick(&supervisor, &mut host(), &gate));
+        std::thread::sleep(Duration::from_millis(300));
+        let read_early = gate_read.load(Ordering::SeqCst);
+        triggered.store(true, Ordering::SeqCst);
+        drop(in_flight);
+        assert_eq!(queued.join().unwrap(), Tick::Closed);
+        assert!(!read_early, "the gate was read before the lock was held");
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn user_stop_and_start_leave_a_foreign_listener_alone() {
