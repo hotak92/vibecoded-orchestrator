@@ -277,12 +277,20 @@ pub fn build_progress_detail(line: &str) -> Option<String> {
     if !is_clock {
         return None;
     }
-    let text = shorten(text, STEP_TEXT_CHARS);
-    // A line of punctuation (a pip progress bar, a rule) says nothing.
-    if !text.chars().any(|c| c.is_alphanumeric()) {
-        return None;
-    }
-    Some(text)
+    live_output_line(text)
+}
+
+/// One line of a child process's output as line 2 of the two-line progress
+/// display: whitespace collapsed, cut to a readable length. `None` for a
+/// line that says nothing — empty, or only punctuation (a pip progress bar,
+/// a rule). A carriage return redraws the line in place, so the last
+/// redraw is the text. Pure; the ONE filter for every command whose output
+/// is shown live (an image build's step, a module's setup command).
+pub fn live_output_line(text: &str) -> Option<String> {
+    let text = text
+        .rsplit('\r')
+        .find(|part| part.chars().any(|c| c.is_alphanumeric()))?;
+    Some(shorten(text, STEP_TEXT_CHARS))
 }
 
 /// One build progress report in the launcher's two-line shape: `line1` is
@@ -335,7 +343,41 @@ pub fn build_progress_message(step: Option<&BuildStep>, live: Option<&str>) -> B
 /// How often a step's own output may refresh `line2`. A `pip install`
 /// prints hundreds of lines a second; one report every two seconds reads
 /// as live without flooding the caller.
-const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+pub const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Lets one live-output report through every [`LIVE_DETAIL_INTERVAL`]: ask
+/// [`due`](Self::due) before building a report, [`mark`](Self::mark) when
+/// one was sent, [`reset`](Self::reset) when the step changes (its first
+/// line is shown at once). Lines in between are dropped — the next report
+/// carries whatever the command prints then.
+#[derive(Debug, Default)]
+pub struct LiveThrottle {
+    last: Option<std::time::Instant>,
+}
+
+impl LiveThrottle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True when a report may go out now (none sent yet, or the last one
+    /// is at least `interval` old).
+    pub fn due_after(&self, interval: std::time::Duration) -> bool {
+        self.last.map(|at| at.elapsed() >= interval).unwrap_or(true)
+    }
+
+    pub fn due(&self) -> bool {
+        self.due_after(LIVE_DETAIL_INTERVAL)
+    }
+
+    pub fn mark(&mut self) {
+        self.last = Some(std::time::Instant::now());
+    }
+
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+}
 
 /// [`container_build`] that also tells `on_progress` where the build is:
 /// a [`BuildProgress`] each time the step changes and, while the running
@@ -391,7 +433,7 @@ pub async fn container_build_reporting(
     // build prints tens of thousands of lines.
     let mut window = String::new();
     let mut step: Option<BuildStep> = None;
-    let mut last_live_report: Option<std::time::Instant> = None;
+    let mut live = LiveThrottle::new();
     if let Some(stderr) = child.stderr.take() {
         let mut reader = tokio::io::BufReader::new(stderr);
         let mut buf = Vec::new();
@@ -428,18 +470,15 @@ pub async fn container_build_reporting(
                             .unwrap_or_default()
                     );
                     step = Some(new_step);
-                    last_live_report = None;
+                    live.reset();
                     on_progress(&report);
                 }
             } else if matches!(step, Some(BuildStep::Step { .. })) {
                 // Lines between two reports are dropped: the next report
                 // carries whatever the step prints then.
-                let due = last_live_report
-                    .map(|at| at.elapsed() >= LIVE_DETAIL_INTERVAL)
-                    .unwrap_or(true);
-                if due {
+                if live.due() {
                     if let Some(detail) = build_progress_detail(&line) {
-                        last_live_report = Some(std::time::Instant::now());
+                        live.mark();
                         on_progress(&build_progress_message(step.as_ref(), Some(&detail)));
                     }
                 }
@@ -584,6 +623,53 @@ pub async fn ensure_bundled_image_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── live output: which lines are worth showing ─────────────────────
+
+    #[test]
+    fn live_output_line_keeps_real_pip_lines_and_drops_noise() {
+        assert_eq!(
+            live_output_line("Collecting torch==2.11.0\n").as_deref(),
+            Some("Collecting torch==2.11.0")
+        );
+        assert_eq!(
+            live_output_line("  Downloading torch-2.11.0-cp312-cp312-win_amd64.whl (2.4 GB)\r\n")
+                .as_deref(),
+            Some("Downloading torch-2.11.0-cp312-cp312-win_amd64.whl (2.4 GB)")
+        );
+        // Empty, whitespace, a rule, a progress bar: nothing to show.
+        assert_eq!(live_output_line(""), None);
+        assert_eq!(live_output_line("   \n"), None);
+        assert_eq!(live_output_line("-----------------\n"), None);
+        assert_eq!(live_output_line("   ━━━━━━━━━━━━━━━━━━━━\n"), None);
+    }
+
+    #[test]
+    fn live_output_line_takes_the_last_redraw_and_cuts_long_lines() {
+        // A carriage return redraws the line; the last redraw with text wins.
+        assert_eq!(
+            live_output_line("Downloading 10%\rDownloading 55%\r").as_deref(),
+            Some("Downloading 55%")
+        );
+        let long = format!("Installing collected packages: {}", "pkg, ".repeat(40));
+        let got = live_output_line(&long).expect("a line");
+        assert_eq!(got.chars().count(), STEP_TEXT_CHARS + 1);
+        assert!(got.ends_with('…'));
+    }
+
+    #[test]
+    fn live_throttle_lets_the_first_report_through_then_waits() {
+        let mut t = LiveThrottle::new();
+        assert!(t.due(), "nothing sent yet");
+        t.mark();
+        assert!(!t.due(), "a report just went out");
+        assert!(
+            t.due_after(std::time::Duration::ZERO),
+            "the interval is what holds it back"
+        );
+        t.reset();
+        assert!(t.due(), "a new step shows its first line at once");
+    }
 
     // ─── build progress: what a line of engine output says ──────────────
 

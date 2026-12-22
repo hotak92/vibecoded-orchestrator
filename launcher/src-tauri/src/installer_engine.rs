@@ -497,7 +497,7 @@ async fn run_install_inner(
             i + 1,
             manifest.install.post_install.len()
         );
-        emit_progress(
+        run_step_command(
             app,
             project_id,
             &manifest.id,
@@ -505,9 +505,11 @@ async fn run_install_inner(
             step_index,
             total_steps,
             &message,
-        );
+            cmd_spec,
+            &ctx_with_dir,
+        )
+        .await?;
         step_index += 1;
-        run_post_install_command(cmd_spec, &ctx_with_dir).await?;
     }
 
     // ─── v0.2.31: module-shipped DB migrations ───────────────────────────
@@ -2025,7 +2027,102 @@ pub(crate) fn command_argv(raw: &str, ctx: &PlaceholderCtx) -> Result<Vec<String
     Ok(tokens.iter().map(|t| ctx.resolve(t)).collect())
 }
 
-async fn run_post_install_command(spec: &CommandSpec, ctx: &PlaceholderCtx) -> Result<(), String> {
+/// Announce one setup step (line 1: `message`) and run its command, showing
+/// under it what the command is printing right now (line 2: its latest
+/// meaningful output line, at most one report every two seconds). The ONE
+/// way install and update run a manifest command, so a ten-minute
+/// `pip install` is visibly moving wherever it runs.
+#[allow(clippy::too_many_arguments)]
+async fn run_step_command(
+    app: &AppHandle,
+    project_id: &str,
+    module_id: &str,
+    stage: InstallStage,
+    step_index: u32,
+    step_total: u32,
+    message: &str,
+    spec: &CommandSpec,
+    ctx: &PlaceholderCtx,
+) -> Result<(), String> {
+    emit_progress(
+        app,
+        project_id,
+        module_id,
+        stage.clone(),
+        step_index,
+        step_total,
+        message,
+    );
+    run_post_install_command(spec, ctx, &|line: &str| {
+        emit_progress_lines(
+            app,
+            project_id,
+            module_id,
+            stage.clone(),
+            step_index,
+            step_total,
+            ProgressLines {
+                message,
+                detail: Some(line),
+                ..ProgressLines::default()
+            },
+        );
+    })
+    .await
+}
+
+/// How much of a failed command's stderr its error quotes (characters,
+/// from the start — unchanged since before the output was streamed).
+const COMMAND_STDERR_CHARS: usize = 500;
+
+/// Read `pipe` to its end line by line: every line goes to `on_line`, and
+/// the first `keep_chars` characters are returned (0 keeps nothing). Reading
+/// to the end is what keeps the child from blocking on a full pipe.
+async fn drain_command_output<R>(
+    pipe: Option<R>,
+    on_line: &(dyn Fn(&str) + Send + Sync),
+    keep_chars: usize,
+) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncBufReadExt as _;
+    let mut head = String::new();
+    let mut kept = 0usize;
+    let Some(pipe) = pipe else {
+        return head;
+    };
+    let mut reader = tokio::io::BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&buf);
+        if kept < keep_chars {
+            for c in line.chars().take(keep_chars - kept) {
+                head.push(c);
+                kept += 1;
+            }
+        }
+        on_line(&line);
+    }
+    head
+}
+
+/// Run one manifest command (scrubbed env, the spec's timeout). `on_line`
+/// receives what the command prints while it runs: its latest meaningful
+/// output line (stdout or stderr), at most one every
+/// `container_build::LIVE_DETAIL_INTERVAL`.
+async fn run_post_install_command(
+    spec: &CommandSpec,
+    ctx: &PlaceholderCtx,
+    on_line: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), String> {
+    use vct_launcher_core::services::container_build::{live_output_line, LiveThrottle};
+
     let raw = pick_platform_cmd(spec);
     // For messages only; the argv comes from `command_argv`.
     let resolved = ctx.resolve(&raw);
@@ -2051,18 +2148,45 @@ async fn run_post_install_command(spec: &CommandSpec, ctx: &PlaceholderCtx) -> R
     let mut cmd = post_install_command(program, args, &cwd);
 
     let timeout = Duration::from_secs(spec.timeout_s);
-    let output = tokio::time::timeout(timeout, cmd.output())
+    // Both pipes are read to their end while the child runs (as `.output()`
+    // did), now line by line so the latest line can be shown.
+    let throttle = std::sync::Mutex::new(LiveThrottle::new());
+    let report = |line: &str| {
+        let Some(text) = live_output_line(line) else {
+            return;
+        };
+        let due = match throttle.lock() {
+            Ok(mut t) if t.due() => {
+                t.mark();
+                true
+            }
+            _ => false,
+        };
+        if due {
+            on_line(&text);
+        }
+    };
+    let run = async {
+        let mut child = cmd.spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let (_, stderr_head) = tokio::join!(
+            drain_command_output(stdout, &report, 0),
+            drain_command_output(stderr, &report, COMMAND_STDERR_CHARS),
+        );
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, stderr_head))
+    };
+    let (status, stderr_head) = tokio::time::timeout(timeout, run)
         .await
         .map_err(|_| format!("command timed out after {}s: {}", spec.timeout_s, resolved))?
         .map_err(|e| format!("spawn {}: {}", program, e))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !status.success() {
         return Err(format!(
             "command failed (exit {}): {}\nstderr: {}",
-            output.status.code().unwrap_or(-1),
+            status.code().unwrap_or(-1),
             resolved,
-            stderr.chars().take(500).collect::<String>()
+            stderr_head
         ));
     }
 
@@ -2487,7 +2611,7 @@ async fn run_upgrade_inner(
             i + 1,
             upgrade_block.pre_upgrade.len(),
         );
-        emit_progress(
+        run_step_command(
             app,
             project_id,
             &manifest.id,
@@ -2495,9 +2619,11 @@ async fn run_upgrade_inner(
             step_index,
             total_steps,
             &msg,
-        );
+            spec,
+            &ctx_with_dir,
+        )
+        .await?;
         step_index += 1;
-        run_post_install_command(spec, &ctx_with_dir).await?;
     }
 
     // ─── re-fetch artifact ───────────────────────────────────────────────
@@ -2559,7 +2685,7 @@ async fn run_upgrade_inner(
             i + 1,
             upgrade_block.post_upgrade.len(),
         );
-        emit_progress(
+        run_step_command(
             app,
             project_id,
             &manifest.id,
@@ -2567,23 +2693,15 @@ async fn run_upgrade_inner(
             step_index,
             total_steps,
             &msg,
-        );
+            spec,
+            &ctx_with_dir,
+        )
+        .await?;
         step_index += 1;
-        run_post_install_command(spec, &ctx_with_dir).await?;
     }
 
     // ─── migration_script (optional, one-shot) ───────────────────────────
     if let Some(script_raw) = upgrade_block.migration_script.as_ref() {
-        emit_progress(
-            app,
-            project_id,
-            &manifest.id,
-            InstallStage::Migrate,
-            step_index,
-            total_steps,
-            "Running migration script",
-        );
-        step_index += 1;
         // Mirror CommandSpec's shape so the same scrubbed-env executor runs it.
         let spec = CommandSpec {
             cmd: script_raw.clone(),
@@ -2592,7 +2710,19 @@ async fn run_upgrade_inner(
             platform_cmd: std::collections::HashMap::new(),
             note: None,
         };
-        run_post_install_command(&spec, &ctx_with_dir).await?;
+        run_step_command(
+            app,
+            project_id,
+            &manifest.id,
+            InstallStage::Migrate,
+            step_index,
+            total_steps,
+            "Running migration script",
+            &spec,
+            &ctx_with_dir,
+        )
+        .await?;
+        step_index += 1;
     }
 
     // ─── v0.2.31: module-shipped DB migrations (upgrade path) ────────────
@@ -2989,6 +3119,83 @@ mod tests {
             ],
         );
         assert!(command_argv("python \"unterminated", &ctx).is_err());
+    }
+
+    // ─── setup commands: output streamed line by line ────────────────────
+
+    #[tokio::test]
+    async fn drain_command_output_reports_every_line_and_keeps_the_head() {
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let data: &[u8] = b"line one\nline two\nlast, no newline";
+        let head = drain_command_output(
+            Some(data),
+            &|line: &str| seen.lock().unwrap().push(line.trim_end().to_string()),
+            12,
+        )
+        .await;
+        assert_eq!(head, "line one\nlin", "the first 12 characters, no more");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["line one", "line two", "last, no newline"]
+        );
+        // Keeping nothing still reads (and reports) everything.
+        let seen_all = std::sync::Mutex::new(0usize);
+        let head =
+            drain_command_output(Some(data), &|_: &str| *seen_all.lock().unwrap() += 1, 0).await;
+        assert_eq!(head, "");
+        assert_eq!(*seen_all.lock().unwrap(), 3);
+        // A child without that pipe: nothing to read.
+        let head = drain_command_output(None::<&[u8]>, &|_: &str| {}, 12).await;
+        assert_eq!(head, "");
+    }
+
+    #[cfg(unix)]
+    fn shell_spec(script: &str, timeout_s: u64) -> CommandSpec {
+        CommandSpec {
+            cmd: format!("sh -c '{script}'"),
+            cwd: None,
+            timeout_s,
+            platform_cmd: std::collections::HashMap::new(),
+            note: None,
+        }
+    }
+
+    /// The live line reaches the listener while the failure message is the
+    /// one it always was: exit code, command, the start of stderr.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_command_streams_its_output_and_keeps_the_failure_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = PlaceholderCtx::new("m").with_install_dir(dir.path().to_path_buf());
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let err = run_post_install_command(
+            &shell_spec("echo Collecting torch; echo boom >&2; exit 3", 30),
+            &ctx,
+            &|line: &str| seen.lock().unwrap().push(line.to_string()),
+        )
+        .await
+        .expect_err("exit 3 is a failure");
+        assert!(err.contains("command failed (exit 3)"), "{err}");
+        assert!(err.contains("stderr: boom"), "{err}");
+        // One report: the first meaningful line of either pipe; the other
+        // arrives inside the two-second interval and is dropped.
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(
+            seen[0] == "Collecting torch" || seen[0] == "boom",
+            "{seen:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_command_still_times_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = PlaceholderCtx::new("m").with_install_dir(dir.path().to_path_buf());
+        let err = run_post_install_command(&shell_spec("sleep 30", 1), &ctx, &|_: &str| {})
+            .await
+            .expect_err("a command past its timeout is a failure");
+        assert!(err.contains("command timed out after 1s"), "{err}");
     }
 
     /// R12-bis N4 wiring test (run_post_install_command call-site): the
