@@ -185,8 +185,9 @@
     }
   }
 
+  // The modal stays open: it now shows the rewrite's report, and the
+  // user closes it.
   async function onStaleCompleted() {
-    showStaleModal = false;
     await Promise.all([refreshRegistration(), refreshStale()]);
   }
 

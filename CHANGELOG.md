@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves to (a Windows stale path lands in a Linux or macOS install as a `/` path, not as `\d\new\...`); and a field the rule
   places inside the old install but cannot rewrite leaves the whole entry unchanged and reports it, never part of it. The GUI
   rewrite takes the same lock as the registration writer and writes through the same backup-then-replace step, so a
-  registration in flight is not overwritten and a backup that cannot be written leaves `~/.claude.json` unchanged, reported.
+  registration in flight is not overwritten and a backup that cannot be written leaves `~/.claude.json` unchanged, reported. The report
+  names those fields without their values (it is also kept in the audit log) and stays open until it is closed. A lock file
+  left on `~/.claude.json` by a process that crashed is removed instead of failing every later registration or rewrite.
   A path
   written with a trailing slash names a folder, so a broken link written that way is resolved as the command line resolves it
   and is not taken for a folder of the install by the launcher's automatic removal.

@@ -386,6 +386,22 @@ def _python_fallback_write_mcp_entries(
     return (success, [])
 
 
+def _reap_dead_lock(lock_path: Path) -> bool:
+    """Remove a lock whose recorded process is gone (it crashed while holding
+    it). MUST MATCH ``json_file.rs::acquire_lock``: asked only once the wait
+    is over; an unreadable pid keeps the lock."""
+    from vco_lib.deferral_probes import pid_is_alive
+
+    try:
+        pid = int(lock_path.read_text(encoding="ascii").strip())
+        if pid <= 0 or pid_is_alive(pid):
+            return False
+        lock_path.unlink()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _locked_json_edit(
     claude_json_path: Path,
     mutate: "Callable[[dict], Any]",
@@ -413,9 +429,9 @@ def _locked_json_edit(
     except OSError as exc:
         return (None, [f"create parent {claude_json_path.parent}: {exc}"])
     lock_path = claude_json_path.with_suffix(claude_json_path.suffix + ".lock")
-    locked = False
+    locked = reaped = False
     deadline = time.time() + 5.0
-    while time.time() < deadline:
+    while True:
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, str(os.getpid()).encode("ascii"))
@@ -423,11 +439,17 @@ def _locked_json_edit(
             locked = True
             break
         except FileExistsError:
-            time.sleep(0.05)
+            if time.time() < deadline:
+                time.sleep(0.05)
+            elif reaped or not _reap_dead_lock(lock_path):
+                break
+            else:
+                reaped = True
         except OSError:
             break
     if not locked:
-        return (None, [f"could not acquire lock {lock_path}"])
+        return (None, [f"could not acquire lock {lock_path}; if no VCO install, update or "
+                       "launcher is running, delete that file"])
     try:
         try:
             if claude_json_path.is_file():

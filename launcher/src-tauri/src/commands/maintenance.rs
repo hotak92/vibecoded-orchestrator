@@ -991,13 +991,14 @@ pub struct StaleMcpEntry {
 /// A field of a repointed entry that still names the old install. The
 /// rewrite repoints the command and the absolute-path arguments that lie
 /// under the old install; an argument that carries the path inside a longer
-/// token (`--root=/old/vco`) and every `env` value are left as written.
+/// token (`--root=/old/vco`) and every `env` value are left as written. The
+/// value itself is not carried: it may hold a credential beside the path, and
+/// this report is written to the audit log.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LeftoverField {
     pub mcp: String,
     /// `args[2]` or `env.KEY`.
     pub field: String,
-    pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1019,8 +1020,11 @@ fn is_path_component_byte(c: char) -> bool {
 /// matched without regard to separator or letter case, like the ownership
 /// rule; a POSIX one exactly. The root must be whole: what precedes and what
 /// follows it is a delimiter or the end of the value, never the rest of a
-/// longer name (`/old/vco-tools`, `/x/old/vco`).
-fn names_stale_root(value: &str, stale_root: &str) -> bool {
+/// longer name (`/old/vco-tools`, `/x/old/vco`). A `file://` URL and a
+/// one-letter flag joined to its path (`-I/old/vco/include`) count as
+/// delimiters. A path under `install_root` is this install's, also when that
+/// lies inside the old one.
+fn names_stale_root(value: &str, stale_root: &str, install_root: &str) -> bool {
     let fold = |s: &str| {
         let stripped = strip_windows_verbatim_prefix(s);
         if windows_shaped(stale_root) {
@@ -1034,17 +1038,31 @@ fn names_stale_root(value: &str, stale_root: &str) -> bool {
     if root.is_empty() {
         return false;
     }
+    let current = fold(install_root);
+    let whole_path_at = |start: usize, path: &str| {
+        value[start..].strip_prefix(path).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|c| !is_path_component_byte(c) || matches!(c, '/' | '\\'))
+        })
+    };
     value.match_indices(&root).any(|(start, _)| {
-        let before_is_delimiter = value[..start]
+        let before = &value[..start];
+        let token = before
+            .rsplit(|c: char| c.is_whitespace() || matches!(c, '=' | ',' | ';' | '"' | '\''))
+            .next()
+            .unwrap_or("");
+        let before_is_delimiter = before
             .chars()
             .next_back()
-            .is_none_or(|c| !is_path_component_byte(c));
-        let rest = &value[start + root.len()..];
-        let after_is_delimiter = rest
-            .chars()
-            .next()
-            .is_none_or(|c| !is_path_component_byte(c) || matches!(c, '/' | '\\'));
-        before_is_delimiter && after_is_delimiter
+            .is_none_or(|c| !is_path_component_byte(c))
+            || before.ends_with("://")
+            || before.ends_with(":///")
+            || (token.len() == 2
+                && token.starts_with('-')
+                && token.ends_with(|c: char| c.is_ascii_alphabetic()));
+        let is_current = current.len() > root.len() && whole_path_at(start, &current);
+        before_is_delimiter && whole_path_at(start, &root) && !is_current
     })
 }
 
@@ -1054,6 +1072,7 @@ fn leftover_fields(
     entry: &serde_json::Map<String, serde_json::Value>,
     name: &str,
     stale_root: &str,
+    install_root: &str,
 ) -> Vec<LeftoverField> {
     let mut leftovers = Vec::new();
     for (index, value) in entry
@@ -1064,11 +1083,10 @@ fn leftover_fields(
         .enumerate()
     {
         if let Some(value) = value.as_str() {
-            if names_stale_root(value, stale_root) {
+            if names_stale_root(value, stale_root, install_root) {
                 leftovers.push(LeftoverField {
                     mcp: name.to_string(),
                     field: format!("args[{index}]"),
-                    value: value.to_string(),
                 });
             }
         }
@@ -1080,11 +1098,10 @@ fn leftover_fields(
         .flatten()
     {
         if let Some(value) = value.as_str() {
-            if names_stale_root(value, stale_root) {
+            if names_stale_root(value, stale_root, install_root) {
                 leftovers.push(LeftoverField {
                     mcp: name.to_string(),
                     field: format!("env.{key}"),
-                    value: value.to_string(),
                 });
             }
         }
@@ -1326,7 +1343,7 @@ fn rewrite_stale_mcp_entries_at(
         }
         // What the rewrite does not touch and still names the old install
         // is reported, so the entry is not called fully rewritten.
-        leftovers.extend(leftover_fields(entry, name, stale_root));
+        leftovers.extend(leftover_fields(entry, name, stale_root, install_root));
         rewritten.push(name.clone());
     }
 
@@ -2410,17 +2427,14 @@ mod tests {
                 LeftoverField {
                     mcp: "custom-mcp".to_string(),
                     field: "args[1]".to_string(),
-                    value: format!("--root={stale_root}"),
                 },
                 LeftoverField {
                     mcp: "custom-mcp".to_string(),
                     field: "env.VCT_ORCHESTRATOR_ROOT".to_string(),
-                    value: stale_root.clone(),
                 },
                 LeftoverField {
                     mcp: "custom-mcp".to_string(),
                     field: "env.PYTHONPATH".to_string(),
-                    value: format!("{stale_root}/.venv/lib"),
                 },
             ]
         );
@@ -2472,23 +2486,32 @@ mod tests {
     /// ends with the root's components is another directory.
     #[test]
     fn a_field_names_the_old_install_only_as_a_whole_path() {
-        assert!(names_stale_root("--root=C:\\old\\vco", r"C:\old\vco"));
-        assert!(names_stale_root("--root=c:/OLD/VCO", r"C:\old\vco"));
-        assert!(names_stale_root(r"C:\old\vco;C:\x", r"\\?\C:\old\vco"));
-        assert!(names_stale_root(r"C:\old\vco\sub", r"C:\old\vco"));
-        assert!(!names_stale_root(r"C:\old\vco-tools", r"C:\old\vco"));
-        assert!(!names_stale_root(r"C:\x\old\vco", r"C:\old\vco"));
-        assert!(!names_stale_root(r"C:\old\vco.zip", r"C:\old\vco"));
-        assert!(!names_stale_root("--root=/old/vco", r"C:\old\vco"));
+        assert!(names_stale_root("--root=C:\\old\\vco", r"C:\old\vco", "/new"));
+        assert!(names_stale_root("--root=c:/OLD/VCO", r"C:\old\vco", "/new"));
+        assert!(names_stale_root(r"C:\old\vco;C:\x", r"\\?\C:\old\vco", "/new"));
+        assert!(names_stale_root(r"C:\old\vco\sub", r"C:\old\vco", "/new"));
+        assert!(!names_stale_root(r"C:\old\vco-tools", r"C:\old\vco", "/new"));
+        assert!(!names_stale_root(r"C:\x\old\vco", r"C:\old\vco", "/new"));
+        assert!(!names_stale_root(r"C:\old\vco.zip", r"C:\old\vco", "/new"));
+        assert!(!names_stale_root("--root=/old/vco", r"C:\old\vco", "/new"));
 
-        assert!(names_stale_root("--root=/old/vco", "/old/vco"));
-        assert!(names_stale_root("--root=/old/vco,other", "/old/vco"));
-        assert!(names_stale_root("/old/vco/.venv/lib", "/old/vco"));
-        assert!(!names_stale_root("--root=/old/vco-tools", "/old/vco"));
-        assert!(!names_stale_root("--root=/Old/vco", "/old/vco"));
-        assert!(!names_stale_root("--root=/x/old/vco", "/old/vco"));
-        assert!(!names_stale_root("serve.py", "/old/vco"));
-        assert!(!names_stale_root("anything", ""));
+        assert!(names_stale_root("--root=/old/vco", "/old/vco", "/new"));
+        assert!(names_stale_root("--root=/old/vco,other", "/old/vco", "/new"));
+        assert!(names_stale_root("/old/vco/.venv/lib", "/old/vco", "/new"));
+        assert!(!names_stale_root("--root=/old/vco-tools", "/old/vco", "/new"));
+        assert!(!names_stale_root("--root=/Old/vco", "/old/vco", "/new"));
+        assert!(!names_stale_root("--root=/x/old/vco", "/old/vco", "/new"));
+        assert!(!names_stale_root("serve.py", "/old/vco", "/new"));
+        assert!(!names_stale_root("anything", "", "/new"));
+        // A URL, and a one-letter flag joined to its path.
+        assert!(names_stale_root("file:///old/vco/x", "/old/vco", "/new"));
+        assert!(names_stale_root("file:///C:/old/vco/x", r"C:\old\vco", r"C:\new"));
+        assert!(names_stale_root("-I/old/vco/include", "/old/vco", "/new"));
+        assert!(!names_stale_root("x-I/old/vco/include", "/old/vco", "/new"));
+        // The current install may lie inside the old one.
+        assert!(!names_stale_root("/d/vco/new/.venv", "/d/vco", "/d/vco/new"));
+        assert!(names_stale_root("/d/vco/newer/.venv", "/d/vco", "/d/vco/new"));
+        assert!(names_stale_root("/d/vco/new:/d/vco/lib", "/d/vco", "/d/vco/new"));
     }
 
     /// LEAVE-ALONE, whole entry: a field the ownership gate calls inside the

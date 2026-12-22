@@ -30,7 +30,6 @@
   interface LeftoverField {
     mcp: string;
     field: string;
-    value: string;
   }
   interface RewriteReport {
     claude_json_path: string;
@@ -110,6 +109,7 @@
   {#snippet header()}
     <div class="smm-header">
       <h3>Rewrite stale MCP entries</h3>
+      {#if !report}
       <p>
         Your <code>~/.claude.json</code> contains <strong>{stale.length}</strong>
         MCP entry/entries pointing at directories outside the current
@@ -122,6 +122,7 @@
         <code>--root=/old/vco</code>, <code>env</code> values) is kept as
         written and listed in the report.
       </p>
+      {/if}
     </div>
   {/snippet}
   {#snippet body()}
@@ -143,8 +144,8 @@
             <strong>Kept as written — still names the old install:</strong>
           </p>
           <ul class="smm-errors">
-            {#each report.leftovers as item (`${item.mcp}:${item.field}:${item.value}`)}
-              <li><code>{item.mcp}</code> {item.field} = <code>{item.value}</code></li>
+            {#each report.leftovers as item (`${item.mcp}:${item.field}`)}
+              <li><code>{item.mcp}</code> <code>{item.field}</code></li>
             {/each}
           </ul>
         {/if}

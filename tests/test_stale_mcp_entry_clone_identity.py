@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -35,6 +36,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import install  # type: ignore  # noqa: E402
+from tests.common.child_env import child_env  # noqa: E402
 from vco_lib import orchestrator_identity  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
 from vco_lib import install_mcp as _install_mcp  # noqa: E402
@@ -662,3 +664,25 @@ def test_rewrite_path_never_sees_a_non_clone_entry(tmp_path):
     assert prompts == []
     assert target.read_text(encoding="utf-8") == before
     assert [p.name for p in fake_home.iterdir()] == [".claude.json"]
+
+
+def test_a_lock_left_by_a_dead_process_does_not_block_the_registration(tmp_path, monkeypatch):
+    """A writer that crashed while holding the lock must not fail every later
+    one; a live or unreadable holder keeps it."""
+    ticks = iter(range(0, 100_000))
+    monkeypatch.setattr(_install_mcp.time, "time", lambda: float(next(ticks)))
+    monkeypatch.setattr(_install_mcp.time, "sleep", lambda _s: None)
+    target = tmp_path / ".claude.json"
+    target.write_text("{}", encoding="utf-8")
+    lock = tmp_path / ".claude.json.lock"
+    child = subprocess.Popen([sys.executable, "-c", ""], env=child_env())
+    child.wait()
+    lock.write_text(str(child.pid), encoding="ascii")
+    result, errors = _install_mcp._locked_json_edit(target, lambda data: data.update(a=1) or "ok")
+    assert (result, errors) == ("ok", [])
+    assert not lock.exists()
+    for holder in (str(os.getpid()), "junk"):
+        lock.write_text(holder, encoding="ascii")
+        _result, errors = _install_mcp._locked_json_edit(target, lambda data: "never")
+        assert errors and "could not acquire lock" in errors[0]
+        assert lock.read_text(encoding="ascii") == holder
