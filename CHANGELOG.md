@@ -195,6 +195,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A license key found in `~/.vct/license.key` is now validated when the launcher starts, so the tier badge (ADMIN
   included) appears by itself; before, the key was registered but the badge stayed "Free" until **Re-validate now** was
   pressed. If the launcher is offline, it tries again at the next start.
+- A Wi-Fi sign-in page or a proxy that answers in place of the licence server no longer resets your tier to Free: only
+  the licence server's own answer changes it, for the main key and for a module's key.
 - Knowledge-graph search no longer mixes another project's private content into the results of a caller VCO cannot
   identify (a server started outside any VCO project, without `CLAUDE_PROJECT_DIR`). It used to add the orchestrator's
   own knowledge graph, documents and granted peers; now such a caller searches only the collections its environment

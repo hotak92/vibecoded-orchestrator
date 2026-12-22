@@ -954,7 +954,9 @@ example your personal plan and a seat on a second organisation account — and e
   block back in the same place on every later request of that conversation, also after the fallback ended: models with
   preserved thinking refuse a history that differs from what they saw. It recognises the conversation by the answer the
   told turn received (thinking signatures and tool ids), so a fork or resume under a new session id keeps the notice and
-  another conversation never gets it; a compaction or a new fallback episode tells it once more. A turn the upstream
+  another conversation never gets it; a compaction or a new fallback episode tells it once more. An answer of plain text
+  only has no such mark and is recognised by its text and everything before it: two conversations equal byte for byte up
+  to and including that answer count as one. A turn the upstream
   refuses (or that fails) does not count as told — the client's retry carries the notice again. The last 4096 told turns
   are kept in `~/.vct/model-gateway/account_notices.json` (digests, the notice text and the account name), so a gateway
   restart keeps them; if that file cannot be read, the log says so in an ERROR line with the remedy. A request at or above

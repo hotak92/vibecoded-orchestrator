@@ -599,6 +599,23 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
     refresh_root_license(&db, &validate_tier_url(), None).await
 }
 
+/// Send a licence question; the status and JSON body of the server's answer.
+/// Every answer of the licence server carries `valid`. A 2xx without it came
+/// from something in between (a captive portal, a proxy page) and is no
+/// answer: an `Err`, like a network failure, so the caller keeps the tier it
+/// has. Read as "invalid", it took a paying user's tier away.
+async fn ask_license_server(
+    request: reqwest::RequestBuilder,
+) -> Result<(reqwest::StatusCode, serde_json::Value), String> {
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::json!({}));
+    if status.is_success() && body.get("valid").and_then(|v| v.as_bool()).is_none() {
+        return Err(format!("status {status}: not an answer of the licence server"));
+    }
+    Ok((status, body))
+}
+
 /// The body of [`license_refresh`]. `url` and `cache_home` (the home the
 /// token-gateway cache file is written under; `None` = the real one) are
 /// injected so a test can run it against a local server.
@@ -635,14 +652,11 @@ async fn refresh_root_license(
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
-    let resp = client
-        .post(url)
-        .json(&serde_json::json!({
-            "license_key": key,
-            "machine_id_hash": hash,
-        }))
-        .send()
-        .await;
+    let resp = ask_license_server(client.post(url).json(&serde_json::json!({
+        "license_key": key,
+        "machine_id_hash": hash,
+    })))
+    .await;
 
     match resp {
         Err(e) => {
@@ -655,9 +669,7 @@ async fn refresh_root_license(
             })?;
             Ok(to_view(db.get_tier_cache()?))
         }
-        Ok(r) => {
-            let status = r.status();
-            let body: serde_json::Value = r.json().await.unwrap_or(serde_json::json!({}));
+        Ok((status, body)) => {
             if status.is_success() {
                 let tier = body
                     .get("tier")
@@ -1372,6 +1384,20 @@ async fn validate_root_license_at_boot_in(
     if !root_license_never_validated(db) {
         return false;
     }
+    // A row without its keychain entry (lost, or a keychain that says so while
+    // it is locked): nothing to ask about, and nobody asked for the "no key,
+    // so free" of the Re-validate button. Unattended, the tier stays.
+    match read_license_key_from_keychain() {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            tracing::warn!("[licensing/boot] the stored root key has no keychain entry; tier kept");
+            return false;
+        }
+        Err(e) => {
+            tracing::warn!("[licensing/boot] keychain not readable: {e}; tier kept");
+            return false;
+        }
+    }
     match refresh_root_license(db, url, cache_home).await {
         Ok(view) => {
             tracing::info!(
@@ -1728,15 +1754,12 @@ pub async fn validate_module_license(
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
-    let resp = client
-        .post(&validate_tier_url())
-        .json(&serde_json::json!({
-            "license_key": key,
-            "machine_id_hash": hash,
-            "module_id": &module_id,
-        }))
-        .send()
-        .await;
+    let resp = ask_license_server(client.post(&validate_tier_url()).json(&serde_json::json!({
+        "license_key": key,
+        "machine_id_hash": hash,
+        "module_id": &module_id,
+    })))
+    .await;
 
     match resp {
         Err(e) => {
@@ -1761,10 +1784,8 @@ pub async fn validate_module_license(
                 stale: true,
             })
         }
-        Ok(r) => {
-            let status = r.status();
+        Ok((status, body)) => {
             let http_status = status.as_u16() as i64;
-            let body: serde_json::Value = r.json().await.unwrap_or(serde_json::json!({}));
             if status.is_success() {
                 let tier = body
                     .get("tier")
@@ -3485,6 +3506,53 @@ mod tests {
         let url = answer_once("546 Resource Limit", r#"{"message":"worker limit"}"#);
         validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
         assert!(root_license_never_validated(&db), "a 5xx is not an answer");
+    }
+
+    /// A 200 that is not the licence server's (a captive portal) leaves a paid
+    /// tier as it is; the server's own "invalid" takes it away.
+    #[tokio::test]
+    async fn nothing_but_an_answer_takes_a_tier_away_at_boot() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db_with_backfilled_key(tmp.path());
+        db.set_tier_cache("pro", &serde_json::json!({}), None).unwrap();
+        let cache = tmp.path().join(".vibecoded/license_cache.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, "{}").unwrap();
+
+        for body in ["<html>Sign in to the Wi-Fi</html>", "{}", r#"{"valid":"no"}"#] {
+            let url = answer_once("200 OK", body);
+            validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
+            let row = db.get_tier_cache().unwrap();
+            assert_eq!(row.orchestrator_tier, "pro", "{body}");
+            assert!(row.last_error.unwrap().contains("not an answer"), "{body}");
+            assert!(cache.is_file(), "{body}");
+            assert!(root_license_never_validated(&db), "{body}");
+        }
+
+        let url = answer_once("200 OK", r#"{"valid":false,"tier":"free"}"#);
+        validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
+        assert_eq!(db.get_tier_cache().unwrap().orchestrator_tier, "free");
+        assert!(!cache.exists());
+    }
+
+    #[tokio::test]
+    async fn a_row_without_its_keychain_entry_keeps_the_tier_at_boot() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_license_key(
+            ORCHESTRATOR_MODULE_ID,
+            "vct_te",
+            &keychain_username_for(ORCHESTRATOR_MODULE_ID),
+        )
+        .unwrap();
+        db.set_tier_cache("pro", &serde_json::json!({}), None).unwrap();
+        assert!(root_license_never_validated(&db), "precondition");
+
+        let url = "http://127.0.0.1:9/";
+        assert!(!validate_root_license_at_boot_in(&db, url, Some(tmp.path())).await);
+        assert_eq!(db.get_tier_cache().unwrap().orchestrator_tier, "pro");
     }
 
     #[tokio::test]
