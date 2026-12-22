@@ -976,11 +976,20 @@ def _degradation_notify_argv(tier: str, reason: str) -> "list[str] | None":
     if python is None:
         return None
     project_root = os.environ.get("KG_PROJECT_ROOT", "").strip() or os.getcwd()
-    return [
+    argv = [
         python, "-m", "vco_lib.summary_health", "note-degradation",
         "--tier", tier, "--reason", reason,
         "--project-root", project_root,
     ]
+    # What only THIS process knows: a preferred tier that is missing, logged
+    # out or out of quota at its probe never opens a breaker, so the notifier
+    # would read it as usable from the latch file alone.
+    if tier != "cli":
+        if _BACKEND_CACHE.get("forced") == tier:
+            argv += ["--preferred-not-serving", "forced"]
+        elif _BACKEND_CACHE.get("cli_probe_ok") == "no":
+            argv += ["--preferred-not-serving", "probe"]
+    return argv
 
 
 def _notify_degradation(tier: str, reason: str) -> None:
@@ -1028,7 +1037,7 @@ def _tier_selectable(tier: str, label: str) -> bool:
     """False + one explaining log line when *tier*'s breaker is open.
 
     Called BEFORE the availability probe so a demoted CLI never pays the
-    20 s smoke test again (117 nodes = 117 processes = 117 probes).
+    smoke test again (117 nodes = 117 processes = 117 probes).
     """
     record = breaker_state(tier)
     if record is None:
@@ -2660,7 +2669,7 @@ def select_backend(
 
     A tier whose circuit breaker is OPEN is skipped before its
     availability probe runs (v0.2.92 WP-Q) — that is what stops a
-    rate-limited CLI paying the 20 s smoke test once per node. A cached
+    rate-limited CLI paying the smoke test once per node. A cached
     choice that has since been demoted is discarded rather than returned.
 
     Selection order (v0.2.23 C10; cloud tiers inserted v0.2.103 8b):
@@ -2717,12 +2726,12 @@ def select_backend(
                  "Skipping for this run.")
             _BACKEND_CACHE["choice"] = "skip"
             return "skip"
-        _BACKEND_CACHE["choice"] = forced
+        _BACKEND_CACHE["choice"] = _BACKEND_CACHE["forced"] = forced
         _log(f"  {label} backend: {forced} (forced via {forced_via})")
         return forced
 
     # `_tier_selectable` is checked BEFORE each probe so a demoted CLI
-    # never pays the 20 s smoke test again — the KG generator runs one
+    # never pays the smoke test again — the KG generator runs one
     # process per node, so that probe would otherwise fire once per node.
     if _tier_selectable("cli", label) and cli_available():
         _BACKEND_CACHE["choice"] = "cli"

@@ -280,7 +280,8 @@ def _failure_flavour(tier: str, reason: str) -> str:
     return f"a `{reason}` failure on the `{tier}` tier"
 
 
-def note_degradation(project_root: Path, *, tier: str, reason: str) -> bool:
+def note_degradation(project_root: Path, *, tier: str, reason: str,
+                     preferred_not_serving: str = "") -> bool:
     """Emit — or deliberately NOT emit — the ONE ``kg_summaries_degraded``
     ledger entry.
 
@@ -302,6 +303,10 @@ def note_degradation(project_root: Path, *, tier: str, reason: str) -> bool:
     * *tier* IS the preferred tier, or its breaker is ALSO open: emit /
       refresh the one entry, worded for the preferred tier; a tripped
       fallback is named as unavailable too.
+    * a fallback tripped and *preferred_not_serving* says the run that
+      tripped it could not use the preferred tier although its breaker is
+      closed (``probe``: missing, logged out or refused at its check;
+      ``forced``: summaries are pinned to the fallback): emit.
     * a fallback tripped and the preferred tier is usable: summaries keep
       coming from the preferred tier, so NO entry — a log line only — and
       an existing entry is left exactly as it is.
@@ -320,7 +325,9 @@ def note_degradation(project_root: Path, *, tier: str, reason: str) -> bool:
         preferred_reason, state_unreadable = reason, False
     else:
         preferred = _sb.breaker_state(PREFERRED_TIER)
-        if preferred is None:
+        if preferred is None and preferred_not_serving:
+            state_unreadable, preferred_reason = False, ""
+        elif preferred is None:
             if _sb.breaker_state(tier) is not None:
                 _log(
                     f"[summary-health] {tripped_name} breaker-open ({reason}) "
@@ -345,6 +352,24 @@ def note_degradation(project_root: Path, *, tier: str, reason: str) -> bool:
         tail = (
             "Until it returns, summaries generate on a fallback tier (or "
             "not at all when no fallback answers)."
+        )
+    elif preferred_not_serving and not preferred_reason:
+        forced = preferred_not_serving == "forced"
+        title = (f"KG/code summaries degraded (backend '{tier}' "
+                 f"breaker-open: {reason}; preferred tier "
+                 f"{'not used' if forced else 'not available'})")
+        head = (
+            f"Summary backend {tripped_name} opened its circuit "
+            f"breaker on a {reason} failure: {flavour}."
+        )
+        tail = (
+            "Summaries are pinned to that tier (the KG_SUMMARY_BACKEND / "
+            "CODE_SUMMARY_BACKEND variable or the launcher's Preferences), so "
+            "none generate until it returns or the pin is removed."
+            if forced else
+            f"The preferred `{PREFERRED_TIER}` tier did not answer its check "
+            "either (not installed, logged out, or out of quota), so summaries "
+            "generate on another fallback tier or not at all."
         )
     elif state_unreadable:
         title = (f"KG/code summaries degraded (backend '{tier}' "
@@ -675,6 +700,11 @@ def main(argv: "list[str] | None" = None) -> int:
                       help="The tier that breaker-opened (e.g. 'cli'). The "
                            "entry is written only when the preferred tier "
                            "cannot serve (see note_degradation)")
+    note.add_argument("--preferred-not-serving", default="",
+                      choices=("", "probe", "forced"),
+                      help="Why the run that tripped a fallback tier was not "
+                           "using the preferred one although its breaker is "
+                           "closed")
     note.add_argument("--reason", required=True,
                       help="Breaker reason: 'quota' or 'trust'")
 
@@ -690,7 +720,8 @@ def main(argv: "list[str] | None" = None) -> int:
 
     project_root = Path(args.project_root).resolve()
     ok = note_degradation(
-        project_root, tier=args.tier, reason=args.reason)
+        project_root, tier=args.tier, reason=args.reason,
+        preferred_not_serving=args.preferred_not_serving)
     print(f"[summary-health] degradation notice {'ok' if ok else 'FAILED'}"
           f" for {project_root} ({args.reason}/{args.tier})")
     return 0 if ok else 1

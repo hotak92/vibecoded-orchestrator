@@ -433,6 +433,43 @@ class TestDegradationNotice:
             degraded_project, tier="qwen", reason="quota") is True
         assert not self._ledger(degraded_project).exists()
 
+    @pytest.mark.parametrize("why, words", [
+        ("probe", "did not answer its check"),
+        ("forced", "Summaries are pinned to that tier"),
+    ])
+    def test_fallback_trip_while_the_preferred_does_not_serve_writes_the_entry(
+            self, sb, degraded_project, why, words):
+        """A CLI that is missing, logged out or refused at its probe opens no
+        breaker: silence here left the user with no summaries and no notice."""
+        self._trip(sb, "qwen")
+        assert sh.main(["note-degradation", "--project-root", str(degraded_project),
+                        "--tier", "qwen", "--reason", "quota",
+                        "--preferred-not-serving", why]) == 0
+        ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
+        assert ledger.count("## kg_summaries_degraded") == 1
+        assert words in ledger
+        # Counted against the preferred tier, as every entry is.
+        assert "1 KG node(s) on a fallback backend" in ledger
+
+    def test_the_trip_seam_reports_why_the_preferred_tier_did_not_serve(
+            self, sb, monkeypatch):
+        monkeypatch.delenv("KG_SUMMARY_BACKEND", raising=False)
+        monkeypatch.setattr(sb, "_BACKEND_CACHE", {})
+        assert "--preferred-not-serving" not in sb._degradation_notify_argv("qwen", "quota")
+        sb._BACKEND_CACHE["cli_probe_ok"] = "yes"
+        assert "--preferred-not-serving" not in sb._degradation_notify_argv("qwen", "quota")
+        # The real probe, with no `claude` to find.
+        sb._BACKEND_CACHE.clear()
+        monkeypatch.setattr(sb.shutil, "which", lambda *_a, **_k: None)
+        assert sb.cli_available() is False
+        assert sb._degradation_notify_argv("qwen", "quota")[-2:] == [
+            "--preferred-not-serving", "probe"]
+        assert "--preferred-not-serving" not in sb._degradation_notify_argv("cli", "quota")
+        monkeypatch.setenv("KG_SUMMARY_BACKEND", "qwen")
+        assert sb.select_backend() == "qwen"
+        assert sb._degradation_notify_argv("qwen", "quota")[-2:] == [
+            "--preferred-not-serving", "forced"]
+
     def test_fallback_trip_never_overwrites_a_correct_entry(
             self, sb, degraded_project):
         """The preferred tier serves again (its latch cleared by a served

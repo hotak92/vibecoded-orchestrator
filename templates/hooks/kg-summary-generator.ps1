@@ -2,6 +2,7 @@
 # Windows PowerShell 5.1 only and has no Bash-side counterpart; every
 # behaviour must match the kg-summary-generator.sh sibling).
 # parity-confirmation 2026-05-10: .sh sibling now uses _lib/find-python.sh; this .ps1 already used _lib/find-python.ps1 — true parity, no asymmetric fix.
+# Parity-touch 2026-12-22: the .sh header no longer names a model (the summary ladder picks it); this file never did.
 # Parity-touch 2026-05-08: bash shebang of sibling .sh switched from #!/bin/bash to #!/usr/bin/env bash for macOS portability. PS1 has no shebang to change; this comment is the parity-required modification.
 # Scrub sensitive env vars
 # Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
