@@ -1442,9 +1442,10 @@ impl std::fmt::Display for StorageCliError {
 ///
 /// Reviewer A + B round-2: "Migrating..." with no feedback is a UX cliff
 /// for users with multi-GB Weaviate volumes that can take 5+ minutes to
-/// `cp -a`. Emitting at phase boundaries (no rsync-style byte tracking,
-/// since `cp -a` doesn't expose progress) is the smallest fix that
-/// removes the dead-loading-spinner failure mode.
+/// `cp -a`. Every phase boundary is emitted, and INSIDE a volume's copy the
+/// bytes are too: `cp -a` exposes no progress, so the destination is
+/// measured every [`COPY_POLL_INTERVAL`] against the source's size
+/// ([`copy_volume_reporting`]).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigratePhase {
@@ -1455,6 +1456,13 @@ pub enum MigratePhase {
         volume_role: String,
         index: u32,
         total: u32,
+        /// Bytes at the destination so far, and the volume's size — the
+        /// progress bar. Both absent when the source could not be measured
+        /// (a total is never invented), and on the first event of a volume.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bytes_done: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bytes_total: Option<u64>,
     },
     WritingOverride,
     StartingContainers,
@@ -1471,19 +1479,141 @@ pub enum MigratePhase {
 #[derive(Debug, Clone, Serialize)]
 pub struct MigrateProgress {
     pub phase: MigratePhase,
+    /// The step (line 1 of the two-line display).
     pub message: String,
+    /// What the step is doing now (line 2) — where a copy is writing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 const MIGRATE_EVENT: &str = "volumes://migrate-progress";
 
+/// The activity id of the volume migration (one at a time, machine-wide).
+pub(crate) const MIGRATE_ACTIVITY_ID: &str = "volumes:migrate";
+
 fn emit_phase(app: &AppHandle, phase: MigratePhase, message: &str) {
+    emit_phase_lines(app, phase, message, None, None);
+}
+
+/// One exit for a migration report: the `volumes://migrate-progress` event
+/// (the Preferences page) and the activity registry (tray, panel). `bytes`
+/// draws the bar; only a copy with a measured source has them.
+fn emit_phase_lines(
+    app: &AppHandle,
+    phase: MigratePhase,
+    message: &str,
+    detail: Option<&str>,
+    bytes: Option<vct_launcher_core::line_stream::ByteProgress>,
+) {
+    let mut progress = vct_launcher_core::activity::Progress::step(message);
+    if let Some(detail) = detail {
+        progress = progress.detail(detail);
+    }
+    if let Some(bytes) = bytes {
+        progress = progress.of(bytes.done, bytes.total);
+    }
+    vct_launcher_core::activity::progress(MIGRATE_ACTIVITY_ID, progress);
     let _ = app.emit(
         MIGRATE_EVENT,
         MigrateProgress {
             phase,
             message: message.into(),
+            detail: detail.map(str::to_string),
         },
     );
+}
+
+/// The migration's activity, ended whichever way `migrate_volumes` returns:
+/// the command has a dozen early exits (refusals, rollbacks), and an
+/// activity that is never finished stays "running" in the tray.
+struct MigrationActivity {
+    succeeded: bool,
+}
+
+impl MigrationActivity {
+    fn start() -> Self {
+        vct_launcher_core::activity::start(vct_launcher_core::activity::ActivitySpec::new(
+            MIGRATE_ACTIVITY_ID,
+            "volume_migration",
+            "VCO data",
+            "Moving volumes",
+        ));
+        Self { succeeded: false }
+    }
+
+    fn succeed(mut self) {
+        self.succeeded = true;
+        vct_launcher_core::activity::finish_ok(MIGRATE_ACTIVITY_ID);
+    }
+}
+
+impl Drop for MigrationActivity {
+    fn drop(&mut self) {
+        if !self.succeeded {
+            vct_launcher_core::activity::finish_err(
+                MIGRATE_ACTIVITY_ID,
+                "the volume migration did not complete (Preferences > Volume location shows why)",
+            );
+        }
+    }
+}
+
+/// How often a running copy's destination is measured.
+const COPY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where `cp -a <mountpoint> <dest>` puts the copy: `dest` exists, so the
+/// source directory lands INSIDE it under its own name. `None` when the
+/// mountpoint has no final component (`/`). Pure.
+pub(crate) fn copy_landing_dir(mountpoint: &str, dest: &Path) -> Option<PathBuf> {
+    Path::new(mountpoint)
+        .file_name()
+        .map(|name| dest.join(name))
+}
+
+/// Line 1 of a volume's copy: `Copying weaviate (1/3)`, with the bytes when
+/// the source was measured — `Copying weaviate (1/3) - 7.8 GB / 20.1 GB`.
+/// Pure.
+pub(crate) fn copy_step_line(
+    role: &str,
+    index: u32,
+    total: u32,
+    bytes: Option<vct_launcher_core::line_stream::ByteProgress>,
+) -> String {
+    let step = format!("Copying {} ({}/{})", role, index, total);
+    match bytes {
+        Some(bytes) => format!("{} - {}", step, bytes.label()),
+        None => step,
+    }
+}
+
+/// `cp -a <mountpoint> <dest>` with its progress measured from outside: `cp`
+/// prints nothing, so every [`COPY_POLL_INTERVAL`] the size of what has
+/// landed at the destination is handed to `on_bytes`. Returns `cp`'s exit
+/// status exactly as `.status()` did. The measuring walk runs on the
+/// blocking pool and never fails the copy (an unreadable destination
+/// measures 0).
+async fn copy_volume_reporting(
+    mountpoint: &str,
+    dest: &Path,
+    on_bytes: &(dyn Fn(u64) + Send + Sync),
+) -> std::io::Result<std::process::ExitStatus> {
+    let mut child = tokio::process::Command::new("cp")
+        .silent()
+        .args(["-a", mountpoint, dest.to_str().unwrap_or("")])
+        .spawn()?;
+    let landing = copy_landing_dir(mountpoint, dest);
+    loop {
+        tokio::select! {
+            status = child.wait() => return status,
+            _ = tokio::time::sleep(COPY_POLL_INTERVAL) => {
+                let Some(landing) = landing.clone() else { continue };
+                let copied = tokio::task::spawn_blocking(move || dir_size_bytes_lossy(&landing))
+                    .await
+                    .unwrap_or(0);
+                on_bytes(copied);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2424,6 +2554,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     if !confirmed {
         return Err("migration requires confirmed=true".into());
     }
+    let migration_activity = MigrationActivity::start();
 
     // Volume migration is Linux-only for v0.1.0. The pipeline shells out
     // to POSIX `cp -a` (line ~838) and assumes podman/docker host bind-mount
@@ -2512,16 +2643,35 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     let total = existing.len() as u32;
     for (i, ev) in existing.iter().enumerate() {
         let role = volume_role(&ev.name);
-        emit_phase(
-            &app,
-            MigratePhase::CopyingVolume {
-                volume_role: role.into(),
-                index: (i as u32) + 1,
-                total,
-            },
-            &format!("Copying {} ({}/{})", role, i + 1, total),
-        );
+        let index = (i as u32) + 1;
         let dest = migrate_destination(&target, &ev.name);
+        let writing_to = format!("Writing to {}", dest.display());
+        // The volume's size is the bar's total: measured once, before the
+        // copy (the containers are stopped, so it no longer changes). An
+        // unreadable source gives no total, so no bar — never a guess.
+        let source_dir = PathBuf::from(&ev.mountpoint);
+        let source_bytes = tokio::task::spawn_blocking(move || dir_size_bytes(&source_dir))
+            .await
+            .ok()
+            .flatten();
+        let report_copy = |copied: u64| {
+            let bytes = source_bytes
+                .and_then(|size| vct_launcher_core::line_stream::ByteProgress::new(copied, size));
+            emit_phase_lines(
+                &app,
+                MigratePhase::CopyingVolume {
+                    volume_role: role.into(),
+                    index,
+                    total,
+                    bytes_done: bytes.map(|b| b.done),
+                    bytes_total: bytes.map(|b| b.total),
+                },
+                &copy_step_line(role, index, total, bytes),
+                Some(&writing_to),
+                bytes,
+            );
+        };
+        report_copy(0);
         if let Err(e) = std::fs::create_dir_all(&dest) {
             emit_phase(
                 &app,
@@ -2539,11 +2689,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
                 e
             ));
         }
-        let cp_status = tokio::process::Command::new("cp")
-            .silent()
-            .args(["-a", &ev.mountpoint, dest.to_str().unwrap_or("")])
-            .status()
-            .await;
+        let cp_status = copy_volume_reporting(&ev.mountpoint, &dest, &report_copy).await;
         match cp_status {
             Ok(s) if s.success() => {}
             other => {
@@ -2674,6 +2820,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     };
     write_launcher_config(&cfg)?;
     emit_phase(&app, MigratePhase::Done, "Migration complete");
+    migration_activity.succeed();
     Ok(())
 }
 
@@ -5624,6 +5771,82 @@ mod volumes_tests {
             !target.exists(),
             "dry-run created target dir — this is supposed to be read-only!"
         );
+    }
+
+    /// `cp -a <mountpoint> <dest>` puts the source directory INSIDE the
+    /// existing destination under its own name: that directory is what the
+    /// progress poll measures (measuring `dest` itself would count whatever
+    /// was there before).
+    #[test]
+    fn the_copy_lands_inside_the_destination_under_the_sources_own_name() {
+        assert_eq!(
+            copy_landing_dir(
+                "/var/lib/containers/storage/volumes/vct_weaviate/_data",
+                Path::new("/mnt/big/vct-volumes/weaviate")
+            ),
+            Some(PathBuf::from("/mnt/big/vct-volumes/weaviate/_data"))
+        );
+        assert_eq!(copy_landing_dir("/", Path::new("/mnt/x")), None);
+    }
+
+    /// Line 1 of a copy names the volume and its position, and carries the
+    /// bytes only when the source was measured — never an invented total.
+    #[test]
+    fn the_copy_step_shows_bytes_only_with_a_measured_source() {
+        assert_eq!(
+            copy_step_line("weaviate", 1, 3, None),
+            "Copying weaviate (1/3)"
+        );
+        let bytes = vct_launcher_core::line_stream::ByteProgress::new(
+            8 * 1024 * 1024 * 1024,
+            20 * 1024 * 1024 * 1024,
+        );
+        assert_eq!(
+            copy_step_line("weaviate", 1, 3, bytes),
+            "Copying weaviate (1/3) - 8.0 GB / 20.0 GB"
+        );
+        // An unmeasured source (size 0) gives no ByteProgress at all.
+        assert_eq!(
+            vct_launcher_core::line_stream::ByteProgress::new(5, 0),
+            None
+        );
+    }
+
+    /// The copy event carries the bytes as optional fields (absent, not
+    /// zero, when unknown) and the destination as the second line.
+    #[test]
+    fn the_copy_event_serialises_bytes_only_when_known() {
+        let known = serde_json::to_value(MigrateProgress {
+            phase: MigratePhase::CopyingVolume {
+                volume_role: "weaviate".into(),
+                index: 1,
+                total: 3,
+                bytes_done: Some(10),
+                bytes_total: Some(40),
+            },
+            message: "Copying weaviate (1/3)".into(),
+            detail: Some("Writing to /mnt/x/weaviate".into()),
+        })
+        .unwrap();
+        assert_eq!(known["phase"]["copying_volume"]["bytes_done"], 10);
+        assert_eq!(known["phase"]["copying_volume"]["bytes_total"], 40);
+        assert_eq!(known["detail"], "Writing to /mnt/x/weaviate");
+        let unknown = serde_json::to_value(MigrateProgress {
+            phase: MigratePhase::CopyingVolume {
+                volume_role: "weaviate".into(),
+                index: 1,
+                total: 3,
+                bytes_done: None,
+                bytes_total: None,
+            },
+            message: "Copying weaviate (1/3)".into(),
+            detail: None,
+        })
+        .unwrap();
+        assert!(unknown["phase"]["copying_volume"]
+            .get("bytes_total")
+            .is_none());
+        assert!(unknown.get("detail").is_none());
     }
 
     /// Bug 31: rollback semantics. We can't fully integration-test the
