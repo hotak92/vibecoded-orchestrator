@@ -18394,10 +18394,8 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     something started one), so 8c's ``--start-if-not-running`` brings up the
     fresh binary instead of no-oping on a stale one (hub-staleness home #2).
     No lockfile / dead PID → clean a stale file; live PID → polite ``<binary>
-    --stop`` (lockfile-driven: the hub finishes an in-flight native local
-    model server action and stops its child on every OS), poll 10 s, then
-    SIGKILL / TerminateProcess; clean the lockfile. True when a running hub
-    was stopped. Soft-fail.
+    --stop`` (lockfile-driven, graceful on every OS), poll 10 s, then SIGKILL /
+    TerminateProcess; clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
     from vco_lib import native_lifecycle_timing as _native_timing
     pid_file = _paths.vct_root_dir() / "hub.pid"
@@ -18448,9 +18446,8 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         print("  vct-hub binary unavailable for polite --stop; will "
               "signal the pid directly.")
 
-    # Poll up to 10 s for the pid to die: `--stop` already waited out its own
-    # bound (and, on Windows, terminated a hub that outlived it); this covers a
-    # hub that outlived even that.
+    # Poll up to 10 s for the pid to die: `--stop` already waited out its own bound (on
+    # Windows it also terminated a hub that outlived it); this covers a hub that outlived both.
     deadline = time.time() + 10.0
     while time.time() < deadline:
         if not _pid_is_alive_for_deferral(pid):
