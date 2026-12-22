@@ -2004,10 +2004,15 @@ pub(crate) async fn run_install_py_update(
                     // download) has no position: it changes line 2 and
                     // leaves the step and the percentage where they are.
                     let pct = install_pct.advance(step, phase);
+                    // A detail can be a child's own output line (pip, a
+                    // download): shown without colour codes or redraw
+                    // frames, bounded.
+                    let shown =
+                        vct_launcher_core::line_stream::display_line(detail).unwrap_or_default();
                     let report = install_lines
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .event(step, detail, install_step_known_label(step));
+                        .event(step, &shown, install_step_known_label(step));
                     if let Some(report) = report {
                         emit_progress_lines(
                             window,
