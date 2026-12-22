@@ -45,29 +45,22 @@ use crate::json_file::{acquire_lock, atomic_write_json, read_json_or_empty, Back
 /// target is "the bytes from just before the write that broke it".
 const CLAUDE_JSON_BACKUP: BackupPolicy = BackupPolicy::EveryWrite { ext: "bak" };
 
-/// `~/.claude.json`, or the file `$VCT_CLAUDE_JSON_PATH` names when that
-/// variable is set to a non-blank value.
+/// `~/.claude.json` — the user's home as the ONE Rust home resolver answers
+/// it (`vct_launcher_core::paths::user_home_dir`), plus the file name.
 ///
-/// The override is the one seam that steers this resolver on EVERY OS. The
-/// home directory comes from `directories` (the known-folder API on
-/// Windows), which ignores `HOME` / `USERPROFILE` — so on Windows a test
-/// that fakes `$HOME` still reads and writes the developer's REAL file
-/// (measured: the launcher crate's unit tests rewrote it). A test isolates
-/// itself with `vct_launcher_core::test_env::claude_json_guard`, the only
-/// sanctioned way to set the variable (`tests/state_dir_env_lint.rs` bans
-/// a hand-rolled `set_var` / `remove_var` of it). It is deliberately NOT
-/// floored in `.cargo/config.toml` the way `VCT_STATE_DIR` is: the tests
-/// that fake `$HOME` expect a PRIVATE file each, and one repo-wide default
-/// would hand them all the same file.
+/// The resolver is the one seam that steers this path on EVERY OS. The home
+/// directory comes from `directories` (the known-folder API on Windows),
+/// which ignores `HOME` / `USERPROFILE` — so on Windows a test that fakes
+/// `$HOME` still reads and writes the developer's REAL file (measured: the
+/// launcher crate's unit tests rewrote it). A test isolates itself with the
+/// `vct_launcher_core::test_env` guards (`state_dir_guard`, `home_guard`),
+/// the only sanctioned way to set the test home
+/// (`tests/state_dir_env_lint.rs` bans a hand-rolled `set_var` /
+/// `remove_var` of it). Never build this path from a home directory here or
+/// anywhere else: this function and the resolver are its two homes.
 pub fn user_claude_json() -> PathBuf {
-    if let Ok(custom) = std::env::var(vct_launcher_core::test_env::CLAUDE_JSON_PATH_ENV) {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".claude.json"))
+    vct_launcher_core::paths::user_home_dir()
+        .map(|home| home.join(".claude.json"))
         .unwrap_or_else(|| PathBuf::from(".claude.json"))
 }
 
@@ -1150,47 +1143,68 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// v0.2.112: `VCT_CLAUDE_JSON_PATH` steers [`user_claude_json`] on every
-    /// OS — the seam that keeps a test off the real `~/.claude.json` where a
-    /// faked `$HOME` cannot (Windows resolves home through the known-folder
-    /// API, which ignores it). Set through the sanctioned guard; restored on
-    /// drop. Red against the pre-seam resolver (always the home path).
+    /// v0.2.112: the test home (`VCT_TEST_HOME`, through
+    /// `vct_launcher_core::paths::user_home_dir`) steers [`user_claude_json`]
+    /// on every OS — the seam that keeps a test off the real `~/.claude.json`
+    /// where a faked `$HOME` cannot (Windows resolves home through the
+    /// known-folder API, which ignores it). Set through the sanctioned
+    /// guard; restored on drop.
     #[test]
-    fn user_claude_json_follows_the_override_then_the_home_dir() {
-        let prior = std::env::var_os(vct_launcher_core::test_env::CLAUDE_JSON_PATH_ENV);
+    fn user_claude_json_follows_the_test_home() {
+        let prior = std::env::var_os(vct_launcher_core::test_env::TEST_HOME_ENV);
         let scratch = tempfile::tempdir().unwrap();
-        let _g = vct_launcher_core::test_env::claude_json_guard(scratch.path());
+        // The override ALONE — `HOME` untouched — so this is red on Linux
+        // too against a resolver that goes straight to `directories`.
+        let _g = vct_launcher_core::test_env::env_guard(&[(
+            vct_launcher_core::test_env::TEST_HOME_ENV,
+            Some(scratch.path().to_str().unwrap()),
+        )]);
         assert_eq!(user_claude_json(), scratch.path().join(".claude.json"));
         drop(_g);
         let _lock = vct_launcher_core::test_env::env_lock();
         assert_eq!(
-            std::env::var_os(vct_launcher_core::test_env::CLAUDE_JSON_PATH_ENV),
+            std::env::var_os(vct_launcher_core::test_env::TEST_HOME_ENV),
             prior,
             "the guard must restore the variable to its PRIOR value"
         );
-        let home = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf());
         if prior.is_none() {
             assert_eq!(
                 user_claude_json(),
-                home.map(|h| h.join(".claude.json"))
+                os_home()
+                    .map(|h| h.join(".claude.json"))
                     .unwrap_or_else(|| PathBuf::from(".claude.json"))
             );
         }
     }
 
-    /// A blank override means "not set" (same rule as `VCT_STATE_DIR`).
+    /// A state-dir guard alone is enough: its scratch dir is the test home,
+    /// so a test that redirects `VCT_STATE_DIR` writes a private
+    /// `~/.claude.json` without setting anything else.
     #[test]
-    fn user_claude_json_ignores_a_blank_override() {
+    fn user_claude_json_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(user_claude_json(), sd.path().join(".claude.json"));
+    }
+
+    /// Without a test home the path is the OS home's — what a release build
+    /// resolves. Asked of `directories` directly, not of the resolver, so
+    /// this is an oracle and not the code checking itself.
+    #[test]
+    fn user_claude_json_is_the_os_home_file_without_a_test_home() {
         let _g = vct_launcher_core::test_env::env_guard(&[(
-            vct_launcher_core::test_env::CLAUDE_JSON_PATH_ENV,
+            vct_launcher_core::test_env::TEST_HOME_ENV,
             Some("   "),
         )]);
         assert_eq!(
             user_claude_json(),
-            directories::UserDirs::new()
-                .map(|d| d.home_dir().join(".claude.json"))
+            os_home()
+                .map(|h| h.join(".claude.json"))
                 .unwrap_or_else(|| PathBuf::from(".claude.json"))
         );
+    }
+
+    fn os_home() -> Option<PathBuf> {
+        directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
     }
 
     /// v0.2.97: registration values are the machine rows' — host, port and

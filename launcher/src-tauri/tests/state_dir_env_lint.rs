@@ -45,15 +45,18 @@
 //! Comments are stripped before matching, so prose that MENTIONS the banned
 //! call (this module's own header does) is not a finding.
 //!
-//! ## v0.2.112 — the second key: `VCT_CLAUDE_JSON_PATH`
+//! ## v0.2.112 — the second key: `VCT_TEST_HOME`
 //!
-//! The same ban, for the same reason, covers `VCT_CLAUDE_JSON_PATH` (read
-//! first by `mcp_registration::user_claude_json`): it is set only through
-//! `vct_launcher_core::test_env` (`env_guard` / `state_dir_guard_with` /
-//! `claude_json_guard`), never by a literal `set_var` / `remove_var`
-//! elsewhere. A bare unset there has the same shape as the `VCT_STATE_DIR`
-//! one — it destroys an outer redirect and sends the rest of the binary to
-//! the developer's REAL `~/.claude.json`.
+//! The same ban, for the same reason, covers `VCT_TEST_HOME` (read first by
+//! `vct_launcher_core::paths::user_home_dir`, the ONE Rust home lookup): it
+//! is set only through `vct_launcher_core::test_env` (`env_guard` /
+//! `home_guard` / `state_dir_guard_with`), never by a literal `set_var` /
+//! `remove_var` elsewhere. A bare unset there has the same shape as the
+//! `VCT_STATE_DIR` one — it destroys an outer redirect and sends the rest of
+//! the binary to the developer's REAL home (`~/.claude.json`,
+//! `~/.claude/settings.json`, the sibling `~/.vct*/launcher.db` walk). It
+//! replaced the file-specific `VCT_CLAUDE_JSON_PATH` of the same cycle: one
+//! key for the whole home, so no path can be steered apart from the others.
 //!
 //! A second scan pins the resolver's ONE home: no other `.rs` file under
 //! the launcher crate's `src/` may build the `.claude.json` path from a
@@ -120,8 +123,8 @@ fn strip_line_comments(src: &str) -> String {
 const BANNED: &[&str] = &[
     "set_var(\"VCT_STATE_DIR\"",
     "remove_var(\"VCT_STATE_DIR\")",
-    "set_var(\"VCT_CLAUDE_JSON_PATH\"",
-    "remove_var(\"VCT_CLAUDE_JSON_PATH\")",
+    "set_var(\"VCT_TEST_HOME\"",
+    "remove_var(\"VCT_TEST_HOME\")",
 ];
 
 /// The scan itself, over any directory. Separated from the assertion so the
@@ -214,14 +217,14 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
     )
     .unwrap();
 
-    // Offenders 3 + 4: the second key (`VCT_CLAUDE_JSON_PATH`), both
+    // Offenders 3 + 4: the second key (`VCT_TEST_HOME`), both
     // spellings, in the launcher crate's own tree.
     let app = root.join("src");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(
-        app.join("offender_claude.rs"),
-        "fn t() {\n    std::env::set_var(\"VCT_CLAUDE_JSON_PATH\", p);\n    \
-         std::env::remove_var(\"VCT_CLAUDE_JSON_PATH\");\n}\n",
+        app.join("offender_home.rs"),
+        "fn t() {\n    std::env::set_var(\"VCT_TEST_HOME\", p);\n    \
+         std::env::remove_var(\"VCT_TEST_HOME\");\n}\n",
     )
     .unwrap();
 
@@ -283,8 +286,8 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
     assert!(
         findings
             .iter()
-            .any(|f| f.contains("offender_claude.rs") && f.contains("VCT_CLAUDE_JSON_PATH")),
-        "both `VCT_CLAUDE_JSON_PATH` offenders must be reported: {findings:?}"
+            .any(|f| f.contains("offender_home.rs") && f.contains("VCT_TEST_HOME")),
+        "both `VCT_TEST_HOME` offenders must be reported: {findings:?}"
     );
 }
 
@@ -346,17 +349,17 @@ fn the_lint_actually_walks_the_workspace_and_excludes_only_test_env() {
         );
     }
     // The second key is SET through the generic `set_var(k, val)` loop and
-    // `claude_json_guard`, so its proof is the key's own name.
+    // `state_dir_guard_with`, so its proof is the key's own name.
     assert!(
-        body.contains("\"VCT_CLAUDE_JSON_PATH\""),
-        "the sanctioned file must name `VCT_CLAUDE_JSON_PATH` — the const behind \
-         `claude_json_guard` — otherwise the ban on that key protects nothing"
+        body.contains("\"VCT_TEST_HOME\""),
+        "the sanctioned file must name `VCT_TEST_HOME` — the const behind \
+         `home_guard` and the state-dir guards — otherwise the ban on that \
+         key protects nothing"
     );
 }
 
-/// `VCT_CLAUDE_JSON_PATH` is read by exactly ONE resolver, and that
-/// resolver is the only place the `~/.claude.json` path is built from a
-/// home directory (v0.2.112). A second builder is how an override becomes
+/// `~/.claude.json` is resolved by exactly ONE function, and that function
+/// is the only place the path is built from a home directory (v0.2.112). A second builder is how an override becomes
 /// unreachable: the two uninstall paths in `commands/modules.rs` built the
 /// path themselves until this scan was written.
 #[test]
@@ -368,8 +371,8 @@ fn the_claude_json_path_is_built_from_a_home_dir_in_one_place_only() {
     assert!(
         offenders.is_empty(),
         "`~/.claude.json` is resolved by `mcp_registration::user_claude_json` alone \
-         (it honours `VCT_CLAUDE_JSON_PATH`); call it instead of building the path \
-         from a home dir. Offenders: {offenders:#?}"
+         (it follows the test home through `paths::user_home_dir`); call it \
+         instead of building the path from a home dir. Offenders: {offenders:#?}"
     );
     // Guard for the guard: the scan must see the resolver itself, or an
     // empty walk passes for ever.
