@@ -604,6 +604,9 @@ class RetryAfterBase(GatewayTestBase):
         # The streak clock is the gateway's monotonic one in production; a
         # test that moves time drives it through this one clock.
         app[APP_KEY].quota_retries = QuotaRetryStreaks(clock=self.wall)
+        # Same for the usage readings: stamped by the real clock, a refresh in
+        # the background dated them after the test's "now" on a slow machine.
+        app[APP_KEY].usage_windows._clock = self.wall
         client = TestClient(TestServer(app))
         await client.start_server()
         self.addAsyncCleanup(client.close)
@@ -623,9 +626,7 @@ class RetryAfterBase(GatewayTestBase):
 
         self.gateway.usage_windows._fetch = fetch  # type: ignore[assignment]
         await self.gateway.usage_windows.refresh()
-        # The reading is stamped by the real clock; move the gateway's wall
-        # clock just past it, as a request arriving a moment later would be.
-        self.wall.now = max(self.wall.now, time.time()) + 0.01
+        self.wall.now += 0.01  # a request arrives a moment later
 
     async def ask(self, model: str = "claude-gw/glm-5.3") -> ClientResponse:
         return await self.client.post(
@@ -884,6 +885,11 @@ class FailFastRelayTests(RetryAfterBase):
         reset = int(self.wall.now) + 7200
         await self.read_usage(zai_quota(100.0, reset_epoch=reset))
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
+        # No newer reading arrives: the vendor's usage page stops answering.
+        async def silent(url: str, headers: Any) -> tuple[int | None, Any]:
+            return None, None
+
+        self.gateway.usage_windows._fetch = silent  # type: ignore[assignment]
         self.wall.now += uw.EXHAUSTED_READING_MAX_AGE_S + 1
         resp = await self.ask()
         self.assertEqual(resp.headers["x-should-retry"], "true")
