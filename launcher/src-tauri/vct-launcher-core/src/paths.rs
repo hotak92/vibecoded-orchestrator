@@ -57,11 +57,17 @@ pub fn vct_root_dir() -> PathBuf {
 ///
 /// Two answers:
 ///
-///   * **Test and debug builds** (`cfg(any(test, debug_assertions))`): the
-///     test override when one is set — [`crate::test_env::TEST_HOME_ENV`],
-///     set only through the `test_env` guards — else the OS home.
+///   * **Debug builds** (`cfg(debug_assertions)`, which is what a test
+///     binary is): the test override when one is set —
+///     [`crate::test_env::TEST_HOME_ENV`], set only through the `test_env`
+///     guards — else the OS home.
 ///   * **Release builds, and any test that set no override:**
 ///     `directories::UserDirs::home_dir()`, exactly as before.
+///
+/// The override read is gated on `debug_assertions` and nothing else — the
+/// same rule as PR #446's for `mcp_registration`: `test_env` exists only
+/// under `cfg(any(test, debug_assertions))`, so a product line naming it
+/// outside that gate fails the RELEASE build (CI, v0.2.112).
 ///
 /// Why the override exists (v0.2.112, measured on a real Windows 11
 /// machine): on Linux `UserDirs::home_dir()` reads `$HOME`, so a test that
@@ -76,7 +82,7 @@ pub fn vct_root_dir() -> PathBuf {
 /// It is honoured in debug builds as well as tests because the guards live
 /// in `test_env`, which is compiled into exactly those configurations.
 pub fn user_home_dir() -> Option<PathBuf> {
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(debug_assertions)]
     if let Some(home) = crate::test_env::test_home_override() {
         return Some(home);
     }
