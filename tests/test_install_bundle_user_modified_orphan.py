@@ -175,6 +175,29 @@ class OrphanDetectionTests(unittest.TestCase):
         self.assertIn(f".claude/hooks/foo.{ext}", row.detected)
         self.assertIn("backup: `.claude/backups/bundle-adoptions/", row.detected)
 
+    def test_an_edited_file_that_still_ships_is_not_a_retirement(self):
+        """A gateway agent the project switched off drops out of the delivery
+        while its template still ships: the edited copy stays."""
+        from vco_lib import bundle_leftovers as bl
+
+        rel = ".claude/agents/lane.md"
+        edited = self.proj / rel
+        edited.parent.mkdir(parents=True, exist_ok=True)
+        edited.write_text("my edit\n", encoding="utf-8")
+        template = self.orch / "templates" / "agents" / "module-gateway" / "lane.md"
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text("shipped\n", encoding="utf-8")
+
+        def retire() -> bool:
+            return bl.retire_edited_orphan(self.proj, rel, {"source": "x"}, bl.LeftoverOutcome(),
+                                           root=self.orch, backup_ts=lambda: "ts")
+
+        self.assertFalse(retire())
+        self.assertEqual(edited.read_text(encoding="utf-8"), "my edit\n")
+        template.unlink()
+        self.assertTrue(retire())
+        self.assertFalse(edited.exists())
+
     def test_orphan_user_modified_backup_failure_keeps_file_and_warns(self):
         """A failed backup never deletes: the edited copy stays, the B-F5
         rule applies to it (manifest entry retired, auto-resolution record)

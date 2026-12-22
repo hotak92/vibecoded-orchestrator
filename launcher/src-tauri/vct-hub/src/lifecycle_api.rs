@@ -562,18 +562,71 @@ async fn global_module_start(
         );
     }
 
-    match super::module_supervisor::start_global_container_supervisor(&manifest, &module_id, &h.0)
-        .await
-    {
-        Ok(container_name) => {
+    let db = h.0.clone();
+    let started = finish_or_keep_going(GLOBAL_START_ANSWER_WITHIN, {
+        let (db, module_id) = (db.clone(), module_id.clone());
+        async move {
+            let result = super::module_supervisor::start_global_container_supervisor(
+                &manifest, &module_id, &db,
+            )
+            .await;
+            record_global_start(&db, &module_id, &result);
+            result
+        }
+    })
+    .await;
+    match started {
+        Some(Ok(container_name)) => {
             Json(serde_json::json!({ "container_name": container_name })).into_response()
         }
-        Err(e) => error_response(
+        Some(Err(e)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "container_start_failed",
             format!("start_global_container_supervisor({}): {}", module_id, e),
         ),
+        None => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "container_start_in_progress",
+            format!(
+                "{module_id} is still being prepared (its image is being built or downloaded, which \
+                 can take many minutes); it starts by itself when that is done"
+            ),
+        ),
     }
+}
+
+/// How long [`global_module_start`] makes its caller wait. The launcher gives
+/// up at 90 s (`commands/module_service.rs::hub_proxy_global_module_start`), so
+/// the answer must come before that.
+const GLOBAL_START_ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// Run `work` in a task of its own and wait for it at most `within`. `None`: it
+/// is still running, and goes on. A caller that hangs up does not stop it
+/// either: a dropped request used to take an image build of many minutes with
+/// it, at every start again.
+async fn finish_or_keep_going<T: Send + 'static>(
+    within: std::time::Duration,
+    work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+) -> Option<Result<T, String>> {
+    match tokio::time::timeout(within, tokio::spawn(work)).await {
+        Ok(Ok(result)) => Some(result),
+        Ok(Err(e)) => Some(Err(format!("the start task ended abnormally: {e}"))),
+        Err(_) => None,
+    }
+}
+
+/// What the module's tile shows: the caller may be gone when the start ends.
+fn record_global_start(
+    db: &vct_launcher_core::db::Db,
+    module_id: &str,
+    result: &Result<String, String>,
+) {
+    let _ = match result {
+        Ok(name) => db
+            .set_global_module_container_name(module_id, name)
+            .and_then(|_| db.set_global_module_last_error(module_id, None)),
+        Err(e) => db.set_global_module_last_error(module_id, Some(e)),
+    };
 }
 
 /// `POST /projects/{project_id}/modules/{module_id}/stop` — stop +
@@ -1603,5 +1656,43 @@ mod tests {
                 body
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_start_that_outlasts_its_caller_goes_on() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let seen = done.clone();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let slow = async move {
+            let _ = wait.await;
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        };
+        let short = std::time::Duration::from_millis(20);
+        assert!(super::finish_or_keep_going(short, slow).await.is_none());
+        assert!(!done.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        for _ in 0..200 {
+            if done.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("the start did not go on after its caller got its answer");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_ends_in_time_answers_itself() {
+        let within = std::time::Duration::from_secs(30);
+        assert_eq!(
+            super::finish_or_keep_going(within, async { Ok(7) }).await,
+            Some(Ok(7))
+        );
+        let failed: Result<(), String> = Err("no engine".into());
+        assert_eq!(
+            super::finish_or_keep_going(within, async { failed }).await,
+            Some(Err("no engine".into()))
+        );
     }
 }

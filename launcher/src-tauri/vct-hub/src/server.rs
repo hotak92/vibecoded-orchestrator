@@ -559,15 +559,15 @@ pub fn hub_runtime_builder() -> tokio::runtime::Builder {
     builder
 }
 
-/// Admit at most as many requests as `slots` has permits. The liveness probe
-/// is never queued: it touches no database and no file, and it must answer
-/// exactly when everything else is stuck.
+/// Admit at most as many requests as `slots` has permits. Never queued: the
+/// liveness probe and the shutdown request. Neither touches the database, and
+/// both must be answered exactly when everything else is stuck.
 async fn admit(
     axum::extract::State(slots): axum::extract::State<Arc<tokio::sync::Semaphore>>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if req.uri().path() == "/api/v1/health" {
+    if matches!(req.uri().path(), "/api/v1/health" | "/api/v1/internal/shutdown") {
         return next.run(req).await;
     }
     // `Err` means a closed semaphore, and nothing closes this one.

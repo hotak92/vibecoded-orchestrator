@@ -3548,7 +3548,9 @@ def reproject_all_registered_projects(
                         "VCT_CODE_GRAPH_ACCESS_LIST may still carry stale "
                         "slug-form entries — cross-project code-graph reads "
                         "from it will silently return zero peer rows until "
-                        "re-projection succeeds."
+                        "re-projection succeeds. Its files also keep the service "
+                        "addresses they had: if a service was moved off its default "
+                        "port, this project's scripts do not reach it until then."
                     ),
                     command_to_apply=(
                         "python -m vco_lib.config_projection reproject-all"

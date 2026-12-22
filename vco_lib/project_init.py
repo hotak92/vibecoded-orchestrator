@@ -9402,7 +9402,7 @@ def install_project_bundle(
             # a failed backup, keeps B-F5 — on disk, manifest entry retired
             # (`orphan-retired`). `bundle_leftovers.retire_edited_orphan`.
             if _bl.retire_edited_orphan(
-                    folder, prior_rel, prior_entry, edited_orphans,
+                    folder, prior_rel, prior_entry, edited_orphans, root=orchestrator_root,
                     backup_ts=_backup_ts, dry_run=dry_run,
                     log=lambda m: _log("4.bundle.orphan.edited", "info", m)):
                 orphan_deleted.append(prior_rel)
