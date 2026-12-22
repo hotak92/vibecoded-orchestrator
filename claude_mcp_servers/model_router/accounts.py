@@ -29,57 +29,36 @@ fallback account (the default when that is a different, usable account, else
    which the launcher shows per account and per project;
 3. the MODEL is told: one short notice is appended at the END of the last user
    turn of the first eligible request of each conversation served by a
-   fallback, and not again in that conversation (:class:`NoticeLedger` — the
-   last :data:`NOTICE_MEMORY` conversations, persisted beside the registry so
-   a gateway restart keeps it). A turn the upstream did not answer does not
-   count (the server releases the claim, so the retry is told).
+   fallback, and not again in that conversation. A turn the upstream did not
+   answer does not count, so its retry is told.
 
-How "first request of a conversation" is recognised
----------------------------------------------------
-Evidence (probe P1, 2026-11-03, claude 2.1.312, captured on a loopback
-listener): every request carries the header ``x-claude-code-session-id``
-(also inside ``metadata.user_id``). The session id alone is not a
-conversation: a session's subagents, title and summary calls share it. So the
-key is ``(session id, digest of the FIRST message of the request)``: the first
-message of a conversation never changes as the conversation grows, and each
-subagent starts its own. A request is ELIGIBLE for the notice only when it is
-a ``/v1/messages`` call (not ``count_tokens``) whose body was parsed, carries
-tools (side calls — titles, quota probes — carry none) and ends with a user
-turn; an ineligible request leaves the notice pending for the next eligible
-one. Compaction rewrites the first message, so a compacted conversation is a
-new key and is told once more — which is right, because the summary dropped
-the earlier notice. A new fallback EPISODE (the account recovered, then failed
-again) is a new key too.
+A request is ELIGIBLE for the notice only when it is a ``/v1/messages`` call
+(not ``count_tokens``) whose body was parsed, carries tools (side calls —
+titles, quota probes — carry none) and ends with a user turn; an ineligible
+request leaves the notice pending for the next eligible one. A compacted
+conversation is told once more, because the summary dropped the earlier
+notice, and so is one still going when a new fallback EPISODE starts (the
+account recovered, then failed again).
 
 The notice is appended as the LAST content block of the last message, so
 every byte the prompt cache keys on (tools, system, all earlier messages and
-the earlier blocks of the last one) is unchanged.
-
-The client does not store the notice, but once the model has seen it, it IS
-that conversation's history: Claude models with preserved thinking refuse
-(HTTP 400 "bound to a different conversation") a later request whose earlier
-turns differ from what the model saw when it wrote a thinking block (hard on
-Opus 5.6 / Sonnet 5.6 / Fable 5.2; Anthropic's "Libraries, proxies, and
-gateways" guidance: an injected reminder must be KEPT in later requests). So
-the ledger records the exact text and the message it was appended to, and
-every later request of the conversation gets the identical block re-appended
-there (:func:`reapply_notices`) — also after the fallback has ended.
+the earlier blocks of the last one) is unchanged. Every later request of that
+conversation gets the identical block back in the same place, also after the
+fallback has ended; :mod:`model_router.account_notices` says why and how the
+conversation is recognised.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
-from vco_lib.atomic import atomic_write_json
 from vco_lib.gateway_accounts import (
     PRIMARY_ID,
     SELECTOR_HEADER,
@@ -90,16 +69,13 @@ from vco_lib.gateway_accounts import (
     valid_id,
 )
 
+from .account_notices import NoticeLedger
 from .auth import OAuthReader, OAuthState
 
 logger = logging.getLogger(__name__)
 
 #: A persisting fallback re-WARNs this often (the first one is immediate).
 WARN_REPEAT_S = 600.0
-#: How many conversations the notice ledger remembers (FIFO). A conversation
-#: evicted from it would be told again — bounded memory beats a perfect
-#: memory of conversations nobody is still having.
-NOTICE_MEMORY = 4096
 
 # Fallback reasons (machine words; the access line, the ledger and /health).
 REASON_NOT_REGISTERED = "not_registered"
@@ -199,269 +175,6 @@ class _AccountStats:
     #: Bumped each time the account goes from usable to unusable.
     episode: int = 0
     was_unusable: bool = False
-
-
-#: Schema of the persisted notice ledger (:class:`NoticeLedger`).
-NOTICE_LEDGER_SCHEMA = 1
-
-
-def _canonical(value: Any) -> Any:
-    """``value`` without any ``cache_control`` key, at any depth.
-
-    Claude Code moves its cache breakpoints from turn to turn, and the
-    thinking prefix check does not compare ``cache_control`` either; a
-    conversation and a message are recognised without it."""
-    if isinstance(value, dict):
-        return {k: _canonical(v) for k, v in value.items() if k != "cache_control"}
-    if isinstance(value, list):
-        return [_canonical(v) for v in value]
-    return value
-
-
-def _digest(value: Any) -> Optional[str]:
-    try:
-        raw = json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"),
-                         ensure_ascii=False)
-    except (TypeError, ValueError):
-        return None
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-
-
-@dataclass(frozen=True)
-class NoticeRecord:
-    """One notice injected into one conversation: WHICH text, appended to
-    WHICH message (its index and the digest of that message as the model saw
-    it just before the notice was appended)."""
-
-    requested: str
-    episode: int
-    index: int
-    digest: str
-    text: str
-
-    def to_json(self) -> dict:
-        return {"requested": self.requested, "episode": self.episode,
-                "index": self.index, "digest": self.digest, "text": self.text}
-
-    @classmethod
-    def from_json(cls, raw: Any) -> "NoticeRecord":
-        if not isinstance(raw, dict):
-            raise ValueError("record is not an object")
-        requested, episode = raw.get("requested"), raw.get("episode")
-        index, digest, text = raw.get("index"), raw.get("digest"), raw.get("text")
-        if not (isinstance(requested, str) and isinstance(digest, str)
-                and isinstance(text, str) and text
-                and isinstance(episode, int) and not isinstance(episode, bool)
-                and isinstance(index, int) and not isinstance(index, bool)
-                and index >= 0):
-            raise ValueError("record has a missing or mistyped field")
-        return cls(requested, episode, index, digest, text)
-
-
-class NoticeLedger:
-    """Which conversations were told about a fallback, and exactly how.
-
-    The CLIENT owns the conversation history and never stores the notice,
-    while Claude models with preserved thinking reject (HTTP 400 "bound to a
-    different conversation") a request whose earlier turns differ from what
-    the model saw when it wrote a thinking block. So a notice, once injected,
-    is part of that conversation's history: every later request of the
-    conversation gets the IDENTICAL block re-appended to the same message
-    (:func:`reapply_notices`), also after the fallback ended.
-
-    Keyed by :func:`conversation_key`; per conversation a list of
-    :class:`NoticeRecord` (one per fallback episode that told it). Bounded to
-    ``capacity`` conversations, least recently used evicted first. Persisted
-    (``path``; owner-only, atomic replace) on every claim and release, so a
-    gateway restart neither breaks a live conversation nor tells it again. A
-    missing or unreadable file starts empty — new conversations are served
-    as before — and never fails a request."""
-
-    def __init__(self, capacity: int = NOTICE_MEMORY, path: Optional[Path] = None) -> None:
-        self._convs: "OrderedDict[str, list[NoticeRecord]]" = OrderedDict()
-        self._capacity = capacity
-        self._path = path
-        self._lock = threading.Lock()
-        self._load()
-
-    # ── persistence ──────────────────────────────────────────────────────
-    def _load(self) -> None:
-        if self._path is None:
-            return
-        try:
-            with open(self._path, encoding="utf-8") as fh:
-                doc = json.load(fh)
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
-            logger.warning(
-                "model-gateway: account-notice ledger %s is unreadable (%s); "
-                "starting empty", self._path, exc)
-            return
-        convs = doc.get("conversations") if isinstance(doc, dict) else None
-        if not isinstance(doc, dict) or doc.get("schema") != NOTICE_LEDGER_SCHEMA \
-                or not isinstance(convs, list):
-            logger.warning(
-                "model-gateway: account-notice ledger %s has an unknown shape; "
-                "starting empty", self._path)
-            return
-        for item in convs:
-            try:
-                conv = item["conversation"]
-                records = [NoticeRecord.from_json(r) for r in item["records"]]
-                if not isinstance(conv, str) or not records:
-                    raise ValueError("empty conversation entry")
-            except (KeyError, TypeError, ValueError):
-                continue
-            self._convs[conv] = records
-        while len(self._convs) > self._capacity:
-            self._convs.popitem(last=False)
-
-    def _save_locked(self) -> None:
-        if self._path is None:
-            return
-        doc = {
-            "schema": NOTICE_LEDGER_SCHEMA,
-            "conversations": [
-                {"conversation": conv, "records": [r.to_json() for r in records]}
-                for conv, records in self._convs.items()
-            ],
-        }
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(self._path, doc, indent=None, mode=0o600)
-        except OSError as exc:
-            logger.warning(
-                "model-gateway: could not save the account-notice ledger %s: %s",
-                self._path, exc)
-
-    # ── API ──────────────────────────────────────────────────────────────
-    def records(self, conv: str) -> list[NoticeRecord]:
-        """The notices this conversation carries, in injection order."""
-        with self._lock:
-            found = self._convs.get(conv)
-            if not found:
-                return []
-            self._convs.move_to_end(conv)
-            return list(found)
-
-    def claim(self, conv: str, record: NoticeRecord) -> bool:
-        """``True`` exactly once per ``(conversation, requested, episode)``:
-        the caller injects ``record`` and it is remembered (and persisted)."""
-        with self._lock:
-            existing = self._convs.get(conv, [])
-            if any(r.requested == record.requested and r.episode == record.episode
-                   for r in existing):
-                return False
-            self._convs[conv] = [*existing, record]
-            self._convs.move_to_end(conv)
-            while len(self._convs) > self._capacity:
-                self._convs.popitem(last=False)
-            self._save_locked()
-            return True
-
-    def release(self, conv: str, record: NoticeRecord) -> None:
-        """Undo a claim whose injected turn never reached the model."""
-        with self._lock:
-            existing = self._convs.get(conv)
-            if not existing or record not in existing:
-                return
-            kept = [r for r in existing if r != record]
-            if kept:
-                self._convs[conv] = kept
-            else:
-                del self._convs[conv]
-            self._save_locked()
-
-
-def conversation_key(session: Optional[str], payload: Mapping[str, Any]) -> Optional[str]:
-    """``<session>:<digest of the first message>`` or ``None`` when the body
-    has no first message to recognise the conversation by. ``cache_control``
-    is ignored: the client moves its breakpoints between turns."""
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or not messages:
-        return None
-    digest = _digest(messages[0])
-    if digest is None:
-        return None
-    return f"{session or '-'}:{digest}"
-
-
-def message_digest(payload: Mapping[str, Any], index: int) -> Optional[str]:
-    """The digest :class:`NoticeRecord` keeps for ``messages[index]``."""
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or not 0 <= index < len(messages):
-        return None
-    return _digest(messages[index])
-
-
-def notice_eligible(payload: Mapping[str, Any]) -> bool:
-    """A conversation turn the model will act on: it carries tools and ends
-    with a user message. Title / quota side calls carry no tools."""
-    tools = payload.get("tools")
-    messages = payload.get("messages")
-    if not isinstance(tools, list) or not tools:
-        return False
-    if not isinstance(messages, list) or not messages:
-        return False
-    last = messages[-1]
-    return isinstance(last, dict) and last.get("role") == "user"
-
-
-def append_notice(payload: Mapping[str, Any], notice: str,
-                  index: Optional[int] = None) -> dict:
-    """A copy of ``payload`` with ``notice`` appended as the LAST content of
-    message ``index`` (default: the last message). Everything before it is
-    left exactly as it was (the prompt-cache prefix). The input is not
-    modified. Deterministic: the same message and text always give the same
-    blocks, which is what lets :func:`reapply_notices` rebuild the turn the
-    model saw."""
-    out = dict(payload)
-    messages = list(payload["messages"])
-    at = len(messages) - 1 if index is None else index
-    if not 0 <= at < len(messages):
-        raise ValueError("no message at that index")
-    target = dict(messages[at])
-    content = target.get("content")
-    if isinstance(content, str):
-        target["content"] = [
-            {"type": "text", "text": content},
-            {"type": "text", "text": notice},
-        ] if content else [{"type": "text", "text": notice}]
-    elif isinstance(content, list):
-        target["content"] = list(content) + [{"type": "text", "text": notice}]
-    else:
-        raise ValueError("the message has no content to append to")
-    messages[at] = target
-    out["messages"] = messages
-    return out
-
-
-def reapply_notices(payload: Mapping[str, Any],
-                    records: list[NoticeRecord]) -> tuple[Mapping[str, Any], int]:
-    """Put back every notice this conversation was given, byte-identical and
-    at its message, in injection order. A record whose message is beyond
-    the client's history, is not a user turn, or no longer matches its digest
-    (the client compacted, rewound or forked) is skipped: that history never
-    carried the notice. Returns ``(payload, how many were re-appended)``; the
-    input is not modified."""
-    out = payload
-    applied = 0
-    for record in records:
-        messages = out.get("messages")
-        if not isinstance(messages, list) or record.index >= len(messages):
-            continue
-        target = messages[record.index]
-        if not isinstance(target, dict) or target.get("role") != "user":
-            continue
-        if message_digest(out, record.index) != record.digest:
-            continue
-        try:
-            out = append_notice(out, record.text, record.index)
-        except ValueError:
-            continue
-        applied += 1
-    return out, applied
 
 
 def notice_text(*, requested: str, requested_label: str, served: str,
@@ -655,13 +368,6 @@ class AccountService:
 __all__ = [
     "AccountChoice",
     "AccountService",
-    "NoticeLedger",
-    "NoticeRecord",
     "RegistryLoader",
-    "append_notice",
-    "conversation_key",
-    "message_digest",
-    "notice_eligible",
     "notice_text",
-    "reapply_notices",
 ]

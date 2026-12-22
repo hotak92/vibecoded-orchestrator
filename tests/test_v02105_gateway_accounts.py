@@ -103,6 +103,13 @@ class AccountsTestBase(GatewayTestBase):
 
     async def send(self, body: dict, account: str | None = None, session: str = "sess-1",
                    path: str = "/v1/messages") -> int:
+        if self.anthropic_up.messages_status == 200:
+            # The answer :func:`conversation` puts after this turn, as a real
+            # client would: the gateway recognises a told turn by its answer.
+            nth = sum(m["role"] == "assistant" for m in body["messages"])
+            self.anthropic_up.messages_body = {
+                **self.anthropic_up.messages_body,
+                "content": [{"type": "text", "text": f"ok {nth}"}]}
         resp = await self.client.post(path, json=body, headers=self.headers(account, session))
         await resp.read()
         return resp.status
@@ -117,14 +124,14 @@ class AccountsTestBase(GatewayTestBase):
         return json.loads(self.last_upstream()["body"])
 
     async def ledger_rows(self) -> list[dict]:
-        await self.client.server.app[APP_KEY].quiesce()
+        await self.client.app[APP_KEY].quiesce()
         if not self.usage_ledger_path.exists():
             return []
         return [json.loads(line) for line in self.usage_ledger_path.read_text().splitlines() if line]
 
     @property
     def gateway(self):
-        return self.client.server.app[APP_KEY]
+        return self.client.app[APP_KEY]
 
 
 class SelectionTests(AccountsTestBase):

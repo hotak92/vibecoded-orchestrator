@@ -443,8 +443,8 @@ def usage_resets_path() -> Path:
 
 
 def notice_ledger_path() -> Path:
-    """Where :class:`model_router.accounts.NoticeLedger` keeps which
-    conversations carry an account-fallback notice and exactly where
+    """Where :class:`model_router.account_notices.NoticeLedger` keeps
+    which turns carried an account-fallback notice, and their answers' digests
     (owner-only), so the notice is re-appended after a daemon restart.
     Removed by the uninstall with the other state files
     (``vco_lib.boot_service.GATEWAY_STATE_FILES``)."""

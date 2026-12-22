@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   context window. The account-fallback notice no longer breaks a conversation on models that check their history
   (Opus 5.6, Sonnet 5.6, Fable 5.2 answered every later turn with HTTP 400 "bound to a different conversation"): the
   gateway now repeats the notice, unchanged and in the same place, on every later turn of that conversation, also
-  after a gateway restart.
+  after a gateway restart and in a fork or resume of it, and never adds it to another conversation.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

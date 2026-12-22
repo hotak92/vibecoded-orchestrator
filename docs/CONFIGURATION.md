@@ -948,12 +948,16 @@ example your personal plan and a seat on a second organisation account — and e
   `/health` (`accounts`) shown on the Claude accounts page and on the project's Identity tab — and the model is told
   once per conversation: a short notice naming the account it is billed to and the login command is appended as the
   LAST block of the last user turn of the first eligible request (a `/v1/messages` turn that carries tools), so every
-  byte the prompt cache keys on is unchanged and the client never stores it. The gateway recognises a conversation by
-  the `x-claude-code-session-id` header plus a digest of the request's first message (a session's subagents and side
-  calls share the session id but not the first message); a compaction or a new fallback episode tells it once more.
-  A turn the upstream refuses (or that fails) does not count as told — the client's retry carries the notice again.
-  The memory of who was told lives in the gateway process (the last 4096 conversations), so a gateway restart may
-  tell a running conversation once more.
+  byte the prompt cache keys on is unchanged. The client never stores the notice, so the gateway puts the identical
+  block back in the same place on every later request of that conversation, also after the fallback ended: models with
+  preserved thinking refuse a history that differs from what they saw. It recognises the conversation by the answer the
+  told turn received (thinking signatures and tool ids), so a fork or resume under a new session id keeps the notice and
+  another conversation never gets it; a compaction or a new fallback episode tells it once more. A turn the upstream
+  refuses (or that fails) does not count as told — the client's retry carries the notice again. The last 4096 told turns
+  are kept in `~/.vct/model-gateway/account_notices.json` (digests, the notice text and the account name), so a gateway
+  restart keeps them; if that file cannot be read, the log says so in an ERROR line with the remedy. A request at or above
+  `VCT_MODEL_GATEWAY_REWRITE_BUFFER_BYTES` is forwarded unread, so its notice cannot be put back
+  (`note=account_notice_unchecked` on the access line).
   Only a primary login that is itself unusable still answers 401, as before.
 - *Keeping an added login alive.* Claude Code refreshes a login only in a session it runs, and only in the last five
   minutes before expiry; `claude auth status` does not refresh. So, four minutes before an added account's login
