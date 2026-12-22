@@ -261,11 +261,15 @@ def test_stop_hub_waits_until_the_hub_is_gone(tmp_path):
 
 
 def test_stop_hub_bounds_the_cli_by_the_hub_stop_timeout_not_a_literal(tmp_path):
-    """`vct-hub --stop` waits up to HUB_STOP_TIMEOUT (on Unix: an in-flight
-    native local model server action plus the final child stop). A 30 s cut
-    returned None, reported a WARN and fell to the idle wait while the hub
-    was still legitimately stopping."""
+    """`vct-hub --stop` waits up to HUB_STOP_TIMEOUT for the hub to exit (an
+    in-flight native local model server action plus the final child stop; on
+    Windows after sending its shutdown request). A 30 s cut returned None,
+    reported a WARN and fell to the idle wait while the hub was still
+    legitimately stopping. The bound is the CLI's whole bound — request,
+    wait, final confirmation (361.5 s) — rounded up plus the spawn slack;
+    the literal pins it so a slower CLI cannot outgrow it unnoticed."""
     from vco_lib import project_config
+    from vco_lib import native_lifecycle_timing as timing
 
     hub = tmp_path / "vct-hub"
     hub.write_text("")
@@ -278,8 +282,9 @@ def test_stop_hub_bounds_the_cli_by_the_hub_stop_timeout_not_a_literal(tmp_path)
 
     audit = uq.stop_hub([None, hub], hub_running=lambda: next(running, False),
                         runner=runner, sleep=lambda s: None)
-    assert seen["timeout"] == project_config.HUB_STOP_CLI_TIMEOUT_S == 362
-    assert seen["timeout"] > project_config.HUB_STOP_TIMEOUT_S == 356.5
+    assert timing.HUB_STOP_CLI_BOUND_S == 361.5
+    assert seen["timeout"] == project_config.HUB_STOP_CLI_TIMEOUT_S == 367
+    assert seen["timeout"] > timing.HUB_STOP_CLI_BOUND_S > project_config.HUB_STOP_TIMEOUT_S == 356.5
     assert audit == [f"stopped vct-hub via `{hub} --stop`"]
 
 

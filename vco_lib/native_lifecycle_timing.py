@@ -37,16 +37,28 @@ NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 327.5
 
 #: Python mirror of Rust ``native_lifecycle_timing::HUB_STOP_TIMEOUT``
 #: (``HUB_STOP_TIMEOUT_MS``, 356_500 ms). MUST MATCH that constant: the time
-#: `vct-hub --stop` waits — on Unix for an in-flight native action to release
-#: the hub's supervisor and for the hub's final child stop; on Windows it
-#: terminates the hub at once and only waits for the process to be gone. No
-#: caller may cut that wait shorter and report the hub as stuck while it is
-#: still stopping.
+#: `vct-hub --stop` waits for the hub to exit — an in-flight native action
+#: releases the hub's supervisor, then the hub stops its final child — on
+#: every OS: the hub runs that sequence for SIGTERM (Unix) and for its
+#: shutdown request (Windows). No caller may cut that wait shorter and
+#: report the hub as stuck while it is still stopping.
 HUB_STOP_TIMEOUT_S: float = 356.5
 
-#: Subprocess bound for one `vct-hub --stop` run: the hub's own wait (rounded
-#: up — it is not a whole second) plus the process spawn and lockfile read
-#: that precede it inside the CLI. Every Python caller that runs the CLI
-#: bounds it with this, never a literal: the CLI returns by itself once its
-#: wait has run out.
-HUB_STOP_CLI_TIMEOUT_S: int = math.ceil(HUB_STOP_TIMEOUT_S) + 5
+#: Python mirror of Rust ``native_lifecycle_timing::SHUTDOWN_REQUEST_MS``
+#: (3_000 ms — the connect and the answer of the shutdown request, each at
+#: the health-probe bound). MUST MATCH that constant.
+SHUTDOWN_REQUEST_S: float = 3.0
+
+#: Python mirror of Rust ``native_lifecycle_timing::HUB_STOP_CLI_BOUND_MS``
+#: (361_500 ms — the shutdown request, the hub-stop wait, and the
+#: confirmation after a last-resort termination of a hub that outlived that
+#: wait). MUST MATCH that constant: what ONE ``vct-hub --stop`` can spend
+#: inside itself, on Windows.
+HUB_STOP_CLI_BOUND_S: float = 361.5
+
+#: Subprocess bound for one `vct-hub --stop` run: the CLI's own whole bound
+#: (rounded up — it is not a whole second) plus the process spawn and the
+#: lockfile, port and token reads that precede the request inside the CLI.
+#: Every Python caller that runs the CLI bounds it with this, never a
+#: literal: the CLI returns by itself once its wait has run out.
+HUB_STOP_CLI_TIMEOUT_S: int = math.ceil(HUB_STOP_CLI_BOUND_S) + 5

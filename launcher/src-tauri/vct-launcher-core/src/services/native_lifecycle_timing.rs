@@ -179,12 +179,38 @@ pub const ACTION_CLIENT_TIMEOUT: Duration = Duration::from_millis(ACTION_CLIENT_
 /// `vct-hub --stop` waits for an in-flight native action to release the
 /// supervisor mutex, then for hub shutdown to stop its own child tree: one
 /// more tree stop ([`TREE_STOP_MS`]) and one more margin. The wait is
-/// bounded but never shorter than that legitimate sequence. That is the
-/// Unix stop (SIGTERM). On Windows the CLI terminates the hub at once and
-/// only polls for the process to be gone under this same bound, which
-/// therefore covers it too.
+/// bounded but never shorter than that legitimate sequence. The wait is the
+/// same on every OS: the hub runs that sequence for SIGTERM (Unix) and for
+/// the shutdown request (Windows, [`SHUTDOWN_REQUEST_MS`]), and the CLI
+/// measures it from the moment the stop reached the hub.
 pub const HUB_STOP_TIMEOUT_MS: u64 = ACTION_CLIENT_TIMEOUT_MS + TREE_STOP_MS + IPC_MARGIN_MS;
 pub const HUB_STOP_TIMEOUT: Duration = Duration::from_millis(HUB_STOP_TIMEOUT_MS);
+
+/// One shutdown request: `vct-hub --stop` → `POST /api/v1/internal/shutdown`
+/// over a raw loopback `TcpStream` (`vct_hub::stop_request`), no HTTP client
+/// behind it. The connect and the read of the status line, each at the
+/// health-probe bound ([`HEALTH_PROBE_MS`]); the request itself is one
+/// write of a few hundred bytes to a hub that has just accepted it. The
+/// bound is per request, not per stop: the hub answers before it begins
+/// shutting down.
+pub const SHUTDOWN_REQUEST_MS: u64 = 2 * HEALTH_PROBE_MS;
+pub const SHUTDOWN_REQUEST: Duration = Duration::from_millis(SHUTDOWN_REQUEST_MS);
+
+/// What ONE `vct-hub --stop` can spend inside itself, on Windows:
+///
+/// | step | covered by |
+/// |---|---|
+/// | the shutdown request (connect, the answer) | [`SHUTDOWN_REQUEST_MS`] |
+/// | waiting for the hub to exit, measured from the request | [`HUB_STOP_TIMEOUT_MS`] |
+/// | confirming the exit after a last-resort termination at that deadline | [`STOP_CONFIRM_MS`] |
+///
+/// (plus the 100 ms poll granularity and the lockfile, port and token reads
+/// that precede the request — the caller's spawn slack covers those). A
+/// request the hub did not acknowledge is not waited for: the stop goes to
+/// the termination at once, inside this same bound. The subprocess bound the
+/// Python callers give the CLI (`vco_lib.native_lifecycle_timing`) is derived
+/// from this number.
+pub const HUB_STOP_CLI_BOUND_MS: u64 = SHUTDOWN_REQUEST_MS + HUB_STOP_TIMEOUT_MS + STOP_CONFIRM_MS;
 
 #[cfg(test)]
 mod tests {
@@ -263,5 +289,22 @@ mod tests {
             HUB_STOP_TIMEOUT,
             ACTION_CLIENT_TIMEOUT + Duration::from_millis(final_child_stop + IPC_MARGIN_MS)
         );
+    }
+
+    /// v0.2.112 (fix wave C): the shutdown request has its own bound, and
+    /// the CLI's whole bound is request + hub-stop wait + the confirmation
+    /// after a last-resort termination. `HUB_STOP_TIMEOUT_MS` itself is
+    /// unchanged — the hub's sequence did not grow.
+    #[test]
+    fn the_cli_bound_is_the_request_the_wait_and_the_final_confirmation() {
+        assert_eq!(SHUTDOWN_REQUEST_MS, 2 * HEALTH_PROBE_MS);
+        assert_eq!(SHUTDOWN_REQUEST_MS, 3_000);
+        assert_eq!(HUB_STOP_TIMEOUT_MS, 356_500, "unchanged by the request");
+        assert_eq!(
+            HUB_STOP_CLI_BOUND_MS,
+            SHUTDOWN_REQUEST_MS + HUB_STOP_TIMEOUT_MS + STOP_CONFIRM_MS
+        );
+        assert_eq!(HUB_STOP_CLI_BOUND_MS, 361_500);
+        assert!(HUB_STOP_CLI_BOUND_MS > HUB_STOP_TIMEOUT_MS);
     }
 }
