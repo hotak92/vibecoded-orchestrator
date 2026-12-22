@@ -11,6 +11,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check-agent-ids`, `vco doctor` and the Services card's agent section now also list an agent definition that pins a
   gateway model a newer model of its family replaces in the picker (for example `claude-gw/qwen/qwen3.8-max` after
   `qwen4-max`), with the newest id as the fix. Such a pin still works; it is listed so it does not go unnoticed.
+- CI: a Windows-native Rust leg (`Rust (cargo test --lib, windows-latest)`) runs the unit suites of the launcher core
+  and the hub on `windows-latest`, as a blocking check. Until now `cargo test` ran only on Linux, so tests that depend
+  on POSIX fixtures, on `Command` debug output, or on the host having a working container runtime were red on a real
+  Windows machine while every CI run was green. The launcher crate itself joins the leg after its own Windows triage.
+- On Windows, a process that has already exited is no longer reported as running while another program still holds a
+  handle to it (the usual state right after its parent has waited for it). The launcher and the hub use that check
+  before they reclaim a stopped hub's lockfile, before they treat a server as stopped, and when they sweep dead
+  processes; each of them now sees such a process as gone. A process that exits with code 259 is still read as
+  running while a handle to it is open.
+
+### Changed
+- For developers: `cargo test` in `launcher/src-tauri` no longer touches the real `~/.vct`. Cargo now starts every
+  process with `VCT_STATE_DIR` pointing at the repo-local `launcher/src-tauri/target/vct-test-state` (an exported
+  `VCT_STATE_DIR` still wins), and a test per crate fails when that setting is removed. The sanctioned test wrapper (`scripts/test-keychain-safe.sh` and its
+  PowerShell sibling) now starts cargo inside `launcher/src-tauri`, because cargo reads that setting from the
+  working directory only: run from the repo root, the wrapper had been going around it. One side effect, by design: a
+  developer binary started with `cargo run` now defaults to that same state dir, so its state stays apart from the
+  installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
+  `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected.
+- For developers: the Rust unit suites no longer read the real `~/.vct`, `~/.claude` files or sibling launcher
+  databases. In the launcher workspace, every lookup of the home directory through the OS home API goes through one resolver
+  (`paths::user_home_dir`), and in test and debug builds it follows the test home (`VCT_TEST_HOME`, set only by the `test_env` guards; a state-dir guard's
+  scratch dir is the home too). Until now a test could only fake `$HOME`, which the home lookup ignores on Windows
+  (it is the known-folder API there), so the launcher's unit tests rewrote the real `~/.claude.json` and
+  `~/.claude/settings.json` and the hub's opened the real `~/.vct/launcher.db` on every `/env` request. A source
+  lint fails a direct home lookup in product code. `VCT_CLAUDE_JSON_PATH`, added earlier in this cycle for
+  `~/.claude.json` alone, is replaced by that one key.
+- The model-selection grid's Opus and Sonnet rows are now **Opus 5.6 and Sonnet 5.6** (`claude-opus-5-6` /
+  `claude-sonnet-5-6`): only the newest model of a line is kept, so the 5.5 rows are replaced; a cell with no
+  benchmark of its own is marked `*` (assumed). The shipped defaults follow: the model the launcher pre-selects as
+  default is `claude-opus-5-6`, and the examples that named `claude-sonnet-4-6` now name `claude-sonnet-5-6` (the
+  agent frontmatter example uses the `sonnet` alias). The direct-API defaults (`claude-api-run`, `api-review`, the
+  summary backends) stay on Fable 5.2 and Haiku 5.5, the newest of their lines. Note: Anthropic serves Opus 5.6 only
+  to organizations with 30-day data retention (or an approved zero-retention arrangement) and answers 400 otherwise;
+  pick another model there.
+- The QwenCloud rows of the model picker no longer show GLM models (the z.ai row is where GLM is picked), nor the
+  `decision-model` / `happywan` entries of QwenCloud's live list, and show only the newest Qwen Max (`qwen4-max`, which
+  now replaces `qwen3.8-max` in the picker). All of these stay usable by name.
+- KG and code summaries now run on **Claude Sonnet at medium effort** first (was Haiku), then GLM-5.3-Flash at medium, then DeepSeek V4.1 Flash at
+  medium; the local, OpenAI and direct-API tiers are unchanged. The `claude` CLI availability probe asks for the same model and effort as the real
+  call, `--effort` is passed only when the installed CLI lists it, and the probe's timeout grows from 20 s to 60 s to fit the larger model. The cloud
+  requests send `medium` explicitly; QwenCloud's endpoint maps it to `high` on DeepSeek itself. Both sidecars also record the model the tier asked for
+  (an additive `model` field): existing entries stay current and nothing is regenerated.
+- DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
+  The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
+- CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
+  run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
+  `main` only. The launcher leak check and the managed-paths check run in one job.
+- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`) and `VCO_TEST_SHARD=i/N` file sharding. CI
+  runs the suite as four gating shards (about 15-20 minutes instead of 85 for the former serial job); the required
+  `Python (pytest)` check passes only when every shard passed. The local pre-ship check runs pytest in parallel.
+- The model gateway escalates the wait it hands a client that was refused on provider quota, instead of relaying the provider's `Retry-After` unchanged (the `Retrying in 33s · attempt 1 of 10` banner was a quota `429` with `Retry-After: 30`, repeated for a whole exhausted window). Per (provider, key): 2x the provider's value first, then 1.2x after each wait that has passed, up to 300 s (a longer provider value is obeyed); chats refused together are told the same wait; the streak ends when that key serves a request again, on a fail-fast answer, or after 20 idle minutes. When the gateway's own current usage reading shows the refused key's window at 100 % used with its reset still ahead, the refusal is answered at once instead: 429 `rate_limit_error` naming the exact UTC reset time, `x-should-retry: false`, no `Retry-After`, no re-probe. Unknown, malformed, stale, below-full or already-reset readings never fail fast; the key fallback and the fallback ladder run first as before, and every other `Retry-After` the gateway emits is unchanged.
+
+### Removed
+- The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
+  pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
 
 ### Fixed
 - The command VCO prints for "KG data is split across several collections — pick the one to keep" now records the pick:
@@ -87,12 +143,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait (they waited 15 s and 30 s) and force-killed or reported a hub that was still legitimately stopping on Unix.
   On Windows `vct-hub --stop` asks the hub to shut down first (see the first entry of this section); a hub that is
   still running when the same wait runs out is terminated.
-### Added
-- CI: a Windows-native Rust leg (`Rust (cargo test --lib, windows-latest)`) runs the unit suites of the launcher core
-  and the hub on `windows-latest`, as a blocking check. Until now `cargo test` ran only on Linux, so tests that depend
-  on POSIX fixtures, on `Command` debug output, or on the host having a working container runtime were red on a real
-  Windows machine while every CI run was green. The launcher crate itself joins the leg after its own Windows triage.
-
 - An update and the launcher's own stale-MCP scan no longer report another project's own MCP as a "stale" entry from a previous
   orchestrator install: when the directory above an entry's `.venv` or `claude_mcp_servers` exists, it must be another
   orchestrator clone. When that install no longer exists, one of VCO's own entries is still reported from an exclusive MCP name
@@ -209,11 +259,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by a dead hub is recognised by its recorded location inside the runtime root, and that record is now compared with the root
   in the same resolved form (its directory resolved, the executable itself never). Compared as written, it never matched
   through a link: the server read as one VCO did not start, its port stayed taken and no new server came up.
-- On Windows, a process that has already exited is no longer reported as running while another program still holds a
-  handle to it (the usual state right after its parent has waited for it). The launcher and the hub use that check
-  before they reclaim a stopped hub's lockfile, before they treat a server as stopped, and when they sweep dead
-  processes; each of them now sees such a process as gone. A process that exits with code 259 is still read as
-  running while a handle to it is open.
 - A newly added project no longer gets a `schema_migration_failed_6_to_7` or `schema_migration_probe_unreachable`
   entry: the schema-migration check now runs before the code-graph build and the KG sync are started, so it reads the
   project's classes as absent (registered at the current schema) instead of probing them while they are being created.
@@ -231,55 +276,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and no longer draws "bundled skill … has no `model:` … re-propagate the bundle". Only a file the bundle shipped
   (listed in `.vco-manifest.json`) is `bundled` and warned about; the project's own files are labelled `project`,
   and their row still disappears once the file is deleted.
-
-### Changed
-- For developers: `cargo test` in `launcher/src-tauri` no longer touches the real `~/.vct`. Cargo now starts every
-  process with `VCT_STATE_DIR` pointing at the repo-local `launcher/src-tauri/target/vct-test-state` (an exported
-  `VCT_STATE_DIR` still wins), and a test per crate fails when that setting is removed. The sanctioned test wrapper (`scripts/test-keychain-safe.sh` and its
-  PowerShell sibling) now starts cargo inside `launcher/src-tauri`, because cargo reads that setting from the
-  working directory only: run from the repo root, the wrapper had been going around it. One side effect, by design: a
-  developer binary started with `cargo run` now defaults to that same state dir, so its state stays apart from the
-  installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
-  `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected.
-- For developers: the Rust unit suites no longer read the real `~/.vct`, `~/.claude` files or sibling launcher
-  databases. In the launcher workspace, every lookup of the home directory through the OS home API goes through one resolver
-  (`paths::user_home_dir`), and in test and debug builds it follows the test home (`VCT_TEST_HOME`, set only by the `test_env` guards; a state-dir guard's
-  scratch dir is the home too). Until now a test could only fake `$HOME`, which the home lookup ignores on Windows
-  (it is the known-folder API there), so the launcher's unit tests rewrote the real `~/.claude.json` and
-  `~/.claude/settings.json` and the hub's opened the real `~/.vct/launcher.db` on every `/env` request. A source
-  lint fails a direct home lookup in product code. `VCT_CLAUDE_JSON_PATH`, added earlier in this cycle for
-  `~/.claude.json` alone, is replaced by that one key.
-- The model-selection grid's Opus and Sonnet rows are now **Opus 5.6 and Sonnet 5.6** (`claude-opus-5-6` /
-  `claude-sonnet-5-6`): only the newest model of a line is kept, so the 5.5 rows are replaced; a cell with no
-  benchmark of its own is marked `*` (assumed). The shipped defaults follow: the model the launcher pre-selects as
-  default is `claude-opus-5-6`, and the examples that named `claude-sonnet-4-6` now name `claude-sonnet-5-6` (the
-  agent frontmatter example uses the `sonnet` alias). The direct-API defaults (`claude-api-run`, `api-review`, the
-  summary backends) stay on Fable 5.2 and Haiku 5.5, the newest of their lines. Note: Anthropic serves Opus 5.6 only
-  to organizations with 30-day data retention (or an approved zero-retention arrangement) and answers 400 otherwise;
-  pick another model there.
-- The QwenCloud rows of the model picker no longer show GLM models (the z.ai row is where GLM is picked), nor the
-  `decision-model` / `happywan` entries of QwenCloud's live list, and show only the newest Qwen Max (`qwen4-max`, which
-  now replaces `qwen3.8-max` in the picker). All of these stay usable by name.
-- KG and code summaries now run on **Claude Sonnet at medium effort** first (was Haiku), then GLM-5.3-Flash at medium, then DeepSeek V4.1 Flash at
-  medium; the local, OpenAI and direct-API tiers are unchanged. The `claude` CLI availability probe asks for the same model and effort as the real
-  call, `--effort` is passed only when the installed CLI lists it, and the probe's timeout grows from 20 s to 60 s to fit the larger model. The cloud
-  requests send `medium` explicitly; QwenCloud's endpoint maps it to `high` on DeepSeek itself. Both sidecars also record the model the tier asked for
-  (an additive `model` field): existing entries stay current and nothing is regenerated.
-- DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
-  The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
-- CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
-  run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
-  `main` only. The launcher leak check and the managed-paths check run in one job.
-- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`) and `VCO_TEST_SHARD=i/N` file sharding. CI
-  runs the suite as four gating shards (about 15-20 minutes instead of 85 for the former serial job); the required
-  `Python (pytest)` check passes only when every shard passed. The local pre-ship check runs pytest in parallel.
-- The model gateway escalates the wait it hands a client that was refused on provider quota, instead of relaying the provider's `Retry-After` unchanged (the `Retrying in 33s · attempt 1 of 10` banner was a quota `429` with `Retry-After: 30`, repeated for a whole exhausted window). Per (provider, key): 2x the provider's value first, then 1.2x after each wait that has passed, up to 300 s (a longer provider value is obeyed); chats refused together are told the same wait; the streak ends when that key serves a request again, on a fail-fast answer, or after 20 idle minutes. When the gateway's own current usage reading shows the refused key's window at 100 % used with its reset still ahead, the refusal is answered at once instead: 429 `rate_limit_error` naming the exact UTC reset time, `x-should-retry: false`, no `Retry-After`, no re-probe. Unknown, malformed, stale, below-full or already-reset readings never fail fast; the key fallback and the fallback ladder run first as before, and every other `Retry-After` the gateway emits is unchanged.
-
-### Removed
-- The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
-  pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
-
-### Fixed
 - The launcher no longer starts a Python child through a bare `python` / `python3` / `py`. On a fresh Windows 11
   those names are Microsoft Store stubs that print the Store message and exit 9009, so the child never ran Python.
   Re-rendering a project's `CLAUDE.md` now runs under VCO's own interpreter: the project's own environment, tried
