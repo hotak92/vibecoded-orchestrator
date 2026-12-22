@@ -101,7 +101,7 @@ class SourceShaTests(unittest.TestCase):
         put a file in the image that ``/health.source_sha`` does not describe.
         """
         expected = set(image_source.IMAGE_SOURCE_FILES)
-        for dockerfile in ("Dockerfile", "Dockerfile.cuda"):
+        for dockerfile in ("Dockerfile", "Dockerfile.cuda", "Dockerfile.cuda128"):
             text = (SERVICE_DIR / dockerfile).read_text()
             copied = set(re.findall(r"^COPY\s+(\S+)\s+\.$", text, re.MULTILINE))
             self.assertEqual(
@@ -427,7 +427,7 @@ class ComposeArgvTests(unittest.TestCase):
         cmd, _out = self._run_capturing(verdict, decisions)
         return cmd
 
-    def _run_capturing(self, verdict, decisions=None):
+    def _run_capturing(self, verdict, decisions=None, embed_config=None):
         import contextlib
         import io
 
@@ -464,7 +464,7 @@ class ComposeArgvTests(unittest.TestCase):
              mock.patch.object(install, "_compose_substitution_env", return_value={}), \
              mock.patch.object(install, "_log_install_event"), \
              mock.patch.object(install, "_should_check_weaviate_reclaim_drift", return_value=False), \
-             mock.patch.object(code_embed_image, "image_state", return_value=state), \
+             mock.patch.object(code_embed_image, "image_state", return_value=state) as asked, \
              mock.patch.object(install._containers, "find_existing_container",
                                side_effect=lambda svc, runtime="podman": f"vco_{svc}"), \
              mock.patch.object(install._containers, "compose_identity_of",
@@ -477,10 +477,22 @@ class ComposeArgvTests(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 install._start_services(
                     # A CodeSage install: the container is in the stack (v0.2.103).
-                    sysinfo, mock.Mock(), {"code_backend": "gpu"}, decisions=decisions,
-                    deferral_report=None,
+                    sysinfo, mock.Mock(), {"code_backend": "gpu", **(embed_config or {})},
+                    decisions=decisions, deferral_report=None,
                 )
+        self.asked_build = (asked.call_args.kwargs["expected_build"]
+                            if asked.call_args else None)
         return recorded.get("cmd", []), buf.getvalue()
+
+    def test_the_running_image_is_compared_with_the_probed_gpu(self):
+        """v0.2.112: step 5 passes the CUDA build of the GPU it just probed,
+        so an install whose GPU changed is rebuilt in this same update."""
+        env = {k: v for k, v in os.environ.items() if k != "CODE_EMBED_DOCKERFILE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            for build in ("cu126", "cu128"):
+                self._run_capturing(code_embed_image.CURRENT, embed_config={
+                    "gpu_vendor": "nvidia", "cuda_build": build})
+                self.assertEqual(self.asked_build, build)
 
     def test_stale_image_gets_build_and_names_the_service(self):
         cmd, out = self._run_capturing(code_embed_image.STALE)

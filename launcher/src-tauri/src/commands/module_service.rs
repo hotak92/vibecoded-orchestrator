@@ -358,8 +358,8 @@ pub async fn start_container_for_module_with_gpu_mode(
             Ok((_, vct_launcher_core::services::container_build::EnsureImageOutcome::Rebuilt)) => {
                 tracing::info!(
                     module_id = %manifest.id,
-                    "[module_service] bundled image was missing; rebuilt from the checkout \
-                     before start"
+                    "[module_service] bundled image was missing or built for another GPU; \
+                     rebuilt from the checkout before start"
                 );
             }
             Ok(_) => {}

@@ -119,6 +119,9 @@ pub mod host_user_mapping;
 // both module-start paths (launcher `module_service`, hub
 // `module_supervisor`).
 pub mod container_build;
+// v0.2.112: the ONE Rust bridge to `vco_lib.cuda_build` (which CUDA PyTorch
+// build the machine's GPU needs), asked by both callers of the build above.
+pub mod cuda_build;
 // v0.2.100 (WP-06, AD-5/AD-12): container ownership from real labels — the ONE
 // Rust home of the compose/launcher label keys, the watchdog's and the
 // reaper's ownership verdicts, and the guarded compose verb's Rust caller.

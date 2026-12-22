@@ -719,12 +719,39 @@ fn bind_ladder(base: u16, retries: u16) -> Vec<u16> {
         .collect()
 }
 
+/// Bind the hub's listening socket so that NO child process inherits it.
+///
+/// On Windows `tokio::net::TcpListener::bind` (mio) creates the socket with
+/// plain `socket()`, which is INHERITABLE, and every `std::process::Command`
+/// spawn passes inheritable handles on. So llama-server, started by the
+/// hub, held the hub's port open after the hub had exited: the port stayed
+/// in LISTEN with nobody accepting, `/api/v1/health` timed out, and a new
+/// hub could not take its place (seen on Windows 11 when a module install
+/// restarted the hub). `std::net::TcpListener::bind` creates the socket with
+/// `WSA_FLAG_NO_HANDLE_INHERIT` in the same call, so there is no window in
+/// which a concurrent spawn could inherit it. Neither path sets SO_REUSEADDR
+/// on Windows, so the bind semantics are unchanged. Elsewhere the tokio bind
+/// stays: it opens sockets close-on-exec already and sets SO_REUSEADDR,
+/// which the hub's restart-on-the-same-port relies on.
+async fn bind_listener(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    #[cfg(windows)]
+    {
+        let listener = std::net::TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(listener)
+    }
+    #[cfg(not(windows))]
+    {
+        tokio::net::TcpListener::bind(addr).await
+    }
+}
+
 async fn try_bind(base_addr: SocketAddr, retries: u16) -> Result<tokio::net::TcpListener, String> {
     let ports = bind_ladder(base_addr.port(), retries);
     let last = ports.last().copied().unwrap_or(base_addr.port());
     let mut last_err = None;
     for port in ports {
-        match tokio::net::TcpListener::bind(SocketAddr::from((base_addr.ip(), port))).await {
+        match bind_listener(SocketAddr::from((base_addr.ip(), port))).await {
             Ok(listener) => return Ok(listener),
             Err(e) => last_err = Some(e),
         }
@@ -808,6 +835,50 @@ mod tests {
         );
         assert_eq!(bind_ladder(65534, 5), vec![65534, 65535]);
         assert_eq!(bind_ladder(65535, 5), vec![65535]);
+    }
+
+    // ── the hub's listening socket is never handed to a child ────────
+
+    /// On Windows the socket must not carry HANDLE_FLAG_INHERIT, or every
+    /// child the hub spawns (llama-server) keeps the hub's port open after
+    /// the hub exits.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_hub_listener_is_not_inheritable_on_windows() {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+        let listener = try_bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
+            .await
+            .expect("bind");
+        let mut flags: u32 = 0;
+        // SAFETY: the raw socket is a valid handle owned by `listener`,
+        // which outlives the call.
+        let ok = unsafe { GetHandleInformation(listener.as_raw_socket() as _, &mut flags) };
+        assert_ne!(
+            ok,
+            0,
+            "GetHandleInformation failed: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            flags & HANDLE_FLAG_INHERIT,
+            0,
+            "the hub's listening socket is inheritable"
+        );
+    }
+
+    /// The listener the hub gets still accepts connections (the Windows
+    /// path goes through std + `from_std`, which needs non-blocking mode).
+    #[tokio::test]
+    async fn the_hub_listener_accepts_connections() {
+        let listener = try_bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (accepted, connected) =
+            tokio::join!(listener.accept(), tokio::net::TcpStream::connect(addr));
+        accepted.expect("accept");
+        connected.expect("connect");
     }
 
     // ── v0.2.97 review R6: the hub port setting is a real knob ───────

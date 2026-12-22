@@ -1168,7 +1168,7 @@ Failure mode: the assertion compares `AdoptionReport { adopted, deferred, no_cha
 
 ## Code embedding service on Apple Silicon / Intel macOS
 
-The CodeSage-Large-v2 GPU build is shipped through `infrastructure/Dockerfile.cuda` (referenced from `install.py:22813`) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
+The CodeSage-Large-v2 GPU build is shipped through `claude_mcp_servers/code_embedding_service/Dockerfile.cuda` (CUDA 12.6) and `Dockerfile.cuda128` (CUDA 12.8, for the RTX 50 series and newer; `python -m vco_lib.cuda_build` prints which one the GPU needs) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
 
 Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is Ollama-served `qwen3-embedding:0.6b` for code embeddings (CPU); since v0.2.111 the same model is served by the local model server (llama.cpp). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
 

@@ -11710,7 +11710,7 @@ def _start_services(
     _rebuild = _cei.plan_rebuild(
         decisions=decisions, has_gpu=sysinfo.has_gpu, force_separate=force_separate, in_stack=code_embed_wanted,
         install_root=PROJECT_ROOT, url=detected.get("code_embed_url"), services_to_start=services_to_start,
-        services_to_recreate=services_to_recreate, adopt_action=ACTION_ADOPT, managed_probe=PROBE_VCT_MANAGED)
+        services_to_recreate=services_to_recreate, adopt_action=ACTION_ADOPT, managed_probe=PROBE_VCT_MANAGED, embed_config=embed_config)
     for _line in _rebuild.lines:
         print(_line)
     if _rebuild.build:

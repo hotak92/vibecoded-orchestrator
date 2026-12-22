@@ -152,6 +152,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tripped fallback also writes the entry when the preferred tier was not serving for another reason: the `claude` CLI is missing, logged
   out or out of quota at its check, or summaries are pinned to the fallback. The
   entry now says the model and provider (`DeepSeek V4.1 Flash (QwenCloud)`) beside the raw tier id.
+- Windows: installing a module that needs the hub from its container (the RL reranker) no longer fails after a
+  successful image build with "vct-hub was started but did not become ready in time" because of a port the old hub
+  still held: the hub's listening socket was inheritable, so llama-server (a child of the hub) kept the hub port open
+  after the hub exited and no new hub could answer on it. The socket is no longer passed to child processes.
+- NVIDIA RTX 50 series (Blackwell): code embeddings and the RL reranker now run on the GPU. Their images use PyTorch
+  for CUDA 12.6, which has no kernels for these cards, so every code embedding answered 500 ("no kernel image is
+  available") and code graphs were stored without vectors while the walk waited. VCO now picks the build from the GPU:
+  CUDA 12.8 for compute capability 10.0 and above, the CUDA 12.6 build as before for every other NVIDIA card (GTX 900
+  to RTX 40 keep it, and keep CUDA). An RTX 50 install moves on its next update (code embeddings) and at the next
+  module start (reranker); so does a machine whose GPU is replaced. A `CODE_EMBED_DOCKERFILE` you set to a file of
+  your own is kept. `python -m vco_lib.cuda_build` prints the build for this machine.
+- The code-embed and RL reranker services run a test kernel before they choose CUDA, and use the CPU, with a warning
+  naming the GPU, when it fails, instead of failing every request.
+- A module image build now shows where it is in the launcher (step n/m with the command, then "writing the image",
+  and the minutes so far, also while a long step prints nothing) instead of a static "Building image" for the whole
+  build, with docker and podman; each step is also logged.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
