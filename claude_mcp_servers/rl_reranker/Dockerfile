@@ -60,7 +60,11 @@ COPY claude_mcp_servers/rl_reranker/requirements.txt /build/requirements.txt
 
 # Per-variant PyTorch wheel source. CPU and CUDA keep PyPI primary for the
 # non-torch deps (--extra-index-url); torch itself is pinned to the channel's
-# local version (`+cpu` / `+cu126`) so PyPI's default CUDA 13 build cannot win.
+# local version (`+cpu` / `+cu128`) so PyPI's default CUDA 13 build cannot win.
+# CUDA 12.8, not 12.6: the cu126 build has no kernels for NVIDIA Blackwell
+# (RTX 50 series, sm_120) and failed every op on an RTX 5060 Ti. 2.11+cu128
+# covers sm_75 through sm_120 (Turing and newer); an older GPU now runs the
+# reranker on the CPU (rl_model._cuda_kernels_run).
 # ROCm installs torch + its triton from
 # the ROCm channel with --no-deps first (otherwise pip's resolver pulls the
 # PyPI CUDA-bundled torch and ~3 GB of nvidia-* wheels into an AMD image),
@@ -76,10 +80,10 @@ RUN if [ "$VARIANT" = "cpu" ]; then \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "cuda" ]; then \
         pip install --no-cache-dir --prefix=/install \
-            --extra-index-url https://download.pytorch.org/whl/cu126 \
-            'torch==2.11.0+cu126' ; \
+            --extra-index-url https://download.pytorch.org/whl/cu128 \
+            'torch==2.11.0+cu128' ; \
         pip install --no-cache-dir --prefix=/install \
-            --extra-index-url https://download.pytorch.org/whl/cu126 \
+            --extra-index-url https://download.pytorch.org/whl/cu128 \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "rocm" ]; then \
         pip install --no-cache-dir --prefix=/install --no-deps \

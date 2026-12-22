@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   liveness check read an exited process as alive while any handle to it stayed open, so `vct-hub --stop` waited its
   full timeout on a hub it had already ended; and the hub's listening socket was inheritable, so llama-server (a child
   of the hub) kept the hub port open after the hub exited and no new hub could answer on it.
+- NVIDIA RTX 50 series (Blackwell, sm_120): the code-embed and RL reranker CUDA images now use PyTorch 2.11 on CUDA
+  12.8. The CUDA 12.6 builds had no kernels for these GPUs, so every code embedding answered 500 ("no kernel image is
+  available") and code graphs were stored without vectors while the walk waited. Both services now run a test kernel
+  before choosing CUDA and use the CPU, with a warning naming the GPU, when it fails. The CUDA 12.8 build covers
+  Turing (sm_75) and newer: Maxwell, Pascal and Volta GPUs now run these two services on the CPU.
 - A module image build now shows where it is in the launcher (step n/m with the command, then "writing the image",
   and the minutes so far) instead of a static "Building image" for the whole build; each step is also logged.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only

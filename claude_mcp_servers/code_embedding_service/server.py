@@ -513,12 +513,50 @@ def _retry_after_secs() -> int:
     return max(1, int(LOAD_OOM_BACKOFF_SECS))
 
 
+def _cuda_kernels_run() -> bool:
+    """True when this PyTorch build can actually run a kernel on GPU 0.
+
+    ``torch.cuda.is_available()`` only says a driver and a device are there.
+    A GPU outside the wheel's architecture list passes it and then fails
+    every operation with "no kernel image is available for execution on the
+    device" (seen: RTX 5060 Ti, sm_120, under a CUDA 12.6 build: every
+    ``/embed`` answered 500 and the code-graph walk waited forever). One
+    tiny kernel settles it before the model is loaded. Same rule as
+    ``rl_reranker.rl_model._cuda_kernels_run`` (a separate image, so a
+    mirror: keep the two in step).
+    """
+    import torch
+    try:
+        x = torch.ones(1, device="cuda")
+        (x + x).item()
+        return True
+    except Exception as exc:  # noqa: BLE001 - any failure means "not usable"
+        try:
+            major, minor = torch.cuda.get_device_capability(0)
+            gpu = f"{torch.cuda.get_device_name(0)} (sm_{major}{minor})"
+        except Exception:  # noqa: BLE001
+            gpu = "GPU 0"
+        logger.warning(
+            "CUDA is present but %s cannot run kernels with this PyTorch "
+            "build (it has kernels for %s): %s. Using the CPU instead.",
+            gpu, " ".join(torch.cuda.get_arch_list()) or "no CUDA arch", exc,
+        )
+        return False
+
+
 def _resolve_device() -> str:
-    """Resolve ``DEVICE`` (``auto`` probes CUDA → Apple Metal (MPS) → CPU)."""
+    """Resolve ``DEVICE`` (``auto`` probes CUDA → Apple Metal (MPS) → CPU).
+
+    CUDA counts only when a test kernel runs (:func:`_cuda_kernels_run`),
+    for ``auto`` and for an explicit ``cuda`` alike: a GPU that cannot run
+    kernels would only turn every request into a 500.
+    """
     device = DEVICE
+    if device.startswith("cuda") and not _cuda_kernels_run():
+        return "cpu"
     if device == "auto":
         import torch
-        if torch.cuda.is_available():
+        if torch.cuda.is_available() and _cuda_kernels_run():
             device = "cuda"
         elif (
             getattr(torch.backends, "mps", None) is not None

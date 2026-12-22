@@ -17,12 +17,21 @@
 # when running CI on a non-GPU host but you want to validate the CUDA
 # image build path.
 #
-# Runtime semantics: server.py does
-# `device = "cuda" if torch.cuda.is_available() else "cpu"`, so this
-# image will silently fall back to CPU if started on a host without
-# nvidia driver passthrough. The compose `--profile gpu` gate is the
-# layer that makes "image starts == GPU is wired up" the default.
-FROM docker.io/pytorch/pytorch:2.6.0-cuda12.6-cudnn9-runtime
+# Runtime semantics: server.py uses CUDA only when a test kernel actually
+# runs on the GPU (`_cuda_kernels_run`), otherwise the CPU, so this image
+# falls back to CPU on a host without nvidia driver passthrough AND on a GPU
+# this PyTorch build has no kernels for. The compose `--profile gpu` gate is
+# the layer that makes "image starts == GPU is wired up" the default.
+#
+# Base: PyTorch 2.11 on CUDA 12.8. The former 2.6 / CUDA 12.6 base has no
+# kernels for NVIDIA Blackwell (RTX 50 series, sm_120): every embed returned
+# 500 "no kernel image is available" on an RTX 5060 Ti. PyTorch added
+# Blackwell with its CUDA 12.8 wheels in 2.7 (pytorch.org/blog/pytorch-2-7);
+# 2.11 ships CUDA 12.6 / 12.8 / 13.0 (RELEASE.md compatibility matrix). The
+# 2.11+cu128 build covers sm_75 sm_80 sm_86 sm_90 sm_100 sm_120 (read from
+# torch.cuda.get_arch_list()), i.e. Turing and newer; an older GPU
+# (Maxwell / Pascal / Volta) now runs this service on the CPU.
+FROM docker.io/pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
 
 WORKDIR /app
 
