@@ -21,7 +21,8 @@
 #
 #   * the launcher, when the module is installed or updated (manifest
 #     `install.method = "container_build"`, see vct-module.json): it runs
-#     `<engine> build --build-arg VARIANT=<cpu|cuda|rocm> --file
+#     `<engine> build --build-arg VARIANT=<cpu|cuda|rocm>
+#     [--build-arg CUDA_BUILD=<cu126|cu128>] --file
 #     claude_mcp_servers/rl_reranker/Dockerfile --tag
 #     localhost/vco-rl-reranker:<version>-<variant> <checkout root>`;
 #   * infrastructure/docker-compose.yml, service `rl_reranker` (profile `rl`),
@@ -31,7 +32,12 @@
 #
 # ─── Three image variants via ARG VARIANT ────────────────────────────
 #   cpu  (default) — smallest image, runs everywhere
-#   cuda           — NVIDIA
+#   cuda           — NVIDIA; ARG CUDA_BUILD picks the PyTorch build:
+#                      cu126 (default) — CUDA 12.6, GTX 900 to RTX 40
+#                      cu128           — CUDA 12.8, RTX 50 (Blackwell) and
+#                                        newer, which cu126 has no kernels for
+#                    The launcher passes the one the machine's GPU needs
+#                    (rule: vco_lib/cuda_build.py).
 #   rocm           — AMD (linux/amd64 only)
 # PyTorch's CUDA / ROCm / CPU wheels are vendor-specific and mutually
 # exclusive, so each variant is its own image. The launcher picks the variant
@@ -46,10 +52,12 @@
 # weights is a change to weights/ only.
 
 ARG VARIANT=cpu
+ARG CUDA_BUILD=cu126
 
 # ─── Stage 1: builder ────────────────────────────────────────────────
 FROM python:3.12-slim AS builder
 ARG VARIANT
+ARG CUDA_BUILD
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
@@ -60,11 +68,9 @@ COPY claude_mcp_servers/rl_reranker/requirements.txt /build/requirements.txt
 
 # Per-variant PyTorch wheel source. CPU and CUDA keep PyPI primary for the
 # non-torch deps (--extra-index-url); torch itself is pinned to the channel's
-# local version (`+cpu` / `+cu128`) so PyPI's default CUDA 13 build cannot win.
-# CUDA 12.8, not 12.6: the cu126 build has no kernels for NVIDIA Blackwell
-# (RTX 50 series, sm_120) and failed every op on an RTX 5060 Ti. 2.11+cu128
-# covers sm_75 through sm_120 (Turing and newer); an older GPU now runs the
-# reranker on the CPU (rl_model._cuda_kernels_run).
+# local version (`+cpu` / `+cu126` / `+cu128`) so PyPI's default CUDA 13 build
+# cannot win. A GPU the chosen build has no kernels for runs the reranker on the
+# CPU (rl_model._cuda_kernels_run).
 # ROCm installs torch + its triton from
 # the ROCm channel with --no-deps first (otherwise pip's resolver pulls the
 # PyPI CUDA-bundled torch and ~3 GB of nvidia-* wheels into an AMD image),
@@ -79,11 +85,15 @@ RUN if [ "$VARIANT" = "cpu" ]; then \
             --extra-index-url https://download.pytorch.org/whl/cpu \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "cuda" ]; then \
+        case "$CUDA_BUILD" in cu126|cu128) ;; *) \
+            echo "ERROR: unknown CUDA_BUILD '$CUDA_BUILD' (expected cu126/cu128)" >&2 ; \
+            exit 1 ;; \
+        esac ; \
         pip install --no-cache-dir --prefix=/install \
-            --extra-index-url https://download.pytorch.org/whl/cu128 \
-            'torch==2.11.0+cu128' ; \
+            --extra-index-url "https://download.pytorch.org/whl/$CUDA_BUILD" \
+            "torch==2.11.0+$CUDA_BUILD" ; \
         pip install --no-cache-dir --prefix=/install \
-            --extra-index-url https://download.pytorch.org/whl/cu128 \
+            --extra-index-url "https://download.pytorch.org/whl/$CUDA_BUILD" \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "rocm" ]; then \
         pip install --no-cache-dir --prefix=/install --no-deps \

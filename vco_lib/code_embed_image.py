@@ -252,7 +252,8 @@ def probe_health(url: Optional[str] = None, timeout: float = 3.0) -> Optional[di
     return payload if isinstance(payload, dict) else None
 
 
-def served_state(expected_sha: Optional[str], health: Optional[dict]) -> ImageState:
+def served_state(expected_sha: Optional[str], health: Optional[dict],
+                 expected_build: Optional[str] = None) -> ImageState:
     """Pure: turn (checkout digest, /health payload) into one verdict.
 
     Kept pure so every branch — including the two that must NOT read as
@@ -276,7 +277,12 @@ def served_state(expected_sha: Optional[str], health: Optional[dict]) -> ImageSt
        carries v0.2.92's refusal; there is simply nothing to compare it to);
     5. ``source_sha`` present but ``null`` → ``unknown`` (the service could
        not hash its own files; different fact, different verdict);
-    6. digests equal → ``current``; otherwise ``stale``.
+    6. digests differ → ``stale``;
+    7. digests equal, but the service reports a CUDA build
+       (``/health.cuda_build``) other than *expected_build* → ``stale``: same
+       source on a base this GPU was not picked for (the GPU was replaced
+       since the image was built). ``expected_build=None`` compares nothing;
+    8. otherwise ``current``.
     """
     if not health:
         return ImageState(
@@ -320,6 +326,14 @@ def served_state(expected_sha: Optional[str], health: Optional[dict]) -> ImageSt
             expected_sha=expected_sha,
         )
     if str(served) == str(expected_sha):
+        if expected_build and "cuda_build" in health and health["cuda_build"] != expected_build:
+            return ImageState(
+                STALE,
+                f"code_embed: the running image is the {health['cuda_build'] or 'CPU'} build; "
+                f"this machine's GPU needs the {expected_build} build.",
+                expected_sha=expected_sha,
+                served_sha=str(served),
+            )
         return ImageState(
             CURRENT,
             "code_embed: the running service is built from the current source.",
@@ -341,15 +355,24 @@ def image_state(
     timeout: float = 3.0,
     health: Optional[dict] = None,
     expected_sha: Optional[str] = None,
+    expected_build: Optional[str] = None,
 ) -> ImageState:
     """Composed reading: checkout digest vs the live service.
+
+    ``expected_build``: the CUDA build the image must be; by default the one
+    ``infrastructure/.env`` selects. The installer passes the build of the GPU
+    it just probed, which that file may not carry yet.
 
     ``health`` / ``expected_sha`` are injection seams so tests describe a
     whole machine without a service or a checkout.
     """
+    if expected_build is None:
+        from vco_lib.compose_env import selected_cuda_build  # noqa: PLC0415
+
+        expected_build = selected_cuda_build(Path(install_root) / "infrastructure")
     expected = expected_sha if expected_sha is not None else checkout_source_sha(install_root)
     payload = health if health is not None else probe_health(url, timeout=timeout)
-    return served_state(expected, payload)
+    return served_state(expected, payload, expected_build)
 
 
 @dataclass(frozen=True)
@@ -427,6 +450,7 @@ def plan_rebuild(
     managed_probe: str,
     state: Optional[ImageState] = None,
     in_stack: bool = True,
+    embed_config: Optional[dict] = None,
 ) -> RebuildPlan:
     """Decide whether the installer's compose-up must rebuild the image.
 
@@ -453,6 +477,9 @@ def plan_rebuild(
     surgical — every unnamed service (including a foreign adopt) is left
     untouched, the v0.2.61 invariant.
 
+    ``embed_config`` carries the CUDA build of the GPU this run probed; the
+    running image must be that one (:func:`served_state`, arm 7).
+
     ``state`` is an injection seam for tests; production passes ``None`` and
     the probe runs. A probe that RAISES yields "no rebuild planned" plus a
     warning line: a freshness check must never be able to fail an install.
@@ -464,7 +491,12 @@ def plan_rebuild(
         return RebuildPlan(build=False, owned=False)
     if state is None:
         try:
-            state = image_state(install_root, url=url)
+            from vco_lib.compose_env import wanted_code_embed_dockerfile  # noqa: PLC0415
+            from vco_lib.cuda_build import build_of_dockerfile  # noqa: PLC0415
+
+            wanted = wanted_code_embed_dockerfile(
+                embed_config or {}, Path(install_root) / "infrastructure")
+            state = image_state(install_root, url=url, expected_build=build_of_dockerfile(wanted))
         except Exception as exc:  # noqa: BLE001 — a probe never fails the install
             return RebuildPlan(
                 build=False,

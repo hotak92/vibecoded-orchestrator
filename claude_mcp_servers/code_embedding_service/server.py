@@ -100,7 +100,8 @@ Usage:
 API:
   POST /embed  {"texts": [...], "is_query": false, "task": null}  → {"embeddings": [[...], ...], "dim": N}
   GET  /health  → {"status": "ok", "backend": "...", "model": "...", "dim": N,
-                   "source_sha": "<sha256 of the source files in this image>"}
+                   "source_sha": "<sha256 of the source files in this image>",
+                   "cuda_build": "cu126" | "cu128" | null}
 """
 
 from __future__ import annotations
@@ -1547,6 +1548,11 @@ async def health():
             # passes `--build` when it is not provably current. A field that
             # is ABSENT (not null) identifies a pre-v0.2.92 image.
             "source_sha": SOURCE_SHA,
+            # v0.2.112: which CUDA build this image is ("cu126" / "cu128"),
+            # set by its Dockerfile; null in the CPU image. The host compares
+            # it with the build the machine's GPU needs, so a replaced GPU
+            # gets the right image on the next update.
+            "cuda_build": os.getenv("VCO_CUDA_BUILD") or None,
             "vco_lib_available": VCO_LIB_AVAILABLE,
         }
     except Exception as e:

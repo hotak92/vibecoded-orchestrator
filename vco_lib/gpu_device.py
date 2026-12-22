@@ -175,6 +175,30 @@ def _enumerate_nvidia() -> list[GpuCandidate]:
     return cands
 
 
+def nvidia_compute_cap(gpu: GpuCandidate) -> Optional[str]:
+    """The CUDA compute capability of *gpu* as nvidia-smi prints it
+    (``"8.9"``, ``"12.0"``), or ``None`` when it could not be read.
+
+    A separate query on purpose: an older driver rejects a WHOLE query that
+    names a field it does not know, so asking for ``compute_cap`` in
+    :func:`_enumerate_nvidia` would hide the GPU there. The row is matched by
+    PCI bus; without a match the value counts only when every card reports
+    the same one.
+    """
+    out = _run_probe([
+        "nvidia-smi", "--query-gpu=pci.bus_id,compute_cap", "--format=csv,noheader,nounits",
+    ])
+    caps: dict[str, str] = {}
+    for line in (out or "").splitlines():
+        bus, sep, cap = line.partition(",")
+        if sep and cap.strip():
+            caps[_normalize_pci_bus(bus)] = cap.strip()
+    if gpu.pci_bus and gpu.pci_bus in caps:
+        return caps[gpu.pci_bus]
+    values = set(caps.values())
+    return values.pop() if len(values) == 1 else None
+
+
 def _enumerate_amd() -> list[GpuCandidate]:
     """Enumerate AMD GPUs via rocm-smi (per-card VRAM).
 

@@ -388,11 +388,12 @@ def _image_size_layers(run: Optional[RunFn], runtime: str,
     return size, layers
 
 
-def dockerfile_bases(context: Path) -> list[str]:
-    """The base images the ``Dockerfile*`` in *context* build FROM (no
-    ``${ARG}`` refs, no ``scratch``, no earlier stage names), in file order."""
+def dockerfile_bases(context: Path, pattern: str = "Dockerfile*") -> list[str]:
+    """The base images the Dockerfiles matching *pattern* in *context* build
+    FROM (no ``${ARG}`` refs, no ``scratch``, no earlier stage names), in file
+    order."""
     refs: list[str] = []
-    for f in sorted(Path(context).glob("Dockerfile*")):
+    for f in sorted(Path(context).glob(pattern)):
         try:
             text = f.read_text(encoding="utf-8")
         except OSError:
@@ -406,6 +407,19 @@ def dockerfile_bases(context: Path) -> list[str]:
     return refs
 
 
+def _next_dockerfile(context: Path) -> str:
+    """The Dockerfile name the next code_embed build uses (the one
+    ``infrastructure/.env`` selects for the GPU), or every one when it names
+    none in *context*. A build that moves to the other CUDA base pulls that
+    base, so the base of the image it replaces must not count as reused."""
+    from vco_lib.compose_env import selected_cuda_build  # noqa: PLC0415
+    from vco_lib.cuda_build import CODE_EMBED_DOCKERFILES  # noqa: PLC0415
+
+    build = selected_cuda_build(Path(__file__).resolve().parents[1] / "infrastructure")
+    name = CODE_EMBED_DOCKERFILES.get(build or "", "")
+    return name if name and (Path(context) / name).is_file() else "Dockerfile*"
+
+
 def _cached_base(run: Optional[RunFn], runtime: str, layers: Sequence[str],
                  context: Path) -> Optional[tuple[int, str]]:
     """``(bytes, ref)`` of the base image a rebuild reuses from the engine's
@@ -413,7 +427,7 @@ def _cached_base(run: Optional[RunFn], runtime: str, layers: Sequence[str],
     bottom of *layers* (the built image's). ``None`` when there is none —
     the base was pruned, or the Dockerfile now builds from another one."""
     best: Optional[tuple[int, str, int]] = None
-    for ref in dockerfile_bases(context):
+    for ref in dockerfile_bases(context, _next_dockerfile(context)):
         size, base_layers = _image_size_layers(run, runtime, ref)
         if size is None or not base_layers or len(base_layers) >= len(layers):
             continue

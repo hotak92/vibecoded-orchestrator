@@ -32,6 +32,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from vco_lib.cuda_build import code_embed_dockerfile
+
 _SHARED_KG_DEFAULT = "VibeCodedOrchestrator_KnowledgeGraph"
 
 
@@ -136,8 +138,10 @@ def render_install_env_tail(
         # v0.2.77 5c task 2: hardware-derived in-flight cap (honour-explicit).
         *concurrency_lines,
         # v0.2.50 audit F1: NVIDIA hosts opt into the CUDA code-embed image;
-        # the compose file reads ${CODE_EMBED_DOCKERFILE:-Dockerfile}.
-        *(["CODE_EMBED_DOCKERFILE=Dockerfile.cuda"]
+        # the compose file reads ${CODE_EMBED_DOCKERFILE:-Dockerfile} from
+        # infrastructure/.env, which compose_env keeps current; this line is
+        # the same choice for a shell that sources this file.
+        *([f"CODE_EMBED_DOCKERFILE={code_embed_dockerfile(embed_config.get('cuda_build'))}"]
           if embed_config.get("gpu_vendor") == "nvidia" else []),
         "",
         "# Cross-project shared KG (all vco installs on this machine read",

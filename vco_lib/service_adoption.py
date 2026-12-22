@@ -2154,9 +2154,14 @@ def _derive_embed_config(install_code_model: Optional[str] = None) -> dict:
         except Exception:  # noqa: BLE001 — unreadable ⇒ the bare backend pair
             model = ""
     pairing = container_pairing(model) if model else None
+    config: dict = {"gpu_vendor": vendor}
+    if vendor == "nvidia":
+        from vco_lib import cuda_build  # noqa: PLC0415
+
+        config["cuda_build"] = cuda_build.detect_known_build()
     if pairing is not None:
-        return {"gpu_vendor": vendor, "code_backend": pairing[0], "code_model": model}
-    return {"gpu_vendor": vendor, "code_backend": "gpu" if vendor else "ollama"}
+        return {**config, "code_backend": pairing[0], "code_model": model}
+    return {**config, "code_backend": "gpu" if vendor else "ollama"}
 
 
 # ===========================================================================

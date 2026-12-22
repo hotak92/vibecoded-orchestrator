@@ -290,13 +290,18 @@ whitelists what enters it. By hand, from the checkout root:
 ```bash
 podman build --build-arg VARIANT=cpu  -f claude_mcp_servers/rl_reranker/Dockerfile -t localhost/vco-rl-reranker:dev-cpu  .
 podman build --build-arg VARIANT=cuda -f claude_mcp_servers/rl_reranker/Dockerfile -t localhost/vco-rl-reranker:dev-cuda .
+podman build --build-arg VARIANT=cuda --build-arg CUDA_BUILD=cu128 -f claude_mcp_servers/rl_reranker/Dockerfile -t localhost/vco-rl-reranker:dev-cuda .  # RTX 50
 podman build --build-arg VARIANT=rocm -f claude_mcp_servers/rl_reranker/Dockerfile -t localhost/vco-rl-reranker:dev-rocm .
 ```
 
 PyTorch's CPU / CUDA / ROCm wheels are mutually exclusive, so each variant is
 its own image. The launcher picks the variant from the manifest's
 `runtime.gpu_image_variants` and the host's GPU, and tags the image
-`localhost/vco-rl-reranker:<module version>-<variant>`.
+`localhost/vco-rl-reranker:<module version>-<variant>`. The CUDA variant has two
+builds, `cu126` (default) and `cu128` (RTX 50 and newer); the launcher asks
+`python -m vco_lib.cuda_build` which one the GPU needs, labels the image with it
+(`com.vibecodedtools.cuda_build`) and rebuilds the image at the next module start
+when the GPU has changed.
 
 ## Running standalone
 

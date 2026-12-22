@@ -8,13 +8,12 @@
 #   - Cannot be used on AMD ROCm (no CUDA runtime).
 #
 # This default image (`Dockerfile`) is now CPU-only and multi-arch
-# (linux/amd64 + linux/arm64). NVIDIA hosts opt into the CUDA build by
-# setting CODE_EMBED_DOCKERFILE=Dockerfile.cuda in their `.env` —
-# install.py writes that variable automatically when nvidia-smi detection
-# succeeds. See `infrastructure/docker-compose.yml::code_embed.build.dockerfile`.
+# (linux/amd64 + linux/arm64). NVIDIA hosts build a CUDA image instead:
+# install.py writes CODE_EMBED_DOCKERFILE to `infrastructure/.env`,
+# Dockerfile.cuda or (RTX 50) Dockerfile.cuda128, from the GPU it finds.
+# See `infrastructure/docker-compose.yml::code_embed.build.dockerfile`.
 #
-# The runtime path in server.py already does
-# `device = "cuda" if torch.cuda.is_available() else "cpu"`, so the
+# server.py uses CUDA only when a test kernel runs on the GPU, so the
 # CPU base image runs correctly even on a host that happens to have an
 # NVIDIA GPU (it just won't use it — the user must opt into the CUDA
 # image variant to get GPU acceleration).

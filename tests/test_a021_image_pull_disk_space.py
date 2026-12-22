@@ -345,7 +345,8 @@ def test_a_base_that_is_not_the_bottom_of_the_image_counts_the_whole_image(tmp_p
 
 def test_dockerfile_bases_reads_the_shipped_dockerfiles():
     assert pp.dockerfile_bases(pp._CODE_EMBED_CONTEXT) == [
-        "docker.io/pytorch/pytorch:2.6.0-cpu", BASE_REF]
+        "docker.io/pytorch/pytorch:2.6.0-cpu", BASE_REF,
+        "docker.io/pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime"]
 
 
 def test_dockerfile_bases_skips_args_scratch_and_stages(tmp_path):
