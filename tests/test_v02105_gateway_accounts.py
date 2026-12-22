@@ -124,14 +124,14 @@ class AccountsTestBase(GatewayTestBase):
         return json.loads(self.last_upstream()["body"])
 
     async def ledger_rows(self) -> list[dict]:
-        await self.client.server.app[APP_KEY].quiesce()
+        await self.client.app[APP_KEY].quiesce()
         if not self.usage_ledger_path.exists():
             return []
         return [json.loads(line) for line in self.usage_ledger_path.read_text().splitlines() if line]
 
     @property
     def gateway(self):
-        return self.client.server.app[APP_KEY]
+        return self.client.app[APP_KEY]
 
 
 class SelectionTests(AccountsTestBase):
