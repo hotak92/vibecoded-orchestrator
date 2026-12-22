@@ -42,9 +42,45 @@ pub fn vct_root_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".vct"))
+    user_home_dir()
+        .map(|home| home.join(".vct"))
         .unwrap_or_else(|| PathBuf::from(".vct"))
+}
+
+/// The user's home directory: the ONE Rust lookup every home-derived path
+/// goes through (`~/.vct`'s fallback, `~/.claude.json`, `~/.claude/…`,
+/// `~/.vibecoded/…`, `~/.vct-secrets`, `~/.claude/projects`, the sibling
+/// `~/.vct*/launcher.db` walk, `{HOME}` in module manifests). No other file
+/// asks the OS for the home — `tests/state_dir_env_lint.rs` fails a direct
+/// `directories::UserDirs` / `dirs::home_dir` / `env::home_dir` /
+/// known-folder call in product code.
+///
+/// Two answers:
+///
+///   * **Test and debug builds** (`cfg(any(test, debug_assertions))`): the
+///     test override when one is set — [`crate::test_env::TEST_HOME_ENV`],
+///     set only through the `test_env` guards — else the OS home.
+///   * **Release builds, and any test that set no override:**
+///     `directories::UserDirs::home_dir()`, exactly as before.
+///
+/// Why the override exists (v0.2.112, measured on a real Windows 11
+/// machine): on Linux `UserDirs::home_dir()` reads `$HOME`, so a test that
+/// fakes `HOME` sandboxes every home-derived path. On Windows the same call
+/// is the known-folder API, which IGNORES `HOME`, `USERPROFILE` and
+/// `HOMEDRIVE`/`HOMEPATH` — so a faked `HOME` steers nothing there, and the
+/// launcher crate's unit tests rewrote the machine's real `~/.claude.json`
+/// and `~/.claude/settings.json` while the hub's suite opened the real
+/// `~/.vct/launcher.db` on every `/projects/{id}/env` request. One variable
+/// read inside the resolver is the one seam a test can steer on every OS.
+///
+/// It is honoured in debug builds as well as tests because the guards live
+/// in `test_env`, which is compiled into exactly those configurations.
+pub fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(home) = crate::test_env::test_home_override() {
+        return Some(home);
+    }
+    directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
 }
 
 /// Path to the "finetune in flight" sentinel for a global module
@@ -507,6 +543,54 @@ mod tests {
                 "expected ~/.vct, got {:?}",
                 resolved
             );
+        });
+    }
+
+    /// The OS home, asked of the OS directly — the oracle for the two
+    /// resolver tests below, which must not use the resolver to check itself.
+    fn os_home() -> Option<PathBuf> {
+        directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
+    }
+
+    /// v0.2.112: with no test override set, `user_home_dir` IS the OS home
+    /// (`directories::UserDirs`), so a release build — and a test that never
+    /// took a guard — behave exactly as before the resolver existed.
+    #[test]
+    fn user_home_dir_is_the_os_home_when_no_override_is_set() {
+        with_env(crate::test_env::TEST_HOME_ENV, None, || {
+            assert_eq!(user_home_dir(), os_home());
+        });
+    }
+
+    /// v0.2.112: with the override set through the sanctioned guard, the
+    /// resolver answers the override — on every OS, which a faked `$HOME`
+    /// is not (Windows resolves home through the known-folder API).
+    /// Red against a resolver that goes straight to `directories::UserDirs`.
+    #[test]
+    fn user_home_dir_answers_the_test_override() {
+        let scratch = tempfile::tempdir().unwrap();
+        // ONE guard for both variables: `GLOBAL_ENV_MUTEX` is not reentrant.
+        crate::test_env::with_env_vars(
+            &[
+                (
+                    crate::test_env::TEST_HOME_ENV,
+                    Some(scratch.path().to_str().unwrap()),
+                ),
+                ("VCT_STATE_DIR", None),
+            ],
+            || {
+                assert_eq!(user_home_dir(), Some(scratch.path().to_path_buf()));
+                // And every home-derived path follows it.
+                assert_eq!(vct_root_dir(), scratch.path().join(".vct"));
+            },
+        );
+    }
+
+    /// A blank override means "not set" (same rule as `VCT_STATE_DIR`).
+    #[test]
+    fn user_home_dir_ignores_a_blank_override() {
+        with_env(crate::test_env::TEST_HOME_ENV, Some("   "), || {
+            assert_eq!(user_home_dir(), os_home());
         });
     }
 

@@ -302,6 +302,25 @@ pub fn claude_json_guard(dir: &Path) -> EnvGuard {
     env_guard(&[(CLAUDE_JSON_PATH_ENV, Some(value.as_str()))])
 }
 
+/// The env var `paths::user_home_dir` — the ONE Rust home lookup — answers
+/// first, when set and not blank: the directory a test or debug build
+/// treats as the user's home on every OS. See that function for why it
+/// exists (Windows resolves home through the known-folder API, which ignores
+/// a faked `$HOME`).
+pub const TEST_HOME_ENV: &str = "VCT_TEST_HOME";
+
+/// The test override for the home directory, when one is set: the
+/// non-blank value of [`TEST_HOME_ENV`]. Blank means "not set", the rule
+/// `VCT_STATE_DIR` follows.
+#[cfg(any(test, debug_assertions))]
+pub fn test_home_override() -> Option<PathBuf> {
+    std::env::var(TEST_HOME_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The `VCT_STATE_DIR` test-isolation floor, or why it is missing.
 ///
 /// The floor is the `[env] VCT_STATE_DIR` row of
