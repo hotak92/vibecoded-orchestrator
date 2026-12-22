@@ -8,18 +8,23 @@ after its orphan pass, both recorded as ``informational_record`` rows (a
 completed action — nothing is pending):
 
 * :func:`remove_vco_leftovers` — a file under a managed ``.claude/`` kind
-  (hooks, scripts, agents, skills) that is in NEITHER the bundle manifest NOR
-  this run's enumeration is removed **only** when its bytes equal a version
-  VCO itself shipped at a template path that no longer ships (deleted since,
-  or moved to ``templates/agents/_archive/``). The question "is this VCO's own
-  artefact?" is answered by :func:`vco_lib.shipped_artifact.match_shipped_history`
-  — the same core ``_file_action`` uses — so there is one answer. A match is
-  backed up to ``.claude/backups/bundle-adoptions/<ts>/`` and removed, and the
-  row names the file, its backup and the release that shipped it. No match →
-  the file is the user's: untouched and unreported. A path whose template
-  still exists in the tree (a gated-off gateway agent, a module-delivered
-  ``mao`` agent) is never a candidate — "not delivered this run" is a
-  decision, not a retirement. ``knowledge/**``, ``.claude/state``,
+  (hooks, scripts, agents, skills, specializations) that is in NEITHER the
+  bundle manifest NOR this run's enumeration is removed when its PATH is one
+  VCO shipped at a template path that no longer ships (deleted since, or
+  moved to ``templates/agents/_archive/``) — git history decides. When its
+  bytes equal a shipped version (:func:`vco_lib.shipped_artifact.match_shipped_history`,
+  the core ``_file_action`` uses too) the row names the release that shipped
+  it; when they match none but the text is recognisably an EDITED copy of one
+  (:func:`vco_lib.shipped_artifact.edited_copy_of_shipped`; the v0.2.83 B-F5
+  rule had dropped such copies from the manifest) it is removed all the same
+  (owner ruling 2026-12-22: a VCO file VCO retired leaves the project) and the
+  row says so. Every removal is backed up to
+  ``.claude/backups/bundle-adoptions/<ts>/`` first and the row names the
+  backup. A path VCO never shipped, and a file of the user's own at a name VCO
+  once used (``coder.md``), is the user's: untouched, unreported. A
+  path a live template still ships to (a gated-off gateway agent, an opt-in
+  pack member the project did not install) is never a candidate — "not
+  delivered this run" is a decision, not a retirement. ``knowledge/**``, ``.claude/state``,
   ``.claude/context`` and the ``*.disabled`` locations are never walked. A
   tarball install (no git history) cannot prove anything, so the pass is a
   no-op with one log line.
@@ -29,6 +34,13 @@ completed action — nothing is pending):
   launcher's toggle moved to ``.claude/{agents,skills}.disabled/`` is backed
   up (when edited) and removed there too — the disable choice does not make a
   VCO file the user's, and the walk above never descends into ``.disabled``.
+
+* :func:`retire_edited_orphan` — owner ruling 2026-12-22 ("those were
+  retired and should have been removed"): the orphan pass's case (c). A
+  manifest-tracked file of a managed kind that VCO stopped shipping, whose
+  copy was EDITED, is backed up and removed — no longer kept on disk as the
+  user's (the v0.2.83 B-F5 rule it replaces). A backup failure leaves the
+  file in place, warned. ``knowledge/**`` keeps its own branch.
 
 * :func:`retire_compose_copies` — owner Q3: project bundles no longer ship
   copies of the orchestrator's compose files (the hooks resolve the compose
@@ -63,6 +75,7 @@ __all__ = [
     "remove_vco_leftovers",
     "retire_compose_copies",
     "retire_disabled_orphan",
+    "retire_edited_orphan",
     "retire_generated_outputs",
     "run_leftover_policy",
 ]
@@ -206,6 +219,22 @@ def _retired_sources(root: Path, kind: str, dest_rel: str, history: set) -> list
     return out
 
 
+def _still_shipped(root: Path, kind: str, dest_rel: str) -> bool:
+    """Does a LIVE template still ship to ``dest_rel``: a non-``_archive/``
+    path of the kind's source dirs, or an opt-in pack member
+    (``templates/packs/<pack>/{agents,skills}/…``)? Such a file is never a
+    retirement — "not delivered this run" (a gated-off gateway agent, a pack
+    the project did not install) is a decision."""
+    tail = PurePosixPath(dest_rel).parts[2:]
+    for src_dir in _KIND_SOURCES[kind]:
+        if _ARCHIVE_MARK not in f"/{src_dir}/" and root.joinpath(src_dir, *tail).exists():
+            return True
+    packs = root / "templates" / "packs"
+    if kind in ("agents", "skills") and packs.is_dir():
+        return any(p.joinpath(kind, *tail).exists() for p in packs.iterdir() if p.is_dir())
+    return False
+
+
 def _md_render(root: Path, folder: Path, dest_rel: str) -> Optional[Callable[[bytes], bytes]]:
     """The render a shipped Markdown page went through, side-effect free (no
     findings sink), so a historical blob can be compared with its install."""
@@ -269,10 +298,12 @@ def remove_vco_leftovers(
     log: Callable[[str], None] = lambda _m: None,
 ) -> LeftoverOutcome:
     """Remove (with a backup) every managed-kind file outside the manifest
-    that is provably an artefact an earlier VCO release shipped and later
-    retired. See the module docstring for the rule and its limits."""
+    at a path an earlier VCO release shipped and a later one retired —
+    VCO's exact bytes or an edited copy alike (owner ruling 2026-12-22).
+    See the module docstring for the rule and its limits."""
     from vco_lib.hashing import sha256_file
-    from vco_lib.shipped_artifact import match_shipped_history, release_containing
+    from vco_lib.shipped_artifact import (
+        edited_copy_of_shipped, match_shipped_history, release_containing)
 
     outcome = LeftoverOutcome()
     folder = Path(folder)
@@ -299,10 +330,21 @@ def remove_vco_leftovers(
             continue
         match = match_shipped_history(root, sources, installed, all_refs=True, oldest=True,
                                       render=_md_render(root, folder, dest_rel))
-        if match is None:
-            continue  # the user's file — untouched, unreported
-        detail = (f"shipped by VCO {release_containing(root, match.commit)} "
-                  f"as `{match.template_rel}`, no longer shipped")
+        if match is not None:
+            detail = (f"shipped by VCO {release_containing(root, match.commit)} "
+                      f"as `{match.template_rel}`, no longer shipped")
+        elif _still_shipped(root, kind, dest_rel):
+            continue  # a live template still ships here: not a retirement
+        elif not edited_copy_of_shipped(
+                root, sources, (folder / dest_rel).read_bytes(),
+                render=_md_render(root, folder, dest_rel)):
+            continue  # the user's own file at a name VCO once used
+        else:
+            # Owner ruling 2026-12-22: an EDITED copy of a file VCO shipped
+            # and retired (an earlier case (c) kept it outside the manifest).
+            # It leaves the project, backed up first.
+            detail = (f"VCO shipped `{sources[0]}` and retired it; this copy "
+                      "was edited after VCO wrote it — backed up, then removed")
         if dry_run:
             outcome.removed.append((dest_rel, None, detail))
             continue
@@ -312,15 +354,59 @@ def remove_vco_leftovers(
             outcome.errors.append((dest_rel, f"{type(exc).__name__}: {exc}"))
             continue
         outcome.removed.append((dest_rel, backup_rel, detail))
-    if outcome.removed and not dry_run:
-        _emit(folder, "bundle_leftover_removed",
-              "Retired VCO files removed (backed up)", outcome.removed,
-              "An earlier VCO release shipped these files and a later one retired "
-              "them; they were outside the bundle manifest, so no update removed "
-              "them. Their bytes match what VCO shipped, so they were not yours. "
-              "Each was backed up before removal. Files that match nothing VCO "
-              "ever shipped are treated as yours and were not touched.")
     return outcome
+
+
+def retire_edited_orphan(
+    folder: Path,
+    prior_rel: str,
+    prior_entry: Optional[dict],
+    outcome: LeftoverOutcome,
+    *,
+    backup_ts: Callable[[], str],
+    dry_run: bool = False,
+    log: Callable[[str], None] = lambda _m: None,
+) -> bool:
+    """Case (c) of the orphan pass — owner ruling 2026-12-22: a VCO file that
+    VCO retired leaves the project even when its copy was EDITED (users do not
+    edit VCO's code files; VCO updates them, it does not keep them).
+
+    Applies to the managed ``.claude/`` kinds only (hooks, scripts, agents,
+    skills, specializations — :func:`vco_lib.bundle_kinds.bundle_op_kind`);
+    anything else (``knowledge/**`` at the root, other bundle files) and a
+    symlink return ``False`` untouched, and the caller keeps the v0.2.83 B-F5
+    rule for them (on disk, manifest entry retired). The edited bytes are
+    backed up under ``.claude/backups/bundle-adoptions/<ts>/`` FIRST, then the
+    file is removed and now-empty parents (a skill directory) pruned — the
+    ``_backup_and_remove`` contract :func:`retire_disabled_orphan` uses. A
+    backup or unlink failure leaves the file in place, records it in
+    ``outcome.errors`` (warned by :func:`run_leftover_policy`) and returns
+    ``False`` — never a removal without the backup. ``True``: removed (or,
+    in a dry run, would be), its ``(dest_rel, backup_rel | None, detail)``
+    row appended to ``outcome.removed`` and logged with the backup path.
+    """
+    from vco_lib.bundle_kinds import bundle_op_kind
+
+    if bundle_op_kind(prior_rel) is None:
+        return False
+    target = Path(folder) / prior_rel
+    if target.is_symlink() or not target.is_file():
+        return False
+    source = _posix(str((prior_entry or {}).get("source", "") or ""))
+    detail = ("retired VCO file you had edited"
+              + (f" (shipped as `{source}`)" if source else "")
+              + " — your edits backed up, then removed")
+    rel = _posix(prior_rel)
+    backup_rel = None
+    if not dry_run:
+        try:
+            backup_rel = _backup_and_remove(Path(folder), prior_rel, backup_ts(), backup=True)
+        except Exception as exc:  # noqa: BLE001 — reported; file left in place
+            outcome.errors.append((rel, f"{type(exc).__name__}: {exc}"))
+            return False
+    outcome.removed.append((rel, backup_rel, detail))
+    log(f"{rel}: {detail}" + (f"; backup: {backup_rel}" if backup_rel else ""))
+    return True
 
 
 def retire_disabled_orphan(
@@ -472,12 +558,17 @@ def run_leftover_policy(
     dry_run: bool,
     backup_ts: Callable[[], str],
     log: Callable[[str], None],
+    edited_orphans: Optional[LeftoverOutcome] = None,
 ) -> dict:
     """The bundle engine's single call: the three rules, their envelope keys
     (``compose_copies_removed`` / ``leftovers_removed`` /
     ``generated_outputs_removed``, present only when non-empty), one
     informational ``notes`` line each, a warning per file that could not be
-    removed. Returns ``{cid: removed-this-run}`` for the bundle reconcile (a
+    removed. ``edited_orphans`` carries the orphan pass's case (c) removals
+    (:func:`retire_edited_orphan`, owner ruling 2026-12-22): they get their
+    own ``edited_orphans_removed`` key + ``notes`` line and share the
+    ``bundle_leftover_removed`` ledger row with the leftover pass, so every
+    retired VCO file removed with a backup is named in one place. Returns ``{cid: removed-this-run}`` for the bundle reconcile (a
     record clears on the next update that removed nothing); the generated-
     output rule writes no ledger row — its ``notes`` line is the report, and
     a backed-up copy is named in the log. The leftover and generated-output
@@ -497,11 +588,13 @@ def run_leftover_policy(
         retire_generated_outputs(folder, backup_ts=backup_ts, dry_run=dry_run)
         if update_mode else LeftoverOutcome()
     )
+    edited = edited_orphans if edited_orphans is not None else LeftoverOutcome()
     for rel, _err in compose.errors:
         new_files[rel] = compose_prior[rel]  # still ours; the next run retries
     verb = "would be removed (dry run)" if dry_run else "removed"
     for outcome, key, label in (
         (compose, "compose_copies_removed", "compose-file copies"),
+        (edited, "edited_orphans_removed", "retired VCO file(s) you had edited"),
         (leftovers, "leftovers_removed", "retired VCO file(s)"),
         (generated, "generated_outputs_removed", "output(s) of retired VCO producers"),
     ):
@@ -515,7 +608,18 @@ def run_leftover_policy(
             log(f"{label} {verb}: {', '.join(result[key])}")
         for rel, err in outcome.errors:
             result["warnings"].append(f"could not remove {rel} ({err}); left in place")
+    retired_rows = edited.removed + leftovers.removed
+    if retired_rows and not dry_run:
+        _emit(folder, "bundle_leftover_removed",
+              "Retired VCO files removed (backed up)", retired_rows,
+              "An earlier VCO release shipped these files and a later one retired "
+              "them, so they leave the project (owner ruling 2026-12-22: VCO "
+              "updates its own files, it does not keep retired ones). A copy that "
+              "differs from what VCO shipped — edited, or a file of yours at a "
+              "path VCO once shipped — was removed too. Each was backed up before "
+              "removal; the row names the backup. Files at paths VCO never "
+              "shipped were not touched.")
     return {
         "bundle_compose_copies_removed": bool(compose.removed) and not dry_run,
-        "bundle_leftover_removed": bool(leftovers.removed) and not dry_run,
+        "bundle_leftover_removed": bool(retired_rows) and not dry_run,
     }

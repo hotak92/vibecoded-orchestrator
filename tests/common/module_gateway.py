@@ -40,7 +40,7 @@ from __future__ import annotations
 #: into `deepseek-researcher` (its cheap-bulk-research brief) and
 #: `qwen-flash-implementer` into `qwen-flash-sweeper` (its
 #: mechanical-edits brief). The set is now eight; the retired files are
-#: orphan-cleaned on the next bundle update (modified copies are kept).
+#: removed on the next bundle update (an edited copy after a backup).
 #:
 #: v0.2.102: the kimi-vendor block (Kimi K3 then; K3.1 Pro, `claude-gw/kimi/k3.1-pro[1m]`,
 #: since the owner ruling of 2026-11-10) adds an implementer and a reviewer.

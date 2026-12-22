@@ -3,8 +3,9 @@ when the orchestrator stops shipping a file the user has modified.
 
 Three audit cases per the design doc:
 
-1. User-modified file DELETED upstream → must PRESERVE on disk + emit
-   `bundle_user_modified_deletion_preserved` deferral entry.
+1. User-modified file DELETED upstream → backed up, then removed (owner
+   ruling 2026-12-22; v0.2.24 preserved it + emitted
+   `bundle_user_modified_deletion_preserved`, v0.2.83 B-F5 kept it on disk).
 2. Template references now-deleted file → no fix needed; just doesn't
    appear in `ops`. We verify by inspection (a no-op test).
 3. User-added file conflicts with new-shipped path → existing
@@ -56,8 +57,8 @@ class OrphanDetectionTests(unittest.TestCase):
     - Files in prior manifest that are NOT in the new ops AND match
       the prior shipped hash → SAFE-DELETE on disk + drop from manifest.
     - Files in prior manifest that are NOT in the new ops AND DIFFER
-      from the prior shipped hash → PRESERVE on disk + emit
-      `bundle_user_modified_deletion_preserved` deferral.
+      from the prior shipped hash → BACKED UP, then removed (owner ruling
+      2026-12-22); a failed backup keeps the file and warns.
     """
 
     def setUp(self):
@@ -128,20 +129,24 @@ class OrphanDetectionTests(unittest.TestCase):
         # No deferral entry — safe delete is silent.
         report = DeferralReport.read(self.proj)
         self.assertFalse(report.has_condition("bundle_user_modified_deletion_preserved"))
+        # An unchanged copy is VCO's bytes: removed WITHOUT a backup.
+        self.assertEqual(self._backups(), [])
+        self.assertNotIn("edited_orphans_removed", result)
 
-    def test_orphan_user_modified_is_retired_no_deferral(self):
-        """v0.2.83 PLAN-v0283 B-F5: when the orchestrator stops shipping
-        `foo.sh` AND the user edited their installed copy (hash differs from
-        prior shipped), the file is AUTO-KEPT (never deleted) and its manifest
-        entry is RETIRED — NO deferral. Pre-.83 this emitted
-        `bundle_user_modified_deletion_preserved`; the deferral was pure noise
-        (the file is never deleted anyway), so B-F5 replaces it with a silent
-        retire + an auto-resolutions.jsonl record."""
+    def _backups(self) -> list:
+        root = self.proj / ".claude" / "backups" / "bundle-adoptions"
+        return [p for p in root.rglob("*") if p.is_file()] if root.is_dir() else []
+
+    def test_orphan_user_modified_is_backed_up_and_removed(self):
+        """Owner ruling 2026-12-22 (replaces v0.2.83 B-F5's keep-on-disk):
+        when the orchestrator stops shipping `foo.sh` AND the user edited
+        their installed copy, the copy is BACKED UP under
+        `.claude/backups/bundle-adoptions/<ts>/` and then REMOVED — a VCO
+        file VCO retired leaves the project. Reported under `orphan-deleted`
+        and in the `bundle_leftover_removed` row with its backup path; no
+        `bundle_user_modified_deletion_preserved` deferral."""
         installed = self._foo_hook_path()
-        # User modifies their installed copy.
         installed.write_text("# USER CUSTOM CONTENT\n", encoding="utf-8")
-
-        # Upstream removes foo.sh / foo.ps1.
         self._delete_foo_from_orchestrator()
 
         result = project_init.install_project_bundle(
@@ -150,45 +155,73 @@ class OrphanDetectionTests(unittest.TestCase):
         ext = "ps1" if platform.system() == "Windows" else "sh"
         rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
 
-        # v0.2.83 B-F5: recorded as orphan-RETIRED, NOT orphan-preserved.
-        self.assertIn(rel, result["actions"]["orphan-retired"],
-                      f"expected {rel} in orphan-retired: {result['actions']}")
+        self.assertIn(rel, result["actions"]["orphan-deleted"], result["actions"])
+        self.assertNotIn(rel, result["actions"]["orphan-retired"])
         self.assertNotIn(rel, result["actions"]["orphan-preserved"])
-        # File still on disk WITH user content (NEVER deleted).
-        self.assertTrue(installed.exists(), "user-modified orphan must be kept on disk")
-        self.assertEqual(
-            installed.read_text(encoding="utf-8"), "# USER CUSTOM CONTENT\n",
-            "user content must be untouched",
-        )
-        # v0.2.83 B-F5: manifest entry is RETIRED (dropped) so a future run
-        # no longer re-detects the file as an orphan → the retire is one-shot.
+        self.assertFalse(installed.exists(), "an edited retired VCO file must leave")
+        backups = self._backups()
+        self.assertEqual([b.name for b in backups], [f"foo.{ext}"])
+        self.assertEqual(backups[0].read_text(encoding="utf-8"),
+                         "# USER CUSTOM CONTENT\n", "backup = the edited bytes")
         manifest = json.loads(
             (self.proj / ".claude" / ".vco-manifest.json").read_text(encoding="utf-8")
         )
-        self.assertNotIn(rel, manifest["files"],
-                         "manifest entry should be retired for user-modified orphan")
-        # v0.2.83 B-F5: NO deferral emitted.
+        self.assertNotIn(rel, manifest["files"])
+        self.assertEqual(result["edited_orphans_removed"], [f".claude/hooks/foo.{ext}"])
+        self.assertTrue(any("you had edited" in n for n in result.get("notes", [])))
         report = DeferralReport.read(self.proj)
-        self.assertFalse(
-            report.has_condition("bundle_user_modified_deletion_preserved"),
-            f"B-F5 must NOT emit the deletion-preserved deferral; entries: "
-            f"{[e.condition_id for e in report.entries]}",
+        self.assertFalse(report.has_condition("bundle_user_modified_deletion_preserved"))
+        row = next(e for e in report.entries if e.condition_id == "bundle_leftover_removed")
+        self.assertIn(f".claude/hooks/foo.{ext}", row.detected)
+        self.assertIn("backup: `.claude/backups/bundle-adoptions/", row.detected)
+
+    def test_orphan_user_modified_backup_failure_keeps_file_and_warns(self):
+        """A failed backup never deletes: the edited copy stays, the B-F5
+        rule applies to it (manifest entry retired, auto-resolution record)
+        and the run warns. The next update retries through the leftover
+        pass (path VCO shipped and retired)."""
+        from unittest import mock
+
+        installed = self._foo_hook_path()
+        installed.write_text("# USER CUSTOM CONTENT\n", encoding="utf-8")
+        self._delete_foo_from_orchestrator()
+
+        with mock.patch.object(project_init, "_backup_bytes_for_adoption",
+                               side_effect=OSError("disk full")):
+            result = project_init.install_project_bundle(
+                self.proj, orchestrator_root=self.orch, update_mode=True,
+            )
+        ext = "ps1" if platform.system() == "Windows" else "sh"
+        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+
+        self.assertTrue(installed.exists())
+        self.assertEqual(installed.read_text(encoding="utf-8"), "# USER CUSTOM CONTENT\n")
+        self.assertIn(rel, result["actions"]["orphan-retired"])
+        self.assertNotIn(rel, result["actions"]["orphan-deleted"])
+        self.assertTrue(any(f".claude/hooks/foo.{ext}" in w and "disk full" in w
+                            and "left in place" in w for w in result["warnings"]),
+                        result["warnings"])
+        self.assertNotIn("edited_orphans_removed", result)
+        rows = [json.loads(r) for r in (self.proj / ".claude" / "logs"
+                / "auto-resolutions.jsonl").read_text(encoding="utf-8").splitlines()
+                if r.strip()]
+        self.assertTrue(any(r["action"] == "retired_orphan_manifest_entry" for r in rows))
+
+    def test_orphan_user_modified_dry_run_reports_without_deleting(self):
+        installed = self._foo_hook_path()
+        installed.write_text("# USER CUSTOM CONTENT\n", encoding="utf-8")
+        self._delete_foo_from_orchestrator()
+
+        result = project_init.install_project_bundle(
+            self.proj, orchestrator_root=self.orch, update_mode=True, dry_run=True,
         )
-        # v0.2.83 B-F9: an auto-resolution record was written.
-        jsonl = self.proj / ".claude" / "logs" / "auto-resolutions.jsonl"
-        self.assertTrue(jsonl.exists(), "B-F9 auto-resolutions.jsonl must be written")
-        rows = [
-            r for r in jsonl.read_text(encoding="utf-8").splitlines() if r.strip()
-        ]
-        parsed = [json.loads(r) for r in rows]
-        self.assertTrue(
-            any(
-                p["condition_id"] == "bundle_user_modified_deletion_preserved"
-                and p["action"] == "retired_orphan_manifest_entry"
-                for p in parsed
-            ),
-            f"expected a retire auto-resolution row; got {parsed}",
-        )
+        ext = "ps1" if platform.system() == "Windows" else "sh"
+        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        self.assertIn(rel, result["actions"]["orphan-deleted"])
+        self.assertEqual(result["edited_orphans_removed"], [f".claude/hooks/foo.{ext}"])
+        self.assertTrue(installed.exists())
+        self.assertEqual(self._backups(), [])
+        self.assertFalse(DeferralReport.read(self.proj).has_condition("bundle_leftover_removed"))
 
     def test_orphan_whole_skill_dir_is_pruned_not_left_empty(self):
         """v0.2.92 delivery audit m1: when upstream deletes an ENTIRE skill
@@ -283,23 +316,15 @@ class OrphanDetectionTests(unittest.TestCase):
         report = DeferralReport.read(self.proj)
         self.assertFalse(report.has_condition("bundle_user_modified_deletion_preserved"))
 
-    def test_orphan_retire_is_one_shot_and_never_deferred(self):
-        """v0.2.83 PLAN-v0283 B-F5: the auto-keep+retire is one-shot and never
-        produces a deferral to clear. Pre-.83 the first update emitted
-        `bundle_user_modified_deletion_preserved` and a later update (after the
-        user deleted the file) cleared it via reconcile. Under B-F5 the FIRST
-        update already retires the manifest entry with NO deferral, so:
-          * the first update writes no deletion-preserved deferral, AND
-          * a second update sees no manifest entry → nothing to re-detect,
-            still no deferral (idempotent).
-        Also pins the pre-existing stale-entry self-clear: if a legacy
-        deletion-preserved entry is on disk, the retire run clears it."""
+    def test_orphan_removal_is_one_shot_and_never_deferred(self):
+        """The edited-orphan removal (owner ruling 2026-12-22) is one-shot and
+        never produces a deletion-preserved deferral: the first update removes
+        the file (backed up) and clears a legacy stale deletion-preserved
+        entry; a second update has nothing to re-detect."""
         installed = self._foo_hook_path()
         installed.write_text("# USER CUSTOM\n", encoding="utf-8")
         self._delete_foo_from_orchestrator()
 
-        # Seed a PRE-EXISTING stale deferral (as if written by a pre-.83 run)
-        # so we can pin the reconciler self-clear on the retire path.
         _seed = DeferralReport.read(self.proj)
         from vco_lib.deferral_report import DeferralEntry
         _seed.add_entry(DeferralEntry(
@@ -312,28 +337,27 @@ class OrphanDetectionTests(unittest.TestCase):
         ))
         _seed.write(self.proj)
 
-        # First update: retires the manifest entry, clears the stale deferral,
-        # emits NO new deletion-preserved deferral.
         project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         self.assertFalse(
             DeferralReport.read(self.proj)
             .has_condition("bundle_user_modified_deletion_preserved"),
-            "retire run must clear any pre-existing deletion-preserved deferral "
-            "and emit none",
+            "the removal run must clear any pre-existing deletion-preserved "
+            "deferral and emit none",
         )
-        self.assertTrue(installed.exists(), "the file must stay on disk")
+        self.assertFalse(installed.exists())
+        self.assertEqual(len(self._backups()), 1)
 
-        # Second update: manifest no longer tracks the file → idempotent no-op,
-        # still no deferral.
-        project_init.install_project_bundle(
+        result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         self.assertFalse(
             DeferralReport.read(self.proj)
             .has_condition("bundle_user_modified_deletion_preserved"),
         )
+        self.assertNotIn("edited_orphans_removed", result)
+        self.assertEqual(len(self._backups()), 1)
 
 
 # ---------------------------------------------------------------------------
