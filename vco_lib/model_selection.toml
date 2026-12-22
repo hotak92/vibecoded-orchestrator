@@ -20,6 +20,11 @@
 # GLM-5.3-Flash notes name the agent that carries that role (reach_via is
 # unchanged: it already names those agents, and it stays a plain
 # " / "-separated list of shipped agent names).
+# v0.2.112 (owner 2026-12-22): the grid keeps only the NEWEST model of each
+# line — Opus 5.6 and Sonnet 5.6 replace the 5.5 rows, re-scored from the
+# 2026-12-22 model-card research (vendor announcement + system card, the
+# independent index's v5.1 per-effort figures, CursorBench 4.1). Haiku 5.5
+# and Fable 5.2 are still the newest of their lines and stay.
 # Scores are copied EXACTLY and are pinned by
 # tests/test_model_selection_grid.py — edit both together.
 #
@@ -73,14 +78,22 @@ column_legend = "Columns: Code = agentic multi-file implementation · Debug = de
 general_notes = [
   "No benchmark measures code review for these versions; that column leans on user comparison reports.",
   "Re-check a row when that model's minor version changes — scores are tied to the exact versions above.",
+  "Index figures in the notes come from different versions of the independent index (a v5.1 rescale separates the Opus 5.6 / Sonnet 5.6 figures from the older ones) — do not compare them across notes.",
 ]
 
+# Opus 5.6 (v0.2.112, owner 2026-12-22; `claude-opus-5-6`, 1M context)
+# replaces the Opus 5.5 row. Code, Debug, Tools, Vision and Cost are measured
+# at medium effort (FrontierCode 2.0 56.0% vs 5.5's 31.4%; Terminal-Bench 4.1
+# 73.0% at max; independent index 59 at ≈$1.62/task, ≈4.6 min). `*` marks
+# the cells carried from Opus 5.5 (Review, Plan, Bulk, Instr, LongCtx, Docs):
+# no benchmark covers them yet, and ProgramBench (vendor) shows a long-context
+# regression (78.6% vs 5.5's 91.2%). No dagger: medium-effort data exists.
 [[row]]
 id = "opus"
-model = "Opus 5.5"
+model = "Opus 5.6"
 reach_via = "model: opus"
 providers = ["anthropic"]
-scores = ["10", "10", "9", "9", "5", "10", "8", "10", "9", "10", "4"]
+scores = ["10", "10", "9*", "9*", "5*", "10", "8*", "10*", "9*", "10", "4"]
 
 # v0.2.106 (owner 2026-11-10): Claude Code 2.1.321 makes the `fable` alias
 # Claude Fable 5.2 (`claude-fable-5-2`, 1M context); the row is re-scored from
@@ -170,12 +183,17 @@ providers = ["qwen"]
 # The row `id` stays the model line's key (notes and tests reference it).
 scores = ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"]
 
+# Sonnet 5.6 (v0.2.112, owner 2026-12-22; `claude-sonnet-5-6`, 1M context)
+# replaces the Sonnet 5.5 row. Measured at medium effort (FrontierCode 2.0
+# 46.6% vs 5.5's 15.0%; independent index 49 vs 45; ≈$0.74/task, ≈3.5 min);
+# `*` marks Review / Instr / LongCtx, carried from Sonnet 5.5. Its default
+# effort is medium where 5.5's was high. No dagger: medium-effort data exists.
 [[row]]
 id = "sonnet"
-model = "Sonnet 5.5"
+model = "Sonnet 5.6"
 reach_via = "model: sonnet"
 providers = ["anthropic"]
-scores = ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"]
+scores = ["8", "7", "5*", "6", "7", "7", "7*", "7*", "8", "9", "7"]
 
 # Qwen4-Max (v0.2.110): the shipped qwen implementers pin the production id
 # qwen4-max; the vendor retired the preview id on 2026-11-25 (v0.2.108 pinned
@@ -234,20 +252,20 @@ scores = ["4", "4", "3*", "3", "8", "5", "6*", "7", "4*", "6", "9"]
 # so the Flash guidance never renders for a table that lacks the Flash row.
 [[note]]
 models = ["opus"]
-text = "**Opus 5.5** leads at medium on almost every axis and costs less per task than Fable 5.2 at medium (≈$2.45 vs ≈$3.80 on the same independent index); as a fix-round implementer it converges reliably, but its first-pass lanes still need an independent review."
+text = "**Opus 5.6** — at medium the strongest model on the board (independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per task at max) and far more concise than Opus 5.5. Two regressions to watch: long context (it ran out of context on 52% of one long-context coding benchmark) and document-style deliverables. Its first-pass lanes still need an independent review."
+
+[[note]]
+models = ["opus", "fable"]
+all_of = true
+text = "At medium, **Opus 5.6** outscores **Fable 5.2** on the independent index (59 vs 54 on its v5.1 rescale — a vendor chart, not re-read on the index's own Fable page)."
 
 [[note]]
 models = ["fable"]
-text = "**Fable 5.2** — effort decides both the score and the bill: at medium it scores above Opus 5.5 at high for about the same cost per task (independent index: 56.4 at ≈$3.80/task); at high ≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× the output tokens). Keep final reviews at high, not max. Its own work still needs an independent review; a Fable delta review after each fix wave has kept finding issues that every per-lane review missed."
+text = "**Fable 5.2** — effort decides both the score and the bill: at medium ≈$3.80/task; at high ≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× the output tokens). Keep final reviews at high, not max. Its own work still needs an independent review; a Fable delta review after each fix wave has kept finding issues that every per-lane review missed."
 
 [[note]]
 models = ["sonnet"]
-text = "**Sonnet 5.5** is the most effort-sensitive model: near Opus at max, but well behind it on coding at medium. Not a default choice."
-
-[[note]]
-models = ["sonnet", "glm-5.3", "deepseek-v4.1-flash"]
-all_of = true
-text = "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 Flash on coding (measured on the 1017 build; no medium-effort 1214 data exists yet)."
+text = "**Sonnet 5.6** — at medium it codes close to where the previous Opus did at medium (independent index 49 vs 45; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can carry a default implementer lane. Its default effort dropped to medium (5.5 defaulted to high), so numbers quoted against 5.5 are effort-mismatched unless the effort is set. One regression: terminal work, a hair below 5.5."
 
 [[note]]
 models = ["haiku"]
@@ -264,7 +282,7 @@ text = "**DeepSeek V4.1 Flash 1214** — the cheapest lane per task and the defa
 
 [[note]]
 models = ["glm-5.4"]
-text = "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, 1M context, about a third fewer plan credits than GLM-5.3) and the model the GLM lanes pin. In sustained use it is a strong verifier (it reproduces what it reports, with its own simulations) and competent on bounded implementation, a step below Opus 5.5, but verbose: it says and reasons more than the task needs, which costs tokens and reading time — ask for terse output in the brief. Name the project's hard rules (no network, no private names in tests) in every brief: it has slipped on both. It still has no published benchmarks or per-token API price; Vision stays an assumption (vendor-stated image input). GLM-5.3 stays routable by name as the measured reference."
+text = "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, 1M context, about a third fewer plan credits than GLM-5.3) and the model the GLM lanes pin. In sustained use it is a strong verifier (it reproduces what it reports, with its own simulations) and competent on bounded implementation, a step below Opus (measured against 5.5), but verbose: it says and reasons more than the task needs, which costs tokens and reading time — ask for terse output in the brief. Name the project's hard rules (no network, no private names in tests) in every brief: it has slipped on both. It still has no published benchmarks or per-token API price; Vision stays an assumption (vendor-stated image input). GLM-5.3 stays routable by name as the measured reference."
 
 [[note]]
 models = ["glm-5.3"]
@@ -276,7 +294,7 @@ text = "**GLM-5.3 as implementer** — strong on bounded lanes whose brief names
 
 [[note]]
 models = ["kimi-k3.1-pro"]
-text = "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude model in this set: close to Opus 5.5 on review (its findings are real and come with a mechanism), coding and debugging, and it follows detailed briefs well. Two practical limits: it is slow per token (about a third of Opus's output speed), so a long lane takes long in wall time, and when an attempt fails it can keep retrying the same thing until prompted. Give it bounded lanes or audits and put \"after two identical failures, stop and report\" in the brief. Its efforts are low / high / max (`medium` maps to high, thinking cannot be switched off), and the 1M window needs a higher Kimi Code plan (the Plus plan caps it at 256K)."
+text = "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude model in this set: close to Opus (measured against 5.5) on review (its findings are real and come with a mechanism), coding and debugging, and it follows detailed briefs well. Two practical limits: it is slow per token (about a third of Opus's output speed), so a long lane takes long in wall time, and when an attempt fails it can keep retrying the same thing until prompted. Give it bounded lanes or audits and put \"after two identical failures, stop and report\" in the brief. Its efforts are low / high / max (`medium` maps to high, thinking cannot be switched off), and the 1M window needs a higher Kimi Code plan (the Plus plan caps it at 256K)."
 
 [[note]]
 models = ["glm-5.3-flash"]

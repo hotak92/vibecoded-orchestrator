@@ -37,12 +37,17 @@ from vco_lib import materialize, model_selection
 #: carried from GLM-5.3), Qwen4-Max replaces the retired preview id (Cost
 #: 5 -> 6), Kimi K3.1 Pro loses its dagger; v0.2.111, owner 2026-12-15: Kimi K3.1 Pro,
 #: GLM-5.4 and Qwen4-Max re-scored from three lane surveys blended with the
-#: owner's sustained use — see the comments above those rows), transcribed verbatim: row id -> the 11
+#: owner's sustained use — see the comments above those rows; v0.2.112,
+#: owner 2026-12-22: Opus 5.6 / Sonnet 5.6 REPLACE the 5.5 rows — only the
+#: newest model of a line is kept — re-scored from the 2026-12-22 model-card
+#: research), transcribed verbatim: row id -> the 11
 #: column scores, in the source's row ORDER.
 #: Columns: Code, Debug, Review, Plan, Bulk, Tools, Instr, LongCtx, Docs,
 #: Vision, Cost.
 EXPECTED_SCORES = {
-    "opus": ["10", "10", "9", "9", "5", "10", "8", "10", "9", "10", "4"],
+    # v0.2.112: measured Code/Debug/Tools/Vision/Cost at medium; `*` = the
+    # cells carried from Opus 5.5 (Review, Plan, Bulk, Instr, LongCtx, Docs).
+    "opus": ["10", "10", "9*", "9*", "5*", "10", "8*", "10*", "9*", "10", "4"],
     "fable": ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"],
     # v0.2.110: the GLM lanes' new pin; no benchmark yet, so every cell is
     # GLM-5.3's as an assumption, Vision 7* (vendor-stated image input).
@@ -55,7 +60,9 @@ EXPECTED_SCORES = {
     # 2026-12-19: 1214 replaces 1017; scores are the research lane's proposal
     # from DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, all public results max.
     "deepseek-v4.1-flash": ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
-    "sonnet": ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"],
+    # v0.2.112: measured at medium except Review / Instr / LongCtx, carried
+    # from Sonnet 5.5.
+    "sonnet": ["8", "7", "5*", "6", "7", "7", "7*", "7*", "8", "9", "7"],
     # v0.2.110: the production Qwen4-Max id (the preview id is retired);
     # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
     # re-measure) — see the comment above the row in model_selection.toml.
@@ -84,27 +91,32 @@ EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
 #: does (v0.2.103 final review L-3).
 EXPECTED_NOTES = [
     ('opus',
-     "**Opus 5.5** leads at medium on almost every axis and costs less "
-     "per task than Fable 5.2 at medium (≈$2.45 vs ≈$3.80 on the same "
-     "independent index); as a fix-round implementer it converges "
-     "reliably, but its first-pass lanes still need an independent "
-     "review."),
+     "**Opus 5.6** — at medium the strongest model on the board "
+     "(independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per "
+     "task at max) and far more concise than Opus 5.5. Two regressions to "
+     "watch: long context (it ran out of context on 52% of one long-context "
+     "coding benchmark) and document-style deliverables. Its first-pass "
+     "lanes still need an independent review."),
+    (('opus', 'fable'),
+     "At medium, **Opus 5.6** outscores **Fable 5.2** on the independent "
+     "index (59 vs 54 on its v5.1 rescale — a vendor chart, not re-read on "
+     "the index's own Fable page)."),
     ('fable',
      "**Fable 5.2** — effort decides both the score and the bill: at "
-     "medium it scores above Opus 5.5 at high for about the same cost "
-     "per task (independent index: 56.4 at ≈$3.80/task); at high "
+     "medium ≈$3.80/task; at high "
      "≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× "
      "the output tokens). Keep final reviews at high, not max. Its own "
      "work still needs an independent review; a Fable delta review after"
      " each fix wave has kept finding issues that every per-lane review "
      "missed."),
     ('sonnet',
-     "**Sonnet 5.5** is the most effort-sensitive model: near Opus at "
-     "max, but well behind it on coding at medium. Not a default choice."),
-    (('sonnet', 'glm-5.3', 'deepseek-v4.1-flash'),
-     "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 "
-     "Flash on coding (measured on the 1017 build; no medium-effort 1214 "
-     "data exists yet)."),
+     "**Sonnet 5.6** — at medium it codes close to where the previous "
+     "Opus did at medium (independent index 49 vs 45; CursorBench 51.1% vs "
+     "50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can "
+     "carry a default implementer lane. Its default effort dropped to "
+     "medium (5.5 defaulted to high), so numbers quoted against 5.5 are "
+     "effort-mismatched unless the effort is set. One regression: terminal "
+     "work, a hair below 5.5."),
     ('haiku',
      "**Haiku 5.5** — the fastest and cheapest Claude (≈165 tok/s, "
      "≈$0.05 per task at medium) with a 1M window: good for bulk, "
@@ -135,7 +147,8 @@ EXPECTED_NOTES = [
      " 1M context, about a third fewer plan credits than GLM-5.3) and "
      "the model the GLM lanes pin. In sustained use it is a strong "
      "verifier (it reproduces what it reports, with its own simulations)"
-     " and competent on bounded implementation, a step below Opus 5.5, "
+     " and competent on bounded implementation, a step below Opus "
+     "(measured against 5.5), "
      "but verbose: it says and reasons more than the task needs, which "
      "costs tokens and reading time — ask for terse output in the brief."
      " Name the project's hard rules (no network, no private names in "
@@ -160,7 +173,8 @@ EXPECTED_NOTES = [
      "family."),
     ('kimi-k3.1-pro',
      "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude "
-     "model in this set: close to Opus 5.5 on review (its findings are "
+     "model in this set: close to Opus (measured against 5.5) on review "
+     "(its findings are "
      "real and come with a mechanism), coding and debugging, and it "
      "follows detailed briefs well. Two practical limits: it is slow per"
      " token (about a third of Opus's output speed), so a long lane "
@@ -202,9 +216,12 @@ EXPECTED_GENERAL_NOTES = [
     "on user comparison reports.",
     "Re-check a row when that model's minor version changes — scores are tied "
     "to the exact versions above.",
+    "Index figures in the notes come from different versions of the independent "
+    "index (a v5.1 rescale separates the Opus 5.6 / Sonnet 5.6 figures from the "
+    "older ones) — do not compare them across notes.",
 ]
 
-CLAUDE_ROWS = ("Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5")
+CLAUDE_ROWS = ("Opus 5.6", "Fable 5.2", "Sonnet 5.6", "Haiku 5.5")
 
 
 def _rows_rendered(markdown: str) -> set[str]:
@@ -218,9 +235,10 @@ class TestProviderFilter:
         md = model_selection.render_grid(providers=frozenset({"anthropic"}))
         assert _rows_rendered(md) == set(CLAUDE_ROWS)
         # The Claude notes render; every VENDOR note (and row) stays out.
-        # (The Sonnet note NAMES GLM/DeepSeek in prose, so the row/note
-        # fragments below are the discriminators, not bare model names.)
-        assert "leads at medium on almost every axis" in md
+        # (The notes NAME vendor models in prose, so the row/note fragments
+        # below are the discriminators, not bare model names.)
+        assert "strongest model on the board" in md          # Opus 5.6 note
+        assert "59 vs 54 on its v5.1 rescale" in md          # Opus/Fable comparison
         assert "fastest and cheapest Claude" in md   # Haiku 5.5 note
         assert "| Haiku 5.5 (`model: haiku`) | 4 | 4 | 3* |" in md
         assert "Haiku 4.5" not in md
@@ -356,20 +374,40 @@ class TestGridData:
         vendor-neutral Sonnet/Haiku notes but never a sentence comparing
         them with rows it does not show; the full grid renders both."""
         claude_only = model_selection.render_grid(providers=frozenset({"anthropic"}))
-        assert "Sonnet 5.5** is the most effort-sensitive" in claude_only
+        assert "Sonnet 5.6** — at medium it codes close to" in claude_only
         assert "fastest and cheapest Claude" in claude_only
         for absent in ("GLM-5.3", "DeepSeek", "flash-tier vendor lanes"):
             assert absent not in claude_only, absent
         # z.ai only: GLM rows render, DeepSeek does not -> still no comparison
         zai_only = model_selection.render_grid(
             providers=frozenset({"anthropic", "zai"}))
-        assert "also trails GLM-5.3" not in zai_only
         assert "flash-tier vendor lanes" not in zai_only
         every = frozenset(p for row in model_selection.load_grid().rows
                           for p in row.providers)
         full = model_selection.render_grid(providers=every)
-        assert "also trails GLM-5.3 and DeepSeek V4.1 Flash on coding (measured on the 1017 build" in full
         assert "sits below the flash-tier vendor lanes" in full
+        # v0.2.112: no 5.6-vs-vendor comparison exists yet (day-one coverage),
+        # so the retired "Sonnet 5.5 also trails GLM-5.3 and DeepSeek" sentence
+        # must not survive in any grid.
+        for md in (claude_only, zai_only, full):
+            assert "also trails" not in md
+
+    def test_only_the_newest_model_of_each_line_is_kept(self):
+        """v0.2.112 (owner 2026-12-22): the 5.6 rows REPLACE the Opus 5.5 /
+        Sonnet 5.5 rows; Haiku 5.5 and Fable 5.2 are still the newest of
+        their lines and stay."""
+        grid = model_selection.load_grid()
+        models = [row.model for row in grid.rows]
+        claude = [m for m in models if m in CLAUDE_ROWS]
+        assert claude == list(CLAUDE_ROWS)
+        assert {"Opus 5.6", "Sonnet 5.6", "Haiku 5.5", "Fable 5.2"} <= set(models)
+        for retired in ("Opus 5.5", "Sonnet 5.5"):
+            assert retired not in models
+        # ... and neither is still offered as a row in ANY rendered grid.
+        for providers in (frozenset({"anthropic"}),
+                          frozenset({"anthropic", "zai", "qwen", "kimi"})):
+            md = model_selection.render_grid(providers=providers)
+            assert "| Opus 5.5 (" not in md and "| Sonnet 5.5 (" not in md
 
     def test_all_of_must_be_a_boolean(self, tmp_path):
         src = model_selection.GRID_PATH.read_text(encoding="utf-8")
