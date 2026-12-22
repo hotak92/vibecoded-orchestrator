@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CID_BACKUP_KEPT",
@@ -333,7 +334,7 @@ class ContainerEngine:
     def _rt(self, args: Sequence[str], timeout: float = 180.0
             ) -> "Optional[subprocess.CompletedProcess[str]]":
         try:
-            return self.run([self.runtime, *args], capture_output=True, text=True, timeout=timeout)
+            return self.run([self.runtime, *args], capture_output=True, **_text_kwargs(), timeout=timeout)
         except (OSError, subprocess.SubprocessError):
             return None
 

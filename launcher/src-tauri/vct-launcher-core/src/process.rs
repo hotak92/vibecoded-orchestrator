@@ -79,12 +79,61 @@ impl CommandExt for tokio::process::Command {
     }
 }
 
+/// What the OS says about a pid — the platform-neutral shape of the probe
+/// behind [`pid_is_alive`], so the DECISION is one function tested on every
+/// OS and each platform only translates its own API into it.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessState {
+    /// Exists and is running.
+    Running,
+    /// Exists as an object, but the process has TERMINATED. Windows only:
+    /// a process object outlives its process for as long as any handle to it
+    /// is open (the parent's undisposed `Child`, a `sysinfo` snapshot, any
+    /// other process), and `OpenProcess` keeps succeeding on its pid
+    /// meanwhile. It is not running and it will never run again.
+    Exited,
+    /// No such process.
+    Gone,
+    /// The OS would not say (an error that is neither "gone" nor "running").
+    Unknown,
+}
+
+/// [`pid_is_alive`]'s decision over a probe answer: running, or unknown, is
+/// "alive"; gone, and EXITED, is "dead".
+///
+/// `Unknown` stays "alive" on purpose — the pre-existing conservative rule
+/// ("the worst case is we keep a stale file for one extra restart").
+/// `Exited` is dead (v0.2.112). The Windows branch used to answer "alive"
+/// for it, because `OpenProcess` succeeding was its only test; so an exited
+/// process whose object was still held — the usual shape right after a
+/// parent has waited a child without dropping the handle, or while any
+/// `sysinfo` snapshot is alive — kept its pid "alive" for every caller: a
+/// dead hub's lockfile was never reclaimed, a terminated server was waited
+/// for until the caller's deadline, a killed process tree read as still up.
+pub(crate) fn alive_from_state(state: ProcessState) -> bool {
+    matches!(state, ProcessState::Running | ProcessState::Unknown)
+}
+
+/// [`pid_is_alive`] over an injected probe — the unit-testable form (the
+/// decision is exercised with probe answers no host can be made to give on
+/// demand, on every OS).
+pub(crate) fn pid_is_alive_with(probe: impl FnOnce(u32) -> ProcessState, pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    alive_from_state(probe(pid))
+}
+
 /// Check whether a given PID is still alive.
 ///
 /// Cross-OS: `kill(pid, 0)` on POSIX (signal 0 means "validate the
 /// target without sending a signal"; ESRCH = dead, success = alive),
-/// `OpenProcess` on Windows (returns NULL when the PID doesn't
-/// exist). Returns `false` on any error (assume dead — the worst case
+/// `OpenProcess` + `GetExitCodeProcess` on Windows: NULL from
+/// `OpenProcess` is dead, and so is a process whose exit code is no longer
+/// `STILL_ACTIVE` — an EXITED process keeps its pid and answers
+/// `OpenProcess` while any handle to it is open (see [`ProcessState::Exited`]).
+/// Returns `false` on any error (assume dead — the worst case
 /// is we keep a stale file for one extra restart).
 ///
 /// Defense in depth: rejects sentinel pids (0, > i32::MAX) before
@@ -94,10 +143,12 @@ impl CommandExt for tokio::process::Command {
 /// a negative pid_t. None of those are the per-process liveness check
 /// callers actually want — so refuse early.
 pub fn pid_is_alive(pid: u32) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
+    pid_is_alive_with(process_state, pid)
+}
 
+/// The platform probe behind [`pid_is_alive`]. Takes a pid the sentinel
+/// guard already accepted.
+fn process_state(pid: u32) -> ProcessState {
     #[cfg(unix)]
     {
         // libc::kill(pid, 0) returns 0 if the process exists. -1 with
@@ -111,39 +162,57 @@ pub fn pid_is_alive(pid: u32) -> bool {
         // or `__error()` (macOS) directly.
         //
         // Safety: kill(pid, 0) is async-signal-safe per POSIX. We
-        // call it before reading errno so the errno value belongs
-        // to this call. The pid guard above ensures the cast to
-        // pid_t is always positive on 32-bit-pid_t systems.
+        // call it before reading errno so the errno value belongs to
+        // this call. The pid guard in `pid_is_alive_with` ensures the
+        // cast to pid_t is always positive on 32-bit-pid_t systems.
         unsafe {
             if libc::kill(pid as libc::pid_t, 0) == 0 {
-                return true;
+                return ProcessState::Running;
             }
         }
         let raw = std::io::Error::last_os_error().raw_os_error();
-        raw != Some(libc::ESRCH)
+        if raw == Some(libc::ESRCH) {
+            ProcessState::Gone
+        } else {
+            ProcessState::Unknown
+        }
     }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        // SAFETY: OpenProcess is a thin FFI call. On failure we get
-        // NULL; on success we close the returned handle immediately.
+        // `STILL_ACTIVE` is the exit code a RUNNING process reports.
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: thin FFI calls. `OpenProcess` gives NULL on failure (no
+        // such pid, or no access — both "gone" to us, as before). On success
+        // the handle is closed on every path.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
-                false
-            } else {
-                CloseHandle(handle);
-                true
+                return ProcessState::Gone;
             }
+            let mut code: u32 = 0;
+            // `GetExitCodeProcess` failing is not evidence of anything: the
+            // process exists, so answer Unknown (conservative "alive").
+            let state = if GetExitCodeProcess(handle, &mut code) != 0 {
+                if code == STILL_ACTIVE {
+                    ProcessState::Running
+                } else {
+                    ProcessState::Exited
+                }
+            } else {
+                ProcessState::Unknown
+            };
+            CloseHandle(handle);
+            state
         }
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
-        true
+        ProcessState::Unknown
     }
 }
 
@@ -542,6 +611,67 @@ pub fn terminate_verified(pid: u32, start_token: &str, grace: std::time::Duratio
     gone() || !same()
 }
 
+/// A process held open by ONE handle (Windows).
+///
+/// While the handle is open the pid cannot be given to another process, so
+/// an identity read after [`PinnedProcess::open`], the wait and the
+/// termination are all about the same process. `pid_is_alive` re-opens the
+/// pid by number and cannot promise that.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct PinnedProcess {
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+impl PinnedProcess {
+    /// Open `pid` for the wait, the identity query and the termination.
+    pub fn open(pid: u32) -> std::io::Result<Self> {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+        // SAFETY: a thin FFI call; a non-null handle is owned from here on.
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self {
+                handle: std::os::windows::io::OwnedHandle::from_raw_handle(handle),
+            })
+        }
+    }
+
+    /// Has the process exited?
+    pub fn has_exited(&self) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is open for as long as `self`.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    /// `TerminateProcess`. A process that has exited meanwhile is a success.
+    pub fn terminate(&self, exit_code: u32) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        // SAFETY: the handle is open for as long as `self`.
+        if unsafe { TerminateProcess(self.handle.as_raw_handle(), exit_code) } != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if self.has_exited() {
+            return Ok(());
+        }
+        Err(e)
+    }
+}
+
 /// Why [`output_bounded`] produced no [`std::process::Output`].
 #[derive(Debug)]
 pub enum BoundedError {
@@ -693,8 +823,12 @@ pub fn output_bounded(
     };
     // The pipes reach EOF once every holder exits. A detached grandchild that
     // inherited them would keep them open past the child's own exit, so the
-    // wait for EOF is itself bounded; what was read by then is kept.
-    let grace = std::time::Duration::from_secs(2);
+    // wait for EOF is itself bounded; what was read by then is kept. At
+    // most two graces past the outcome (one per pipe, waited for in turn):
+    // that overhead is a term of the native lifecycle timeouts
+    // (`native_lifecycle_timing::PIPE_DRAIN_MS`, which IS this grace), pinned
+    // by the test with a grandchild that keeps both pipes open.
+    let grace = crate::services::native_lifecycle_timing::PIPE_DRAIN_GRACE;
     for _ in 0..2 {
         if done_rx.recv_timeout(grace).is_err() {
             break;
@@ -732,7 +866,9 @@ pub fn output_bounded(
 }
 
 /// Kill `child` — on POSIX its whole process group ([`output_bounded`] made
-/// it a group leader) — and reap it.
+/// it a group leader) — and reap it. The reap (`wait`) has no deadline of
+/// its own: it is the one unbounded wait in a run, carried as a term in the
+/// native lifecycle timeouts (`native_lifecycle_timing::KILL_REAP_MS`).
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
@@ -1091,12 +1227,61 @@ mod tests {
             .expect("spawn cmd /c exit");
         let pid = child.id();
         let _ = child.wait();
+        // Close OUR handle before asking (v0.2.112). On Windows a process
+        // object outlives the process for as long as one handle to it is
+        // open: with `child` still alive here the pid kept answering
+        // `OpenProcess`, and the test failed on every Windows machine. A
+        // caller that has dropped its `Child` — what production does once
+        // it stops owning the process — sees the pid disappear; the
+        // handle-still-open case is pinned separately below
+        // (`an_exited_process_held_by_an_open_handle_is_dead`).
+        drop(child);
         // Small sleep to let the kernel reap zombie + free the PID
         // slot on Linux. 50ms is enough in practice; the test is
         // tolerant if not (we'd false-positive "alive" rarely, but
         // CI doesn't see PID-recycle pressure on a 50ms scale).
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!pid_is_alive(pid), "pid {} should be dead", pid);
+    }
+
+    /// v0.2.112: the decision over each probe answer, on every OS. The
+    /// `Exited` row is the Windows field bug: an exited process whose object
+    /// is still held (open `Child` handle, `sysinfo` snapshot) used to read
+    /// "alive". Mutation check: make `alive_from_state` count `Exited` as
+    /// alive and this fails.
+    #[test]
+    fn an_exited_process_whose_object_is_still_held_is_dead() {
+        assert!(!pid_is_alive_with(|_| ProcessState::Exited, 4242));
+        assert!(pid_is_alive_with(|_| ProcessState::Running, 4242));
+        assert!(!pid_is_alive_with(|_| ProcessState::Gone, 4242));
+        // Unknown stays conservative: never delete a lockfile on a guess.
+        assert!(pid_is_alive_with(|_| ProcessState::Unknown, 4242));
+        // The sentinel guard runs BEFORE the probe.
+        assert!(!pid_is_alive_with(|_| panic!("probe must not run"), 0));
+        assert!(!pid_is_alive_with(
+            |_| panic!("probe must not run"),
+            u32::MAX
+        ));
+        // And the real probe, on this OS: our own pid is running.
+        assert_eq!(process_state(std::process::id()), ProcessState::Running);
+    }
+
+    /// The same field bug on a REAL process (Windows only): the child has
+    /// exited and been waited, but `child` — our handle — is still open.
+    #[cfg(windows)]
+    #[test]
+    fn an_exited_process_held_by_an_open_handle_is_dead() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .expect("spawn cmd /c exit");
+        let pid = child.id();
+        let status = child.wait().expect("wait");
+        assert!(
+            !pid_is_alive(pid),
+            "pid {} exited with {status} but reads alive",
+            pid
+        );
     }
 
     // ─── kill_descendants (v0.2.96 L-7) ──────────────────────────────────
@@ -1329,6 +1514,71 @@ mod bounded_tests {
         )
         .expect("ran");
         assert_eq!(out.stdout.len(), 2_000_000);
+    }
+
+    /// The runner's REAL overhead past a run's limit, with a detached
+    /// grandchild holding the pipes — the lifecycle timeouts count exactly
+    /// this (`native_lifecycle_timing::PIPE_DRAIN_MS`: two graces at most,
+    /// one per pipe). A `setsid` perl puts each holder in another session,
+    /// where the runner's group kill cannot reach it.
+    #[cfg(unix)]
+    #[test]
+    fn a_grandchild_holding_the_pipes_costs_at_most_two_drain_graces() {
+        use crate::services::native_lifecycle_timing::{PIPE_DRAIN_GRACE, PIPE_DRAIN_MS};
+        let pipe_drain = Duration::from_millis(PIPE_DRAIN_MS);
+        const OTHER_SESSION: &str = "perl -e 'use POSIX qw(setsid); setsid(); ";
+        let limit = Duration::from_millis(200);
+        let slack = Duration::from_secs(3);
+
+        // Both pipes held past the deadline: one full grace is waited, and
+        // the call returns as soon as it runs out — not one grace per pipe.
+        let started = Instant::now();
+        let err = output_bounded(
+            &mut sh(&format!(
+                "{OTHER_SESSION}exec(\"sleep\", \"8\")' & sleep 30"
+            )),
+            None,
+            limit,
+        )
+        .expect_err("must time out");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, BoundedError::TimedOut { .. }), "{err:?}");
+        assert!(
+            elapsed >= limit + PIPE_DRAIN_GRACE,
+            "a pipe still held must cost its full grace: {elapsed:?}"
+        );
+        assert!(
+            elapsed < limit + PIPE_DRAIN_GRACE + slack,
+            "both pipes are waited for together: {elapsed:?}"
+        );
+
+        // stdout released 1 s after the spawn (well past the limit), stderr
+        // still held: the second wait starts when the first pipe closes and
+        // runs its own full grace — more than one grace past the limit in
+        // all, up to two: the figure the timeouts count.
+        let released = Duration::from_secs(1);
+        assert!(released > limit);
+        let started = Instant::now();
+        let err = output_bounded(
+            &mut sh(&format!(
+                "{OTHER_SESSION}exec(\"sleep\", \"1\")' >&1 2>/dev/null & \
+                 {OTHER_SESSION}exec(\"sleep\", \"8\")' >/dev/null & \
+                 sleep 30"
+            )),
+            None,
+            limit,
+        )
+        .expect_err("must time out");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, BoundedError::TimedOut { .. }), "{err:?}");
+        assert!(
+            elapsed >= released + PIPE_DRAIN_GRACE,
+            "the second pipe's grace starts when the first closes: {elapsed:?}"
+        );
+        assert!(
+            elapsed < limit + pipe_drain + slack,
+            "two graces at most: {elapsed:?}"
+        );
     }
 
     #[test]

@@ -82,8 +82,28 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Iterator, Optional
+
+
+class _NoReverseLookupServer(ThreadingHTTPServer):
+    """An HTTP server whose bind does no reverse-DNS lookup.
+
+    ``HTTPServer.server_bind`` calls ``socket.getfqdn(host)``, a
+    ``gethostbyaddr`` on the bind address. On the macOS CI runner that
+    lookup blocks about 30 s in every process but the first (a stack sample
+    of a "hanging" fake showed the main thread in ``socket.gethostbyaddr``
+    inside ``TCPServer.__init__``), longer than any test waits for the fake
+    to come up: 28 hub tests failed there although the server itself was
+    fine. Nothing here reads ``server_name``; it is the bind address.
+    """
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
 
 
 @dataclass
@@ -358,7 +378,7 @@ def fake_llama_server(models: tuple[FakeModel, ...] = DEFAULT_MODELS, *,
 
         api_key = read_key()
     fake = FakeLlamaServer(models={m.served_as: m for m in models}, api_key=api_key)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler_for(fake))
+    server = _NoReverseLookupServer(("127.0.0.1", 0), _handler_for(fake))
     server.daemon_threads = True
     fake.url = f"http://127.0.0.1:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -398,7 +418,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             fh.write(str(os.getpid()))
     fake = FakeLlamaServer(models={m.served_as: m for m in DEFAULT_MODELS}, exit_route=True,
                            api_key=api_key)
-    server = ThreadingHTTPServer((args.host, args.port), _handler_for(fake))
+    server = _NoReverseLookupServer((args.host, args.port), _handler_for(fake))
     server.daemon_threads = True
     fake.url = f"http://{args.host}:{args.port}"
     server.serve_forever()

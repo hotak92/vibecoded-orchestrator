@@ -63,6 +63,7 @@ from vco_lib.atomic import exclusive_file_lock
 from vco_lib.install_companions import detached_child_env
 from vco_lib.paths import vct_root_dir
 from vco_lib.windowless_spawn import no_window_popen_kwargs
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = ["VCT_CONTAINER_ENGINE_AUTOSTART", "APP_STATE_ENGINE_AUTOSTART",
            "DEFAULT_ENGINE_AUTOSTART", "autostart_enabled", "pref_enabled",
@@ -94,6 +95,17 @@ APP_STATE_ENGINE_AUTOSTART = "engine.autostart"
 
 #: Shipped default: ON (the owner ruling this whole module implements).
 DEFAULT_ENGINE_AUTOSTART = True
+
+#: Docker Desktop installed for the CURRENT user (Windows): the installer's
+#: per-user default folder is ``%LOCALAPPDATA%\Programs\DockerDesktop``, the
+#: CLI in its ``resources\bin``. Relative to ``%LOCALAPPDATA%``: the starter
+#: joins the first under it and looks for ``Docker Desktop.exe`` there, and
+#: ``vco_lib/tool_search_dirs.toml`` (``[dirs].windows``) carries the same
+#: location joined with ``\`` for the ``docker`` CLI lookup — the table is
+#: data and cannot read these, so it must match them
+#: (pinned by tests/test_container_engine_start.py).
+DOCKER_DESKTOP_PER_USER_DIR = "Programs\\DockerDesktop"
+DOCKER_DESKTOP_CLI_DIR = "resources\\bin"
 
 _FALSY = {"0", "false", "no", "off"}
 
@@ -226,7 +238,7 @@ def try_start_docker_daemon(
         try:
             result = _run(
                 ["open", "-a", "Docker"],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, **_text_kwargs(), timeout=15,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
             return False, f"`open -a Docker` failed: {e}"
@@ -245,6 +257,11 @@ def try_start_docker_daemon(
         localappdata = (_env.get("LOCALAPPDATA") or "").strip()
         if localappdata:
             candidates.append(Path(localappdata) / "Docker" / "Docker Desktop.exe")
+            # The per-user install (the current installer's default for a
+            # non-admin account) — AFTER the two above: a machine install and
+            # the legacy location keep precedence.
+            candidates.append(Path(localappdata) / DOCKER_DESKTOP_PER_USER_DIR
+                              / "Docker Desktop.exe")
         exe = next((c for c in candidates if c.is_file()), None)
         if exe is None:
             return False, (

@@ -54,6 +54,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "DEFAULT_HOST",
@@ -915,7 +916,7 @@ def _default_registrar(orchestrator_root: Path) -> bool:
     try:
         proc = subprocess.run(
             [str(binary), "--register-default-mcps", str(orchestrator_root)],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, **_text_kwargs(), timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         _LOG.warning("service_endpoints: MCP registration refresh failed: %s", exc)

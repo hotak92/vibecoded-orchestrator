@@ -99,6 +99,7 @@ from vco_lib.codegraph_row_classify import (
     root_holds_entries,
     source_is_owned,
 )
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: One reconciliation per project per day.
 INTERVAL_SECONDS = 24 * 3600
@@ -223,7 +224,7 @@ def analyzer_file_snapshot(
     argv = [python, analyzer, root, "--list-files"]
     if index_dot_claude is not None:
         argv.append("--index-dot-claude" if index_dot_claude else "--no-index-dot-claude")
-    proc = run(argv, capture_output=True, text=True, timeout=timeout)
+    proc = run(argv, capture_output=True, **_text_kwargs(), timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(
             f"analyzer --list-files exited {proc.returncode}: "

@@ -1313,9 +1313,20 @@ def frontmatter_model(path: Path) -> Optional[str]:
     return None
 
 
+#: ``kind`` of a :func:`check_agent_model_ids` entry.
+AGENT_ID_UNKNOWN = "unknown_id"
+AGENT_ID_SUPERSEDED = "superseded"
+
+
 def check_agent_model_ids(dirs: Iterable[Path]) -> list[dict[str, Any]]:
     """Every ``*.md`` definition in ``dirs`` whose ``model:`` names a gateway
-    id the registry does not know, with the closest valid ids.
+    id the registry does not know, with the closest valid ids
+    (``kind`` :data:`AGENT_ID_UNKNOWN`) — or a known id the picker's
+    latest-only filter withholds because a newer member of its family
+    exists, with that newest id as the suggestion (``kind``
+    :data:`AGENT_ID_SUPERSEDED`, 2026-12-22: a user-level agent pinned to a
+    superseded model went unnoticed for weeks; it still routes, so this is
+    a nudge, not a failure).
 
     Only ``claude-gw/``-namespaced ids are checked: a first-party id or an
     alias (``opus``) is the client's to validate. The check is the router's
@@ -1329,6 +1340,9 @@ def check_agent_model_ids(dirs: Iterable[Path]) -> list[dict[str, Any]]:
     from vco_lib.gateway_package import ensure_importable
 
     ensure_importable()  # may run under the system interpreter (install)
+    from model_router.catalog import (  # pyright: ignore[reportMissingImports]
+        superseding_model_id,
+    )
     from model_router.routing import (  # pyright: ignore[reportMissingImports]
         validate_model_id,
     )
@@ -1349,8 +1363,21 @@ def check_agent_model_ids(dirs: Iterable[Path]) -> list[dict[str, Any]]:
                 problems.append({
                     "path": str(path),
                     "model": model,
+                    "kind": AGENT_ID_UNKNOWN,
                     "reason": reason,
                     "suggestions": list(suggestions),
+                })
+                continue
+            newer = superseding_model_id(model)
+            if newer is not None:
+                problems.append({
+                    "path": str(path),
+                    "model": model,
+                    "kind": AGENT_ID_SUPERSEDED,
+                    "reason": (f"{model!r} still routes, but the picker shows "
+                               f"{newer!r} instead: a newer model of the same "
+                               "family"),
+                    "suggestions": [newer],
                 })
     return problems
 
@@ -1377,8 +1404,10 @@ def status_payload(
     "folders"?}``. Reads only. ``vendor_keys`` is :func:`vendor_keys_payload`.
 
     ``agent_id_problems`` lists definitions (the projects' and the user's)
-    naming a gateway model id the router does not know — ``None`` when the
-    gateway package is not importable (no registry to check against).
+    naming a gateway model id the router does not know, or pinning one a
+    newer model of its family supersedes (each entry's ``kind``) — ``None``
+    when the gateway package is not importable (no registry to check
+    against).
 
     ``folders`` (any number; ONE interpreter start answers for all of them —
     the machine signal is per-machine, only the per-project row varies, so
@@ -1510,8 +1539,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     s.add_argument("--json", action="store_true",
                    help="Print one JSON object on stdout.")
     c = sub.add_parser("check-agent-ids", help="List agent definitions whose "
-                       "gateway model id the router does not know. Exit 3 "
-                       "when any does.")
+                       "gateway model id the router does not know, or that "
+                       "pin a model superseded by a newer one of its family. "
+                       "Exit 3 when any does.")
     c.add_argument("--folder", default=None, metavar="DIR",
                    help="Project whose .claude/agents is checked too.")
     c.add_argument("--json", action="store_true")
@@ -1524,10 +1554,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.json:
             print(json.dumps({"agent_id_problems": problems}, sort_keys=True))
         for pr in problems:
+            out = sys.stderr if args.json else sys.stdout
+            if pr.get("kind") == AGENT_ID_SUPERSEDED:
+                print(f"[vct] {pr['path']}: model {pr['model']!r} is superseded "
+                      f"— the newest of its family is {pr['suggestions'][0]!r}",
+                      file=out)
+                continue
             hint = (" — did you mean " + " or ".join(pr["suggestions"]) + "?"
                     if pr["suggestions"] else "")
             print(f"[vct] {pr['path']}: model {pr['model']!r} is not a gateway "
-                  f"id{hint}", file=sys.stderr if args.json else sys.stdout)
+                  f"id{hint}", file=out)
         return 3 if problems else 0
     # Raw strings, not Paths: the payload must echo the caller's exact
     # folder strings back as keys (N-3).

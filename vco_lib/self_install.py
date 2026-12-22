@@ -42,6 +42,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 
 # --------------------------------------------------------------------------
@@ -270,7 +271,7 @@ def run_root_bundle_install(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            **_text_kwargs(),
             env=_env,
         )
 

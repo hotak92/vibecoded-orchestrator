@@ -173,7 +173,7 @@ pub fn bundled_versions() -> Vec<(String, String)> {
 // pre-existing caller (installer_engine, the tests below) keeps compiling
 // against these re-exports.
 pub use vct_launcher_core::services::container_build::{
-    build_inputs, container_build, variant_build_arg,
+    build_inputs, build_variant, container_build_reporting,
 };
 
 /// Make `install_dir` (`~/.vct/modules/<id>/`) mirror the module
@@ -327,11 +327,13 @@ pub fn refresh_installed_bundled_manifests() {
 /// `installer_engine::run_install_inner` and `refetch_artifact`: build the
 /// variant image from the checkout, then materialise `install_dir`.
 /// Returns the image tag that was built (the `container_pull` paths return
-/// the pulled tag the same way).
+/// the pulled tag the same way). `on_progress` receives the build's
+/// progress messages (see `container_build_reporting`).
 pub async fn build_and_materialize(
     manifest: &ModuleManifest,
     install_dir: &Path,
     gpu_mode: GpuMode,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<String, String> {
     let entry = bundled_entry(&manifest.id).ok_or_else(|| {
         format!(
@@ -359,7 +361,9 @@ pub async fn build_and_materialize(
             )
         })?;
     let runtime = crate::installer_engine::detect_container_runtime().await?;
-    container_build(&runtime, &image_ref, variant_build_arg(gpu_mode), &inputs).await?;
+    let gpu = vct_launcher_core::services::cuda_build::ask(&root);
+    let variant = build_variant(Some(gpu_mode), gpu).await?;
+    container_build_reporting(&runtime, &image_ref, &variant, &inputs, on_progress).await?;
     materialize_install_dir(&root.join(entry.dir), install_dir, &manifest.id)?;
     Ok(tag)
 }
@@ -369,7 +373,9 @@ mod tests {
     use super::*;
     // Test-only consumers of the moved build machinery (the lib target
     // re-exports only the names the crate itself uses).
-    use vct_launcher_core::services::container_build::{build_argv, BuildInputs};
+    use vct_launcher_core::services::container_build::{
+        build_argv, variant_build_arg, BuildInputs, BuildVariant,
+    };
 
     const MANIFEST: &str = r#"{
         "manifest_version": 1,
@@ -496,13 +502,32 @@ mod tests {
             context_dir: PathBuf::from("/ctx"),
             dockerfile: PathBuf::from("/ctx/claude_mcp_servers/rl_reranker/Dockerfile"),
         };
-        let argv = build_argv("localhost/vco-rl-reranker:0.3.0-cuda", "cuda", &inputs);
+        let cpu = BuildVariant {
+            variant: "cpu",
+            cuda_build: None,
+        };
+        let argv = build_argv("img:1-cpu", &cpu, &inputs);
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("CUDA_BUILD") || a == "--label"),
+            "{argv:?}"
+        );
+        let cuda = BuildVariant {
+            variant: "cuda",
+            cuda_build: Some("cu128".into()),
+        };
+        let argv = build_argv("localhost/vco-rl-reranker:0.3.0-cuda", &cuda, &inputs);
         assert_eq!(
             argv,
             vec![
                 "build",
                 "--build-arg",
                 "VARIANT=cuda",
+                "--build-arg",
+                "CUDA_BUILD=cu128",
+                "--label",
+                "com.vibecodedtools.cuda_build=cu128",
                 "--file",
                 "/ctx/claude_mcp_servers/rl_reranker/Dockerfile",
                 "--tag",

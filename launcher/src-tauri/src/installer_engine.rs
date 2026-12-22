@@ -405,10 +405,25 @@ async fn run_install_inner(
                 total_steps,
                 "Building image",
             );
+            // The build reports where it is (step n/m, minutes so far), so
+            // a long first build is visibly moving instead of a static
+            // "Building image" for a quarter of an hour.
+            let report = |message: &str| {
+                emit_progress(
+                    app,
+                    project_id,
+                    &manifest.id,
+                    InstallStage::Building,
+                    step_index,
+                    total_steps,
+                    message,
+                );
+            };
             crate::commands::bundled_modules::build_and_materialize(
                 manifest,
                 &install_dir,
                 gpu_mode,
+                &report,
             )
             .await?;
         }
@@ -2614,10 +2629,13 @@ async fn refetch_artifact(
             return Ok(Some(actual_tag));
         }
         InstallMethod::ContainerBuild => {
+            // The upgrade path has no GUI progress channel (see the
+            // fallback note above); the build still logs each step.
             let built_tag = crate::commands::bundled_modules::build_and_materialize(
                 manifest,
                 install_dir,
                 gpu_mode,
+                &|_| {},
             )
             .await?;
             return Ok(Some(built_tag));

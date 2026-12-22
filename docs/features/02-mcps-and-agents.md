@@ -276,7 +276,7 @@ The KG summary node of a long document in `documents/` (summary, links to relate
 Context-efficient file operations: `check`, `summary`, `find`, `section`. Avoids reading large files in full. Global script also available at `~/.claude/scripts/smart_file_ops.py`.
 
 ### `generate-kg-summary.py`
-Generates LLM summaries (Claude Haiku) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
+Generates LLM summaries (the summary backend ladder: Claude Sonnet at medium effort through the `claude` CLI, then GLM-5.3-Flash, then DeepSeek V4.1 Flash, then the local model) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
 
 ### `bash_security.py`
 Security scan backend for `pre-tool-use.sh`: SSRF guards, shell injection pattern matching.

@@ -2992,11 +2992,12 @@ pub async fn uninstall_module_v2(
             // Target ~/.claude.json — same surface the install path
             // would register against. Soft-fail: a dead MCP entry is
             // recoverable; a stuck DB row is not.
-            if let Some(home) = directories::UserDirs::new() {
-                let target = home.home_dir().join(".claude.json");
-                if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
-                    tracing::error!("[uninstall] deregister_mcp({}) failed: {}", mcp.mcp_name, e);
-                }
+            // The ONE resolver for that file (`user_claude_json`): it also
+            // follows the test home (`paths::user_home_dir`), so a deregistration always
+            // leaves the file the registration wrote.
+            let target = crate::mcp_registration::user_claude_json();
+            if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
+                tracing::error!("[uninstall] deregister_mcp({}) failed: {}", mcp.mcp_name, e);
             }
         }
     }
@@ -3156,15 +3157,16 @@ async fn uninstall_global_module(
             .as_ref()
             .and_then(|m| m.mcp_registration.as_ref())
         {
-            if let Some(home) = directories::UserDirs::new() {
-                let target = home.home_dir().join(".claude.json");
-                if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
-                    tracing::error!(
-                        "[uninstall] global deregister_mcp({}) failed: {}",
-                        mcp.mcp_name,
-                        e
-                    );
-                }
+            // The ONE resolver for that file (`user_claude_json`): it also
+            // follows the test home (`paths::user_home_dir`), so a deregistration always
+            // leaves the file the registration wrote.
+            let target = crate::mcp_registration::user_claude_json();
+            if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
+                tracing::error!(
+                    "[uninstall] global deregister_mcp({}) failed: {}",
+                    mcp.mcp_name,
+                    e
+                );
             }
         }
     }

@@ -16,6 +16,7 @@ use crate::secrets::{self, SecretScope};
 // pair — see `UpdateStatus::remote_check`.
 use vct_launcher_core::check_state::CheckState;
 use vct_launcher_core::process::pid_is_alive;
+use vct_launcher_core::services::hub_identity::{hub_identity, remove_lockfile_naming, HubIdentity};
 // `.silent()` for the test modules' process fixtures (they `use super::*`);
 // the module body's own spawns import it where they build a command.
 #[cfg(test)]
@@ -740,8 +741,7 @@ pub async fn detect_existing_services() -> Result<ServicesStatus, String> {
 /// Get the default install path for the orchestrator.
 #[command]
 pub fn get_default_install_path() -> String {
-    let home = directories::UserDirs::new()
-        .map(|d| d.home_dir().to_path_buf())
+    let home = vct_launcher_core::paths::user_home_dir()
         .unwrap_or_else(|| PathBuf::from("."));
 
     home.join("vibecoded-orchestrator")
@@ -3428,12 +3428,19 @@ async fn run_install_orchestrator_lightweight(
 ///
 /// Contract (per plan §"`update_orchestrator` extensions"):
 ///   - Read `<vct_root_dir()>/hub.pid`. If absent → no hub → Ok(false).
+///   - If the pid is a live process that is not the hub (its executable,
+///     `services::hub_identity`): stale lockfile, removed → Ok(false).
 ///   - If pid alive: invoke `vct-hub --stop` and poll the pid for up
-///     to 10 s waiting for it to die (the `--stop` CLI itself blocks
-///     up to 10 s but we don't trust the subprocess to honour that
-///     deadline; we re-poll defensively).
-///   - If the polite stop fails: emit a warning, force-kill the pid
-///     (SIGKILL on POSIX, TerminateProcess on Windows), clean up the
+///     to 10 s waiting for it to die. The `--stop` CLI itself blocks up to
+///     `native_lifecycle_timing::HUB_STOP_TIMEOUT` (it waits for an
+///     in-flight native local model server action and the hub's final child
+///     stop on every OS; since v0.2.112 the Windows CLI sends the hub's
+///     shutdown request and terminates only a hub that outlives that wait)
+///     and runs here with no timeout of its own; the poll afterwards covers
+///     a hub that outlived it.
+///   - If the polite stop fails: emit a warning, check again that the pid is
+///     the hub, force-kill it (SIGKILL on POSIX, TerminateProcess on
+///     Windows; `force_stop_hub`), clean up the
 ///     stale hub.pid manually. Hard-fail if even the kill fails — we
 ///     refuse to git pull when the binary is provably locked.
 ///   - Returns `Ok(true)` on successful stop, `Ok(false)` if no hub
@@ -3520,7 +3527,19 @@ fn stop_lockfile_hub_for_update(_install_path: &Path) -> Result<bool, String> {
             "[vct] run_orchestrator_update: hub.pid claims pid {} but it's dead; removing stale lockfile",
             pid
         );
-        let _ = std::fs::remove_file(&pid_file);
+        let _ = remove_lockfile_naming(&pid_file, pid);
+        return Ok(false);
+    }
+
+    if let HubIdentity::NotHub(exe) = hub_identity(pid) {
+        // The hub died without releasing its lockfile and its pid was
+        // reused: no hub is running, and that process is not ours to stop.
+        tracing::warn!(
+            "[vct] run_orchestrator_update: hub.pid claims pid {} but that is {}, not vct-hub; removing stale lockfile",
+            pid,
+            exe.display()
+        );
+        let _ = remove_lockfile_naming(&pid_file, pid);
         return Ok(false);
     }
 
@@ -3569,18 +3588,19 @@ fn stop_lockfile_hub_for_update(_install_path: &Path) -> Result<bool, String> {
         false
     };
 
-    // Poll up to 10 s for the pid to die. The `--stop` CLI itself
-    // already polls up to 10 s before returning, so by this point the
-    // hub almost certainly is dead — but defensively re-check.
+    // Poll up to 10 s for the pid to die. `--stop` has already waited out
+    // its own bound (`native_lifecycle_timing::HUB_STOP_TIMEOUT`) by the
+    // time it returns, so this only covers a hub that outlived it; the
+    // force-kill below therefore follows the hub's whole contract.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         if !pid_is_alive(pid) {
             // Process is gone. Lockfile MAY still exist (the
             // graceful-shutdown path normally removes it; if it
             // didn't, do it now).
-            let _ = std::fs::remove_file(&pid_file);
+            let _ = remove_lockfile_naming(&pid_file, pid);
             tracing::info!(
-                "[vct] run_orchestrator_update: vct-hub pid {} stopped gracefully",
+                "[vct] run_orchestrator_update: vct-hub pid {} stopped",
                 pid
             );
             return Ok(true);
@@ -3597,64 +3617,15 @@ fn stop_lockfile_hub_for_update(_install_path: &Path) -> Result<bool, String> {
         pid, polite_attempted
     );
 
-    #[cfg(unix)]
-    {
-        // SIGKILL. Safe even if the process is in the middle of
-        // exiting (no-op then). i32 cast guarded by pid_is_alive.
-        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        if rc != 0 {
-            let e = std::io::Error::last_os_error();
-            // ESRCH = process already gone between the alive check and
-            // the kill — that's actually the success path.
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                return Err(format!(
-                    "could not SIGKILL vct-hub pid {}: {} — refusing to proceed with git pull while the hub is alive",
-                    pid, e
-                ));
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
-        };
-        // SAFETY: thin FFI calls. We close every handle we open.
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle.is_null() {
-                // Could be "already dead" (preferred) or "access
-                // denied". Re-check via pid_is_alive to disambiguate.
-                if pid_is_alive(pid) {
-                    return Err(format!(
-                        "OpenProcess(pid={}, TERMINATE) returned NULL and pid still alive: {} — refusing to proceed with git pull",
-                        pid,
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                // else: dead, fall through to lockfile cleanup
-            } else {
-                let ok = TerminateProcess(handle, 1) != 0;
-                let kill_err = if !ok {
-                    Some(std::io::Error::last_os_error())
-                } else {
-                    None
-                };
-                CloseHandle(handle);
-                if let Some(e) = kill_err {
-                    return Err(format!(
-                        "TerminateProcess(pid={}): {} — refusing to proceed with git pull while the hub is alive",
-                        pid, e
-                    ));
-                }
-            }
-        }
+    if !force_stop_hub(pid)? {
+        // The pid changed hands while the hub was stopping: the hub is gone.
+        let _ = remove_lockfile_naming(&pid_file, pid);
+        return Ok(true);
     }
 
     // Force-killed: clean up the lockfile manually (the hub's normal
     // graceful-shutdown path didn't get to run).
-    let _ = std::fs::remove_file(&pid_file);
+    let _ = remove_lockfile_naming(&pid_file, pid);
 
     // Re-confirm the pid is actually gone before declaring success.
     // Short grace window for the kernel to reap.
@@ -3675,6 +3646,62 @@ fn stop_lockfile_hub_for_update(_install_path: &Path) -> Result<bool, String> {
         "vct-hub pid {} is still alive after SIGKILL/TerminateProcess; refusing to proceed with git pull (would lock vct-hub.exe on Windows)",
         pid
     ))
+}
+
+/// Force-kill the hub running as `pid` — only while its executable is still
+/// the hub's (`hub_identity`). `Ok(true)`: killed (or already gone);
+/// `Ok(false)`: the pid is another program now, left alone; `Err`: the update
+/// must not go on, and nothing was killed or the kill failed.
+fn force_stop_hub(pid: u32) -> Result<bool, String> {
+    // Windows: opened BEFORE the identity is read, so the pid cannot be
+    // reused between that and the termination.
+    #[cfg(windows)]
+    let process = vct_launcher_core::process::PinnedProcess::open(pid);
+
+    match hub_identity(pid) {
+        HubIdentity::Hub => {}
+        HubIdentity::NotHub(exe) => {
+            tracing::warn!(
+                "[vct] run_orchestrator_update: pid {} is {}, not vct-hub; leaving it alone",
+                pid,
+                exe.display()
+            );
+            return Ok(false);
+        }
+        HubIdentity::Unreadable if !pid_is_alive(pid) => return Ok(true),
+        HubIdentity::Unreadable => {
+            return Err(format!(
+                "cannot read which program pid {} (named by hub.pid) is, so it was not killed — \
+                 refusing to proceed with git pull. If it is not vct-hub, delete {} and retry",
+                pid,
+                vct_launcher_core::paths::vct_root_dir().join("hub.pid").display()
+            ))
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        // SIGKILL. The i32 cast is guarded by pid_is_alive.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        if rc != 0 {
+            let e = std::io::Error::last_os_error();
+            // ESRCH = it exited since the identity check: the success path.
+            if e.raw_os_error() != Some(libc::ESRCH) {
+                return Err(format!(
+                    "could not SIGKILL vct-hub pid {}: {} — refusing to proceed with git pull while the hub is alive",
+                    pid, e
+                ));
+            }
+        }
+    }
+    #[cfg(windows)]
+    process.and_then(|p| p.terminate(1)).map_err(|e| {
+        format!(
+            "could not terminate vct-hub pid {}: {} — refusing to proceed with git pull while the hub is alive",
+            pid, e
+        )
+    })?;
+    Ok(true)
 }
 
 /// v0.2.21 Step 12 (B1 fix): rename the running `vct-hub.exe` BEFORE
@@ -8883,6 +8910,17 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn default_install_path_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            get_default_install_path(),
+            sd.path().join("vibecoded-orchestrator").to_string_lossy()
+        );
+    }
 
     #[test]
     fn detect_probe_urls_follow_the_machine_chain() {
@@ -14164,6 +14202,90 @@ MemAvailable:   23456789 kB
                     "stale 2-line hub.pid for dead pid should be cleaned up"
                 );
             });
+        }
+
+        /// A child of this test under a chosen executable name; killed and
+        /// reaped when dropped.
+        struct Named {
+            child: std::process::Child,
+            _dir: tempfile::TempDir,
+        }
+        impl Drop for Named {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        const PROBE_ENV: &str = "VCT_FORCE_STOP_PROBE_SLEEP";
+
+        /// Not a test of its own: the body of [`spawn_named`]'s child.
+        #[test]
+        fn force_stop_probe_child() {
+            if std::env::var_os(PROBE_ENV).is_some() {
+                std::thread::sleep(std::time::Duration::from_secs(120));
+            }
+        }
+
+        fn spawn_named(name: &str) -> Named {
+            let exe = std::env::current_exe().unwrap();
+            let dir = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+            let path = dir.path().join(if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            });
+            if std::fs::hard_link(&exe, &path).is_err() {
+                std::fs::copy(&exe, &path).unwrap();
+            }
+            let child = std::process::Command::new(&path)
+                .silent()
+                .args([
+                    "--exact",
+                    "commands::installer::tests::hub_stop_tests::force_stop_probe_child",
+                ])
+                .env(PROBE_ENV, "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            Named { child, _dir: dir }
+        }
+
+        /// LEAVE ALONE: hub.pid names a live process that is not the hub.
+        /// The update goes on (Ok(false)), the lockfile is cleared, the
+        /// process is untouched — by the stop and by the forced stop alone.
+        #[test]
+        fn a_live_process_that_is_not_the_hub_is_never_killed() {
+            with_vct_state_dir(|root| {
+                let mut other = spawn_named("editor");
+                let pid_file = root.join("hub.pid");
+                std::fs::write(&pid_file, format!("{}\n0.2.112\n", other.child.id())).unwrap();
+
+                assert_eq!(stop_lockfile_hub_for_update(root), Ok(false));
+                assert!(!pid_file.exists(), "a stale lockfile is cleared");
+                assert_eq!(force_stop_hub(other.child.id()), Ok(false));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                assert!(
+                    other.child.try_wait().unwrap().is_none(),
+                    "a process that is not the hub was killed"
+                );
+            });
+        }
+
+        /// ACT: the forced stop ends a process whose executable is the hub's.
+        #[test]
+        fn the_forced_stop_kills_a_live_hub() {
+            let mut hub = spawn_named("vct-hub");
+            assert_eq!(force_stop_hub(hub.child.id()), Ok(true));
+            for _ in 0..100 {
+                if hub.child.try_wait().unwrap().is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("the hub outlived the forced stop");
         }
 
         #[test]

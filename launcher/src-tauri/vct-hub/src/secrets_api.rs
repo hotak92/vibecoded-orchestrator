@@ -440,6 +440,7 @@ mod tests {
     /// Spawn a tokio HTTP server hosting just this module's router.
     /// Mirrors the `spawn_modules_api_hub` pattern in `modules_api::tests`.
     async fn spawn_secrets_api_hub() -> (String, LauncherDbHandle) {
+        crate::test_support::require_test_home("secrets_api::tests::spawn_secrets_api_hub");
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
         let app: axum::Router =
@@ -500,6 +501,9 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_rejects_empty_secrets_list_with_400() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, _h) = spawn_secrets_api_hub().await;
         let resp = reqwest::Client::new()
             .post(format!("{}/secrets/migrate", base))
@@ -519,6 +523,9 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_rejects_malformed_body_with_400() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, _h) = spawn_secrets_api_hub().await;
         // Caller sent a string where an object is expected — axum's
         // JsonRejection should map to our `invalid_body` envelope.

@@ -376,8 +376,9 @@ class UnknownCarriesForwardTests(_Env):
 
 class RetiredDefinitionTests(_Env):
     """F-W1-18: a definition the release stops shipping leaves installed
-    projects on a decisive update (unmodified → deleted, edited → kept and
-    no longer managed), and is carried forward on an undecidable one."""
+    projects on a decisive update (unmodified → deleted, edited → backed up
+    and deleted, owner ruling 2026-12-22), and is carried forward on an
+    undecidable one."""
 
     RETIRED = "glm-flash-reviewer.md"
 
@@ -401,13 +402,18 @@ class RetiredDefinitionTests(_Env):
         self.assertFalse(self.dst.exists())
         self.assertEqual(self.delivered(), set(MODULE_GATEWAY_AGENT_FILES))
 
-    def test_edited_retired_copy_is_kept_and_unmanaged(self) -> None:
+    def test_edited_retired_copy_is_backed_up_and_removed(self) -> None:
+        """Owner ruling 2026-12-22: an edited copy of a retired definition
+        leaves the project too, after a backup of the edited bytes."""
         self.dst.write_text("user edit\n", encoding="utf-8")
         with _patch_signal(True):
             self.install(update=True)
-        self.assertTrue(self.dst.exists())
+        self.assertFalse(self.dst.exists())
         rel = str(Path(".claude") / "agents" / self.RETIRED)
         self.assertNotIn(rel, self.manifest_files())
+        backups = list((self.proj / ".claude" / "backups" / "bundle-adoptions")
+                       .rglob(self.RETIRED))
+        self.assertEqual([b.read_text(encoding="utf-8") for b in backups], ["user edit\n"])
 
     def test_unknown_run_carries_the_retired_copy_forward(self) -> None:
         self.corrupt_db()
@@ -696,7 +702,7 @@ class ShippedDefinitionContractTests(unittest.TestCase):
         (tmp / "deepseek-r.md").write_text(
             "---\nname: d\nmodel: claude-gw/deepseek-4.1-flash[1m]\n---\n", encoding="utf-8")
         (tmp / "ok.md").write_text(
-            "---\nname: ok\nmodel: claude-gw/qwen/qwen3.8-max[1m]\n---\n", encoding="utf-8")
+            "---\nname: ok\nmodel: claude-gw/qwen/qwen4-max[1m]\n---\n", encoding="utf-8")
         (tmp / "first-party.md").write_text(
             "---\nname: fp\nmodel: opus\n---\n", encoding="utf-8")
         problems = {Path(p["path"]).name: p for p in mgd.check_agent_model_ids([tmp])}
@@ -705,6 +711,40 @@ class ShippedDefinitionContractTests(unittest.TestCase):
                       problems["qwen-coder.md"]["suggestions"])
         self.assertIn("claude-gw/qwen/deepseek-v4.1-flash[1m]",
                       problems["deepseek-r.md"]["suggestions"])
+        self.assertEqual({p["kind"] for p in problems.values()}, {mgd.AGENT_ID_UNKNOWN})
+
+    def test_a_pin_to_a_superseded_model_is_listed_with_the_newest_id(self) -> None:
+        """Both arms: a pin the latest-only filter hides because a newer
+        member of its family exists is listed (kind superseded, the newest id
+        suggested in the pin's own spelling); the newest pin, a pin whose
+        newer sibling is only curated-hidden, and a first-party id are not."""
+        tmp = Path(tempfile.mkdtemp(prefix="vct-v02112-superseded-"))
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        pins = {
+            "old-max.md": "claude-gw/qwen/qwen3.8-max[1m]",
+            "old-max-plain.md": "claude-gw/qwen/qwen3.7-max",
+            "old-glm.md": "claude-gw/glm-5.3[1m]",
+            "old-flash.md": "claude-gw/qwen/deepseek-v4.1-flash-1017[1m]",
+            "new-max.md": "claude-gw/qwen/qwen4-max[1m]",
+            "new-flash.md": "claude-gw/qwen/qwen3.8-flash[1m]",
+            "qwen-glm.md": "claude-gw/qwen/glm-5.3[1m]",
+            "first-party.md": "claude-opus-5-5",
+        }
+        for name, model in pins.items():
+            (tmp / name).write_text(f"---\nname: x\nmodel: {model}\n---\n",
+                                    encoding="utf-8")
+        problems = {Path(p["path"]).name: p for p in mgd.check_agent_model_ids([tmp])}
+        self.assertEqual(set(problems), {
+            "old-max.md", "old-max-plain.md", "old-glm.md", "old-flash.md"})
+        self.assertEqual({p["kind"] for p in problems.values()},
+                         {mgd.AGENT_ID_SUPERSEDED})
+        self.assertEqual(problems["old-max.md"]["suggestions"],
+                         ["claude-gw/qwen/qwen4-max[1m]"])
+        self.assertEqual(problems["old-max-plain.md"]["suggestions"],
+                         ["claude-gw/qwen/qwen4-max"])
+        self.assertEqual(problems["old-glm.md"]["suggestions"], ["claude-gw/glm-5.4[1m]"])
+        self.assertEqual(problems["old-flash.md"]["suggestions"],
+                         ["claude-gw/qwen/deepseek-v4.1-flash-1214[1m]"])
 
     def test_the_shipped_set_passes_the_hand_written_check(self) -> None:
         self.assertEqual(mgd.check_agent_model_ids([GATED_SRC]), [])

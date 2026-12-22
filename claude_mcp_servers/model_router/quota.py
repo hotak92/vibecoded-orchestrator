@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 #: Statuses treated as "this subscription is out of quota". 429 is the
 #: documented rate-limit status; 402 (Payment Required) is what a
@@ -169,18 +169,24 @@ def _render_hint(value: Any) -> Optional[str]:
     return None
 
 
+def _utc_iso(epoch_s: float) -> Optional[str]:
+    """An absolute epoch as ``YYYY-MM-DDTHH:MM:SSZ`` — a CLOCK time, so a
+    reader on any machine converts it once and never misreads a duration."""
+    try:
+        return (
+            datetime.fromtimestamp(int(epoch_s), timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _render_number(value: float) -> Optional[str]:
     """A delay renders as ``in Ns``; an absolute epoch renders as a time."""
     seconds = int(value)
     if seconds >= _EPOCH_THRESHOLD_S:
-        try:
-            return (
-                datetime.fromtimestamp(seconds, timezone.utc)
-                .isoformat()
-                .replace("+00:00", "Z")
-            )
-        except (OverflowError, OSError, ValueError):
-            return None
+        return _utc_iso(seconds)
     return f"in {seconds}s"
 
 
@@ -516,12 +522,68 @@ def quota_error_body(
     }
 
 
+def exhausted_message(
+    vendor_display_name: str,
+    windows: "Sequence[tuple[str, float, float]]",
+    *,
+    status: int,
+) -> str:
+    """The fail-fast sentence: WHEN the vendor will serve again, as a clock time.
+
+    The answer to a refusal the gateway's own usage reading corroborates: the
+    vendor's window is at 100 % USED (not remaining) and its reset is known,
+    so "retry shortly" would be false and another short wait would only
+    reproduce the refusal. ``windows`` is ``(label, percent used, reset epoch
+    seconds)`` per exhausted window, so every number in the sentence is one
+    the caller READ, never one it guessed. With several exhausted windows the
+    key is usable again only when the LAST of them resets, and that is the
+    time the sentence states. Each time is UTC (:func:`_utc_iso`) — always a
+    clock time here, never the ``in Ns`` a delay renders as, because a reader
+    must be able to come back at the right hour.
+    """
+    listed = ", ".join(
+        f"{label} {percent:.0f}% used, resets {_utc_iso(resets)}"
+        for label, percent, resets in windows
+    )
+    # The key serves again when the LAST full window resets: with one window
+    # that is its own reset, and it is stated twice on purpose — the second
+    # time as the exact moment a retry can succeed.
+    usable_again = _utc_iso(max(resets for _label, _percent, resets in windows))
+    return (
+        f"{vendor_display_name} quota exhausted (HTTP {status}): {listed}. "
+        f"Retrying before {usable_again} cannot succeed, so this request was "
+        "not retried — pick a Claude model with /model, or try again after "
+        "it (this request was not billed to Anthropic)"
+    )
+
+
+def exhausted_error_body(
+    vendor_display_name: str,
+    windows: "Sequence[tuple[str, float, float]]",
+    *,
+    status: int,
+) -> dict:
+    """The fail-fast envelope: the same ``rate_limit_error`` type as every
+    quota answer (it IS a quota refusal — only the advice differs)."""
+    return {
+        "type": "error",
+        "error": {
+            "type": "rate_limit_error",
+            "message": exhausted_message(
+                vendor_display_name, windows, status=status,
+            ),
+        },
+    }
+
+
 __all__ = [
     "CLASS_EXHAUSTED",
     "CLASS_RATE_LIMITED",
     "CLIENT_QUOTA_STATUS",
     "QUOTA_STATUSES",
     "classify_quota",
+    "exhausted_error_body",
+    "exhausted_message",
     "find_reset_hint",
     "is_quota_refusal",
     "quota_error_body",

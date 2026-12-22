@@ -47,7 +47,7 @@
 
 use tauri::{command, AppHandle, Emitter, Manager, State};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::db::Db;
 use vct_launcher_core::db::settings::ModuleEnableState;
@@ -1047,7 +1047,10 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
         return;
     }
 
-    let python = match resolve_project_python(&folder) {
+    // The child imports `vco_lib`, so it runs under VCO's own interpreter. A
+    // project's `.venv` is the user's: it has no `vco_lib`, and with the
+    // child's output discarded the re-render failed without a trace there.
+    let python = match vct_launcher_core::python_resolve::resolve_python_for_vco_lib() {
         Some(p) => p,
         None => {
             tracing::warn!(
@@ -1102,43 +1105,6 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
     }
 }
 
-/// Pick a Python interpreter for the project-folder re-render. Prefers
-/// the project's own `.venv` and the orchestrator's `claude_mcp_servers/.venv`
-/// (the canonical install layout). Falls back to `python3` / `python` on
-/// PATH. Returns `None` only when nothing usable is found — the caller
-/// soft-fails in that case.
-fn resolve_project_python(folder: &Path) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) {
-        "python.exe"
-    } else {
-        "python"
-    };
-    let bin_dir = if cfg!(windows) { "Scripts" } else { "bin" };
-
-    let candidates = [
-        folder.join(".venv").join(bin_dir).join(exe_name),
-        folder
-            .join("claude_mcp_servers")
-            .join(".venv")
-            .join(bin_dir)
-            .join(exe_name),
-    ];
-    for c in candidates.iter() {
-        if c.is_file() {
-            return Some(c.clone());
-        }
-    }
-    // Last resort: PATH lookup. Use `which`-style on POSIX, where the
-    // PATH chain typically has `python3` first. We avoid shelling out
-    // to `which` directly; the spawn will fail later if PATH lookup is
-    // empty and we'll log a warning then.
-    if cfg!(windows) {
-        Some(PathBuf::from("python.exe"))
-    } else {
-        Some(PathBuf::from("python3"))
-    }
-}
-
 // ─── Module-active lookup ───────────────────────────────────────────────
 // v0.2.102 (owner decision 2026-10-08): the `is_project_module_active`
 // Tauri command and the default-active backfill it carried
@@ -1153,6 +1119,7 @@ fn resolve_project_python(folder: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use vct_launcher_core::db::models::ProjectHost;
 
     fn mkdb() -> Db {
@@ -1561,45 +1528,5 @@ mod tests {
         db.set_project_module_enabled("p1", "model_gateway", false)
             .unwrap();
         assert!(!db.is_module_active("p1", "model_gateway").unwrap());
-    }
-
-    #[test]
-    fn resolve_project_python_prefers_project_venv() {
-        // Mirror the canonical install layout: <project>/.venv/{bin|Scripts}/python
-        // wins over <project>/claude_mcp_servers/.venv/...
-        let dir = tempfile::tempdir().unwrap();
-        let bin_dir = if cfg!(windows) { "Scripts" } else { "bin" };
-        let exe_name = if cfg!(windows) {
-            "python.exe"
-        } else {
-            "python"
-        };
-        let project_venv_py = dir.path().join(".venv").join(bin_dir).join(exe_name);
-        let mcp_venv_py = dir
-            .path()
-            .join("claude_mcp_servers")
-            .join(".venv")
-            .join(bin_dir)
-            .join(exe_name);
-        std::fs::create_dir_all(project_venv_py.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(mcp_venv_py.parent().unwrap()).unwrap();
-        std::fs::write(&project_venv_py, b"").unwrap();
-        std::fs::write(&mcp_venv_py, b"").unwrap();
-        let picked = resolve_project_python(dir.path()).unwrap();
-        assert_eq!(picked, project_venv_py);
-    }
-
-    #[test]
-    fn resolve_project_python_falls_back_to_path_when_no_venv() {
-        let dir = tempfile::tempdir().unwrap();
-        let picked = resolve_project_python(dir.path()).unwrap();
-        // The fallback is OS-dependent but never None — the caller
-        // soft-fails on spawn if the PATH lookup also misses.
-        let expected = if cfg!(windows) {
-            "python.exe"
-        } else {
-            "python3"
-        };
-        assert_eq!(picked, PathBuf::from(expected));
     }
 }

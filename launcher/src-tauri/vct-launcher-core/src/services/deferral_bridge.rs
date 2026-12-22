@@ -68,7 +68,15 @@ pub fn emit_deferral_entry(
 /// filesystem, an import waiting on a lock), and every caller — the hub's
 /// watchdog tick, the reaper passes, the launcher's quit path — must not be
 /// parked behind it. Callers already log-and-swallow an `Err`.
-pub const DEFERRAL_PAYLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+///
+/// The value is the native local model server supervisor's payload budget
+/// ([`native_lifecycle_timing::DEFERRAL_PAYLOAD_BUDGET`]): the hub's
+/// supervisor runs this payload with its lock held on a user Start/Restart's
+/// refusal paths, so the launcher's action timeout carries this same bound
+/// per payload. One constant, so the two cannot drift apart; every other
+/// caller keeps the same 30 s it always had.
+pub const DEFERRAL_PAYLOAD_TIMEOUT: std::time::Duration =
+    crate::services::native_lifecycle_timing::DEFERRAL_PAYLOAD_BUDGET;
 
 /// Run one `python -c` deferral payload, mapping failure to an `Err` that
 /// SAYS WHY.

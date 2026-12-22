@@ -142,6 +142,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from vco_lib import remedy_shell
 from vco_lib.paths import msys_drive_path_to_windows
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Report contract version (the GUI + tests pin it).
 SCHEMA_VERSION = 1
@@ -4382,7 +4383,7 @@ def _git_bash_dir_as_windows(posix_dir: str) -> "str | None":
         return None
     try:
         proc = subprocess.run([cygpath, "-w", posix_dir], capture_output=True,
-                              text=True, timeout=10, check=False)
+                              **_text_kwargs(), timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     text = proc.stdout.strip()
@@ -5104,21 +5105,37 @@ def probe_agent_model_ids(folder: Path, res: DoctorResolvers, ctx: dict) -> list
             status=STATUS_OK,
             summary="every agent definition names a known gateway model id",
         )]
-    parts = []
+    from vco_lib.module_gated_delivery import AGENT_ID_SUPERSEDED  # noqa: PLC0415
+
+    unknown_parts: list[str] = []
+    superseded_parts: list[str] = []
     lines = []
     for pr in problems:
-        hint = (" (did you mean " + " or ".join(pr["suggestions"]) + "?)"
-                if pr.get("suggestions") else "")
-        parts.append(f"{display_path(pr['path'])}: {pr['model']!r}{hint}")
+        if pr.get("kind") == AGENT_ID_SUPERSEDED:
+            superseded_parts.append(
+                f"{display_path(pr['path'])}: {pr['model']!r} "
+                f"(newest: {pr['suggestions'][0]})")
+        else:
+            hint = (" (did you mean " + " or ".join(pr["suggestions"]) + "?)"
+                    if pr.get("suggestions") else "")
+            unknown_parts.append(f"{display_path(pr['path'])}: {pr['model']!r}{hint}")
         fix_line = f"# edit {pr['path']}: model: {pr['model']}"
         if pr.get("suggestions"):
             fix_line += f"  ->  model: {pr['suggestions'][0]}"
         lines.append(fix_line)
+    sentences = []
+    if unknown_parts:
+        sentences.append(
+            f"{len(unknown_parts)} agent definition(s) name a gateway model id "
+            "the router does not know: " + "; ".join(unknown_parts))
+    if superseded_parts:
+        sentences.append(
+            f"{len(superseded_parts)} agent definition(s) pin a gateway model "
+            "superseded by a newer one of its family: " + "; ".join(superseded_parts))
     return [Finding(
         probe="agent_model_ids",
         status=STATUS_PROBLEM,
-        summary=(f"{len(problems)} agent definition(s) name a gateway model id "
-                 "the router does not know: " + "; ".join(parts)),
+        summary=". ".join(sentences),
         fix=FIX_DEFER,
         command="\n".join(lines),
         detail={"agent_id_problems": problems},

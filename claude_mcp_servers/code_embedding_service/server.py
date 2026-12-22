@@ -100,7 +100,8 @@ Usage:
 API:
   POST /embed  {"texts": [...], "is_query": false, "task": null}  → {"embeddings": [[...], ...], "dim": N}
   GET  /health  → {"status": "ok", "backend": "...", "model": "...", "dim": N,
-                   "source_sha": "<sha256 of the source files in this image>"}
+                   "source_sha": "<sha256 of the source files in this image>",
+                   "cuda_build": "cu126" | "cu128" | null}
 """
 
 from __future__ import annotations
@@ -513,12 +514,50 @@ def _retry_after_secs() -> int:
     return max(1, int(LOAD_OOM_BACKOFF_SECS))
 
 
+def _cuda_kernels_run() -> bool:
+    """True when this PyTorch build can actually run a kernel on GPU 0.
+
+    ``torch.cuda.is_available()`` only says a driver and a device are there.
+    A GPU outside the wheel's architecture list passes it and then fails
+    every operation with "no kernel image is available for execution on the
+    device" (seen: RTX 5060 Ti, sm_120, under a CUDA 12.6 build: every
+    ``/embed`` answered 500 and the code-graph walk waited forever). One
+    tiny kernel settles it before the model is loaded. Same rule as
+    ``rl_reranker.rl_model._cuda_kernels_run`` (a separate image, so a
+    mirror: keep the two in step).
+    """
+    import torch
+    try:
+        x = torch.ones(1, device="cuda")
+        (x + x).item()
+        return True
+    except Exception as exc:  # noqa: BLE001 - any failure means "not usable"
+        try:
+            major, minor = torch.cuda.get_device_capability(0)
+            gpu = f"{torch.cuda.get_device_name(0)} (sm_{major}{minor})"
+        except Exception:  # noqa: BLE001
+            gpu = "GPU 0"
+        logger.warning(
+            "CUDA is present but %s cannot run kernels with this PyTorch "
+            "build (it has kernels for %s): %s. Using the CPU instead.",
+            gpu, " ".join(torch.cuda.get_arch_list()) or "no CUDA arch", exc,
+        )
+        return False
+
+
 def _resolve_device() -> str:
-    """Resolve ``DEVICE`` (``auto`` probes CUDA → Apple Metal (MPS) → CPU)."""
+    """Resolve ``DEVICE`` (``auto`` probes CUDA → Apple Metal (MPS) → CPU).
+
+    CUDA counts only when a test kernel runs (:func:`_cuda_kernels_run`),
+    for ``auto`` and for an explicit ``cuda`` alike: a GPU that cannot run
+    kernels would only turn every request into a 500.
+    """
     device = DEVICE
+    if device.startswith("cuda") and not _cuda_kernels_run():
+        return "cpu"
     if device == "auto":
         import torch
-        if torch.cuda.is_available():
+        if torch.cuda.is_available() and _cuda_kernels_run():
             device = "cuda"
         elif (
             getattr(torch.backends, "mps", None) is not None
@@ -1509,6 +1548,11 @@ async def health():
             # passes `--build` when it is not provably current. A field that
             # is ABSENT (not null) identifies a pre-v0.2.92 image.
             "source_sha": SOURCE_SHA,
+            # v0.2.112: which CUDA build this image is ("cu126" / "cu128"),
+            # set by its Dockerfile; null in the CPU image. The host compares
+            # it with the build the machine's GPU needs, so a replaced GPU
+            # gets the right image on the next update.
+            "cuda_build": os.getenv("VCO_CUDA_BUILD") or None,
             "vco_lib_available": VCO_LIB_AVAILABLE,
         }
     except Exception as e:

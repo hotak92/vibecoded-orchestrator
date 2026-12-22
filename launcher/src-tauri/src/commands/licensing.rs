@@ -246,18 +246,18 @@ pub(crate) use vct_launcher_core::licensing::{machine_id_hash, MACHINE_ID_OVERRI
 // `license_refresh`. The token-gateway path degrades to anonymous pull
 // on its own (the current pre-fix behaviour) if write fails.
 
-/// Resolve `~/.vibecoded/license_cache.json` via `directories::UserDirs`
-/// — same resolver `installer_engine::request_pull_token` uses, so the
-/// reader/writer agree on the path on every OS.
+/// Resolve `~/.vibecoded/license_cache.json` under the user's home as
+/// `paths::user_home_dir` answers it — same resolver
+/// `installer_engine::request_pull_token` uses, so the reader/writer agree
+/// on the path on every OS.
 ///
 /// Tests inject an explicit `$HOME` via `home_override`; production
-/// callers pass `None` and let `directories::UserDirs::new()` resolve
-/// the real one.
+/// callers pass `None` and let the ONE home lookup resolve it.
 fn license_cache_path_in(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(home) = home_override {
         return Some(home.join(".vibecoded/license_cache.json"));
     }
-    directories::UserDirs::new().map(|d| d.home_dir().join(".vibecoded/license_cache.json"))
+    vct_launcher_core::paths::user_home_dir().map(|home| home.join(".vibecoded/license_cache.json"))
 }
 
 /// Apply mode 0o600 to the cache file on Unix. NTFS ACLs inherit from
@@ -283,17 +283,8 @@ fn set_cache_file_mode_0600(_path: &std::path::Path) -> std::io::Result<()> {
 /// The caller (`license_refresh`) MUST NOT propagate the error — the
 /// token-gateway flow degrading to anonymous pull is preferable to a
 /// licensing UX regression.
-fn write_license_cache_for_token_gateway(
-    tier: &str,
-    valid: bool,
-    expires_at: Option<&str>,
-    message: &str,
-) {
-    write_license_cache_for_token_gateway_in(None, tier, valid, expires_at, message);
-}
-
-/// Same as `write_license_cache_for_token_gateway()` but allows callers
-/// (tests) to inject an explicit `$HOME` override.
+///
+/// `home_override`: a test's home; `None` = the real one.
 fn write_license_cache_for_token_gateway_in(
     home_override: Option<&std::path::Path>,
     tier: &str,
@@ -605,6 +596,39 @@ pub async fn license_get_tier(db: State<'_, Db>) -> Result<TierCacheView, String
 
 #[command]
 pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String> {
+    refresh_root_license(&db, &validate_tier_url(), None).await
+}
+
+/// Send a licence question; the status and JSON body of the server's answer.
+/// Every answer of the licence server carries `valid`. A 2xx without it came
+/// from something in between (a captive portal, a proxy page) and is no
+/// answer: an `Err`, like a network failure, so the caller keeps the tier it
+/// has. Read as "invalid", it took a paying user's tier away.
+async fn ask_license_server(
+    request: reqwest::RequestBuilder,
+) -> Result<(reqwest::StatusCode, serde_json::Value), String> {
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::json!({}));
+    if status.is_success() && body.get("valid").and_then(|v| v.as_bool()).is_none() {
+        return Err(format!("status {status}: not an answer of the licence server"));
+    }
+    Ok((status, body))
+}
+
+/// The body of [`license_refresh`]. `url` and `cache_home` (the home the
+/// token-gateway cache file is written under; `None` = the real one) are
+/// injected so a test can run it against a local server.
+///
+/// A definite server answer — valid, invalid, or 401 — is also recorded on
+/// the `__orchestrator__` row of `license_keys`. A network failure or any
+/// other status is not an answer, so `validated_at` stays empty and
+/// [`root_license_never_validated`] asks again at the next start.
+async fn refresh_root_license(
+    db: &Db,
+    url: &str,
+    cache_home: Option<&std::path::Path>,
+) -> Result<TierCacheView, String> {
     // L1.M (v0.2.40): canonical per-module username; the legacy
     // `LICENSE_KEY_NAME = "VIBECODED_LICENSE_KEY"` was removed.
     let key_opt = secrets::get(
@@ -617,7 +641,7 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
             // No key → free tier, no error. Also clear any stale cache
             // file so the token gateway can't authenticate from it.
             db.set_tier_cache("free", &serde_json::json!({}), None)?;
-            remove_license_cache_for_token_gateway();
+            remove_license_cache_for_token_gateway_in(cache_home);
             return Ok(to_view(db.get_tier_cache()?));
         }
         Some(k) => k,
@@ -628,14 +652,11 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
-    let resp = client
-        .post(&validate_tier_url())
-        .json(&serde_json::json!({
-            "license_key": key,
-            "machine_id_hash": hash,
-        }))
-        .send()
-        .await;
+    let resp = ask_license_server(client.post(url).json(&serde_json::json!({
+        "license_key": key,
+        "machine_id_hash": hash,
+    })))
+    .await;
 
     match resp {
         Err(e) => {
@@ -648,9 +669,7 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
             })?;
             Ok(to_view(db.get_tier_cache()?))
         }
-        Ok(r) => {
-            let status = r.status();
-            let body: serde_json::Value = r.json().await.unwrap_or(serde_json::json!({}));
+        Ok((status, body)) => {
             if status.is_success() {
                 let tier = body
                     .get("tier")
@@ -697,6 +716,11 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
                     None
                 };
                 db.set_tier_cache(&tier, &licenses, err.as_deref())?;
+                db.record_license_key_validation(
+                    ORCHESTRATOR_MODULE_ID,
+                    valid.then_some(tier.as_str()),
+                    err.as_deref(),
+                )?;
 
                 // Bug #22 (v0.2.31): the token gateway reads
                 // `~/.vibecoded/license_cache.json`. Mirror the SQLite
@@ -708,11 +732,13 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
                         .get("message")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Validated.");
-                    write_license_cache_for_token_gateway(&tier, valid, expires_at, message);
+                    write_license_cache_for_token_gateway_in(
+                        cache_home, &tier, valid, expires_at, message,
+                    );
                 } else {
                     // Server says invalid → remove stale cache so the
                     // gateway can't authenticate a now-revoked license.
-                    remove_license_cache_for_token_gateway();
+                    remove_license_cache_for_token_gateway_in(cache_home);
                 }
 
                 Ok(to_view(db.get_tier_cache()?))
@@ -727,9 +753,10 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
                 // On 401 (invalid key) drop to free immediately.
                 if status == 401 {
                     db.set_tier_cache("free", &serde_json::json!({}), Some(&err))?;
+                    db.record_license_key_validation(ORCHESTRATOR_MODULE_ID, None, Some(&err))?;
                     // 401 = explicitly revoked/invalid → drop the cache
                     // file too so the gateway can't authenticate.
-                    remove_license_cache_for_token_gateway();
+                    remove_license_cache_for_token_gateway_in(cache_home);
                 } else {
                     // RT-2 (v0.2.42): atomic RMW preserves existing tier +
                     // module_licenses while stamping the new error.
@@ -1234,8 +1261,10 @@ fn ensure_legacy_orchestrator_row_migrated(db: &Db) -> Result<(), String> {
 ///   3. Writes the key to the OS keychain at the canonical username.
 ///   4. INSERTs a `license_keys` row with `source='legacy_backfill_v0243'`.
 ///   5. Re-triggers `ensure_legacy_orchestrator_row_migrated` (idempotent).
-///   6. Triggers an async `license_refresh` so the tier propagates without
-///      requiring the user to open the License Manager tab.
+///
+/// Validating the key is the caller's next step: `lib.rs::setup()` runs
+/// [`validate_root_license_at_boot`] right after this, so the tier (an
+/// ADMIN badge included) appears without the user opening anything.
 ///
 /// Soft-fail throughout — any step error is logged but never blocks boot.
 /// Called from `lib.rs::setup()` immediately after the reconciler sweep,
@@ -1321,11 +1350,68 @@ pub(crate) fn backfill_license_key_from_legacy_file(db: &Db) {
             e
         );
     }
-    // Step 6: license_refresh is async and requires Tauri State; we cannot
-    // call it directly from synchronous setup context. The refresh will
-    // fire on the next list_license_keys call (the License Manager tab open)
-    // or the timer-driven daily poll. No action needed here beyond noting
-    // that the row is present and the keychain holds the value.
+}
+
+/// Is a root license key stored that no server answer was ever recorded for?
+/// True right after the legacy-file backfill, and again on each later start
+/// while every attempt so far failed on the network.
+fn root_license_never_validated(db: &Db) -> bool {
+    match db.get_license_key(ORCHESTRATOR_MODULE_ID) {
+        Ok(Some(row)) => row.validated_at.is_none(),
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!("[licensing/boot] could not read license_keys: {e}");
+            false
+        }
+    }
+}
+
+/// v0.2.112: validate a stored root key nobody has validated yet, and say
+/// whether the cached tier may have changed. Nothing else in the launcher
+/// refreshes the tier on its own (no timer; opening the License Manager only
+/// lists keys), so without this a backfilled key stayed "free" until the user
+/// pressed Re-validate. Soft-fail: offline keeps the cached tier and the next
+/// start tries again.
+pub(crate) async fn validate_root_license_at_boot(db: &Db) -> bool {
+    validate_root_license_at_boot_in(db, &validate_tier_url(), None).await
+}
+
+async fn validate_root_license_at_boot_in(
+    db: &Db,
+    url: &str,
+    cache_home: Option<&std::path::Path>,
+) -> bool {
+    if !root_license_never_validated(db) {
+        return false;
+    }
+    // A row without its keychain entry (lost, or a keychain that says so while
+    // it is locked): nothing to ask about, and nobody asked for the "no key,
+    // so free" of the Re-validate button. Unattended, the tier stays.
+    match read_license_key_from_keychain() {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            tracing::warn!("[licensing/boot] the stored root key has no keychain entry; tier kept");
+            return false;
+        }
+        Err(e) => {
+            tracing::warn!("[licensing/boot] keychain not readable: {e}; tier kept");
+            return false;
+        }
+    }
+    match refresh_root_license(db, url, cache_home).await {
+        Ok(view) => {
+            tracing::info!(
+                "[licensing/boot] validated the stored root key: tier={} error={:?}",
+                view.orchestrator_tier,
+                view.last_error
+            );
+            true
+        }
+        Err(e) => {
+            tracing::warn!("[licensing/boot] validation failed: {e}");
+            false
+        }
+    }
 }
 
 /// v0.2.40 L1: list every per-paid-module license key plus the root
@@ -1668,15 +1754,12 @@ pub async fn validate_module_license(
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
-    let resp = client
-        .post(&validate_tier_url())
-        .json(&serde_json::json!({
-            "license_key": key,
-            "machine_id_hash": hash,
-            "module_id": &module_id,
-        }))
-        .send()
-        .await;
+    let resp = ask_license_server(client.post(&validate_tier_url()).json(&serde_json::json!({
+        "license_key": key,
+        "machine_id_hash": hash,
+        "module_id": &module_id,
+    })))
+    .await;
 
     match resp {
         Err(e) => {
@@ -1701,10 +1784,8 @@ pub async fn validate_module_license(
                 stale: true,
             })
         }
-        Ok(r) => {
-            let status = r.status();
+        Ok((status, body)) => {
             let http_status = status.as_u16() as i64;
-            let body: serde_json::Value = r.json().await.unwrap_or(serde_json::json!({}));
             if status.is_success() {
                 let tier = body
                     .get("tier")
@@ -2101,7 +2182,7 @@ mod tests {
     //
     // We exercise the `_in()` variants of the helpers with a tempdir as
     // the injected `$HOME`. Production code calls the no-arg variants
-    // that route through `directories::UserDirs::new()`.
+    // that route through `paths::user_home_dir`, the ONE home lookup.
     // -----------------------------------------------------------------
 
     /// Resolved cache path under a fake `$HOME` matches what
@@ -2113,7 +2194,18 @@ mod tests {
         assert_eq!(path, tmp.path().join(".vibecoded/license_cache.json"));
     }
 
-    /// Production path (no override) resolves to the real `$HOME` —
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn license_cache_path_without_an_override_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            license_cache_path_in(None),
+            Some(sd.path().join(".vibecoded/license_cache.json"))
+        );
+    }
+
+    /// Production path (no override) resolves under the OS home —
     /// guards against the resolver returning `None` on this machine.
     /// We only assert the suffix; the literal `$HOME` value varies.
     #[test]
@@ -3332,5 +3424,154 @@ mod tests {
             db.list_license_keys().unwrap().is_empty(),
             "table must stay empty"
         );
+    }
+
+    /// One-shot HTTP server answering `status` + `body`; returns its URL.
+    fn answer_once(status: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/validate-tier", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            // Read the whole request (headers + content-length body) before
+            // answering: closing with unread bytes resets the connection.
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_lowercase();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len: usize = text
+                        .split("content-length:")
+                        .nth(1)
+                        .and_then(|r| r.split("\r\n").next())
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if n == 0 || req.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let _ = write!(
+                sock,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        url
+    }
+
+    /// A database holding a root key exactly as the backfill leaves it.
+    fn db_with_backfilled_key(state: &std::path::Path) -> Db {
+        std::fs::write(state.join("license.key"), "vct_test_key_boot_validation").unwrap();
+        let db = Db::open_in_memory().unwrap();
+        with_vct_state_dir(state, || backfill_license_key_from_legacy_file(&db));
+        assert!(root_license_never_validated(&db), "precondition");
+        db
+    }
+
+    #[tokio::test]
+    async fn a_backfilled_key_is_validated_at_boot_once() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db_with_backfilled_key(tmp.path());
+
+        let url = answer_once("200 OK", r#"{"valid":true,"tier":"admin"}"#);
+        assert!(validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await);
+
+        assert_eq!(db.get_tier_cache().unwrap().orchestrator_tier, "admin");
+        let row = db.get_license_key(ORCHESTRATOR_MODULE_ID).unwrap().unwrap();
+        assert_eq!(row.tier.as_deref(), Some("admin"));
+        assert!(row.validated_at.is_some());
+        assert!(tmp.path().join(".vibecoded/license_cache.json").is_file());
+        // Answered: later starts leave the server alone.
+        assert!(!validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await);
+    }
+
+    #[tokio::test]
+    async fn an_offline_or_failing_server_is_asked_again_at_the_next_start() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db_with_backfilled_key(tmp.path());
+
+        // Nothing listens on the discard port.
+        validate_root_license_at_boot_in(&db, "http://127.0.0.1:9/", Some(tmp.path())).await;
+        assert!(
+            root_license_never_validated(&db),
+            "offline is not an answer"
+        );
+        assert!(db.get_tier_cache().unwrap().last_error.is_some());
+
+        let url = answer_once("546 Resource Limit", r#"{"message":"worker limit"}"#);
+        validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
+        assert!(root_license_never_validated(&db), "a 5xx is not an answer");
+    }
+
+    /// A 200 that is not the licence server's (a captive portal) leaves a paid
+    /// tier as it is; the server's own "invalid" takes it away.
+    #[tokio::test]
+    async fn nothing_but_an_answer_takes_a_tier_away_at_boot() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db_with_backfilled_key(tmp.path());
+        db.set_tier_cache("pro", &serde_json::json!({}), None).unwrap();
+        let cache = tmp.path().join(".vibecoded/license_cache.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, "{}").unwrap();
+
+        for body in ["<html>Sign in to the Wi-Fi</html>", "{}", r#"{"valid":"no"}"#] {
+            let url = answer_once("200 OK", body);
+            validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
+            let row = db.get_tier_cache().unwrap();
+            assert_eq!(row.orchestrator_tier, "pro", "{body}");
+            assert!(row.last_error.unwrap().contains("not an answer"), "{body}");
+            assert!(cache.is_file(), "{body}");
+            assert!(root_license_never_validated(&db), "{body}");
+        }
+
+        let url = answer_once("200 OK", r#"{"valid":false,"tier":"free"}"#);
+        validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
+        assert_eq!(db.get_tier_cache().unwrap().orchestrator_tier, "free");
+        assert!(!cache.exists());
+    }
+
+    #[tokio::test]
+    async fn a_row_without_its_keychain_entry_keeps_the_tier_at_boot() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_license_key(
+            ORCHESTRATOR_MODULE_ID,
+            "vct_te",
+            &keychain_username_for(ORCHESTRATOR_MODULE_ID),
+        )
+        .unwrap();
+        db.set_tier_cache("pro", &serde_json::json!({}), None).unwrap();
+        assert!(root_license_never_validated(&db), "precondition");
+
+        let url = "http://127.0.0.1:9/";
+        assert!(!validate_root_license_at_boot_in(&db, url, Some(tmp.path())).await);
+        assert_eq!(db.get_tier_cache().unwrap().orchestrator_tier, "pro");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_key_is_not_retried_at_every_start() {
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db_with_backfilled_key(tmp.path());
+
+        let url = answer_once("401 Unauthorized", r#"{"message":"invalid key"}"#);
+        validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
+        assert!(!root_license_never_validated(&db));
+        let row = db.get_license_key(ORCHESTRATOR_MODULE_ID).unwrap().unwrap();
+        assert!(row.last_validation_error.unwrap().contains("401"));
+    }
+
+    #[tokio::test]
+    async fn no_stored_key_means_no_request() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(!validate_root_license_at_boot_in(&db, "http://127.0.0.1:9/", None).await);
+        assert!(db.get_tier_cache().unwrap().last_error.is_none());
     }
 }

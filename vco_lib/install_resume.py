@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: A session older than this is not resumed (the pre-existing 24 h rule).
 STALE_AFTER = timedelta(hours=24)
@@ -233,7 +234,7 @@ def venv_python_runs(venv_python: Path, *, run: Callable[..., Any] = subprocess.
     try:
         res = run([str(venv_python), "-c",
                    "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
-                  capture_output=True, text=True, timeout=30)
+                  capture_output=True, **_text_kwargs(), timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"{venv_python} does not run ({exc})"
     if getattr(res, "returncode", 1) != 0:
@@ -364,7 +365,7 @@ def deps_verifier(root: Path, venv_python: Path, *, dev: bool,
 
     def _ok(argv: list, what: str, cwd: str) -> "tuple[bool, str, str]":
         try:
-            res = run(argv, capture_output=True, text=True, timeout=300, cwd=cwd)
+            res = run(argv, capture_output=True, **_text_kwargs(), timeout=300, cwd=cwd)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, f"{what} could not run ({exc})", ""
         if getattr(res, "returncode", 1) != 0:

@@ -48,7 +48,7 @@ def test_the_probe_is_registered_full_scope_only() -> None:
 def test_a_mistyped_project_agent_id_is_a_problem_naming_the_fix(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     bad = _agent(project / ".claude" / "agents", "qwen-coder", "claude-gw/qwen3.8-max")
-    _agent(project / ".claude" / "agents", "fine", "claude-gw/qwen/qwen3.8-max[1m]")
+    _agent(project / ".claude" / "agents", "fine", "claude-gw/qwen/qwen4-max[1m]")
     _agent(project / ".claude" / "agents", "first-party", "opus")
 
     report = doctor.run_doctor(project, scope=doctor.SCOPE_FULL)
@@ -77,13 +77,33 @@ def test_the_user_agents_dir_is_checked_too(tmp_path: Path) -> None:
 
 def test_valid_and_first_party_ids_leave_the_probe_ok(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    _agent(project / ".claude" / "agents", "fine", "claude-gw/qwen/qwen3.8-max[1m]")
+    _agent(project / ".claude" / "agents", "fine", "claude-gw/qwen/qwen4-max[1m]")
     _agent(project / ".claude" / "agents", "first-party", "opus")
 
     finding = _only(doctor.run_doctor(project, scope=doctor.SCOPE_FULL))
 
     assert finding.status == doctor.STATUS_OK
     assert not finding.is_problem
+
+
+def test_a_superseded_pin_is_reported_with_the_newest_id(tmp_path: Path) -> None:
+    """2026-12-22: a pin the latest-only picker hides because a newer model
+    of its family exists (qwen3.8-max after qwen4-max) still routes, but is
+    named with the newest id as the fix."""
+    project = tmp_path / "proj"
+    old = _agent(project / ".claude" / "agents", "qwen-old", "claude-gw/qwen/qwen3.8-max[1m]")
+    _agent(project / ".claude" / "agents", "fine", "claude-gw/qwen/qwen4-max[1m]")
+
+    finding = _only(doctor.run_doctor(project, scope=doctor.SCOPE_FULL))
+
+    assert finding.status == doctor.STATUS_PROBLEM
+    assert "superseded" in finding.summary
+    assert "does not know" not in finding.summary
+    assert "claude-gw/qwen/qwen4-max[1m]" in finding.summary
+    assert f"# edit {old}: model: claude-gw/qwen/qwen3.8-max[1m]  ->  model: " \
+        "claude-gw/qwen/qwen4-max[1m]" in finding.command
+    [problem] = finding.detail["agent_id_problems"]
+    assert problem["kind"] == mgd.AGENT_ID_SUPERSEDED
 
 
 def test_no_registry_is_unknown_never_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

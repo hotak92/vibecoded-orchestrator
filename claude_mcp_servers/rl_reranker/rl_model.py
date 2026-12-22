@@ -107,6 +107,35 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+
+def _cuda_kernels_run() -> bool:
+    """True when this PyTorch build can actually run a kernel on GPU 0.
+
+    ``torch.cuda.is_available()`` only says a driver and a device are there.
+    A GPU outside the wheel's architecture list passes it and then fails
+    every operation with "no kernel image is available for execution on the
+    device" (seen: RTX 5060 Ti, sm_120, under a CUDA 12.6 build). One tiny
+    kernel settles it. Same rule as ``code_embedding_service.server.
+    _cuda_kernels_run`` (a separate image, so a mirror: keep the two in step).
+    """
+    import torch as _torch
+    try:
+        x = _torch.ones(1, device="cuda")
+        (x + x).item()
+        return True
+    except Exception as exc:  # noqa: BLE001 - any failure means "not usable"
+        try:
+            major, minor = _torch.cuda.get_device_capability(0)
+            gpu = f"{_torch.cuda.get_device_name(0)} (sm_{major}{minor})"
+        except Exception:  # noqa: BLE001
+            gpu = "GPU 0"
+        logger.warning(
+            "RLModel: CUDA is present but %s cannot run kernels with this "
+            "PyTorch build (it has kernels for %s): %s. Using the CPU instead.",
+            gpu, " ".join(_torch.cuda.get_arch_list()) or "no CUDA arch", exc,
+        )
+        return False
+
 try:
     import numpy as np
     _HAS_NUMPY = True
@@ -972,13 +1001,17 @@ class RLModel:
             return None  # type: ignore[return-value]
         spec = (device or "auto").strip().lower()
         if spec == "auto":
-            return torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+            if torch.cuda.is_available() and _cuda_kernels_run():
+                return torch.device("cuda:0")
+            return torch.device("cpu")
         if spec.startswith("cuda"):
             if not torch.cuda.is_available():
                 logger.warning(
                     "RLModel: device=%r requested but CUDA not available; falling back to CPU",
                     device,
                 )
+                return torch.device("cpu")
+            if not _cuda_kernels_run():
                 return torch.device("cpu")
             return torch.device(spec)
         if spec == "cpu":

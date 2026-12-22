@@ -1820,8 +1820,9 @@ fn sanitize_diagrams_class_prefix(project_name: &str) -> String {
 /// path may not exist on disk yet for a fresh workspace; callers must
 /// check ``Path::exists`` themselves.
 ///
-/// Uses the same ``directories::UserDirs`` HOME-resolution pattern as
-/// `vct_launcher_core::paths::vct_root_dir` (cross-OS). If that
+/// Resolves the home through `vct_launcher_core::paths::user_home_dir`, the
+/// ONE Rust home lookup (the same one `vct_root_dir` falls back to), so a
+/// test's home override steers it too. If that
 /// returns ``None`` (no home directory configured — extremely rare;
 /// only happens in stripped-down container envs), the helper returns
 /// a relative path under ``.claude/projects/`` so the resolver still
@@ -1835,10 +1836,11 @@ fn claude_session_dir_for(workspace_path: &StdPath) -> PathBuf {
             other => other,
         })
         .collect();
-    let home = directories::UserDirs::new()
-        .map(|d| d.home_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(""));
-    home.join(".claude").join("projects").join(slug)
+    vct_launcher_core::paths::user_home_dir()
+        .unwrap_or_else(|| PathBuf::from(""))
+        .join(".claude")
+        .join("projects")
+        .join(slug)
 }
 
 /// Inline ASCII-safe slug → class-prefix sanitiser.
@@ -2072,6 +2074,20 @@ mod tests {
                 &empty_json_obj(),
             )
             .unwrap();
+    }
+
+    /// v0.2.112: `~/.claude/projects/<slug>` is built under the ONE home
+    /// lookup, so a state-dir guard steers it off the real `~/.claude`.
+    #[test]
+    fn claude_session_dir_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            claude_session_dir_for(StdPath::new("/home/user/code/project_a")),
+            sd.path()
+                .join(".claude")
+                .join("projects")
+                .join("-home-user-code-project-a")
+        );
     }
 
     #[test]

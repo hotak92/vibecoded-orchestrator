@@ -59,6 +59,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: The deferral a refused pull records (``vco_lib/deferral_conditions.toml``).
 CID_PULL_FAILED = "service_image_pull_failed"
@@ -117,7 +118,7 @@ RunFn = Callable[..., Any]
 
 def _run(run: Optional[RunFn], argv: list[str], timeout: float) -> tuple[int, str]:
     try:
-        proc = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=timeout)
+        proc = (run or subprocess.run)(argv, capture_output=True, **_text_kwargs(), timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, f"{type(exc).__name__}: {exc}"
     err = (getattr(proc, "stderr", "") or "").strip().splitlines()
@@ -160,7 +161,7 @@ def mirror_ref(image: str) -> Optional[str]:
 
 def _capture(run: Optional[RunFn], argv: list[str], timeout: float) -> tuple[int, str]:
     try:
-        proc = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=timeout)
+        proc = (run or subprocess.run)(argv, capture_output=True, **_text_kwargs(), timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, f"{type(exc).__name__}: {exc}"
     return int(getattr(proc, "returncode", 1)), str(getattr(proc, "stdout", "") or "")
@@ -388,11 +389,12 @@ def _image_size_layers(run: Optional[RunFn], runtime: str,
     return size, layers
 
 
-def dockerfile_bases(context: Path) -> list[str]:
-    """The base images the ``Dockerfile*`` in *context* build FROM (no
-    ``${ARG}`` refs, no ``scratch``, no earlier stage names), in file order."""
+def dockerfile_bases(context: Path, pattern: str = "Dockerfile*") -> list[str]:
+    """The base images the Dockerfiles matching *pattern* in *context* build
+    FROM (no ``${ARG}`` refs, no ``scratch``, no earlier stage names), in file
+    order."""
     refs: list[str] = []
-    for f in sorted(Path(context).glob("Dockerfile*")):
+    for f in sorted(Path(context).glob(pattern)):
         try:
             text = f.read_text(encoding="utf-8")
         except OSError:
@@ -406,6 +408,19 @@ def dockerfile_bases(context: Path) -> list[str]:
     return refs
 
 
+def _next_dockerfile(context: Path) -> str:
+    """The Dockerfile name the next code_embed build uses (the one
+    ``infrastructure/.env`` selects for the GPU), or every one when it names
+    none in *context*. A build that moves to the other CUDA base pulls that
+    base, so the base of the image it replaces must not count as reused."""
+    from vco_lib.compose_env import selected_cuda_build  # noqa: PLC0415
+    from vco_lib.cuda_build import CODE_EMBED_DOCKERFILES  # noqa: PLC0415
+
+    build = selected_cuda_build(Path(__file__).resolve().parents[1] / "infrastructure")
+    name = CODE_EMBED_DOCKERFILES.get(build or "", "")
+    return name if name and (Path(context) / name).is_file() else "Dockerfile*"
+
+
 def _cached_base(run: Optional[RunFn], runtime: str, layers: Sequence[str],
                  context: Path) -> Optional[tuple[int, str]]:
     """``(bytes, ref)`` of the base image a rebuild reuses from the engine's
@@ -413,7 +428,7 @@ def _cached_base(run: Optional[RunFn], runtime: str, layers: Sequence[str],
     bottom of *layers* (the built image's). ``None`` when there is none —
     the base was pruned, or the Dockerfile now builds from another one."""
     best: Optional[tuple[int, str, int]] = None
-    for ref in dockerfile_bases(context):
+    for ref in dockerfile_bases(context, _next_dockerfile(context)):
         size, base_layers = _image_size_layers(run, runtime, ref)
         if size is None or not base_layers or len(base_layers) >= len(layers):
             continue

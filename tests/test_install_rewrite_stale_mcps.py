@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
 import sys
 import tempfile
 import unittest
@@ -66,7 +67,15 @@ def _seed_stale_claude_json(target: Path, stale_root: Path,
     """Write a ``~/.claude.json`` file with a stale weaviate-kg entry
     (and optionally a non-orchestrator user-added MCP that MUST be
     preserved through any rewrite).
+
+    ``stale_root`` is made an orchestrator clone on disk (its
+    ``vct-module.json`` names the orchestrator): the stale scan flags a path
+    only when the directory above ``.venv`` / ``claude_mcp_servers`` passes
+    the install-root identity rule.
     """
+    stale_root.joinpath("vct-module.json").write_text(
+        '{"id": "orchestrator", "version": "0.0.0"}', encoding="utf-8"
+    )
     stale_python = stale_root / ".venv" / ("Scripts" if _IS_WINDOWS else "bin") \
         / ("python.exe" if _IS_WINDOWS else "python")
     stale_server = stale_root / "claude_mcp_servers" / "weaviate_mcp" / "server.py"
@@ -385,6 +394,26 @@ class RewriteOrchestrationTests(unittest.TestCase):
             new_cmd = data["mcpServers"]["weaviate-kg"]["command"]
             self.assertIn(str(install_root), new_cmd)
             self.assertNotIn(str(stale_root), new_cmd)
+
+    def test_removed_clone_entry_is_rewritten_to_current_install(self):
+        with tempfile.TemporaryDirectory() as td:
+            install_root = _make_pseudo_install_root(Path(td))
+            stale_root = Path(td) / "removed_install"
+            stale_root.mkdir()
+            fake_home = Path(td) / "fake_home"
+            fake_home.mkdir()
+            target = fake_home / ".claude.json"
+            _seed_stale_claude_json(target, stale_root)
+            shutil.rmtree(stale_root)
+
+            self._run(install_root, fake_home, input_responses=["y"])
+
+            data = json.loads(target.read_text(encoding="utf-8"))
+            entry = data["mcpServers"]["weaviate-kg"]
+            self.assertIn(str(install_root), entry["command"])
+            self.assertNotIn(str(stale_root), entry["command"])
+            self.assertIn(str(install_root), entry["args"][0])
+            self.assertNotIn(str(stale_root), entry["args"][0])
 
     def test_consent_n_skips_no_backup(self):
         with tempfile.TemporaryDirectory() as td:

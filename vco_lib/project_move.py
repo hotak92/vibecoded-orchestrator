@@ -98,6 +98,7 @@ from vco_lib import path_bearing_keys as _pbk
 from vco_lib.atomic import atomic_copy_file, atomic_write_text
 from vco_lib.hashing import sha256_file
 from vco_lib.paths import to_posix_rel
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "MoveError",
@@ -1536,7 +1537,7 @@ def _run_bundle_at(
             runner(argv, env)
             if runner is not None
             else subprocess.run(
-                argv, env=env, capture_output=True, text=True, check=False
+                argv, env=env, capture_output=True, **_text_kwargs(), check=False
             )
         )
     except Exception as exc:  # noqa: BLE001
@@ -1670,7 +1671,7 @@ def run_env_reprojection(
     proc = (
         runner(argv, env)
         if runner is not None
-        else subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        else subprocess.run(argv, env=env, capture_output=True, **_text_kwargs(), check=False)
     )
     if getattr(proc, "returncode", 1) != 0:
         tail = (getattr(proc, "stderr", "") or "").strip()[-400:]
@@ -1781,7 +1782,7 @@ def _run_kg_sync(
     proc = (
         runner(argv, env)
         if runner is not None
-        else subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        else subprocess.run(argv, env=env, capture_output=True, **_text_kwargs(), check=False)
     )
     if proc.returncode != 0:
         raise MoveError((proc.stderr or "").strip()[-400:] or f"exit {proc.returncode}")

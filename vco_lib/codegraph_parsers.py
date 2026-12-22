@@ -70,6 +70,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -489,7 +490,7 @@ def subprocess_runner(argv: Sequence[str], timeout: int) -> Tuple[int, str, str]
     env["PIP_NO_INPUT"] = "1"
     is_pip = len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pip"
     env["PYTHONPATH"] = "" if is_pip else str(orchestrator_root())
-    proc = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout,
+    proc = subprocess.run(list(argv), capture_output=True, **_text_kwargs(), timeout=timeout,
                           env=env, stdin=subprocess.DEVNULL)
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 

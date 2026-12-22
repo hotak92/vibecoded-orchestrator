@@ -241,8 +241,8 @@ pub async fn start_container_for_module_with_gpu_mode(
                     project_id = %project.id,
                     module_id = %manifest.id,
                     image = %image,
-                    "[module_supervisor] bundled image was missing; rebuilt from the checkout \
-                     before start"
+                    "[module_supervisor] bundled image was missing or built for another GPU; \
+                     rebuilt from the checkout before start"
                 );
                 let _ = db.audit(
                     "module_image_rebuilt",
@@ -1311,8 +1311,8 @@ pub async fn start_global_container_supervisor(
                 tracing::info!(
                     module_id,
                     image = %image,
-                    "[module_supervisor] bundled image was missing; rebuilt from the checkout \
-                     before start"
+                    "[module_supervisor] bundled image was missing or built for another GPU; \
+                     rebuilt from the checkout before start"
                 );
                 let _ = db.audit(
                     "module_image_rebuilt",

@@ -32,6 +32,9 @@ pub mod deferral_lock;
 // the launcher (re-exported from its `services::deferral`) and the hub.
 pub mod deferral_bridge;
 
+// v0.2.112: "is this pid the hub?", asked before every forced stop.
+pub mod hub_identity;
+
 // v0.2.97 R12-bis P2-1: the ONE allowlist of env keys a scrubbed child
 // receives after `env_clear()` — the shared home/temp/system family.
 // Three hand-rolled shapes (runtime_verdict's decide child,
@@ -116,6 +119,9 @@ pub mod host_user_mapping;
 // both module-start paths (launcher `module_service`, hub
 // `module_supervisor`).
 pub mod container_build;
+// v0.2.112: the ONE Rust bridge to `vco_lib.cuda_build` (which CUDA PyTorch
+// build the machine's GPU needs), asked by both callers of the build above.
+pub mod cuda_build;
 // v0.2.100 (WP-06, AD-5/AD-12): container ownership from real labels — the ONE
 // Rust home of the compose/launcher label keys, the watchdog's and the
 // reaper's ownership verdicts, and the guarded compose verb's Rust caller.
@@ -167,6 +173,10 @@ pub mod native_lifecycle_timing;
 // bounded identity-checked exe walk; standby-aware, never writes launcher.db
 // while install.py holds it). Every launcher/hub root resolver delegates here.
 pub mod install_root;
+// The `--rewrite-stale-mcps` CLI and GUI stale-MCP scans share this ONE
+// decision: an existing marker parent is an orchestrator clone, or an absent
+// one belongs to an entry positively identified as VCO's own.
+pub mod stale_mcp;
 // v0.2.102 W6-B2: the ONE `KEY=VALUE` env-file reader — the launcher's
 // `.claude/env` / `infrastructure/.env` reads and the hub watchdog's
 // `CODE_EMBED_IN_STACK` marker read share it.

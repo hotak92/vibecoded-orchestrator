@@ -134,6 +134,7 @@ from vco_lib.settings_merge import (
     merge_hooks_block as _merge_hooks_for_bundle,  # noqa: F401  # pyright: ignore[reportUnusedImport] — deliberate re-export
     smart_merge_settings as _smart_merge_for_bundle,  # noqa: F401  # pyright: ignore[reportUnusedImport] — deliberate re-export
 )
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # Default Weaviate port. Canonical value lives in
 # ``vco_lib.weaviate_helpers`` (v0.2.77 Part 7a convergence); re-exported
@@ -2440,7 +2441,7 @@ def _attempt_container_restart(
         try:
             res = _sp.run(
                 [runtime, "start", container_name],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, **_text_kwargs(), timeout=15,
             )
             if res.returncode == 0:
                 _log(
@@ -3025,7 +3026,7 @@ BUNDLE_ACTION_KEYS: tuple[str, ...] = (
     "keep-regenerated",   # v0.2.57: regen'd data, no warn
     "orphan-deleted",     # v0.2.24 §A0
     "orphan-preserved",   # v0.2.24 §A0
-    "orphan-retired",     # v0.2.83 B-F5
+    "orphan-retired",     # v0.2.83 B-F5; narrowed by the owner ruling 2026-12-22
     "knowledge-retired",  # v0.2.81 root-only curated KG
 )
 
@@ -4978,7 +4979,7 @@ def _run_rl_client_setup(folder: Path) -> dict:
             cmd,
             cwd=str(folder),
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=10,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
@@ -8746,8 +8747,9 @@ def install_project_bundle(
         # in manifest["files"] that this run did NOT re-ship (e.g.
         # upstream deleted them). `orphan-deleted` = removed on disk
         # because hash matched what we previously shipped (user
-        # untouched); `orphan-preserved` = kept on disk because user
-        # modified vs the prior shipped hash.
+        # untouched, or an edited managed file, backed up first — owner
+        # 2026-12-22); `orphan-preserved` = kept with its manifest entry;
+        # `orphan-retired` = kept, entry dropped (see the orphan loop).
         # v0.2.81: `knowledge-retired` = prior curated knowledge/ entries
         # that went root-only. Non-root: left on disk (never deleted, never
         # deferred), only pruned from the manifest. See the orphan loop.
@@ -9226,20 +9228,14 @@ def install_project_bundle(
     #   (b) Orphan present, matches prior_shipped_hash → user never
     #       touched it. Safe to delete; record under
     #       `bundle_orphan_deleted` for visibility (info severity).
-    #   (c) Orphan present, hash DIFFERS from prior_shipped_hash → user
-    #       customized it. PRESERVE on disk + emit
-    #       `bundle_user_modified_deletion_preserved` deferral so the
-    #       user knows VCO no longer ships this file but they may
-    #       still want their copy. They can delete it manually after.
+    #   (c) Orphan present, hash DIFFERS → edited: see the branch below.
     #
     # We populate result["actions"]["orphan-deleted"] /
-    # ["orphan-preserved"] for caller introspection. The orphan deletion
-    # in case (b) is a SAFE delete — file matches what VCO shipped
-    # exactly, so the user can never have meaningful customizations on
-    # it.
+    # ["orphan-preserved"] / ["orphan-retired"] for caller introspection.
+    # Case (b) needs no backup (exactly what VCO shipped); case (c) backs up first.
     orphan_deleted: list[str] = []
     orphan_preserved: list[str] = []
-    orphan_retired: list[str] = []  # v0.2.83 B-F5: kept-on-disk, manifest-retired
+    orphan_retired: list[str] = []  # kept on disk, manifest entry retired (see case (c))
     knowledge_retired: list[str] = []
     provider_parked: list[str] = []  # v0.2.105: parked for a switched-off provider
     provider_moved: list[str] = []  # ...of which THIS run moved (registry input)
@@ -9251,6 +9247,7 @@ def install_project_bundle(
     # described a `new_files_keys` set that was built and never read.)
     seen_in_ops = {op.dest_rel for op in ops}
     from vco_lib import bundle_leftovers as _bl
+    edited_orphans = _bl.LeftoverOutcome()  # case (c) removals, owner 2026-12-22
     compose_prior: dict = {}  # v0.2.100 WP-15 (owner Q3)
     for prior_rel, prior_entry in prior_files.items():
         if prior_rel in seen_in_ops:
@@ -9399,19 +9396,18 @@ def install_project_bundle(
                 # Dry-run: still report the would-be deletion.
                 orphan_deleted.append(prior_rel)
         else:
-            # Case (c) — user-modified, upstream-deleted.
-            # v0.2.83 PLAN-v0283 B-F5: AUTO-KEEP + RETIRE. The file is NEVER
-            # deleted (it's the user's now — the logical completion of "VCO no
-            # longer manages this file"). Instead of emitting a deferral +
-            # keeping the manifest entry forever, we RETIRE the manifest entry
-            # (drop it from `new_files` → pruned on rewrite) and record an
-            # auto-resolution. `orphan_preserved` is left empty for this file,
-            # so no `bundle_user_modified_deletion_preserved` deferral is
-            # emitted AND `still_orphan_preserved` stays False → the reconciler
-            # clears any pre-existing stale entry. Mirrors the v0.2.81
-            # knowledge-retirement branch (keep on disk, drop manifest entry).
-            orphan_retired.append(prior_rel)
-            # (intentionally NOT: orphan_preserved.append / new_files[...] = ...)
+            # Case (c) — edited, upstream-deleted. Owner ruling 2026-12-22
+            # (replaces v0.2.83 B-F5's keep-on-disk): a managed `.claude/` file
+            # is backed up, then removed (`orphan-deleted`); anything else, or
+            # a failed backup, keeps B-F5 — on disk, manifest entry retired
+            # (`orphan-retired`). `bundle_leftovers.retire_edited_orphan`.
+            if _bl.retire_edited_orphan(
+                    folder, prior_rel, prior_entry, edited_orphans,
+                    backup_ts=_backup_ts, dry_run=dry_run,
+                    log=lambda m: _log("4.bundle.orphan.edited", "info", m)):
+                orphan_deleted.append(prior_rel)
+            else:
+                orphan_retired.append(prior_rel)
 
     result["actions"]["orphan-deleted"] = orphan_deleted
     result["actions"]["orphan-preserved"] = orphan_preserved
@@ -9424,8 +9420,8 @@ def install_project_bundle(
     result["actions"]["knowledge-retired"] = knowledge_retired
     if provider_parked:
         result["provider_agents_parked"] = provider_parked
-    # v0.2.83 B-F5: one honest auto-resolution record per retired orphan (file
-    # kept on disk, manifest entry dropped). Best-effort — never abort install.
+    # v0.2.83 B-F5: one auto-resolution record per retired orphan (kept on
+    # disk, manifest entry dropped — see case (c)). Best-effort.
     if orphan_retired and not dry_run:
         try:
             from vco_lib import deferral_emit as _de
@@ -9460,7 +9456,8 @@ def install_project_bundle(
         folder, orchestrator_root, result, new_files,
         compose_prior=compose_prior, known_rels=set(prior_files) | seen_in_ops,
         skip_kinds=_op_kinds_to_skip, update_mode=update_mode, dry_run=dry_run,
-        backup_ts=_backup_ts, log=lambda m: _log("4.bundle.leftovers", "info", m))
+        backup_ts=_backup_ts, log=lambda m: _log("4.bundle.leftovers", "info", m),
+        edited_orphans=edited_orphans)
 
     # ── v0.2.89 §7 (wave-2): bundled-knowledge residue cleanup +
     # BUG-3 foreign-row repair. NON-root targets only; placed AFTER the

@@ -79,6 +79,41 @@ def _host_gpu(embed_config: dict) -> bool:
     return bool(embed_config.get("gpu_vendor")) if has_gpu is None else bool(has_gpu)
 
 
+#: Which Dockerfile compose builds code_embed from
+#: (``${CODE_EMBED_DOCKERFILE:-Dockerfile}`` in docker-compose.yml).
+CODE_EMBED_DOCKERFILE_KEY = "CODE_EMBED_DOCKERFILE"
+
+
+def wanted_code_embed_dockerfile(embed_config: dict, infra_dir: "Optional[Path]") -> Optional[str]:
+    """The ``CODE_EMBED_DOCKERFILE`` this run writes: on an NVIDIA host the
+    one for the GPU's CUDA build (``embed_config["cuda_build"]``, stamped by
+    :mod:`vco_lib.cuda_build`), so a machine whose GPU changed moves to the
+    right build on its next update. ``None`` (nothing written, an existing
+    line kept) on any other host, and when the user set a value of their own,
+    exported or in ``<infra_dir>/.env``."""
+    from vco_lib import cuda_build  # noqa: PLC0415
+
+    if embed_config.get("gpu_vendor") != "nvidia":
+        return None
+    known = embed_config.get("cuda_build")
+    if cuda_build.code_embed_dockerfile(known, os.environ.get(CODE_EMBED_DOCKERFILE_KEY)) is None:
+        return None
+    current = _read_env_keys(infra_dir).get(CODE_EMBED_DOCKERFILE_KEY) if infra_dir is not None else None
+    return cuda_build.code_embed_dockerfile(known, current)
+
+
+def selected_cuda_build(infra_dir: Path) -> Optional[str]:
+    """The CUDA build compose would build code_embed from: an exported
+    ``CODE_EMBED_DOCKERFILE`` first (compose's own precedence), else
+    ``<infra_dir>/.env``. ``None`` when that names none, or a Dockerfile of
+    the user's own."""
+    from vco_lib import cuda_build  # noqa: PLC0415
+
+    value = os.environ.get(CODE_EMBED_DOCKERFILE_KEY) or _read_env_keys(infra_dir).get(
+        CODE_EMBED_DOCKERFILE_KEY)
+    return cuda_build.build_of_dockerfile(value)
+
+
 def code_embed_container_in_stack(embed_config: dict) -> bool:
     """Whether install starts the code_embed container: a GPU host
     (``has_gpu``, else a probed ``gpu_vendor``) where a code model in use is
@@ -250,8 +285,9 @@ def compose_substitution_env(embed_config: dict, *,
     env[CODE_EMBED_HOST_GPU_KEY] = "true" if _host_gpu(embed_config) else "false"
     # CUDA Dockerfile only for NVIDIA hosts (AMD ROCm / Apple / CPU stay
     # on the multi-arch CPU default — there is no ROCm code-embed image).
-    if embed_config.get("gpu_vendor") == "nvidia":
-        env["CODE_EMBED_DOCKERFILE"] = "Dockerfile.cuda"
+    dockerfile = wanted_code_embed_dockerfile(embed_config, infra_dir)
+    if dockerfile is not None:
+        env[CODE_EMBED_DOCKERFILE_KEY] = dockerfile
     # v0.2.77 F2: the host-derived code-embed concurrency cap. Pre-fix this
     # was written ONLY to PROJECT_ROOT/.env (which compose never reads) and
     # docker-compose.yml hardcoded "4" — so the derived cap never reached

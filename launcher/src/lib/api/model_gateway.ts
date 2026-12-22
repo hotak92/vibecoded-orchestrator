@@ -46,7 +46,7 @@ import type {
  * MUST MATCH `vco_lib/vscode_settings.py::DEFAULT_GATEWAY_MODEL`, pinned by
  * `tests/test_v0292_model_gateway_gui_contract.py`.
  */
-export const DEFAULT_GATEWAY_MODEL = 'claude-opus-5';
+export const DEFAULT_GATEWAY_MODEL = 'claude-opus-5-6';
 
 /**
  * The gateway's vendor namespace and the client's context-window suffix.
@@ -1044,12 +1044,30 @@ export interface GatewayAgentsGateVerdict {
   machine_configured: boolean | null;
 }
 
-/** One agent definition naming a gateway model id the router does not know. */
+/** One agent definition naming a gateway model id the router does not know
+ *  (`kind` `unknown_id`), or pinning one a newer model of its family
+ *  supersedes (`superseded`, 2026-12-22: it still routes; `suggestions[0]` is
+ *  the newest id). Must match `vco_lib.module_gated_delivery.AGENT_ID_*`. */
 export interface AgentIdProblem {
   path: string;
   model: string;
+  /** Absent from a pre-2026-12-22 payload, where every entry was unknown. */
+  kind?: 'unknown_id' | 'superseded';
   reason: string;
   suggestions: string[];
+}
+
+/** The card's two lists: ids that fail a dispatch, and pins that still route
+ *  but name a superseded model. An entry without `kind` is an unknown id. */
+export function splitAgentIdProblems(problems: AgentIdProblem[] | null | undefined): {
+  unknown: AgentIdProblem[];
+  superseded: AgentIdProblem[];
+} {
+  const all = problems ?? [];
+  return {
+    unknown: all.filter((p) => p.kind !== 'superseded'),
+    superseded: all.filter((p) => p.kind === 'superseded'),
+  };
 }
 
 /** `python -m vco_lib.module_gated_delivery status --json`, passed through. */

@@ -1424,12 +1424,32 @@ pub(crate) fn test_projected_env(root: Option<&Path>, project_id: &str) -> serde
 
 /// The `VCT_STATE_DIR` a test child runs with: the test's own (set through
 /// `test_env::env_guard`), else a per-process scratch dir. GUARD: it must lie
-/// under the temp dir — a child of a unit test reading a real state dir
-/// (the developer's `~/.vct/launcher.db`) is a test defect, so it panics.
+/// under the temp dir OR be the test-isolation floor in force — a child of a
+/// unit test reading a real state dir (the developer's `~/.vct/launcher.db`)
+/// is a test defect, so it panics.
+///
+/// The floor (`launcher/src-tauri/.cargo/config.toml`, `[env] VCT_STATE_DIR`:
+/// `<src-tauri>/target/vct-test-state`) is a sandbox by construction and is
+/// what every test binary now starts with; it is not under the temp dir, so
+/// the guard alone refused it — 54 launcher tests that spawn a `vco_lib`
+/// child failed on that alone (v0.2.112). The floor is accepted only when
+/// [`state_dir_floor_problem`] finds nothing wrong with it: it is the value
+/// this binary started with, and it is not the real state dir.
+///
+/// [`state_dir_floor_problem`]: vct_launcher_core::test_env::state_dir_floor_problem
 #[cfg(test)]
 pub(crate) fn test_child_state_dir() -> std::path::PathBuf {
-    scratch_state_dir(std::env::var_os("VCT_STATE_DIR"), &std::env::temp_dir())
-        .unwrap_or_else(|e| panic!("{}", e))
+    let configured = std::env::var_os("VCT_STATE_DIR");
+    scratch_state_dir(configured.clone(), &std::env::temp_dir()).unwrap_or_else(|not_scratch| {
+        match vct_launcher_core::test_env::state_dir_floor_problem() {
+            None => configured.map(std::path::PathBuf::from).unwrap_or_else(|| {
+                panic!("{not_scratch}: and the floor check found nothing configured")
+            }),
+            Some(why) => panic!(
+                "{not_scratch}; and it is not the test-isolation floor either: {why}"
+            ),
+        }
+    })
 }
 
 /// The pure decision behind [`test_child_state_dir`]: `configured` (the
@@ -1921,6 +1941,21 @@ mod tests {
             scratch_state_dir(Some("/home/someone/.vct".into()), temp).is_err(),
             "a real state dir must be refused"
         );
+    }
+
+    /// v0.2.112: with no test redirect in force, a child runs on the
+    /// test-isolation floor (the value this binary started with) — it must
+    /// not panic as "non-scratch" merely for not lying under the temp dir.
+    #[test]
+    fn a_test_child_runs_on_the_isolation_floor_when_no_test_redirects_it() {
+        // No `env_lock()` here: `test_child_state_dir` reaches `state_dir_floor_problem`,
+        // which takes that lock itself and it is NOT reentrant. The suite runs single-threaded
+        // (`RUST_TEST_THREADS = 1`), so no other test mutates the variable meanwhile.
+        let floor = std::env::var_os("VCT_STATE_DIR").expect("this test binary starts on the floor");
+        if Path::new(&floor).starts_with(std::env::temp_dir()) {
+            return; // an exported scratch value: the temp-dir branch decides
+        }
+        assert_eq!(test_child_state_dir(), std::path::PathBuf::from(&floor));
     }
 
     /// v0.2.97 review F11: a child that writes far more than a pipe buffer to

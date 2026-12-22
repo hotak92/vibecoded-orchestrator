@@ -371,6 +371,18 @@ def test_update_project_v2_calls_apply_post_bundle_steps() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _post_bundle_pipeline_body(src: str) -> str:
+    """The helper's text in run order. v0.2.112: steps 4-6 live in
+    ``spawn_post_bundle_tasks``, which the helper hands to
+    ``record_check_then_spawn`` as its LAST step."""
+    head = _extract_fn_body(src, "apply_post_bundle_steps")
+    assert "spawn_post_bundle_tasks(" in head, (
+        "`apply_post_bundle_steps` no longer runs steps 4-6 "
+        "(`spawn_post_bundle_tasks`)"
+    )
+    return head + _extract_fn_body(src, "spawn_post_bundle_tasks")
+
+
 def test_apply_post_bundle_steps_contains_all_six_ordered_steps() -> None:
     """V52-AF (v0.2.52, 2026-06-09): the helper MUST contain all 6
     documented steps in the documented order. This pins the contract
@@ -390,7 +402,7 @@ def test_apply_post_bundle_steps_contains_all_six_ordered_steps() -> None:
     must appear at a strictly increasing offset within the helper body.
     """
     src = _load_projects_v2_source()
-    body = _extract_fn_body(src, "apply_post_bundle_steps")
+    body = _post_bundle_pipeline_body(src)
 
     # Each (step_number, anchor_string, description) tuple. Anchor must
     # appear in the helper body; order is checked below.
@@ -513,7 +525,7 @@ def test_load_bearing_comments_preserved_in_helper() -> None:
     This test pins a handful of unique comment-fragment sentinels.
     """
     src = _load_projects_v2_source()
-    body = _extract_fn_body(src, "apply_post_bundle_steps")
+    body = _post_bundle_pipeline_body(src)
 
     required_sentinels = [
         # Populate-ordering race fix (PR #149-shape):

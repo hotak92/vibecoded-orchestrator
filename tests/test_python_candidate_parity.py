@@ -7,7 +7,11 @@ detecting the user's Python installation:
   - ``install.sh:48`` (bash, posix install path).
   - ``install.ps1:233`` (PowerShell, native-Windows install path).
   - ``launcher/src-tauri/src/commands/installer.rs:9596`` (Rust,
-    launcher-driven re-install / ``detect_system()``).
+    launcher-driven re-install / ``detect_system()``) — since v0.2.112 the
+    list itself lives in
+    ``launcher/src-tauri/vct-launcher-core/src/python_resolve.rs``
+    (``BOOTSTRAP_CANDIDATES_POSIX`` / ``BOOTSTRAP_CANDIDATES_WINDOWS``), the
+    one home ``detect_python()`` asks.
 
 Before v0.2.53, ``installer.rs`` was missing ``python3.13``. The drift
 caused this user-visible failure: on a Linux box where the user had
@@ -31,21 +35,27 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# v0.2.77 Part 7d: `installer.rs` was split into a facade + `installer/`
-# submodules. `detect_python` (with the POSIX/Windows `vec![...]` lists)
-# now lives in `installer/hardware.rs`. Scan the facade AND every submodule
-# so the parity check follows the code wherever it lands.
-_INSTALLER_DIR = REPO_ROOT / "launcher" / "src-tauri" / "src" / "commands"
+# v0.2.112: the Rust list moved out of the installer module into its one home.
+_PYTHON_RESOLVE_RS = (
+    REPO_ROOT / "launcher" / "src-tauri" / "vct-launcher-core" / "src" / "python_resolve.rs"
+)
 
 
-def _installer_rs_source() -> str:
-    """Concatenated source of installer.rs + installer/*.rs submodules."""
-    parts = [(_INSTALLER_DIR / "installer.rs").read_text(encoding="utf-8")]
-    submod_dir = _INSTALLER_DIR / "installer"
-    if submod_dir.is_dir():
-        for f in sorted(submod_dir.glob("*.rs")):
-            parts.append(f.read_text(encoding="utf-8"))
-    return "\n".join(parts)
+def _installer_rs_table(name: str) -> list[tuple[str, list[str]]]:
+    """``(program, leading_args)`` per entry of a Rust ``const`` candidate
+    table, in order. Asserts it found something: an extractor that silently
+    reads nothing passes forever."""
+    src = _PYTHON_RESOLVE_RS.read_text(encoding="utf-8")
+    m = re.search(rf"pub const {name}: &\[BootstrapCandidate\] = &\[(.*?)\n\];", src, re.S)
+    assert m is not None, f"could not find `{name}` in python_resolve.rs"
+    entries = [
+        (program, re.findall(r'"([^"]*)"', args))
+        for program, args in re.findall(
+            r'candidate\("([^"]+)", &\[([^\]]*)\]\)', m.group(1)
+        )
+    ]
+    assert entries, f"extracted no candidate from `{name}` in python_resolve.rs"
+    return entries
 
 
 # Canonical POSIX candidate list. Order matters — the installer tries
@@ -75,19 +85,8 @@ def _extract_install_ps1() -> list[str]:
 
 
 def _extract_installer_rs() -> list[str]:
-    """Find the POSIX-branch ``vec![...]`` in installer.rs's
-    ``detect_system`` Python probe."""
-    src = _installer_rs_source()
-    # The Windows branch comes first (`if cfg!(windows)`); the POSIX
-    # branch is the `else` arm. Anchor on the `else { vec![...] };`
-    # form to avoid matching the Windows list.
-    m = re.search(
-        r"if\s+cfg!\(windows\)\s*\{[^}]*?\}\s*else\s*\{\s*vec!\[([^\]]+)\]",
-        src,
-    )
-    assert m is not None, "could not find POSIX `else { vec![...] }` Python list in installer.rs"
-    inner = m.group(1)
-    return re.findall(r'"([^"]+)"', inner)
+    """The POSIX candidate programs, in order, from ``python_resolve.rs``."""
+    return [program for program, _args in _installer_rs_table("BOOTSTRAP_CANDIDATES_POSIX")]
 
 
 def test_install_sh_python_candidates_match_canonical():
@@ -104,9 +103,10 @@ def test_installer_rs_python_candidates_match_canonical():
         f"installer.rs POSIX Python candidate list drifted from canonical.\n"
         f"  expected: {EXPECTED_POSIX!r}\n"
         f"  actual:   {actual!r}\n"
-        f"Update launcher/src-tauri/src/commands/installer.rs around the "
-        f"`if cfg!(windows)` block so the POSIX branch lists "
-        f"['python3.13', ...] in lock-step with install.sh and install.ps1."
+        f"Update BOOTSTRAP_CANDIDATES_POSIX in "
+        f"launcher/src-tauri/vct-launcher-core/src/python_resolve.rs so it "
+        f"lists ['python3.13', ...] in lock-step with install.sh and "
+        f"install.ps1."
     )
 
 
@@ -131,28 +131,24 @@ def test_all_three_sources_agree():
 # before jq/python/launcher exist, so no shared data file is parseable there);
 # these assertions are the enforced lock that keeps the mirror honest.
 
-# Canonical Rust Windows branch: `py` first (python.org launcher), then the
+# Canonical Rust Windows table: `py` first (python.org launcher), then the
 # bare aliases. NO version-suffixed variants (py resolves the newest itself).
-EXPECTED_WINDOWS_RS = ["py", "python3", "python"]
+# v0.2.112: `py` is asked for Python 3 (`py -3` — bare `py` starts the
+# machine's DEFAULT Python) and `python` now precedes `python3`.
+EXPECTED_WINDOWS_RS = [("py", ["-3"]), ("python", []), ("python3", [])]
 
 
-def _extract_installer_rs_windows() -> list[str]:
-    """Find the Windows-branch ``vec![...]`` (the ``if cfg!(windows)`` arm)
-    in installer.rs's ``detect_python`` Python probe."""
-    src = _installer_rs_source()
-    m = re.search(
-        r"if\s+cfg!\(windows\)\s*\{\s*vec!\[([^\]]+)\]",
-        src,
-    )
-    assert m is not None, "could not find Windows `if cfg!(windows) { vec![...] }` list in installer.rs"
-    return re.findall(r'"([^"]+)"', m.group(1))
+def _extract_installer_rs_windows() -> list[tuple[str, list[str]]]:
+    """The Windows candidate ``(program, leading_args)``, in order, from
+    ``python_resolve.rs``."""
+    return _installer_rs_table("BOOTSTRAP_CANDIDATES_WINDOWS")
 
 
 def test_installer_rs_windows_branch_keeps_py_first():
     """The Windows branch must keep `py` first (Store-stub guard) and must
     NOT drift into the version-suffixed POSIX shape."""
     assert _extract_installer_rs_windows() == EXPECTED_WINDOWS_RS, (
-        "installer.rs Windows Python candidate list drifted.\n"
+        "python_resolve.rs Windows Python candidate list drifted.\n"
         f"  expected: {EXPECTED_WINDOWS_RS!r}\n"
         f"  actual:   {_extract_installer_rs_windows()!r}\n"
         "The Windows branch intentionally diverges from POSIX: `py` first "

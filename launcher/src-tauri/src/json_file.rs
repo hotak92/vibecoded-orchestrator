@@ -81,7 +81,9 @@ fn lock_path(target: &Path) -> PathBuf {
 }
 
 /// Acquire a simple advisory file lock. Blocks up to `max_wait_ms`.
-/// Lock file content is the current PID.
+/// Lock file content is the current PID. A lock whose process is gone (it
+/// crashed while holding it) is removed once the wait is over; without that,
+/// every later writer would fail until someone deleted the file.
 pub fn acquire_lock(target: &Path, max_wait_ms: u64) -> Result<LockGuard, String> {
     let lock = lock_path(target);
     if let Some(parent) = lock.parent() {
@@ -107,14 +109,15 @@ pub fn acquire_lock(target: &Path, max_wait_ms: u64) -> Result<LockGuard, String
                     // Stale lock? If the PID inside is not alive, remove it.
                     if let Ok(content) = fs::read_to_string(&lock) {
                         if let Ok(pid) = content.trim().parse::<u32>() {
-                            if !pid_alive(pid) {
+                            if !vct_launcher_core::process::pid_is_alive(pid) {
                                 let _ = fs::remove_file(&lock);
                                 continue;
                             }
                         }
                     }
                     return Err(format!(
-                        "timed out waiting for lock {} (held by another process)",
+                        "timed out waiting for lock {} (held by another process; if no \
+                         VCO install, update or launcher is running, delete that file)",
                         lock.display()
                     ));
                 }
@@ -123,12 +126,6 @@ pub fn acquire_lock(target: &Path, max_wait_ms: u64) -> Result<LockGuard, String
             Err(e) => return Err(format!("acquire lock {}: {}", lock.display(), e)),
         }
     }
-}
-
-fn pid_alive(_pid: u32) -> bool {
-    // Conservative: assume alive. The cost of a false "alive" is a slightly
-    // longer wait; the cost of a false "dead" is corrupting someone's JSON.
-    true
 }
 
 pub struct LockGuard {
@@ -230,6 +227,20 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_lock_left_by_a_dead_process_is_removed_and_a_live_one_is_not() {
+        let target = tmp_dir("deadlock").join("doc.json");
+        let lock = lock_path(&target);
+        // Above every OS's maximum pid: provably nobody.
+        fs::write(&lock, format!("{}\n", u32::MAX)).unwrap();
+        drop(acquire_lock(&target, 0).expect("a dead holder's lock is reaped"));
+        for keep in [std::process::id().to_string(), "junk".into(), String::new()] {
+            fs::write(&lock, &keep).unwrap();
+            assert!(acquire_lock(&target, 0).is_err(), "{keep:?}");
+            assert_eq!(fs::read_to_string(&lock).unwrap(), keep);
+        }
     }
 
     #[test]

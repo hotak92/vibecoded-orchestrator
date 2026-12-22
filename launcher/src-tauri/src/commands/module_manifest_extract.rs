@@ -395,20 +395,23 @@ async fn run_python_manifest_sanitizer(manifest_path: &Path) -> ManifestSanitize
 
     // Locate the Python interpreter. Prefer the env-pinned path
     // (`MCP_PYTHON` — same variable the launcher uses for MCP server
-    // subprocesses); fall back to `python3` on PATH.
+    // subprocesses); then the ONE vco_lib ladder. The child below runs
+    // `-m vco_lib.manifest_validation`, so it needs an interpreter that can
+    // import `vco_lib` — a system interpreter from PATH cannot (v0.2.112:
+    // until then this fell back to a bare `python3` / `python`, which on a
+    // fresh Windows 11 is the Microsoft Store stub, and elsewhere died on
+    // `No module named 'vco_lib'` and silently Bypassed the sanitizer).
     let python = std::env::var("MCP_PYTHON")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            // Find python3 on PATH.
-            which_python()
-        });
+        .or_else(vct_launcher_core::python_resolve::resolve_python_for_vco_lib_str);
     let python = match python {
         Some(p) => p,
         None => {
             return ManifestSanitizerOutcome::Bypassed(
-                "no python interpreter found (set MCP_PYTHON env or install \
-                 python3 on PATH)"
+                "no Python interpreter with vco_lib found for the manifest \
+                 sanitizer (set MCP_PYTHON or $VCT_VENV, or repair the \
+                 orchestrator venv)"
                     .to_string(),
             );
         }
@@ -481,25 +484,6 @@ async fn run_python_manifest_sanitizer(manifest_path: &Path) -> ManifestSanitize
             .to_string();
         ManifestSanitizerOutcome::Rejected(reason)
     }
-}
-
-/// Find a python3 interpreter on PATH. Returns `None` if none of the
-/// candidates are executable.
-fn which_python() -> Option<String> {
-    for candidate in ["python3", "python"] {
-        if std::process::Command::new(candidate)
-            .silent()
-            .args(["--version"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────

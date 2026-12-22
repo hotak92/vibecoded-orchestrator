@@ -902,17 +902,19 @@ pub(crate) fn create_setup_phases(
 /// forensic trail from prior race-condition fixes:
 ///   1. populate_project_state_from_filesystem (post-bundle re-walk)
 ///   2. seed_enabled_rows_for_new_project (global modules → this project)
-///   3. codegraph::spawn_build — needs bundle's analyzer wrapper (v0.2.107:
+///   3. the node-formats check + schema-migration runner — read the classes
+///      as they are BEFORE any spawn gives the project new ones
+///   4. codegraph::spawn_build — needs bundle's analyzer wrapper (v0.2.107:
 ///      only the pass `decide_post_bundle_codegraph_pass` decided, if any)
-///   4. kg_sync::spawn_initial_sync — needs bundle's kg-sync wrapper
-///   5. kg_summary::spawn_initial_summary — needs bundle's summary script
+///   5. kg_sync::spawn_initial_sync — needs bundle's kg-sync wrapper
+///   6. kg_summary::spawn_initial_summary — needs bundle's summary script
 ///
 /// (v0.2.102: the former step 3 — `set_project_module_enabled('diagrams',
 /// true)`, the diagrams opt-out default — was removed with the dropped
 /// diagrams integrations; the `project_modules` table stays for the
 /// generic module machinery.)
 ///
-/// Steps 4-6 each queue a `PENDING` row in launcher.db FIRST so the GUI
+/// The three spawn steps each queue a `PENDING` row in launcher.db FIRST so the GUI
 /// can render an immediate "Queued" status while the background task
 /// picks up. Failure isolation per step: every error is appended to the
 /// returned warnings Vec, never propagated. The caller surfaces warnings
@@ -982,7 +984,6 @@ pub(crate) async fn apply_post_bundle_steps(
         return vec![format!("post-bundle steps skipped: {}", standby)];
     }
     let mut warnings: Vec<String> = Vec::new();
-    let folder_path_str = folder.to_string_lossy().to_string();
 
     // Bug fix (2026-05-06): the first populate call earlier in
     // `create_project_v2` ran BEFORE `run_install_bundle` dropped the
@@ -1087,6 +1088,108 @@ pub(crate) async fn apply_post_bundle_steps(
     // no-op when the user had previously disabled diagrams (INSERT OR
     // IGNORE; audit AF-7/G4.7 classified overwriting a user opt-out as
     // the defect to avoid).
+
+    // v0.2.57: regenerated-data schema gate for knowledge/.node_formats.json
+    // (artifact_type kg_node_formats). Lives HERE in the shared post-bundle
+    // pipeline (run by BOTH create + update) rather than only in the update
+    // flow, so the artifact is registered at the CURRENT canonical on
+    // create. That closes review-C1's window: if a node-formats schema bump
+    // ships between a project's create and its first update, the create-time
+    // registration means the first update correctly sees RECREATE_NEEDED
+    // (and regenerates) instead of swallowing it as NEVER_MATERIALIZED. The
+    // KG-summary generator below is async, so the cache may not exist yet at
+    // this point — registering the version anyway is correct (a fresh
+    // project is at the current schema by definition). Soft-fails to a
+    // warning; never blocks.
+    for w in run_node_formats_schema_check(folder, project_id).await {
+        warnings.push(w);
+    }
+
+    // v0.2.60: version-gated schema-migration runner for THIS project's
+    // per-project artifacts (KG / Development / Diagrams / Codegraph + row
+    // shapes / vocabularies). Runs on BOTH create + update, like the
+    // node-formats check above. Per-project scoped: it does NOT migrate the
+    // shared KG or launcher-global shapes (those are the ROOT orchestrator
+    // self-update's job — install.py). Verified no-op today (empty
+    // migrations/). Soft-fails to warnings; never blocks.
+    //
+    // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
+    // FIRST, so the runner reads the version this bundle just applied.
+    //
+    // ORDER MATTERS (fresh-install field report, 2026-12-22): the runner is
+    // AWAITED BEFORE the code-graph build and the kg-sync are spawned.
+    // Both spawns are detached tasks that give the project its Code* / KG
+    // classes; with the runner AFTER them it probed those classes mid-birth
+    // — a count it could not read (or rows of a half-imported class) — and
+    // refused to stamp born-at-canonical, writing one
+    // `schema_migration_probe_unreachable` / `schema_migration_failed_6_to_7`
+    // deferral per freshly added project. Ahead of both spawns a fresh add
+    // reads every class as absent (born-at-canonical, no deferral); an
+    // update reads the classes the project already has. The runner's own
+    // posture is unchanged: no version advance on an unreadable count.
+    // `record_check_then_spawn` owns the order.
+    warnings.extend(
+        record_check_then_spawn(
+            || record_bundle_materialization(db, folder, project_id),
+            || run_schema_migration_check(folder, project_id),
+            move || {
+                spawn_post_bundle_tasks(
+                    project_id,
+                    project_name,
+                    folder,
+                    app,
+                    db,
+                    is_initial_create,
+                    kg_or_docs_content_changed,
+                    bundle,
+                    notices,
+                )
+            },
+        )
+        .await,
+    );
+
+    warnings
+}
+
+/// The order of the post-bundle tail: record the bundle's version, run the
+/// awaited schema check, and only when it has finished start the background
+/// tasks. The steps are closures so the order is tested without an
+/// `AppHandle`; the reason for it is told at the call in
+/// [`apply_post_bundle_steps`]. Returns every step's warnings, in order.
+async fn record_check_then_spawn<R, C, S>(
+    record_version: impl FnOnce() -> R,
+    check_schema: impl FnOnce() -> C,
+    spawn_tasks: impl FnOnce() -> S,
+) -> Vec<String>
+where
+    R: std::future::Future<Output = Option<String>>,
+    C: std::future::Future<Output = Vec<String>>,
+    S: std::future::Future<Output = Vec<String>>,
+{
+    let mut warnings: Vec<String> = record_version().await.into_iter().collect();
+    warnings.extend(check_schema().await);
+    warnings.extend(spawn_tasks().await);
+    warnings
+}
+
+/// Steps 4-6 of [`apply_post_bundle_steps`]: decide, queue and spawn the
+/// code-graph pass, the kg-sync and the kg-summary backfill. Only called
+/// through [`record_check_then_spawn`]. Same soft-fail contract: returns
+/// warnings, never an error.
+async fn spawn_post_bundle_tasks(
+    project_id: &str,
+    project_name: &str,
+    folder: &Path,
+    app: &tauri::AppHandle,
+    db: &Db,
+    is_initial_create: bool,
+    kg_or_docs_content_changed: bool,
+    bundle: Option<&UpdateSummary>,
+    notices: &mut Vec<String>,
+) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    let folder_path_str = folder.to_string_lossy().to_string();
 
     // Gap 2 (OSS launch 2026-05-12): kick off the initial code-graph
     // build in the background so `search_code_graph` returns useful
@@ -1490,39 +1593,6 @@ pub(crate) async fn apply_post_bundle_steps(
             project_name.to_string(),
             folder_path_str,
         );
-    }
-
-    // v0.2.57: regenerated-data schema gate for knowledge/.node_formats.json
-    // (artifact_type kg_node_formats). Lives HERE in the shared post-bundle
-    // pipeline (run by BOTH create + update) rather than only in the update
-    // flow, so the artifact is registered at the CURRENT canonical on
-    // create. That closes review-C1's window: if a node-formats schema bump
-    // ships between a project's create and its first update, the create-time
-    // registration means the first update correctly sees RECREATE_NEEDED
-    // (and regenerates) instead of swallowing it as NEVER_MATERIALIZED. The
-    // KG-summary generator above is async, so the cache may not exist yet at
-    // this point — registering the version anyway is correct (a fresh
-    // project is at the current schema by definition). Soft-fails to a
-    // warning; never blocks.
-    for w in run_node_formats_schema_check(folder, project_id).await {
-        warnings.push(w);
-    }
-
-    // v0.2.60: version-gated schema-migration runner for THIS project's
-    // per-project artifacts (KG / Development / Diagrams / Codegraph + row
-    // shapes / vocabularies). Runs on BOTH create + update, like the
-    // node-formats check above. Per-project scoped: it does NOT migrate the
-    // shared KG or launcher-global shapes (those are the ROOT orchestrator
-    // self-update's job — install.py). Verified no-op today (empty
-    // migrations/). Soft-fails to warnings; never blocks.
-    //
-    // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
-    // FIRST, so the runner reads the version this bundle just applied.
-    if let Some(w) = record_bundle_materialization(db, folder, project_id).await {
-        warnings.push(w);
-    }
-    for w in run_schema_migration_check(folder, project_id).await {
-        warnings.push(w);
     }
 
     warnings
@@ -3948,14 +4018,10 @@ pub async fn update_all_projects(
 /// rationale (Option A: Python canonical, Rust shells out).
 ///
 /// Behaviour:
-///   * Resolves the per-project Python interpreter via the same chain
-///     `module_enabled::resolve_project_python` implements (documented
-///     until v0.2.102 by the deleted
-///     `templates/hooks/pre-diagram-path-validation.sh`):
-///     `VCT_VENV` → `<VCT_INSTALL_ROOT>/.venv` →
-///     `<VCT_INSTALL_ROOT>/claude_mcp_servers/.venv` → system `python3`.
-///     Returns an `Err(String)` only when NO interpreter is reachable;
-///     a working PATH `python3` is typically the last-resort fallback.
+///   * Resolves the interpreter through the one vco_lib ladder
+///     (`vct_launcher_core::python_resolve::resolve_python_for_vco_lib`) and
+///     returns an `Err(String)` when it has no answer; there is no system
+///     `python3` fallback.
 ///   * Spawns the subprocess with a minimal env (PATH +
 ///     VCT_STATE_DIR + VCT_HUB_PORT + VCT_HUB_TOKEN) so the Python
 ///     side reads the launcher's DB at the same path the launcher
@@ -4118,26 +4184,9 @@ fn apply_project_env_via_python(project_id: &str, folder: &Path, db: &Db) -> Res
     Ok(())
 }
 
-/// Resolve a Python interpreter that can `import vco_lib`. Mirrors the
-/// chain `module_enabled::resolve_project_python` implements (documented
-/// until v0.2.102 by the deleted
-/// `templates/hooks/pre-diagram-path-validation.sh`):
-///   1. `$VCT_VENV/bin/python` (POSIX) or `$VCT_VENV/Scripts/python.exe`
-///      (Windows) — pinned by the launcher when it knows the venv.
-///   2. `<VCT_INSTALL_ROOT>/.venv/bin/python` (POSIX) or
-///      `<VCT_INSTALL_ROOT>/.venv/Scripts/python.exe` (Windows).
-///   3. `<VCT_INSTALL_ROOT>/claude_mcp_servers/.venv/<...>/python` —
-///      the older venv layout that some installs still carry.
-///   4. Walks up from `std::env::current_exe()` up to 8 parents and
-///      tries the same layouts under each (covers worktree-based runs
-///      where `VCT_INSTALL_ROOT` may not be set).
-///   5. Last-resort PATH fallback: `python3` (POSIX) / `python.exe`
-///      (Windows).
-///
-/// Returns `Some(path)` on first hit. Never returns `None` thanks to
-/// the PATH fallback — but the caller should still handle `None`
-/// defensively in case PATH lookup is also unavailable in some
-/// embedded environment.
+/// Resolve a Python interpreter that can `import vco_lib`: the ladder of
+/// `vct_launcher_core::python_resolve::resolve_python_for_vco_lib`. `None` means
+/// no qualifying interpreter; it never falls back to a name on PATH.
 ///
 /// Naming: the `_local` suffix historically differentiated this from the
 /// same-name helpers in `embedding_catalog.rs` / the v0.2.102-retired `embedding_enrichment.rs` /
@@ -6992,6 +7041,44 @@ mod tests {
             window[gate..update_call].contains("continue"),
             "a skipped root must short-circuit with `continue` before the update call"
         );
+    }
+
+    /// The order [`record_check_then_spawn`] promises, recorded by the steps
+    /// themselves. The check yields before it finishes: the spawn step must
+    /// not even START until the awaited check is DONE, since the spawns give a
+    /// fresh project the classes the check would otherwise probe mid-birth.
+    #[tokio::test]
+    async fn post_bundle_steps_record_then_check_then_spawn() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let log = |step: &'static str| calls.lock().unwrap().push(step);
+
+        let warnings = record_check_then_spawn(
+            || async {
+                tokio::task::yield_now().await;
+                log("recorded");
+                Some("record warning".to_string())
+            },
+            || async {
+                log("check started");
+                tokio::task::yield_now().await;
+                log("check finished");
+                vec!["check warning".to_string()]
+            },
+            || {
+                log("spawn called");
+                async {
+                    log("spawned");
+                    vec!["spawn warning".to_string()]
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["recorded", "check started", "check finished", "spawn called", "spawned"]
+        );
+        assert_eq!(warnings, ["record warning", "check warning", "spawn warning"]);
     }
 
     // ─── v0.2.71 Piece 5b: kg-sync spawn gate (skip-when-unchanged) ─────

@@ -52,6 +52,7 @@ from vco_lib import service_adoption as _sa
 from vco_lib import service_endpoints as _se
 from vco_lib import tool_search_dirs as _tsd
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "PRESERVES",
@@ -278,7 +279,7 @@ def effective_compose_mount(infra_dir: Path, service: str, compose_argv: Sequenc
     try:
         from vco_lib.compose_env import compose_process_env
 
-        res = _run(argv, capture_output=True, text=True, timeout=120, cwd=str(infra),
+        res = _run(argv, capture_output=True, **_text_kwargs(), timeout=120, cwd=str(infra),
                    env=compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return Effective(error=f"`compose config` could not run: {exc}", argv=tuple(argv))

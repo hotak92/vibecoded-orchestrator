@@ -26,9 +26,10 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+use super::rl_events_select::{self as select, SqlParams};
 use super::Db;
 
 /// One RL event row. Matches the migration-025 schema (+ the migration-039
@@ -516,81 +517,39 @@ impl Db {
         max_bytes: Option<usize>,
         include_quarantined: bool,
     ) -> Result<Vec<RlEvent>, String> {
-        // Build the WHERE clause + params iteratively to keep the prepared
-        // statement cache-friendly across common filter combinations.
-        let mut sql = String::from(
-            "SELECT id, event_type, schema_version, ts, project_id, project_name,
-                    task_id, task_type, embedding_source, embedding_dim,
-                    embedding_model, payload_json, quarantined_at, quarantine_reason
-               FROM rl_events
-              WHERE 1=1",
-        );
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        if let Some(p) = project_id {
-            sql.push_str(" AND project_id = ?");
-            params_vec.push(Box::new(p.to_string()));
-        }
-        if let Some(et) = event_type {
-            sql.push_str(" AND event_type = ?");
-            params_vec.push(Box::new(et.to_string()));
-        }
-        if let Some(s) = since_ms {
-            sql.push_str(" AND ts >= ?");
-            params_vec.push(Box::new(s));
-        }
-        if let Some(u) = until_ms {
-            sql.push_str(" AND ts <= ?");
-            params_vec.push(Box::new(u));
-        }
-        if let Some((b_ts, b_id)) = before {
-            sql.push_str(" AND (ts < ? OR (ts = ? AND id < ?))");
-            params_vec.push(Box::new(b_ts));
-            params_vec.push(Box::new(b_ts));
-            params_vec.push(Box::new(b_id));
-        }
-        if !include_quarantined {
-            sql.push_str(" AND quarantined_at IS NULL");
-        }
-        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
-        params_vec.push(Box::new(limit as i64));
-
-        let guard = self.lock();
-        let mut stmt = guard
-            .prepare(&sql)
-            .map_err(|e| format!("prepare list_rl_events: {}", e))?;
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-        let rows = stmt
-            .query_map(param_refs.as_slice(), |row| {
-                Ok(RlEvent {
-                    id: row.get(0)?,
-                    event_type: row.get(1)?,
-                    schema_version: row.get(2)?,
-                    ts_ms: row.get(3)?,
-                    project_id: row.get(4)?,
-                    project_name: row.get(5)?,
-                    task_id: row.get(6)?,
-                    task_type: row.get(7)?,
-                    embedding_source: row.get(8)?,
-                    embedding_dim: row.get(9)?,
-                    embedding_model: row.get(10)?,
-                    payload_json: row.get(11)?,
-                    quarantined_at: row.get(12)?,
-                    quarantine_reason: row.get(13)?,
-                })
-            })
-            .map_err(|e| format!("query list_rl_events: {}", e))?;
-
-        let mut out = Vec::new();
-        let mut bytes = 0usize;
-        for r in rows {
-            let row = r.map_err(|e| format!("read rl_event row: {}", e))?;
-            bytes += row.payload_json.len();
-            out.push(row);
-            if matches!(max_bytes, Some(cap) if bytes >= cap) {
-                break;
+        self.with_read_conn(|conn| {
+            let queries = list_queries(
+                conn,
+                project_id,
+                event_type,
+                since_ms,
+                until_ms,
+                before,
+                limit,
+                include_quarantined,
+            )?;
+            let mut out: Vec<RlEvent> = Vec::new();
+            if limit == 0 {
+                return Ok(out);
             }
-        }
-        Ok(out)
+            let mut bytes = 0usize;
+            select::merge_by_ts(
+                conn,
+                &queries,
+                true,
+                |row| {
+                    let e = select::event_from_row(row)?;
+                    Ok(((e.ts_ms, e.id), e))
+                },
+                |_key, e| {
+                    bytes += e.payload_json.len();
+                    out.push(e);
+                    out.len() < limit as usize && !matches!(max_bytes, Some(cap) if bytes >= cap)
+                },
+            )
+            .map_err(|e| format!("list_rl_events: {}", e))?;
+            Ok(out)
+        })
     }
 
     /// v0.2.100 W5R-13: one project's rl_events grouped by
@@ -603,26 +562,27 @@ impl Db {
         &self,
         project_id: &str,
     ) -> Result<Vec<(Option<String>, String, i64)>, String> {
-        let guard = self.lock();
-        let mut stmt = guard
-            .prepare(
-                "SELECT embedding_source, event_type, COUNT(*) FROM rl_events
-                  WHERE project_id = ?1
-                  GROUP BY embedding_source, event_type
-                  ORDER BY embedding_source, event_type",
-            )
-            .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
-        let rows = stmt
-            .query_map(params![project_id], |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("count_rl_events_by_source: {}", e))
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT embedding_source, event_type, COUNT(*) FROM rl_events
+                      WHERE project_id = ?1
+                      GROUP BY embedding_source, event_type
+                      ORDER BY embedding_source, event_type",
+                )
+                .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
+            let rows = stmt
+                .query_map(params![project_id], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("count_rl_events_by_source: {}", e))
+        })
     }
 
     /// Count rl_events for a project / event-type / time-range.
@@ -638,33 +598,14 @@ impl Db {
         since_ms: Option<i64>,
         quarantined: Option<bool>,
     ) -> Result<i64, String> {
-        let mut sql = String::from("SELECT COUNT(*) FROM rl_events WHERE 1=1");
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        if let Some(p) = project_id {
-            sql.push_str(" AND project_id = ?");
-            params_vec.push(Box::new(p.to_string()));
-        }
-        if let Some(et) = event_type {
-            sql.push_str(" AND event_type = ?");
-            params_vec.push(Box::new(et.to_string()));
-        }
-        if let Some(s) = since_ms {
-            sql.push_str(" AND ts >= ?");
-            params_vec.push(Box::new(s));
-        }
-        match quarantined {
-            Some(true) => sql.push_str(" AND quarantined_at IS NOT NULL"),
-            Some(false) => sql.push_str(" AND quarantined_at IS NULL"),
-            None => {}
-        }
-
-        let guard = self.lock();
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-        let row: Option<i64> = guard
-            .query_row(&sql, param_refs.as_slice(), |row| row.get(0))
-            .optional()
-            .map_err(|e| format!("count_rl_events: {}", e))?;
-        Ok(row.unwrap_or(0))
+        self.with_read_conn(|conn| {
+            let count = |only| select::count(conn, project_id, event_type, since_ms, only);
+            match quarantined {
+                None => count(false),
+                Some(true) => count(true),
+                Some(false) => Ok(count(false)? - count(true)?),
+            }
+        })
     }
 
     /// Prune rl_events by age and/or row-cap (RL-5 retention, v0.2.73).
@@ -687,9 +628,14 @@ impl Db {
     /// no row cap must NEVER delete rows (that would wipe the corpus). The
     /// guard below returns early before any DELETE is prepared.
     ///
-    /// The victim selection runs under the SAME lock guard as the DELETE so a
-    /// concurrent writer cannot interleave a row between the age-selection and
-    /// the row-cap-selection.
+    /// LOCKING (v0.2.112): the selection and the payload read run on a
+    /// read-only connection of their own ([`Db::with_read_conn`]) in ONE read
+    /// snapshot, so no concurrent write can land between the two bounds, and
+    /// the archive is written and verified with no database handle open at all.
+    /// The shared lock is held only for the DELETE transaction, which removes
+    /// exactly the archived ids: a row added meanwhile, to a selected task
+    /// group included, is neither archived nor deleted. The selection reads
+    /// through indexes only (`rl_events_select.rs`), whatever the table size.
     ///
     /// R1 (v0.2.91) — **ARCHIVE-THEN-DELETE**. `archive_dir` is REQUIRED: there
     /// is deliberately no code path that deletes without naming an archive
@@ -748,80 +694,21 @@ impl Db {
         // write a second sidecar into the same directory.
         self.reconcile_pending_archives(archive_dir)?;
 
-        // ── 1. SELECT the victim set (both bounds) under one guard ─────────
+        // ── 1. SELECT the victim set (both bounds) in one snapshot ─────────
         //
         // Both bounds resolve to a set of `task_id`s; the row set is then every
         // row of those tasks (pair-integrity — see the doc comment). Selecting
         // the ROWS (not just ids) here is what makes the archive possible: the
         // full payload_json is captured before anything is deleted.
-        let cap = prune_max_tasks_per_pass();
-        let cap_i = cap as i64;
-        let victims: Vec<RlEvent> = {
-            let guard = self.lock();
-
-            // Both bound queries select TASK GROUPS, ordered OLDEST-FIRST by the
-            // group's earliest row, and LIMITed to the per-pass cap — so a pass
-            // is bounded in memory and always drains the oldest backlog first.
-            let mut task_ids: Vec<String> = Vec::new();
-            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-            // Age bound → tasks with any row older than the cutoff.
-            if let Some(cutoff) = cutoff_ms {
-                let (sql, p): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match project_id {
-                    Some(pid) => (
-                        "SELECT task_id FROM rl_events
-                          WHERE ts < ?1 AND project_id = ?2
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?3",
-                        vec![Box::new(cutoff), Box::new(pid.to_string()), Box::new(cap_i)],
-                    ),
-                    None => (
-                        "SELECT task_id FROM rl_events
-                          WHERE ts < ?1
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?2",
-                        vec![Box::new(cutoff), Box::new(cap_i)],
-                    ),
-                };
-                collect_task_ids(&guard, sql, &p, "cutoff", &mut task_ids, &mut seen)?;
-            }
-
-            // Row-cap bound → tasks with any row outside the newest `keep`.
-            // Defense-in-depth (matches the guard above): keep <= 0 is NOT a
-            // keep-zero-delete-all — a LIMIT 0 keep-set would wipe the corpus.
-            // Only a positive keep is a real row-cap; 0/negative = disabled.
-            if let Some(keep) = max_rows.filter(|&k| k > 0) {
-                let (sql, p): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match project_id {
-                    Some(pid) => (
-                        "SELECT task_id FROM rl_events
-                          WHERE project_id = ?1
-                            AND id NOT IN (
-                                SELECT id FROM rl_events
-                                 WHERE project_id = ?1
-                                 ORDER BY ts DESC, id DESC
-                                 LIMIT ?2
-                            )
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?3",
-                        vec![Box::new(pid.to_string()), Box::new(keep), Box::new(cap_i)],
-                    ),
-                    None => (
-                        "SELECT task_id FROM rl_events
-                          WHERE id NOT IN (
-                                SELECT id FROM rl_events
-                                 ORDER BY ts DESC, id DESC
-                                 LIMIT ?1
-                            )
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?2",
-                        vec![Box::new(keep), Box::new(cap_i)],
-                    ),
-                };
-                collect_task_ids(&guard, sql, &p, "max_rows", &mut task_ids, &mut seen)?;
-            }
-
-            if task_ids.is_empty() {
-                return Ok(0);
-            }
-            task_ids.truncate(cap);
-            select_rows_for_tasks(&guard, &task_ids, project_id)?
-        };
+        let victims = self.with_read_conn(|conn| {
+            select::select_victims(
+                conn,
+                cutoff_ms,
+                max_rows,
+                project_id,
+                prune_max_tasks_per_pass(),
+            )
+        })?;
 
         if victims.is_empty() {
             return Ok(0);
@@ -936,13 +823,34 @@ impl Db {
     /// and freed pages are reused by later inserts instead (the file stops
     /// growing but does not shrink). Returns the pages released.
     pub fn incremental_vacuum(&self, max_pages: i64) -> Result<i64, String> {
-        let guard = self.lock();
-        let mode: i64 = guard
+        let mode: i64 = self
+            .lock()
             .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
             .map_err(|e| format!("incremental_vacuum (mode): {}", e))?;
         if mode != 2 {
             return Ok(0);
         }
+        // In slices, each under its own short lock: one 100,000-page run would
+        // keep every other database user out for its whole duration.
+        let mut released = 0i64;
+        while released < max_pages.max(1) {
+            let slice = (max_pages.max(1) - released).min(RL_INCREMENTAL_VACUUM_SLICE_PAGES);
+            let n = self.incremental_vacuum_slice(slice)?;
+            if n == 0 {
+                break;
+            }
+            released += n;
+            // The std mutex is not fair: without a pause this loop would take
+            // the lock again before a waiter wakes up.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Ok(released)
+    }
+
+    /// One slice of [`Db::incremental_vacuum`]: up to `pages` pages under one
+    /// lock. Returns the pages released.
+    fn incremental_vacuum_slice(&self, pages: i64) -> Result<i64, String> {
+        let guard = self.lock();
         let before: i64 = guard
             .query_row("PRAGMA freelist_count", [], |r| r.get(0))
             .map_err(|e| format!("incremental_vacuum (freelist): {}", e))?;
@@ -951,7 +859,7 @@ impl Db {
         // single page (6,007 free pages left after a 400-row prune).
         {
             let mut stmt = guard
-                .prepare(&format!("PRAGMA incremental_vacuum({})", max_pages.max(1)))
+                .prepare(&format!("PRAGMA incremental_vacuum({})", pages))
                 .map_err(|e| format!("incremental_vacuum: {}", e))?;
             let mut rows = stmt
                 .query([])
@@ -996,11 +904,7 @@ impl Db {
             .map_err(|e| format!("prune_rl_events (delete txn): {}", e))?;
         let mut deleted: u64 = 0;
         for chunk in ids.chunks(400) {
-            let placeholders = std::iter::repeat("?")
-                .take(chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!("DELETE FROM rl_events WHERE id IN ({})", placeholders);
+            let sql = delete_ids_sql(chunk.len());
             let p: Vec<&dyn rusqlite::ToSql> =
                 chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
             // `?` drops `tx` on the error path → rusqlite ROLLBACKs, so an
@@ -1022,25 +926,18 @@ impl Db {
         if ids.is_empty() {
             return Ok(0);
         }
-        let guard = self.lock();
-        let mut present = 0usize;
-        for chunk in ids.chunks(400) {
-            let placeholders = std::iter::repeat("?")
-                .take(chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!(
-                "SELECT COUNT(*) FROM rl_events WHERE id IN ({})",
-                placeholders
-            );
-            let p: Vec<&dyn rusqlite::ToSql> =
-                chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
-            let n: i64 = guard
-                .query_row(&sql, p.as_slice(), |row| row.get(0))
-                .map_err(|e| format!("rl archive: reconcile count: {}", e))?;
-            present += n.max(0) as usize;
-        }
-        Ok(present)
+        self.with_read_conn(|conn| {
+            let mut present = 0usize;
+            for chunk in ids.chunks(400) {
+                let p: Vec<&dyn rusqlite::ToSql> =
+                    chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
+                let n: i64 = conn
+                    .query_row(&count_ids_sql(chunk.len()), p.as_slice(), |row| row.get(0))
+                    .map_err(|e| format!("rl archive: reconcile count: {}", e))?;
+                present += n.max(0) as usize;
+            }
+            Ok(present)
+        })
     }
 
     /// Reconcile stale `.pending` archive sidecars before a prune selects new
@@ -1264,6 +1161,9 @@ pub const RL_PRUNE_MAX_BATCHES_ENV: &str = "RL_EVENTS_PRUNE_MAX_BATCHES_PER_PASS
 /// default page size); the rest is released by later passes.
 pub const RL_INCREMENTAL_VACUUM_MAX_PAGES: i64 = 100_000;
 
+/// Pages released per hold of the shared lock (≈ 4 MB).
+const RL_INCREMENTAL_VACUUM_SLICE_PAGES: i64 = 1_000;
+
 /// The batch bound of one retention pass: `$RL_EVENTS_PRUNE_MAX_BATCHES_PER_PASS`
 /// when it is a positive integer, else the default.
 pub fn prune_max_batches_per_pass() -> usize {
@@ -1282,93 +1182,80 @@ fn prune_max_tasks_per_pass() -> usize {
         .unwrap_or(RL_PRUNE_MAX_TASKS_PER_PASS_DEFAULT)
 }
 
-/// R1 helper: run a task-selection bound query (already ordered oldest-first and
-/// LIMITed) and append its task_ids to `out`, skipping duplicates. `tag` names
-/// the bound for the error message.
-fn collect_task_ids(
-    guard: &rusqlite::Connection,
-    sql: &str,
-    p: &[Box<dyn rusqlite::ToSql>],
-    tag: &str,
-    out: &mut Vec<String>,
-    seen: &mut std::collections::HashSet<String>,
-) -> Result<(), String> {
-    let mut stmt = guard
-        .prepare(sql)
-        .map_err(|e| format!("prune_rl_events ({} select): {}", tag, e))?;
-    let refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(|b| b.as_ref()).collect();
-    let rows = stmt
-        .query_map(refs.as_slice(), |row| row.get::<_, String>(0))
-        .map_err(|e| format!("prune_rl_events ({} select): {}", tag, e))?;
-    for r in rows {
-        let t = r.map_err(|e| format!("prune_rl_events ({} row): {}", tag, e))?;
-        if seen.insert(t.clone()) {
-            out.push(t);
-        }
-    }
-    Ok(())
+pub(super) fn delete_ids_sql(n: usize) -> String {
+    format!(
+        "DELETE FROM rl_events WHERE id IN ({})",
+        select::placeholders(n)
+    )
 }
 
-/// R1 helper: materialize EVERY row belonging to `task_ids` (within the given
-/// project scope) so the archive carries whole retrieval↔citation pairs.
-fn select_rows_for_tasks(
-    guard: &rusqlite::Connection,
-    task_ids: &[String],
+pub(super) fn count_ids_sql(n: usize) -> String {
+    format!(
+        "SELECT COUNT(*) FROM rl_events WHERE id IN ({})",
+        select::placeholders(n)
+    )
+}
+
+/// The queries of one [`Db::list_rl_events_page`], each newest first; their
+/// merge is the page. One when a project or an event type narrows it to an
+/// index, else one per project (`rl_events_select.rs` says why).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_queries(
+    conn: &Connection,
     project_id: Option<&str>,
-) -> Result<Vec<RlEvent>, String> {
-    let mut out: Vec<RlEvent> = Vec::new();
-    let all: Vec<&String> = task_ids.iter().collect();
-    for chunk in all.chunks(400) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut sql = format!(
-            "SELECT id, event_type, schema_version, ts, project_id, project_name,
-                    task_id, task_type, embedding_source, embedding_dim,
-                    embedding_model, payload_json, quarantined_at, quarantine_reason
-               FROM rl_events
-              WHERE task_id IN ({})",
-            placeholders
-        );
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = chunk
-            .iter()
-            .map(|t| Box::new((*t).clone()) as Box<dyn rusqlite::ToSql>)
-            .collect();
-        if let Some(pid) = project_id {
-            sql.push_str(" AND project_id = ?");
-            params_vec.push(Box::new(pid.to_string()));
+    event_type: Option<&str>,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    before: Option<(i64, i64)>,
+    limit: u32,
+    include_quarantined: bool,
+) -> Result<Vec<(String, SqlParams)>, String> {
+    let build = |project: Option<Option<String>>| {
+        let mut sql = format!("SELECT {} FROM rl_events WHERE 1=1", select::EVENT_COLUMNS);
+        let mut p: SqlParams = Vec::new();
+        if let Some(scope) = project {
+            sql.push_str(" AND project_id IS ?");
+            p.push(Box::new(scope));
         }
-        sql.push_str(" ORDER BY id ASC");
-        let mut stmt = guard
-            .prepare(&sql)
-            .map_err(|e| format!("prune_rl_events (victim select): {}", e))?;
-        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-        let rows = stmt
-            .query_map(refs.as_slice(), |row| {
-                Ok(RlEvent {
-                    id: row.get(0)?,
-                    event_type: row.get(1)?,
-                    schema_version: row.get(2)?,
-                    ts_ms: row.get(3)?,
-                    project_id: row.get(4)?,
-                    project_name: row.get(5)?,
-                    task_id: row.get(6)?,
-                    task_type: row.get(7)?,
-                    embedding_source: row.get(8)?,
-                    embedding_dim: row.get(9)?,
-                    embedding_model: row.get(10)?,
-                    payload_json: row.get(11)?,
-                    quarantined_at: row.get(12)?,
-                    quarantine_reason: row.get(13)?,
-                })
-            })
-            .map_err(|e| format!("prune_rl_events (victim select): {}", e))?;
-        for r in rows {
-            out.push(r.map_err(|e| format!("prune_rl_events (victim row): {}", e))?);
+        if let Some(et) = event_type {
+            sql.push_str(" AND event_type = ?");
+            p.push(Box::new(et.to_string()));
         }
-    }
-    Ok(out)
+        if let Some(s) = since_ms {
+            sql.push_str(" AND ts >= ?");
+            p.push(Box::new(s));
+        }
+        // The cursor's own `ts` is an upper bound too. Stated as one, it lets
+        // the index start at the page instead of walking all earlier pages.
+        let upper = match (until_ms, before) {
+            (Some(u), Some((b, _))) => Some(u.min(b)),
+            (u, b) => u.or(b.map(|(ts, _)| ts)),
+        };
+        if let Some(u) = upper {
+            sql.push_str(" AND ts <= ?");
+            p.push(Box::new(u));
+        }
+        if let Some((b_ts, b_id)) = before {
+            sql.push_str(" AND (ts < ? OR (ts = ? AND id < ?))");
+            p.push(Box::new(b_ts));
+            p.push(Box::new(b_ts));
+            p.push(Box::new(b_id));
+        }
+        if !include_quarantined {
+            sql.push_str(" AND quarantined_at IS NULL");
+        }
+        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+        p.push(Box::new(limit as i64));
+        (sql, p)
+    };
+    Ok(match (project_id, event_type) {
+        (Some(pid), _) => vec![build(Some(Some(pid.to_string())))],
+        (None, Some(_)) => vec![build(None)],
+        (None, None) => select::all_scopes(conn)?
+            .into_iter()
+            .map(|s| build(Some(s)))
+            .collect(),
+    })
 }
 
 /// RL-14: does this payload carry any node with `score > 1.0`?

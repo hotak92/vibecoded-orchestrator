@@ -605,6 +605,14 @@ class BindWritesBothFilesTests(_StateCase):
             str(block[0]),
         )
         self.assertFalse(gateway_config.pid_path().exists())
+        # The host the daemon bound travels with the port: the Rust watchdog
+        # and the launcher's port check read it to know which addresses are
+        # the gateway's.
+        self.assertEqual(
+            gateway_config.host_path().read_text(encoding="utf-8").strip(),
+            gateway_config.resolve_host(),
+            "the record must name the host the daemon actually bound",
+        )
 
     def test_a_pinned_busy_port_fails_loudly_and_writes_nothing(self) -> None:
         held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -617,6 +625,7 @@ class BindWritesBothFilesTests(_StateCase):
             self.assertEqual(entry._serve(None), 1)
         self.assertFalse(gateway_config.port_path().exists())
         self.assertFalse(gateway_config.last_port_path().exists())
+        self.assertFalse(gateway_config.host_path().exists())
         self.assertFalse(
             gateway_config.pid_path().exists(),
             "a failed start must not leave a pid file blocking the next one",

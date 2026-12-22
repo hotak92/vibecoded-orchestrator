@@ -10,9 +10,13 @@ the console's wide-character API whatever the code page). Whenever its
 output goes through a pipe or a file instead — a PowerShell wrapper
 capturing ``2>&1``, a parent decoding with ``text=True``, ``| Tee-Object``
 — the bytes are decoded by a reader whose code page Python cannot know:
-PowerShell uses the OEM code page (cp437/cp850), a Python parent the ANSI
-one (cp1252), the launcher UTF-8. Writing UTF-8 (what ``install.py`` used to
-force) or cp1252 (Python's default) is garbage to at least one of them.
+PowerShell uses the OEM code page (cp437/cp850), the launcher UTF-8, and
+a reader that is not VCO's may use the ANSI one (cp1252). Writing UTF-8
+(what ``install.py`` used to force) or cp1252 (Python's default) is garbage
+to at least one of them. VCO's own Python parents are not such readers:
+they read their children as UTF-8 with replacement
+(:func:`subprocess_text_kwargs`). The ASCII arm stays for the readers that
+are not VCO's — a PowerShell wrapper capturing ``2>&1``, ``| Tee-Object``.
 
 :func:`harden_stdio` therefore picks, per stream, on Windows only:
 
@@ -74,6 +78,17 @@ def _ascii_error_handler(exc: UnicodeError) -> "tuple[str, int]":
     if not isinstance(exc, UnicodeEncodeError):
         raise exc
     return to_console_ascii(exc.object[exc.start:exc.end]), exc.end
+
+
+def subprocess_text_kwargs() -> dict[str, Any]:
+    """Return shared kwargs for a locale-independent text-mode subprocess.
+
+    Child output is decoded as UTF-8 with ``errors="replace"``: a non-UTF-8
+    byte from a third-party tool becomes U+FFFD in a log line instead of
+    aborting an install. A fresh dictionary keeps one caller from mutating
+    another caller's decoding policy.
+    """
+    return {"text": True, "encoding": "utf-8", "errors": "replace"}
 
 
 def console_print(*args: Any, file: Any = None, **kwargs: Any) -> bool:
@@ -162,4 +177,4 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
 
 
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
-           "stream_plan", "to_console_ascii"]
+           "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

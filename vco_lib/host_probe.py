@@ -21,6 +21,7 @@ import os
 import platform
 import subprocess
 from typing import TYPE_CHECKING, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 if TYPE_CHECKING:  # stdlib-only at RUNTIME scope — gpu_device imports lazily
     from vco_lib.gpu_device import GpuCandidate
@@ -52,14 +53,14 @@ def probe_system_ram_gb() -> float:
         elif system == "Darwin":
             result = subprocess.run(
                 ["sysctl", "-n", "hw.memsize"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, **_text_kwargs(), timeout=5,
             )
             if result.returncode == 0 and result.stdout.strip():
                 return round(int(result.stdout.strip()) / (1024.0 ** 3), 2)
         elif system == "Windows":
             result = subprocess.run(
                 ["wmic", "ComputerSystem", "get", "TotalPhysicalMemory"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_text_kwargs(), timeout=10,
             )
             if result.returncode == 0:
                 for line in result.stdout.splitlines():

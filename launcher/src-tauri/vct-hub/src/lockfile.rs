@@ -453,13 +453,24 @@ fn reap_stale_claim(path: &std::path::Path, allow_corrupt: bool) -> ReapOutcome 
     ReapOutcome::RestoredLive
 }
 
+/// Is `pid` a running hub? The rule is
+/// [`pid_is_hub`](vct_launcher_core::services::hub_identity::pid_is_hub); a
+/// process running THIS executable is a hub whatever the file is called.
+pub fn owner_is_running_hub(pid: u32) -> bool {
+    use vct_launcher_core::{process::process_exe, services::hub_identity::pid_is_hub};
+    pid_is_hub(pid)
+        || (pid_is_alive(pid)
+            && process_exe(pid).is_some_and(|exe| std::env::current_exe().ok() == Some(exe)))
+}
+
 /// Try to claim the lockfile for the current process.
 ///
 /// Sequence (under the cross-process `ClaimGuard` mutex — F-6, v0.2.73):
 /// 1. Read existing PID. If absent → write our PID+identity, return Claimed.
-/// 2. If present + alive + CURRENT binary → AlreadyRunning. Don't touch it.
-/// 3. If present + alive + STALE binary → StaleVersion (caller stops + retries).
-/// 4. If present + dead (or unreadable — stale-equivalent) → overwrite
+/// 2. If present + a running hub + CURRENT binary → AlreadyRunning. Don't touch it.
+/// 3. If present + a running hub + STALE binary → StaleVersion (caller stops + retries).
+/// 4. If present + dead, or alive but not a hub ([`owner_is_running_hub`]: the
+///    pid was reused after a crash or a reboot), or unreadable → overwrite
 ///    with our PID+identity, return Claimed.
 ///
 /// History: pre-v0.2.73 this was an UNGUARDED read-then-write, and the
@@ -473,7 +484,7 @@ fn reap_stale_claim(path: &std::path::Path, allow_corrupt: bool) -> ReapOutcome 
 pub fn acquire() -> Result<AcquireOutcome, String> {
     let _guard = ClaimGuard::acquire()?;
     if let Some(existing_pid) = read_pid() {
-        if pid_is_alive(existing_pid) {
+        if owner_is_running_hub(existing_pid) {
             let recorded = read_identity();
             if running_hub_is_stale(existing_pid, recorded.as_deref()) {
                 return Ok(AcquireOutcome::StaleVersion {
@@ -483,7 +494,7 @@ pub fn acquire() -> Result<AcquireOutcome, String> {
             }
             return Ok(AcquireOutcome::AlreadyRunning { pid: existing_pid });
         }
-        // Dead — stale lockfile. Fall through to overwrite (safe: we hold
+        // Dead, or not a hub — stale lockfile. Fall through to overwrite (safe: we hold
         // the claim guard, no concurrent acquire can interleave).
     }
     write_pid(std::process::id())?;
@@ -542,23 +553,19 @@ pub fn write_pid_and_identity(pid: u32, identity: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove the lockfile UNCONDITIONALLY. Only appropriate when the caller
-/// has positively confirmed the recorded owner is DEAD (the cleanup arms
-/// in `lifecycle::stop` / `lifecycle::start_if_not_running`). The hub's
-/// own shutdown/failure paths must use `release_owned` instead — see its
-/// docstring for the F-6 wrongful-release hazard.
-pub fn release() -> Result<(), String> {
+/// Remove the lockfile while it still names `pid`, whose hub the caller has
+/// confirmed gone (or never was one): the cleanup arms of `lifecycle::stop` /
+/// `lifecycle::start_if_not_running`. The stopped hub released its own claim,
+/// so a file naming another pid is a hub started since — left alone.
+pub fn release_naming(pid: u32) -> Result<(), String> {
     let path = pid_path();
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove {}: {}", path.display(), e)),
-    }
+    vct_launcher_core::services::hub_identity::remove_lockfile_naming(&path, pid)
+        .map_err(|e| format!("remove {}: {}", path.display(), e))
 }
 
 /// Remove the lockfile ONLY when it still records OUR pid (F-6,
 /// v0.2.73). The hub binary's own failure/shutdown paths
-/// (`main.rs::run_foreground`) must use this instead of `release()`:
+/// (`main.rs::run_foreground`) use this:
 /// pre-fix, a hub that failed its port bind released the lockfile
 /// UNCONDITIONALLY — by that point the file could record a different,
 /// HEALTHY hub (e.g. after a stale-version takeover), so the release
@@ -569,11 +576,7 @@ pub fn release() -> Result<(), String> {
 /// A leftover file from our own kill -9 is detected at the next
 /// `acquire()` as dead-owner-stale anyway.
 pub fn release_owned() -> Result<(), String> {
-    match read_pid() {
-        Some(pid) if pid == std::process::id() => release(),
-        // Someone else's claim (or unreadable) — leave it alone.
-        _ => Ok(()),
-    }
+    release_naming(std::process::id())
 }
 
 #[cfg(test)]
@@ -820,25 +823,47 @@ mod tests {
         });
     }
 
+    /// v0.2.112 (renamed from `acquire_reports_stale_version_for_alive_
+    /// foreign_identity`, which claimed an outcome the body never asserted).
+    /// Own live pid + OUR recorded identity ⇒ `AlreadyRunning`, on every OS.
+    ///
+    /// The old name and seed (`0.2.69+…`) passed on Linux only through the
+    /// `/proc/<pid>/exe` shortcut in `running_hub_is_stale`, which answers
+    /// "fresh" before the identity is read. Every other OS takes the
+    /// identity rule, where `0.2.69` against our version is POSITIVE
+    /// confirmation of stale — the documented behaviour — so the test was red
+    /// on Windows for a correct answer. "Stale version on a version
+    /// mismatch" is pinned where it can be honest, in
+    /// `running_hub_is_stale_true_on_version_mismatch` above.
     #[test]
-    fn acquire_reports_stale_version_for_alive_foreign_identity() {
-        // Seed a LIVE pid (our own) but force the stale path by passing a
-        // foreign identity AND an uninspectable exe. We cannot easily fake
-        // a different /proc inode for our own live pid on Linux, so this
-        // test asserts the OUTCOME wiring via a dead-pid+identity unit on
-        // running_hub_is_stale (covered above) and the acquire mapping for
-        // the live-but-fresh case (own pid ⇒ AlreadyRunning) below. The
-        // StaleVersion enum + mapping is exercised by the lifecycle tests.
+    fn acquire_maps_own_live_exe_and_own_identity_to_already_running() {
         with_state_dir(|_root| {
             let me = std::process::id();
-            write_pid_and_identity(me, "0.2.69+ourfingerprint").expect("seed");
-            // Own pid + own exe ⇒ fresh ⇒ AlreadyRunning (never StaleVersion
-            // for the binary that is actually running).
+            write_pid_and_identity(me, &crate::identity::fingerprint_or_version()).expect("seed");
+            // Own pid + own exe + own identity ⇒ AlreadyRunning (never
+            // StaleVersion for the binary that is actually running).
             match acquire().expect("acquire") {
                 AcquireOutcome::AlreadyRunning { pid } => assert_eq!(pid, me),
                 other => panic!("own live exe must map to AlreadyRunning; got {:?}", other),
             }
         });
+    }
+
+    /// PIN (v0.2.112): this crate's test binary starts ON the state-dir
+    /// floor — `VCT_STATE_DIR` set by the `[env]` row of
+    /// `launcher/src-tauri/.cargo/config.toml`, and not the real `~/.vct`.
+    /// Lives beside the lockfile tests because the hub's `hub.pid` /
+    /// `hub.token` / `launcher.db` writes are the ones the floor keeps off
+    /// the real state dir. Red-proof: delete the row, this fails. Sibling
+    /// pin in `vct-launcher-core`: `paths::tests::
+    /// this_test_binary_starts_on_the_state_dir_floor`.
+    #[test]
+    fn this_test_binary_starts_on_the_state_dir_floor() {
+        assert_eq!(
+            vct_launcher_core::test_env::state_dir_floor_problem(),
+            None,
+            "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
+        );
     }
 
     #[test]
@@ -987,11 +1012,11 @@ mod tests {
     #[test]
     fn release_is_idempotent() {
         with_state_dir(|_root| {
-            release().expect("release on absent");
+            release_naming(42).expect("release on absent");
             write_pid(42).expect("write");
-            release().expect("release on present");
+            release_naming(42).expect("release on present");
             assert_eq!(read_pid(), None);
-            release().expect("release on absent again");
+            release_naming(42).expect("release on absent again");
         });
     }
 

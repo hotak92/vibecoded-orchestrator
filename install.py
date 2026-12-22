@@ -134,9 +134,9 @@ if str(PROJECT_ROOT) not in sys.path:
 # gets transliterated ASCII, never a crash — is vco_lib.console_text (a pure
 # stdlib leaf, importable before the venv exists). No-op on POSIX.
 # ---------------------------------------------------------------------------
-from vco_lib.console_text import harden_stdio as _harden_stdio  # noqa: E402
+from vco_lib import console_text as _ct  # noqa: E402
 
-_harden_stdio()
+_ct.harden_stdio()
 
 # The vco_lib modules install.py delegates to. Imported after the sys.path
 # insert above, hence the E402 waivers.
@@ -811,7 +811,7 @@ def _bootstrap_probe_version(
     """
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout,
+            cmd, capture_output=True, **_ct.subprocess_text_kwargs(), timeout=timeout,
         )
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
         return None
@@ -892,7 +892,7 @@ def _bootstrap_python_wheel_support(venv_python_or_self: str) -> Optional[bool]:
              "--dry-run", "--only-binary=:all:",
              "--no-cache-dir", "--quiet",
              *probe_pkgs],
-            capture_output=True, text=True, timeout=BOOTSTRAP_PROBE_TIMEOUT_S,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=BOOTSTRAP_PROBE_TIMEOUT_S,
             env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
         )
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
@@ -1008,7 +1008,7 @@ def _bootstrap_detect_podman() -> dict:
         try:
             result = subprocess.run(
                 [base["cmd"], "machine", "list", "--format", "json"],
-                capture_output=True, text=True,
+                capture_output=True, **_ct.subprocess_text_kwargs(),
                 timeout=BOOTSTRAP_PROBE_TIMEOUT_S,
             )
             if result.returncode == 0:
@@ -1557,7 +1557,7 @@ def _bootstrap_build_envelope(root: Path) -> dict:
                     break
         elif canonical_os == "macos":
             r = subprocess.run(
-                ["sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
+                ["sysctl", "-n", "hw.memsize"], capture_output=True, **_ct.subprocess_text_kwargs(),
                 timeout=5,
             )
             if r.returncode == 0:
@@ -2394,7 +2394,7 @@ def _copy_recursive_preserve(
             new_files += n
         return files_visited, new_files
 
-    rel = str(dst.relative_to(install_root))
+    rel = dst.relative_to(install_root).as_posix()  # `/` as in the preserve list, Windows too
 
     # v0.2.46 V47-B: dst is a symlink (file or dangling). Refuse to
     # overwrite the symlink; write VCO's content to the sibling.
@@ -3632,7 +3632,7 @@ def _venv_triage(install_path: Path,
         result = subprocess.run(
             [str(venv_python), "-c",
              "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         venv_pyver = (result.stdout.strip()
                       if result.returncode == 0 else "")
@@ -7559,7 +7559,7 @@ def _check_wheel_support_for_python(python_cmd: str) -> Optional[bool]:
              "--dry-run", "--only-binary=:all:",
              "--no-cache-dir", "--quiet",
              *probe_pkgs],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=30,
             env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
         )
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
@@ -7597,7 +7597,7 @@ def _check_prerequisites() -> None:
         try:
             r = subprocess.run(
                 [sys.executable, "-c", "import venv"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
             )
             if r.returncode != 0:
                 missing.append(("python3-venv", "sudo apt install python3-venv  # Debian/Ubuntu"))
@@ -7608,7 +7608,7 @@ def _check_prerequisites() -> None:
     try:
         r = subprocess.run(
             [sys.executable, "-c", "import ensurepip"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if r.returncode != 0:
             if os_name == "Linux":
@@ -7959,7 +7959,7 @@ def _detect_nvidia_gpu() -> tuple[bool, str]:
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode == 0 and result.stdout.strip():
             return True, result.stdout.strip().splitlines()[0]
@@ -7990,7 +7990,7 @@ def _probe_nvidia_versions() -> str:
                 "--query-gpu=driver_version,cuda_version",
                 "--format=csv,noheader,nounits",
             ],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode == 0:
             line = result.stdout.strip().splitlines()
@@ -8023,7 +8023,7 @@ def _detect_amd_rocm() -> tuple[bool, str]:
         # plain `--showproductname` text output is a stable fallback.
         result = subprocess.run(
             ["rocm-smi", "--showproductname"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode != 0:
             return False, ""
@@ -8040,7 +8040,7 @@ def _detect_amd_rocm() -> tuple[bool, str]:
         try:
             v = subprocess.run(
                 ["rocm-smi", "--showdriverversion"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
             )
             if v.returncode == 0:
                 for line in v.stdout.splitlines():
@@ -8210,7 +8210,7 @@ def _lspci_has_vendor(vendor_substr: str) -> bool:
         return False
     try:
         result = subprocess.run(
-            ["lspci"], capture_output=True, text=True, timeout=10,
+            ["lspci"], capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode != 0:
             return False
@@ -8605,7 +8605,7 @@ def _ensure_nvidia_cdi_spec_for_podman() -> None:
     try:
         result = subprocess.run(
             ["systemctl", "is-enabled", "nvidia-cdi-refresh.path"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=5,
         )
         if result.returncode == 0:
             # Auto-refresh is on. Nothing more to do.
@@ -10350,7 +10350,7 @@ def _create_venv(project_root: Path) -> Path:
     # Don't use check=True with capture_output — we want to surface stderr on failure.
     result = subprocess.run(
         [_install_companions.base_python_for_venv(), "-m", "venv", str(venv_dir)],
-        capture_output=True, text=True,
+        capture_output=True, **_ct.subprocess_text_kwargs(),
     )
     if result.returncode != 0:
         print("FAIL")
@@ -10552,7 +10552,7 @@ def _run_logged_subprocess(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        **_ct.subprocess_text_kwargs(),
         env=env,
         cwd=cwd,
     )
@@ -11107,7 +11107,7 @@ def _running_container_reclaim_env(container_cmd: str, container_ref: str) -> "O
     try:
         proc = subprocess.run(
             [container_cmd, "inspect", "--format", "{{json .Config.Env}}", container_ref],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
@@ -11479,7 +11479,7 @@ def _detect_existing_volume_paths() -> dict:
             r = subprocess.run(
                 [runtime, "volume", "inspect", name],
                 capture_output=True,
-                text=True,
+                **_ct.subprocess_text_kwargs(),
                 timeout=5,
             )
         except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -11499,7 +11499,7 @@ def _detect_existing_volume_paths() -> dict:
             du = subprocess.run(
                 ["du", "-sk", mountpoint],
                 capture_output=True,
-                text=True,
+                **_ct.subprocess_text_kwargs(),
                 timeout=20,
             )
             if du.returncode == 0:
@@ -11710,7 +11710,7 @@ def _start_services(
     _rebuild = _cei.plan_rebuild(
         decisions=decisions, has_gpu=sysinfo.has_gpu, force_separate=force_separate, in_stack=code_embed_wanted,
         install_root=PROJECT_ROOT, url=detected.get("code_embed_url"), services_to_start=services_to_start,
-        services_to_recreate=services_to_recreate, adopt_action=ACTION_ADOPT, managed_probe=PROBE_VCT_MANAGED)
+        services_to_recreate=services_to_recreate, adopt_action=ACTION_ADOPT, managed_probe=PROBE_VCT_MANAGED, embed_config=embed_config)
     for _line in _rebuild.lines:
         print(_line)
     if _rebuild.build:
@@ -16627,7 +16627,7 @@ def _download_release_binary(
             ]
             try:
                 result = subprocess.run(
-                    cmd, capture_output=True, timeout=timeout_s, text=True
+                    cmd, capture_output=True, timeout=timeout_s, **_ct.subprocess_text_kwargs()
                 )
                 if result.returncode != 0:
                     return None
@@ -16641,7 +16641,7 @@ def _download_release_binary(
             try:
                 result = subprocess.run(
                     ["curl", "-fsSL", "-o", str(zip_path), url],
-                    capture_output=True, timeout=timeout_s, text=True,
+                    capture_output=True, timeout=timeout_s, **_ct.subprocess_text_kwargs(),
                 )
                 if result.returncode != 0:
                     return None
@@ -16733,7 +16733,7 @@ def _try_cargo_tauri_build(install_root: Path) -> Optional[Path]:
             cwd=str(launcher_dir),
             capture_output=True,
             timeout=1800,  # 30 min
-            text=True,
+            **_ct.subprocess_text_kwargs(),
         )
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"  `cargo tauri build` failed: {exc}", file=sys.stderr)
@@ -16822,7 +16822,7 @@ def _query_launcher_version(binary_path: Path) -> Optional[str]:
         proc = subprocess.run(
             [str(binary_path), "--version"],
             capture_output=True,
-            text=True,
+            **_ct.subprocess_text_kwargs(),
             timeout=5,
             check=False,
         )
@@ -18099,7 +18099,7 @@ def _try_cargo_build_vct_hub(install_root: Path) -> Optional[Path]:
             cwd=str(src_tauri),
             capture_output=True,
             timeout=600,  # 10 min cap
-            text=True,
+            **_ct.subprocess_text_kwargs(),
         )
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"  `cargo build -p vct-hub` failed: {exc}", file=sys.stderr)
@@ -18338,53 +18338,6 @@ def _hub_pid_from_lockfile() -> Optional[int]:
     return pid if pid > 0 else None
 
 
-def _force_kill_pid(pid: int) -> bool:
-    """Force-terminate ``pid`` cross-OS. Returns True if the process is
-    gone afterwards (or was already gone), False if it survived.
-
-    POSIX: SIGKILL. Windows: OpenProcess(PROCESS_TERMINATE) +
-    TerminateProcess. Both treat "already gone" as success. Best-effort:
-    any FFI/permission error that leaves the process alive returns False
-    so the caller can soft-fail rather than proceed with a live hub.
-    """
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            PROCESS_TERMINATE = 0x0001
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
-            if not handle:
-                # NULL handle: likely already gone (or access denied).
-                return not _pid_is_alive_for_deferral(pid)
-            try:
-                ok = kernel32.TerminateProcess(handle, 1)
-                if not ok:
-                    return not _pid_is_alive_for_deferral(pid)
-            finally:
-                kernel32.CloseHandle(handle)
-        except Exception:  # noqa: BLE001 — soft-fail
-            return not _pid_is_alive_for_deferral(pid)
-    else:
-        # signal.SIGKILL only exists on POSIX; import locally so a
-        # Windows interpreter (which takes the branch above) never
-        # touches the missing attribute.
-        import signal as _signal
-        try:
-            os.kill(pid, _signal.SIGKILL)
-        except ProcessLookupError:
-            return True  # already gone — success
-        except OSError:
-            return not _pid_is_alive_for_deferral(pid)
-    # Brief grace window for the kernel to reap.
-    deadline = time.time() + 2.0
-    while time.time() < deadline:
-        if not _pid_is_alive_for_deferral(pid):
-            return True
-        time.sleep(0.05)
-    return not _pid_is_alive_for_deferral(pid)
-
-
 def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     """Stop any vct-hub recorded in ``hub.pid`` (the install.py mirror of the
     GUI's ``ensure_hub_stopped_for_update``, ``installer.rs``, which stops it
@@ -18393,12 +18346,13 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     OLD hub must not keep reading) and again at step 8a' (finds none unless
     something started one), so 8c's ``--start-if-not-running`` brings up the
     fresh binary instead of no-oping on a stale one (hub-staleness home #2).
-    No lockfile / dead PID → clean a stale file; live PID → polite ``<binary>
-    --stop`` (lockfile-driven), poll 10 s, then SIGKILL / TerminateProcess;
-    clean the lockfile. True when a running hub was stopped. Soft-fail.
+    No lockfile / dead PID / a live PID that is not vct-hub (its executable,
+    ``vco_lib.hub_process``) → clean a stale file; live hub → polite ``<binary>
+    --stop`` (lockfile-driven, graceful on every OS), poll 10 s, then SIGKILL /
+    TerminateProcess; clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
-    from vco_lib.paths import vct_root_dir
-    pid_file = vct_root_dir() / "hub.pid"
+    from vco_lib import hub_process as _hub_process, native_lifecycle_timing as _native_timing
+    pid_file = _paths.vct_root_dir() / "hub.pid"
 
     pid = _hub_pid_from_lockfile()
     if pid is None:
@@ -18417,24 +18371,29 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         # not believe a hub is already running.
         print(f"  vct-hub lockfile claims pid {pid} but it is dead; "
               "removing stale lockfile.")
-        try:
-            pid_file.unlink()
-        except OSError:
-            pass
+        _hub_process.remove_lockfile_naming(pid_file, pid)
+        return False
+
+    verdict, exe = _hub_process.hub_identity(pid)
+    if verdict == _hub_process.NOT_HUB:
+        # The hub died without releasing its lockfile and its pid was reused.
+        print(f"  vct-hub lockfile claims pid {pid} but that is {exe}, not "
+              "vct-hub; leaving it alone and removing the stale lockfile.")
+        _hub_process.remove_lockfile_naming(pid_file, pid)
         return False
 
     print(f"  vct-hub running (pid {pid}); stopping it before binary "
           "swap so the new build takes over.")
 
-    # Polite stop first, via the resolved binary. Lockfile-driven: the
-    # binary signals whatever PID owns hub.pid, so the freshly-deployed
-    # binary correctly stops the old process. Soft-fail to the signal
-    # path on any error.
+    # Polite stop first, via the resolved binary. Lockfile-driven: the binary
+    # signals whatever PID owns hub.pid, so the freshly-deployed binary stops
+    # the old process. Soft-fail to the signal path on any error. Bounded by
+    # the hub's own stop wait (an in-flight native action first, on every OS).
     if binary is not None and binary.is_file():
         try:
             subprocess.run(
                 [str(binary), "--stop"],
-                timeout=15,
+                timeout=_native_timing.HUB_STOP_CLI_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -18446,17 +18405,13 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         print("  vct-hub binary unavailable for polite --stop; will "
               "signal the pid directly.")
 
-    # Poll up to 10 s for the pid to die (the --stop CLI itself already
-    # polls up to 10 s, so by here it is almost certainly gone).
+    # Poll up to 10 s for the pid to die: `--stop` already waited out its own bound (on
+    # Windows it also terminated a hub that outlived it); this covers a hub that outlived both.
     deadline = time.time() + 10.0
     while time.time() < deadline:
         if not _pid_is_alive_for_deferral(pid):
-            try:
-                if pid_file.is_file():
-                    pid_file.unlink()
-            except OSError:
-                pass
-            print(f"  vct-hub pid {pid} stopped gracefully.")
+            _hub_process.remove_lockfile_naming(pid_file, pid)
+            print(f"  vct-hub pid {pid} stopped.")
             return True
         time.sleep(0.1)
 
@@ -18466,14 +18421,17 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     # let the idempotent start no-op (no worse than pre-fix behaviour).
     print(f"  vct-hub pid {pid} did not exit within 10 s; escalating to "
           "force-kill.")
-    if _force_kill_pid(pid):
-        try:
-            if pid_file.is_file():
-                pid_file.unlink()
-        except OSError:
-            pass
-        print(f"  vct-hub pid {pid} force-stopped.")
+    outcome = _hub_process.force_kill_hub(pid, alive=_pid_is_alive_for_deferral)
+    if outcome in (_hub_process.KILLED, _hub_process.NOT_HUB):
+        # NOT_HUB: the hub exited and its pid was reused; that process is left alone.
+        _hub_process.remove_lockfile_naming(pid_file, pid)
+        print(f"  vct-hub pid {pid} "
+              + ("force-stopped." if outcome == _hub_process.KILLED else "is gone."))
         return True
+    if outcome == _hub_process.UNREADABLE:
+        print(f"  WARNING: cannot read which program pid {pid} is, so it was not "
+              f"killed. If it is not vct-hub, delete {pid_file} and re-run.")
+        return False
 
     print(f"  WARNING: vct-hub pid {pid} survived force-kill; the new "
           "binary may not take over until the old hub exits. Restart the "
@@ -18615,8 +18573,10 @@ def _deploy_and_start_vct_hub(
         )
 
     # 8c. Idempotent start. `--start-if-not-running` exits 0 when the
-    # hub is already up; it spawns a detached child and returns
-    # quickly (~100 ms), so a short subprocess timeout is fine here.
+    # hub is already up, and spawns a detached child in ~100 ms otherwise —
+    # but a STALE running hub is stopped first, by the `--stop` path and with
+    # its whole wait: a shorter bound would kill the starter after the old hub
+    # took the request, leaving no hub at all.
     print(
         "[8/10] Starting vct-hub (--start-if-not-running) ... ",
         end="", flush=True,
@@ -18633,7 +18593,8 @@ def _deploy_and_start_vct_hub(
     # there is nothing for the daemon to inherit. The /health poll below
     # (8c') remains the real success signal; the error-log path already
     # guards with `(proc.stdout or "")`, so None is safe there.
-    run_kwargs: dict = {"timeout": 15, "text": True}
+    from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
+    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, "text": True}
     if os.name == "nt":
         run_kwargs.update(
             stdin=subprocess.DEVNULL,
@@ -18770,7 +18731,7 @@ def _register_mcps(
             result = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
+                **_ct.subprocess_text_kwargs(),
                 timeout=30,
                 env=env,
             )
@@ -20760,7 +20721,7 @@ def _check_claude_cli() -> None:
         try:
             result = subprocess.run(
                 ["claude", "--version"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
             )
             version = result.stdout.strip() or "found"
             print(f"OK ({version})")
@@ -21383,7 +21344,7 @@ def _run_uninstall(args: argparse.Namespace) -> int:
                     [*stop_argv, "down"],
                     cwd=str(compose_dir),
                     capture_output=True,
-                    text=True,
+                    **_ct.subprocess_text_kwargs(),
                     timeout=120,
                 )
                 if result.returncode == 0:

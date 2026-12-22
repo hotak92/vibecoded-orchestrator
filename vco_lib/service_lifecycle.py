@@ -69,6 +69,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from vco_lib import service_endpoints as _se
 from vco_lib.local_model_server.api_key import LocalModelsKeyError
 from vco_lib.service_probe_http import open_probe
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CACHE_DESTINATION",
@@ -932,7 +933,7 @@ def migrate_managed_service(
     try:
         from vco_lib.compose_env import compose_process_env
 
-        res = run(back, capture_output=True, text=True, timeout=600, cwd=str(infra),
+        res = run(back, capture_output=True, **_text_kwargs(), timeout=600, cwd=str(infra),
                   env=compose_process_env())
         rollback = "re-up under the installer project " + ("done" if res.returncode == 0 else "FAILED")
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -1106,7 +1107,7 @@ def up_services(
         if g.verdict == _di.REFUSE_VERSION:
             name = g.live.ref
             try:
-                started = _run([runtime, "start", name], capture_output=True, text=True,
+                started = _run([runtime, "start", name], capture_output=True, **_text_kwargs(),
                                timeout=120).returncode == 0
             except (subprocess.TimeoutExpired, OSError):
                 started = False
@@ -1129,7 +1130,7 @@ def up_services(
             name = g.live.ref or (row.container_name if row is not None else None) \
                 or _containers.canonical_name(service)
             try:
-                rm = _run([runtime, "rm", "--force", name], capture_output=True, text=True,
+                rm = _run([runtime, "rm", "--force", name], capture_output=True, **_text_kwargs(),
                           timeout=60)
                 removed = rm.returncode == 0
             except (subprocess.TimeoutExpired, OSError):
@@ -1443,7 +1444,7 @@ def run_session_reconcile(
         return [f"ensure-containers: service_endpoints reconcile not run: {exc}"]
     try:
         proc = (run or subprocess.run)(
-            command, capture_output=True, text=True, timeout=timeout_s,
+            command, capture_output=True, **_text_kwargs(), timeout=timeout_s,
             stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:

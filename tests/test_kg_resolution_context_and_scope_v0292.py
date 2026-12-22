@@ -391,6 +391,56 @@ class TestConfigFieldPrecedence:
         assert (value, source) == ("VCODev_KnowledgeGraph", "env")
 
 
+class TestAGuessNeverDisclosesPrivateContent:
+    """v0.2.112: a caller VCO cannot identify (no CLAUDE_PROJECT_DIR, cwd
+    outside any VCO project) searches what its env names and nothing else."""
+
+    HUB = dict(
+        kg_collection="Orchestrator_KnowledgeGraph",
+        development_collection="Orchestrator_Development",
+        kg_access_list=(
+            "Orchestrator_KnowledgeGraph", "Orchestrator_Development",
+            "Peer_KnowledgeGraph",
+        ),
+    )
+
+    def _searched(self, srv, monkeypatch):
+        monkeypatch.setattr(
+            srv, "_try_resolve_project_config", lambda: _fake_cfg(**self.HUB)
+        )
+        monkeypatch.setattr(srv, "KG_COLLECTION", "Mine_KnowledgeGraph")
+        monkeypatch.setattr(srv, "SHARED_KG_COLLECTION", "Mine_KnowledgeGraph")
+        monkeypatch.delenv("VCT_KG_ACCESS_LIST", raising=False)
+        return srv._kg_collections_to_search()
+
+    def test_peers_are_not_taken_from_the_guess(self, guessing, monkeypatch):
+        assert self._searched(guessing, monkeypatch) == ["Mine_KnowledgeGraph"]
+
+    def test_an_identified_project_keeps_its_hub_peers(self, identified, monkeypatch):
+        assert "Peer_KnowledgeGraph" in self._searched(identified, monkeypatch)
+
+    def test_the_callers_own_access_list_still_applies(self, guessing, monkeypatch):
+        self._searched(guessing, monkeypatch)
+        monkeypatch.setenv("VCT_KG_ACCESS_LIST", "PeerOne")
+        assert guessing._kg_peer_collections() == ["PeerOne_KnowledgeGraph"]
+
+    @pytest.mark.parametrize("env_name", ["DEVELOPMENT_COLLECTION", "CODE_GRAPH_PROJECT"])
+    def test_a_caller_naming_its_kg_gets_no_guessed_private_content(
+        self, guessing, monkeypatch, env_name
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.setenv("KG_COLLECTION", "Mine_KnowledgeGraph")
+        assert guessing._hub_value_wins(env_name) is False
+        # Wholly silent env: the documented guess still applies.
+        monkeypatch.delenv("KG_COLLECTION")
+        assert guessing._hub_value_wins(env_name) is True
+
+    def test_the_shared_kg_is_still_filled_in(self, guessing, monkeypatch):
+        monkeypatch.delenv("SHARED_KG_COLLECTION", raising=False)
+        monkeypatch.setenv("KG_COLLECTION", "Mine_KnowledgeGraph")
+        assert guessing._hub_value_wins("SHARED_KG_COLLECTION") is True
+
+
 # ══════════════════════════════════════════════════════════════════════
 # B. Conflict surfacing + honest logging
 # ══════════════════════════════════════════════════════════════════════

@@ -1,18 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.83 PLAN-v0283 B-F5: orphan auto-keep + manifest-entry retirement.
+"""v0.2.83 PLAN-v0283 B-F5: orphan auto-keep + manifest-entry retirement —
+narrowed by the owner ruling of 2026-12-22.
 
 When the orchestrator stops shipping a file the user MODIFIED (upstream
 deletion + hash-diverged local copy), pre-.83 emitted a
 `bundle_user_modified_deletion_preserved` deferral and kept the manifest entry
-forever. B-F5 replaces that with AUTO-KEEP + RETIRE:
+forever. B-F5 replaced that with AUTO-KEEP + RETIRE. The owner ruling of
+2026-12-22 ("those were retired and should have been removed") takes the
+managed `.claude/` kinds out of B-F5: an edited hook/script/agent/skill is
+backed up and removed (pinned in test_install_bundle_user_modified_orphan).
+B-F5 still governs everything else — here a curated `knowledge/**` node at the
+orchestrator root:
 
-  * ACT: the file stays on disk (NEVER deleted), the manifest entry is RETIRED
-    (dropped), it lands in `orphan-retired`, NO deferral is emitted, and an
+  * ACT: the node stays on disk (NEVER deleted, no backup), the manifest entry
+    is RETIRED, it lands in `orphan-retired`, NO deferral is emitted, and an
     auto-resolutions.jsonl line is recorded.
+  * ACT (managed kind): an edited retired hook is NOT kept — `orphan-deleted`.
   * LEAVE-ALONE: a file the user modified that is STILL shipped (not an orphan)
-    still produces `bundle_user_modified_preserved` — B-F5 does not touch that
-    path.
+    is adopted — B-F5 does not touch that path.
 """
 from __future__ import annotations
 
@@ -72,34 +78,37 @@ class OrphanAutoKeepTests(unittest.TestCase):
 
     # -- ACT ----------------------------------------------------------------
 
-    def test_act_user_modified_orphan_kept_manifest_retired_no_deferral(self):
-        installed = self._foo_hook_path()
-        installed.write_text("# USER CUSTOM\n", encoding="utf-8")
-        self._delete_foo_from_orchestrator()
+    def test_act_edited_root_knowledge_node_kept_manifest_retired_no_deferral(self):
+        """`knowledge/**` keeps its own rule: at the root an edited curated
+        node VCO stopped shipping stays on disk, its manifest entry retired."""
+        kdir = self.orch / "templates" / "knowledge" / "concepts"
+        kdir.mkdir(parents=True)
+        (kdir / "retired-node.md").write_text("# shipped\n", encoding="utf-8")
+        result = project_init.install_project_bundle(
+            self.orch, orchestrator_root=self.orch, update_mode=False,
+        )
+        self.assertEqual(result["errors"], [])
+        rel = str(Path("knowledge") / "concepts" / "retired-node.md")
+        node = self.orch / rel
+        self.assertTrue(node.is_file(), "fixture precondition: the node shipped")
+        node.write_text("# my notes\n", encoding="utf-8")
+        (kdir / "retired-node.md").unlink()
 
         result = project_init.install_project_bundle(
-            self.proj, orchestrator_root=self.orch, update_mode=True,
+            self.orch, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = self._rel()
 
-        # Recorded as orphan-retired (not orphan-preserved).
         self.assertIn(rel, result["actions"]["orphan-retired"])
-        self.assertNotIn(rel, result["actions"]["orphan-preserved"])
-        # File kept on disk, content untouched.
-        self.assertTrue(installed.exists())
-        self.assertEqual(installed.read_text(encoding="utf-8"), "# USER CUSTOM\n")
-        # Manifest entry retired.
+        self.assertNotIn(rel, result["actions"]["orphan-deleted"])
+        self.assertEqual(node.read_text(encoding="utf-8"), "# my notes\n")
+        self.assertFalse((self.orch / ".claude" / "backups").exists())
         manifest = json.loads(
-            (self.proj / ".claude" / ".vco-manifest.json").read_text(encoding="utf-8")
+            (self.orch / ".claude" / ".vco-manifest.json").read_text(encoding="utf-8")
         )
         self.assertNotIn(rel, manifest["files"])
-        # NO deferral.
-        report = DeferralReport.read(self.proj)
-        self.assertFalse(
-            report.has_condition("bundle_user_modified_deletion_preserved")
-        )
-        # Auto-resolution recorded.
-        rows = read_auto_resolutions(self.proj)
+        report = DeferralReport.read(self.orch)
+        self.assertFalse(report.has_condition("bundle_user_modified_deletion_preserved"))
+        rows = read_auto_resolutions(self.orch)
         self.assertTrue(
             any(
                 r["condition_id"] == "bundle_user_modified_deletion_preserved"
@@ -109,9 +118,20 @@ class OrphanAutoKeepTests(unittest.TestCase):
             f"expected retire auto-resolution row; got {rows}",
         )
 
+    def test_act_edited_managed_hook_is_not_kept(self):
+        installed = self._foo_hook_path()
+        installed.write_text("# USER CUSTOM\n", encoding="utf-8")
+        self._delete_foo_from_orchestrator()
+        result = project_init.install_project_bundle(
+            self.proj, orchestrator_root=self.orch, update_mode=True,
+        )
+        self.assertIn(self._rel(), result["actions"]["orphan-deleted"])
+        self.assertNotIn(self._rel(), result["actions"]["orphan-retired"])
+        self.assertFalse(installed.exists())
+
     def test_act_clears_preexisting_stale_deletion_deferral(self):
         """A pre-.83 stale deletion-preserved entry on disk self-clears on the
-        retire run (still_orphan_preserved becomes False)."""
+        edited-orphan run (still_orphan_preserved stays False)."""
         from vco_lib.deferral_report import DeferralEntry
         seed = DeferralReport.read(self.proj)
         seed.add_entry(DeferralEntry(

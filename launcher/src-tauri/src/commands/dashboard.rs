@@ -863,8 +863,11 @@ async fn apply_mcp_to_claude_settings(config: &OrchestratorConfig) -> Result<(),
 // Test isolation pattern:
 //   - `VCT_STATE_DIR` overrides the launcher's state root → temp dir,
 //     so the test's orchestrator.json doesn't touch the real user's.
-//   - `HOME` is overridden so `user_claude_json()` resolves into the
-//     temp dir → the test's ~/.claude.json doesn't touch the real one.
+//   - The test home (`VCT_TEST_HOME`, the ONE Rust home resolver) is
+//     overridden to the temp dir → the test's ~/.claude.json and
+//     ~/.claude/settings.json don't touch the real ones. `HOME` is set to
+//     the same dir for what reads `$HOME` directly (children, `directories`
+//     on Linux); on Windows `HOME` steers nothing, the override does.
 //   - A process-wide Mutex serialises tests that mutate these env vars
 //     so parallel runs don't observe each other.
 //   - Keychain-touching tests serialise via the shared
@@ -936,12 +939,39 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let tmp_str = tmp.to_string_lossy().into_owned();
+        // The test home is pinned EXPLICITLY to the temp dir. On Windows the
+        // home dir comes from the known-folder API, which ignores `HOME`, so
+        // the faked `$HOME` alone was steering nothing there and these tests
+        // were rewriting the developer's REAL `~/.claude.json` and
+        // `~/.claude/settings.json` (measured on Windows 11, v0.2.112). The
+        // variable is set through the sanctioned `env_guard` — never a bare
+        // `set_var` (tests/state_dir_env_lint.rs).
+        //
+        // This fixture sets `VCT_STATE_DIR` itself, so it cannot take the
+        // `state_dir_guard` (which is the home too): the lock is not
+        // reentrant.
         // The keychain lock is taken BEFORE `env_guard`'s GLOBAL_ENV_MUTEX
         // here and nowhere the other way round — a consistent order.
         let env = vct_launcher_core::test_env::env_guard(&[
             ("VCT_STATE_DIR", Some(tmp_str.as_str())),
+            (
+                vct_launcher_core::test_env::TEST_HOME_ENV,
+                Some(tmp_str.as_str()),
+            ),
             ("HOME", Some(tmp_str.as_str())),
         ]);
+        // PIN: every home-derived path this fixture writes now resolves
+        // inside `tmp`. Fails if the override above is dropped from the
+        // guard, or if a resolver stops going through `paths::user_home_dir`.
+        assert_eq!(
+            vct_launcher_core::test_env::test_home_override_problem(),
+            None,
+            "the dashboard fixture must steer the test home off the real one"
+        );
+        assert_eq!(
+            crate::commands::artifact_tool::user_claude_settings_json(),
+            tmp.join(".claude").join("settings.json")
+        );
         // Note: previous Fix #3 also isolated `VCT_SECRETS_DIR` here so
         // the keychain → ~/.vct-secrets/ bridge stayed in the temp dir.
         // The bridge has been removed in 0.1.7 (the launcher hub's

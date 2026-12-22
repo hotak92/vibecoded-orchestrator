@@ -24,9 +24,10 @@ release shipped. Both reach the same core, :func:`match_shipped_history`, so
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence
 
 from vco_lib.hashing import sha256_bytes
 
@@ -80,18 +81,38 @@ def match_shipped_history(
     git absent, no history, nothing matched — so a caller can only ever act on
     a POSITIVE match. That is the safety property both callers rely on.
     """
+    for sha, rel, blob in _shipped_versions(
+            orchestrator_root, template_rels, render=render, all_refs=all_refs,
+            oldest=oldest, max_commits=max_commits):
+        if sha256_bytes(blob) == installed_hash:
+            return ShippedMatch(sha, rel)
+    return None
+
+
+def _shipped_versions(
+    orchestrator_root: Path,
+    template_rels: Sequence[str],
+    *,
+    render: Optional[Callable[[bytes], bytes]],
+    all_refs: bool,
+    oldest: bool,
+    max_commits: int,
+) -> Iterator[tuple[str, str, bytes]]:
+    """``(commit, template path, bytes)`` of every version of ``template_rels``
+    in the window: each blob raw, then its rendered form when ``render`` gives
+    one. Nothing on an uncertain path (no checkout, no git, no history)."""
     from vco_lib import git_meta as _git_meta
 
     if not template_rels or not orchestrator_root.is_dir():
-        return None
+        return
     if not (orchestrator_root / ".git").exists():
-        return None
+        return
     rels = [str(r).replace("\\", "/") for r in template_rels]
     log_args = ["log"] + (["--all"] if all_refs else []) + [
         f"-{max_commits}", "--pretty=format:%H", "--", *rels]
     rc, out, _err = _git_meta.run_git(orchestrator_root, log_args, timeout=5)
     if rc != 0:
-        return None
+        return
     commits = [c.strip() for c in out.splitlines() if c.strip()]
     for sha in (reversed(commits) if oldest else commits):
         for rel in rels:
@@ -99,16 +120,55 @@ def match_shipped_history(
                 orchestrator_root, ["show", f"{sha}:{rel}"], timeout=2)
             if b_rc != 0:
                 continue
-            if sha256_bytes(blob) == installed_hash:
-                return ShippedMatch(sha, rel)
+            yield sha, rel, blob
             if render is not None:
                 try:
                     rendered = render(blob)
                 except Exception:  # noqa: BLE001 — no rendered form for this blob
                     continue
-                if sha256_bytes(rendered) == installed_hash:
-                    return ShippedMatch(sha, rel)
-    return None
+                yield sha, rel, rendered
+
+
+#: How much of a file must be a shipped version's text for it to count as an
+#: edited copy of that version (:func:`edited_copy_of_shipped`).
+EDITED_COPY_MIN_SHARE = 0.5
+
+
+def edited_copy_of_shipped(
+    orchestrator_root: Path,
+    template_rels: Sequence[str],
+    installed: bytes,
+    *,
+    render: Optional[Callable[[bytes], bytes]] = None,
+    max_commits: int = 50,
+) -> bool:
+    """Is ``installed`` an EDITED copy of a version VCO shipped at one of
+    ``template_rels``, as opposed to somebody's own file that happens to have
+    the same name (``coder.md``)?
+
+    Measured on the lines that say something, whitespace-stripped; rules and
+    brackets, the shebang and the ``name:`` field (equal whenever the file name
+    is) are left out, or two short files would look alike. The lines the texts
+    share, as a share of both (Dice), must reach
+    :data:`EDITED_COPY_MIN_SHARE` for some version. ``False`` on every
+    uncertain path, so a caller acts only on a positive answer."""
+    def lines(data: bytes) -> Counter[str]:
+        text = data.decode("utf-8", errors="replace")
+        return Counter(
+            s for s in (ln.strip() for ln in text.splitlines())
+            if sum(map(str.isalnum, s)) >= 4 and not s.startswith(("name:", "#!")))
+
+    mine = lines(installed)
+    if not mine:
+        return False
+    for _sha, _rel, blob in _shipped_versions(
+            orchestrator_root, template_rels, render=render, all_refs=True,
+            oldest=False, max_commits=max_commits):
+        theirs = lines(blob)
+        total = mine.total() + theirs.total()
+        if theirs and 2 * (mine & theirs).total() / total >= EDITED_COPY_MIN_SHARE:
+            return True
+    return False
 
 
 def release_containing(orchestrator_root: Path, commit: str) -> str:
