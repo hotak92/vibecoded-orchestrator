@@ -4227,17 +4227,19 @@ async def _proxy(
                         effort_forwarded=effort_forwarded,
                     )
             vendor = decision.vendor
-            # v0.2.112: any answer that is NOT a quota refusal proves the
-            # vendor admitted this key past its quota gate (a 2xx above all),
-            # so the key's client-visible retry streak is over
-            # (:mod:`model_router.quota_retry`). A 403 is decided later — in
-            # ``_auth_rejection_response``, once its body has said whether it
-            # is a quota refusal in disguise — and a quota status is the
-            # streak's own subject, advanced only where its wait is handed on.
+            # v0.2.112: a 2xx, or a 4xx about the request itself, proves the
+            # vendor admitted this key past its quota gate, so the key's
+            # client-visible retry streak is over
+            # (:mod:`model_router.quota_retry`). A 401/403 (key not admitted,
+            # or quota in disguise), a 5xx and a ``count_tokens`` answer prove
+            # nothing about it; a quota status is the streak's own subject,
+            # advanced only where its wait is handed on.
             if (
                 vendor is not None
+                and 200 <= upstream.status < 500
                 and upstream.status not in QUOTA_STATUSES
-                and upstream.status != 403
+                and upstream.status not in (401, 403)
+                and not (facts is not None and facts.count_tokens)
             ):
                 gateway.quota_retries.reset(vendor.vendor_id, key_name)
             # v0.2.111: KEY FALLBACK. When the vendor's entry lets its other
@@ -5001,7 +5003,6 @@ async def _auth_rejection_response(
             _log_safe(vendor.vendor_id),
         )
         return await quota_route(raw)
-    gateway.quota_retries.reset(vendor.vendor_id, key_name)
     key_level = _auth_rejection_is_key_level(upstream.status, raw)
     if key_level:
         gateway.note_vendor_auth_rejection(vendor.vendor_id)

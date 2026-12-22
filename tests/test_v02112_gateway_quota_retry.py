@@ -140,8 +140,11 @@ class EscalatedWaitTests(unittest.TestCase):
         self.assertLess(waits[8], QUOTA_RETRY_AFTER_CAP_S)
         self.assertEqual(waits[9], QUOTA_RETRY_AFTER_CAP_S)
         self.assertTrue(all(w == QUOTA_RETRY_AFTER_CAP_S for w in waits[9:]))
-        # A vendor value already above the cap is never lengthened.
-        self.assertEqual(escalated_wait_s(1000.0, 1), QUOTA_RETRY_AFTER_CAP_S)
+        # A vendor value above the cap is handed on: neither lengthened, nor
+        # shortened into a retry the vendor has said it will refuse.
+        for step in (1, 5, 40):
+            self.assertEqual(escalated_wait_s(1000.0, step), 1000.0)
+        self.assertEqual(escalated_wait_s(200.0, 1), QUOTA_RETRY_AFTER_CAP_S)
 
     def test_nothing_to_escalate_answers_the_vendor_value(self) -> None:
         self.assertEqual(escalated_wait_s(30.0, 0), 30.0)
@@ -156,7 +159,19 @@ class QuotaRetryStreaksTests(unittest.TestCase):
         self.streaks = QuotaRetryStreaks(clock=self.clock)
 
     def advise(self, vendor: str = "zai", key: str = "k", wait: float = 30.0) -> float:
-        return self.streaks.advise(vendor, key, wait)
+        """One refusal, answered by a client that then waits as told."""
+        advised = self.streaks.advise(vendor, key, wait)
+        self.clock.now += advised
+        return advised
+
+    def test_a_refusal_before_the_advised_wait_has_passed_repeats_the_step(self) -> None:
+        self.assertEqual(self.streaks.advise("zai", "k", 30.0), 60.0)
+        self.clock.now += 59
+        self.assertEqual(self.streaks.advise("zai", "k", 30.0), 60.0)
+        self.assertEqual(self.streaks.streak("zai", "k"), 1)
+        # Repeating did not push the end of the wait further away.
+        self.clock.now += 1
+        self.assertEqual(self.streaks.advise("zai", "k", 30.0), 72.0)
 
     def test_consecutive_refusals_escalate_and_the_streak_is_readable(self) -> None:
         self.assertEqual(self.advise(), 60.0)
@@ -188,9 +203,10 @@ class QuotaRetryStreaksTests(unittest.TestCase):
 
     def test_a_streak_ends_by_itself_after_the_idle_bound(self) -> None:
         for _ in range(6):
-            self.advise()
-        # Inside the bound the streak holds — the whole point of a long episode.
-        self.clock.now += QUOTA_RETRY_STREAK_IDLE_S
+            advised = self.advise()
+        # Inside the bound, counted from the last refusal, the streak holds —
+        # the whole point of a long episode.
+        self.clock.now += QUOTA_RETRY_STREAK_IDLE_S - advised
         self.assertAlmostEqual(self.advise(), 179.15904)  # the seventh, unbroken
         # Past it: no refusal came for four caps, so that episode is over.
         self.clock.now += QUOTA_RETRY_STREAK_IDLE_S + 1
@@ -199,20 +215,23 @@ class QuotaRetryStreaksTests(unittest.TestCase):
 
 
 class QuotaRetryStreaksConcurrencyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_concurrent_chats_each_get_their_own_consecutive_wait(self) -> None:
-        """Two chats refused at the same moment for the same key must not
-        read one streak and both write the same advance: the read, the
-        advance and the write are one synchronous step on the event loop."""
-        streaks = QuotaRetryStreaks(clock=_Clock(1000.0))
+    async def test_chats_refused_together_are_told_the_same_wait(self) -> None:
+        """A burst is one event: nobody has retried yet, so nobody pays for
+        the others (ten chats on a 30 s limit used to be told 60 s to 300 s)."""
+        clock = _Clock(1000.0)
+        streaks = QuotaRetryStreaks(clock=clock)
 
         async def a_chat() -> float:
             await asyncio.sleep(0)  # the loop is free to interleave the chats
             return streaks.advise("zai", "k", 30.0)
 
         waits = await asyncio.gather(*(a_chat() for _ in range(12)))
-        self.assertEqual(sorted(waits), [escalated_wait_s(30.0, n) for n in range(1, 13)])
-        self.assertEqual(len(set(waits[:9])), 9, waits)
-        self.assertEqual(streaks.streak("zai", "k"), 12)
+        self.assertEqual(set(waits), {60.0})
+        self.assertEqual(streaks.streak("zai", "k"), 1)
+        # They all come back, are refused again together: one step, not twelve.
+        clock.now += 60
+        self.assertEqual(set(await asyncio.gather(*(a_chat() for _ in range(12)))), {72.0})
+        self.assertEqual(streaks.streak("zai", "k"), 2)
 
         async def a_reset() -> None:
             await asyncio.sleep(0)
@@ -408,8 +427,12 @@ class ClientRetryAfterTests(unittest.TestCase):
             self.assertEqual(srv._client_retry_after(value, None, "zai", "k"), value)
 
     def test_a_readable_positive_wait_is_escalated_and_rounded_up(self) -> None:
-        streaks = QuotaRetryStreaks(clock=_Clock(1000.0))
-        out = [srv._client_retry_after("30", streaks, "zai", "k") for _ in range(4)]
+        clock = _Clock(1000.0)
+        streaks = QuotaRetryStreaks(clock=clock)
+        out = []
+        for _ in range(4):
+            out.append(srv._client_retry_after("30", streaks, "zai", "k"))
+            clock.now += float(out[-1] or 0)
         self.assertEqual(out, ["60", "72", "87", "104"])
         self.assertEqual(srv._client_retry_after("7.2", QuotaRetryStreaks(clock=_Clock(1.0)),
                                                  "zai", "k"), "15")  # 14.4, rounded UP
@@ -486,8 +509,10 @@ class QuotaAnswerUnitTests(unittest.TestCase):
         self.assertIn("quota_fail_fast=5h:100% quota_fail_fast=weekly:100%", lines[0])
 
     def test_without_evidence_the_wait_is_escalated_on_the_streak(self) -> None:
-        streaks = QuotaRetryStreaks(clock=_Clock(1000.0))
+        clock = _Clock(1000.0)
+        streaks = QuotaRetryStreaks(clock=clock)
         first, lines = self._answer(retries=streaks, key_name="zai_a")
+        clock.now += 60
         second, _ = self._answer(retries=streaks, key_name="zai_a")
         self.assertEqual((first.headers["Retry-After"], second.headers["Retry-After"]),
                          ("60", "72"))
@@ -609,6 +634,12 @@ class RetryAfterBase(GatewayTestBase):
             json={"model": model, "messages": [{"role": "user", "content": "x"}]},
         )
 
+    async def ask_then_wait(self) -> str:
+        """The wait a refused client is told, and that client obeying it."""
+        advised = (await self.ask()).headers["Retry-After"]
+        self.wall.now += float(advised)
+        return advised
+
     async def ask_and_log(self) -> tuple[ClientResponse, list[str]]:
         with self.assertLogs(LOGGER, level=logging.INFO) as cap:
             resp = await self.ask()
@@ -618,20 +649,20 @@ class RetryAfterBase(GatewayTestBase):
 class EscalationRelayTests(RetryAfterBase):
     async def test_the_first_wait_is_twice_then_each_next_is_1_2x(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        waits = [(await self.ask()).headers["Retry-After"] for _ in range(5)]
+        waits = [await self.ask_then_wait() for _ in range(5)]
         self.assertEqual(waits, ["60", "72", "87", "104", "125"])
         # One relay per request: this is advice to the client, not a retry.
         self.assertEqual(self.up.keys_seen(), ["zai_a"] * 5)
 
     async def test_the_wait_is_capped(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        waits = [(await self.ask()).headers["Retry-After"] for _ in range(11)]
+        waits = [await self.ask_then_wait() for _ in range(11)]
         self.assertEqual(waits, ["60", "72", "87", "104", "125", "150", "180", "215",
                                  "258", "300", "300"])
 
     async def test_a_vendor_value_below_one_second_still_escalates(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "0.4")
-        waits = [(await self.ask()).headers["Retry-After"] for _ in range(3)]
+        waits = [await self.ask_then_wait() for _ in range(3)]
         self.assertEqual(waits, ["1", "1", "2"])  # 0.8, 0.96, 1.152 — rounded UP
 
     async def test_the_answer_is_otherwise_what_it_was(self) -> None:
@@ -664,27 +695,35 @@ class EscalationRelayTests(RetryAfterBase):
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
         self.assertEqual((await self.ask()).headers["Retry-After"], "60")
 
-    async def test_a_401_resets_the_streak(self) -> None:
-        self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        await self.ask()
-        await self.ask()
-        self.up.refuse[KEY_A] = (401, INVALID_401, {})
-        self.assertEqual((await self.ask()).status, 401)
-        self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        self.assertEqual((await self.ask()).headers["Retry-After"], "60")
+    async def test_an_answer_that_proves_nothing_about_quota_keeps_the_streak(self) -> None:
+        """A rejected key and a failing vendor are not an open quota gate."""
+        for status, body in ((401, INVALID_401), (403, MODEL_403),
+                             (500, {"error": "boom"}), (529, {"error": "overloaded"})):
+            with self.subTest(status=status):
+                self.gateway.quota_retries.reset("zai", "zai_a")
+                self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
+                self.assertEqual(await self.ask_then_wait(), "60")
+                self.up.refuse[KEY_A] = (status, body, {})
+                self.assertGreaterEqual((await self.ask()).status, 400)
+                self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
+                self.assertEqual(await self.ask_then_wait(), "72")
 
-    async def test_a_model_level_403_resets_the_streak(self) -> None:
+    async def test_a_token_count_answer_keeps_the_streak(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        await self.ask()
-        await self.ask()
-        self.up.refuse[KEY_A] = (403, MODEL_403, {})
-        self.assertEqual((await self.ask()).status, 403)
-        self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        self.assertEqual((await self.ask()).headers["Retry-After"], "60")
+        self.assertEqual(await self.ask_then_wait(), "60")
+        self.up.refuse.clear()
+        counted = await self.client.post(
+            "/v1/messages/count_tokens",
+            headers=self.auth(),
+            json={"model": "claude-gw/glm-5.3",
+                  "messages": [{"role": "user", "content": "x"}]},
+        )
+        self.assertEqual(counted.status, 200)
+        self.assertEqual(self.gateway.quota_retries.streak("zai", "zai_a"), 1)
 
     async def test_a_quota_403_in_disguise_is_part_of_the_same_streak(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        self.assertEqual((await self.ask()).headers["Retry-After"], "60")
+        self.assertEqual(await self.ask_then_wait(), "60")
         self.up.refuse[KEY_A] = refuse(403, QUOTA_403, "30")
         resp = await self.ask()
         self.assertEqual(resp.status, 429)
@@ -701,7 +740,7 @@ class EscalationRelayTests(RetryAfterBase):
         self.wall.now += 31  # past the 30-second cooldown of each refused key
         self.assertEqual((await self.ask()).headers["Retry-After"], "60")  # B's first
         self.assertEqual(self.gateway.quota_retries.streak("zai", "zai_b"), 1)
-        self.wall.now += 31
+        self.wall.now += 60
         self.assertEqual((await self.ask()).headers["Retry-After"], "72")  # B's second
         self.assertEqual(self.gateway.quota_retries.streak("zai", "zai_a"), 0)
         # Make B primary: its refusal is absorbed, A's reaches the client —
@@ -713,16 +752,20 @@ class EscalationRelayTests(RetryAfterBase):
 
     async def test_a_streak_ends_after_the_idle_bound(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        self.assertEqual((await self.ask()).headers["Retry-After"], "60")
-        self.assertEqual((await self.ask()).headers["Retry-After"], "72")
+        self.assertEqual(await self.ask_then_wait(), "60")
+        self.assertEqual(await self.ask_then_wait(), "72")
         self.wall.now += QUOTA_RETRY_STREAK_IDLE_S + 1
         self.assertEqual((await self.ask()).headers["Retry-After"], "60")
 
-    async def test_two_concurrent_chats_get_two_different_waits(self) -> None:
+    async def test_two_concurrent_chats_get_the_same_wait(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
         first, second = await asyncio.gather(self.ask(), self.ask())
         self.assertEqual(sorted((first.headers["Retry-After"], second.headers["Retry-After"])),
-                         ["60", "72"])
+                         ["60", "60"])
+
+    async def test_a_vendor_wait_above_the_cap_is_never_shortened(self) -> None:
+        self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "3600")
+        self.assertEqual((await self.ask()).headers["Retry-After"], "3600")
 
 
 class NonQuotaRetryAfterTests(RetryAfterBase):
@@ -962,7 +1005,7 @@ class FailFastRelayTests(RetryAfterBase):
 
     async def test_the_fail_fast_answer_closes_the_streak(self) -> None:
         self.up.refuse[KEY_A] = refuse(429, LIMIT_BODY, "30")
-        self.assertEqual((await self.ask()).headers["Retry-After"], "60")
+        self.assertEqual(await self.ask_then_wait(), "60")
         self.assertEqual((await self.ask()).headers["Retry-After"], "72")
         await self.read_usage(zai_quota(100.0, reset_epoch=self.wall.now + 7200))
         resp = await self.ask()
