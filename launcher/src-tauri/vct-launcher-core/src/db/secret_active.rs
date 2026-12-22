@@ -466,10 +466,17 @@ use std::path::{Path, PathBuf};
 /// paths to every `launcher.db` found, EXCLUDING the launcher's own
 /// state-root (the caller has its own connection for that).
 ///
+/// The home is `paths::user_home_dir` — the ONE Rust home lookup. In a
+/// release build that is the OS home, so the walk is the real `~/` exactly
+/// as before; in a test it is the test home, which is what keeps the hub's
+/// unit suite (this walk runs on every `/projects/{id}/env` request) off
+/// the developer's real sibling databases. Never ask the OS for the home
+/// here: `tests/state_dir_env_lint.rs` fails it.
+///
 /// Soft-fail: returns an empty Vec on home-dir resolution errors,
 /// directory read errors, etc.
 pub fn discover_other_launcher_dbs(own_root: &Path) -> Vec<PathBuf> {
-    let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()) else {
+    let Some(home) = crate::paths::user_home_dir() else {
         return Vec::new();
     };
     discover_other_launcher_dbs_in(&home, own_root)
@@ -1514,11 +1521,10 @@ mod tests {
         // root exist, cross-launcher reads degrade to single-DB
         // behaviour. Defaults match `is_secret_active`.
         let db = Db::open_in_memory().unwrap();
-        // We can't easily prevent the homedir from having ~/.vct or ~/.vct-dev
-        // here. Instead, isolate the test by setting VCT_STATE_DIR so the
-        // own_root resolver picks up a temp dir; if a real ~/.vct exists,
-        // it'll legitimately count as a sibling but its row for our random
-        // (project, module, key) tuple will be absent → "active".
+        // v0.2.112: the state-dir guard makes its scratch dir the test home,
+        // so the sibling walk reads scratch — never the developer's real
+        // `~/.vct*` (which it did until now, on every run of this test).
+        let _home = crate::test_env::state_dir_guard();
         assert!(is_secret_active_cross_launcher(
             &db,
             "global",
@@ -1613,6 +1619,63 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v0.2.112: end to end through the PUBLIC functions — the walk takes
+    /// the home from the ONE home lookup, so with the test home set it stays
+    /// inside scratch, and a pause recorded in a scratch sibling launcher is
+    /// still honoured (the feature is intact).
+    ///
+    /// "Never leaves scratch" is the exact-equality on the discovered list:
+    /// this walk used to list the developer's real `~/.vct/launcher.db`
+    /// beside the planted one whenever one exists.
+    #[test]
+    fn a_scratch_sibling_pause_blocks_the_cross_launcher_lookup() {
+        let home = tempfile::tempdir().unwrap();
+        let home_str = home.path().to_str().unwrap().to_string();
+        // The launcher's own root lives in the same scratch home, apart from
+        // the sibling — the real layout (`~/.vct`, `~/.vct-dev`).
+        let own_root = home.path().join(".vct-own");
+        let own_str = own_root.to_str().unwrap().to_string();
+        let _env = crate::test_env::env_guard(&[
+            ("VCT_STATE_DIR", Some(own_str.as_str())),
+            (crate::test_env::TEST_HOME_ENV, Some(home_str.as_str())),
+        ]);
+        assert_eq!(crate::test_env::test_home_override_problem(), None);
+
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(discover_other_launcher_dbs(&own_root), Vec::<PathBuf>::new());
+        assert!(is_secret_active_cross_launcher(
+            &db,
+            "global",
+            "_global_",
+            "user",
+            "PR3_CL_SCRATCH_SIBLING"
+        ));
+
+        let sibling = home.path().join(".vct-sibling").join("launcher.db");
+        std::fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+        let sibling_db = make_db_at_path(&sibling);
+        sibling_db
+            .mark_secret_inactive("global", "_global_", "user", "PR3_CL_SCRATCH_SIBLING")
+            .unwrap();
+        drop(sibling_db);
+
+        assert_eq!(
+            discover_other_launcher_dbs(&own_root),
+            vec![sibling.clone()],
+            "exactly the scratch sibling — the walk did not leave the test home"
+        );
+        assert!(
+            !is_secret_active_cross_launcher(
+                &db,
+                "global",
+                "_global_",
+                "user",
+                "PR3_CL_SCRATCH_SIBLING"
+            ),
+            "a pause in a sibling launcher must still block the resolver"
+        );
     }
 
     // ─── 0.2.1: per-(secret × requester) lookup tests ──────────────────
