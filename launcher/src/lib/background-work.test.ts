@@ -89,6 +89,28 @@ describe('background work fold', () => {
     expect(applyBgJob(jobs, 'kg-sync', 'zzz', null)).toBe(jobs);
   });
 
+  it('one job: the pill says what it is doing; several: how many', () => {
+    let jobs: BgJobs = {};
+    jobs = applyBgJob(
+      jobs,
+      ...codeGraphJob({
+        project_id: 'a',
+        status: 'running',
+        files_analyzed: 1120,
+        files_total: 3310,
+        current_phase: 'python',
+      }),
+    );
+    // A detached walk's counter, as the mockup's pill shows it.
+    expect(bgSummary(jobs)).toBe('code graph 1,120 / 3,310');
+    expect(bgJobLines(jobs, new Map())[0].kind).toBe('code-graph');
+    expect(bgSummary(applyBgJob({}, 'code-graph', 'a', 'building code graph…'))).toBe(
+      'building code graph',
+    );
+    jobs = applyBgJob(jobs, 'setup', 'c', setupSubLabel('running'));
+    expect(bgSummary(jobs)).toBe('2 jobs running');
+  });
+
   it('summary label only while running', () => {
     expect(kgSummarySubLabel(summary('pending'))).toBeNull();
     expect(kgSummarySubLabel({ ...summary('running'), nodes_total: 0 })).toBe('writing summaries…');

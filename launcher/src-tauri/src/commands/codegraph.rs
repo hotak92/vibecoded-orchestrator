@@ -260,7 +260,44 @@ pub async fn get_code_graph_build_status(
         }
     }
 
-    Ok(row.map(CodeGraphBuildView::from_row))
+    Ok(row.map(|r| view_with_detached_progress(&db, r)))
+}
+
+/// A stored row as the GUI reads it. For a RUNNING DETACHED walk the view
+/// also carries the walk's latest report (`files_total`, `current_phase`,
+/// `current_detail`) — the row is the only channel such a walk has, and a
+/// page opened mid-walk must not wait for the next watcher event to show
+/// where it is. Every other row is `from_row` unchanged.
+fn view_with_detached_progress(db: &Db, row: CodeGraphBuildRow) -> CodeGraphBuildView {
+    let detached_running = row.status == build_status::RUNNING && row.pid.is_some();
+    let project_id = row.project_id.clone();
+    let view = CodeGraphBuildView::from_row(row);
+    if !detached_running {
+        return view;
+    }
+    match db.detached_code_graph_build_progress(&project_id) {
+        Ok(Some(progress)) => with_walk(
+            view,
+            &crate::commands::codegraph_detached_watch::walk_of(&progress),
+        ),
+        _ => view,
+    }
+}
+
+/// Pure: `view` with the live fields of `walk` (the same three a `running`
+/// event carries — see [`walk_event_payload`]).
+fn with_walk(
+    mut view: CodeGraphBuildView,
+    walk: &vct_launcher_core::analyzer_progress::WalkProgress,
+) -> CodeGraphBuildView {
+    let live = walk_event_payload(&view.project_id, walk);
+    if live.files_total.is_some() {
+        view.files_analyzed = live.files_analyzed;
+    }
+    view.files_total = live.files_total;
+    view.current_phase = live.current_phase;
+    view.current_detail = live.current_detail;
+    view
 }
 
 /// Re-trigger a code-graph build for an existing project. Marks the row
@@ -1176,7 +1213,7 @@ async fn run_build_task_reporting(
         build_progress::run_streaming(cmd, |walk| {
             vct_launcher_core::activity::progress(&activity_id, walk.to_activity());
             if throttle.should_emit(std::time::Instant::now(), walk.current_phase()) {
-                emit_build_walk(&app, &project_id, walk);
+                emit_walk_progress(&app, &project_id, walk);
             }
         })
         .await
@@ -1449,9 +1486,11 @@ fn emit_build(
     let _ = app.emit(BUILD_EVENT, payload);
 }
 
-/// The `running` event of a build whose analyzer is reporting: files
-/// finished / dispatched, the live phase and what the analyzer is doing.
-fn emit_build_walk(
+/// The `running` event of a walk that is reporting: files finished /
+/// dispatched, the live phase and what the analyzer is doing. Sent for a
+/// launcher-run build (from the analyzer's pipe) and for a detached walk
+/// (`commands::codegraph_detached_watch`, from the row the hub writes).
+pub(crate) fn emit_walk_progress(
     app: &AppHandle,
     project_id: &str,
     walk: &vct_launcher_core::analyzer_progress::WalkProgress,
@@ -1459,7 +1498,20 @@ fn emit_build_walk(
     let _ = app.emit(BUILD_EVENT, walk_event_payload(project_id, walk));
 }
 
-/// Pure: the payload [`emit_build_walk`] sends. `files_analyzed` is the
+/// The terminal event of a walk the launcher did not run itself (a detached
+/// walk whose row left `running`): the same payload shape a launcher-run
+/// build ends with, so every listener reloads and clears as usual.
+pub(crate) fn emit_build_terminal(
+    app: &AppHandle,
+    project_id: &str,
+    status: &str,
+    files_analyzed: u32,
+    error: Option<&str>,
+) {
+    emit_build(app, project_id, status, files_analyzed, None, error);
+}
+
+/// Pure: the payload [`emit_walk_progress`] sends. `files_analyzed` is the
 /// files finished so far and `files_total` their real total — both only
 /// when the analyzer sent its counters.
 fn walk_event_payload(
@@ -4670,6 +4722,35 @@ mod build_progress_event_tests {
         let v = walk_event_payload("p-1", &walk);
         assert_eq!(v.current_phase.as_deref(), Some(PHASE_CROSS_REFERENCES));
         assert_eq!((v.files_analyzed, v.files_total), (3310, Some(3310)));
+    }
+
+    /// A stored row of a running detached walk gains the walk's live fields
+    /// and nothing else; the stored timestamps and status stay.
+    #[test]
+    fn a_stored_view_gains_only_the_live_fields_of_a_walk() {
+        let row = CodeGraphBuildRow {
+            project_id: "p".into(),
+            status: build_status::RUNNING.into(),
+            started_at: Some(1_000),
+            finished_at: None,
+            duration_ms: None,
+            files_analyzed: 7,
+            languages: None,
+            joern_used: false,
+            error_message: None,
+            log_tail: None,
+            pid: Some(42),
+            heartbeat_at: None,
+        };
+        let walk = WalkProgress::from_counters(1120, 3310, Some("Analyzing a.py"));
+        let v = with_walk(CodeGraphBuildView::from_row(row.clone()), &walk);
+        assert_eq!((v.files_analyzed, v.files_total), (1120, Some(3310)));
+        assert_eq!(v.current_detail.as_deref(), Some("Analyzing a.py"));
+        assert_eq!(v.status, build_status::RUNNING);
+        assert!(v.started_at_iso.is_some());
+        // A walk with no counter yet leaves the stored count as it is.
+        let v = with_walk(CodeGraphBuildView::from_row(row), &WalkProgress::default());
+        assert_eq!((v.files_analyzed, v.files_total), (7, None));
     }
 
     /// An analyzer that predates the counters: no total is invented.

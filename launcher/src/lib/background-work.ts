@@ -86,6 +86,8 @@ export function kgSummaryJob(e: KgSummaryView): [BgJobKind, string, string | nul
 
 export interface BgJobLine {
   key: string;
+  /** Which job this is — a code-graph line can show its two-line progress. */
+  kind: BgJobKind;
   project_id: string;
   project_name: string;
   label: string;
@@ -96,15 +98,25 @@ export interface BgJobLine {
 export function bgJobLines(jobs: BgJobs, nameById: ReadonlyMap<string, string>): BgJobLine[] {
   return Object.entries(jobs).map(([key, j]) => ({
     key,
+    kind: j.kind,
     project_id: j.project_id,
     project_name: nameById.get(j.project_id) ?? j.project_id,
     label: j.label,
   }));
 }
 
-/** The indicator's short text: `null` hides it. */
+/** The indicator's short text: `null` hides it. One job shows what it is
+ *  doing ("code graph 1,120 / 3,310 files"); several show how many. */
 export function bgSummary(jobs: BgJobs): string | null {
-  const n = Object.keys(jobs).length;
-  if (n === 0) return null;
-  return n === 1 ? '1 job running' : `${n} jobs running`;
+  const all = Object.values(jobs);
+  if (all.length === 0) return null;
+  if (all.length === 1) return pillText(all[0].label);
+  return `${all.length} jobs running`;
+}
+
+/** A job label as the pill shows it: no trailing ellipsis, no " files" unit
+ *  (the pill is narrow; the list under it carries the full line). */
+function pillText(label: string): string {
+  const text = label.replace(/…$/, '').replace(/ files$/, '').trim();
+  return text || '1 job running';
 }
