@@ -47,8 +47,8 @@ pub fn vct_root_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".vct"))
 }
 
-/// The user's home directory: the ONE Rust lookup every home-derived path
-/// goes through (`~/.vct`'s fallback, `~/.claude.json`, `~/.claude/…`,
+/// The user's home directory: the ONE lookup through the OS home API in the
+/// launcher workspace; every path derived from it goes through here (`~/.vct`'s fallback, `~/.claude.json`, `~/.claude/…`,
 /// `~/.vibecoded/…`, `~/.vct-secrets`, `~/.claude/projects`, the sibling
 /// `~/.vct*/launcher.db` walk, `{HOME}` in module manifests). No other file
 /// asks the OS for the home — `tests/state_dir_env_lint.rs` fails a direct

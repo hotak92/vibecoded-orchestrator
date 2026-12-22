@@ -98,10 +98,7 @@ use std::path::{Path, PathBuf};
 /// Returns the first existing `bin/python` / `bin/python3` /
 /// `Scripts/python.exe` under `<root>/.venv` or
 /// `<root>/claude_mcp_servers/.venv`.
-///
-/// Public since v0.2.112: it is also the project-local half of
-/// [`python_for_project`] (a project folder probed for the same two layouts).
-pub fn venv_in(root: &Path) -> Option<PathBuf> {
+fn venv_in(root: &Path) -> Option<PathBuf> {
     for layout in [
         root.join(".venv"),
         root.join("claude_mcp_servers").join(".venv"),
@@ -246,26 +243,6 @@ pub fn resolve_python_for_vco_lib() -> Option<PathBuf> {
     None
 }
 
-/// The interpreter for a `python -m vco_lib.*` child run on behalf of
-/// `folder`: the folder's own two venv layouts first, then the vco_lib ladder
-/// ([`resolve_python_for_vco_lib`]). `None` when neither answers — and that
-/// is the answer: the caller refuses with a clear message. There is NO bare
-/// program name at the end of this, on any OS (until v0.2.112 this ended in a
-/// bare `python.exe` / `python3`, which on a fresh Windows 11 is the
-/// Microsoft Store stub).
-pub fn python_for_project(folder: &Path) -> Option<PathBuf> {
-    python_for_project_with(folder, resolve_python_for_vco_lib)
-}
-
-/// [`python_for_project`] with the ladder's answer injected, so the decision
-/// is testable without touching the process environment.
-pub fn python_for_project_with(
-    folder: &Path,
-    vco_lib_ladder: impl FnOnce() -> Option<PathBuf>,
-) -> Option<PathBuf> {
-    venv_in(folder).or_else(vco_lib_ladder)
-}
-
 // ── Bootstrap interpreters: a REAL system Python for stdlib-only spawns ───
 
 /// One candidate of the bootstrap table: the program as typed on a command
@@ -379,7 +356,8 @@ pub fn bootstrap_python_in(
                     if let Some(found) = probe_bootstrap(&file, cand.leading_args) {
                         return Some(found);
                     }
-                    break;
+                    // Not an interpreter: a shell shim `python` must not hide
+                    // the `python.exe` beside it.
                 }
             }
         }
@@ -447,7 +425,7 @@ fn version_meets_floor(version: &str) -> bool {
     }
     let major: u32 = parts[0].parse().unwrap_or(0);
     let minor: u32 = parts[1].parse().unwrap_or(0);
-    major >= BOOTSTRAP_MIN_VERSION.0 && minor >= BOOTSTRAP_MIN_VERSION.1
+    (major, minor) >= BOOTSTRAP_MIN_VERSION
 }
 
 #[cfg(test)]
@@ -694,6 +672,20 @@ mod tests {
         assert_eq!(found.version, "3.12.4");
     }
 
+    /// A PATH directory holding a shell shim `python` beside a real
+    /// `python.exe`: the shim fails the probe and must not hide the real one.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_shim_does_not_hide_the_exe_beside_it() {
+        let dir = tmpdir("shimbesideexe").join("bin");
+        write_fake_python(&dir.join("python"), "exit 1");
+        let real = real_fake(&dir, "python.exe", "3.12.4");
+        let lookup = std::env::join_paths([&dir]).unwrap();
+
+        let found = bootstrap_python_in(BOOTSTRAP_CANDIDATES_WINDOWS, Some(&lookup)).unwrap();
+        assert_eq!(found.exe, real);
+    }
+
     /// And with ONLY the stubs the answer is `None` — never a stub: a stub
     /// that is "found" and spawned is the defect this rule exists to remove.
     #[cfg(unix)]
@@ -802,35 +794,5 @@ mod tests {
                 found.exe
             );
         }
-    }
-
-    /// A project folder with neither of its two venv layouts, on a machine
-    /// where the vco_lib ladder has nothing either, has NO interpreter for a
-    /// `vco_lib` child — and that is `None`, which the caller reports. It used
-    /// to be a bare `python.exe` / `python3` (the Store stub on Windows).
-    #[test]
-    fn a_folder_without_a_venv_and_a_failed_ladder_answers_none() {
-        let d = tmpdir("no-folder-venv");
-        assert_eq!(python_for_project_with(&d, || None), None);
-        // …while a folder that does carry a venv is answered from it, with or
-        // without the ladder…
-        let venv_python = d.join(".venv").join("Scripts").join("python.exe");
-        fs::create_dir_all(venv_python.parent().unwrap()).unwrap();
-        fs::write(&venv_python, b"").unwrap();
-        assert_eq!(
-            python_for_project_with(&d, || None),
-            Some(venv_python.clone())
-        );
-        assert_eq!(
-            python_for_project_with(&d, || Some(PathBuf::from("elsewhere"))),
-            Some(venv_python)
-        );
-        // …and without one the ladder's own answer is the folder's answer.
-        let bare = d.join("bare");
-        fs::create_dir_all(&bare).unwrap();
-        assert_eq!(
-            python_for_project_with(&bare, || Some(PathBuf::from("ladder"))),
-            Some(PathBuf::from("ladder"))
-        );
     }
 }

@@ -54,8 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
   `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected.
 - For developers: the Rust unit suites no longer read the real `~/.vct`, `~/.claude` files or sibling launcher
-  databases. Every Rust lookup of the home directory goes through one resolver (`paths::user_home_dir`), and in test
-  and debug builds it follows the test home (`VCT_TEST_HOME`, set only by the `test_env` guards; a state-dir guard's
+  databases. In the launcher workspace, every lookup of the home directory through the OS home API goes through one resolver
+  (`paths::user_home_dir`), and in test and debug builds it follows the test home (`VCT_TEST_HOME`, set only by the `test_env` guards; a state-dir guard's
   scratch dir is the home too). Until now a test could only fake `$HOME`, which the home lookup ignores on Windows
   (it is the known-folder API there), so the launcher's unit tests rewrote the real `~/.claude.json` and
   `~/.claude/settings.json` and the hub's opened the real `~/.vct/launcher.db` on every `/env` request. A source
@@ -77,8 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The launcher no longer starts a Python child through a bare `python` / `python3` / `py`. On a fresh Windows 11
   those names are Microsoft Store stubs that print the Store message and exit 9009, so the child never ran Python.
-  A project without its own environment no longer re-renders `CLAUDE.md` through the stub or through a system
-  Python without VCO: the re-render is skipped with a warning that names the project. The manifest sanitizer and
+  Re-rendering a project's `CLAUDE.md` now runs under VCO's own interpreter: the project's own environment, tried
+  first until now, does not contain VCO, so there the re-render failed without a message. When VCO's interpreter
+  cannot be found, the re-render is skipped with a warning that names the project. The manifest sanitizer and
   the model gateway's proof ask for the VCO environment instead of a system Python. The first install and the
   update use the absolute path of a probed interpreter (`py -3` first on Windows), never a bare name. A source
   guard keeps the launcher's Rust code to this rule.
