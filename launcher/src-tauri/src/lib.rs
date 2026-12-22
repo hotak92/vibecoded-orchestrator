@@ -2379,6 +2379,19 @@ pub fn run() {
                 let db_ref = app.state::<crate::db::Db>();
                 commands::licensing::backfill_license_key_from_legacy_file(&db_ref);
             }
+            // v0.2.112: validate a stored key no server ever answered for (the
+            // one just backfilled, or one whose earlier attempts were offline).
+            // Off the setup thread: it is an HTTP call with an 8 s timeout.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tauri::{Emitter, Manager};
+                    let db_ref = handle.state::<crate::db::Db>();
+                    if commands::licensing::validate_root_license_at_boot(&db_ref).await {
+                        let _ = handle.emit(commands::licensing::LICENSE_VALIDATED_EVENT, ());
+                    }
+                });
+            }
 
             // v0.2.52 V52-AD: RL reranker auto-enable boot probe. When
             // `rl_events` count has crossed 500 AND the global toggle

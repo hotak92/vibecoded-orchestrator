@@ -13,8 +13,13 @@
 // installed.
 
 import { writable } from 'svelte/store';
+import { listen } from '@tauri-apps/api/event';
 import { invoke, tauriAvailable } from '$lib/tauri';
 import type { AdminRebindResult, ModuleLicenseRow, TierCacheView } from '$lib/types/launcher';
+
+/** Emitted by the launcher's start-up validation of a stored key nobody had
+ *  validated yet (`LICENSE_VALIDATED_EVENT` in commands/licensing.rs). */
+export const LICENSE_VALIDATED_EVENT = 'license://validated';
 
 interface LicenseState {
   cache: TierCacheView | null;
@@ -62,24 +67,31 @@ async function fetchModuleLicensesSafe(): Promise<ModuleLicenseRow[]> {
 function createLicenseStore() {
   const { subscribe, update } = writable<LicenseState>(initial);
 
+  async function load(): Promise<void> {
+    if (!tauriAvailable()) return;
+    update((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const cache = await invoke<TierCacheView>('license_get_tier');
+      const moduleLicenses = await fetchModuleLicensesSafe();
+      update((s) => ({ ...s, cache, moduleLicenses, loading: false }));
+    } catch (e) {
+      update((s) => ({
+        ...s,
+        loading: false,
+        error: e instanceof Error ? e.message : String(e),
+      }));
+    }
+  }
+
+  // The start-up validation can finish after the badge read the cache.
+  if (tauriAvailable()) {
+    void listen(LICENSE_VALIDATED_EVENT, () => void load());
+  }
+
   return {
     subscribe,
 
-    async load(): Promise<void> {
-      if (!tauriAvailable()) return;
-      update((s) => ({ ...s, loading: true, error: null }));
-      try {
-        const cache = await invoke<TierCacheView>('license_get_tier');
-        const moduleLicenses = await fetchModuleLicensesSafe();
-        update((s) => ({ ...s, cache, moduleLicenses, loading: false }));
-      } catch (e) {
-        update((s) => ({
-          ...s,
-          loading: false,
-          error: e instanceof Error ? e.message : String(e),
-        }));
-      }
-    },
+    load,
 
     async refresh(): Promise<void> {
       if (!tauriAvailable()) return;
