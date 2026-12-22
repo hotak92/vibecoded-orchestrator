@@ -156,6 +156,34 @@ export function installProgressLines(
 }
 
 /**
+ * The activity a retrying catalog fetch runs under. Must match
+ * `CATALOG_ACTIVITY_ID` in
+ * `src-tauri/src/commands/module_catalog_client.rs`.
+ */
+export const MODULE_CATALOG_ACTIVITY_ID = 'module_catalog';
+
+/**
+ * The two lines to show under "Loading catalog" while the catalog fetch is
+ * retrying: line 1 the attempt ("Loading catalog - attempt 3/5"), line 2 why
+ * the last one failed and when the next starts. `null` when no fetch is
+ * retrying (the first attempt is still running, or nothing is loading) — the
+ * caller then shows its plain "Loading catalog…".
+ *
+ * `running` is the activity snapshot's running list
+ * (`$activity.running`); only the fields read here are required.
+ */
+export function catalogRetryLines(
+  running: ReadonlyArray<{ id: string; line1?: string | null; line2?: string | null }>,
+): { line1: string; line2: string | null } | null {
+  const job = running.find((a) => a.id === MODULE_CATALOG_ACTIVITY_ID);
+  if (!job) return null;
+  const line1 = (job.line1 ?? '').trim();
+  if (line1.length === 0) return null;
+  const line2 = (job.line2 ?? '').trim();
+  return { line1, line2: line2.length > 0 ? line2 : null };
+}
+
+/**
  * v0.2.67: human-readable label for an in-flight install, derived from
  * the latest `module://install-progress` event the store recorded.
  *
