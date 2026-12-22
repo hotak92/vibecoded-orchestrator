@@ -1340,10 +1340,6 @@ pub(crate) fn backfill_license_key_from_legacy_file(db: &Db) {
     }
 }
 
-/// Event the launcher emits when the start-up validation wrote a tier, so an
-/// already mounted badge re-reads the cache.
-pub(crate) const LICENSE_VALIDATED_EVENT: &str = "license://validated";
-
 /// Is a root license key stored that no server answer was ever recorded for?
 /// True right after the legacy-file backfill, and again on each later start
 /// while every attempt so far failed on the network.

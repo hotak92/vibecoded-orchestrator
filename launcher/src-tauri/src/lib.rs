@@ -2388,7 +2388,8 @@ pub fn run() {
                     use tauri::{Emitter, Manager};
                     let db_ref = handle.state::<crate::db::Db>();
                     if commands::licensing::validate_root_license_at_boot(&db_ref).await {
-                        let _ = handle.emit(commands::licensing::LICENSE_VALIDATED_EVENT, ());
+                        // An already mounted badge re-reads the cached tier.
+                        let _ = handle.emit("license://validated", ());
                     }
                 });
             }

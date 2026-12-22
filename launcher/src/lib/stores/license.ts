@@ -18,7 +18,7 @@ import { invoke, tauriAvailable } from '$lib/tauri';
 import type { AdminRebindResult, ModuleLicenseRow, TierCacheView } from '$lib/types/launcher';
 
 /** Emitted by the launcher's start-up validation of a stored key nobody had
- *  validated yet (`LICENSE_VALIDATED_EVENT` in commands/licensing.rs). */
+ *  validated yet (`license://validated` in src-tauri/src/lib.rs). */
 export const LICENSE_VALIDATED_EVENT = 'license://validated';
 
 interface LicenseState {
