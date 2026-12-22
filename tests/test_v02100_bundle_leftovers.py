@@ -6,8 +6,10 @@ Real git fixture of a templates tree (the leftover rule needs HISTORY):
 
 * an agent an earlier release shipped and a later one moved to ``_archive/`` →
   removed, backed up, reported with the release that shipped it;
-* a user file with a VCO-like name (edited bytes, or a name VCO never shipped)
-  → untouched and unreported;
+* a file at a name VCO never shipped → untouched and unreported; an EDITED
+  copy at a path VCO shipped and retired → backed up and removed (owner
+  ruling 2026-12-22), unless a live template (gated agent, pack) still ships
+  to that path;
 * compose copies (owner Q3) → an unmodified copy removed, an edited copy backed
   up then removed, both reported; at the ORCHESTRATOR ROOT the same manifest
   entries are dropped and the live files are never touched;
@@ -205,25 +207,87 @@ class LeftoverPolicyTests(_Base):
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_bytes(), shipped_bytes)
 
-    def test_user_files_with_vco_like_names_are_untouched_and_unreported(self):
+    def test_user_files_at_never_shipped_paths_are_untouched_and_unreported(self):
         self._install(update_mode=False)
-        self._archive_old_helper()
-        edited = self.proj / ".claude/agents/old-helper.md"
-        manifest = json.loads((self.proj / ".claude/.vco-manifest.json").read_text())
-        manifest["files"].pop(".claude/agents/old-helper.md")
-        (self.proj / ".claude/.vco-manifest.json").write_text(json.dumps(manifest))
-        edited.write_bytes(OLD_AGENT + b"my own line\n")
         never = self.proj / ".claude/agents/glm-flash-reviewer.md"
         never.write_text("hand-written\n", encoding="utf-8")
         mine = self.proj / ".claude/scripts/my-tool.py"
         mine.write_text("print('mine')\n", encoding="utf-8")
+        self._archive_old_helper()
 
         result = self._install(update_mode=True)
 
-        for p in (edited, never, mine):
+        for p in (never, mine):
             self.assertTrue(p.exists(), p)
-        self.assertNotIn("leftovers_removed", result)
+        self.assertNotIn(".claude/agents/glm-flash-reviewer.md",
+                         result.get("leftovers_removed", []))
+        self.assertNotIn(".claude/scripts/my-tool.py", result.get("leftovers_removed", []))
+
+    def test_already_orphaned_edited_copy_is_backed_up_and_removed(self):
+        """Owner ruling 2026-12-22: an edited copy that an earlier update kept
+        on disk and dropped from the manifest (v0.2.83 B-F5) sits at a path VCO
+        shipped and retired — the leftover pass removes it, bytes differing or
+        not, after a backup of exactly those bytes."""
+        self._install(update_mode=False)
+        self._archive_old_helper()
+        edited = self.proj / ".claude/agents/old-helper.md"
+        self._drop_manifest_entries(".claude/agents/old-helper.md")
+        edited.write_bytes(OLD_AGENT + b"my own line\n")
+
+        result = self._install(update_mode=True)
+
+        self.assertFalse(edited.exists())
+        self.assertEqual(result["leftovers_removed"], [".claude/agents/old-helper.md"])
+        backups = list((self.proj / ".claude/backups/bundle-adoptions").rglob("old-helper.md"))
+        self.assertEqual([b.read_bytes() for b in backups], [OLD_AGENT + b"my own line\n"])
+        row = self._ledger()["bundle_leftover_removed"]
+        self.assertIn(".claude/agents/old-helper.md", row.detected)
+        self.assertIn("differs from every shipped version", row.detected)
+        self.assertIn("backup: `.claude/backups/bundle-adoptions/", row.detected)
+
+    def test_edited_leftover_dry_run_reports_without_deleting(self):
+        self._install(update_mode=False)
+        self._archive_old_helper()
+        edited = self.proj / ".claude/agents/old-helper.md"
+        self._drop_manifest_entries(".claude/agents/old-helper.md")
+        edited.write_bytes(OLD_AGENT + b"my own line\n")
+
+        result = self._install(update_mode=True, dry_run=True)
+
+        self.assertTrue(edited.exists())
+        self.assertEqual(result["leftovers_removed"], [".claude/agents/old-helper.md"])
+        self.assertFalse((self.proj / ".claude/backups").exists())
         self.assertNotIn("bundle_leftover_removed", self._ledger())
+
+    def test_edited_copy_at_a_path_a_live_template_still_ships_is_kept(self):
+        """A gated-off gateway agent: its old `free/` path is retired, but
+        `module-gateway/` still ships it — not delivered this run is a
+        decision, never a retirement. Same for an opt-in pack member."""
+        t = self.orch / "templates"
+        (t / "agents/free/gated.md").write_text("# gated v1\n", encoding="utf-8")
+        (t / "agents/free/packed.md").write_text("# packed v1\n", encoding="utf-8")
+        _git(self.orch, "add", "-A")
+        _git(self.orch, "commit", "-q", "-m", "ship gated + packed")
+        self._install(update_mode=False)
+        (t / "agents/module-gateway").mkdir(parents=True)
+        _git(self.orch, "mv", "templates/agents/free/gated.md",
+             "templates/agents/module-gateway/gated.md")
+        (t / "packs/p1/agents").mkdir(parents=True)
+        _git(self.orch, "mv", "templates/agents/free/packed.md",
+             "templates/packs/p1/agents/packed.md")
+        _git(self.orch, "commit", "-q", "-m", "gate + pack them")
+        gated = self.proj / ".claude/agents/gated.md"
+        packed = self.proj / ".claude/agents/packed.md"
+        self._drop_manifest_entries(".claude/agents/gated.md", ".claude/agents/packed.md")
+        gated.write_text("# gated, my edit\n", encoding="utf-8")
+        packed.write_text("# packed, my edit\n", encoding="utf-8")
+
+        out = bundle_leftovers.remove_vco_leftovers(
+            self.proj, self.orch, known_rels=(), backup_ts=lambda: "T")
+
+        self.assertEqual(out.removed, [])
+        self.assertEqual(gated.read_text(encoding="utf-8"), "# gated, my edit\n")
+        self.assertEqual(packed.read_text(encoding="utf-8"), "# packed, my edit\n")
 
     def test_tarball_install_is_a_noop_with_one_log_line(self):
         self._install(update_mode=False)
@@ -287,7 +351,9 @@ class RetiredSkillAndSpecializationLeftoverTests(_Base):
         # The emptied skill directory is pruned, not left behind.
         self.assertFalse((self.proj / ".claude/skills/old-skill").exists())
 
-    def test_user_modified_retired_spec_is_untouched_and_unreported(self):
+    def test_user_modified_retired_spec_is_backed_up_and_removed(self):
+        """Owner ruling 2026-12-22: an edited copy of a retired doc leaves too,
+        after a backup of the edited bytes."""
         self._install(update_mode=False)
         spec = self.proj / self.SPEC_REL
         self._drop_manifest_entries(self.SPEC_REL)
@@ -296,10 +362,10 @@ class RetiredSkillAndSpecializationLeftoverTests(_Base):
 
         result = self._install(update_mode=True)
 
-        self.assertTrue(spec.exists())
-        self.assertEqual(spec.read_bytes(), OLD_SPEC + b"my own notes\n")
-        self.assertNotIn("leftovers_removed", result)
-        self.assertNotIn("bundle_leftover_removed", self._ledger())
+        self.assertFalse(spec.exists())
+        self.assertEqual(result["leftovers_removed"], [self.SPEC_REL])
+        backups = list((self.proj / ".claude/backups/bundle-adoptions").rglob("old-field.md"))
+        self.assertEqual([b.read_bytes() for b in backups], [OLD_SPEC + b"my own notes\n"])
 
 
 class ComposeCopyTests(_Base):

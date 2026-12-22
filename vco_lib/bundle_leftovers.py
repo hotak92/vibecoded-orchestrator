@@ -8,18 +8,21 @@ after its orphan pass, both recorded as ``informational_record`` rows (a
 completed action — nothing is pending):
 
 * :func:`remove_vco_leftovers` — a file under a managed ``.claude/`` kind
-  (hooks, scripts, agents, skills) that is in NEITHER the bundle manifest NOR
-  this run's enumeration is removed **only** when its bytes equal a version
-  VCO itself shipped at a template path that no longer ships (deleted since,
-  or moved to ``templates/agents/_archive/``). The question "is this VCO's own
-  artefact?" is answered by :func:`vco_lib.shipped_artifact.match_shipped_history`
-  — the same core ``_file_action`` uses — so there is one answer. A match is
-  backed up to ``.claude/backups/bundle-adoptions/<ts>/`` and removed, and the
-  row names the file, its backup and the release that shipped it. No match →
-  the file is the user's: untouched and unreported. A path whose template
-  still exists in the tree (a gated-off gateway agent, a module-delivered
-  ``mao`` agent) is never a candidate — "not delivered this run" is a
-  decision, not a retirement. ``knowledge/**``, ``.claude/state``,
+  (hooks, scripts, agents, skills, specializations) that is in NEITHER the
+  bundle manifest NOR this run's enumeration is removed when its PATH is one
+  VCO shipped at a template path that no longer ships (deleted since, or
+  moved to ``templates/agents/_archive/``) — git history decides. When its
+  bytes equal a shipped version (:func:`vco_lib.shipped_artifact.match_shipped_history`,
+  the core ``_file_action`` uses too) the row names the release that shipped
+  it; when they match none — an edited copy that the v0.2.83 B-F5 rule had
+  already dropped from the manifest, or a file of the user's at a retired
+  name — it is removed all the same (owner ruling 2026-12-22: a VCO file VCO
+  retired leaves the project) and the row says so. Every removal is backed
+  up to ``.claude/backups/bundle-adoptions/<ts>/`` first and the row names the
+  backup. A path VCO never shipped is the user's: untouched, unreported. A
+  path a live template still ships to (a gated-off gateway agent, an opt-in
+  pack member the project did not install) is never a candidate — "not
+  delivered this run" is a decision, not a retirement. ``knowledge/**``, ``.claude/state``,
   ``.claude/context`` and the ``*.disabled`` locations are never walked. A
   tarball install (no git history) cannot prove anything, so the pass is a
   no-op with one log line.
@@ -214,6 +217,22 @@ def _retired_sources(root: Path, kind: str, dest_rel: str, history: set) -> list
     return out
 
 
+def _still_shipped(root: Path, kind: str, dest_rel: str) -> bool:
+    """Does a LIVE template still ship to ``dest_rel``: a non-``_archive/``
+    path of the kind's source dirs, or an opt-in pack member
+    (``templates/packs/<pack>/{agents,skills}/…``)? Such a file is never a
+    retirement — "not delivered this run" (a gated-off gateway agent, a pack
+    the project did not install) is a decision."""
+    tail = PurePosixPath(dest_rel).parts[2:]
+    for src_dir in _KIND_SOURCES[kind]:
+        if _ARCHIVE_MARK not in f"/{src_dir}/" and root.joinpath(src_dir, *tail).exists():
+            return True
+    packs = root / "templates" / "packs"
+    if kind in ("agents", "skills") and packs.is_dir():
+        return any(p.joinpath(kind, *tail).exists() for p in packs.iterdir() if p.is_dir())
+    return False
+
+
 def _md_render(root: Path, folder: Path, dest_rel: str) -> Optional[Callable[[bytes], bytes]]:
     """The render a shipped Markdown page went through, side-effect free (no
     findings sink), so a historical blob can be compared with its install."""
@@ -277,8 +296,9 @@ def remove_vco_leftovers(
     log: Callable[[str], None] = lambda _m: None,
 ) -> LeftoverOutcome:
     """Remove (with a backup) every managed-kind file outside the manifest
-    that is provably an artefact an earlier VCO release shipped and later
-    retired. See the module docstring for the rule and its limits."""
+    at a path an earlier VCO release shipped and a later one retired —
+    VCO's exact bytes or an edited copy alike (owner ruling 2026-12-22).
+    See the module docstring for the rule and its limits."""
     from vco_lib.hashing import sha256_file
     from vco_lib.shipped_artifact import match_shipped_history, release_containing
 
@@ -307,10 +327,19 @@ def remove_vco_leftovers(
             continue
         match = match_shipped_history(root, sources, installed, all_refs=True, oldest=True,
                                       render=_md_render(root, folder, dest_rel))
-        if match is None:
-            continue  # the user's file — untouched, unreported
-        detail = (f"shipped by VCO {release_containing(root, match.commit)} "
-                  f"as `{match.template_rel}`, no longer shipped")
+        if match is not None:
+            detail = (f"shipped by VCO {release_containing(root, match.commit)} "
+                      f"as `{match.template_rel}`, no longer shipped")
+        elif _still_shipped(root, kind, dest_rel):
+            continue  # a live template still ships here: not a retirement
+        else:
+            # Owner ruling 2026-12-22: the PATH is one VCO shipped and retired,
+            # the bytes match no shipped version — an edited copy (an earlier
+            # case (c) kept it outside the manifest) or a file of the user's
+            # at a retired name. It leaves the project, backed up first.
+            detail = (f"VCO shipped `{sources[0]}` and retired it; this copy "
+                      "differs from every shipped version (edited, or your own "
+                      "file at that path) — backed up, then removed")
         if dry_run:
             outcome.removed.append((dest_rel, None, detail))
             continue
