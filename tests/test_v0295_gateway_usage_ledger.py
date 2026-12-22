@@ -1041,22 +1041,22 @@ class UsageThroughTheGatewayTests(GatewayTestBase):
         """``window_actual`` for a Claude id the seed has no row for: the
         table-only family floor answers — the picker's own inheritance rule,
         without a catalog fetch — instead of the ``null`` every such row read
-        before v0.2.102. ``claude-opus-5-6`` is the untabulated case since
-        the 5.5 generation gained rows of its own."""
+        before v0.2.102. ``claude-opus-5-7`` is the untabulated case since
+        the 5.6 generation gained rows of its own (2026-12-22)."""
         self.anthropic_up.stream_chunks = [ANTHROPIC_STREAM]
         resp = await self.client.post(
             "/v1/messages", headers=self.chat("chat-U"),
-            json={"model": "claude-opus-5-6", "messages": [], "stream": True},
+            json={"model": "claude-opus-5-7", "messages": [], "stream": True},
         )
         await resp.read()
         row = (await self.rows())[-1]
-        # Two 1M older siblings tie; the deterministic tie-break names the
+        # Three 1M older siblings tie; the deterministic tie-break names the
         # lower id, so the floor's model_id is claude-opus-5.
         self.assertEqual(row["window_source"], "inherited:claude-opus-5")
         self.assertEqual(row["window_actual"], 1_000_000)
         self.assertIsNotNone(row["pct_actual"])
 
-        # A TABULATED 5.5 id answers from its own row, not the floor.
+        # A TABULATED 5.5 / 5.6 id answers from its own row, not the floor.
         self.anthropic_up.stream_chunks = [ANTHROPIC_STREAM]
         resp = await self.client.post(
             "/v1/messages", headers=self.chat("chat-U2"),

@@ -211,6 +211,22 @@
       "source": "https://platform.claude.com/docs/en/models/opus-5/overview.md",
       "source_note": "First-party row; its own per-model page is cited. Consumers and the [1m]-decoration rule: see claude-fable-5-1."
     },
+    "claude-opus-5-6": {
+      "vendor": "anthropic",
+      "context_window": 1000000,
+      "max_output": 128000,
+      "window_1m": true,
+      "source": "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+      "source_note": "First-party row; its own per-model page is cited, which states 1M context window and 128K max output (read 2026-12-22). The id is fixed (no date suffix, no separate alias), per https://platform.claude.com/docs/en/models/opus-5-6/migration-guide (read 2026-12-22). Consumers and the [1m]-decoration rule: see claude-fable-5-1."
+    },
+    "claude-sonnet-5-6": {
+      "vendor": "anthropic",
+      "context_window": 1000000,
+      "max_output": 128000,
+      "window_1m": true,
+      "source": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+      "source_note": "First-party row; its own per-model page is cited, which states 1M context window and 128K max output (read 2026-12-22). The id is fixed (no date suffix, no separate alias), per https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide (read 2026-12-22). Consumers and the [1m]-decoration rule: see claude-fable-5-1."
+    },
     "claude-opus-5-5": {
       "vendor": "anthropic",
       "context_window": 1000000,

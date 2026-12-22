@@ -2170,6 +2170,9 @@ GATEWAY_STATE_FILES = (
     # The last 5h reset time per quota vendor (model_router.config
     # .usage_resets_path), kept so the Kimi 5h estimate survives a restart.
     "model-gateway/usage_window_resets.json",
+    # Which conversations carry an account-fallback notice, and where
+    # (model_router.config.notice_ledger_path).
+    "model-gateway/account_notices.json",
 )
 
 #: Emptied-then-removed if and only if nothing else is left inside it.

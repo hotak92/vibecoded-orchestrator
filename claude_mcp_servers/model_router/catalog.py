@@ -95,12 +95,14 @@ from .model_family import (
     is_older_sibling,
     parse_model_id,
 )
-from .routing import ONE_M_SUFFIX, advertised_id, with_1m
+from .routing import ONE_M_SUFFIX, Route, advertised_id, route, with_1m
 from .vendors import (
     DEFAULT_ANTHROPIC_VERSION,
     OAUTH_BETA,
+    VENDORS,
     AnthropicFamily,
     Vendor,
+    is_catalog_hidden,
     offered_ids,
     vendor_display_name,
 )
@@ -841,7 +843,7 @@ def _publish_family(
     # published even when a live refresh lists them or they would win the
     # latest ranking. Resolution still sees them (a hidden sibling may
     # feed a published family floor), so this runs AFTER resolution.
-    hide = {i.lower() for i in (vendor.catalog_hide_ids if vendor else ())}
+    # By exact id or by prefix (:func:`model_router.vendors.is_catalog_hidden`).
 
     candidates: list[_Candidate] = []
     for entry in entries:
@@ -866,7 +868,7 @@ def _publish_family(
             and bool(row.window_1m)
             and window_pos > CLIENT_DEFAULT_WINDOW
         )
-        if vendor is not None and entry.id.lower() in hide:
+        if vendor is not None and is_catalog_hidden(vendor, entry.id):
             # Curated-hidden spells the id the way the picker would have
             # advertised it ([1m] when the resolved window is 1M), mirroring
             # latest-withheld below; the truth filter's withheld spelling
@@ -989,7 +991,10 @@ def _exclude_by_rule(
       an ``-MMDD`` / ``-YYYYMMDD`` tail) is a snapshot, curated out of every
       vendor picker (owner ruling 2026-09-22) UNLESS the row explicitly
       offers that exact id (:func:`model_router.vendors.offered_ids`) — the
-      owner's way to pin one build on purpose.
+      owner's way to pin one build on purpose;
+    * on a row flagged ``catalog_require_version``, an **unversioned** id (no
+      version number in it at all — a router alias or a non-chat app) is not
+      a chat row, again unless offered by name.
 
     Same contract as :func:`_exclude_by_prefix`: fetched entries only (the
     row's declared ids are never second-guessed), and an excluded id is
@@ -1001,7 +1006,48 @@ def _exclude_by_rule(
         entry for entry in entries
         if not is_non_chat_modality(entry.id)
         and not (is_dated_build(entry.id) and entry.id.lower() not in offered)
+        and not (vendor.catalog_require_version
+                 and not parse_model_id(entry.id).version
+                 and entry.id.lower() not in offered)
     )
+
+
+def superseding_model_id(
+    model_id: str, vendors: Mapping[str, Vendor] = VENDORS,
+) -> Optional[str]:
+    """The newer id the latest-only picker publishes INSTEAD of gateway id
+    ``model_id``, spelled like it (namespace, ``[1m]``), or ``None``.
+
+    For a definition that pins a model still routable by name but withheld
+    from the picker because a newer member of its family exists (a pin to
+    ``<name>3.8-max`` once ``<name>4-max`` ships). Judged on the row's OFFERED
+    ids (:func:`model_router.vendors.offered_ids`, no fetch), skipping the
+    curated-hidden ones — the same family and version order as
+    :func:`_latest_only`. A first-party id, an unknown id, or the newest of
+    its family answers ``None``.
+    """
+    decision = route(model_id, vendors)
+    if not isinstance(decision, Route) or decision.vendor is None:
+        return None
+    vendor = decision.vendor
+    mine = parse_model_id(decision.forward_model, vendors)
+    if not mine.family:
+        return None
+    mine_key = (mine.version, mine.date or "")
+    best: Optional[str] = None
+    best_key: Optional[tuple[tuple[int, ...], str]] = None
+    for other in sorted(offered_ids(vendor)):
+        if is_catalog_hidden(vendor, other):
+            continue
+        parts = parse_model_id(other, vendors)
+        if parts.family != mine.family:
+            continue
+        key = (parts.version, parts.date or "")
+        if key > mine_key and (best_key is None or key > best_key):
+            best, best_key = other, key
+    if best is None:
+        return None
+    return advertised_id(vendor, best, decision.one_m_requested)
 
 
 @dataclass
@@ -1623,6 +1669,7 @@ __all__ = [
     "resolve_family_windows",
     "resolve_window",
     "short_tokens",
+    "superseding_model_id",
     "to_models_response",
     "with_usage_labels",
 ]

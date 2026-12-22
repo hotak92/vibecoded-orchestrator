@@ -1321,7 +1321,7 @@ mod tests {
 
         assert_eq!(
             rows.len(),
-            29,
+            31,
             "the cited GLM rows of handoff §7 minus glm-5.2 (owner-retired in \
              v0.2.100) plus glm-5.4 (v0.2.110), the four Claude 5 rows plus the three 5.5 rows \
              (v0.2.102: Opus/Sonnet owner-confirmed 2026-10-07, Haiku read \

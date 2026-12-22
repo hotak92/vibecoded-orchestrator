@@ -415,6 +415,7 @@ FALLBACK_PORT_RANGE = range(11460, 11469)
 _STATE_SUBDIR = "model-gateway"
 _EXPORT_BASENAME = "chat_model_context.json"
 _USAGE_RESETS_BASENAME = "usage_window_resets.json"
+_NOTICE_LEDGER_BASENAME = "account_notices.json"
 _LOG_BASENAME = "model-gateway.log"
 
 
@@ -456,6 +457,15 @@ def usage_resets_path() -> Path:
     daemon restart. Removed by the uninstall with the other state files
     (``vco_lib.boot_service.GATEWAY_STATE_FILES``)."""
     return vct_root_dir() / _STATE_SUBDIR / _USAGE_RESETS_BASENAME
+
+
+def notice_ledger_path() -> Path:
+    """Where :class:`model_router.account_notices.NoticeLedger` keeps
+    which turns carried an account-fallback notice, and their answers' digests
+    (owner-only), so the notice is re-appended after a daemon restart.
+    Removed by the uninstall with the other state files
+    (``vco_lib.boot_service.GATEWAY_STATE_FILES``)."""
+    return vct_root_dir() / _STATE_SUBDIR / _NOTICE_LEDGER_BASENAME
 
 
 def log_path() -> Path:
@@ -692,6 +702,8 @@ class GatewayConfig:
     #: (``vco_lib.gateway_accounts.accounts_path`` — one home for the path and
     #: the format). Absent is the normal single-account state.
     accounts_file: Path = field(default_factory=accounts_path)
+    #: The account-fallback notice ledger (:func:`notice_ledger_path`).
+    notice_ledger_file: Path = field(default_factory=notice_ledger_path)
     #: v0.2.111: the per-vendor key-NAME choice the launcher exports
     #: (``vco_lib.gateway_vendor_keys.vendor_keys_path``). Absent = every
     #: vendor uses its declared ``secret_keys``, exactly as before.
@@ -790,6 +802,7 @@ class GatewayConfig:
             credentials_file=credentials_path(),
             context_table_file=export_path(),
             accounts_file=accounts_path(),
+            notice_ledger_file=notice_ledger_path(),
             vendor_keys_file=vendor_keys_path(),
             # Positive ints; 0, negatives and garbage keep the default.
             catalog_ttl_s=env_int(
