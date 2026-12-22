@@ -197,7 +197,7 @@ export type CodeGraphBuildProgress = {
  * re-adding it here. The other side is zeroed because this label is
  * per-phase, where the banner's counter is whole-run.
  */
-function sideDone(succeeded: number, skipped: number | undefined): number {
+export function sideDone(succeeded: number, skipped: number | undefined): number {
   return kgSyncDoneCount({
     kg_succeeded: succeeded,
     kg_skipped: skipped,

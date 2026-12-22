@@ -3243,6 +3243,58 @@ pub(crate) async fn run_schema_migration_check(folder: &Path, project_id: &str) 
     warnings
 }
 
+/// The steps of ONE project's bundle update, in the order
+/// [`update_project_v2`] runs them — line 1 of its progress (activity
+/// registry; the project's Settings tab shows it under "Update bundle").
+/// None of them has a total, so none draws a bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BundleUpdateStep {
+    Collections,
+    Schemas,
+    Files,
+    Settings,
+    IndexWork,
+    Modules,
+}
+
+impl BundleUpdateStep {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Collections,
+        Self::Schemas,
+        Self::Files,
+        Self::Settings,
+        Self::IndexWork,
+        Self::Modules,
+    ];
+
+    /// Pure.
+    pub(crate) fn line1(self) -> &'static str {
+        match self {
+            Self::Collections => "Update bundle: checking the project's collections",
+            Self::Schemas => "Update bundle: checking collection schemas",
+            Self::Files => "Update bundle: copying files",
+            Self::Settings => "Update bundle: refreshing the project's settings",
+            Self::IndexWork => "Update bundle: deciding knowledge and code graph work",
+            Self::Modules => "Update bundle: retrying module installs",
+        }
+    }
+}
+
+/// The activity id of one project's bundle update. MUST MATCH
+/// `bundleUpdateActivityId` in
+/// `launcher/src/lib/project-state/bundle-update-progress.ts`.
+pub(crate) fn bundle_update_activity_id(project_id: &str) -> String {
+    format!("update_bundle:{project_id}")
+}
+
+/// Report that `project_id`'s bundle update reached `step`.
+fn report_bundle_step(project_id: &str, step: BundleUpdateStep) {
+    vct_launcher_core::activity::progress(
+        &bundle_update_activity_id(project_id),
+        vct_launcher_core::activity::Progress::step(step.line1()),
+    );
+}
+
 /// PR 5 (2026-05-01): re-run the bundle install in update mode against an
 /// existing user project. Picks up newly-shipped orchestrator files (hooks,
 /// scripts, agents, skills, settings, infrastructure) WITHOUT overwriting
@@ -3299,6 +3351,14 @@ pub async fn update_project_v2(
     }
 
     let mut warnings: Vec<String> = Vec::new();
+    let activity_id = bundle_update_activity_id(&row.id);
+    vct_launcher_core::activity::start(vct_launcher_core::activity::ActivitySpec::new(
+        &activity_id,
+        "update_bundle",
+        &row.name,
+        "Update bundle",
+    ));
+    report_bundle_step(&row.id, BundleUpdateStep::Collections);
 
     // 2. Bootstrap collections (idempotent — existing classes left alone).
     //    Same reasoning as create_project_v2: ensure the per-project + shared
@@ -3313,6 +3373,7 @@ pub async fn update_project_v2(
     //    (lossless) `copy` drift is auto-applied here via an explicit WET
     //    follow-up (gated behind a per-project migrate lock). The bundle
     //    install still proceeds either way.
+    report_bundle_step(&row.id, BundleUpdateStep::Schemas);
     for w in run_migrate_dry_run(&row.id, &folder, &row.name).await {
         warnings.push(w);
     }
@@ -3338,6 +3399,7 @@ pub async fn update_project_v2(
     .await;
 
     // 4. Bundle install in update mode. Manifest-driven drift detection.
+    report_bundle_step(&row.id, BundleUpdateStep::Files);
     let (bundle_warnings, summary) = run_install_bundle_update(&folder, &db, &row.id, &app).await;
     for w in bundle_warnings {
         warnings.push(w);
@@ -3360,6 +3422,7 @@ pub async fn update_project_v2(
     //    manifest install + audit log + change_log entry have
     //    already landed — env writes are a best-effort step on top.
     //    F3 (v0.2.101): on the blocking pool, not a tokio worker.
+    report_bundle_step(&row.id, BundleUpdateStep::Settings);
     if let Err(e) = apply_project_env_via_python_on_blocking_pool(
         app.clone(),
         "update_project_v2 env projection",
@@ -3403,6 +3466,7 @@ pub async fn update_project_v2(
     //     entry doesn't race against the retry path's audit writes).
     //     Mirrors the same ordering rule the inline `create_project_v2`
     //     block followed pre-V52-AF.
+    report_bundle_step(&row.id, BundleUpdateStep::IndexWork);
     let post_bundle_warnings = apply_post_bundle_steps(
         &row.id,
         &row.name,
@@ -3431,6 +3495,7 @@ pub async fn update_project_v2(
     //    failure flows through as a `warnings[]` entry; the bundle
     //    update itself never fails because the user's queued install
     //    didn't recover this cycle.
+    report_bundle_step(&row.id, BundleUpdateStep::Modules);
     let retry_reports = crate::commands::module_service::retry_failed_module_installs(
         Some(&row.id),
         &db,
@@ -3461,7 +3526,10 @@ pub async fn update_project_v2(
         }
     }
 
-    db.audit(
+    // The audit row is the update's last step: its outcome ends the activity
+    // (every earlier step soft-fails into `warnings`, so there is no other
+    // exit between `start` and here).
+    let audited = db.audit(
         "project_update_bundle",
         Some(&row.id),
         None,
@@ -3478,7 +3546,9 @@ pub async fn update_project_v2(
             },
             "retry_reports": retry_reports,
         }),
-    )?;
+    );
+    vct_launcher_core::activity::finish(&activity_id, &audited);
+    audited?;
     let _ = db.log_change("projects", "update_bundle", Some(&row.id), Some(&row.id));
 
     Ok(UpdateProjectResult {
@@ -11900,6 +11970,59 @@ SHARED_KG_OPT_OUT=false\n"
     // accidentally drops this call, this test fails LOUDLY with the
     // exact regression message — which is much louder than the silent
     // the "missing VCT_ORCHESTRATOR_ROOT" the F6 fix targets.
+    /// Every step of a bundle update has its own line 1, all named as steps
+    /// of the same operation, none carrying a count or a time (no step here
+    /// has a total), and the activity id is the one the Settings tab reads.
+    #[test]
+    fn bundle_update_steps_have_distinct_step_lines_and_a_stable_activity_id() {
+        let lines: Vec<&str> = BundleUpdateStep::ALL.iter().map(|s| s.line1()).collect();
+        let unique: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
+        assert_eq!(unique.len(), lines.len(), "{lines:?}");
+        for line in &lines {
+            assert!(line.starts_with("Update bundle: "), "{line}");
+            assert!(!line.chars().any(|c| c.is_ascii_digit()), "{line}");
+            assert!(!line.ends_with('…') && !line.ends_with('.'), "{line}");
+        }
+        assert_eq!(bundle_update_activity_id("p-1"), "update_bundle:p-1");
+    }
+
+    /// The bundle update reports each step in the order it runs them, and
+    /// ends its activity on the one fallible exit after `start` (the audit
+    /// write) BEFORE propagating it — an activity never left "running".
+    #[test]
+    fn update_project_v2_reports_every_step_in_order_and_finishes_its_activity() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/commands/projects_v2.rs");
+        let src = std::fs::read_to_string(&path).expect("read projects_v2.rs");
+        let start = src
+            .find("pub async fn update_project_v2(")
+            .expect("update_project_v2");
+        let end = start
+            + src[start..]
+                .find("\n}\n")
+                .expect("end of update_project_v2");
+        let body = &src[start..end];
+        let mut at = body.find("activity::start(").expect("activity::start");
+        for step in BundleUpdateStep::ALL {
+            let call = format!("report_bundle_step(&row.id, BundleUpdateStep::{step:?});");
+            let found = body[at..]
+                .find(&call)
+                .unwrap_or_else(|| panic!("{call} missing or out of order"));
+            at += found;
+        }
+        let finish = body[at..]
+            .find("activity::finish(&activity_id, &audited);")
+            .expect("the activity is finished with the audit's outcome");
+        let propagate = body[at..].find("audited?;").expect("audited?;");
+        assert!(finish < propagate);
+        // No `?` between the start and the finish: nothing can leave early.
+        let started = body.find("activity::start(").unwrap();
+        assert!(
+            !body[started..at + finish].contains("?;"),
+            "a fallible exit between activity::start and activity::finish"
+        );
+    }
+
     #[test]
     fn update_project_v2_calls_apply_project_env_via_python() {
         let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
