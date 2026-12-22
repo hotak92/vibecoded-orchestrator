@@ -47,7 +47,7 @@
 
 use tauri::{command, AppHandle, Emitter, Manager, State};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::db::Db;
 use vct_launcher_core::db::settings::ModuleEnableState;
@@ -1119,6 +1119,7 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use vct_launcher_core::db::models::ProjectHost;
 
     fn mkdb() -> Db {
