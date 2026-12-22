@@ -486,14 +486,6 @@ mod tests {
     // Linux only: the zombie is observed through /proc, which macOS/BSD do
     // not have — there the test would pass without checking anything.
     #[cfg(target_os = "linux")]
-    //
-    // `#[cfg(unix)]` (v0.2.112), not a silent pass: the assertion reads
-    // `/proc/<pid>/stat`, which does not exist on Windows — there the loop
-    // below would "pass" on its first iteration because the read fails, and
-    // the POSIX-shim fixture cannot even be spawned (`ERROR_BAD_EXE_FORMAT`).
-    // Windows has no zombie state to leave behind: an exited process whose
-    // last handle closed is gone. Listed as a skip on that platform.
-    #[cfg(unix)]
     #[test]
     fn the_exited_child_is_reaped_not_left_a_zombie() {
         // R19 F6 / R21 L2: `setsid` detaches the child's SESSION, not its
