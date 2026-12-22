@@ -902,17 +902,19 @@ pub(crate) fn create_setup_phases(
 /// forensic trail from prior race-condition fixes:
 ///   1. populate_project_state_from_filesystem (post-bundle re-walk)
 ///   2. seed_enabled_rows_for_new_project (global modules → this project)
-///   3. codegraph::spawn_build — needs bundle's analyzer wrapper (v0.2.107:
+///   3. the node-formats check + schema-migration runner — read the classes
+///      as they are BEFORE any spawn gives the project new ones
+///   4. codegraph::spawn_build — needs bundle's analyzer wrapper (v0.2.107:
 ///      only the pass `decide_post_bundle_codegraph_pass` decided, if any)
-///   4. kg_sync::spawn_initial_sync — needs bundle's kg-sync wrapper
-///   5. kg_summary::spawn_initial_summary — needs bundle's summary script
+///   5. kg_sync::spawn_initial_sync — needs bundle's kg-sync wrapper
+///   6. kg_summary::spawn_initial_summary — needs bundle's summary script
 ///
 /// (v0.2.102: the former step 3 — `set_project_module_enabled('diagrams',
 /// true)`, the diagrams opt-out default — was removed with the dropped
 /// diagrams integrations; the `project_modules` table stays for the
 /// generic module machinery.)
 ///
-/// Steps 4-6 each queue a `PENDING` row in launcher.db FIRST so the GUI
+/// The three spawn steps each queue a `PENDING` row in launcher.db FIRST so the GUI
 /// can render an immediate "Queued" status while the background task
 /// picks up. Failure isolation per step: every error is appended to the
 /// returned warnings Vec, never propagated. The caller surfaces warnings
@@ -1087,6 +1089,51 @@ pub(crate) async fn apply_post_bundle_steps(
     // no-op when the user had previously disabled diagrams (INSERT OR
     // IGNORE; audit AF-7/G4.7 classified overwriting a user opt-out as
     // the defect to avoid).
+
+    // v0.2.57: regenerated-data schema gate for knowledge/.node_formats.json
+    // (artifact_type kg_node_formats). Lives HERE in the shared post-bundle
+    // pipeline (run by BOTH create + update) rather than only in the update
+    // flow, so the artifact is registered at the CURRENT canonical on
+    // create. That closes review-C1's window: if a node-formats schema bump
+    // ships between a project's create and its first update, the create-time
+    // registration means the first update correctly sees RECREATE_NEEDED
+    // (and regenerates) instead of swallowing it as NEVER_MATERIALIZED. The
+    // KG-summary generator below is async, so the cache may not exist yet at
+    // this point — registering the version anyway is correct (a fresh
+    // project is at the current schema by definition). Soft-fails to a
+    // warning; never blocks.
+    for w in run_node_formats_schema_check(folder, project_id).await {
+        warnings.push(w);
+    }
+
+    // v0.2.60: version-gated schema-migration runner for THIS project's
+    // per-project artifacts (KG / Development / Diagrams / Codegraph + row
+    // shapes / vocabularies). Runs on BOTH create + update, like the
+    // node-formats check above. Per-project scoped: it does NOT migrate the
+    // shared KG or launcher-global shapes (those are the ROOT orchestrator
+    // self-update's job — install.py). Verified no-op today (empty
+    // migrations/). Soft-fails to warnings; never blocks.
+    //
+    // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
+    // FIRST, so the runner reads the version this bundle just applied.
+    if let Some(w) = record_bundle_materialization(db, folder, project_id).await {
+        warnings.push(w);
+    }
+    // ORDER MATTERS (fresh-install field report, 2026-12-22): this runner is
+    // AWAITED here, BEFORE the code-graph build and the kg-sync are spawned.
+    // Both spawns are detached tasks that give the project its Code* / KG
+    // classes; with the runner AFTER them it probed those classes mid-birth
+    // — a count it could not read (or rows of a half-imported class) — and
+    // refused to stamp born-at-canonical, writing one
+    // `schema_migration_probe_unreachable` / `schema_migration_failed_6_to_7`
+    // deferral per freshly added project. Ahead of both spawns a fresh add
+    // reads every class as absent (born-at-canonical, no deferral); an
+    // update reads the classes the project already has. The runner's own
+    // posture is unchanged: no version advance on an unreadable count.
+    // `post_bundle_schema_check_runs_before_the_spawns` pins this order.
+    for w in run_schema_migration_check(folder, project_id).await {
+        warnings.push(w);
+    }
 
     // Gap 2 (OSS launch 2026-05-12): kick off the initial code-graph
     // build in the background so `search_code_graph` returns useful
@@ -1490,39 +1537,6 @@ pub(crate) async fn apply_post_bundle_steps(
             project_name.to_string(),
             folder_path_str,
         );
-    }
-
-    // v0.2.57: regenerated-data schema gate for knowledge/.node_formats.json
-    // (artifact_type kg_node_formats). Lives HERE in the shared post-bundle
-    // pipeline (run by BOTH create + update) rather than only in the update
-    // flow, so the artifact is registered at the CURRENT canonical on
-    // create. That closes review-C1's window: if a node-formats schema bump
-    // ships between a project's create and its first update, the create-time
-    // registration means the first update correctly sees RECREATE_NEEDED
-    // (and regenerates) instead of swallowing it as NEVER_MATERIALIZED. The
-    // KG-summary generator above is async, so the cache may not exist yet at
-    // this point — registering the version anyway is correct (a fresh
-    // project is at the current schema by definition). Soft-fails to a
-    // warning; never blocks.
-    for w in run_node_formats_schema_check(folder, project_id).await {
-        warnings.push(w);
-    }
-
-    // v0.2.60: version-gated schema-migration runner for THIS project's
-    // per-project artifacts (KG / Development / Diagrams / Codegraph + row
-    // shapes / vocabularies). Runs on BOTH create + update, like the
-    // node-formats check above. Per-project scoped: it does NOT migrate the
-    // shared KG or launcher-global shapes (those are the ROOT orchestrator
-    // self-update's job — install.py). Verified no-op today (empty
-    // migrations/). Soft-fails to warnings; never blocks.
-    //
-    // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
-    // FIRST, so the runner reads the version this bundle just applied.
-    if let Some(w) = record_bundle_materialization(db, folder, project_id).await {
-        warnings.push(w);
-    }
-    for w in run_schema_migration_check(folder, project_id).await {
-        warnings.push(w);
     }
 
     warnings
@@ -6991,6 +7005,53 @@ mod tests {
         assert!(
             window[gate..update_call].contains("continue"),
             "a skipped root must short-circuit with `continue` before the update call"
+        );
+    }
+
+    /// `apply_post_bundle_steps` needs a Tauri `AppHandle`, so — same
+    /// `fn_marker` pattern — we pin the order of its CALLS on code only
+    /// (`code_only` blanks comments and string contents: a call that is only
+    /// named in a comment does not count). The awaited schema-migration
+    /// runner must run AFTER the bundle's version row is recorded and BEFORE
+    /// the detached code-graph build and kg-sync are spawned: those two
+    /// spawns give a fresh project its classes, and a runner that probed
+    /// them mid-birth wrote a `schema_migration_*` deferral per new project.
+    #[test]
+    fn post_bundle_schema_check_runs_before_the_spawns() {
+        let code_only = crate::commands::update_run::tests::code_only;
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/commands/projects_v2.rs");
+        let body = code_only(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e)),
+        );
+        let start = body
+            .find("pub(crate) async fn apply_post_bundle_steps(")
+            .expect("apply_post_bundle_steps must exist; if you renamed it, update this test");
+        let end = body[start..]
+            .find("pub(crate) async fn run_bootstrap_collections(")
+            .map(|o| start + o)
+            .expect("run_bootstrap_collections must follow apply_post_bundle_steps");
+        let body = &body[start..end];
+        let at = |call: &str| {
+            body.find(call)
+                .unwrap_or_else(|| panic!("`{}` must be called inside apply_post_bundle_steps", call))
+        };
+        let recorded = at("record_bundle_materialization(db, folder, project_id).await");
+        let check = at("run_schema_migration_check(folder, project_id).await");
+        let build = at("codegraph::spawn_build(");
+        let kg_sync = at("kg_sync::spawn_initial_sync(");
+        assert!(
+            recorded < check,
+            "the bundle's version row is recorded before the runner reads it"
+        );
+        assert!(
+            check < build && check < kg_sync,
+            "the schema-migration runner (offset {}) must run BEFORE the code-graph build \
+             (offset {}) and the kg-sync (offset {}) are spawned",
+            check,
+            build,
+            kg_sync
         );
     }
 
