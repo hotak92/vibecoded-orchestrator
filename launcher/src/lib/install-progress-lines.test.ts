@@ -2,7 +2,7 @@
 // Copyright (c) 2026 VibeCoded Tools
 
 import { describe, expect, it } from 'vitest';
-import { EMPTY_INSTALL_LINES, foldInstallLines, stepText } from './install-progress-lines';
+import { EMPTY_INSTALL_LINES, foldInstallLines, installBar, stepText } from './install-progress-lines';
 
 describe('stepText', () => {
   it('drops a trailing ellipsis in either spelling, and nothing else', () => {
@@ -53,5 +53,18 @@ describe('foldInstallLines', () => {
 
   it('an empty message shows no step and starts no clock', () => {
     expect(foldInstallLines(EMPTY_INSTALL_LINES, { message: '' }, 1000)).toEqual(EMPTY_INSTALL_LINES);
+  });
+});
+
+describe('installBar', () => {
+  it('no event yet: no bar', () => {
+    expect(installBar(null)).toBeNull();
+    expect(installBar({ percentage: Number.NaN })).toBeNull();
+  });
+
+  it('the install percentage, clamped to 0..100', () => {
+    expect(installBar({ percentage: 79.6 })).toEqual({ done: 80, total: 100 });
+    expect(installBar({ percentage: 140 })).toEqual({ done: 100, total: 100 });
+    expect(installBar({ percentage: -3 })).toEqual({ done: 0, total: 100 });
   });
 });

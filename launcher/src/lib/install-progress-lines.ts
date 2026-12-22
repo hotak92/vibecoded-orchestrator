@@ -58,3 +58,15 @@ export function foldInstallLines(
     stepStartedAtMs: sameStep ? view.stepStartedAtMs : line1 === null ? null : nowMs,
   };
 }
+
+/**
+ * An install's own percentage as the pair a progress bar draws, or `null`
+ * before the first event. The percentage is real: it follows the install's
+ * phases and, inside install.py, its numbered steps — never a timer.
+ */
+export function installBar(
+  progress: { percentage: number } | null | undefined,
+): { done: number; total: number } | null {
+  if (!progress || !Number.isFinite(progress.percentage)) return null;
+  return { done: Math.round(Math.max(0, Math.min(100, progress.percentage))), total: 100 };
+}
