@@ -1894,6 +1894,7 @@ mod tests {
     use std::sync::Arc;
 
     async fn spawn_modules_api_hub() -> (String, LauncherDbHandle) {
+        crate::test_support::require_test_home("modules_api::tests::spawn_modules_api_hub");
         let db = Db::open_in_memory().expect("in-memory db");
         let handle = LauncherDbHandle(Arc::new(db));
         let app: Router = Router::new().nest("/api/v1", super::router().with_state(handle.clone()));
@@ -1921,6 +1922,9 @@ mod tests {
 
     #[tokio::test]
     async fn project_env_returns_404_envelope_for_unknown_project() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -1950,6 +1954,9 @@ mod tests {
 
     #[tokio::test]
     async fn project_env_includes_baked_in_vct_project_keys_for_registered_project() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -1983,6 +1990,9 @@ mod tests {
 
     #[tokio::test]
     async fn project_env_filter_by_key_returns_404_when_key_not_active() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -2006,6 +2016,9 @@ mod tests {
 
     #[tokio::test]
     async fn project_env_filter_by_key_returns_baked_in_vct_project_id() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -2542,6 +2555,9 @@ mod tests {
 
     #[tokio::test]
     async fn project_env_filter_rejects_empty_key_with_400() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -2564,6 +2580,9 @@ mod tests {
 
     #[tokio::test]
     async fn by_path_resolves_registered_project_to_id() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         // Use a tempdir so canonicalize works even on macOS where
         // /tmp is a symlink to /private/tmp.
@@ -2593,6 +2612,9 @@ mod tests {
 
     #[tokio::test]
     async fn by_path_returns_404_envelope_for_unregistered_path() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, _h) = spawn_modules_api_hub().await;
         let resp = reqwest::Client::new()
             .get(format!("{}/projects/by-path", base))
@@ -2612,6 +2634,9 @@ mod tests {
 
     #[tokio::test]
     async fn by_path_returns_400_when_path_query_missing_or_empty() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, _h) = spawn_modules_api_hub().await;
         // Empty path.
         let resp = reqwest::Client::new()
@@ -3125,6 +3150,9 @@ mod tests {
     /// thread + mock keychain + the `ENTRY_CONSTRUCTION_COUNT` seam.
     #[tokio::test]
     async fn hub_env_secret_session_is_request_scoped_not_persistent() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3188,6 +3216,9 @@ mod tests {
     /// secret to B). Both projects use non-orchestrator-root folders.
     #[tokio::test]
     async fn hub_env_sessions_are_independent_across_projects() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3268,6 +3299,9 @@ mod tests {
     /// through `GET /env?key=` — the sanctioned agent path.
     #[tokio::test]
     async fn hub_env_serves_per_project_user_secret() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -3318,6 +3352,9 @@ mod tests {
     /// probe → it would build a partial env / 404 the key).
     #[tokio::test]
     async fn hub_env_locked_keychain_returns_503_both_forms() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         // Force the store LOCKED for this request.
@@ -3356,6 +3393,9 @@ mod tests {
     /// `X-VCT-Secrets-Degraded` header to the full-env response.
     #[tokio::test]
     async fn hub_env_per_key_error_is_keychain_error_not_key_not_active() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3397,6 +3437,9 @@ mod tests {
     /// response when a per-key read errored.
     #[tokio::test]
     async fn hub_env_degraded_full_env_carries_header() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false));
@@ -3441,6 +3484,9 @@ mod tests {
     /// `key_not_active`, never 503 `keychain_error`.
     #[tokio::test]
     async fn hub_env_no_backend_host_missing_key_stays_404() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false));
@@ -3485,6 +3531,9 @@ mod tests {
     /// keychain is healthy (the three states stay distinct).
     #[tokio::test]
     async fn hub_env_genuine_miss_still_404_key_not_active() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false));
@@ -3509,6 +3558,9 @@ mod tests {
     /// past the per-(secret × requester) active flag.
     #[tokio::test]
     async fn hub_env_honours_requester_pause_on_user_secret() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -3582,6 +3634,9 @@ mod tests {
     /// undistinguished `key_not_active`.
     #[tokio::test]
     async fn hub_env_honours_pause_on_global_user_secret() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _kc_lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let (base, h) = spawn_modules_api_hub().await;
@@ -3638,6 +3693,9 @@ mod tests {
     /// bridge writes ref rows only for per-project scope).
     #[tokio::test]
     async fn hub_env_serves_shared_user_secret_with_no_ref_row() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // 2026-09-17: `GET /env` walks the orchestrator manifest's
         // `bundled_secrets`, which declares `github_pat` — so this test
         // READS the real user's PAT slot unless it holds the keychain
@@ -3713,6 +3771,9 @@ mod tests {
     /// owning bundled shared declaration's own read.
     #[tokio::test]
     async fn slot_exclusive_shared_key_served_from_bundled_shared_slot() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _kc_lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3753,6 +3814,9 @@ mod tests {
     /// name VCO's own declaration owns.
     #[tokio::test]
     async fn slot_exclusive_shared_key_refuses_per_project_stand_in() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _kc_lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3804,6 +3868,9 @@ mod tests {
     /// slot does.
     #[tokio::test]
     async fn background_jobs_api_key_refuses_per_project_stand_in() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _kc_lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3883,6 +3950,9 @@ mod tests {
     /// the manifest field, not on a hard-coded key list.
     #[tokio::test]
     async fn non_exclusive_bundled_key_still_serves_per_project_bucket() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _kc_lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false)); // unlocked
@@ -3963,6 +4033,9 @@ mod tests {
 
     #[tokio::test]
     async fn register_codegraph_build_resolves_by_repo_root_path() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         // C-3 regression: the Python spawner sends the codegraph PROJECT NAME
         // in the path segment (not the launcher id/slug) + the repo_root in the
         // body. The endpoint must resolve by repo_root path (folder_path match)
@@ -4006,6 +4079,9 @@ mod tests {
 
     #[tokio::test]
     async fn register_codegraph_build_rejects_bad_pid_and_unknown() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-uuid-2", "P2", "/tmp/p2");
         let client = reqwest::Client::new();
@@ -4034,6 +4110,9 @@ mod tests {
     /// keeps the live pid. This test process's own pid is the live walk.
     #[tokio::test]
     async fn register_codegraph_build_never_steals_a_live_walks_row() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-twin", "Twin", "/tmp/proj-twin");
         let live = std::process::id();
@@ -4067,6 +4146,9 @@ mod tests {
     /// running-then-false-failed and NULL respectively.
     #[tokio::test]
     async fn terminal_report_finalizes_row_and_stamps_binding() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t1", "Terminal One", "/tmp/proj-t1");
         // A BUILT binding (a real record: `last_analyzed_at` set). A
@@ -4156,6 +4238,9 @@ mod tests {
     /// binding (nothing trustworthy was analyzed).
     #[tokio::test]
     async fn terminal_failed_report_skips_binding_stamp() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t2", "Terminal Two", "/tmp/proj-t2");
         h.0.set_project_codegraph_binding(
@@ -4208,6 +4293,9 @@ mod tests {
     /// stamped (nothing was analyzed).
     #[tokio::test]
     async fn terminal_skipped_report_finalizes_without_stamping_the_binding() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t2s", "Terminal Two Skip", "/tmp/proj-t2s");
         h.0.set_project_codegraph_binding(
@@ -4260,6 +4348,9 @@ mod tests {
     /// authority for genuinely-dead walks.
     #[tokio::test]
     async fn terminal_report_rejects_bad_status_and_noops_without_match() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t3", "Terminal Three", "/tmp/proj-t3");
         let client = reqwest::Client::new();
@@ -4338,6 +4429,9 @@ mod tests {
     /// row with the dead reporter's pid. 400 + row byte-untouched.
     #[tokio::test]
     async fn registration_route_rejects_terminal_status_and_touches_nothing() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let (base, h) = spawn_modules_api_hub().await;
         seed_project(&h.0, "proj-t4", "Terminal Four", "/tmp/proj-t4");
         // Walk B's fresh registration — the row M4's hazard would clobber.
@@ -4382,6 +4476,9 @@ mod tests {
     /// `key_not_active`). The presence probe is fixed, but the memo POLICY runs.
     #[tokio::test]
     async fn hub_env_unavailable_keychain_returns_503_keychain_unavailable() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false));
@@ -4430,6 +4527,9 @@ mod tests {
     /// additive degraded header.
     #[tokio::test]
     async fn hub_env_unavailable_full_env_header_names_class() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false));
@@ -4470,6 +4570,9 @@ mod tests {
     /// lookup afterwards.
     #[tokio::test]
     async fn hub_env_single_key_lookup_reads_only_that_key() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let _lock = h1_lock();
         let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
         let _probe = vct_launcher_core::secrets::TestProbeGuard::new(Some(false));

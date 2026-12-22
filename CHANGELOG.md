@@ -138,8 +138,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   working directory only: run from the repo root, the wrapper had been going around it. One side effect, by design: a
   developer binary started with `cargo run` now defaults to that same state dir, so its state stays apart from the
   installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
-  `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected. The launcher's `~/.claude.json`
-  resolver also reads `VCT_CLAUDE_JSON_PATH` first, which lets its tests stay off the real file on Windows.
+  `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected.
+- For developers: the Rust unit suites no longer read the real `~/.vct`, `~/.claude` files or sibling launcher
+  databases. In the launcher workspace, every lookup of the home directory through the OS home API goes through one resolver
+  (`paths::user_home_dir`), and in test and debug builds it follows the test home (`VCT_TEST_HOME`, set only by the `test_env` guards; a state-dir guard's
+  scratch dir is the home too). Until now a test could only fake `$HOME`, which the home lookup ignores on Windows
+  (it is the known-folder API there), so the launcher's unit tests rewrote the real `~/.claude.json` and
+  `~/.claude/settings.json` and the hub's opened the real `~/.vct/launcher.db` on every `/env` request. A source
+  lint fails a direct home lookup in product code. `VCT_CLAUDE_JSON_PATH`, added earlier in this cycle for
+  `~/.claude.json` alone, is replaced by that one key.
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
   The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older

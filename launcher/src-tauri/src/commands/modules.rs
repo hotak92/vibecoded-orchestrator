@@ -2993,7 +2993,7 @@ pub async fn uninstall_module_v2(
             // would register against. Soft-fail: a dead MCP entry is
             // recoverable; a stuck DB row is not.
             // The ONE resolver for that file (`user_claude_json`): it also
-            // honours `VCT_CLAUDE_JSON_PATH`, so a deregistration always
+            // follows the test home (`paths::user_home_dir`), so a deregistration always
             // leaves the file the registration wrote.
             let target = crate::mcp_registration::user_claude_json();
             if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {
@@ -3158,7 +3158,7 @@ async fn uninstall_global_module(
             .and_then(|m| m.mcp_registration.as_ref())
         {
             // The ONE resolver for that file (`user_claude_json`): it also
-            // honours `VCT_CLAUDE_JSON_PATH`, so a deregistration always
+            // follows the test home (`paths::user_home_dir`), so a deregistration always
             // leaves the file the registration wrote.
             let target = crate::mcp_registration::user_claude_json();
             if let Err(e) = crate::mcp_registration::deregister_mcp(&target, &mcp.mcp_name) {

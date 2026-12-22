@@ -103,3 +103,25 @@ pub mod shutdown;
 pub(crate) mod stop_request;
 pub mod weaviate_probe;
 pub mod weaviate_schema_probe;
+
+/// Helpers shared by the hub crate's test modules.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// PIN (v0.2.112): `/projects/{id}/env` and the secrets migration walk
+    /// the home for sibling launcher databases
+    /// (`secret_active::discover_other_launcher_dbs`) on every request. A
+    /// fixture that serves them must be spawned while a
+    /// `vct_launcher_core::test_env` state-dir guard is held — its scratch
+    /// dir is the test home — or each request opens the developer's REAL
+    /// `~/.vct*/launcher.db` (measured on Windows 11: 82 rewrites of the real
+    /// `launcher.db-shm` in one run). Fails, naming the fixture, when the
+    /// test took no guard. Call it first thing in the fixture.
+    pub(crate) fn require_test_home(fixture: &str) {
+        assert_eq!(
+            vct_launcher_core::test_env::test_home_override_problem(),
+            None,
+            "{fixture}: this fixture serves the sibling-launcher walk; take a \
+             `vct_launcher_core::test_env::state_dir_guard()` BEFORE calling it"
+        );
+    }
+}

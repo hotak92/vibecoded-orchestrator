@@ -45,20 +45,25 @@
 //! Comments are stripped before matching, so prose that MENTIONS the banned
 //! call (this module's own header does) is not a finding.
 //!
-//! ## v0.2.112 — the second key: `VCT_CLAUDE_JSON_PATH`
+//! ## v0.2.112 — the second key: `VCT_TEST_HOME`
 //!
-//! The same ban, for the same reason, covers `VCT_CLAUDE_JSON_PATH` (read
-//! first by `mcp_registration::user_claude_json`): it is set only through
-//! `vct_launcher_core::test_env` (`env_guard` / `state_dir_guard_with` /
-//! `claude_json_guard`), never by a literal `set_var` / `remove_var`
-//! elsewhere. A bare unset there has the same shape as the `VCT_STATE_DIR`
-//! one — it destroys an outer redirect and sends the rest of the binary to
-//! the developer's REAL `~/.claude.json`.
+//! The same ban, for the same reason, covers `VCT_TEST_HOME` (read first by
+//! `vct_launcher_core::paths::user_home_dir`, the ONE Rust home lookup): it
+//! is set only through `vct_launcher_core::test_env` (`env_guard` /
+//! `home_guard` / `state_dir_guard_with`), never by a literal `set_var` /
+//! `remove_var` elsewhere. A bare unset there has the same shape as the
+//! `VCT_STATE_DIR` one — it destroys an outer redirect and sends the rest of
+//! the binary to the developer's REAL home (`~/.claude.json`,
+//! `~/.claude/settings.json`, the sibling `~/.vct*/launcher.db` walk). It
+//! replaced the file-specific `VCT_CLAUDE_JSON_PATH` of the same cycle: one
+//! key for the whole home, so no path can be steered apart from the others.
 //!
-//! A second scan pins the resolver's ONE home: no other `.rs` file under
-//! the launcher crate's `src/` may build the `.claude.json` path from a
+//! A second scan pins the resolver's ONE home for `.claude.json`: no other
+//! `.rs` file under the launcher crate's `src/` may build that path from a
 //! home directory itself. Two uninstall paths did (`commands/modules.rs`),
-//! which is how a hand-rolled copy makes an override unreachable.
+//! which is how a hand-rolled copy makes an override unreachable. A third
+//! (`the_home_directory_is_looked_up_in_one_place_only`) bans asking the OS
+//! for the home anywhere but the resolver.
 //!
 //! Fixture-path resolution mirrors `check_state_lint.rs`.
 
@@ -120,8 +125,8 @@ fn strip_line_comments(src: &str) -> String {
 const BANNED: &[&str] = &[
     "set_var(\"VCT_STATE_DIR\"",
     "remove_var(\"VCT_STATE_DIR\")",
-    "set_var(\"VCT_CLAUDE_JSON_PATH\"",
-    "remove_var(\"VCT_CLAUDE_JSON_PATH\")",
+    "set_var(\"VCT_TEST_HOME\"",
+    "remove_var(\"VCT_TEST_HOME\")",
 ];
 
 /// The scan itself, over any directory. Separated from the assertion so the
@@ -214,14 +219,14 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
     )
     .unwrap();
 
-    // Offenders 3 + 4: the second key (`VCT_CLAUDE_JSON_PATH`), both
+    // Offenders 3 + 4: the second key (`VCT_TEST_HOME`), both
     // spellings, in the launcher crate's own tree.
     let app = root.join("src");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(
-        app.join("offender_claude.rs"),
-        "fn t() {\n    std::env::set_var(\"VCT_CLAUDE_JSON_PATH\", p);\n    \
-         std::env::remove_var(\"VCT_CLAUDE_JSON_PATH\");\n}\n",
+        app.join("offender_home.rs"),
+        "fn t() {\n    std::env::set_var(\"VCT_TEST_HOME\", p);\n    \
+         std::env::remove_var(\"VCT_TEST_HOME\");\n}\n",
     )
     .unwrap();
 
@@ -283,8 +288,8 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
     assert!(
         findings
             .iter()
-            .any(|f| f.contains("offender_claude.rs") && f.contains("VCT_CLAUDE_JSON_PATH")),
-        "both `VCT_CLAUDE_JSON_PATH` offenders must be reported: {findings:?}"
+            .any(|f| f.contains("offender_home.rs") && f.contains("VCT_TEST_HOME")),
+        "both `VCT_TEST_HOME` offenders must be reported: {findings:?}"
     );
 }
 
@@ -346,17 +351,17 @@ fn the_lint_actually_walks_the_workspace_and_excludes_only_test_env() {
         );
     }
     // The second key is SET through the generic `set_var(k, val)` loop and
-    // `claude_json_guard`, so its proof is the key's own name.
+    // `state_dir_guard_with`, so its proof is the key's own name.
     assert!(
-        body.contains("\"VCT_CLAUDE_JSON_PATH\""),
-        "the sanctioned file must name `VCT_CLAUDE_JSON_PATH` — the const behind \
-         `claude_json_guard` — otherwise the ban on that key protects nothing"
+        body.contains("\"VCT_TEST_HOME\""),
+        "the sanctioned file must name `VCT_TEST_HOME` — the const behind \
+         `home_guard` and the state-dir guards — otherwise the ban on that \
+         key protects nothing"
     );
 }
 
-/// `VCT_CLAUDE_JSON_PATH` is read by exactly ONE resolver, and that
-/// resolver is the only place the `~/.claude.json` path is built from a
-/// home directory (v0.2.112). A second builder is how an override becomes
+/// `~/.claude.json` is resolved by exactly ONE function, and that function
+/// is the only place the path is built from a home directory (v0.2.112). A second builder is how an override becomes
 /// unreachable: the two uninstall paths in `commands/modules.rs` built the
 /// path themselves until this scan was written.
 #[test]
@@ -368,8 +373,8 @@ fn the_claude_json_path_is_built_from_a_home_dir_in_one_place_only() {
     assert!(
         offenders.is_empty(),
         "`~/.claude.json` is resolved by `mcp_registration::user_claude_json` alone \
-         (it honours `VCT_CLAUDE_JSON_PATH`); call it instead of building the path \
-         from a home dir. Offenders: {offenders:#?}"
+         (it follows the test home through `paths::user_home_dir`); call it \
+         instead of building the path from a home dir. Offenders: {offenders:#?}"
     );
     // Guard for the guard: the scan must see the resolver itself, or an
     // empty walk passes for ever.
@@ -453,4 +458,228 @@ fn this_test_binary_starts_on_the_state_dir_floor() {
         None,
         "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
     );
+}
+
+// ─── v0.2.112 — the home directory is looked up in ONE place ──────────────
+
+/// "Which lines are production code?" — the shared answer (`spawn_evidence_lint.rs`
+/// and `command_silent_gate.rs` use the same module).
+mod support;
+
+/// The ONE file allowed to ask the OS for the user's home directory:
+/// `paths::user_home_dir`.
+const HOME_RESOLVER: &[&str] = &["vct-launcher-core", "src", "paths.rs"];
+
+/// The ONE file allowed to do so beside the resolver: the test module, whose
+/// state-dir floor check must see the REAL home past any test override
+/// (`state_dir_floor_problem`).
+const HOME_REALITY_CHECK: &[&str] = &["vct-launcher-core", "src", "test_env.rs"];
+
+/// Direct ways of asking for the home directory, each of which skips the
+/// resolver's test override — so a test that exercises the calling code
+/// reaches the real home on Windows, where a faked `$HOME` steers nothing.
+const HOME_BYPASSES: &[&str] = &[
+    "directories::UserDirs",
+    "UserDirs::",
+    "dirs::",
+    "env::home_dir",
+    "home::home_dir",
+    "SHGetKnownFolderPath",
+    "FOLDERID_Profile",
+];
+
+fn is_relative(path: &Path, root: &Path, want: &[&str]) -> bool {
+    path.strip_prefix(root)
+        .map(|rel| {
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .eq(want.iter().map(|s| s.to_string()))
+        })
+        .unwrap_or(false)
+}
+
+/// The product source trees of every crate in the workspace:
+/// `<src-tauri>/src` and `<src-tauri>/<crate>/src` for each member crate
+/// with its own manifest.
+fn product_roots(base: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![base.join("src")];
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return roots;
+    };
+    let mut members: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|dir| dir.join("Cargo.toml").is_file() && dir.join("src").is_dir())
+        .map(|dir| dir.join("src"))
+        .collect();
+    members.sort();
+    roots.extend(members);
+    roots
+}
+
+/// Every direct home lookup in PRODUCTION code under `root` (its `src/` and
+/// each member crate's `src/`), as `<file>:<line>: <call>`. Production =
+/// every line outside a `#[cfg(test)]` item, with comments and string
+/// literals removed — so a test module's oracle (`directories::UserDirs`
+/// asked directly, to check the resolver against) and prose that names the
+/// call are not findings, while a `#[cfg(any(test, debug_assertions))]`
+/// item is (a debug build runs it).
+fn home_lookup_bypasses(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for dir in product_roots(root) {
+        rust_sources(&dir, &mut files);
+    }
+    let mut findings = Vec::new();
+    for file in &files {
+        if is_relative(file, root, HOME_RESOLVER) || is_relative(file, root, HOME_REALITY_CHECK) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let stripped = support::strip_comments_and_strings(&raw);
+        let gated = support::test_gated_lines(&stripped);
+        for (idx, line) in stripped.iter().enumerate() {
+            if gated.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            // One finding per line, naming the first call it holds (a
+            // `directories::UserDirs::new()` matches two needles).
+            if let Some(call) = HOME_BYPASSES.iter().find(|call| line.contains(**call)) {
+                findings.push(format!(
+                    "{}:{}: `{call}`",
+                    file.strip_prefix(root).unwrap_or(file).display(),
+                    idx + 1
+                ));
+            }
+        }
+    }
+    findings.sort();
+    findings
+}
+
+/// v0.2.112: `vct_launcher_core::paths::user_home_dir` is the ONE Rust
+/// lookup of the user's home. Every other direct ask — `directories`,
+/// `dirs`, `env::home_dir`, the known-folder API — skips its test override,
+/// which is how the launcher crate's unit tests came to rewrite the real
+/// `~/.claude.json` and the hub's to open the real `~/.vct/launcher.db` on
+/// Windows. Red-proof: `the_one_home_lookup_scan_finds_a_planted_bypass`,
+/// and planting a `directories::UserDirs::new()` in any product file fails
+/// this naming the file and line.
+#[test]
+fn the_home_directory_is_looked_up_in_one_place_only() {
+    let root = src_tauri_dir();
+    let roots = product_roots(&root);
+    // Guard for the guard: the walk must reach every crate, or an empty
+    // scan passes for ever.
+    for expected in ["src", "vct-hub/src", "vct-launcher-core/src"] {
+        assert!(
+            roots.contains(&root.join(expected)),
+            "the scan must cover {} (have {:?})",
+            expected,
+            roots
+        );
+    }
+    let findings = home_lookup_bypasses(&root);
+    assert!(
+        findings.is_empty(),
+        "the user's home directory is resolved by \
+         `vct_launcher_core::paths::user_home_dir` alone — it is the one lookup that \
+         honours the test home, so a direct ask reaches the REAL home in a test on \
+         Windows. Call it (or, for `~/.claude.json`, `mcp_registration::user_claude_json`). \
+         Findings:\n  {}",
+        findings.join("\n  ")
+    );
+}
+
+/// RED-PROOF for the one-home-lookup scan: a synthetic workspace with
+/// planted direct asks reports exactly them — in the launcher crate and in
+/// a member crate, in a `cfg(any(test, debug_assertions))` item too — and
+/// nothing else: not the resolver, not the test module's reality check,
+/// not a test module's oracle, not a comment or a string literal.
+#[test]
+fn the_one_home_lookup_scan_finds_a_planted_bypass() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let core = root.join("vct-launcher-core");
+    std::fs::create_dir_all(core.join("src")).unwrap();
+    std::fs::write(core.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(
+        core.join("src").join("paths.rs"),
+        "pub fn user_home_dir() { let _ = directories::UserDirs::new(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        core.join("src").join("test_env.rs"),
+        "#[cfg(any(test, debug_assertions))]\npub fn floor() { let _ = directories::UserDirs::new(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        core.join("src").join("real_code.rs"),
+        "fn a() { let _ = UserDirs::new(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        core.join("src").join("debug_only.rs"),
+        "#[cfg(any(test, debug_assertions))]\nfn a() { let _ = directories::UserDirs::new(); }\n",
+    )
+    .unwrap();
+    let hub = root.join("vct-hub");
+    std::fs::create_dir_all(hub.join("src")).unwrap();
+    std::fs::write(hub.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(
+        hub.join("src").join("config_api.rs"),
+        "fn a() {\n    let home = directories::UserDirs::new()\n        .map(|d| d.home_dir().to_path_buf());\n}\n",
+    )
+    .unwrap();
+    let app = root.join("src");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("telemetry_cmd.rs"),
+        "fn a() { let _ = dirs::home_dir(); }\nfn b() { let _ = std::env::home_dir(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("innocent.rs"),
+        "// directories::UserDirs in a comment is prose\n\
+         fn s() { let _ = \"directories::UserDirs::new()\"; }\n\
+         #[cfg(test)]\nmod tests {\n\
+         fn oracle() -> Option<std::path::PathBuf> {\n\
+             directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())\n\
+         }\n}\n",
+    )
+    .unwrap();
+
+    let findings = home_lookup_bypasses(root);
+    assert_eq!(
+        findings.len(),
+        5,
+        "exactly the five planted direct asks, got: {findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("real_code.rs:1")),
+        "{findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("debug_only.rs:2")),
+        "a cfg(any(test, debug_assertions)) item runs in a debug build: {findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("config_api.rs:2")),
+        "{findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("telemetry_cmd.rs:1") && f.contains("`dirs::`")),
+        "{findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("telemetry_cmd.rs:2") && f.contains("`env::home_dir`")),
+        "{findings:#?}"
+    );
+    for exempt in ["paths.rs", "test_env.rs", "innocent.rs"] {
+        assert!(
+            !findings.iter().any(|f| f.contains(exempt)),
+            "{exempt} must be silent: {findings:#?}"
+        );
+    }
 }

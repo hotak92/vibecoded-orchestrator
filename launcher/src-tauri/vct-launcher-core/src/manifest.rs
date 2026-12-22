@@ -2793,12 +2793,11 @@ pub struct PlaceholderCtx {
 
 impl PlaceholderCtx {
     pub fn new(module_id: &str) -> Self {
-        let home = directories::UserDirs::new()
-            .map(|d| d.home_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = crate::paths::user_home_dir().unwrap_or_else(|| PathBuf::from("/"));
         // {VCT_ROOT}/{VCT_MODULES}/{VCT_DATA}/{VCT_LOGS} resolve to
-        // VCT_STATE_DIR if set, else ~/.vct/. {HOME} is always the OS
-        // home (used by some manifests for `{HOME}/.config/...` patterns).
+        // VCT_STATE_DIR if set, else ~/.vct/. {HOME} is always the user's
+        // home as the ONE home lookup answers it — the OS home, or a test's
+        // override (used by some manifests for `{HOME}/.config/...`).
         let vct_root = crate::paths::vct_root_dir();
         Self {
             vct_modules: vct_root.join("modules"),
@@ -4321,6 +4320,15 @@ mod tests {
     #[test]
     fn log_path_template_accepts_canonical_rl_pattern() {
         assert!(validate_log_path_template("/data/logs/rl_events_{project_slug}.jsonl").is_ok());
+    }
+
+    /// v0.2.112: `{HOME}` resolves under the ONE home lookup, so a
+    /// state-dir guard steers it off the real home.
+    #[test]
+    fn placeholder_home_follows_a_state_dir_guard() {
+        let sd = crate::test_env::state_dir_guard();
+        let ctx = PlaceholderCtx::new("vct-example");
+        assert_eq!(ctx.home, sd.path());
     }
 
     #[test]
