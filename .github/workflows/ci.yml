@@ -258,28 +258,34 @@ jobs:
           real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
           echo "python3 on PATH: $(command -v python3)"; echo "real: $real"; "$real" -VV
           i=0
-          # One server: `pre` runs first (port history), then the server; up to 25 s of /health polling.
-          try_server() {
-            label="$1"; port="$2"; pre="$3"; bin="$d/$4"; mkdir -p "$bin"
-            eval "$pre"
-            "$bin/llama-server" "$script" --host 127.0.0.1 --port "$port" --api-key-file "$d/key" > "$bin/out.txt" 2>&1 &
-            pid=$!; got=""; t0=$(date +%s)
-            for n in $(seq 1 50); do got="$(curl -s -m 1 "http://127.0.0.1:$port/health" || true)"; [ -n "$got" ] && break; sleep 0.5; done
-            alive=no; kill -0 "$pid" 2>/dev/null && alive=yes
-            echo "== $label : port=$port waited=$(( $(date +%s) - t0 ))s alive=$alive health='$got'"
-            ps -o stat,etime,wchan,command -p "$pid" 2>/dev/null | tail -1 | cut -c1-160 || true
-            (lsof -nP -a -p "$pid" 2>/dev/null | grep -E 'TCP|UDP' | head -4) || true
-            head -8 "$bin/out.txt"
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+          # Run 5. Runs 1-4 showed: the FIRST server listens in 1 s, every later one needs ~35 s,
+          # whatever the port and however the interpreter is linked. So: where does a later start
+          # spend the time? Each server is started with import tracing, polled for 60 s; a stack
+          # sample of the second server is taken 3 s after its start while the first still runs.
+          poll() { # $1 label  $2 port  $3 pid -> prints the seconds until /health answered
+            got=""; t0=$(date +%s)
+            for n in $(seq 1 200); do got="$(curl -s -m 1 "http://127.0.0.1:$2/health" || true)"; [ -n "$got" ] && break; sleep 0.3; done
+            echo "== $1 : port=$2 pid=$3 up_after=$(( $(date +%s) - t0 ))s health='$got'"
           }
-          # A hard link can be refused (a protected system interpreter): fall back to a copy.
-          install_exe() { mkdir -p "$d/$1"; ln "$real" "$d/$1/llama-server" 2>/dev/null || cp "$real" "$d/$1/llama-server"; }
-          install_exe A; install_exe B; install_exe C
-          mkdir -p "$d/D"; ln -s "$real" "$d/D/llama-server"
-          try_server "A fresh port, hard link" 28461 "true" A
-          try_server "B SAME port after A was killed (A had served a request)" 28461 "true" B
-          try_server "C fresh port that was just bound and closed by another process (free_port pattern)" 28462 "python3 -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 28462)); s.close()'" C
-          try_server "D fresh port, symlink" 28463 "true" D
+          last() { echo "-- $1: $(wc -l < "$2") output lines; last $3:"; tail -n "$3" "$2" | cut -c1-180; }
+          mk() { mkdir -p "$d/$1"; ln "$real" "$d/$1/llama-server" 2>/dev/null || cp "$real" "$d/$1/llama-server"; }
+          start() { # $1 dir  $2 port  $3 out -> echoes the pid
+            "$d/$1/llama-server" -X importtime -v "$script" --host 127.0.0.1 --port "$2" --api-key-file "$d/key" > "$3" 2>&1 &
+            echo $!
+          }
+          mk S1; mk S2; mk S3
+          p1=$(start S1 28471 "$d/s1.out"); poll "S1 first server" 28471 "$p1"
+          p2=$(start S2 28472 "$d/s2.out"); sleep 3
+          echo "S2 after 3 s: $(ps -o stat=,etime=,wchan= -p "$p2" 2>/dev/null || true) ; output lines so far: $(wc -l < "$d/s2.out")"
+          (sample "$p2" 2 -file "$d/s2.sample" >/dev/null 2>&1 || true)
+          poll "S2 second server, started while S1 is STILL RUNNING" 28472 "$p2"
+          echo "-- S2 sample, main thread call graph (first lines):"
+          (sed -n '/Call graph/,/^Total number in stack/p' "$d/s2.sample" 2>/dev/null | head -28 | cut -c1-200) || true
+          last S2 "$d/s2.out" 6
+          kill "$p1" "$p2" 2>/dev/null || true; wait 2>/dev/null || true
+          p3=$(start S3 28473 "$d/s3.out"); poll "S3 started after S1+S2 were killed" 28473 "$p3"
+          last S3 "$d/s3.out" 6
+          kill "$p3" 2>/dev/null || true; wait 2>/dev/null || true
       - name: cargo test (the affected filters only, not the full suite)
         # The workspace root manifest lives in launcher/src-tauri, like the `rust` job's cwd.
         working-directory: launcher/src-tauri
