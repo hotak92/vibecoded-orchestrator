@@ -547,7 +547,16 @@ mod tests {
                     };
                     assert_eq!(src, want["source"].as_str().unwrap(), "{}", name);
                     let inside = want["exe_inside"].as_bool().unwrap();
-                    assert_eq!(r.exe_inside(), inside, "{}", name);
+                    assert_eq!(
+                        r.exe_inside(),
+                        inside,
+                        "{}: root {:?} (canonical {:?}), exe {:?} (exists {})",
+                        name,
+                        r.path,
+                        std::fs::canonicalize(&r.path),
+                        r.exe,
+                        r.exe.is_file()
+                    );
                     match r.require_exe_inside() {
                         Ok(p) => {
                             assert!(inside, "{}", name);
