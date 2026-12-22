@@ -159,9 +159,12 @@ from vco_lib.retry_after import parse_retry_after
 from .accounts import (
     AccountChoice,
     AccountService,
+    NoticeRecord,
     append_notice,
     conversation_key,
+    message_digest,
     notice_eligible,
+    reapply_notices,
 )
 from .auth import OAuthReader, OAuthState, host_token_stamp, token_matches
 from .catalog import (
@@ -747,7 +750,9 @@ class Gateway:
         #: v0.2.105: the Claude accounts (``primary`` is :attr:`oauth`, the
         #: login this gateway has always used). With no registry file every
         #: request is served by ``primary`` exactly as before.
-        self.accounts = AccountService(self.oauth, config.accounts_file)
+        self.accounts = AccountService(
+            self.oauth, config.accounts_file,
+            notice_ledger_path=config.notice_ledger_file)
         #: The background login keeper (:mod:`model_router.account_refresh`),
         #: attached by the DAEMON only — ``create_app`` starts nothing.
         self.account_refresher: Optional[Any] = None
@@ -2971,6 +2976,33 @@ def _ladder_escalation(
     return escalate
 
 
+def _reapply_fallback_notices(
+    gateway: "Gateway",
+    session: Optional[str],
+    client_payload: Mapping[str, Any],
+    forward_payload: dict,
+) -> Optional[tuple]:
+    """``(forward_payload with every notice this conversation was given put
+    back, how many)`` or ``None`` when the conversation carries none.
+
+    Once the model has seen a fallback notice it is part of the
+    conversation's history, but the client never stored it; a later request
+    without it fails Claude's thinking prefix check (HTTP 400 "bound to a
+    different conversation", see :mod:`model_router.accounts`). So it is
+    re-appended, byte-identical and at the same message, on every later
+    request of that conversation — whether or not a fallback is still on."""
+    conv = conversation_key(session, client_payload)
+    if conv is None:
+        return None
+    records = gateway.accounts.notices.records(conv)
+    if not records:
+        return None
+    patched, applied = reapply_notices(forward_payload, records)
+    if not applied:
+        return None
+    return dict(patched), applied
+
+
 def _inject_fallback_notice(
     gateway: "Gateway",
     choice: AccountChoice,
@@ -2983,21 +3015,32 @@ def _inject_fallback_notice(
     ``None`` when this request must not carry it (not eligible, or the
     conversation was already told). The conversation is recognised on the
     CLIENT's own body (``client_payload``) so a gateway-side repair cannot
-    change it. The claim is held only until the upstream answers: the caller
-    releases it (:func:`_settle_notice_claim`) when the injected turn did not
-    reach the model, so the client's retry carries the notice again."""
+    change it. The claim records the exact text and the message it went to
+    (persisted), so every later request of the conversation re-appends it
+    (:func:`_reapply_fallback_notices`). It is held only until the upstream
+    answers: the caller releases it (:func:`_settle_notice_claim`) when the
+    injected turn did not reach the model, so the client's retry carries the
+    notice again."""
     if not notice_eligible(forward_payload):
         return None
     conv = conversation_key(session, client_payload)
     if conv is None:
         return None
-    key = (choice.requested, episode, conv)
-    if not gateway.accounts.notices.claim(key):
+    index = len(forward_payload["messages"]) - 1
+    digest = message_digest(forward_payload, index)
+    if digest is None:
         return None
+    record = NoticeRecord(
+        requested=choice.requested, episode=episode, index=index,
+        digest=digest, text=gateway.accounts.notice_for(choice),
+    )
+    if not gateway.accounts.notices.claim(conv, record):
+        return None
+    key = (conv, record)
     try:
-        return append_notice(forward_payload, gateway.accounts.notice_for(choice)), key
+        return append_notice(forward_payload, record.text, index), key
     except Exception:
-        gateway.accounts.notices.release(key)
+        gateway.accounts.notices.release(conv, record)
         raise
 
 
@@ -3013,7 +3056,7 @@ def _settle_notice_claim(gateway: "Gateway", key: Optional[tuple],
     if status is not None and 200 <= status < 300:
         return
     try:
-        gateway.accounts.notices.release(key)
+        gateway.accounts.notices.release(*key)
     except Exception:  # noqa: BLE001 — a ledger hiccup never fails the chat
         logger.debug("model-gateway: notice claim release failed", exc_info=True)
 
@@ -3371,6 +3414,25 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
                         ", ".join(str(i) for i in repair.touched_indexes) or "-",
                     )
 
+        # A notice this conversation was given earlier is its history now:
+        # put it back where the model saw it, or the thinking prefix check
+        # refuses the request. See `model_router.accounts`.
+        if (
+            forward_payload is not None
+            and payload is not None
+            and not is_count_tokens
+        ):
+            reapplied = _guarded(
+                _reapply_fallback_notices,
+                gateway, facts.session, payload, forward_payload,
+                what="account fallback notice re-append",
+            )
+            if reapplied is _ABANDON:
+                rewrite_failed = True
+            elif reapplied is not None:
+                forward_payload, count = reapplied
+                mutated = True
+                account_note = f"{account_note} note=account_notice_kept:{count}"
         # v0.2.105 (owner ruling 2026-11-03): tell the MODEL about a
         # fallback — once per conversation, appended LAST so the cached
         # prompt prefix is untouched. See `model_router.accounts`.

@@ -53,6 +53,7 @@ import {
   startModelGateway,
   stopDisabledReason,
   stopModelGateway,
+  splitAgentIdProblems,
 } from './model_gateway';
 import type {
   ModelGatewayStatus,
@@ -940,5 +941,24 @@ describe('describeDogfood', () => {
       describeDogfood(makeStatus({ dogfood: { ...refused, status: 'ok', ok: true } })),
     ).toBeNull();
     expect(describeDogfood(makeStatus())).toBeNull();
+  });
+});
+
+describe('splitAgentIdProblems', () => {
+  const unknown = { path: '/a.md', model: 'claude-gw/x', kind: 'unknown_id' as const,
+    reason: 'r', suggestions: ['claude-gw/y'] };
+  const legacy = { path: '/b.md', model: 'claude-gw/z', reason: 'r', suggestions: [] };
+  const superseded = { path: '/c.md', model: 'claude-gw/qwen/qwen3.8-max[1m]',
+    kind: 'superseded' as const, reason: 'r',
+    suggestions: ['claude-gw/qwen/qwen4-max[1m]'] };
+  it('puts superseded pins in their own list and everything else in unknown', () => {
+    expect(splitAgentIdProblems([unknown, legacy, superseded])).toEqual({
+      unknown: [unknown, legacy],
+      superseded: [superseded],
+    });
+  });
+  it('answers two empty lists for null / undefined', () => {
+    expect(splitAgentIdProblems(null)).toEqual({ unknown: [], superseded: [] });
+    expect(splitAgentIdProblems(undefined)).toEqual({ unknown: [], superseded: [] });
   });
 });

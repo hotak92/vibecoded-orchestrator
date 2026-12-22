@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `check-agent-ids`, `vco doctor` and the Services card's agent section now also list an agent definition that pins a
+  gateway model a newer model of its family replaces in the picker (for example `claude-gw/qwen/qwen3.8-max` after
+  `qwen4-max`), with the newest id as the fix. Such a pin still works; it is listed so it does not go unnoticed.
+
 ### Fixed
+- The model gateway serves Claude Opus 5.6 and Sonnet 5.6 (`claude-opus-5-6`, `claude-sonnet-5-6`) with their 1M
+  context window. The account-fallback notice no longer breaks a conversation on models that check their history
+  (Opus 5.6, Sonnet 5.6, Fable 5.2 answered every later turn with HTTP 400 "bound to a different conversation"): the
+  gateway now repeats the notice, unchanged and in the same place, on every later turn of that conversation, also
+  after a gateway restart.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
@@ -41,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default is `claude-opus-5-6`, and the examples that named `claude-sonnet-4-6` now name `claude-sonnet-5-6` (the
   agent frontmatter example uses the `sonnet` alias). The direct-API defaults (`claude-api-run`, `api-review`, the
   summary backends) stay on Fable 5.2 and Haiku 5.5, the newest of their lines.
+- The QwenCloud rows of the model picker no longer show GLM models (the z.ai row is where GLM is picked), nor the
+  `decision-model` / `happywan` entries of QwenCloud's live list, and show only the newest Qwen Max (`qwen4-max`, which
+  now replaces `qwen3.8-max` in the picker). All of these stay usable by name.
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
   The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
