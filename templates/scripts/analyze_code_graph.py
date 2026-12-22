@@ -6693,6 +6693,28 @@ def main():
                 print(json.dumps(payload), flush=True)
             analyzer._progress_emitter = _emit_progress
 
+        # A DETACHED walk has no pipe to a reader: its driver names a file
+        # (vco_lib.codegraph_walk_progress) that the same per-file emitter
+        # keeps current, throttled. Best-effort — a walk never fails, and an
+        # emitter that cannot be set up is just absent.
+        try:
+            from vco_lib.codegraph_walk_progress import emitter_from_env as _file_emitter_from_env
+            _file_emitter = _file_emitter_from_env()
+        except Exception as _exc:  # noqa: BLE001 — observability only
+            _file_emitter = None
+            print(f"⚠️  walk-progress file not available: {_exc}", file=sys.stderr)
+        if _file_emitter is not None:
+            _stdout_emitter = analyzer._progress_emitter
+
+            def _emit_both(frac: float, msg: str, fpath: str, lang: str, **counters: Any) -> None:
+                if _stdout_emitter is not None:
+                    _stdout_emitter(frac, msg, fpath, lang, **counters)
+                try:
+                    _file_emitter(frac, msg, fpath, lang, **counters)
+                except Exception:  # noqa: BLE001 — never blocks the analysis
+                    pass
+            analyzer._progress_emitter = _emit_both
+
         # WS-4 Finding 3: drop any --extra-path that is an ephemeral agent
         # git-worktree under the system temp dir (same pollution vector as the
         # primary-root guard; legit temp repos/clones are kept).
@@ -6759,8 +6781,9 @@ def main():
         _guards.walk_tally_mark_xref()
         # Every file is done; what follows (cross-references, then the stale
         # prune) can take minutes on a large graph with no per-file tick, so
-        # name the stage for a `--json-progress` reader.
-        if args.json_progress and analyzer._progress_emitter is not None:
+        # name the stage for whoever follows the progress (a `--json-progress`
+        # reader, or the walk-progress file of a detached walk).
+        if analyzer._progress_emitter is not None:
             try:
                 analyzer._progress_emitter(
                     1.0, "Linking cross-references", "", "",
