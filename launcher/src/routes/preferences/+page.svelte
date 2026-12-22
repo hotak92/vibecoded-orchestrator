@@ -51,6 +51,12 @@
   import KgEmbedStatus from '$lib/preferences/KgEmbedStatus.svelte';
   import OllamaIdleUnload from '$lib/preferences/OllamaIdleUnload.svelte';
   import LocalSummaryModel from '$lib/preferences/LocalSummaryModel.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import {
+    foldMigration,
+    type MigratePhaseEvent,
+    type MigrationView,
+  } from '$lib/preferences/volume-migration-progress';
   import OwedWorkQueue from '$lib/preferences/OwedWorkQueue.svelte';
   // Machine-global Artifact-tool switch. Own component (this page is already
   // ~4k lines) and, unlike everything else here, it edits CLAUDE CODE's own
@@ -2274,18 +2280,6 @@
     insufficient_free_space: boolean;
     warnings: string[];
   }
-  interface MigratePhaseEvent {
-    phase:
-      | 'stopping_containers'
-      | { copying_volume: { volume_role: string; index: number; total: number } }
-      | 'writing_override'
-      | 'starting_containers'
-      | 'waiting_for_health'
-      | 'removing_legacy_volumes'
-      | 'done'
-      | { rolling_back: { reason: string } };
-    message: string;
-  }
   let volumesConfig = $state<VolumesConfig | null>(null);
   let volumesLoading = $state(false);
   let volumesError = $state<string | null>(null);
@@ -2293,8 +2287,9 @@
   let migratePath = $state('');
   let migrationPlan = $state<MigrationPlan | null>(null);
   let migrationError = $state<string | null>(null);
-  let migrationPhaseLabel = $state<string | null>(null);
-  let migrationCopyProgress = $state<{ index: number; total: number } | null>(null);
+  // The running migration as two progress lines (step, where a copy is
+  // writing) plus, inside a volume's copy, the bytes of its measured size.
+  let migrationView = $state<MigrationView | null>(null);
 
   async function refreshVolumes() {
     volumesLoading = true;
@@ -2331,8 +2326,7 @@
     }
     migratingVolumes = true;
     migrationError = null;
-    migrationPhaseLabel = 'Starting…';
-    migrationCopyProgress = null;
+    migrationView = null;
 
     // Subscribe to phase events for the duration of this call. listen()
     // is dynamically imported so the import doesn't pollute the top-
@@ -2341,16 +2335,7 @@
     const unlisten = await listen<MigratePhaseEvent>(
       'volumes://migrate-progress',
       (ev) => {
-        const { phase, message } = ev.payload;
-        migrationPhaseLabel = message;
-        if (typeof phase === 'object' && 'copying_volume' in phase) {
-          migrationCopyProgress = {
-            index: phase.copying_volume.index,
-            total: phase.copying_volume.total,
-          };
-        } else {
-          migrationCopyProgress = null;
-        }
+        migrationView = foldMigration(migrationView, ev.payload, Date.now());
       }
     );
 
@@ -2367,8 +2352,7 @@
     } finally {
       unlisten();
       migratingVolumes = false;
-      migrationPhaseLabel = null;
-      migrationCopyProgress = null;
+      migrationView = null;
     }
   }
 
@@ -4192,10 +4176,20 @@
                     {migratingVolumes ? 'Migrating…' : 'Confirm migration'}
                   </button>
                 </div>
-                {#if migratingVolumes && migrationPhaseLabel}
-                  <p class="pr-hint pr-volumes-phase">
-                    {migrationPhaseLabel}{#if migrationCopyProgress} ({migrationCopyProgress.index}/{migrationCopyProgress.total}){/if}
-                  </p>
+                {#if migratingVolumes}
+                  <div class="pr-volumes-phase" style="margin-top: 10px" data-testid="volume-migration-progress">
+                    {#if migrationView}
+                      <ProgressLines
+                        line1={migrationView.line1}
+                        line2={migrationView.line2}
+                        done={migrationView.done}
+                        total={migrationView.total}
+                        startedAtMs={migrationView.startedAtMs}
+                      />
+                    {:else}
+                      <ProgressLines fallback="Starting the migration" />
+                    {/if}
+                  </div>
                 {/if}
                 {#if migrationError}<p class="pr-error">{migrationError}</p>{/if}
               </div>

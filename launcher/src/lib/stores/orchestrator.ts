@@ -1,4 +1,9 @@
 import { writable, derived } from 'svelte/store';
+import {
+  EMPTY_INSTALL_LINES,
+  foldInstallLines,
+  type InstallLinesView,
+} from '$lib/install-progress-lines';
 import { invoke as tauriInvoke, safeInvoke, listen as tauriListenWrapper } from '$lib/tauri';
 // Type-only (erased at build): the run-kind + outcome shapes are declared once,
 // in the updater store that owns the ONE update action.
@@ -46,9 +51,12 @@ export interface InstallConfig {
 
 export interface InstallProgress {
   stage: string;
+  /** The step (line 1 of the two-line display). */
   message: string;
   percentage: number;
   error: string | null;
+  /** What is happening inside the step now (line 2); absent when nothing said so. */
+  detail?: string | null;
 }
 
 export interface InstallResult {
@@ -207,6 +215,9 @@ interface OrchestratorState {
   lastCheckFailed: boolean | null;
   system: SystemDetection | null;
   progress: InstallProgress | null;
+  /** `progress` as the two lines to show, with the current step's start time
+   *  (`foldInstallLines`); empty whenever `progress` is null. */
+  progressLines: InstallLinesView;
   error: string | null;
 }
 
@@ -284,12 +295,17 @@ function createOrchestratorStore() {
     lastCheckFailed: null,
     system: null,
     progress: null,
+    progressLines: EMPTY_INSTALL_LINES,
     error: null,
   });
 
   // Listen for install_progress events from Rust backend
   tauriListen<InstallProgress>('install_progress', (event) => {
-    update((s) => ({ ...s, progress: event.payload }));
+    update((s) => ({
+      ...s,
+      progress: event.payload,
+      progressLines: foldInstallLines(s.progressLines, event.payload, Date.now()),
+    }));
   });
 
   return {
@@ -447,12 +463,12 @@ function createOrchestratorStore() {
      * replaying the previous op's final "done 100%" tick.
      */
     resetProgress() {
-      update((s) => ({ ...s, progress: null }));
+      update((s) => ({ ...s, progress: null, progressLines: EMPTY_INSTALL_LINES }));
     },
 
     /** Install orchestrator */
     async install(config: InstallConfig): Promise<InstallResult> {
-      update((s) => ({ ...s, status: 'installing', error: null, progress: null }));
+      update((s) => ({ ...s, status: 'installing', error: null, progress: null, progressLines: EMPTY_INSTALL_LINES }));
 
       try {
         const result = await tauriInvoke<InstallResult>('install_orchestrator', { config });
@@ -482,7 +498,7 @@ function createOrchestratorStore() {
      * Callers: `updater.run(kind)` only. Components call the updater.
      */
     async runUpdate(kind: UpdateRunKind): Promise<UpdateOutcome | null> {
-      update((s) => ({ ...s, status: 'updating', error: null, progress: null }));
+      update((s) => ({ ...s, status: 'updating', error: null, progress: null, progressLines: EMPTY_INSTALL_LINES }));
       try {
         const outcome = await tauriInvoke<UpdateOutcome | null>('run_orchestrator_update', { kind });
         update((s) => ({ ...s, status: 'installed', updateAvailable: false, error: null }));

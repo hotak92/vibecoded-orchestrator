@@ -41,6 +41,12 @@ pub mod deferral_registry;
 // machine_id_hash as the install path. See knowledge/concepts/
 // supervisor-image-resolution-variant-gap-2026-06-04.md.
 pub mod licensing;
+// The two progress lines of an install.py run, folded from its [VCO-EVENT]
+// lines (numbered step = line 1, anything inside it = line 2).
+pub mod install_lines;
+// Run a child and report its output line by line while it runs; the pure
+// helpers a two-line progress display needs (display line, throttle, bytes).
+pub mod line_stream;
 // v0.2.91 (#21): diagnostic log-level resolution + the ONE tracing
 // subscriber installer. Lives here rather than in either binary because
 // BOTH `vct-launcher` and `vct-hub` need the same precedence rule

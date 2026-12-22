@@ -76,15 +76,23 @@
   import MoveServiceDialog, { type MoveTarget } from '$lib/services/MoveServiceDialog.svelte';
   import '$lib/services/services.css';
 
-  interface LifecycleProgress {
-    phase: string;
-    message: string;
-  }
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import {
+    EMPTY_LIFECYCLE_VIEW,
+    TERMINAL_PHASES,
+    foldLifecycle,
+    isStarting,
+    type LifecycleProgress,
+    type LifecycleView,
+  } from '$lib/services/lifecycle-progress';
 
   let snapshot = $state<ServicesRuntimeSnapshot | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
-  let progress = $state<LifecycleProgress | null>(null);
+  // The `vct-services-lifecycle` stream, folded: the banner's event and,
+  // while a start runs, its live output line and start time.
+  let lifecycle = $state<LifecycleView>(EMPTY_LIFECYCLE_VIEW);
+  let progress = $derived(lifecycle.progress);
   // v0.2.107: what the detector inspected (each container's memory limit).
   // Read once when the page opens and after a start/stop/restart — NOT on the
   // 5 s poll: the detector lists and inspects containers. A failed read shows
@@ -201,6 +209,9 @@
       await refresh();
     } catch (e) {
       error = String(e);
+      // The command also reported its failure on the lifecycle event; the
+      // error banner says it, so the event's copy is not shown beside it.
+      if (lifecycle.progress?.phase === 'start_failed') lifecycle = EMPTY_LIFECYCLE_VIEW;
     } finally {
       loading = false;
     }
@@ -296,10 +307,10 @@
       gateway.refreshGateway();
     }, 5000);
     const unlisten = await listen<LifecycleProgress>('vct-services-lifecycle', (e) => {
-      progress = e.payload;
+      lifecycle = foldLifecycle(lifecycle, e.payload, Date.now());
       // Refresh status on terminal phases so the UI reflects the post-action
       // state without waiting for the next poll tick.
-      if (['started', 'stopped', 'start_failed', 'runtime_missing'].includes(e.payload.phase)) {
+      if (TERMINAL_PHASES.includes(e.payload.phase)) {
         refresh();
       }
     });
@@ -355,7 +366,18 @@
   {#if error}
     <div class="banner error">{error}</div>
   {/if}
-  {#if progress}
+  {#if progress && isStarting(lifecycle)}
+    <!-- A start that pulls images takes minutes: the step, then the line the
+         start wrapper printed last. No bar: a start has no total. -->
+    <div class="banner info" data-testid="services-starting">
+      <ProgressLines
+        line1={progress.message}
+        line2={lifecycle.liveLine}
+        startedAtMs={lifecycle.startedAtMs}
+        fallback="Starting VCT services"
+      />
+    </div>
+  {:else if progress}
     <div class="banner info"><strong>{progress.phase}</strong>: {progress.message}</div>
   {/if}
 

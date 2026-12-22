@@ -335,6 +335,7 @@ describe('global save summary', () => {
 // ─── v0.2.100 F-W3-03: the ensure outcome reaches the UI ───
 import {
   MODEL_ENSURE_EVENT,
+  modelEnsureActivityId,
   ensureEventIsFor,
   modelEnsureOutcomeText,
   type ModelEnsureOutcome,
@@ -378,5 +379,9 @@ describe('model ensure outcome (F-W3-03)', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const rs = readFileSync(resolve(here, '../../src-tauri/src/commands/dual_flags.rs'), 'utf8');
     expect(rs).toContain(`pub const MODEL_ENSURE_EVENT: &str = "${MODEL_ENSURE_EVENT}";`);
+    // The activity id both sides build for a run: host-wide and per project.
+    expect(rs).toContain('format!("model_ensure:{}", project_id.unwrap_or("global"))');
+    expect(modelEnsureActivityId('global', undefined)).toBe('model_ensure:global');
+    expect(modelEnsureActivityId('project', 'p-1')).toBe('model_ensure:p-1');
   });
 });

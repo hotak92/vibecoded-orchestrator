@@ -45,6 +45,8 @@
   import { onMount, onDestroy } from 'svelte';
   import { invoke, listen } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
+  import { activity } from '$lib/stores/activity';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
   import {
     DUAL_FLAGS,
     TRI_CHOICE_LABELS,
@@ -54,6 +56,7 @@
     globalSaveSummary,
     MODEL_ENSURE_EVENT,
     MODEL_ENSURE_RUNNING_TEXT,
+    modelEnsureActivityId,
     ensureEventIsFor,
     modelEnsureOutcomeText,
     mountConfigError,
@@ -89,6 +92,11 @@
   // HERE — "running" when the write says it started, then the outcome the
   // Rust side emits when it finishes (before, only the log saw it).
   let ensureStatus = $state<{ kind: 'running' | 'ok' | 'failed'; text: string } | null>(null);
+  // While the ensure runs, its activity carries the live lines: the model
+  // being downloaded, the bytes, and a bar from the model's real size.
+  const ensureJob = $derived(
+    $activity.running.find((a) => a.id === modelEnsureActivityId(scope, projectId)),
+  );
   let unlistenEnsure: (() => void) | null = null;
 
   function noteEnsureStarted(started: boolean): void {
@@ -311,7 +319,20 @@
       </div>
     {/each}
 
-    {#if ensureStatus}
+    {#if ensureJob && ensureStatus?.kind === 'running'}
+      <!-- The running ensure: what it is doing, and during a download the
+           bytes of the model's real size as a bar. -->
+      <div class="df-ensure" role="status" aria-live="polite" data-testid="dual-flags-ensure-progress">
+        <ProgressLines
+          line1={ensureJob.line1}
+          line2={ensureJob.line2}
+          done={ensureJob.done}
+          total={ensureJob.total}
+          startedAtMs={ensureJob.started_at_ms}
+          fallback={ensureJob.title}
+        />
+      </div>
+    {:else if ensureStatus}
       <p
         class="df-ensure"
         class:df-ensure-failed={ensureStatus.kind === 'failed'}
