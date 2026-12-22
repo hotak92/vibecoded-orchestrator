@@ -3429,11 +3429,13 @@ async fn run_install_orchestrator_lightweight(
 /// Contract (per plan §"`update_orchestrator` extensions"):
 ///   - Read `<vct_root_dir()>/hub.pid`. If absent → no hub → Ok(false).
 ///   - If pid alive: invoke `vct-hub --stop` and poll the pid for up
-///     to 10 s waiting for it to die. The `--stop` CLI itself blocks up
-///     to `native_lifecycle_timing::HUB_STOP_TIMEOUT` (on Unix it waits
-///     for an in-flight native local model server action; on Windows it
-///     terminates the hub at once) and runs here with no timeout of its
-///     own; the poll afterwards covers a hub that outlived it.
+///     to 10 s waiting for it to die. The `--stop` CLI itself blocks up to
+///     `native_lifecycle_timing::HUB_STOP_TIMEOUT` (it waits for an
+///     in-flight native local model server action and the hub's final child
+///     stop on every OS; since v0.2.112 the Windows CLI sends the hub's
+///     shutdown request and terminates only a hub that outlives that wait)
+///     and runs here with no timeout of its own; the poll afterwards covers
+///     a hub that outlived it.
 ///   - If the polite stop fails: emit a warning, force-kill the pid
 ///     (SIGKILL on POSIX, TerminateProcess on Windows), clean up the
 ///     stale hub.pid manually. Hard-fail if even the kill fails — we

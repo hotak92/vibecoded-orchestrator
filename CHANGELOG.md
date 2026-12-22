@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- An update or uninstall on Windows no longer interrupts a running local-model-server action when it stops the hub.
+  `vct-hub --stop` there used to end the hub with `TerminateProcess` at once: the action was cut off wherever it was,
+  the hub never stopped the server it held (the next hub's tick re-adopted or replaced it), and `hub.pid` was left
+  behind. The hub now has an authenticated shutdown route, `POST /api/v1/internal/shutdown` (the hub's own
+  `hub.token`; a request without it gets the usual 401 and changes nothing), and `--stop` sends it: the hub finishes
+  the action within its own budget, stops its own child, releases `hub.pid` and exits 0 — the sequence it already ran
+  for SIGTERM on Unix. Once the shutdown is requested the hub starts no further local-model-server action (Start and
+  Restart answer 503). A hub that is still running when the stop's wait runs out, or one that did not take the
+  request (an older hub without the route, an unreadable `hub.token`, a refused connection), is terminated as before,
+  and the stop's log line says which path was taken ("stopped gracefully in X s", or "did not exit within Y s;
+  terminated"). The bound the update and the uninstall give the `--stop` command is 367 s instead of 362 s, because
+  the request and the final confirmation are now part of what the command can spend.
 - The native local model server (Windows, macOS) starts again: the hub no longer reads a free port as taken. On
   Windows a connect to a closed loopback port is refused only after about two seconds, past the hub's probe, and that
   timeout counted as "occupied" ("Port 11435 answers, but its pid record is not a proven orphan"), so the server never
@@ -40,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slow-but-finishing write, path lookup or deferral record is no longer reported as a failed restart while the hub is
   still working. `python install.py --update` and the uninstall no longer cut `vct-hub --stop` short of that hub-stop
   wait (they waited 15 s and 30 s) and force-killed or reported a hub that was still legitimately stopping on Unix.
-  On Windows `vct-hub --stop` terminates the hub at once, as before: an in-flight action is interrupted there, and the
-  native server it was handling is re-adopted or replaced by the next hub's tick.
+  On Windows `vct-hub --stop` asks the hub to shut down first (see the first entry of this section); a hub that is
+  still running when the same wait runs out is terminated.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

@@ -293,10 +293,10 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 // v0.2.21 Step 13: ask the detached vct-hub to stop.
                 // Spawn on a blocking task because `hub_status::stop()`
                 // synchronously waits up to
-                // `native_lifecycle_timing::HUB_STOP_TIMEOUT` (on Unix the
-                // hub's graceful shutdown: an in-flight native local model
-                // server action, then the final child stop; on Windows a
-                // termination at once). The next tray-poller tick
+                // `native_lifecycle_timing::HUB_STOP_TIMEOUT` (the hub's
+                // graceful shutdown on every OS: an in-flight native local
+                // model server action, then the final child stop). The next
+                // tray-poller tick
                 // (≤ 5 s after this returns) will flip the label
                 // back to "not running" and disable this menu item.
                 let app_handle = app.clone();

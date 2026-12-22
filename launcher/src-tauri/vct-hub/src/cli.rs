@@ -11,10 +11,13 @@
 //!                                        immediately; else start
 //!                                        detached + exit 0 (the spawned
 //!                                        child takes over)
-//!   vct-hub --stop                     → SIGTERM the running hub (Unix)
-//!                                        and wait up to HUB_STOP_TIMEOUT
-//!                                        for hub.pid removal; terminate
-//!                                        it at once (Windows)
+//!   vct-hub --stop                     → ask the running hub to shut down
+//!                                        (SIGTERM on Unix; the hub's
+//!                                        `POST /api/v1/internal/shutdown`
+//!                                        on Windows) and wait up to
+//!                                        HUB_STOP_TIMEOUT for hub.pid
+//!                                        removal; on Windows terminate a
+//!                                        hub that did not exit
 //!   vct-hub --status                   → report Running(pid) / NotRunning /
 //!                                        Stale(pid) on stdout
 //!
@@ -43,8 +46,9 @@ use std::env;
 /// Parsed top-level command from argv[1..].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// No flags. Default behaviour: start in the foreground until
-    /// SIGINT/SIGTERM, parking the main task on signal listeners.
+    /// No flags. Default behaviour: start in the foreground until a
+    /// shutdown is requested (SIGINT/SIGTERM, or the shutdown route),
+    /// parking the main task on the shutdown trigger.
     Foreground,
     /// `--start-if-not-running`. Probe the lockfile; if alive, exit 0
     /// immediately. If not, spawn a detached child that calls
@@ -110,7 +114,9 @@ pub fn usage() -> &'static str {
 
 Usage:
   vct-hub                      Start the hub in the foreground (default).
-                               Honours SIGTERM / SIGINT for graceful shutdown.
+                               Honours SIGTERM / SIGINT (and an authenticated
+                               POST /api/v1/internal/shutdown) for graceful
+                               shutdown.
   vct-hub --foreground         Alias for the default. Use this from systemd
                                Type=simple service files.
   vct-hub --start-if-not-running
@@ -118,11 +124,13 @@ Usage:
                                spawn a detached background instance and
                                exit 0.
   vct-hub --stop               Stop the running hub. Exits 0 on success or
-                               when no hub was running. Exits 1 if a hub
-                               was running and did not stop in time. On
-                               Unix it first lets an in-flight native
-                               local model server action finish; on
-                               Windows it terminates the hub at once.
+                               when no hub was running. Exits 1 if the hub
+                               could not be stopped. The hub first finishes
+                               an in-flight native local model server
+                               action and stops its own child (SIGTERM on
+                               Unix; a shutdown request on Windows); on
+                               Windows a hub still running when that wait
+                               runs out is terminated.
   vct-hub --status             Print Running/NotRunning/Stale on stdout.
                                Exits 0 if running, 1 if not running,
                                2 if stale (pid file present but owner dead).
