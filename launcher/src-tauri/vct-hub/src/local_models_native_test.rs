@@ -828,7 +828,15 @@ fn orphan_server_with_group(
     });
     std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
     std::fs::write(&f.host.paths.pid_file, body.to_string()).unwrap();
-    drop(child);
+    // A real orphan's parent is the dead hub, so init/launchd reaps it the
+    // moment it is stopped. Here the parent is THIS test process: dropping the
+    // handle would leave a stopped orphan as an unreaped zombie, which macOS
+    // does not report as gone, so a confirmed stop could never be shown there.
+    // Reap it the way the OS reaps a real orphan.
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
     PidCleanup { pid, token }
 }
 
