@@ -886,7 +886,7 @@ fn a_recorded_exe_is_judged_against_the_root_in_the_same_resolved_form() {
 #[test]
 #[cfg_attr(
     target_os = "macos",
-    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux and by the real llama-server binary"
+    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux only"
 )]
 fn a_hub_pid_reused_by_an_unrelated_process_does_not_block_re_adoption() {
     let Some(mut f) = fixture() else { return };
@@ -1005,7 +1005,7 @@ fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
 #[test]
 #[cfg_attr(
     target_os = "macos",
-    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux and by the real llama-server binary"
+    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux only"
 )]
 fn a_dead_hubs_identity_proven_orphan_is_readopted_then_pause_stops_it() {
     let Some(mut f) = fixture() else { return };
