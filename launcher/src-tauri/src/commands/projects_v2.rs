@@ -984,7 +984,6 @@ pub(crate) async fn apply_post_bundle_steps(
         return vec![format!("post-bundle steps skipped: {}", standby)];
     }
     let mut warnings: Vec<String> = Vec::new();
-    let folder_path_str = folder.to_string_lossy().to_string();
 
     // Bug fix (2026-05-06): the first populate call earlier in
     // `create_project_v2` ran BEFORE `run_install_bundle` dropped the
@@ -1116,11 +1115,9 @@ pub(crate) async fn apply_post_bundle_steps(
     //
     // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
     // FIRST, so the runner reads the version this bundle just applied.
-    if let Some(w) = record_bundle_materialization(db, folder, project_id).await {
-        warnings.push(w);
-    }
-    // ORDER MATTERS (fresh-install field report, 2026-12-22): this runner is
-    // AWAITED here, BEFORE the code-graph build and the kg-sync are spawned.
+    //
+    // ORDER MATTERS (fresh-install field report, 2026-12-22): the runner is
+    // AWAITED BEFORE the code-graph build and the kg-sync are spawned.
     // Both spawns are detached tasks that give the project its Code* / KG
     // classes; with the runner AFTER them it probed those classes mid-birth
     // — a count it could not read (or rows of a half-imported class) — and
@@ -1130,10 +1127,69 @@ pub(crate) async fn apply_post_bundle_steps(
     // reads every class as absent (born-at-canonical, no deferral); an
     // update reads the classes the project already has. The runner's own
     // posture is unchanged: no version advance on an unreadable count.
-    // `post_bundle_schema_check_runs_before_the_spawns` pins this order.
-    for w in run_schema_migration_check(folder, project_id).await {
-        warnings.push(w);
-    }
+    // `record_check_then_spawn` owns the order.
+    warnings.extend(
+        record_check_then_spawn(
+            || record_bundle_materialization(db, folder, project_id),
+            || run_schema_migration_check(folder, project_id),
+            move || {
+                spawn_post_bundle_tasks(
+                    project_id,
+                    project_name,
+                    folder,
+                    app,
+                    db,
+                    is_initial_create,
+                    kg_or_docs_content_changed,
+                    bundle,
+                    notices,
+                )
+            },
+        )
+        .await,
+    );
+
+    warnings
+}
+
+/// The order of the post-bundle tail: record the bundle's version, run the
+/// awaited schema check, and only when it has finished start the background
+/// tasks. The steps are closures so the order is tested without an
+/// `AppHandle`; the reason for it is told at the call in
+/// [`apply_post_bundle_steps`]. Returns every step's warnings, in order.
+async fn record_check_then_spawn<R, C, S>(
+    record_version: impl FnOnce() -> R,
+    check_schema: impl FnOnce() -> C,
+    spawn_tasks: impl FnOnce() -> S,
+) -> Vec<String>
+where
+    R: std::future::Future<Output = Option<String>>,
+    C: std::future::Future<Output = Vec<String>>,
+    S: std::future::Future<Output = Vec<String>>,
+{
+    let mut warnings: Vec<String> = record_version().await.into_iter().collect();
+    warnings.extend(check_schema().await);
+    warnings.extend(spawn_tasks().await);
+    warnings
+}
+
+/// Steps 4-6 of [`apply_post_bundle_steps`]: decide, queue and spawn the
+/// code-graph pass, the kg-sync and the kg-summary backfill. Only called
+/// through [`record_check_then_spawn`]. Same soft-fail contract: returns
+/// warnings, never an error.
+async fn spawn_post_bundle_tasks(
+    project_id: &str,
+    project_name: &str,
+    folder: &Path,
+    app: &tauri::AppHandle,
+    db: &Db,
+    is_initial_create: bool,
+    kg_or_docs_content_changed: bool,
+    bundle: Option<&UpdateSummary>,
+    notices: &mut Vec<String>,
+) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    let folder_path_str = folder.to_string_lossy().to_string();
 
     // Gap 2 (OSS launch 2026-05-12): kick off the initial code-graph
     // build in the background so `search_code_graph` returns useful
@@ -7008,51 +7064,42 @@ mod tests {
         );
     }
 
-    /// `apply_post_bundle_steps` needs a Tauri `AppHandle`, so — same
-    /// `fn_marker` pattern — we pin the order of its CALLS on code only
-    /// (`code_only` blanks comments and string contents: a call that is only
-    /// named in a comment does not count). The awaited schema-migration
-    /// runner must run AFTER the bundle's version row is recorded and BEFORE
-    /// the detached code-graph build and kg-sync are spawned: those two
-    /// spawns give a fresh project its classes, and a runner that probed
-    /// them mid-birth wrote a `schema_migration_*` deferral per new project.
-    #[test]
-    fn post_bundle_schema_check_runs_before_the_spawns() {
-        let code_only = crate::commands::update_run::tests::code_only;
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("src/commands/projects_v2.rs");
-        let body = code_only(
-            &std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e)),
+    /// The order [`record_check_then_spawn`] promises, recorded by the steps
+    /// themselves. The check yields before it finishes: the spawn step must
+    /// not even START until the awaited check is DONE, since the spawns give a
+    /// fresh project the classes the check would otherwise probe mid-birth.
+    #[tokio::test]
+    async fn post_bundle_steps_record_then_check_then_spawn() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let log = |step: &'static str| calls.lock().unwrap().push(step);
+
+        let warnings = record_check_then_spawn(
+            || async {
+                tokio::task::yield_now().await;
+                log("recorded");
+                Some("record warning".to_string())
+            },
+            || async {
+                log("check started");
+                tokio::task::yield_now().await;
+                log("check finished");
+                vec!["check warning".to_string()]
+            },
+            || {
+                log("spawn called");
+                async {
+                    log("spawned");
+                    vec!["spawn warning".to_string()]
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["recorded", "check started", "check finished", "spawn called", "spawned"]
         );
-        let start = body
-            .find("pub(crate) async fn apply_post_bundle_steps(")
-            .expect("apply_post_bundle_steps must exist; if you renamed it, update this test");
-        let end = body[start..]
-            .find("pub(crate) async fn run_bootstrap_collections(")
-            .map(|o| start + o)
-            .expect("run_bootstrap_collections must follow apply_post_bundle_steps");
-        let body = &body[start..end];
-        let at = |call: &str| {
-            body.find(call)
-                .unwrap_or_else(|| panic!("`{}` must be called inside apply_post_bundle_steps", call))
-        };
-        let recorded = at("record_bundle_materialization(db, folder, project_id).await");
-        let check = at("run_schema_migration_check(folder, project_id).await");
-        let build = at("codegraph::spawn_build(");
-        let kg_sync = at("kg_sync::spawn_initial_sync(");
-        assert!(
-            recorded < check,
-            "the bundle's version row is recorded before the runner reads it"
-        );
-        assert!(
-            check < build && check < kg_sync,
-            "the schema-migration runner (offset {}) must run BEFORE the code-graph build \
-             (offset {}) and the kg-sync (offset {}) are spawned",
-            check,
-            build,
-            kg_sync
-        );
+        assert_eq!(warnings, ["record warning", "check warning", "spawn warning"]);
     }
 
     // ─── v0.2.71 Piece 5b: kg-sync spawn gate (skip-when-unchanged) ─────
