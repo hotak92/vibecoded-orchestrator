@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The `kg_summaries_degraded` notice no longer counts and names the wrong summary tier. Pending rows are always measured against the
+  preferred (`cli`) tier, and a fallback tier tripping while the preferred tier still serves writes no entry at all (log line only; an
+  existing entry is left as it is). When both are open the one entry is worded for the preferred tier and names the fallback too. The
+  entry now says the model and provider (`DeepSeek V4.1 Flash 1214 (QwenCloud)`) beside the raw tier id.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
