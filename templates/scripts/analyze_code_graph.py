@@ -1616,7 +1616,7 @@ class CodeGraphAnalyzer:
         if force:
             _enforce_drop_guard(repo_path, self.project_prefix)
 
-        collections_created = []
+        self.collections_created = collections_created = []  # kept on the analyzer: the first-full-walk fact (codegraph_deferrals.first_full_walk_certifies)
 
         # CodeModule collection
         try:
@@ -6921,7 +6921,7 @@ def main():
         # v0.2.91 wave-3 fix (MAJOR-1): the NARROW paired clear, at the only
         # point that proves the walk actually happened. v0.2.95 F1 adds the
         # chunker re-sync's code-graph half, recorded in the WALKED project (v0.2.107; an extra folder: nowhere).
-        _deferral_op("record_successful_walk", deferral_root, args.force_recreate, bool(_stamped), None if args.as_extra_path else repo_path)
+        _deferral_op("record_successful_walk", deferral_root, args.force_recreate, bool(_stamped), None if args.as_extra_path else repo_path, classes_created=getattr(analyzer, "collections_created", ()), scoped=bool(args.only_file or args.only_files_from or args.language or args.incremental or args.since_commit))
         return 0
 
     finally:
@@ -6969,7 +6969,7 @@ def _resolve_deferral_root(cli_root: Optional[Path], default_root: Path) -> Path
     return Path(cli_root).resolve() if cli_root else default_root
 
 
-def _deferral_op(op: str, *args: object) -> None:
+def _deferral_op(op: str, *args: object, **kwargs: object) -> None:
     """Run ONE `vco_lib.codegraph_deferrals` operation. Never raises.
 
     The import lives inside the try so a broken/absent vco_lib degrades to a
@@ -6980,7 +6980,7 @@ def _deferral_op(op: str, *args: object) -> None:
     """
     try:
         from vco_lib import codegraph_deferrals
-        getattr(codegraph_deferrals, op)(*args)
+        getattr(codegraph_deferrals, op)(*args, **kwargs)
     except Exception as inner:  # noqa: BLE001 — bookkeeping is best-effort
         print(f"   (deferral {op} failed: {inner})", file=sys.stderr)
 

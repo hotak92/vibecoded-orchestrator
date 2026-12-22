@@ -360,9 +360,18 @@ class TestRecordSuccessfulWalk:
         assert _cids(project) == ["code_graph_no_embedding_backend"]
 
 
-def _forced_walk(tmp_path: Path, repo: Path, orchestrator_root: Path, *argv: str):
-    """``analyze_code_graph.py main()`` in a child, walk stubbed, exit path real."""
+def _forced_walk(tmp_path: Path, repo: Path, orchestrator_root: Path, *argv: str,
+                 created: list | None = None):
+    """``analyze_code_graph.py main()`` in a child, walk stubbed, exit path real.
+
+    ``created`` — the classes ``create_collections`` CREATED in this run (a
+    first full walk); ``None`` — every class already existed (v0.2.112)."""
     runner = tmp_path / f"runner_{len(list(tmp_path.glob('runner_*.py')))}.py"
+    create_collections = (
+        "lambda self, force=False, *, repo_path=None: None" if created is None else
+        "lambda self, force=False, *, repo_path=None: "
+        f"(setattr(self, 'collections_created', {created!r}), None)[1]"
+    )
     runner.write_text(textwrap.dedent(f"""\
         import sys, importlib.util
         spec = importlib.util.spec_from_file_location("acg", r"{ANALYZER}")
@@ -371,7 +380,7 @@ def _forced_walk(tmp_path: Path, repo: Path, orchestrator_root: Path, *argv: str
         C = mod.CodeGraphAnalyzer
         C.connect = lambda self: (setattr(self, "client", object()) or True)
         C.close = lambda self: None
-        C.create_collections = lambda self, force=False, *, repo_path=None: None
+        C.create_collections = {create_collections}
         C.create_cross_references = lambda self, changed_files=None: {{"calls": 0, "extends": 0, "imports": 0}}
         C.analyze_repository = lambda self, *a, **kw: {{
             "files_analyzed": 1, "files_skipped": 0, "modules": 1, "classes": 0,
@@ -449,6 +458,45 @@ class TestForcedWalkRealOrder:
         assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
         for folder in (orchestrator, primary, extra):
             assert cr.read_resync_stamps(folder) == {}, folder.name
+
+
+class TestFirstFullWalkRealOrder:
+    """v0.2.112 — a COMPLETED walk that CREATED the classes (a first full
+    walk) records the code-graph half; a PARTIAL one records nothing."""
+
+    def _armed(self, tmp_path):
+        orchestrator = tmp_path / "orchestrator"
+        orchestrator.mkdir()
+        project = _project(tmp_path)
+        _seed_entry(project)
+        cr.record_resync_half(project, "kg")
+        assert cr.resync_still_owed(project) is True
+        return orchestrator, project
+
+    def test_a_first_full_walk_retires_the_entry(self, tmp_path):
+        orchestrator, project = self._armed(tmp_path)
+
+        proc = _forced_walk(tmp_path, project, orchestrator,
+                            created=["Acme_CodeModule", "Acme_CodeFunction"])
+        assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
+
+        current = cr.current_revision()
+        assert cr.read_resync_stamps(project) == {"kg": current, "codegraph": current}
+        assert cr.read_resync_stamps(orchestrator) == {}
+        # The update's own clear: the registry probe, through the doctor pass.
+        assert doctor.reconcile_probe_cleared(project, log=lambda _l: None) == [CID]
+        assert _cids(project) == []
+
+    def test_a_scoped_walk_over_born_classes_leaves_the_entry(self, tmp_path):
+        orchestrator, project = self._armed(tmp_path)
+
+        proc = _forced_walk(tmp_path, project, orchestrator, "--only-file", "a.py",
+                            created=["Acme_CodeModule"])
+        assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
+
+        assert cr.read_resync_stamps(project) == {"kg": cr.current_revision()}
+        assert doctor.reconcile_probe_cleared(project, log=lambda _l: None) == []
+        assert _cids(project) == [CID]
 
 
 # ── 3. the heal for projects already stuck ──────────────────────────────────
