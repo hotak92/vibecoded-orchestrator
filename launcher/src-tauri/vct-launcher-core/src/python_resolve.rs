@@ -346,7 +346,12 @@ pub fn bootstrap_python() -> Option<PathBuf> {
 
 /// [`bootstrap_python`], also returning the version it reported.
 pub fn bootstrap_python_with_version() -> Option<BootstrapPython> {
-    bootstrap_python_in(bootstrap_candidates(), std::env::var_os("PATH").as_deref())
+    // The process PATH is read in ONE place (`paths::lookup_path`, injectable
+    // per thread); this module only decides over the value it is handed.
+    bootstrap_python_in(
+        bootstrap_candidates(),
+        crate::paths::lookup_path().as_deref(),
+    )
 }
 
 /// The decision, with the table and the lookup PATH injectable (tests pass
