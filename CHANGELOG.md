@@ -47,7 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   languages, or one that does not finish, records nothing.
 - An agent or skill the project itself owns is no longer labelled `bundled` in the launcher's Agents and Skills tabs
   and no longer draws "bundled skill … has no `model:` … re-propagate the bundle". Only a file the bundle shipped
-  (listed in `.vco-manifest.json`) is `bundled` and warned about; the project's own files are labelled `project`.
+  (listed in `.vco-manifest.json`) is `bundled` and warned about; the project's own files are labelled `project`,
+  and their row still disappears once the file is deleted.
 
 ### Changed
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
