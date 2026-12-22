@@ -1490,6 +1490,9 @@ fn the_python_paths_command_answers_the_shape_parsed_here() {
     // a fallback: on a fresh Windows 11 that is the Microsoft Store alias
     // stub, which prints its own message and fails the test.
     let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
+        // [vct-print-contract] this test's own output, read by the person who
+        // runs `cargo test -- --nocapture`: the skip must say so there is no
+        // interpreter to ask, never pass as if the shape had been checked.
         println!(
             "SKIP: the_python_paths_command_answers_the_shape_parsed_here — no VCO interpreter \
              resolves in this environment (no VCT_VENV, no install root venv); \
