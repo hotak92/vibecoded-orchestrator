@@ -18338,53 +18338,6 @@ def _hub_pid_from_lockfile() -> Optional[int]:
     return pid if pid > 0 else None
 
 
-def _force_kill_pid(pid: int) -> bool:
-    """Force-terminate ``pid`` cross-OS. Returns True if the process is
-    gone afterwards (or was already gone), False if it survived.
-
-    POSIX: SIGKILL. Windows: OpenProcess(PROCESS_TERMINATE) +
-    TerminateProcess. Both treat "already gone" as success. Best-effort:
-    any FFI/permission error that leaves the process alive returns False
-    so the caller can soft-fail rather than proceed with a live hub.
-    """
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            PROCESS_TERMINATE = 0x0001
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
-            if not handle:
-                # NULL handle: likely already gone (or access denied).
-                return not _pid_is_alive_for_deferral(pid)
-            try:
-                ok = kernel32.TerminateProcess(handle, 1)
-                if not ok:
-                    return not _pid_is_alive_for_deferral(pid)
-            finally:
-                kernel32.CloseHandle(handle)
-        except Exception:  # noqa: BLE001 — soft-fail
-            return not _pid_is_alive_for_deferral(pid)
-    else:
-        # signal.SIGKILL only exists on POSIX; import locally so a
-        # Windows interpreter (which takes the branch above) never
-        # touches the missing attribute.
-        import signal as _signal
-        try:
-            os.kill(pid, _signal.SIGKILL)
-        except ProcessLookupError:
-            return True  # already gone — success
-        except OSError:
-            return not _pid_is_alive_for_deferral(pid)
-    # Brief grace window for the kernel to reap.
-    deadline = time.time() + 2.0
-    while time.time() < deadline:
-        if not _pid_is_alive_for_deferral(pid):
-            return True
-        time.sleep(0.05)
-    return not _pid_is_alive_for_deferral(pid)
-
-
 def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     """Stop any vct-hub recorded in ``hub.pid`` (the install.py mirror of the
     GUI's ``ensure_hub_stopped_for_update``, ``installer.rs``, which stops it
@@ -18393,11 +18346,12 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     OLD hub must not keep reading) and again at step 8a' (finds none unless
     something started one), so 8c's ``--start-if-not-running`` brings up the
     fresh binary instead of no-oping on a stale one (hub-staleness home #2).
-    No lockfile / dead PID → clean a stale file; live PID → polite ``<binary>
-    --stop`` (lockfile-driven), poll 10 s, then SIGKILL / TerminateProcess;
-    clean the lockfile. True when a running hub was stopped. Soft-fail.
+    No lockfile / dead PID / a live PID that is not vct-hub (its executable,
+    ``vco_lib.hub_process``) → clean a stale file; live hub → polite ``<binary>
+    --stop`` (lockfile-driven, graceful on every OS), poll 10 s, then SIGKILL /
+    TerminateProcess; clean the lockfile. True when a running hub was stopped. Soft-fail.
     """
-    from vco_lib import native_lifecycle_timing as _native_timing
+    from vco_lib import hub_process as _hub_process, native_lifecycle_timing as _native_timing
     pid_file = _paths.vct_root_dir() / "hub.pid"
 
     pid = _hub_pid_from_lockfile()
@@ -18417,10 +18371,15 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         # not believe a hub is already running.
         print(f"  vct-hub lockfile claims pid {pid} but it is dead; "
               "removing stale lockfile.")
-        try:
-            pid_file.unlink()
-        except OSError:
-            pass
+        _hub_process.remove_lockfile_naming(pid_file, pid)
+        return False
+
+    verdict, exe = _hub_process.hub_identity(pid)
+    if verdict == _hub_process.NOT_HUB:
+        # The hub died without releasing its lockfile and its pid was reused.
+        print(f"  vct-hub lockfile claims pid {pid} but that is {exe}, not "
+              "vct-hub; leaving it alone and removing the stale lockfile.")
+        _hub_process.remove_lockfile_naming(pid_file, pid)
         return False
 
     print(f"  vct-hub running (pid {pid}); stopping it before binary "
@@ -18429,7 +18388,7 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     # Polite stop first, via the resolved binary. Lockfile-driven: the binary
     # signals whatever PID owns hub.pid, so the freshly-deployed binary stops
     # the old process. Soft-fail to the signal path on any error. Bounded by
-    # the hub's own stop wait (Unix: an in-flight native action first; Windows: at once).
+    # the hub's own stop wait (an in-flight native action first, on every OS).
     if binary is not None and binary.is_file():
         try:
             subprocess.run(
@@ -18446,17 +18405,13 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
         print("  vct-hub binary unavailable for polite --stop; will "
               "signal the pid directly.")
 
-    # Poll up to 10 s for the pid to die: `--stop` already waited out its own
-    # bound (Unix) or terminated the hub (Windows); this covers a hub that outlived it.
+    # Poll up to 10 s for the pid to die: `--stop` already waited out its own bound (on
+    # Windows it also terminated a hub that outlived it); this covers a hub that outlived both.
     deadline = time.time() + 10.0
     while time.time() < deadline:
         if not _pid_is_alive_for_deferral(pid):
-            try:
-                if pid_file.is_file():
-                    pid_file.unlink()
-            except OSError:
-                pass
-            print(f"  vct-hub pid {pid} stopped gracefully.")
+            _hub_process.remove_lockfile_naming(pid_file, pid)
+            print(f"  vct-hub pid {pid} stopped.")
             return True
         time.sleep(0.1)
 
@@ -18466,14 +18421,17 @@ def _stop_running_vct_hub_for_update(binary: Optional[Path]) -> bool:
     # let the idempotent start no-op (no worse than pre-fix behaviour).
     print(f"  vct-hub pid {pid} did not exit within 10 s; escalating to "
           "force-kill.")
-    if _force_kill_pid(pid):
-        try:
-            if pid_file.is_file():
-                pid_file.unlink()
-        except OSError:
-            pass
-        print(f"  vct-hub pid {pid} force-stopped.")
+    outcome = _hub_process.force_kill_hub(pid, alive=_pid_is_alive_for_deferral)
+    if outcome in (_hub_process.KILLED, _hub_process.NOT_HUB):
+        # NOT_HUB: the hub exited and its pid was reused; that process is left alone.
+        _hub_process.remove_lockfile_naming(pid_file, pid)
+        print(f"  vct-hub pid {pid} "
+              + ("force-stopped." if outcome == _hub_process.KILLED else "is gone."))
         return True
+    if outcome == _hub_process.UNREADABLE:
+        print(f"  WARNING: cannot read which program pid {pid} is, so it was not "
+              f"killed. If it is not vct-hub, delete {pid_file} and re-run.")
+        return False
 
     print(f"  WARNING: vct-hub pid {pid} survived force-kill; the new "
           "binary may not take over until the old hub exits. Restart the "
@@ -18615,8 +18573,10 @@ def _deploy_and_start_vct_hub(
         )
 
     # 8c. Idempotent start. `--start-if-not-running` exits 0 when the
-    # hub is already up; it spawns a detached child and returns
-    # quickly (~100 ms), so a short subprocess timeout is fine here.
+    # hub is already up, and spawns a detached child in ~100 ms otherwise —
+    # but a STALE running hub is stopped first, by the `--stop` path and with
+    # its whole wait: a shorter bound would kill the starter after the old hub
+    # took the request, leaving no hub at all.
     print(
         "[8/10] Starting vct-hub (--start-if-not-running) ... ",
         end="", flush=True,
@@ -18633,7 +18593,8 @@ def _deploy_and_start_vct_hub(
     # there is nothing for the daemon to inherit. The /health poll below
     # (8c') remains the real success signal; the error-log path already
     # guards with `(proc.stdout or "")`, so None is safe there.
-    run_kwargs: dict = {"timeout": 15, "text": True}
+    from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
+    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, "text": True}
     if os.name == "nt":
         run_kwargs.update(
             stdin=subprocess.DEVNULL,

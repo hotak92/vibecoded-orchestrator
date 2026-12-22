@@ -1132,7 +1132,8 @@ def test_python_mirrors_match_the_rust_lifecycle_timeouts():
     timeout covers the worst Restart (three tree stops, three probes, two
     spawn allowances, two preset writes, two `launch paths` runs, two
     deferral payloads, the runner's overhead around those six runs and the
-    margin); the hub-stop wait adds one tree stop and one more margin."""
+    margin); the hub-stop wait adds one tree stop and one more margin; the
+    CLI's whole bound adds the shutdown request and the final confirmation."""
     from vco_lib import project_config
 
     rust = (
@@ -1175,10 +1176,21 @@ def test_python_mirrors_match_the_rust_lifecycle_timeouts():
     assert project_config.HUB_STOP_TIMEOUT_S == leaf.HUB_STOP_TIMEOUT_S
     assert project_config.HUB_STOP_CLI_TIMEOUT_S == leaf.HUB_STOP_CLI_TIMEOUT_S
     assert project_config.HUB_STOP_TIMEOUT_S > project_config.NATIVE_ACTION_CLIENT_TIMEOUT_S
-    # The subprocess bound on a `vct-hub --stop` run: the hub's whole wait,
-    # rounded up, plus the spawn/lockfile-read slack — never below it.
-    assert project_config.HUB_STOP_CLI_TIMEOUT_S == math.ceil(project_config.HUB_STOP_TIMEOUT_S) + 5
-    assert project_config.HUB_STOP_CLI_TIMEOUT_S > project_config.HUB_STOP_TIMEOUT_S
+    # v0.2.112 (fix wave C): the shutdown request `vct-hub --stop` sends on
+    # Windows (connect + the answer, each at the health-probe bound), and
+    # the CLI's whole bound — request + hub-stop wait + the confirmation
+    # after a last-resort termination of a hub that outlived that wait.
+    assert ms["SHUTDOWN_REQUEST_MS"] == 2 * ms["HEALTH_PROBE_MS"]
+    assert (
+        ms["HUB_STOP_CLI_BOUND_MS"]
+        == ms["SHUTDOWN_REQUEST_MS"] + ms["HUB_STOP_TIMEOUT_MS"] + ms["STOP_CONFIRM_MS"]
+    )
+    assert leaf.SHUTDOWN_REQUEST_S == ms["SHUTDOWN_REQUEST_MS"] / 1000
+    assert leaf.HUB_STOP_CLI_BOUND_S == ms["HUB_STOP_CLI_BOUND_MS"] / 1000
+    # The subprocess bound on a `vct-hub --stop` run: the CLI's whole bound,
+    # rounded up, plus the spawn and file-read slack — never below it.
+    assert project_config.HUB_STOP_CLI_TIMEOUT_S == math.ceil(leaf.HUB_STOP_CLI_BOUND_S) + 5
+    assert project_config.HUB_STOP_CLI_TIMEOUT_S > leaf.HUB_STOP_CLI_BOUND_S > leaf.HUB_STOP_TIMEOUT_S
 
 
 def test_a_failed_native_descriptor_write_defers_and_still_propagates(tmp_path, monkeypatch):

@@ -36,9 +36,11 @@ Two processes, two identification rules, neither a bare name match:
   reported, never acted on.
 * **the native local model server** (Windows / macOS: ``llama-server`` run by
   vct-hub as its child, v0.2.111) — the hub stops the child it holds when it
-  shuts down, so stopping vct-hub (above) stops it on a graceful stop. A
-  server left behind (the hub was ended hard — ``vct-hub --stop`` on Windows
-  is ``TerminateProcess`` — or crashed) would keep VCO's runtime root open,
+  shuts down, so stopping vct-hub (above) stops it: ``vct-hub --stop`` asks
+  the hub to shut down on every OS (SIGTERM on Unix; the hub's shutdown
+  request on Windows, v0.2.112). A server left behind (the hub was ended
+  hard — it crashed, or outlived the stop's own wait and was terminated)
+  would keep VCO's runtime root open,
   so after the hub step every process whose executable lies INSIDE that root
   (:func:`vco_lib.local_model_server.launch.runtime_root`, the tree only VCO
   writes) is stopped, re-checked for the same executable first. A process
@@ -108,9 +110,10 @@ def _hub_stop_cli_timeout_s() -> int:
     """Subprocess bound for one ``vct-hub --stop``.
 
     The hub's ``--stop`` waits up to ``HUB_STOP_TIMEOUT`` before it answers
-    (on Unix an in-flight native local model server action may still hold
-    its supervisor, then the final child stop; on Windows it terminates the
-    hub at once), so the caller must wait at least that long: a literal cut
+    (an in-flight native local model server action may still hold the hub's
+    supervisor, then the final child stop — on every OS), plus the shutdown
+    request it sends on Windows and the confirmation after a last-resort
+    termination, so the caller must wait at least that long: a literal cut
     it at 30 s, reported a WARN and fell to the idle wait while the hub was
     still legitimately stopping.
     """

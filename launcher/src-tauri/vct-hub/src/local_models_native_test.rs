@@ -559,6 +559,106 @@ fn user_actions_stop_start_and_restart_only_the_held_child() {
     assert!(wait_until(10, || healthy(f.port)));
 }
 
+/// v0.2.112 (fix wave C): once the hub's shutdown trigger is set, an
+/// explicit Start or Restart is refused through the route's own gate
+/// (`run_user_action`) and the held child is left exactly as it is — the
+/// refusal neither stops nor starts anything. A Stop is still served, and
+/// the shutdown sequence (`close`) still stops the held child.
+#[cfg(unix)]
+#[test]
+fn after_the_shutdown_trigger_no_native_action_starts_and_close_stops_the_child() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let first = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+
+    // Before the trigger the same gate lets a Restart through.
+    assert!(run_user_action(&mut s, &mut f.host, "restart", &|| false).is_ok());
+    let held = s.held_pid().expect("a child is held after the restart");
+    assert_ne!(held, first);
+    assert!(wait_until(10, || healthy(f.port)));
+
+    let shutting_down = || true;
+    for action in ["start", "restart"] {
+        assert_eq!(
+            run_user_action(&mut s, &mut f.host, action, &shutting_down),
+            Err(ServiceActionError::ShuttingDown),
+            "{action} is refused once the trigger is set"
+        );
+    }
+    assert_eq!(s.held_pid(), Some(held), "the refusal touched nothing");
+    assert!(pid_is_alive(held));
+    assert_eq!(f.host.preset_writes, 2, "nothing was written for a new start");
+
+    // A Stop starts nothing: still served.
+    let stopped = run_user_action(&mut s, &mut f.host, "stop", &shutting_down)
+        .expect("a Stop is still served while shutting down");
+    assert!(!stopped.running);
+    assert!(wait_until(10, || refused(f.port)));
+
+    // The shutdown sequence: a child the hub holds is stopped by `close`.
+    let started = run_user_action(&mut s, &mut f.host, "start", &|| false).expect("start again");
+    let held = started.pid.expect("a child is held again");
+    assert!(wait_until(10, || healthy(f.port)));
+    assert_eq!(s.close(), Some(held), "shutdown stops the held child");
+    assert!(wait_until(10, || refused(f.port)));
+    assert!(!pid_is_alive(held));
+    assert_eq!(s.tick(&mut f.host), Tick::Closed, "nothing starts any more");
+    assert_eq!(
+        run_user_action(&mut s, &mut f.host, "start", &|| false).unwrap_err(),
+        ServiceActionError::Failed("the native local model server supervisor is shut down".into())
+    );
+}
+
+/// The supervisor loop reads the shutdown gate under the supervisor lock: a
+/// tick queued behind an in-flight action when the trigger is set starts
+/// nothing once it gets the lock.
+#[test]
+fn a_tick_queued_behind_an_action_starts_nothing_after_the_shutdown_trigger() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let supervisor = Mutex::new(NativeSupervisor::default());
+    let (triggered, gate_read) = (AtomicBool::new(false), AtomicBool::new(false));
+    let host = || FakeHost {
+        row: None,
+        paused: false,
+        auto_restart: true,
+        paths: NativePaths {
+            launch: PathBuf::new(),
+            runtime_root: PathBuf::new(),
+            pid_file: PathBuf::new(),
+            api_key: PathBuf::new(),
+        },
+        log: PathBuf::new(),
+        emits: vec![],
+        resolves: 0,
+        preset_writes: 0,
+        paths_resolutions: 0,
+        preset_error: None,
+        production_preset: None,
+    };
+    let gate = || {
+        gate_read.store(true, Ordering::SeqCst);
+        triggered.load(Ordering::SeqCst)
+    };
+    // The gate open: the tick runs.
+    assert_eq!(gated_tick(&supervisor, &mut host(), &gate), Tick::Inactive);
+    gate_read.store(false, Ordering::SeqCst);
+
+    std::thread::scope(|scope| {
+        let in_flight = supervisor.lock().unwrap();
+        let queued = scope.spawn(|| gated_tick(&supervisor, &mut host(), &gate));
+        std::thread::sleep(Duration::from_millis(300));
+        let read_early = gate_read.load(Ordering::SeqCst);
+        triggered.store(true, Ordering::SeqCst);
+        drop(in_flight);
+        assert_eq!(queued.join().unwrap(), Tick::Closed);
+        assert!(!read_early, "the gate was read before the lock was held");
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn user_stop_and_start_leave_a_foreign_listener_alone() {

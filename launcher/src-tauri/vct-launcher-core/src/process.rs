@@ -542,6 +542,67 @@ pub fn terminate_verified(pid: u32, start_token: &str, grace: std::time::Duratio
     gone() || !same()
 }
 
+/// A process held open by ONE handle (Windows).
+///
+/// While the handle is open the pid cannot be given to another process, so
+/// an identity read after [`PinnedProcess::open`], the wait and the
+/// termination are all about the same process. `pid_is_alive` re-opens the
+/// pid by number and cannot promise that.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct PinnedProcess {
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+impl PinnedProcess {
+    /// Open `pid` for the wait, the identity query and the termination.
+    pub fn open(pid: u32) -> std::io::Result<Self> {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+        // SAFETY: a thin FFI call; a non-null handle is owned from here on.
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self {
+                handle: std::os::windows::io::OwnedHandle::from_raw_handle(handle),
+            })
+        }
+    }
+
+    /// Has the process exited?
+    pub fn has_exited(&self) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is open for as long as `self`.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    /// `TerminateProcess`. A process that has exited meanwhile is a success.
+    pub fn terminate(&self, exit_code: u32) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        // SAFETY: the handle is open for as long as `self`.
+        if unsafe { TerminateProcess(self.handle.as_raw_handle(), exit_code) } != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if self.has_exited() {
+            return Ok(());
+        }
+        Err(e)
+    }
+}
+
 /// Why [`output_bounded`] produced no [`std::process::Output`].
 #[derive(Debug)]
 pub enum BoundedError {

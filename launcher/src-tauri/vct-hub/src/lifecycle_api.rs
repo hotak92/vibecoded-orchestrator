@@ -317,10 +317,14 @@ where
     R: FnOnce(
             LauncherDbHandle,
             &'static str,
-        ) -> Result<super::local_models_native::UserActionOutcome, String>
+        ) -> Result<
+            super::local_models_native::UserActionOutcome,
+            super::local_models_native::ServiceActionError,
+        >
         + Send
         + 'static,
 {
+    use super::local_models_native::ServiceActionError as NativeActionError;
     use vct_launcher_core::services::service_endpoints::{machine_row, CoreService};
 
     let native = CoreService::from_input(&name) == Some(CoreService::LocalModels)
@@ -340,7 +344,20 @@ where
     let result = tokio::task::spawn_blocking(move || run(h, action)).await;
     match result {
         Ok(Ok(outcome)) => Json(outcome).into_response(),
-        Ok(Err(why)) => error_response(
+        // v0.2.112 (fix wave C): the hub's shutdown trigger is set, so no
+        // Start or Restart begins any more. 503, like an absent supervisor:
+        // the service is going away, the request itself is fine.
+        Ok(Err(NativeActionError::ShuttingDown)) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "hub_shutting_down",
+            "the hub is shutting down; no native local model server action is started any more",
+        ),
+        Ok(Err(NativeActionError::NotSupervised)) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_supervisor_unavailable",
+            "the native local model server supervisor is not running in this hub",
+        ),
+        Ok(Err(NativeActionError::Failed(why))) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "native_lifecycle_failed",
             why,
@@ -910,6 +927,101 @@ mod tests {
             body,
             serde_json::json!({"action": "stop", "running": false, "pid": null})
         );
+    }
+
+    /// An inert native host for the route's gate test: the row says "native,
+    /// managed" (so the route takes the native path), and nothing it can be
+    /// asked to do reaches the machine — no paths, no preset, no pause
+    /// marker, no deferral record. The production host (`HubHost`) must not
+    /// be used here: a gate regression would let a Start reach it, and it
+    /// runs the real deferral writer against the checkout the test binary
+    /// was built from.
+    struct InertNativeHost(Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow>);
+
+    impl super::super::local_models_native::NativeHost for InertNativeHost {
+        fn row(&self) -> Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow> {
+            self.0.clone()
+        }
+        fn auto_restart_enabled(&self) -> bool {
+            false
+        }
+        fn paused(&self) -> bool {
+            false
+        }
+        fn set_paused(&mut self, _paused: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn paths(&mut self) -> Result<super::super::local_models_native::NativePaths, String> {
+            Err("inert test host: no launch paths".into())
+        }
+        fn write_preset(&mut self) -> Result<(), String> {
+            Err("inert test host: no preset".into())
+        }
+        fn log_path(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+        fn emit_unsupervised(&mut self, _detected: &str) -> Result<(), String> {
+            Err("inert test host: no deferral writer".into())
+        }
+        fn resolve_unsupervised(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// v0.2.112 (fix wave C): once the hub's shutdown trigger is set, the
+    /// route starts no native local model server action. The REAL chain —
+    /// route → [`super::super::local_models_native::run_user_action`] with
+    /// the gate answering "shutting down" → status — over the table of
+    /// actions: Start and Restart answer 503 `hub_shutting_down`; a Stop
+    /// starts nothing and is still served.
+    #[tokio::test]
+    async fn native_start_and_restart_answer_503_once_the_hub_is_shutting_down() {
+        use super::super::local_models_native::{run_user_action, NativeSupervisor};
+        let _state = VctStateDirGuard::new();
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        let (_base, h) = spawn_lifecycle_api_hub().await;
+        let mut row =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
+        row.backend = EndpointBackend::Native;
+        h.0.service_endpoint_seed_for_tests(&row).unwrap();
+
+        for (action, status, code) in [
+            ("start", 503, "hub_shutting_down"),
+            ("restart", 503, "hub_shutting_down"),
+            ("stop", 200, ""),
+        ] {
+            let host_row = row.clone();
+            let resp = native_service_action_with(
+                h.clone(),
+                "local_models".into(),
+                action,
+                || true,
+                move |_h, action| {
+                    let mut supervisor =
+                        NativeSupervisor::with_backoff(std::time::Duration::from_secs(1));
+                    let mut host = InertNativeHost(Some(host_row));
+                    run_user_action(&mut supervisor, &mut host, action, &|| true)
+                },
+            )
+            .await;
+            assert_eq!(resp.status(), status, "action {action:?}");
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if code.is_empty() {
+                assert_eq!(body["action"], action, "a Stop is still served");
+                assert_eq!(body["running"], false);
+            } else {
+                assert_eq!(
+                    body.pointer("/error/code").and_then(|v| v.as_str()),
+                    Some(code),
+                    "action {action:?}"
+                );
+            }
+        }
     }
 
     /// SE-4 red-proof (4): the skeleton's ports and health URLs are the

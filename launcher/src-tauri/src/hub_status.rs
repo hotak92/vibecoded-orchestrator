@@ -3,7 +3,7 @@
 //! v0.2.21 Step 13. Two surfaces:
 //!   * `probe()` — read `<vct_root_dir>/hub.pid` and report Running /
 //!     Stale / NotRunning. No HTTP call (uses the same lockfile +
-//!     pid_is_alive primitives the hub itself uses); cheap enough to
+//!     `pid_is_hub` rule the hub itself uses); cheap enough to
 //!     run on a 5-second tray poller.
 //!   * `stop()` — spawn `vct-hub --stop` synchronously and return the
 //!     outcome. Mirrors the discovery chain from `hub_launcher::
@@ -13,17 +13,18 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use vct_launcher_core::process::pid_is_alive;
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::services::hub_identity::pid_is_hub;
 
 const HUB_PID_FILE: &str = "hub.pid";
 
 /// Result of probing the hub's liveness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HubStatus {
-    /// Lockfile present, owner PID is alive.
+    /// Lockfile present, its PID is a running hub.
     Running { pid: u32 },
-    /// Lockfile present, owner PID is dead (crash recovery state).
+    /// Lockfile present, its PID is dead or another program's (after a
+    /// crash or a reboot).
     Stale { pid: u32 },
     /// No lockfile.
     NotRunning,
@@ -41,6 +42,10 @@ fn hub_pid_path() -> PathBuf {
 /// Probe the hub's state. Always returns a value — never fails. A
 /// missing lockfile is a regular `NotRunning` (not an error).
 pub fn probe() -> HubStatus {
+    probe_with(pid_is_hub)
+}
+
+fn probe_with(is_hub: impl Fn(u32) -> bool) -> HubStatus {
     let Ok(raw) = std::fs::read_to_string(hub_pid_path()) else {
         return HubStatus::NotRunning;
     };
@@ -52,7 +57,7 @@ pub fn probe() -> HubStatus {
         // hub's own acquire() path will overwrite next start.
         return HubStatus::NotRunning;
     };
-    if pid_is_alive(pid) {
+    if is_hub(pid) {
         HubStatus::Running { pid }
     } else {
         HubStatus::Stale { pid }
@@ -93,10 +98,10 @@ pub enum StopOutcome {
 /// uses to START the hub. Synchronous — the Tauri command that wraps
 /// this MUST be invoked from a blocking task so it doesn't stall the
 /// async runtime. `--stop` itself blocks up to
-/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` (minutes: on Unix an
-/// in-flight native local model server action, then the hub's final child
-/// stop; on Windows the hub is terminated at once and it only waits for the
-/// process to be gone), so callers should plan for that.
+/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` (minutes: an in-flight
+/// native local model server action, then the hub's final child stop — on
+/// every OS, since v0.2.112 the Windows CLI sends the hub's shutdown
+/// request instead of terminating it), so callers should plan for that.
 pub fn stop() -> StopOutcome {
     let Some(bin) = crate::hub_launcher::find_hub_binary() else {
         return StopOutcome::BinaryNotFound;
@@ -254,11 +259,13 @@ mod tests {
     }
 
     #[test]
-    fn probe_returns_running_when_own_pid_in_pidfile() {
+    fn probe_tells_a_running_hub_from_a_reused_pid() {
         with_state_dir(|root| {
             let me = std::process::id();
             std::fs::write(root.join(HUB_PID_FILE), format!("{}\n", me)).unwrap();
-            assert_eq!(probe(), HubStatus::Running { pid: me });
+            assert_eq!(probe_with(|_| true), HubStatus::Running { pid: me });
+            // This test binary is alive and is not the hub.
+            assert_eq!(probe(), HubStatus::Stale { pid: me });
         });
     }
 

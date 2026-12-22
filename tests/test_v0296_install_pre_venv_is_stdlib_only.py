@@ -143,7 +143,8 @@ EVICT_FOR_FRESH_IMPORT = (
 )
 #: The stdlib-only leaves install.py reads in-process: each must import on a
 #: fresh clone, or what it holds moves out of reach of the install again.
-INSTALL_STDIB_LEAVES = ("vco_lib.embedding_selection", "vco_lib.native_lifecycle_timing")
+INSTALL_STDIB_LEAVES = ("vco_lib.embedding_selection", "vco_lib.native_lifecycle_timing",
+                        "vco_lib.hub_process")
 
 
 def test_the_blocker_actually_blocks():
@@ -206,8 +207,11 @@ def test_the_lifecycle_timeout_leaf_is_importable_on_a_fresh_clone():
 
     # And the leaf really is stdlib-only: nothing in the venv's package set is
     # reachable from it.
-    reached = third_party_reachable_from("native_lifecycle_timing")
-    assert not {p for p in reached if p in POST_VENV_PACKAGES}, reached
+    # `hub_process` reads the process table through `uninstall_quiesce`, also
+    # on a fresh clone.
+    for module in ("native_lifecycle_timing", "hub_process"):
+        reached = third_party_reachable_from(module)
+        assert not {p for p in reached if p in POST_VENV_PACKAGES}, reached
 
 
 def test_the_parent_package_attribute_is_restored_too():

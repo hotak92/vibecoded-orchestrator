@@ -6,8 +6,10 @@
 //!   1. Claim the lockfile (refuse to start if another live hub holds it).
 //!   2. Start the HTTP server (server::start_hub_server — already
 //!      ported in Step 4).
-//!   3. Park the main task on SIGTERM/SIGINT (Unix) or Ctrl-C (Windows).
-//!   4. On shutdown signal, release the lockfile + exit 0.
+//!   3. Park the main task until the shutdown trigger is set — by
+//!      SIGTERM/SIGINT (Unix) or Ctrl-C (Windows), or by an authenticated
+//!      `POST /api/v1/internal/shutdown` (`vct_hub::shutdown`).
+//!   4. Then run the one graceful shutdown sequence: exit 0.
 //!
 //! Subcommand paths delegate to `vct_hub::lifecycle::*` and translate
 //! their `LifecycleResult` into a process exit code.
@@ -150,9 +152,27 @@ async fn run_foreground() {
     };
     tracing::info!(port, "[vct-hub] listening on http://127.0.0.1:{}", port);
 
-    // Park until SIGTERM / SIGINT (Unix) or Ctrl-C (Windows).
-    wait_for_shutdown_signal().await;
+    // Park until SIGTERM / SIGINT (Unix), Ctrl-C (Windows), or the
+    // authenticated shutdown route. Both set the SAME trigger; the signal
+    // path sets it here, the route's handler sets it itself. The sequence
+    // below then runs once, for either caller.
+    tokio::select! {
+        _ = wait_for_shutdown_signal() => {}
+        _ = vct_hub::shutdown::trigger().wait() => {
+            tracing::info!("[vct-hub] shutdown requested via /api/v1/internal/shutdown");
+        }
+    }
+    vct_hub::shutdown::trigger().request();
+    vct_hub::shutdown::trigger().wait().await;
 
+    graceful_shutdown().await;
+}
+
+/// The one graceful shutdown sequence, for every way the trigger is set:
+/// an in-flight native local model server action finishes within its own
+/// budget (`shutdown` waits for the supervisor), the hub's child is
+/// stopped, the keychain closes, the lockfile is released, exit 0.
+async fn graceful_shutdown() {
     tracing::info!("[vct-hub] shutting down");
     // v0.2.111 PN-5: stop the native local model server this hub holds
     // BEFORE the lockfile goes — uninstall's quiesce (`vct-hub --stop`) relies

@@ -94,5 +94,12 @@ pub mod retrieval_tuning_io;
 pub mod rl_events_api;
 pub mod secrets_api;
 pub mod server;
+// v0.2.112 (fix wave C): the hub's ONE in-process shutdown trigger — set by
+// the signal path and by `POST /api/v1/internal/shutdown`, awaited by the
+// binary's `main.rs` before the one graceful shutdown sequence.
+pub mod shutdown;
+// v0.2.112 (fix wave C): `vct-hub --stop` — the shutdown request `--stop`
+// sends on Windows and the stop decision both OSes run (`lifecycle::stop`).
+pub(crate) mod stop_request;
 pub mod weaviate_probe;
 pub mod weaviate_schema_probe;
