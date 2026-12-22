@@ -278,9 +278,10 @@ class RoundTripThroughTheRealReaderTests(unittest.TestCase):
             # + the qwen4-max-preview row (v0.2.108; the production
             # qwen4-max since v0.2.110) + the glm-5.4 row (v0.2.110)
             # + the deepseek-v4.1-flash-1214 row (2026-12-19)
+            # + the Claude Opus 5.6 and Sonnet 5.6 rows (v0.2.112)
             # — the id sets are pinned in
             # tests/test_model_router_context_table.py.
-            self.assertEqual(len(table.rows), 29)
+            self.assertEqual(len(table.rows), 31)
 
     def test_the_one_m_decisions_survive_the_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
