@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{command, AppHandle, Emitter, State};
 use tokio::process::Command;
 
+use crate::commands::module_start_progress::{self, StartEvent, StartReporter, StartStep};
 use crate::db::models::{ModuleStatus, ProjectRow};
 use crate::db::Db;
 use crate::manifest::{InstallMethod, ModuleManifest, PlaceholderCtx};
@@ -317,6 +318,21 @@ pub async fn start_container_for_module(
     start_container_for_module_with_gpu_mode(manifest, ctx, project, rl_port, gpu_mode, db).await
 }
 
+/// [`start_container_for_module`] that tells `report` where the start is
+/// (see `module_start_progress`).
+async fn start_container_for_module_reporting(
+    manifest: &ModuleManifest,
+    ctx: &PlaceholderCtx,
+    project: &ProjectRow,
+    rl_port: u16,
+    db: &Db,
+    report: StartReporter<'_>,
+) -> Result<String, String> {
+    let gpu_mode = read_persisted_gpu_mode();
+    start_container_with_gpu_mode_reporting(manifest, ctx, project, rl_port, gpu_mode, db, report)
+        .await
+}
+
 /// v0.2.47: explicit-GpuMode form of `start_container_for_module`.
 /// Callers that already know the host's GpuMode (the launcher's
 /// `start_container_after_install` reads it from the persisted
@@ -342,6 +358,30 @@ pub async fn start_container_for_module_with_gpu_mode(
     // and `runtime.env_from_secrets` values
     // (`container_runtime::spawn_args_for_project`).
     db: &Db,
+) -> Result<String, String> {
+    start_container_with_gpu_mode_reporting(
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        gpu_mode,
+        db,
+        &module_start_progress::silent,
+    )
+    .await
+}
+
+/// [`start_container_for_module_with_gpu_mode`] with a listener: the ONE
+/// body of a per-project start; the public form runs it with nobody
+/// listening.
+async fn start_container_with_gpu_mode_reporting(
+    manifest: &ModuleManifest,
+    ctx: &PlaceholderCtx,
+    project: &ProjectRow,
+    rl_port: u16,
+    gpu_mode: Option<crate::commands::gpu_policy::GpuMode>,
+    db: &Db,
+    report: StartReporter<'_>,
 ) -> Result<String, String> {
     let podman = detect_container_runtime().await?;
     // v0.2.106: a container_build module's image is local-only — rebuild it
@@ -384,6 +424,7 @@ pub async fn start_container_for_module_with_gpu_mode(
         rl_port,
         prepared,
         &SystemContainerCli,
+        report,
     )
     .await
 }
@@ -566,6 +607,7 @@ async fn launch_prepared_start(
     rl_port: u16,
     prepared: PreparedStart,
     cli: &dyn ContainerCli,
+    report: StartReporter<'_>,
 ) -> Result<String, String> {
     let PreparedStart {
         podman,
@@ -611,6 +653,8 @@ async fn launch_prepared_start(
     // mkdir -p every volume host path so podman doesn't fail on bind
     // mounts of nonexistent directories.
     ensure_volume_host_dirs(manifest, ctx, rl_port, &project.slug).await;
+
+    report(StartEvent::Step(StartStep::Container));
 
     // v0.2.54 (P0-4): `spawn` (built above) threads the detected engine +
     // gpu_mode so variant-declaring manifests get the right GPU flags.
@@ -705,9 +749,22 @@ pub async fn start_container_after_install(
     project: &ProjectRow,
     db: &Db,
 ) -> Result<String, String> {
+    start_container_after_install_reporting(manifest, project, db, &module_start_progress::silent)
+        .await
+}
+
+/// [`start_container_after_install`] that tells `report` where the start
+/// is — the form the install flow and the tile's Start button use.
+pub(crate) async fn start_container_after_install_reporting(
+    manifest: &ModuleManifest,
+    project: &ProjectRow,
+    db: &Db,
+    report: StartReporter<'_>,
+) -> Result<String, String> {
     let rl_port = ensure_project_rl_port(db, project)?;
     let ctx = PlaceholderCtx::new(&manifest.id);
-    let container_name = start_container_for_module(manifest, &ctx, project, rl_port, db).await?;
+    let container_name =
+        start_container_for_module_reporting(manifest, &ctx, project, rl_port, db, report).await?;
     db.set_module_container_name(&project.id, &manifest.id, &container_name)?;
     // The RL container re-reads `rl_use_global` /
     // `rl_online_training_disabled` / `rl_global_training_source_flag` from
@@ -857,7 +914,10 @@ pub(crate) fn widen_restart_action(
 /// state a hub-consuming module needs, restarting it when it predates
 /// the widen. Soft-fail throughout — the caller's ensure_hub_running +
 /// the hub-side reachability probe surface any residual problem loudly.
-fn ensure_hub_bind_widened_for_module(module_id: &str) {
+///
+/// `on_restart` is called right before a running hub is stopped (the one
+/// arm that takes time), so a watched start can say "Restarting vct-hub".
+fn ensure_hub_bind_widened_for_module(module_id: &str, on_restart: &dyn Fn()) {
     let env_value = std::env::var("VCT_HUB_BIND_ALL").ok();
     let hub_alive = matches!(
         crate::hub_status::probe(),
@@ -903,6 +963,7 @@ fn ensure_hub_bind_widened_for_module(module_id: &str) {
                  after the last hub-consuming module is uninstalled.",
                 module_id
             );
+            on_restart();
             match crate::hub_status::stop() {
                 crate::hub_status::StopOutcome::Stopped
                 | crate::hub_status::StopOutcome::AlreadyStopped => {}
@@ -924,6 +985,23 @@ pub async fn start_global_container_for_module(
     manifest: &ModuleManifest,
     module_id: &str,
     db: &Db,
+) -> Result<String, String> {
+    start_global_container_for_module_reporting(
+        manifest,
+        module_id,
+        db,
+        &module_start_progress::silent,
+    )
+    .await
+}
+
+/// [`start_global_container_for_module`] with a listener: the ONE body of
+/// a global start; the public form runs it with nobody listening.
+async fn start_global_container_for_module_reporting(
+    manifest: &ModuleManifest,
+    module_id: &str,
+    db: &Db,
+    report: StartReporter<'_>,
 ) -> Result<String, String> {
     // Early-fail on a non-daemon runtime with the same message shape the
     // launcher used pre-v0.2.61. The hub gates on this too, but catching
@@ -949,7 +1027,10 @@ pub async fn start_global_container_for_module(
     // explicit user VCT_HUB_BIND_ALL env is left alone in BOTH
     // directions (opt-in needs nothing from us; opt-out gets a loud
     // warning, never an override).
-    ensure_hub_bind_widened_for_module(module_id);
+    report(StartEvent::Step(StartStep::Hub { restarting: false }));
+    ensure_hub_bind_widened_for_module(module_id, &|| {
+        report(StartEvent::Step(StartStep::Hub { restarting: true }))
+    });
 
     // (1) Ensure the hub is up. The hub is the sole spawn point for
     // global containers (it mints + injects VCT_MODULE_TOKEN); we never
@@ -980,6 +1061,7 @@ pub async fn start_global_container_for_module(
     // `/api/v1/health` liveness endpoint with a short backoff until the
     // hub answers (or we give up and fail loudly, same no-silent-skip
     // contract as above).
+    report(StartEvent::Step(StartStep::WaitForHub));
     if let Err(e) = wait_for_hub_ready().await {
         return Err(format!(
             "cannot start global container '{}': vct-hub was started but did not \
@@ -993,6 +1075,7 @@ pub async fn start_global_container_for_module(
     // container name, pre-pulls (with auth), force-removes any stale
     // same-named container, runs podman with the injected token, and
     // returns the resolved `container_name`.
+    report(StartEvent::Step(StartStep::Container));
     let container_name = hub_proxy_global_module_start(module_id)
         .await
         .map_err(|e| {
@@ -1016,6 +1099,16 @@ pub async fn start_global_container_after_install(
     db: &Db,
 ) -> Result<String, String> {
     start_global_container_for_module(manifest, &manifest.id, db).await
+}
+
+/// [`start_global_container_after_install`] that tells `report` where the
+/// start is — the form the install flow uses.
+pub(crate) async fn start_global_container_after_install_reporting(
+    manifest: &ModuleManifest,
+    db: &Db,
+    report: StartReporter<'_>,
+) -> Result<String, String> {
+    start_global_container_for_module_reporting(manifest, &manifest.id, db, report).await
 }
 
 /// v0.2.49 Stream A: one-shot auto-migration that converts per-project
@@ -1498,7 +1591,16 @@ async fn restart_container_with(
     )
     .await?;
     stop_container_with(cli, &prepared.podman, container_name).await;
-    launch_prepared_start(manifest, ctx, project, rl_port, prepared, cli).await
+    launch_prepared_start(
+        manifest,
+        ctx,
+        project,
+        rl_port,
+        prepared,
+        cli,
+        &module_start_progress::silent,
+    )
+    .await
 }
 
 /// Is a container with this name currently running? Returns Ok(false)
@@ -1612,8 +1714,13 @@ pub async fn restart_module_container(
 /// The Svelte tile renders a "Start" button when
 /// `status='installed' AND container_name=NULL AND runtime_type ∈
 /// {container, service}`. Clicking it invokes this command.
+///
+/// The start is a tracked activity and reports on
+/// `module://install-progress` (stage `starting`), so the tile can show
+/// where it is under the button while it says "Starting…".
 #[tauri::command]
 pub async fn start_module_container(
+    app: AppHandle,
     project_id: String,
     module_id: String,
     db: State<'_, Db>,
@@ -1625,8 +1732,17 @@ pub async fn start_module_container(
     let manifest = crate::commands::modules::find_manifest_for_resume(&db, &module_id)
         .ok_or_else(|| format!("manifest for {} not in catalog", module_id))?;
 
-    let container_name = start_container_after_install(&manifest, &project, &db).await?;
-    Ok(container_name)
+    // This command always runs the per-project start, with no weights
+    // download after it.
+    let plan = module_start_progress::StartPlan::new(false, false);
+    let activity_id =
+        module_start_progress::begin_activity(&project_id, &module_id, &manifest.name);
+    let report = |event: StartEvent| {
+        module_start_progress::report_start_event(&app, &project_id, &module_id, &plan, event)
+    };
+    let result = start_container_after_install_reporting(&manifest, &project, &db, &report).await;
+    vct_launcher_core::activity::finish(&activity_id, &result);
+    result
 }
 
 // ─── Hub proxy helpers (Step 24 commit b) ───────────────────────────────

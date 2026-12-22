@@ -203,6 +203,7 @@ pub mod modules;
 // `vct-hub::module_supervisor` and converts the Tauri commands into HTTP
 // proxies to the hub's lifecycle endpoints.
 pub mod module_service;
+pub mod module_start_progress;
 // V52-F (v0.2.52): per-module update GUI surface.
 // Adds `check_module_updates_available` + `update_module_to_latest` Tauri
 // commands + a 24h background poll that emits `vct-module-updates-available`.

@@ -78,6 +78,11 @@ pub enum InstallStage {
     /// built from the orchestrator checkout (the build downloads the
     /// variant's PyTorch wheel, so it is the slow phase of that install).
     Building,
+    /// The module is being started: the automatic start after an install,
+    /// or the tile's Start button (`commands::module_start_progress`).
+    /// Its reports arrive on the same event as the install's, so the tile
+    /// shows where the start is instead of the last install step.
+    Starting,
     Done,
     /// v0.2.31 (#27): emitted via `report_error` before an error return.
     /// Pre-v0.2.31 errors propagated as `Result::Err` but the progress
@@ -2081,11 +2086,11 @@ fn pick_platform_cmd(spec: &CommandSpec) -> String {
 /// The text of one progress report: `message` is the step, the rest is
 /// the optional second line and bar (see [`InstallProgress`]).
 #[derive(Debug, Clone, Copy, Default)]
-struct ProgressLines<'a> {
-    message: &'a str,
-    detail: Option<&'a str>,
-    done: Option<u64>,
-    total: Option<u64>,
+pub(crate) struct ProgressLines<'a> {
+    pub(crate) message: &'a str,
+    pub(crate) detail: Option<&'a str>,
+    pub(crate) done: Option<u64>,
+    pub(crate) total: Option<u64>,
 }
 
 /// The `module://install-progress` payload for one report. Pure.
@@ -2125,8 +2130,9 @@ fn install_progress_payload(
 
 /// The ONE exit of module install / update progress: the same report goes
 /// to the activity registry (tray icon + panel) and to the
-/// `module://install-progress` event (module tile).
-fn emit_progress_lines(
+/// `module://install-progress` event (module tile). A module START reports
+/// through it too (`commands::module_start_progress`).
+pub(crate) fn emit_progress_lines(
     app: &AppHandle,
     project_id: &str,
     module_id: &str,

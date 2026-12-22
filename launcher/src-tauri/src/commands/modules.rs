@@ -1869,6 +1869,22 @@ pub(crate) fn enable_dependency_gate(
     }
 }
 
+/// Does the default-weights download follow this module's start? Only for
+/// the RL reranker (the one module that ships weights), never for a
+/// `container_build` install (its image is built with its bundled weights),
+/// and only for a licensed install — the same policy as the tile's
+/// "Download default weights" button. ONE predicate for the start's plan
+/// ("step n/4") and for the download itself.
+fn downloads_default_weights_after_start(
+    manifest: &ModuleManifest,
+    module_id: &str,
+    db: &Db,
+) -> bool {
+    module_id == crate::commands::module_service::RL_RERANKER_MODULE_ID
+        && manifest.install.method != crate::manifest::InstallMethod::ContainerBuild
+        && is_module_licensed(manifest, db)
+}
+
 #[command]
 pub async fn install_module_for_project(
     app: AppHandle,
@@ -2323,14 +2339,45 @@ pub async fn install_module_for_project(
                     // path. The global path doesn't take a ProjectRow; the
                     // container has no `{project_slug}` substitution and
                     // listens on the machine-wide `GLOBAL_RL_PORT`.
+                    //
+                    // The start is its own phase for the user: the install
+                    // activity ended when `run_install` returned, so the
+                    // same activity id is started again here, and every
+                    // step of the start is reported on the install's
+                    // progress event — the tile says "Starting module -
+                    // step 2/4" instead of keeping the last setup step.
+                    use crate::commands::module_start_progress::{
+                        self as start_progress, StartEvent, StartPlan, StartStep,
+                    };
+                    let start_plan = StartPlan::new(
+                        is_global,
+                        downloads_default_weights_after_start(&manifest, &module_id, &db),
+                    );
+                    let start_activity =
+                        start_progress::begin_activity(&project_id, &module_id, &manifest.name);
+                    let report_start = |event: StartEvent| {
+                        start_progress::report_start_event(
+                            &app,
+                            &project_id,
+                            &module_id,
+                            &start_plan,
+                            event,
+                        )
+                    };
+                    // True once the detached weights download has taken
+                    // over the activity (it ends it when the download does).
+                    let mut activity_handed_to_weights = false;
                     let start_result = if is_global {
-                        crate::commands::module_service::start_global_container_after_install(
-                            &manifest, &db,
+                        crate::commands::module_service::start_global_container_after_install_reporting(
+                            &manifest, &db, &report_start,
                         )
                         .await
                     } else {
-                        crate::commands::module_service::start_container_after_install(
-                            &manifest, &project, &db,
+                        crate::commands::module_service::start_container_after_install_reporting(
+                            &manifest,
+                            &project,
+                            &db,
+                            &report_start,
                         )
                         .await
                     };
@@ -2393,11 +2440,10 @@ pub async fn install_module_for_project(
                             // bundled weights, so there is no remote default
                             // to fetch (and the edge endpoint would refuse an
                             // unlicensed install anyway).
-                            if module_id == crate::commands::module_service::RL_RERANKER_MODULE_ID
-                                && manifest.install.method
-                                    != crate::manifest::InstallMethod::ContainerBuild
-                                && is_module_licensed(&manifest, &db)
-                            {
+                            if downloads_default_weights_after_start(&manifest, &module_id, &db) {
+                                report_start(StartEvent::Step(StartStep::Weights));
+                                activity_handed_to_weights = true;
+                                let weights_activity = start_activity.clone();
                                 let app_clone = app.clone();
                                 let project_id_clone = project_id.clone();
                                 let module_id_clone = module_id.clone();
@@ -2427,10 +2473,12 @@ pub async fn install_module_for_project(
                                             module_id_clone,
                                             project_id_clone
                                         );
+                                        vct_launcher_core::activity::finish_ok(&weights_activity);
                                         return;
                                     }
                                     // soft-fail wrapper internally; we
-                                    // discard the Result either way.
+                                    // discard the Result either way (it is
+                                    // always Ok).
                                     let _ = crate::commands::module_default_weights::
                                     apply_default_weights_after_install(
                                         &module_id_clone,
@@ -2439,6 +2487,27 @@ pub async fn install_module_for_project(
                                         &app_clone,
                                     )
                                     .await;
+                                    // How the download ended is the deferred
+                                    // flag it leaves: set on a failure (and
+                                    // while a failure's cooldown lasts),
+                                    // cleared on success.
+                                    let deferred = matches!(
+                                        db_ref.get_setting(
+                                            &project_id_clone,
+                                            &module_id_clone,
+                                            crate::commands::module_default_weights::WEIGHTS_DOWNLOAD_DEFERRED_KEY,
+                                        ),
+                                        Ok(Some(serde_json::Value::Bool(true)))
+                                    );
+                                    if deferred {
+                                        vct_launcher_core::activity::finish_err(
+                                            &weights_activity,
+                                            "default weights were not downloaded - use \"Download \
+                                             default weights\" on the module tile",
+                                        );
+                                    } else {
+                                        vct_launcher_core::activity::finish_ok(&weights_activity);
+                                    }
                                 });
                             }
                         }
@@ -2489,6 +2558,9 @@ pub async fn install_module_for_project(
                                 }),
                             );
                         }
+                    }
+                    if !activity_handed_to_weights {
+                        vct_launcher_core::activity::finish(&start_activity, &start_result);
                     }
                     crate::commands::registry_module_retirement::container_step_outcome(
                         start_result,
