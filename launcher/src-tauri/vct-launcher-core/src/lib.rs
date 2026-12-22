@@ -8,6 +8,9 @@
 //! launcher and hub both depend on this crate via path dependencies in
 //! their respective Cargo.toml.
 
+// The one place long-running operations report into (tray icon, tray
+// panel, in-page progress lines). See `launcher/docs/ACTIVITY.md`.
+pub mod activity;
 pub mod bundled_manifests;
 pub mod bundled_versions;
 // v0.2.92 WP-13: the ONE "what did this probe establish?" shape —
