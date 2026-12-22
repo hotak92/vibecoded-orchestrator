@@ -594,6 +594,10 @@ pub async fn ensure_bundled_image_in(
         manifest,
         gpu_mode,
     )?;
+    // One build of an image at a time: a second start waits here and then finds
+    // the image the first one built.
+    let lock = image_lock(&image_ref);
+    let _building = lock.lock().await;
     let present = image_present(runtime, &image_ref).await;
     if present && gpu_mode != Some(GpuMode::Cuda) {
         return Ok((image_ref, EnsureImageOutcome::Present));
@@ -622,6 +626,20 @@ pub async fn ensure_bundled_image_in(
     let variant = build_variant(gpu_mode, gpu).await?;
     container_build(runtime, &image_ref, &variant, &inputs).await?;
     Ok((image_ref, EnsureImageOutcome::Rebuilt))
+}
+
+/// This process's lock for `image_ref`; a handful of entries at most.
+fn image_lock(image_ref: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(image_ref.to_string())
+        .or_default()
+        .clone()
 }
 
 /// Rebuild the present `cuda` image `image_ref` when it is not the build this

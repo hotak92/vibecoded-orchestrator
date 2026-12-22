@@ -69,8 +69,7 @@ logger = logging.getLogger("migrate_embeddings")
 
 WEAVIATE_URL = weaviate_url_default()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
-# The ONE reader: LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL (until
-# v0.2.112), else localhost:11435.
+# The ONE reader: LOCAL_MODELS_URL, else localhost:11435.
 from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402
 
 OLLAMA_URL = _local_models_base_url()

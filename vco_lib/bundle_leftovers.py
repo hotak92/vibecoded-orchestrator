@@ -364,6 +364,7 @@ def retire_edited_orphan(
     outcome: LeftoverOutcome,
     *,
     backup_ts: Callable[[], str],
+    root: Path,
     dry_run: bool = False,
     log: Callable[[str], None] = lambda _m: None,
 ) -> bool:
@@ -373,8 +374,9 @@ def retire_edited_orphan(
 
     Applies to the managed ``.claude/`` kinds only (hooks, scripts, agents,
     skills, specializations — :func:`vco_lib.bundle_kinds.bundle_op_kind`);
-    anything else (``knowledge/**`` at the root, other bundle files) and a
-    symlink return ``False`` untouched, and the caller keeps the v0.2.83 B-F5
+    anything else (``knowledge/**`` at the root, other bundle files), a file a
+    live template of ``root`` still ships (switched off for this project, not
+    retired: :func:`_still_shipped`) and a symlink return ``False`` untouched, and the caller keeps the v0.2.83 B-F5
     rule for them (on disk, manifest entry retired). The edited bytes are
     backed up under ``.claude/backups/bundle-adoptions/<ts>/`` FIRST, then the
     file is removed and now-empty parents (a skill directory) pruned — the
@@ -387,7 +389,8 @@ def retire_edited_orphan(
     """
     from vco_lib.bundle_kinds import bundle_op_kind
 
-    if bundle_op_kind(prior_rel) is None:
+    kind = bundle_op_kind(prior_rel)
+    if kind is None or _still_shipped(Path(root), kind, _posix(prior_rel)):
         return False
     target = Path(folder) / prior_rel
     if target.is_symlink() or not target.is_file():

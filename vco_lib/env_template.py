@@ -508,11 +508,11 @@ def apply_env_template(
         return _report(rendered, set(), set(), set(), "created")
 
     before, block, after = _split_managed(prior)
-    previously_set = _user_set_names(before + after) | _user_set_names(block or "")
+    previously_set = _user_set_keys(before + after) | _user_set_keys(block or "")
     before, migrated_before = _migrate_legacy_sections(before, set(keys))
     after, migrated_after = _migrate_legacy_sections(after, set(keys))
     migrated = {**migrated_before, **migrated_after}
-    user_set = _user_set_names(before + after) & set(keys)
+    user_set = _user_set_keys(before + after) & set(keys)
     wanted = dict(keys)
     preserved: list[tuple[str, str]] = []
     if keep_existing_values:
@@ -528,7 +528,7 @@ def apply_env_template(
                 if not _is_placeholder(k, v)
             )
         wanted = {**{k: kept.get(k, v) for k, v in keys.items()}, **kept}
-        user_set = _user_set_names(before + after) & set(wanted)
+        user_set = _user_set_keys(before + after) & set(wanted)
     else:
         # Owner ruling (review R5 F35): VCO's value goes in the block, and a
         # DIFFERENT value a folded legacy line held stays discoverable as
@@ -712,17 +712,6 @@ def _user_set_keys(text: str) -> set[str]:
         if match:
             found.add(match.group(1))
     return found
-
-
-def _user_set_names(text: str) -> set[str]:
-    """:func:`_user_set_keys` under the CURRENT names: the user's own line
-    under an old name of a block key (:data:`_RENAMED_KEY_INPUTS`, e.g.
-    ``OLLAMA_URL``) assigns that key. Readers still honour the old name for
-    one release, but the new one first (``vco_lib/local_model_server/endpoint.py``),
-    so rendering ``LOCAL_MODELS_URL`` beside it would shadow the user's value —
-    and an update of a file that was complete before would no longer be a
-    no-op. The new name is written when something changes the value."""
-    return {_RENAMED_KEY_INPUTS.get(k, k) for k in _user_set_keys(text)}
 
 
 def effective_assignment(text: str, key: str) -> tuple[Optional[str], bool]:
@@ -1068,9 +1057,8 @@ _LEGACY_KEY_ORDER: tuple[str, ...] = (
     "RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "VCT_TELEMETRY",
 )
 _KEY_LINE = re.compile(r"^(#\s*)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
-#: Old names of block keys that the retired writers emitted. MUST MATCH the
-#: one-release read fallback in ``vco_lib/local_model_server/endpoint.py``
-#: (``LOCAL_MODELS_URL`` → ``OLLAMA_URL``); v0.2.112 deletes both.
+#: Old names of block keys that the retired writers emitted: such a line, in
+#: one of THEIR sections, is the renamed key's line.
 _RENAMED_KEY_INPUTS: dict[str, str] = {
     "OLLAMA_URL": "LOCAL_MODELS_URL",
     "OLLAMA_PORT": "LOCAL_MODELS_PORT",

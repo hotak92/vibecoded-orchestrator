@@ -4,14 +4,14 @@
 stored state under runtime-neutral names.
 
 * ONE Python reader, ``vco_lib.local_model_server.endpoint.base_url``:
-  ``LOCAL_MODELS_URL`` → the pre-v0.2.111 ``OLLAMA_URL`` (one release) →
+  ``LOCAL_MODELS_URL`` →
   ``http://localhost:11435``; the code_embed container's twin (no ``vco_lib``
   in that image) answers the same case table.
 * The writers project the new names only (``transport_env``, the project
   projection, ``~/.claude.json``'s weaviate-kg entry).
 * A project file that still carries ``OLLAMA_URL`` keeps it (the projection
   never touches a non-canonical key); the next projection writes
-  ``LOCAL_MODELS_URL`` beside it, and the reader prefers the new one.
+  ``LOCAL_MODELS_URL`` beside it; no reader honours the old one (v0.2.112).
 * ``infrastructure/.env``: the managed block is written under the new names,
   an old-named block line is carried under its new name, and ONE pass renames
   an outside-the-block user line unless the new name is already assigned.
@@ -41,9 +41,9 @@ from vco_lib.local_model_server import endpoint  # noqa: E402
 URL_CASES = [
     ({}, "http://localhost:11435"),
     ({"LOCAL_MODELS_URL": "http://new:1"}, "http://new:1"),
-    ({"OLLAMA_URL": "http://old:2"}, "http://old:2"),
+    ({"OLLAMA_URL": "http://old:2"}, "http://localhost:11435"),
     ({"LOCAL_MODELS_URL": "http://new:1", "OLLAMA_URL": "http://old:2"}, "http://new:1"),
-    ({"LOCAL_MODELS_URL": "   ", "OLLAMA_URL": "http://old:2"}, "http://old:2"),
+    ({"LOCAL_MODELS_URL": "   ", "OLLAMA_URL": "http://old:2"}, "http://localhost:11435"),
     ({"LOCAL_MODELS_URL": "", "OLLAMA_URL": "  "}, "http://localhost:11435"),
     ({"LOCAL_MODELS_URL": " http://new:1 "}, "http://new:1"),
 ]
@@ -72,7 +72,7 @@ def test_the_container_twin_answers_the_same_table(environ, expected) -> None:
 
 def test_stated_url_is_the_env_legs_only() -> None:
     assert endpoint.stated_url({}) is None
-    assert endpoint.stated_url({"OLLAMA_URL": "http://old:2"}) == "http://old:2"
+    assert endpoint.stated_url({"OLLAMA_URL": "http://old:2"}) is None
     assert endpoint.stated_url({"LOCAL_MODELS_URL": "http://n:1", "OLLAMA_URL": "http://o:2"}) == "http://n:1"
 
 
@@ -86,7 +86,7 @@ def test_the_reader_reads_the_process_env(monkeypatch) -> None:
     monkeypatch.setenv("OLLAMA_URL", "http://proc-old:4")
     assert endpoint.base_url() == "http://proc-new:3"
     monkeypatch.delenv("LOCAL_MODELS_URL")
-    assert endpoint.base_url() == "http://proc-old:4"
+    assert endpoint.base_url() == endpoint.DEFAULT_URL
 
 
 def test_transport_env_projects_the_new_names_only() -> None:
@@ -102,8 +102,7 @@ def test_transport_env_projects_the_new_names_only() -> None:
 def test_a_stale_ollama_url_is_kept_and_the_new_key_wins(tmp_path: Path) -> None:
     """The projection deliberately PRESERVES a pre-v0.2.111 ``OLLAMA_URL``
     (non-canonical keys are never touched) and writes ``LOCAL_MODELS_URL``
-    beside it; the one reader then answers the new key. Before the next
-    projection the old key alone keeps the project working (fallback)."""
+    beside it; the one reader answers the new key only."""
     from vco_lib.config_projection import apply_project_env
 
     claude = tmp_path / ".claude"
@@ -111,7 +110,7 @@ def test_a_stale_ollama_url_is_kept_and_the_new_key_wins(tmp_path: Path) -> None
     local = claude / "settings.local.json"
     local.write_text(json.dumps({"env": {"OLLAMA_URL": "http://stale:11435"}}), encoding="utf-8")
     before = json.loads(local.read_text())["env"]
-    assert endpoint.base_url(before) == "http://stale:11435"  # not yet re-projected
+    assert endpoint.base_url(before) == endpoint.DEFAULT_URL
 
     bundle = {
         "canonical_env": {

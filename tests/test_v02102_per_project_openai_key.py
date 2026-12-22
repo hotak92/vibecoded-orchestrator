@@ -333,7 +333,7 @@ def test_for_project_threads_the_project_identity_into_the_resolver(
         return ""
 
     monkeypatch.setattr(openai_key, "resolve_openai_api_key", _record)
-    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("LOCAL_MODELS_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("CODE_EMBED_SERVICE_URL", "http://127.0.0.1:9")
     try:
         embedding_service.EmbeddingService.for_project(project)

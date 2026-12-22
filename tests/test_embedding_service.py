@@ -197,7 +197,6 @@ class _EnvIsolation:
 
     _KEYS = (
         "LOCAL_MODELS_URL",
-        "OLLAMA_URL",
         "CODE_EMBED_SERVICE_URL",
         "CODE_EMBED_BACKEND",
         "CODE_EMBED_MODEL",
@@ -1000,7 +999,7 @@ class FailureCaptureTests(unittest.TestCase):
         env_canary = "sk-env-canary-fedcba9876543210"
         with _EnvIsolation(), patch.dict(os.environ, {
             "OPENAI_API_KEY": env_canary,
-            "OLLAMA_URL": "http://localhost:11435",
+            "LOCAL_MODELS_URL": "http://localhost:11435",
         }, clear=False):
             import tempfile
             with tempfile.TemporaryDirectory() as home_dir:
@@ -1027,7 +1026,7 @@ class FailureCaptureTests(unittest.TestCase):
                     self.assertEqual(
                         snap["OPENAI_API_KEY"], f"<redacted len={len(slot_canary)}>"
                     )
-                    self.assertEqual(snap["OLLAMA_URL"], "http://localhost:11435")
+                    self.assertEqual(snap["LOCAL_MODELS_URL"], "http://localhost:11435")
 
     def test_capture_disabled_skips_io(self):
         with _EnvIsolation():

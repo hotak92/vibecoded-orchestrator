@@ -342,8 +342,7 @@ CONFIG_PATH = claude_user_dir() / "workflow" / "config" / "mcp-config.json"
 # literals 50052 / http://localhost:11435 on every branch, whatever the env
 # said, and `connect()` ignored all three values and dialled
 # localhost:8081/50052. Each knob now resolves the same way WEAVIATE_URL does:
-# the projected env (`GRPC_PORT`; `LOCAL_MODELS_URL`, else the pre-v0.2.111
-# `OLLAMA_URL` until v0.2.112 — written from the service_endpoints rows by
+# the projected env (`GRPC_PORT`; `LOCAL_MODELS_URL` — written from the service_endpoints rows by
 # config_projection, read through the ONE reader) -> `mcp-config.json` -> the
 # compiled default, which is a last resort only. An empty value is UNSET; a
 # non-numeric GRPC_PORT is ignored rather than crashing the import.

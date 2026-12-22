@@ -600,17 +600,18 @@ pub async fn license_refresh(db: State<'_, Db>) -> Result<TierCacheView, String>
 }
 
 /// Send a licence question; the status and JSON body of the server's answer.
-/// Every answer of the licence server carries `valid`. A 2xx without it came
-/// from something in between (a captive portal, a proxy page) and is no
-/// answer: an `Err`, like a network failure, so the caller keeps the tier it
-/// has. Read as "invalid", it took a paying user's tier away.
+/// Every answer of the licence server carries `valid`, whatever its status. One
+/// without it came from something in between (a captive portal, a company
+/// proxy's own 401) and is no answer: an `Err`, like a network failure, so the
+/// caller keeps the tier it has. Read as "invalid", it took a paying user's
+/// tier away.
 async fn ask_license_server(
     request: reqwest::RequestBuilder,
 ) -> Result<(reqwest::StatusCode, serde_json::Value), String> {
     let response = request.send().await.map_err(|e| e.to_string())?;
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap_or(serde_json::json!({}));
-    if status.is_success() && body.get("valid").and_then(|v| v.as_bool()).is_none() {
+    if body.get("valid").and_then(|v| v.as_bool()).is_none() {
         return Err(format!("status {status}: not an answer of the licence server"));
     }
     Ok((status, body))
@@ -1880,7 +1881,14 @@ pub async fn validate_module_license(
                     .unwrap_or("validation failed")
                     .to_string();
                 let formatted = format!("status {}: {}", status, msg);
-                db.record_license_key_validation(&module_id, None, Some(&formatted))?;
+                // Only a 401 says the key is bad; a 5xx ("validation service
+                // unavailable") says nothing about it.
+                let kept = if status == reqwest::StatusCode::UNAUTHORIZED {
+                    None
+                } else {
+                    row.tier.as_deref()
+                };
+                db.record_license_key_validation(&module_id, kept, Some(&formatted))?;
                 db.append_license_key_validation(&module_id, None, http_status, Some(&formatted))?;
                 db.trim_license_key_validations(&module_id, 50)?;
                 if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -3520,8 +3528,13 @@ mod tests {
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         std::fs::write(&cache, "{}").unwrap();
 
-        for body in ["<html>Sign in to the Wi-Fi</html>", "{}", r#"{"valid":"no"}"#] {
-            let url = answer_once("200 OK", body);
+        for (status, body) in [
+            ("200 OK", "<html>Sign in to the Wi-Fi</html>"),
+            ("200 OK", "{}"),
+            ("200 OK", r#"{"valid":"no"}"#),
+            ("401 Unauthorized", "<html>Proxy sign-in required</html>"),
+        ] {
+            let url = answer_once(status, body);
             validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
             let row = db.get_tier_cache().unwrap();
             assert_eq!(row.orchestrator_tier, "pro", "{body}");
@@ -3561,7 +3574,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = db_with_backfilled_key(tmp.path());
 
-        let url = answer_once("401 Unauthorized", r#"{"message":"invalid key"}"#);
+        let url = answer_once("401 Unauthorized", r#"{"valid":false,"message":"invalid key"}"#);
         validate_root_license_at_boot_in(&db, &url, Some(tmp.path())).await;
         assert!(!root_license_never_validated(&db));
         let row = db.get_license_key(ORCHESTRATOR_MODULE_ID).unwrap().unwrap();

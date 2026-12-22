@@ -439,9 +439,6 @@ class NoEmbeddingBackendError(RuntimeError):
 # (notably OPENAI_API_KEY) gets redacted before serialisation.
 _SAFE_ENV_KEYS: tuple[str, ...] = (
     "LOCAL_MODELS_URL",
-    # Captured while it is still the one-release read fallback (v0.2.112
-    # deletes the fallback, and this entry with it).
-    "OLLAMA_URL",
     "CODE_EMBED_SERVICE_URL",
     "CODE_EMBED_BACKEND",
     "CODE_EMBED_MODEL",
@@ -2336,8 +2333,7 @@ class EmbeddingService:
 
         Reads:
 
-          * the local model server URL — ``LOCAL_MODELS_URL``, else the
-            pre-v0.2.111 ``OLLAMA_URL`` (until v0.2.112), else
+          * the local model server URL — ``LOCAL_MODELS_URL``, else
             ``http://localhost:11435``
             (:func:`vco_lib.local_model_server.endpoint.base_url`)
           * ``CODE_EMBED_SERVICE_URL`` → defaults to ``http://localhost:11440``

@@ -225,6 +225,18 @@ EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
 #: is answered by appending every release, and appending charges every project
 #: with a graph one forced re-walk. Recording a non-bump costs users nothing.
 EXTRACTOR_GENERATION_NON_BUMPS: dict[str, str] = {
+    "0.2.112": (
+        "No extraction-semantics change. `git diff v0.2.111..HEAD` leaves "
+        "codegraph_defs/entities/lang/naming/content_hash/schema, "
+        "weaviate_mcp/{chunking,code_truncation}.py, schema_versions.py and the "
+        "golden snapshots unchanged. analyze_code_graph.py keeps the list of "
+        "classes it created and passes it to the deferral bookkeeping (the first "
+        "full walk settles chunker_preset_overhaul_pending). codegraph_{parsers,"
+        "deleted_files,extras_refresh,path_reconcile,xref_scope} only decode a "
+        "helper process's output as UTF-8 with replacement (Windows). "
+        "_CHUNKER_REVISION, CODEGRAPH_EMBED_REVISION and "
+        "CODEGRAPH_COLLECTION_SCHEMA_VERSION are unchanged."
+    ),
     "0.2.111": (
         "No extraction-semantics change. `git diff v0.2.110..HEAD` leaves "
         "codegraph_defs/entities/lang/naming/content_hash and code_truncation "

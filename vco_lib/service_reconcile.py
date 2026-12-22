@@ -351,9 +351,6 @@ def _env_statements(env: Mapping[str, str]) -> list[Statement]:
         ("WEAVIATE_PORT", "weaviate", False),
         ("LOCAL_MODELS_URL", "local_models", True),
         ("LOCAL_MODELS_PORT", "local_models", False),
-        # The pre-v0.2.111 names, read for one release (v0.2.112 deletes them).
-        ("OLLAMA_URL", "local_models", True),
-        ("OLLAMA_PORT", "local_models", False),
         ("CODE_EMBED_PORT", "code_embed", False),
     ):
         value = (env.get(name) or "").strip()
@@ -413,8 +410,8 @@ def _continuity(orchestrator_root: Path) -> dict[str, Statement]:
     out: dict[str, Statement] = {}
     for service, keys in (
         ("weaviate", ("WEAVIATE_URL",)),
-        # LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL (one release) —
-        # the order of vco_lib.local_model_server.endpoint.base_url.
+        # OLLAMA_URL: what the root's own settings said before v0.2.111. Read
+        # here only, once, to carry the address into the rows.
         ("local_models", ("LOCAL_MODELS_URL", "OLLAMA_URL")),
         ("code_embed", ("CODE_EMBED_SERVICE_URL", "CODE_EMBED_URL")),
     ):

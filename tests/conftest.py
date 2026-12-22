@@ -650,7 +650,7 @@ if not _ALLOW_REAL_STATE:
 # Two more resolvers a shipped reader consults were the only localhost-default
 # backends without a pin:
 #
-#   * `LOCAL_MODELS_URL` / `OLLAMA_URL` — `vco_lib/embedding_service.py` (and the KG-summary
+#   * `LOCAL_MODELS_URL` — `vco_lib/embedding_service.py` (and the KG-summary
 #     fallbacks) default to `http://localhost:11435`, the live Ollama
 #     container. Pinned to the unroutable sentinel like the other two
 #     backends (W-WEAVIATE / W-CODE-EMBED).
@@ -669,10 +669,7 @@ _UNROUTABLE_PORT_STR = str(_UNROUTABLE_PORT)
 _PINNED_LOCALHOST_KEYS: tuple[tuple[str, str], ...] = (
     ("GRPC_PORT", _UNROUTABLE_PORT_STR),
     ("WEAVIATE_GRPC_PORT", _UNROUTABLE_PORT_STR),
-    # v0.2.111 P7: the projected name is LOCAL_MODELS_URL; OLLAMA_URL stays
-    # pinned too — the one reader falls back to it until v0.2.112.
     ("LOCAL_MODELS_URL", _fixture_guard.UNROUTABLE_SENTINEL_URL),
-    ("OLLAMA_URL", _fixture_guard.UNROUTABLE_SENTINEL_URL),
     ("VCT_HUB_PORT", _UNROUTABLE_PORT_STR),
     # v0.2.106: the RL reranker server (claude_mcp_servers/rl_reranker, now in
     # this repository) reaches the hub through its own full-URL default,

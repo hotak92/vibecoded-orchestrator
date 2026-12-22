@@ -6,7 +6,7 @@ The desktop GUI for the [VibeCoded Orchestrator](https://github.com/hotak92/vibe
 
 The launcher is the operator's cockpit for everything the orchestrator manages on a single machine:
 
-- **Projects** — register Claude Code projects, install/update the orchestrator into each one, and switch between them. Per-project env injection writes the right `KG_COLLECTION` / `OLLAMA_URL` / etc. into `.claude/settings.json` (Claude Code), `.vscode/settings.json` (VS Code), and `.claude/env` (CLI shell). User code is never touched.
+- **Projects** — register Claude Code projects, install/update the orchestrator into each one, and switch between them. Per-project env injection writes the right `KG_COLLECTION` / `LOCAL_MODELS_URL` / etc. into `.claude/settings.json` (Claude Code), `.vscode/settings.json` (VS Code), and `.claude/env` (CLI shell). User code is never touched.
 - **Secrets** — OS-keychain-backed storage for API keys (Anthropic, OpenAI, GitHub PAT, Lemon Squeezy license, …), exposed to MCP servers as scoped env vars. No plaintext on disk.
 - **Modules** — catalog of orchestrator components and add-ons (Knowledge Graph, Code Graph, RL Reranker). Status, version, license tier, install action.
 - **Knowledge Graph dashboard** — node count, recent writes, search, sync state, duplicates audit.

@@ -19,14 +19,14 @@
   {
    "env": "local_models_legacy_name",
    "url": "http://localhost:21436/v1/models",
-   "expect": "allow",
-   "why": "a project still carrying only the pre-v0.2.111 OLLAMA_URL (one-release read fallback, deleted in v0.2.112)"
+   "expect": "block",
+   "why": "the pre-v0.2.111 OLLAMA_URL is read by nothing since v0.2.112"
   },
   {
    "env": "local_models_legacy_name",
    "url": "http://localhost:11435/v1/models",
-   "expect": "block",
-   "why": "the stated old-name URL replaces the compiled default"
+   "expect": "allow",
+   "why": "an old-name URL does not replace the compiled default"
   },
   {
    "env": "local_models_both_names",
