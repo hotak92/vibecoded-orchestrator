@@ -21,6 +21,7 @@ use tokio::process::Command;
 use crate::manifest::{CommandSpec, InstallMethod, ModuleManifest, PlaceholderCtx};
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_build::BuildProgress;
+use vct_launcher_core::services::image_pull_progress::PullProgress;
 
 // v0.2.67: the module-pull timeout helper + its default const, AND the
 // bounded+windowed+kill-on-drop `<runtime> pull` itself, now live in
@@ -357,11 +358,8 @@ async fn run_install_inner(
 
             // v0.2.67: tell the GUI we're about to pull (the slow + most
             // failure-prone phase). Without this the tile showed a static
-            // spinner across the entire pull. Coarse percent (45) — the
-            // pull itself doesn't stream byte-level progress to the store
-            // (output is drained, not parsed), but the stage transition is
-            // enough for the user to see "Pulling image…" instead of a
-            // frozen "Installing…".
+            // spinner across the entire pull. This is the first report of
+            // the stage; the pull then reports its layers (below).
             emit_progress(
                 app,
                 project_id,
@@ -371,6 +369,9 @@ async fn run_install_inner(
                 total_steps,
                 "Pulling image",
             );
+            // The pull reports its layers (count on line 1, the engine's
+            // latest layer line on line 2) as the same step.
+            let pull_step = step_index;
             let actual_tag = container_pull(
                 container,
                 &tag,
@@ -378,6 +379,16 @@ async fn run_install_inner(
                 &manifest.id,
                 l0_pull_token_endpoint,
                 Some(db),
+                &|progress: &PullProgress| {
+                    emit_image_progress(
+                        app,
+                        project_id,
+                        &manifest.id,
+                        pull_step,
+                        total_steps,
+                        ImageProgress::Pull(progress),
+                    );
+                },
             )
             .await?;
 
@@ -470,13 +481,13 @@ async fn run_install_inner(
             // moving instead of a static "Building image" for a quarter of
             // an hour.
             let report = |progress: &BuildProgress| {
-                emit_build_progress(
+                emit_image_progress(
                     app,
                     project_id,
                     &manifest.id,
                     step_index,
                     total_steps,
-                    progress,
+                    ImageProgress::Build(progress),
                 );
             };
             crate::commands::bundled_modules::build_and_materialize(
@@ -657,6 +668,9 @@ async fn container_pull(
     // disables audit emission; a failing `db.audit` call eprintlns and
     // continues. The install MUST NOT be blocked by audit failures.
     db: Option<&crate::db::Db>,
+    // Receives the pull's layer reports while it runs (`&|_| {}` when
+    // nobody is listening).
+    on_progress: &(dyn Fn(&PullProgress) + Send + Sync),
 ) -> Result<String, String> {
     // ─── Step 0 (v0.2.46 V46-E C3): resolve endpoint + emit pre-request
     // audit BEFORE the gateway POST. Resolves endpoint + license-key
@@ -1036,12 +1050,14 @@ async fn container_pull(
     // The probe + variant-decision above stay here (install-only concern).
     // `authfile_guard` still drops at end-of-scope, taking the temp file
     // with it — no global auth.json mutation to undo.
-    let pull_outcome = vct_launcher_core::services::container_runtime::bounded_authed_pull(
-        &runtime,
-        &image_ref,
-        authfile_guard.as_ref(),
-    )
-    .await?;
+    let pull_outcome =
+        vct_launcher_core::services::container_runtime::bounded_authed_pull_reporting(
+            &runtime,
+            &image_ref,
+            authfile_guard.as_ref(),
+            on_progress,
+        )
+        .await?;
 
     if !pull_outcome.success {
         return Err(format_pull_failure(
@@ -2075,43 +2091,6 @@ async fn run_step_command(
 /// from the start — unchanged since before the output was streamed).
 const COMMAND_STDERR_CHARS: usize = 500;
 
-/// Read `pipe` to its end line by line: every line goes to `on_line`, and
-/// the first `keep_chars` characters are returned (0 keeps nothing). Reading
-/// to the end is what keeps the child from blocking on a full pipe.
-async fn drain_command_output<R>(
-    pipe: Option<R>,
-    on_line: &(dyn Fn(&str) + Send + Sync),
-    keep_chars: usize,
-) -> String
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    use tokio::io::AsyncBufReadExt as _;
-    let mut head = String::new();
-    let mut kept = 0usize;
-    let Some(pipe) = pipe else {
-        return head;
-    };
-    let mut reader = tokio::io::BufReader::new(pipe);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let line = String::from_utf8_lossy(&buf);
-        if kept < keep_chars {
-            for c in line.chars().take(keep_chars - kept) {
-                head.push(c);
-                kept += 1;
-            }
-        }
-        on_line(&line);
-    }
-    head
-}
-
 /// Run one manifest command (scrubbed env, the spec's timeout). `on_line`
 /// receives what the command prints while it runs: its latest meaningful
 /// output line (stdout or stderr), at most one every
@@ -2121,7 +2100,9 @@ async fn run_post_install_command(
     ctx: &PlaceholderCtx,
     on_line: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<(), String> {
-    use vct_launcher_core::services::container_build::{live_output_line, LiveThrottle};
+    use vct_launcher_core::services::container_build::{
+        drain_lines, live_output_line, LiveThrottle,
+    };
 
     let raw = pick_platform_cmd(spec);
     // For messages only; the argv comes from `command_argv`.
@@ -2169,11 +2150,17 @@ async fn run_post_install_command(
     let run = async {
         let mut child = cmd.spawn()?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        // A character is at most 4 bytes: this many bytes always hold the
+        // characters the error quotes.
         let (_, stderr_head) = tokio::join!(
-            drain_command_output(stdout, &report, 0),
-            drain_command_output(stderr, &report, COMMAND_STDERR_CHARS),
+            drain_lines(stdout, &report, 0),
+            drain_lines(stderr, &report, 4 * COMMAND_STDERR_CHARS),
         );
         let status = child.wait().await?;
+        let stderr_head: String = String::from_utf8_lossy(&stderr_head)
+            .chars()
+            .take(COMMAND_STDERR_CHARS)
+            .collect();
         Ok::<_, std::io::Error>((status, stderr_head))
     };
     let (status, stderr_head) = tokio::time::timeout(timeout, run)
@@ -2313,29 +2300,55 @@ fn emit_progress(
     );
 }
 
-/// One image-build report (install and update share it): the step on
-/// line 1, what the step is doing on line 2, the step count as the bar.
-fn emit_build_progress(
+/// A report from the work that brings a module's image onto the machine:
+/// a local build (`container_build` modules) or a pull from the registry.
+/// Both arrive already in the two-line shape.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ImageProgress<'a> {
+    Build(&'a BuildProgress),
+    Pull(&'a PullProgress),
+}
+
+impl<'a> ImageProgress<'a> {
+    /// The stage the report is sent with, and its lines.
+    pub(crate) fn stage_and_lines(self) -> (InstallStage, ProgressLines<'a>) {
+        match self {
+            ImageProgress::Build(p) => (
+                InstallStage::Building,
+                ProgressLines {
+                    message: &p.line1,
+                    detail: p.line2.as_deref(),
+                    done: p.done,
+                    total: p.total,
+                },
+            ),
+            ImageProgress::Pull(p) => (
+                InstallStage::Pulling,
+                ProgressLines {
+                    message: &p.line1,
+                    detail: p.line2.as_deref(),
+                    done: p.done,
+                    total: p.total,
+                },
+            ),
+        }
+    }
+}
+
+/// One image report (install, update and start share it): the step on
+/// line 1 (`Building image - step 18/34`, `Pulling image - 7/12 layers`),
+/// what it is doing on line 2, its count as the bar when it has a total.
+pub(crate) fn emit_image_progress(
     app: &AppHandle,
     project_id: &str,
     module_id: &str,
     step_index: u32,
     step_total: u32,
-    progress: &BuildProgress,
+    progress: ImageProgress<'_>,
 ) {
+    let (stage, lines) = progress.stage_and_lines();
     emit_progress_lines(
-        app,
-        project_id,
-        module_id,
-        InstallStage::Building,
-        step_index,
-        step_total,
-        ProgressLines {
-            message: &progress.line1,
-            detail: progress.line2.as_deref(),
-            done: progress.done,
-            total: progress.total,
-        },
+        app, project_id, module_id, stage, step_index, step_total, lines,
     );
 }
 
@@ -2548,8 +2561,8 @@ async fn run_upgrade_inner(
                 gpu_mode,
                 l0_pull_token_endpoint,
                 Some(db),
-                &|progress: &BuildProgress| {
-                    emit_build_progress(app, project_id, &manifest.id, 0, 1, progress);
+                &|progress: ImageProgress<'_>| {
+                    emit_image_progress(app, project_id, &manifest.id, 0, 1, progress);
                 },
             )
             .await?;
@@ -2646,8 +2659,8 @@ async fn run_upgrade_inner(
         gpu_mode,
         l0_pull_token_endpoint,
         Some(db),
-        &|progress: &BuildProgress| {
-            emit_build_progress(
+        &|progress: ImageProgress<'_>| {
+            emit_image_progress(
                 app,
                 project_id,
                 &manifest.id,
@@ -2852,11 +2865,12 @@ async fn refetch_artifact(
     // a `None` caller still works (e.g. the unit tests further down don't
     // touch the audit log).
     db: Option<&crate::db::Db>,
-    // Receives the image build's reports (`ContainerBuild` only; the other
-    // methods never call it). `run_upgrade` passes the same reporter the
-    // install path uses, so an update that rebuilds an image shows its
-    // steps instead of a static "Fetching updated source".
-    on_build_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
+    // Receives the image's reports: the build's steps (`ContainerBuild`)
+    // or the pull's layers (`ContainerPull`); the git methods never call
+    // it. `run_upgrade` passes the same emitter the install path uses, so
+    // an update that rebuilds or re-pulls an image shows where it is
+    // instead of a static "Fetching updated source".
+    on_image_progress: &(dyn Fn(ImageProgress<'_>) + Send + Sync),
 ) -> Result<Option<String>, String> {
     match manifest.install.method {
         InstallMethod::GitClone => {
@@ -2953,6 +2967,7 @@ async fn refetch_artifact(
                 &manifest.id,
                 l0_pull_token_endpoint,
                 db,
+                &|progress: &PullProgress| on_image_progress(ImageProgress::Pull(progress)),
             )
             .await?;
             return Ok(Some(actual_tag));
@@ -2962,7 +2977,7 @@ async fn refetch_artifact(
                 manifest,
                 install_dir,
                 gpu_mode,
-                on_build_progress,
+                &|progress: &BuildProgress| on_image_progress(ImageProgress::Build(progress)),
             )
             .await?;
             return Ok(Some(built_tag));
@@ -3121,33 +3136,36 @@ mod tests {
         assert!(command_argv("python \"unterminated", &ctx).is_err());
     }
 
-    // ─── setup commands: output streamed line by line ────────────────────
+    // ─── image progress: one emitter for a build and a pull ──────────────
 
-    #[tokio::test]
-    async fn drain_command_output_reports_every_line_and_keeps_the_head() {
-        let seen = std::sync::Mutex::new(Vec::<String>::new());
-        let data: &[u8] = b"line one\nline two\nlast, no newline";
-        let head = drain_command_output(
-            Some(data),
-            &|line: &str| seen.lock().unwrap().push(line.trim_end().to_string()),
-            12,
-        )
-        .await;
-        assert_eq!(head, "line one\nlin", "the first 12 characters, no more");
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec!["line one", "line two", "last, no newline"]
-        );
-        // Keeping nothing still reads (and reports) everything.
-        let seen_all = std::sync::Mutex::new(0usize);
-        let head =
-            drain_command_output(Some(data), &|_: &str| *seen_all.lock().unwrap() += 1, 0).await;
-        assert_eq!(head, "");
-        assert_eq!(*seen_all.lock().unwrap(), 3);
-        // A child without that pipe: nothing to read.
-        let head = drain_command_output(None::<&[u8]>, &|_: &str| {}, 12).await;
-        assert_eq!(head, "");
+    #[test]
+    fn image_progress_keeps_its_lines_and_names_its_stage() {
+        let pull = PullProgress {
+            line1: "Pulling image - 7/12 layers".to_string(),
+            line2: Some("9e77a0c15f02: Pull complete".to_string()),
+            done: Some(7),
+            total: Some(12),
+        };
+        let (stage, lines) = ImageProgress::Pull(&pull).stage_and_lines();
+        assert!(matches!(stage, InstallStage::Pulling));
+        assert_eq!(lines.message, "Pulling image - 7/12 layers");
+        assert_eq!(lines.detail, Some("9e77a0c15f02: Pull complete"));
+        assert_eq!((lines.done, lines.total), (Some(7), Some(12)));
+
+        let build = BuildProgress {
+            line1: "Building image - step 9/28".to_string(),
+            line2: None,
+            done: Some(9),
+            total: Some(28),
+        };
+        let (stage, lines) = ImageProgress::Build(&build).stage_and_lines();
+        assert!(matches!(stage, InstallStage::Building));
+        assert_eq!(lines.message, "Building image - step 9/28");
+        assert_eq!(lines.detail, None);
+        assert_eq!((lines.done, lines.total), (Some(9), Some(28)));
     }
+
+    // ─── setup commands: output streamed line by line ────────────────────
 
     #[cfg(unix)]
     fn shell_spec(script: &str, timeout_s: u64) -> CommandSpec {

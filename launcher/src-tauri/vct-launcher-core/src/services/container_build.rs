@@ -340,6 +340,42 @@ pub fn build_progress_message(step: Option<&BuildStep>, live: Option<&str>) -> B
     }
 }
 
+/// Read a child's pipe to its end, line by line: every line goes to
+/// `on_line` (lossily decoded, line ending included) and the first
+/// `keep_bytes` bytes are returned (`usize::MAX` keeps everything, `0`
+/// nothing). Reading to the end is what keeps the child from blocking on a
+/// full pipe; a read error ends the reading like the end of the stream.
+/// The ONE line reader for commands whose output is shown live while it is
+/// also kept for the error message (an image pull, a module's setup
+/// command).
+pub async fn drain_lines<R>(
+    pipe: Option<R>,
+    on_line: &(dyn Fn(&str) + Send + Sync),
+    keep_bytes: usize,
+) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncBufReadExt as _;
+    let mut kept = Vec::new();
+    let Some(pipe) = pipe else {
+        return kept;
+    };
+    let mut reader = tokio::io::BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let room = keep_bytes.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..buf.len().min(room)]);
+        on_line(&String::from_utf8_lossy(&buf));
+    }
+    kept
+}
+
 /// How often a step's own output may refresh `line2`. A `pip install`
 /// prints hundreds of lines a second; one report every two seconds reads
 /// as live without flooding the caller.
@@ -655,6 +691,27 @@ mod tests {
         let got = live_output_line(&long).expect("a line");
         assert_eq!(got.chars().count(), STEP_TEXT_CHARS + 1);
         assert!(got.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn drain_lines_reports_every_line_and_keeps_the_first_bytes() {
+        let data: &[u8] = b"line one\nline two\nlast, no newline";
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let push = |line: &str| seen.lock().unwrap().push(line.trim_end().to_string());
+        let kept = drain_lines(Some(data), &push, 12).await;
+        assert_eq!(kept, b"line one\nlin", "the first 12 bytes, no more");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["line one", "line two", "last, no newline"]
+        );
+        // Keeping everything, and keeping nothing (still read to the end).
+        assert_eq!(drain_lines(Some(data), &|_| {}, usize::MAX).await, data);
+        let count = std::sync::Mutex::new(0usize);
+        let kept = drain_lines(Some(data), &|_| *count.lock().unwrap() += 1, 0).await;
+        assert!(kept.is_empty());
+        assert_eq!(*count.lock().unwrap(), 3);
+        // A child without that pipe: nothing to read.
+        assert!(drain_lines(None::<&[u8]>, &|_| {}, 12).await.is_empty());
     }
 
     #[test]

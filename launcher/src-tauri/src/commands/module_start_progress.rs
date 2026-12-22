@@ -22,7 +22,7 @@
 
 use tauri::AppHandle;
 
-use crate::installer_engine::{emit_progress_lines, InstallStage, ProgressLines};
+use crate::installer_engine::{emit_progress_lines, ImageProgress, InstallStage, ProgressLines};
 
 /// One moment of a module start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,16 +97,20 @@ impl StartPlan {
 
 /// What a running start reports.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum StartEvent {
+pub(crate) enum StartEvent<'a> {
     /// The start entered this step.
     Step(StartStep),
+    /// The start is bringing the module's image onto the machine first (a
+    /// pull of an image that left the local store, a rebuild of a missing
+    /// bundled image): the image work's own report.
+    Image(ImageProgress<'a>),
 }
 
 /// Receives a start's events. `&silent` when nobody is listening.
-pub(crate) type StartReporter<'a> = &'a (dyn Fn(StartEvent) + Send + Sync);
+pub(crate) type StartReporter<'a> = &'a (dyn Fn(StartEvent<'_>) + Send + Sync);
 
 /// The reporter of a start nobody watches (resume at boot, auto-retry).
-pub(crate) fn silent(_: StartEvent) {}
+pub(crate) fn silent(_: StartEvent<'_>) {}
 
 /// One start report in the two-line shape, with the stage the tile gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,28 +121,26 @@ pub(crate) struct StartLines {
     pub total: Option<u64>,
 }
 
-/// The text of one start event. Pure.
+/// The text of one start STEP. Pure.
 ///
 /// A step of a plan with several steps: `Starting module - step 2/4` on
 /// line 1, the step on line 2, `2/4` as the bar. A plan with one step has
 /// nothing to count: `Starting module` and no bar. A step the plan does not
 /// have (a caller error) is shown without a count rather than with a wrong
 /// one.
-pub(crate) fn start_event_lines(plan: &StartPlan, event: &StartEvent) -> StartLines {
-    match event {
-        StartEvent::Step(step) => match plan.position(*step) {
-            Some((n, total)) if total > 1 => StartLines {
-                line1: format!("Starting module - step {n}/{total}"),
-                line2: Some(step.label().to_string()),
-                done: Some(n),
-                total: Some(total),
-            },
-            _ => StartLines {
-                line1: "Starting module".to_string(),
-                line2: Some(step.label().to_string()),
-                done: None,
-                total: None,
-            },
+pub(crate) fn start_step_lines(plan: &StartPlan, step: StartStep) -> StartLines {
+    match plan.position(step) {
+        Some((n, total)) if total > 1 => StartLines {
+            line1: format!("Starting module - step {n}/{total}"),
+            line2: Some(step.label().to_string()),
+            done: Some(n),
+            total: Some(total),
+        },
+        _ => StartLines {
+            line1: "Starting module".to_string(),
+            line2: Some(step.label().to_string()),
+            done: None,
+            total: None,
         },
     }
 }
@@ -159,13 +161,6 @@ pub(crate) fn begin_activity(project_id: &str, module_id: &str, module_name: &st
     id
 }
 
-/// The stage a start event is sent with on `module://install-progress`.
-fn start_event_stage(event: &StartEvent) -> InstallStage {
-    match event {
-        StartEvent::Step(_) => InstallStage::Starting,
-    }
-}
-
 /// Send one start event to the activity registry and to the module tile.
 /// The activity `module:<project_id>:<module_id>` must be running (the
 /// caller starts and finishes it around the start).
@@ -174,25 +169,36 @@ pub(crate) fn report_start_event(
     project_id: &str,
     module_id: &str,
     plan: &StartPlan,
-    event: StartEvent,
+    event: StartEvent<'_>,
 ) {
-    let lines = start_event_lines(plan, &event);
     // step_index / step_total feed the install's coarse percent, which a
     // start does not have: 0/0 keeps it out of the label.
-    emit_progress_lines(
-        app,
-        project_id,
-        module_id,
-        start_event_stage(&event),
-        0,
-        0,
-        ProgressLines {
-            message: &lines.line1,
-            detail: lines.line2.as_deref(),
-            done: lines.done,
-            total: lines.total,
-        },
-    );
+    match event {
+        StartEvent::Step(step) => {
+            let lines = start_step_lines(plan, step);
+            emit_progress_lines(
+                app,
+                project_id,
+                module_id,
+                InstallStage::Starting,
+                0,
+                0,
+                ProgressLines {
+                    message: &lines.line1,
+                    detail: lines.line2.as_deref(),
+                    done: lines.done,
+                    total: lines.total,
+                },
+            );
+        }
+        // The image work speaks for itself ("Pulling image - 7/12 layers",
+        // "Building image - step 9/28"), with its own stage.
+        StartEvent::Image(progress) => {
+            crate::installer_engine::emit_image_progress(
+                app, project_id, module_id, 0, 0, progress,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -200,7 +206,7 @@ mod tests {
     use super::*;
 
     fn lines(plan: &StartPlan, step: StartStep) -> StartLines {
-        start_event_lines(plan, &StartEvent::Step(step))
+        start_step_lines(plan, step)
     }
 
     #[test]

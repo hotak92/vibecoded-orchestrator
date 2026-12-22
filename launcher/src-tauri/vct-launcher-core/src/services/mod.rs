@@ -116,6 +116,9 @@ pub mod host_user_mapping;
 // both module-start paths (launcher `module_service`, hub
 // `module_supervisor`).
 pub mod container_build;
+// Where an image pull is, read from the engine's layer lines (pure); fed by
+// `container_runtime::bounded_authed_pull_reporting`.
+pub mod image_pull_progress;
 // v0.2.100 (WP-06, AD-5/AD-12): container ownership from real labels — the ONE
 // Rust home of the compose/launcher label keys, the watchdog's and the
 // reaper's ownership verdicts, and the guarded compose verb's Rust caller.

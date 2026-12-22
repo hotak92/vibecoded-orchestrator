@@ -636,7 +636,23 @@ async fn launch_prepared_start(
     // `pre_pull_with_auth_for_start` already no-ops safely when no
     // token resolves.
     if manifest.install.method == InstallMethod::ContainerPull {
-        if let Err(e) = pre_pull_with_auth_for_start(manifest, &podman, &image).await {
+        // The implementation lives in vct-launcher-core so the hub-side
+        // supervisor and the launcher run the same pre-pull. A pull that
+        // really happens (the image left the local store) reports its
+        // layers to the start's listener.
+        let pulled =
+            vct_launcher_core::services::container_runtime::pre_pull_with_auth_for_start_reporting(
+                manifest,
+                &podman,
+                &image,
+                &|progress| {
+                    report(StartEvent::Image(
+                        crate::installer_engine::ImageProgress::Pull(progress),
+                    ))
+                },
+            )
+            .await;
+        if let Err(e) = pulled {
             tracing::warn!(
                 "[module_service] pre-pull for start failed (continuing — cache may suffice): {}",
                 e
@@ -707,28 +723,6 @@ fn read_persisted_gpu_mode() -> Option<crate::commands::gpu_policy::GpuMode> {
         .ok()
         .flatten()
         .map(|snap| snap.gpu_mode_decided)
-}
-
-/// v0.2.47 + v0.2.49: pre-pull the variant-correct image with proper
-/// auth context BEFORE `podman run`. The actual implementation lives
-/// in `vct-launcher-core::services::container_runtime::
-/// pre_pull_with_auth_for_start` so the hub-side supervisor (Phase 3
-/// auth port) and the launcher run byte-identical pre-pull code paths.
-///
-/// Soft-fails on every error — the caller logs and proceeds to
-/// `podman run`. If the image is already in the local cache, `run`
-/// succeeds without needing the pre-pull. If the image is missing AND
-/// pre-pull failed, `run` will surface the anonymous-pull failure
-/// itself; we don't double-report.
-async fn pre_pull_with_auth_for_start(
-    manifest: &ModuleManifest,
-    runtime: &str,
-    image_ref: &str,
-) -> Result<(), String> {
-    vct_launcher_core::services::container_runtime::pre_pull_with_auth_for_start(
-        manifest, runtime, image_ref,
-    )
-    .await
 }
 
 /// Modules.rs-facing wrapper: allocates rl_port if needed, builds
