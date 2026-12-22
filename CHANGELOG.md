@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The tray icon now shows what the launcher is doing. A small dot on the icon is blue while work is running or
+  queued, red after a failure you have not looked at yet, and amber when an orchestrator update is waiting; the
+  tooltip names the work in one line ("VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310"). A new activity
+  panel lists what is running (the step, what it is doing right now and for how long, and a bar when the total is
+  known), what is queued, and what finished or failed in the last hour.
+- Long-running operations report into one activity registry (`vct_launcher_core::activity`), and pages show them
+  with one two-line progress display (`ProgressLines`). Module install and module update are the first operations
+  wired to it; `launcher/docs/ACTIVITY.md` describes how to wire the others.
+
 ### Fixed
+- Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
+  the update reports the build's steps the same way the install does.
 - Windows: installing a module that needs the hub from its container (the RL reranker) no longer fails after a
   successful image build with "vct-hub was started but did not become ready in time". Two causes, both fixed: the
   liveness check read an exited process as alive while any handle to it stayed open, so `vct-hub --stop` waited its
@@ -47,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
 
 ### Changed
+- A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
+  the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
+  where the tray icon reports no clicks, the menu is the way to both).
+- A module image build shows its step on one line ("Building image - step 18/34") and what that step is doing on a
+  second line (the step's own output on Docker, its command on Podman), with the elapsed minutes and a bar for the
+  step count.
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
   The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older

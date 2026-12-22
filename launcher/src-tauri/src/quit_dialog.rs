@@ -352,7 +352,7 @@ const TRAY_NOTICE_BODY: &str = "The launcher window closed to the system tray �
                                 (Weaviate, the local model server, the hub) keep \
                                 running so your other \
                                 VibeCoded Tools apps stay connected.\n\n\
-                                • Left-click the tray icon to bring the window back.\n\
+                                • Click the tray icon and choose Open Launcher to bring the window back.\n\
                                 • Right-click the tray icon → Quit to exit for real.\n\n\
                                 Prefer the X button to quit instead? Turn off \
                                 \"Close button reduces to tray\" in Preferences → General \

@@ -823,12 +823,15 @@ Twenty-one Tauri commands mutate or read the per-project Claude Code registry. E
 ## System Tray
 
 ### Tray Menu
-`tray.rs` builds a tray icon with: Open Launcher, Running services count (live label), Recent Projects sub-menu (top 5 by `updated_at`), Check for updates, About, Quit.
+`tray.rs` builds a tray icon with: Open Launcher, Activity (live counts; opens the activity panel), Running services count (live label), Recent Projects sub-menu (top 5 by `updated_at`), Check for updates, About, Quit.
 
-### Tray Click Policy (v0.2.91)
-**Left click restores, right click menus** (the mainstream Windows convention; user decision #1). Only the `Left` + `Up` pair acts — `Down` is the other half of the same physical click, and `Right` / `Middle` never restore. Restoring is `w.show()` + `w.set_focus()`.
+### Tray Click Policy
+**Left click opens the activity panel, right click opens the menu** (owner decision 2026-12-22; from v0.2.91 until then the left click restored the main window). Only the `Left` + `Up` pair acts — `Down` is the other half of the same physical click, and `Right` / `Middle` never act. The launcher window is one step further: the panel's **Open Launcher** button, or the menu item of the same name.
 
 Before v0.2.91 the handler matched `TrayIconEvent::Click { .. }`, i.e. *every* button in *both* states, while the builder also had `show_menu_on_left_click` enabled — so one physical left click both opened the menu and restored the window, and a right click restored it too. One constant (`TRAY_MENU_ON_LEFT_CLICK`) now feeds both the builder flag and the extracted decision fn `tray_click_action(button, state, menu_on_left)`, so the two cannot drift; the decision is unit-tested as a matrix rather than exercised through Tauri.
+
+### Tray Activity (icon dot, tooltip, panel)
+The tray icon reports what the launcher is doing: a dot at its bottom-right (red = a failure not looked at yet, blue = work running or queued, amber = an orchestrator update is waiting), a one-line tooltip (`VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310`), and a small frameless panel listing Running / Queued / Recent (last hour). All three read the activity registry (`vct_launcher_core::activity`), the one place long-running operations report into. How to wire an operation: [`launcher/docs/ACTIVITY.md`](../../launcher/docs/ACTIVITY.md).
 
 ### Live Service Status Pill
 The "Running services" line is polled every 5s and updated in-place (`MenuItem::set_text` rather than full menu rebuild — avoids flicker and OS-level menu re-grab). States: `Services: N/M running`, `No services running`, `managed externally`. The probe reads the endpoints from the `service_endpoints` rows (same resolution as install.py); foreign services on those endpoints are counted as "running" for the headline count, with the externally-managed case surfaced when a service's row is `adopted_*`.

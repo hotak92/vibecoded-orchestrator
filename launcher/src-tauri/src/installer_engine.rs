@@ -7,7 +7,9 @@
 //! `$(..)`, etc.
 //!
 //! Progress is reported through Tauri events (`module://install-progress`)
-//! so the React UI can show a progress bar per step.
+//! so the module tile can show the step and what it is doing, and into the
+//! activity registry (`vct_launcher_core::activity`) so the tray shows the
+//! same operation. Both leave from ONE place, `emit_progress_lines`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -18,6 +20,7 @@ use tokio::process::Command;
 
 use crate::manifest::{CommandSpec, InstallMethod, ModuleManifest, PlaceholderCtx};
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::services::container_build::BuildProgress;
 
 // v0.2.67: the module-pull timeout helper + its default const, AND the
 // bounded+windowed+kill-on-drop `<runtime> pull` itself, now live in
@@ -94,7 +97,50 @@ pub struct InstallProgress {
     pub step_index: u32,
     pub step_total: u32,
     pub percent: u8,
+    /// The step (line 1 of the two-line progress display).
     pub message: String,
+    /// What the step is doing right now, from live output (line 2).
+    pub detail: Option<String>,
+    /// Units finished within the step, with `total` (a real total the
+    /// source printed — an image build's `step n/m`). Both absent = no bar.
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+    /// When the whole install / update started (unix ms), so the display
+    /// can show elapsed minutes without the text carrying them.
+    pub started_at_ms: Option<i64>,
+}
+
+/// The activity-registry id of a module install / update in a project.
+/// ONE id per (project, module): an update of a module that is being
+/// installed is the same operation to the user.
+pub(crate) fn module_activity_id(project_id: &str, module_id: &str) -> String {
+    format!("module:{project_id}:{module_id}")
+}
+
+/// Registers the install / update as a running activity, runs it, and
+/// records how it ended — so the tray shows a module operation from its
+/// first step to its result, whichever way it returns.
+async fn tracked<F>(
+    kind: &str,
+    title: &str,
+    manifest: &ModuleManifest,
+    project_id: &str,
+    operation: F,
+) -> Result<PathBuf, String>
+where
+    F: std::future::Future<Output = Result<PathBuf, String>>,
+{
+    use vct_launcher_core::activity;
+    let id = module_activity_id(project_id, &manifest.id);
+    activity::start(activity::ActivitySpec::new(
+        id.clone(),
+        kind,
+        manifest.name.clone(),
+        title,
+    ));
+    let result = operation.await;
+    activity::finish(&id, &result);
+    result
 }
 
 /// Perform the install for a module into `install_dir`.
@@ -126,23 +172,32 @@ pub async fn run_install(
     // via the progress channel before propagating. The inner helper carries
     // the same signature; this wrapper exists only to attach the terminal
     // Failed event to error returns.
-    match run_install_inner(
-        app,
+    tracked(
+        "module_install",
+        "Module install",
         manifest,
-        ctx,
         project_id,
-        gpu_mode,
-        db,
-        l0_pull_token_endpoint,
+        async {
+            match run_install_inner(
+                app,
+                manifest,
+                ctx,
+                project_id,
+                gpu_mode,
+                db,
+                l0_pull_token_endpoint,
+            )
+            .await
+            {
+                Ok(p) => Ok(p),
+                Err(e) => {
+                    report_error(app, project_id, &manifest.id, InstallStage::Clone, &e);
+                    Err(e)
+                }
+            }
+        },
     )
     .await
-    {
-        Ok(p) => Ok(p),
-        Err(e) => {
-            report_error(app, project_id, &manifest.id, InstallStage::Clone, &e);
-            Err(e)
-        }
-    }
 }
 
 async fn run_install_inner(
@@ -405,18 +460,18 @@ async fn run_install_inner(
                 total_steps,
                 "Building image",
             );
-            // The build reports where it is (step n/m, minutes so far), so
-            // a long first build is visibly moving instead of a static
-            // "Building image" for a quarter of an hour.
-            let report = |message: &str| {
-                emit_progress(
+            // The build reports where it is (step n/m on line 1, what the
+            // step is doing on line 2), so a long first build is visibly
+            // moving instead of a static "Building image" for a quarter of
+            // an hour.
+            let report = |progress: &BuildProgress| {
+                emit_build_progress(
                     app,
                     project_id,
                     &manifest.id,
-                    InstallStage::Building,
                     step_index,
                     total_steps,
-                    message,
+                    progress,
                 );
             };
             crate::commands::bundled_modules::build_and_materialize(
@@ -2023,6 +2078,88 @@ fn pick_platform_cmd(spec: &CommandSpec) -> String {
         .unwrap_or_else(|| spec.cmd.clone())
 }
 
+/// The text of one progress report: `message` is the step, the rest is
+/// the optional second line and bar (see [`InstallProgress`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct ProgressLines<'a> {
+    message: &'a str,
+    detail: Option<&'a str>,
+    done: Option<u64>,
+    total: Option<u64>,
+}
+
+/// The `module://install-progress` payload for one report. Pure.
+#[allow(clippy::too_many_arguments)]
+fn install_progress_payload(
+    project_id: &str,
+    module_id: &str,
+    stage: InstallStage,
+    step_index: u32,
+    step_total: u32,
+    lines: ProgressLines<'_>,
+    started_at_ms: Option<i64>,
+) -> InstallProgress {
+    let percent = if step_total == 0 {
+        0
+    } else {
+        ((step_index as f32 / step_total as f32) * 100.0).round() as u8
+    };
+    InstallProgress {
+        project_id: project_id.to_string(),
+        module_id: module_id.to_string(),
+        stage,
+        step_index,
+        step_total,
+        percent,
+        message: lines.message.to_string(),
+        detail: lines
+            .detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string),
+        done: lines.done,
+        total: lines.total,
+        started_at_ms,
+    }
+}
+
+/// The ONE exit of module install / update progress: the same report goes
+/// to the activity registry (tray icon + panel) and to the
+/// `module://install-progress` event (module tile).
+fn emit_progress_lines(
+    app: &AppHandle,
+    project_id: &str,
+    module_id: &str,
+    stage: InstallStage,
+    step_index: u32,
+    step_total: u32,
+    lines: ProgressLines<'_>,
+) {
+    use vct_launcher_core::activity;
+    let id = module_activity_id(project_id, module_id);
+    activity::progress(
+        &id,
+        activity::Progress {
+            line1: Some(lines.message.to_string()),
+            line2: lines.detail.map(str::to_string),
+            done: lines.done,
+            total: lines.total,
+        },
+    );
+    let started_at_ms = activity::get(&id).and_then(|a| a.started_at_ms);
+    let payload = install_progress_payload(
+        project_id,
+        module_id,
+        stage,
+        step_index,
+        step_total,
+        lines,
+        started_at_ms,
+    );
+    // Emit via Tauri's event system; swallow errors (UI-only signal).
+    let _ = app.emit("module://install-progress", payload);
+}
+
 fn emit_progress(
     app: &AppHandle,
     project_id: &str,
@@ -2032,22 +2169,44 @@ fn emit_progress(
     step_total: u32,
     message: &str,
 ) {
-    let percent = if step_total == 0 {
-        0
-    } else {
-        ((step_index as f32 / step_total as f32) * 100.0).round() as u8
-    };
-    let payload = InstallProgress {
-        project_id: project_id.to_string(),
-        module_id: module_id.to_string(),
+    emit_progress_lines(
+        app,
+        project_id,
+        module_id,
         stage,
         step_index,
         step_total,
-        percent,
-        message: message.to_string(),
-    };
-    // Emit via Tauri's event system; swallow errors (UI-only signal).
-    let _ = app.emit("module://install-progress", payload);
+        ProgressLines {
+            message,
+            ..ProgressLines::default()
+        },
+    );
+}
+
+/// One image-build report (install and update share it): the step on
+/// line 1, what the step is doing on line 2, the step count as the bar.
+fn emit_build_progress(
+    app: &AppHandle,
+    project_id: &str,
+    module_id: &str,
+    step_index: u32,
+    step_total: u32,
+    progress: &BuildProgress,
+) {
+    emit_progress_lines(
+        app,
+        project_id,
+        module_id,
+        InstallStage::Building,
+        step_index,
+        step_total,
+        ProgressLines {
+            message: &progress.line1,
+            detail: progress.line2.as_deref(),
+            done: progress.done,
+            total: progress.total,
+        },
+    );
 }
 
 /// v0.2.20: pick the OCI image tag based on the host's GPU mode.
@@ -2115,6 +2274,10 @@ pub(crate) fn report_error(
         step_total: 0,
         percent: 0,
         message: msg.to_string(),
+        detail: None,
+        done: None,
+        total: None,
+        started_at_ms: None,
     };
     let _ = app.emit("module://install-progress", payload);
 }
@@ -2163,24 +2326,33 @@ pub async fn run_upgrade(
 ) -> Result<PathBuf, String> {
     // Outer wrapper: every Err path emits InstallStage::Failed before
     // propagating (#27 contract — same as run_install).
-    match run_upgrade_inner(
-        app,
+    tracked(
+        "module_update",
+        "Module update",
         manifest,
-        previous_install,
-        ctx,
         project_id,
-        gpu_mode,
-        db,
-        l0_pull_token_endpoint,
+        async {
+            match run_upgrade_inner(
+                app,
+                manifest,
+                previous_install,
+                ctx,
+                project_id,
+                gpu_mode,
+                db,
+                l0_pull_token_endpoint,
+            )
+            .await
+            {
+                Ok(p) => Ok(p),
+                Err(e) => {
+                    report_error(app, project_id, &manifest.id, InstallStage::PostInstall, &e);
+                    Err(e)
+                }
+            }
+        },
     )
     .await
-    {
-        Ok(p) => Ok(p),
-        Err(e) => {
-            report_error(app, project_id, &manifest.id, InstallStage::PostInstall, &e);
-            Err(e)
-        }
-    }
 }
 
 async fn run_upgrade_inner(
@@ -2246,6 +2418,9 @@ async fn run_upgrade_inner(
                 gpu_mode,
                 l0_pull_token_endpoint,
                 Some(db),
+                &|progress: &BuildProgress| {
+                    emit_build_progress(app, project_id, &manifest.id, 0, 1, progress);
+                },
             )
             .await?;
             // v0.2.33 (Agent C, L0b): re-extract the manifest after a
@@ -2330,12 +2505,25 @@ async fn run_upgrade_inner(
         "Fetching updated source",
     );
     step_index += 1;
+    // The re-fetch reports as step `step_index - 1` of the upgrade (the
+    // "Fetching updated source" step just emitted above).
+    let refetch_step = step_index - 1;
     let pulled_tag = refetch_artifact(
         manifest,
         &install_dir,
         gpu_mode,
         l0_pull_token_endpoint,
         Some(db),
+        &|progress: &BuildProgress| {
+            emit_build_progress(
+                app,
+                project_id,
+                &manifest.id,
+                refetch_step,
+                total_steps,
+                progress,
+            );
+        },
     )
     .await?;
 
@@ -2528,6 +2716,11 @@ async fn refetch_artifact(
     // a `None` caller still works (e.g. the unit tests further down don't
     // touch the audit log).
     db: Option<&crate::db::Db>,
+    // Receives the image build's reports (`ContainerBuild` only; the other
+    // methods never call it). `run_upgrade` passes the same reporter the
+    // install path uses, so an update that rebuilds an image shows its
+    // steps instead of a static "Fetching updated source".
+    on_build_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<Option<String>, String> {
     match manifest.install.method {
         InstallMethod::GitClone => {
@@ -2629,13 +2822,11 @@ async fn refetch_artifact(
             return Ok(Some(actual_tag));
         }
         InstallMethod::ContainerBuild => {
-            // The upgrade path has no GUI progress channel (see the
-            // fallback note above); the build still logs each step.
             let built_tag = crate::commands::bundled_modules::build_and_materialize(
                 manifest,
                 install_dir,
                 gpu_mode,
-                &|_| {},
+                on_build_progress,
             )
             .await?;
             return Ok(Some(built_tag));
@@ -3130,7 +3321,8 @@ mod tests {
             tokio::fs::write(&sentinel, b"keep").await.unwrap();
 
             let manifest = manifest_for_local_install(&install_dir.display().to_string());
-            let res = refetch_artifact(&manifest, &install_dir, GpuMode::Cpu, None, None).await;
+            let res =
+                refetch_artifact(&manifest, &install_dir, GpuMode::Cpu, None, None, &|_| {}).await;
             assert!(
                 res.is_ok(),
                 "local refetch must succeed when dir exists: {:?}",
@@ -3161,7 +3353,8 @@ mod tests {
             let tmp = tempfile::tempdir().expect("create tempdir");
             let install_dir = tmp.path().join("never-existed");
             let manifest = manifest_for_local_install(&install_dir.display().to_string());
-            let res = refetch_artifact(&manifest, &install_dir, GpuMode::Cpu, None, None).await;
+            let res =
+                refetch_artifact(&manifest, &install_dir, GpuMode::Cpu, None, None, &|_| {}).await;
             assert!(res.is_err(), "missing install_dir must Err");
             let msg = res.unwrap_err();
             assert!(
@@ -3194,6 +3387,10 @@ mod tests {
             step_total: 0,
             percent: 0,
             message: "test failure".to_string(),
+            detail: None,
+            done: None,
+            total: None,
+            started_at_ms: None,
         };
         let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
         assert_eq!(
@@ -3218,6 +3415,10 @@ mod tests {
             step_total: 5,
             percent: 60,
             message: "Running migration script".to_string(),
+            detail: None,
+            done: None,
+            total: None,
+            started_at_ms: None,
         };
         let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
         assert_eq!(
@@ -3226,6 +3427,79 @@ mod tests {
         );
         assert_eq!(json["step_index"], 3);
         assert_eq!(json["step_total"], 5);
+    }
+
+    /// The two-line contract of an image build report: the step on
+    /// `message`, the live detail on `detail`, the build's own step count
+    /// as `done` / `total`, and the start time for the elapsed minutes.
+    #[test]
+    fn a_build_report_reaches_the_payload_as_two_lines_and_a_real_total() {
+        let payload = install_progress_payload(
+            "p1",
+            "vct-rl-reranker",
+            InstallStage::Building,
+            1,
+            4,
+            ProgressLines {
+                message: "Building image - step 18/34",
+                detail: Some("Installing collected packages: transformers"),
+                done: Some(18),
+                total: Some(34),
+            },
+            Some(1_700_000_000_000),
+        );
+        let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
+        assert_eq!(json["stage"], "building");
+        assert_eq!(json["message"], "Building image - step 18/34");
+        assert_eq!(
+            json["detail"],
+            "Installing collected packages: transformers"
+        );
+        assert_eq!(json["done"], 18);
+        assert_eq!(json["total"], 34);
+        assert_eq!(json["started_at_ms"], 1_700_000_000_000i64);
+        assert_eq!(
+            json["percent"], 25,
+            "percent stays the install's own step 1 of 4"
+        );
+    }
+
+    /// A plain step carries no second line and no bar — an absent total is
+    /// `null`, never an invented number.
+    #[test]
+    fn a_plain_step_has_no_detail_and_no_total() {
+        let payload = install_progress_payload(
+            "p1",
+            "m1",
+            InstallStage::Clone,
+            0,
+            0,
+            ProgressLines {
+                message: "Fetching source",
+                detail: Some("   "),
+                ..ProgressLines::default()
+            },
+            None,
+        );
+        let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
+        assert_eq!(json["message"], "Fetching source");
+        assert!(json["detail"].is_null(), "a blank detail is no detail");
+        assert!(json["done"].is_null());
+        assert!(json["total"].is_null());
+        assert!(json["started_at_ms"].is_null());
+        assert_eq!(json["percent"], 0, "no steps: no division by zero");
+    }
+
+    #[test]
+    fn one_activity_id_per_project_and_module() {
+        assert_eq!(
+            module_activity_id("proj-1", "vct-rl-reranker"),
+            "module:proj-1:vct-rl-reranker"
+        );
+        assert_ne!(
+            module_activity_id("proj-1", "m"),
+            module_activity_id("proj-2", "m")
+        );
     }
 
     // ─── v0.2.35 Phase 3A: pull-token error formatting ─────────────────
@@ -4168,6 +4442,10 @@ mod tests {
             message:
                 "Requested variant 0.2.7-cuda not available on the registry; installing 0.2.7-cpu instead"
                     .to_string(),
+            detail: None,
+            done: None,
+            total: None,
+            started_at_ms: None,
         };
         let json = serde_json::to_value(&payload).expect("serialize InstallProgress");
         assert_eq!(

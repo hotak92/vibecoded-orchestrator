@@ -187,25 +187,50 @@ fn is_step_count(token: &str) -> bool {
     }
 }
 
-/// What one line of build output says about where the build is, in words
-/// a person can follow, or `None` for the many lines that change nothing
-/// (download chunks, `DONE`, cache notes). Pure.
+/// Where a build is, read from one line of engine output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildStep {
+    /// Step `done` of `total` (of `stage`, in a multi-stage build), running
+    /// `command`.
+    Step {
+        done: u64,
+        total: u64,
+        stage: Option<String>,
+        command: String,
+    },
+    /// The engine is writing the finished image.
+    Export,
+}
+
+/// `"5/34"` → `(5, 34)`; a zero total or a count past the total is not a
+/// step count.
+fn step_count(token: &str) -> Option<(u64, u64)> {
+    if !is_step_count(token) {
+        return None;
+    }
+    let (done, total) = token.split_once('/')?;
+    let (done, total) = (done.parse::<u64>().ok()?, total.parse::<u64>().ok()?);
+    (total > 0 && done <= total).then_some((done, total))
+}
+
+/// What one line of build output says about where the build is, or `None`
+/// for the many lines that change nothing (download chunks, `DONE`, cache
+/// notes). Pure.
 ///
-/// Docker plain: `#12 [runtime 5/34] RUN pip install ...` →
-/// `step 5/34 (runtime): RUN pip install ...`; `#49 exporting layers` →
-/// `writing the image`. Podman: `STEP 5/12: RUN ...` → `step 5/12: RUN ...`.
-pub fn build_progress_step(line: &str) -> Option<String> {
+/// Docker plain: `#12 [runtime 5/34] RUN pip install ...` → step 5 of 34 of
+/// stage `runtime`; `#49 exporting layers` → [`BuildStep::Export`].
+/// Podman: `STEP 5/12: RUN ...` → step 5 of 12.
+pub fn build_progress_step(line: &str) -> Option<BuildStep> {
     let line = line.trim();
     if let Some(rest) = line.strip_prefix("STEP ") {
         let (count, text) = rest.split_once(':')?;
-        if !is_step_count(count.trim()) {
-            return None;
-        }
-        return Some(format!(
-            "step {}: {}",
-            count.trim(),
-            shorten(text, STEP_TEXT_CHARS)
-        ));
+        let (done, total) = step_count(count.trim())?;
+        return Some(BuildStep::Step {
+            done,
+            total,
+            stage: None,
+            command: shorten(text, STEP_TEXT_CHARS),
+        });
     }
     let rest = line.strip_prefix('#')?;
     let (id, rest) = rest.split_once(' ')?;
@@ -214,48 +239,116 @@ pub fn build_progress_step(line: &str) -> Option<String> {
     }
     let rest = rest.trim_start();
     if rest.starts_with("exporting to image") || rest.starts_with("exporting layers") {
-        return Some("writing the image".to_string());
+        return Some(BuildStep::Export);
     }
     let inner_and_text = rest.strip_prefix('[')?;
     let (inner, text) = inner_and_text.split_once(']')?;
     let mut tokens: Vec<&str> = inner.split_whitespace().collect();
-    let count = tokens.pop().filter(|t| is_step_count(t))?;
-    let text = shorten(text, STEP_TEXT_CHARS);
-    if text.is_empty() {
+    let (done, total) = tokens.pop().and_then(step_count)?;
+    let command = shorten(text, STEP_TEXT_CHARS);
+    if command.is_empty() {
         return None;
     }
-    Some(match tokens.first() {
-        Some(stage) => format!("step {count} ({stage}): {text}"),
-        None => format!("step {count}: {text}"),
+    Some(BuildStep::Step {
+        done,
+        total,
+        stage: tokens.first().map(|s| s.to_string()),
+        command,
     })
 }
 
-/// The message a caller shows for a build that has run for `elapsed` and
-/// last reported `step` (`None` before the first step line). Pure.
-pub fn build_progress_message(step: Option<&str>, elapsed: std::time::Duration) -> String {
-    let minutes = elapsed.as_secs() / 60;
-    let time = if minutes == 0 {
-        "under a minute".to_string()
-    } else {
-        format!("{minutes} min")
-    };
+/// What the running step just printed, for the engines whose output marks
+/// it: Docker plain prefixes a step's own output with the step id and the
+/// seconds since the step began (`#12 45.2 Downloading torch-2.11.0`), so
+/// `Downloading torch-2.11.0` is what the build is doing right now. `None`
+/// for every other line — Podman prints a step's output with no marker, so
+/// it cannot be told apart from the engine's own notes and is not guessed.
+/// Pure.
+pub fn build_progress_detail(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix('#')?;
+    let (id, rest) = rest.split_once(' ')?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (seconds, text) = rest.trim_start().split_once(' ')?;
+    let is_clock = seconds.contains('.')
+        && seconds.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && seconds.parse::<f64>().is_ok();
+    if !is_clock {
+        return None;
+    }
+    let text = shorten(text, STEP_TEXT_CHARS);
+    // A line of punctuation (a pip progress bar, a rule) says nothing.
+    if !text.chars().any(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    Some(text)
+}
+
+/// One build progress report in the launcher's two-line shape: `line1` is
+/// the step, `line2` what is happening now, `done` / `total` the step
+/// count (a real total: the engine printed it). Elapsed time is NOT in the
+/// text — the display computes it from the operation's start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildProgress {
+    pub line1: String,
+    pub line2: Option<String>,
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+}
+
+/// The report for a build that last reported `step` (`None` before the
+/// first step line) and whose running step last printed `live` (see
+/// [`build_progress_detail`]; `None` shows the step's command instead).
+/// Pure.
+pub fn build_progress_message(step: Option<&BuildStep>, live: Option<&str>) -> BuildProgress {
     match step {
-        Some(step) => format!("Building image - {step} - {time}"),
-        None => format!("Building image - {time}"),
+        None => BuildProgress {
+            line1: "Building image".to_string(),
+            line2: None,
+            done: None,
+            total: None,
+        },
+        Some(BuildStep::Export) => BuildProgress {
+            line1: "Building image - writing the image".to_string(),
+            line2: None,
+            done: None,
+            total: None,
+        },
+        Some(BuildStep::Step {
+            done,
+            total,
+            stage,
+            command,
+        }) => BuildProgress {
+            line1: match stage {
+                Some(stage) => format!("Building image - step {done}/{total} ({stage})"),
+                None => format!("Building image - step {done}/{total}"),
+            },
+            line2: Some(live.unwrap_or(command).to_string()),
+            done: Some(*done),
+            total: Some(*total),
+        },
     }
 }
 
+/// How often a step's own output may refresh `line2`. A `pip install`
+/// prints hundreds of lines a second; one report every two seconds reads
+/// as live without flooding the caller.
+const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// [`container_build`] that also tells `on_progress` where the build is:
-/// a message from [`build_progress_message`] each time the step changes and
-/// at least once a minute while lines keep coming, so a long `pip install`
-/// still shows the clock moving. Each step change is also logged, so the
-/// launcher / hub log records how far a build got.
+/// a [`BuildProgress`] each time the step changes and, while the running
+/// step prints output the engine marks as its own, at most one every
+/// [`LIVE_DETAIL_INTERVAL`] carrying the latest line — so a long
+/// `pip install` shows what it is downloading. Each step change is also
+/// logged, so the launcher / hub log records how far a build got.
 pub async fn container_build_reporting(
     runtime: &str,
     image_ref: &str,
     variant: &str,
     inputs: &BuildInputs,
-    on_progress: &(dyn Fn(&str) + Send + Sync),
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(), String> {
     use tokio::io::AsyncBufReadExt as _;
 
@@ -293,12 +386,12 @@ pub async fn container_build_reporting(
     };
 
     let started = std::time::Instant::now();
-    on_progress(&build_progress_message(None, started.elapsed()));
+    on_progress(&build_progress_message(None, None));
     // Keep a bounded window of stderr for the failure message: a long
     // build prints tens of thousands of lines.
     let mut window = String::new();
-    let mut step: Option<String> = None;
-    let mut last_minute = 0u64;
+    let mut step: Option<BuildStep> = None;
+    let mut last_live_report: Option<std::time::Instant> = None;
     if let Some(stderr) = child.stderr.take() {
         let mut reader = tokio::io::BufReader::new(stderr);
         let mut buf = Vec::new();
@@ -321,18 +414,35 @@ pub async fn container_build_reporting(
                     .unwrap_or(window.len());
                 window.drain(..cut);
             }
-            let minute = started.elapsed().as_secs() / 60;
-            let mut changed = false;
             if let Some(new_step) = build_progress_step(&line) {
-                if step.as_deref() != Some(new_step.as_str()) {
-                    tracing::info!(image = %image_ref, "[container_build] {}", new_step);
+                if step.as_ref() != Some(&new_step) {
+                    let report = build_progress_message(Some(&new_step), None);
+                    tracing::info!(
+                        image = %image_ref,
+                        "[container_build] {}{}",
+                        report.line1,
+                        report
+                            .line2
+                            .as_deref()
+                            .map(|command| format!(": {command}"))
+                            .unwrap_or_default()
+                    );
                     step = Some(new_step);
-                    changed = true;
+                    last_live_report = None;
+                    on_progress(&report);
                 }
-            }
-            if changed || minute != last_minute {
-                last_minute = minute;
-                on_progress(&build_progress_message(step.as_deref(), started.elapsed()));
+            } else if matches!(step, Some(BuildStep::Step { .. })) {
+                // Lines between two reports are dropped: the next report
+                // carries whatever the step prints then.
+                let due = last_live_report
+                    .map(|at| at.elapsed() >= LIVE_DETAIL_INTERVAL)
+                    .unwrap_or(true);
+                if due {
+                    if let Some(detail) = build_progress_detail(&line) {
+                        last_live_report = Some(std::time::Instant::now());
+                        on_progress(&build_progress_message(step.as_ref(), Some(&detail)));
+                    }
+                }
             }
         }
     }
@@ -477,39 +587,56 @@ mod tests {
 
     // ─── build progress: what a line of engine output says ──────────────
 
+    fn step(done: u64, total: u64, stage: Option<&str>, command: &str) -> BuildStep {
+        BuildStep::Step {
+            done,
+            total,
+            stage: stage.map(str::to_string),
+            command: command.to_string(),
+        }
+    }
+
     #[test]
     fn a_docker_step_line_names_the_step_the_stage_and_the_command() {
         assert_eq!(
             build_progress_step(
                 "#32 [runtime 18/34] COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py          /app/rl_reranker/online_learning.py"
-            )
-            .as_deref(),
-            Some("step 18/34 (runtime): COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py…")
+            ),
+            Some(step(
+                18,
+                34,
+                Some("runtime"),
+                "COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py…"
+            ))
         );
         assert_eq!(
-            build_progress_step("#7 [3/9] RUN pip install torch").as_deref(),
-            Some("step 3/9: RUN pip install torch")
+            build_progress_step("#7 [3/9] RUN pip install torch"),
+            Some(step(3, 9, None, "RUN pip install torch"))
         );
     }
 
     #[test]
     fn the_export_at_the_end_is_reported() {
         assert_eq!(
-            build_progress_step("#49 exporting to image").as_deref(),
-            Some("writing the image")
+            build_progress_step("#49 exporting to image"),
+            Some(BuildStep::Export)
         );
         assert_eq!(
-            build_progress_step("#49 exporting layers 105.2s done").as_deref(),
-            Some("writing the image")
+            build_progress_step("#49 exporting layers 105.2s done"),
+            Some(BuildStep::Export)
         );
     }
 
     #[test]
     fn a_podman_step_line_is_read_too() {
         assert_eq!(
-            build_progress_step("STEP 5/12: RUN pip install --no-cache-dir -r requirements.txt")
-                .as_deref(),
-            Some("step 5/12: RUN pip install --no-cache-dir -r requirements.txt")
+            build_progress_step("STEP 5/12: RUN pip install --no-cache-dir -r requirements.txt"),
+            Some(step(
+                5,
+                12,
+                None,
+                "RUN pip install --no-cache-dir -r requirements.txt"
+            ))
         );
     }
 
@@ -522,6 +649,10 @@ mod tests {
             "#12 [runtime 5/34]",
             "Collecting torch==2.5.1",
             "STEP five: RUN x",
+            // A count that cannot be a step: no total, or past the total.
+            "#7 [3/0] RUN x",
+            "#7 [9/3] RUN x",
+            "STEP 4/0: RUN x",
             "",
         ] {
             assert_eq!(build_progress_step(line), None, "{line:?}");
@@ -529,19 +660,112 @@ mod tests {
     }
 
     #[test]
-    fn the_message_carries_the_step_and_the_minutes() {
-        use std::time::Duration;
+    fn a_steps_own_output_is_the_live_detail() {
         assert_eq!(
-            build_progress_message(None, Duration::from_secs(20)),
-            "Building image - under a minute"
+            build_progress_detail(
+                "#12 45.23 Downloading torch-2.11.0-cp312-manylinux.whl (2.4 GB)"
+            )
+            .as_deref(),
+            Some("Downloading torch-2.11.0-cp312-manylinux.whl (2.4 GB)")
         );
         assert_eq!(
-            build_progress_message(
-                Some("step 3/9: RUN pip install torch"),
-                Duration::from_secs(14 * 60 + 5)
-            ),
-            "Building image - step 3/9: RUN pip install torch - 14 min"
+            build_progress_detail(
+                "#12 301.7 Installing collected packages: transformers, sentence-transformers\n"
+            )
+            .as_deref(),
+            Some("Installing collected packages: transformers, sentence-transformers")
         );
+        let long = format!("#3 1.0 {}", "x".repeat(200));
+        assert_eq!(
+            build_progress_detail(&long).unwrap().chars().count(),
+            STEP_TEXT_CHARS + 1,
+            "a long line is cut"
+        );
+    }
+
+    #[test]
+    fn engine_notes_are_not_a_steps_output() {
+        for line in [
+            // No clock after the step id: the engine's own lines.
+            "#12 DONE 45.2s",
+            "#12 CACHED",
+            "#5 sha256:572cebbc2b15 1.05GB / 2.48GB 45.2s",
+            "#12 [runtime 5/34] RUN pip install torch",
+            "#49 exporting layers 105.2s done",
+            "#12 extracting sha256:572cebbc2b15",
+            // A clock but nothing to read.
+            "#12 45.2 ",
+            "#12 45.2    ━━━━━━━━━━━━━━━━",
+            // Podman prints a step's output unmarked: not guessed.
+            "Collecting torch==2.5.1",
+            "--> Using cache 3f2a",
+            "STEP 5/12: RUN x",
+            "",
+        ] {
+            assert_eq!(build_progress_detail(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_report_puts_the_step_on_line_one_and_the_work_on_line_two() {
+        assert_eq!(
+            build_progress_message(None, None),
+            BuildProgress {
+                line1: "Building image".to_string(),
+                line2: None,
+                done: None,
+                total: None,
+            }
+        );
+        let pip = step(3, 9, None, "RUN pip install torch");
+        assert_eq!(
+            build_progress_message(Some(&pip), None),
+            BuildProgress {
+                line1: "Building image - step 3/9".to_string(),
+                line2: Some("RUN pip install torch".to_string()),
+                done: Some(3),
+                total: Some(9),
+            }
+        );
+        // What the step printed replaces its command on line two.
+        assert_eq!(
+            build_progress_message(Some(&pip), Some("Downloading torch-2.11.0 (2.4 GB)")),
+            BuildProgress {
+                line1: "Building image - step 3/9".to_string(),
+                line2: Some("Downloading torch-2.11.0 (2.4 GB)".to_string()),
+                done: Some(3),
+                total: Some(9),
+            }
+        );
+        // A multi-stage build names the stage its count belongs to.
+        assert_eq!(
+            build_progress_message(Some(&step(18, 34, Some("runtime"), "COPY a b")), None).line1,
+            "Building image - step 18/34 (runtime)"
+        );
+    }
+
+    #[test]
+    fn the_report_never_carries_elapsed_time_or_an_invented_total() {
+        let export = build_progress_message(Some(&BuildStep::Export), Some("ignored"));
+        assert_eq!(
+            export,
+            BuildProgress {
+                line1: "Building image - writing the image".to_string(),
+                line2: None,
+                done: None,
+                total: None,
+            }
+        );
+        for report in [
+            build_progress_message(None, None),
+            export,
+            build_progress_message(Some(&step(3, 9, None, "RUN x")), None),
+        ] {
+            assert!(
+                !report.line1.contains("min"),
+                "the display adds the minutes, not the build: {report:?}"
+            );
+        }
     }
 
     #[test]

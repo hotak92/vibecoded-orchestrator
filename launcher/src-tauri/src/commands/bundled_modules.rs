@@ -173,7 +173,7 @@ pub fn bundled_versions() -> Vec<(String, String)> {
 // pre-existing caller (installer_engine, the tests below) keeps compiling
 // against these re-exports.
 pub use vct_launcher_core::services::container_build::{
-    build_inputs, container_build_reporting, variant_build_arg,
+    build_inputs, container_build_reporting, variant_build_arg, BuildProgress,
 };
 
 /// Make `install_dir` (`~/.vct/modules/<id>/`) mirror the module
@@ -328,12 +328,12 @@ pub fn refresh_installed_bundled_manifests() {
 /// variant image from the checkout, then materialise `install_dir`.
 /// Returns the image tag that was built (the `container_pull` paths return
 /// the pulled tag the same way). `on_progress` receives the build's
-/// progress messages (see `container_build_reporting`).
+/// progress reports (see `container_build_reporting`).
 pub async fn build_and_materialize(
     manifest: &ModuleManifest,
     install_dir: &Path,
     gpu_mode: GpuMode,
-    on_progress: &(dyn Fn(&str) + Send + Sync),
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<String, String> {
     let entry = bundled_entry(&manifest.id).ok_or_else(|| {
         format!(

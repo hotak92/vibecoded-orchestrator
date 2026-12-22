@@ -165,7 +165,7 @@
     {
       key: 'tray_start_minimized',
       label: 'Start launcher hidden in the tray',
-      hint: 'The window is not shown at startup; left-click the tray icon to open it.',
+      hint: 'The window is not shown at startup; click the tray icon and choose Open Launcher to open it.',
       consumer: 'APP_STATE_START_MINIMIZED',
     },
   ];

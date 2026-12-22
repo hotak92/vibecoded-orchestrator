@@ -21,6 +21,7 @@ import {
   LAST_ERROR_TRUNCATE_BUDGET,
   detectModuleErrorAfterAction,
   installProgressLabel,
+  installProgressLines,
   moduleActionForKind,
   resolveProjectScopedAction,
   resolveCanUpdate,
@@ -536,5 +537,99 @@ describe('detectModuleErrorAfterAction', () => {
     const catalog: Array<{ id: string; kind: string }> = [];
     const installed = [{ module_id: ID, last_error: 'boom', status: 'error' }];
     expect(detectModuleErrorAfterAction(ID, catalog, installed)).toBe('boom');
+  });
+});
+
+describe('installProgressLines', () => {
+  it('is null before the first event and for terminal stages', () => {
+    expect(installProgressLines(null)).toBeNull();
+    expect(installProgressLines(undefined)).toBeNull();
+    expect(
+      installProgressLines({ stage: 'done', percent: 100, message: 'Done', failed: false }),
+    ).toBeNull();
+    expect(
+      installProgressLines({ stage: 'failed', percent: 0, message: 'boom', failed: true }),
+    ).toBeNull();
+  });
+
+  it('puts the stage message on line 1 and the live detail on line 2', () => {
+    expect(
+      installProgressLines({
+        stage: 'building',
+        percent: 25,
+        message: 'Building image - step 18/34',
+        failed: false,
+        detail: 'Installing collected packages: transformers',
+        done: 18,
+        total: 34,
+        startedAtMs: 1_700_000_000_000,
+      }),
+    ).toEqual({
+      line1: 'Building image - step 18/34',
+      line2: 'Installing collected packages: transformers',
+      done: 18,
+      total: 34,
+      startedAtMs: 1_700_000_000_000,
+    });
+  });
+
+  it('has no second line and no bar for a plain step', () => {
+    expect(
+      installProgressLines({ stage: 'pulling', percent: 50, message: 'Pulling image', failed: false }),
+    ).toEqual({ line1: 'Pulling image', line2: null, done: null, total: null, startedAtMs: null });
+  });
+
+  it('never turns the coarse install percent or a count without a total into a bar', () => {
+    const lines = installProgressLines({
+      stage: 'post_install',
+      percent: 60,
+      message: 'Running setup step 2/2',
+      failed: false,
+      detail: '   ',
+      done: 7,
+      total: null,
+    });
+    expect(lines).toEqual({
+      line1: 'Running setup step 2/2',
+      line2: null,
+      done: null,
+      total: null,
+      startedAtMs: null,
+    });
+    expect(
+      installProgressLines({ stage: 'building', percent: 0, message: 'x', failed: false, done: 3, total: 0 }),
+    ).toMatchObject({ done: null, total: null });
+  });
+
+  it('falls back to "Installing" when the backend sent no message', () => {
+    expect(
+      installProgressLines({ stage: 'post_install', percent: 0, message: '', failed: false })?.line1,
+    ).toBe('Installing');
+  });
+});
+
+describe('resolveTileDisplay installing branch carries the two lines', () => {
+  it('exposes them next to the one-line label', () => {
+    const entry = { id: 'vct-mod', kind: 'module' } as unknown as Parameters<typeof resolveTileDisplay>[0];
+    const display = resolveTileDisplay(entry, null, true, {
+      stage: 'building',
+      percent: 0,
+      message: 'Building image - step 3/9',
+      failed: false,
+      detail: 'RUN pip install torch',
+      done: 3,
+      total: 9,
+    });
+    expect(display.kind).toBe('installing');
+    if (display.kind !== 'installing') return;
+    expect(display.lines).toEqual({
+      line1: 'Building image - step 3/9',
+      line2: 'RUN pip install torch',
+      done: 3,
+      total: 9,
+      startedAtMs: null,
+    });
+    const bare = resolveTileDisplay(entry, null, true, null);
+    expect(bare.kind === 'installing' && bare.lines).toBeNull();
   });
 });

@@ -22,6 +22,9 @@ mod mcp_registration;
 mod project_backfill;
 mod quit_dialog;
 mod tray;
+// The activity registry's launcher side: registry → event + tray bridge,
+// its commands, and the panel window a left click on the tray icon opens.
+mod activity_panel;
 
 // v0.2.89 (BUG 4 §5.3): boot-time, evidence-gated repair for projects
 // half-renamed by the pre-.89 rename machinery (codegraph binding on a
@@ -704,7 +707,7 @@ fn hidden_start_context() -> tauri::Context<tauri::Wry> {
     if hidden {
         tracing::info!(
             "[vct] {} — starting in the tray only; {} window(s) created hidden. \
-             Left-click the tray icon to open the launcher.",
+             Click the tray icon and choose Open Launcher to open the window.",
             HIDDEN_START_FLAG,
             changed,
         );
@@ -1041,6 +1044,9 @@ pub fn run() {
                     tauri_plugin_window_state::StateFlags::all()
                         - tauri_plugin_window_state::StateFlags::VISIBLE,
                 )
+                // The activity panel is placed next to the tray icon at
+                // every opening; a saved position would only fight that.
+                .with_denylist(&[activity_panel::PANEL_LABEL])
                 .build(),
         )
         .manage(app_manager)
@@ -2403,6 +2409,11 @@ pub fn run() {
             if let Err(e) = tray::setup(&app.handle()) {
                 tracing::error!("[vct] tray setup failed: {}", e);
             }
+            // Activity registry → `activity://changed` + the tray's dot,
+            // tooltip and menu label. After the tray, so the first snapshot
+            // has an icon to draw on; it still runs when the tray failed to
+            // build (the GUI event does not depend on it).
+            activity_panel::init(&app.handle());
             // Daily launcher self-update check. Honors `auto_check_enabled`
             // toggle in ~/.vct/launcher-update-state.json (default ON).
             // Emits `vct-launcher-update-available` event when remote HEAD
@@ -2850,7 +2861,7 @@ pub fn run() {
                         let _ = w.hide();
                         tracing::info!(
                             "[vct] tray prefs: started hidden (tray_start_minimized=true) — \
-                             left-click the tray icon to open the window",
+                             click the tray icon and choose Open Launcher to open the window",
                         );
                     }
                 }
@@ -2907,6 +2918,12 @@ pub fn run() {
                 tauri::WindowEvent::Resized(_) => Some(quit_dialog::WindowEventKind::Resized),
                 _ => None,
             };
+            // The activity panel has its own, much smaller rules (hide on
+            // losing focus, never destroyed) and none of the main window's.
+            if window.label() == activity_panel::PANEL_LABEL {
+                activity_panel::on_window_event(window, event);
+                return;
+            }
             let Some(kind) = kind else { return };
             let is_main = window.label() == "main";
             // Only the minimize path needs the (cheap, but not free) probe.
@@ -2950,6 +2967,11 @@ pub fn run() {
             // `vct.onboarding_complete` and similar flags out of the
             // WebView's localStorage into launcher.db so VCT_STATE_DIR
             // isolation works. See db/app_state.rs + commands/app_state_cmd.rs.
+            // Activity registry: the snapshot the tray panel and in-page
+            // progress read, and the panel's two buttons.
+            activity_panel::activity_snapshot,
+            activity_panel::activity_open_launcher,
+            activity_panel::activity_panel_hide,
             commands::app_state_cmd::app_state_get,
             commands::app_state_cmd::app_state_set,
             commands::app_state_cmd::app_state_get_bool,

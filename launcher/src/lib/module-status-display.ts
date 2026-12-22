@@ -52,6 +52,10 @@ export type TileDisplay =
       // sourced from the store's `installProgress[module_id]`. `null` when
       // no progress event has arrived yet (render the bare spinner).
       progress: string | null;
+      // The same progress in the two-line shape `ProgressLines` renders
+      // (line 1 = step, line 2 = live detail, bar when the step has a
+      // real total). `null` in the same cases as `progress`.
+      lines: TileProgressLines | null;
     }
   | {
       kind: 'installed';
@@ -106,6 +110,49 @@ export interface TileInstallProgress {
   percent: number;
   message: string;
   failed: boolean;
+  /** Line 2: what the step is doing now. Optional — older callers and
+   *  steps without live output simply have none. */
+  detail?: string | null;
+  done?: number | null;
+  total?: number | null;
+  startedAtMs?: number | null;
+}
+
+/** What `ProgressLines` needs to draw an in-flight install on the tile. */
+export interface TileProgressLines {
+  line1: string;
+  line2: string | null;
+  done: number | null;
+  total: number | null;
+  startedAtMs: number | null;
+}
+
+/**
+ * The two-line form of an in-flight install: line 1 is the backend's stage
+ * message ("Building image - step 18/34"), line 2 its live detail
+ * ("Downloading torch-2.11.0 (2.4 GB)"). `done` / `total` are passed on
+ * only as a pair with a real total — the install's own coarse `percent`
+ * (step k of n) is NOT turned into a bar here.
+ *
+ * `null` in exactly the cases `installProgressLabel` returns `null`: no
+ * event yet, or a terminal `done` / `failed` stage.
+ */
+export function installProgressLines(
+  progress: TileInstallProgress | null | undefined,
+): TileProgressLines | null {
+  if (!progress) return null;
+  if (progress.stage === 'done' || progress.stage === 'failed') return null;
+  const msg = (progress.message ?? '').trim();
+  const detail = (progress.detail ?? '').trim();
+  const total =
+    typeof progress.total === 'number' && progress.total > 0 ? progress.total : null;
+  return {
+    line1: msg.length > 0 ? msg : 'Installing',
+    line2: detail.length > 0 ? detail : null,
+    done: total !== null && typeof progress.done === 'number' ? progress.done : null,
+    total,
+    startedAtMs: typeof progress.startedAtMs === 'number' ? progress.startedAtMs : null,
+  };
 }
 
 /**
@@ -176,7 +223,11 @@ export function resolveTileDisplay(
   // to the errored branch immediately (the row's status will catch up,
   // but the user sees the failure now rather than a hanging spinner).
   if (isInstalling && !(progress && progress.failed)) {
-    return { kind: 'installing', progress: installProgressLabel(progress) };
+    return {
+      kind: 'installing',
+      progress: installProgressLabel(progress),
+      lines: installProgressLines(progress),
+    };
   }
 
   // Branch 2 — no row yet → available for install.
@@ -201,7 +252,11 @@ export function resolveTileDisplay(
   // Treat as "installing" too so the spinner stays put even if the
   // store-side flag races against an event from another window.
   if (installRow.status === 'installing') {
-    return { kind: 'installing', progress: installProgressLabel(progress) };
+    return {
+      kind: 'installing',
+      progress: installProgressLabel(progress),
+      lines: installProgressLines(progress),
+    };
   }
 
   // Branch 5 — installed / running / stopped → installed (happy path).
