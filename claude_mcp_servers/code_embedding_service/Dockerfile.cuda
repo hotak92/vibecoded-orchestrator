@@ -37,7 +37,12 @@ WORKDIR /app
 
 # Install Python dependencies (sentence-transformers pulls torch but base image has it)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# The 2.11 base is Ubuntu's system Python 3.12 (PEP 668 EXTERNALLY-MANAGED)
+# with torch 2.11.0+cu128 already installed in /usr/local/lib/python3.12/
+# dist-packages, so a plain `pip install` is refused. This image is
+# single-purpose: install into that same Python, where pip sees the bundled
+# torch and leaves it alone.
+RUN pip install --no-cache-dir --break-system-packages -r requirements.txt
 
 # v0.2.92 BLOCKER-1: `image_source.py` holds the ONE definition of "which
 # files this image is built from" and is hashed BY the service itself for
