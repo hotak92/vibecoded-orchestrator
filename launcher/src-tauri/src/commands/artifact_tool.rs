@@ -133,12 +133,16 @@ pub struct ArtifactToolState {
 
 /// `~/.claude/settings.json` — Claude Code's USER-scope settings file.
 ///
+/// The home is `vct_launcher_core::paths::user_home_dir`, the ONE Rust home
+/// lookup, so a test's home override steers this file as it does
+/// `~/.claude.json` (`mcp_registration::user_claude_json`).
+///
 /// Falls back to a relative path only when the home directory cannot be
 /// resolved at all, which the caller surfaces as a read error rather than
 /// writing somewhere unexpected.
 pub fn user_claude_settings_json() -> PathBuf {
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".claude").join("settings.json"))
+    vct_launcher_core::paths::user_home_dir()
+        .map(|home| home.join(".claude").join("settings.json"))
         .unwrap_or_else(|| PathBuf::from(".claude").join("settings.json"))
 }
 
@@ -366,6 +370,17 @@ pub async fn set_artifact_tool_enabled(enabled: bool) -> Result<ArtifactToolStat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn user_claude_settings_json_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            user_claude_settings_json(),
+            sd.path().join(".claude").join("settings.json")
+        );
+    }
 
     fn tmp_settings(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

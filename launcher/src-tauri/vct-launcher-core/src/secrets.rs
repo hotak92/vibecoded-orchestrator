@@ -4544,8 +4544,13 @@ mod tests {
         {
             let home = tempfile::tempdir().expect("tempdir");
             let home_str = home.path().to_str().expect("utf-8 temp path");
-            let _env =
-                crate::test_env::env_guard(&[("VCT_STATE_DIR", None), ("HOME", Some(home_str))]);
+            // The test home is what steers `vct_root_dir`'s fallback on
+            // every OS (v0.2.112); `HOME` stays for what reads it directly.
+            let _env = crate::test_env::env_guard(&[
+                ("VCT_STATE_DIR", None),
+                ("HOME", Some(home_str)),
+                (crate::test_env::TEST_HOME_ENV, Some(home_str)),
+            ]);
             let want = home.path().join(".vct").join("keyring.pace");
             assert_eq!(production_pace_file_path(), want);
             assert_eq!(

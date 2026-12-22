@@ -740,8 +740,7 @@ pub async fn detect_existing_services() -> Result<ServicesStatus, String> {
 /// Get the default install path for the orchestrator.
 #[command]
 pub fn get_default_install_path() -> String {
-    let home = directories::UserDirs::new()
-        .map(|d| d.home_dir().to_path_buf())
+    let home = vct_launcher_core::paths::user_home_dir()
         .unwrap_or_else(|| PathBuf::from("."));
 
     home.join("vibecoded-orchestrator")
@@ -8883,6 +8882,17 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn default_install_path_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            get_default_install_path(),
+            sd.path().join("vibecoded-orchestrator").to_string_lossy()
+        );
+    }
 
     #[test]
     fn detect_probe_urls_follow_the_machine_chain() {

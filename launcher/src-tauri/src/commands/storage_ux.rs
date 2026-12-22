@@ -43,7 +43,7 @@
 //!
 //! ## Multi-OS contract
 //!
-//! - Paths use `PathBuf` + `directories::UserDirs::home_dir()` — no
+//! - Paths use `PathBuf` + `paths::user_home_dir()` (the ONE home lookup) — no
 //!   hardcoded `/home/...` or `C:\Users\...`.
 //! - `podman volume ls` and `docker volume ls` have identical output
 //!   formats on Linux / macOS / Windows; we try them in that order.
@@ -1694,7 +1694,7 @@ fn validate_custom_volumes_path_at(path: &str, models: &ModelsGuard) -> Result<P
         ));
     }
     // Forbid placing volumes inside the runtime-managed tree.
-    if let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()) {
+    if let Some(home) = vct_launcher_core::paths::user_home_dir() {
         let podman_managed = home.join(".local/share/containers/storage");
         if p.starts_with(&podman_managed) {
             return Err(format!(
@@ -2327,8 +2327,8 @@ pub async fn set_volumes_config_dry_run(path: String) -> Result<MigrationPlan, S
         // We surface this as "default" mode in the plan; cp -a still has
         // to move data into the runtime-managed tree, which means the
         // user needs to opt in explicitly.
-        directories::UserDirs::new()
-            .map(|d| d.home_dir().join(".local/share/containers/storage/volumes"))
+        vct_launcher_core::paths::user_home_dir()
+            .map(|home| home.join(".local/share/containers/storage/volumes"))
             .ok_or("could not resolve home dir")?
     } else {
         validated_move_target(&path).await?
@@ -4849,6 +4849,35 @@ mod tests {
 mod volumes_tests {
     use super::*;
 
+    /// v0.2.112: a dry run back to the "default" location names the volumes
+    /// dir under the ONE home lookup, so a state-dir guard keeps it off the
+    /// real `~/.local/share/containers`. No runtime is reachable on this
+    /// thread (no lookup PATH), so the plan lists no volumes.
+    #[test]
+    fn dry_run_to_the_default_location_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let plan = vct_launcher_core::paths::with_lookup_path(None, || {
+            rt.block_on(set_volumes_config_dry_run("default".to_string()))
+        })
+        .unwrap();
+        assert_eq!(plan.from_mode, "default");
+        assert!(
+            plan.volumes_to_copy.is_empty(),
+            "{:?}",
+            plan.volumes_to_copy
+        );
+        assert_eq!(
+            plan.to_path,
+            sd.path()
+                .join(".local/share/containers/storage/volumes")
+                .to_string_lossy()
+        );
+    }
+
     // ----- v0.2.97 owner ruling "Honour the pin" ---------------------------
 
     #[cfg(unix)]
@@ -5367,10 +5396,9 @@ mod volumes_tests {
 
     #[test]
     fn validate_custom_path_rejects_inside_podman_managed_tree() {
-        let home = directories::UserDirs::new()
-            .unwrap()
-            .home_dir()
-            .to_path_buf();
+        // The home the VALIDATOR asks for — the ONE home lookup, so the test
+        // and the product cannot be answered two different homes.
+        let home = vct_launcher_core::paths::user_home_dir().unwrap();
         let inside = home.join(".local/share/containers/storage/my-stuff");
         let err = validate_custom_volumes_path(inside.to_str().unwrap()).unwrap_err();
         assert!(

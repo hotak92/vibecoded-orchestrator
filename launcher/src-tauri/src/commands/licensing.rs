@@ -246,18 +246,18 @@ pub(crate) use vct_launcher_core::licensing::{machine_id_hash, MACHINE_ID_OVERRI
 // `license_refresh`. The token-gateway path degrades to anonymous pull
 // on its own (the current pre-fix behaviour) if write fails.
 
-/// Resolve `~/.vibecoded/license_cache.json` via `directories::UserDirs`
-/// — same resolver `installer_engine::request_pull_token` uses, so the
-/// reader/writer agree on the path on every OS.
+/// Resolve `~/.vibecoded/license_cache.json` under the user's home as
+/// `paths::user_home_dir` answers it — same resolver
+/// `installer_engine::request_pull_token` uses, so the reader/writer agree
+/// on the path on every OS.
 ///
 /// Tests inject an explicit `$HOME` via `home_override`; production
-/// callers pass `None` and let `directories::UserDirs::new()` resolve
-/// the real one.
+/// callers pass `None` and let the ONE home lookup resolve it.
 fn license_cache_path_in(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(home) = home_override {
         return Some(home.join(".vibecoded/license_cache.json"));
     }
-    directories::UserDirs::new().map(|d| d.home_dir().join(".vibecoded/license_cache.json"))
+    vct_launcher_core::paths::user_home_dir().map(|home| home.join(".vibecoded/license_cache.json"))
 }
 
 /// Apply mode 0o600 to the cache file on Unix. NTFS ACLs inherit from
@@ -2101,7 +2101,7 @@ mod tests {
     //
     // We exercise the `_in()` variants of the helpers with a tempdir as
     // the injected `$HOME`. Production code calls the no-arg variants
-    // that route through `directories::UserDirs::new()`.
+    // that route through `paths::user_home_dir`, the ONE home lookup.
     // -----------------------------------------------------------------
 
     /// Resolved cache path under a fake `$HOME` matches what
@@ -2113,7 +2113,18 @@ mod tests {
         assert_eq!(path, tmp.path().join(".vibecoded/license_cache.json"));
     }
 
-    /// Production path (no override) resolves to the real `$HOME` —
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn license_cache_path_without_an_override_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            license_cache_path_in(None),
+            Some(sd.path().join(".vibecoded/license_cache.json"))
+        );
+    }
+
+    /// Production path (no override) resolves under the OS home —
     /// guards against the resolver returning `None` on this machine.
     /// We only assert the suffix; the literal `$HOME` value varies.
     #[test]
