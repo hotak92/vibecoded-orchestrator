@@ -3948,14 +3948,10 @@ pub async fn update_all_projects(
 /// rationale (Option A: Python canonical, Rust shells out).
 ///
 /// Behaviour:
-///   * Resolves the per-project Python interpreter via the same chain
-///     `module_enabled::resolve_project_python` implements (documented
-///     until v0.2.102 by the deleted
-///     `templates/hooks/pre-diagram-path-validation.sh`):
-///     `VCT_VENV` → `<VCT_INSTALL_ROOT>/.venv` →
-///     `<VCT_INSTALL_ROOT>/claude_mcp_servers/.venv` → system `python3`.
-///     Returns an `Err(String)` only when NO interpreter is reachable;
-///     a working PATH `python3` is typically the last-resort fallback.
+///   * Resolves the interpreter through the one vco_lib ladder
+///     (`vct_launcher_core::python_resolve::resolve_python_for_vco_lib`) and
+///     returns an `Err(String)` when it has no answer; there is no system
+///     `python3` fallback.
 ///   * Spawns the subprocess with a minimal env (PATH +
 ///     VCT_STATE_DIR + VCT_HUB_PORT + VCT_HUB_TOKEN) so the Python
 ///     side reads the launcher's DB at the same path the launcher
@@ -4118,26 +4114,9 @@ fn apply_project_env_via_python(project_id: &str, folder: &Path, db: &Db) -> Res
     Ok(())
 }
 
-/// Resolve a Python interpreter that can `import vco_lib`. Mirrors the
-/// chain `module_enabled::resolve_project_python` implements (documented
-/// until v0.2.102 by the deleted
-/// `templates/hooks/pre-diagram-path-validation.sh`):
-///   1. `$VCT_VENV/bin/python` (POSIX) or `$VCT_VENV/Scripts/python.exe`
-///      (Windows) — pinned by the launcher when it knows the venv.
-///   2. `<VCT_INSTALL_ROOT>/.venv/bin/python` (POSIX) or
-///      `<VCT_INSTALL_ROOT>/.venv/Scripts/python.exe` (Windows).
-///   3. `<VCT_INSTALL_ROOT>/claude_mcp_servers/.venv/<...>/python` —
-///      the older venv layout that some installs still carry.
-///   4. Walks up from `std::env::current_exe()` up to 8 parents and
-///      tries the same layouts under each (covers worktree-based runs
-///      where `VCT_INSTALL_ROOT` may not be set).
-///   5. Last-resort PATH fallback: `python3` (POSIX) / `python.exe`
-///      (Windows).
-///
-/// Returns `Some(path)` on first hit. Never returns `None` thanks to
-/// the PATH fallback — but the caller should still handle `None`
-/// defensively in case PATH lookup is also unavailable in some
-/// embedded environment.
+/// Resolve a Python interpreter that can `import vco_lib`: the ladder of
+/// `vct_launcher_core::python_resolve::resolve_python_for_vco_lib`. `None` means
+/// no qualifying interpreter; it never falls back to a name on PATH.
 ///
 /// Naming: the `_local` suffix historically differentiated this from the
 /// same-name helpers in `embedding_catalog.rs` / the v0.2.102-retired `embedding_enrichment.rs` /

@@ -1088,7 +1088,7 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
                 return Err(
                     "Update refused before anything was changed: no Python interpreter was \
                      found, so install.py --update could not run after the pull. Install \
-                     Python 3.10+ (or fix PATH) and try again."
+                     Python 3.11+ (or fix PATH) and try again."
                         .to_string(),
                 );
             }

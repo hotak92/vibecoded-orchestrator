@@ -61,7 +61,11 @@ python anything, which is the one shape A-tier (shared code) cannot cover. The
 DATA is therefore what is locked: :data:`VENV_LAYOUTS`,
 :data:`POSIX_INTERPRETER_NAMES`, :data:`WINDOWS_INTERPRETER_NAMES`,
 :data:`VENV_ENV_VAR` and :data:`INSTALL_ROOT_ENV_VARS` are asserted against the
-Rust source by ``tests/test_v0294_python_exe_parity.py``.
+Rust source by ``tests/test_v0294_python_exe_parity.py``. So is the bootstrap
+half (v0.2.112): :data:`WINDOWS_BOOTSTRAP_CANDIDATES`,
+:data:`POSIX_BOOTSTRAP_CANDIDATES`, :data:`BOOTSTRAP_FILE_SUFFIXES` and
+:data:`BOOTSTRAP_MIN_VERSION` — the stdlib-only spawns' probe order, which the
+Rust side answers through ``python_resolve::bootstrap_python``.
 MUST MATCH launcher/src-tauri/vct-launcher-core/src/python_resolve.rs.
 """
 
@@ -113,6 +117,48 @@ VENV_LAYOUTS = (".venv", "claude_mcp_servers/.venv")
 POSIX_INTERPRETER_NAMES = ("bin/python", "bin/python3")
 WINDOWS_INTERPRETER_NAMES = ("Scripts/python.exe",)
 VENV_INTERPRETER_NAMES = POSIX_INTERPRETER_NAMES + WINDOWS_INTERPRETER_NAMES
+
+#: Bootstrap candidates (v0.2.112) — the OTHER need, kept apart from the
+#: ladder above: a child that needs ONLY the standard library (``install.py``),
+#: run before any venv exists. Each entry is ``(program, leading_args)``: the
+#: program is looked up on PATH and probed with its leading args, and it is
+#: accepted only when the probe exits 0 and reports a version >=
+#: :data:`BOOTSTRAP_MIN_VERSION`. The probe is what makes this list safe: on a
+#: fresh Windows 11 the bare ``python`` / ``python3`` are Microsoft Store stubs
+#: that print the Store text and exit 9009.
+#:
+#: Windows asks ``py`` for Python 3 — bare ``py`` starts the machine's DEFAULT
+#: Python — then the two bare names. MUST MATCH
+#: ``BOOTSTRAP_CANDIDATES_WINDOWS`` in ``python_resolve.rs``, whose own user
+#: (the launcher's ``detect_python``) is pinned by
+#: ``tests/test_v0294_python_exe_parity.py``.
+WINDOWS_BOOTSTRAP_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("py", ("-3",)),
+    ("python", ()),
+    ("python3", ()),
+)
+
+#: POSIX, version-suffixed names first: a Linux box with ONLY ``python3.13``
+#: and no ``python3`` alias must still be found (v0.2.53 NEW-3). MUST MATCH
+#: ``BOOTSTRAP_CANDIDATES_POSIX`` in ``python_resolve.rs`` and the bootstrap
+#: probes of ``install.sh`` (``find_python``) and ``install.ps1``
+#: (``Find-Python``).
+POSIX_BOOTSTRAP_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("python3.13", ()),
+    ("python3.12", ()),
+    ("python3.11", ()),
+    ("python3", ()),
+    ("python", ()),
+)
+
+#: The file names probed for a candidate in each PATH directory, on every OS
+#: (the Windows shape stays testable from POSIX — same reasoning as
+#: :data:`VENV_INTERPRETER_NAMES`). MUST MATCH ``BOOTSTRAP_FILE_SUFFIXES``.
+BOOTSTRAP_FILE_SUFFIXES: tuple[str, ...] = ("", ".exe")
+
+#: The lowest ``(major, minor)`` a bootstrap interpreter may report. MUST
+#: MATCH ``BOOTSTRAP_MIN_VERSION``.
+BOOTSTRAP_MIN_VERSION: tuple[int, int] = (3, 11)
 
 #: What a spawned VCO child must be able to import. ``vco_lib`` is our own
 #: package; ``weaviate`` is the heaviest third-party dependency every analyzer /
