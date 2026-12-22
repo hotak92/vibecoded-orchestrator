@@ -279,9 +279,20 @@ def _hub_value_wins(*env_names: str, empty_means_unset: bool = False) -> bool:
     the caller's project while the hub answer describes the orchestrator's.
     The hub answer is still used when env is silent: a guess beats a
     bundled default.
+
+    v0.2.112: not for a setting that names ONE project's private content when
+    the caller names its own ``KG_COLLECTION``. That caller is some other
+    project, and filling its silence with the guessed project's documents or
+    code graph discloses them. (The shared KG is not such a setting: every
+    project may read it.)
     """
     if _hub_context_is_authoritative():
         return True
+    private = {"DEVELOPMENT_COLLECTION", "CODE_GRAPH_PROJECT"}
+    if private.intersection(env_names) and _env_speaks(
+        "KG_COLLECTION", empty_means_unset=True
+    ):
+        return False
     return not any(
         _env_speaks(name, empty_means_unset=empty_means_unset) for name in env_names
     )
@@ -1331,12 +1342,14 @@ def _kg_peer_collections() -> list[str]:
     sanitize-then-suffix logic for the legacy CSV format.
     """
     # Hub-first path: kg_access_list is canonical class names.
-    # v0.2.92: only when the hub was asked about a project we identified —
-    # under the module-path guess an explicit VCT_KG_ACCESS_LIST (written into
-    # the caller's own .claude/settings.json) describes the caller's peers,
-    # while the hub answer describes the orchestrator's.
+    # Only when the hub was asked about a project we IDENTIFIED (v0.2.92; no
+    # exception since v0.2.112). Under the module-path guess the hub's list is
+    # the orchestrator's — its own KG, its documents and its peers — and an
+    # absent VCT_KG_ACCESS_LIST means "no peers granted", not "use those": a
+    # caller VCO cannot identify got another project's private notes mixed
+    # into every search.
     _cfg_for_peers = _try_resolve_project_config()
-    if _cfg_for_peers is not None and _hub_value_wins("VCT_KG_ACCESS_LIST"):
+    if _cfg_for_peers is not None and _hub_context_is_authoritative():
         out: list[str] = []
         seen: set[str] = set()
         for coll in _cfg_for_peers.kg_access_list:
