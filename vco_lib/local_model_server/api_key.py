@@ -167,8 +167,8 @@ def auth_headers_for(url: str, vct_root: Optional[Path] = None,
                      row: Optional[Any] = None) -> dict[str, str]:
     """Headers for *url*, strictly refusing a non-own local-models origin.
 
-    This includes shell ``OLLAMA_URL`` / ``LOCAL_MODELS_URL`` fallbacks: those
-    strings select a request URL but can never authorize sending the machine
+    This includes a shell ``LOCAL_MODELS_URL``: that
+    string selects a request URL but can never authorize sending the machine
     key. A caller surfaces :class:`LocalModelsKeyError`; it must not retry
     without authentication or silently send the key to the stated URL. Install
     may supply its already-decided in-memory *row* when launcher.db is

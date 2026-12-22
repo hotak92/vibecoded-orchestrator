@@ -2294,10 +2294,8 @@ def project_env_from_db(
     # names. A project file that still carries the pre-v0.2.111 ``OLLAMA_URL``
     # / ``OLLAMA_PORT`` keeps it: those names are no longer canonical, and the
     # JSON surfaces never touch a non-canonical key (``_write_json_env_block``).
-    # The value is inert once the new key is present — the one reader
-    # (``vco_lib.local_model_server.endpoint.base_url``) reads
-    # ``LOCAL_MODELS_URL`` first and ``OLLAMA_URL`` only as the one-release
-    # fallback v0.2.112 deletes.
+    # The value is inert: no VCO reader honours the old names since v0.2.112
+    # (``vco_lib.local_model_server.endpoint``).
     _set("LOCAL_MODELS_URL", ollama_url)
     _set("LOCAL_MODELS_PORT", str(ollama_port))
     _set("CODE_EMBED_URL", code_embed_url)

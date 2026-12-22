@@ -91,8 +91,7 @@ Usage
     python scripts/build_shipped_kg_embeddings.py --verify
 
 Env: ``LOCAL_MODELS_URL`` overrides the backend URL (default
-``http://localhost:11435``; the pre-v0.2.111 ``OLLAMA_URL`` is read as a
-fallback until v0.2.112).
+``http://localhost:11435``).
 """
 
 from __future__ import annotations

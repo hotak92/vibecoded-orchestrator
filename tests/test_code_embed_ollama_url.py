@@ -151,12 +151,11 @@ def test_service_source_consumes_LOCAL_MODELS_URL_not_OLLAMA_HOST():
     injection would silently stop working — this test fails loudly instead.
     """
     src = SERVICE_SRC.read_text(encoding="utf-8")
-    # v0.2.111 P7: read FIRST by the one container reader (`local_models_url`,
-    # the twin of vco_lib.local_model_server.endpoint.base_url), before the
-    # pre-v0.2.111 OLLAMA_URL fallback.
-    assert re.search(r'for name in \(\s*"LOCAL_MODELS_URL",\s*"OLLAMA_URL"\s*\)', src), (
-        "code_embedding_service/server.py must read LOCAL_MODELS_URL (then the "
-        "one-release OLLAMA_URL fallback); the compose injection is keyed to that name"
+    # The one container reader (`local_models_url`, the twin of
+    # vco_lib.local_model_server.endpoint.base_url).
+    assert 'env.get("LOCAL_MODELS_URL")' in src, (
+        "code_embedding_service/server.py must read LOCAL_MODELS_URL; "
+        "the compose injection is keyed to that name"
     )
     assert re.search(r'^OLLAMA_URL = local_models_url\(\)$', src, re.M)
     # It must NOT have silently moved to OLLAMA_HOST (which we don't inject).

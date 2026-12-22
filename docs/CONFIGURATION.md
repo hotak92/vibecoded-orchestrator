@@ -79,7 +79,7 @@ ACTIVE_EMBEDDING
 WEAVIATE_URL, WEAVIATE_PORT, LOCAL_MODELS_URL, LOCAL_MODELS_PORT, CODE_EMBED_URL, CODE_EMBED_PORT
 ```
 
-(The pre-v0.2.111 names `OLLAMA_URL` / `OLLAMA_PORT` are read for one release as a fallback by the endpoint reader; an old line is renamed on the next write.)
+(The pre-v0.2.111 names `OLLAMA_URL` / `OLLAMA_PORT` are not read any more since v0.2.112; an update writes the new ones.)
 
 ## What goes in each file
 
@@ -147,7 +147,7 @@ The inputs this chain replaced are **retired**: `VCT_WEAVIATE_URL` / `VCT_OLLAMA
 | `WEAVIATE_URL` | unset (projected) | Complete base URL of the Weaviate server, used verbatim. Since v0.2.97 this is an **output**: the projection writes it (with `WEAVIATE_PORT`) into every registered project from the machine's `service_endpoints` row. In a project process, a value you set yourself still wins for the clients started from that shell. |
 | `WEAVIATE_PORT` | `8081` | Port on `localhost`, used only when `WEAVIATE_URL` is unset — the client-side floor of the projected pair, read by every Python call-site since v0.2.96 (`vco_lib/weaviate_helpers.py::weaviate_url_default`). |
 | `VCT_WEAVIATE_URL` | unset | **Retired in v0.2.97.** A legacy machine-level Weaviate statement: its value was imported into the `service_endpoints` row on the first v0.2.97 update and nothing reads it since. `vco doctor` warns while it is still exported. |
-| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server base URL (embeddings + the local KG-summary tier). Projected output of the `local_models` row. The pre-v0.2.111 `OLLAMA_URL` is read for one release as a fallback. |
+| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server base URL (embeddings + the local KG-summary tier). Projected output of the `local_models` row. |
 | `LOCAL_MODELS_PORT` | `11435` | Host port for the local models container. Written from the row into `infrastructure/.env` by `vco_lib/compose_env.py` — not a user knob; move the service with `python -m vco_lib.service_endpoints move`. The old `OLLAMA_PORT` is read for one release. |
 | `CODE_EMBED_SERVICE_URL` | `http://localhost:11440` | Code-embedding service base URL (see [Embedding configuration](#embedding-configuration)). Projected output of the code_embed row; `CODE_EMBED_URL` is an accepted alias. |
 | `CODE_EMBED_PORT` | `11440` | Host port for the code-embed container, written from the row into `infrastructure/.env`. Same not-a-user-knob rule as `LOCAL_MODELS_PORT`. |
@@ -194,7 +194,7 @@ The `EmbeddingService` (in `vco_lib/embedding_service.py`) is the unified entry 
 | `EMBEDDING_MODEL` | `qwen3-embedding:0.6b` (default) | model id | Explicit text model override. When `ACTIVE_EMBEDDING=openai` and this is unset, defaults to `text-embedding-3-small`. |
 | `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` (default) | OpenAI model id | Used only when `ACTIVE_EMBEDDING=openai` and `EMBEDDING_MODEL` is unset. |
 | `OPENAI_API_KEY` | (unset) | API key | **VCO does not read this** (v0.2.98). The row stays because the name still matters elsewhere — env-scrubbing hooks strip it from spawned subprocesses, and third-party tooling uses it — but no VCO consumer takes its OpenAI key from it. The key VCO embeds with is resolved per process by `vco_lib.openai_key` from VCO's own shared slot `openai_api_key` (launcher keychain → `~/.vct-secrets/shared/`); a per-project binding under that name and the consuming project's own `.env` are not consulted either, so a project that exports its own key never has it spent on VCO. Required when `ACTIVE_EMBEDDING=openai`. `install.py --openai-key` stores it in the slot — never in `.env`. |
-| `LOCAL_MODELS_URL` | `http://localhost:11435` | URL | Local model server base URL used by the qwen3 slot. The pre-v0.2.111 `OLLAMA_URL` is read for one release as a fallback. |
+| `LOCAL_MODELS_URL` | `http://localhost:11435` | URL | Local model server base URL used by the qwen3 slot. |
 | `CODE_EMBED_SERVICE_URL` | `http://localhost:11440` | URL | Code-embedding FastAPI service URL. |
 | `CODE_EMBED_BACKEND` | `gpu` (default) | `ollama` | `gpu` → CodeSage-Large-v2 via the FastAPI service (sentence-transformers); `ollama` → routes embeds through the local model server. The `ollama`-path default model is `unclemusclez/jina-embeddings-v2-base-code:latest` (768-dim); install.py overrides `CODE_EMBED_MODEL` to `qwen3-embedding:0.6b` (1024-dim) on 6-12 GB GPU hosts. |
 | `CODE_EMBED_MODEL` | `codesage-large-v2` (default) | model id | The operator's explicit code-model selection — the top rung of `vco_lib/code_embed_model.py` (then the project's Codegraph-tab selection, the Preferences → Code Graph Embeddings pin, the install default `default_code_embedding`, and `CODE_EMBED_BACKEND` as a last-resort default only — the container selector never outranks a selection). Applied automatically and additively: the next code-graph run adds the new named vector and embeds only the rows without it; searches keep the RECORDED model (`project_codegraph_bindings.embedding_model`) until the new slot is complete. An OpenAI model needs the embeddings consent (Preferences → OpenAI API key). |

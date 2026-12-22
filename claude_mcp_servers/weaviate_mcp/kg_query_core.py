@@ -482,8 +482,8 @@ def _config_field(
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
 WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
-# The local model server: the ONE reader (``LOCAL_MODELS_URL`` → the
-# pre-v0.2.111 ``OLLAMA_URL`` until v0.2.112 → localhost:11435). The module
+# The local model server: the ONE reader (``LOCAL_MODELS_URL`` →
+# localhost:11435). The module
 # constant keeps its old identifier for the importers (``server.OLLAMA_URL``).
 from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402
 

@@ -156,8 +156,7 @@ from vco_lib.local_model_server.endpoint import base_url as _local_models_base_u
 # embed calls to sync_knowledge_graph.sync_node, which constructs its own
 # EmbeddingService. Keeping WEAVIATE_URL / the local model server URL /
 # GRPC_PORT for the Weaviate client only. The local model server URL comes
-# from the ONE reader (LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL
-# until v0.2.112, else localhost:11435).
+# from the ONE reader (LOCAL_MODELS_URL, else localhost:11435).
 WEAVIATE_URL = weaviate_url_default()
 OLLAMA_URL = _local_models_base_url()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))

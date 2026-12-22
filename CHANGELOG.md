@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.112] - 2026-12-22
+
 ### Added
 - `check-agent-ids`, `vco doctor` and the Services card's agent section now also list an agent definition that pins a
   gateway model a newer model of its family replaces in the picker (for example `claude-gw/qwen/qwen3.8-max` after
@@ -65,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The model gateway escalates the wait it hands a client that was refused on provider quota, instead of relaying the provider's `Retry-After` unchanged (the `Retrying in 33s · attempt 1 of 10` banner was a quota `429` with `Retry-After: 30`, repeated for a whole exhausted window). Per (provider, key): 2x the provider's value first, then 1.2x after each wait that has passed, up to 300 s (a longer provider value is obeyed); chats refused together are told the same wait; the streak ends when that key serves a request again, on a fail-fast answer, or after 20 idle minutes. When the gateway's own current usage reading shows the refused key's window at 100 % used with its reset still ahead, the refusal is answered at once instead: 429 `rate_limit_error` naming the exact UTC reset time, `x-should-retry: false`, no `Retry-After`, no re-probe. Unknown, malformed, stale, below-full or already-reset readings never fail fast; the key fallback and the fallback ladder run first as before, and every other `Retry-After` the gateway emits is unchanged.
 
 ### Removed
+- The old names `OLLAMA_URL` and `OLLAMA_PORT` are no longer read, as v0.2.111 announced: the local model server's
+  address comes from `LOCAL_MODELS_URL`, which every update writes from the Services settings. An `OLLAMA_URL` line of
+  your own in a project's `.env` stays there for your app and no longer changes which server VCO uses.
 - The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
   pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
 
