@@ -5595,25 +5595,33 @@ mod tests {
         assert_eq!(other_runtime("docker"), "podman");
     }
 
-    /// Live daemon-aware probe sanity: a nonexistent binary is never
-    /// "responsive"; and when podman IS on PATH with a live daemon,
-    /// the detector returns it (skip silently when no runtime is
-    /// usable on the CI host — the negative assertion above still ran).
+    /// The host-independent half of the live probe below, on EVERY host
+    /// (v0.2.112): a name that resolves to no program is never "responsive".
+    /// It used to share a test with a host-dependent half that could not be
+    /// told apart from it in the report.
+    #[tokio::test]
+    async fn runtime_daemon_responsive_is_false_for_a_binary_that_does_not_exist() {
+        assert!(!runtime_daemon_responsive("definitely-not-a-container-runtime-binary").await);
+    }
+
+    /// OPT-IN (v0.2.112). A LIVE host probe: with a WORKING runtime on PATH
+    /// the detector names it. It used to run by default and to accept every
+    /// refusal that happened to match three substrings — on a host with a
+    /// runtime installed but not running (Docker Desktop stopped, the normal
+    /// Windows state) the product correctly refuses with Python's own text
+    /// ("<runtime> is installed but not usable (…)"), which matched none of
+    /// them, and the test went red for a correct answer. A default suite
+    /// must not depend on host state, so the probe is `#[ignore]`d and
+    /// STRICT when opted in: any refusal fails and is shown verbatim.
+    #[ignore = "live host probe: needs a WORKING container runtime on PATH (podman, or docker with the daemon answering `info`) and the checkout venv. Run: cargo test -p vct-launcher-core --lib -- --ignored v0254_detect_container_runtime_live_probe"]
     #[tokio::test]
     async fn v0254_detect_container_runtime_live_probe() {
         assert!(!runtime_daemon_responsive("definitely-not-a-container-runtime-binary").await);
-        // Detection must never panic; an Err on runtime-less CI hosts is
-        // a valid outcome and carries either the Python refusal or the
-        // client's loud-fail diagnosis (missing/broken Python = broken
-        // install) — the days of a Rust-built "container runtime" message
-        // ended with the mirrors (2026-09-25 consolidation).
         match detect_container_runtime(None).await {
-            Ok(rt) => assert!(rt == "podman" || rt == "docker"),
-            Err(msg) => assert!(
-                msg.contains("container runtime")
-                    || msg.contains("runtime_reconcile")
-                    || msg.contains("broken install"),
-                "{msg}"
+            Ok(rt) => assert!(rt == "podman" || rt == "docker", "unexpected runtime {rt}"),
+            Err(msg) => panic!(
+                "opt-in live probe: this host has no USABLE container runtime, or the \
+                 interpreter ladder found no venv (detection refused: {msg})"
             ),
         }
     }
@@ -5634,6 +5642,33 @@ mod tests {
         assert!(!p2.contains("../"));
     }
 
+    /// v0.2.112: the env a `tokio::process::Command` carries, as
+    /// "KEY=VALUE" strings. The ONE way these tests look at a `Command`'s
+    /// environment: std's `Debug` for `Command` prints the altered env vars
+    /// on Unix and ONLY the program and args on Windows ("The debug
+    /// implementation is platform-specific"), so the `format!("{:?}", cmd)`
+    /// these tests used made four of them fail there.
+    fn command_has_arg(cmd: &tokio::process::Command, needle: &str) -> bool {
+        cmd.as_std().get_args().any(|a| a == needle)
+    }
+
+    fn command_env(cmd: &tokio::process::Command) -> Vec<String> {
+        cmd.as_std()
+            .get_envs()
+            .map(|(k, v)| match v {
+                Some(v) => format!("{}={}", k.to_string_lossy(), v.to_string_lossy()),
+                None => format!("{}=<removed>", k.to_string_lossy()),
+            })
+            .collect()
+    }
+
+    /// True iff `key` is set on `cmd` to exactly `value`.
+    fn command_env_is(cmd: &tokio::process::Command, key: &str, value: &std::path::Path) -> bool {
+        cmd.as_std()
+            .get_envs()
+            .any(|(k, v)| k == key && v == Some(value.as_os_str()))
+    }
+
     // ─── v0.2.47 → v0.2.49: PerPullAuth runtime dispatch ────────────
     //
     // v0.2.47 injected `--authfile <path>` as an argv flag. Tests asserted
@@ -5650,17 +5685,23 @@ mod tests {
             .expect("build podman authfile");
         let mut cmd = tokio::process::Command::new("podman");
         guard.apply_to(&mut cmd, "podman");
-        let dbg = format!("{:?}", cmd);
+        let env = command_env(&cmd);
         assert!(
-            dbg.contains("REGISTRY_AUTH_FILE"),
-            "podman branch must include REGISTRY_AUTH_FILE env var, got: {}",
-            dbg
+            env.iter().any(|kv| kv.starts_with("REGISTRY_AUTH_FILE=")),
+            "podman branch must include REGISTRY_AUTH_FILE env var, got: {:?}",
+            env
         );
+        // And it points at the guard's own file.
+        assert!(command_env_is(
+            &cmd,
+            "REGISTRY_AUTH_FILE",
+            guard.path().expect("podman guard exposes path()")
+        ));
         assert!(
-            !dbg.contains("--authfile"),
+            !command_has_arg(&cmd, "--authfile"),
             "podman branch must NOT add --authfile to argv (would mis-position \
-             on podman 4.x), got: {}",
-            dbg
+             on podman 4.x), got: {:?}",
+            cmd.as_std().get_args().collect::<Vec<_>>()
         );
         // path() still returns Some for podman-shape guards.
         assert!(guard.path().is_some(), "podman guard exposes path()");
@@ -5674,17 +5715,24 @@ mod tests {
             .expect("build docker authfile");
         let mut cmd = tokio::process::Command::new("docker");
         guard.apply_to(&mut cmd, "docker");
-        let dbg = format!("{:?}", cmd);
         assert!(
-            !dbg.contains("--authfile"),
-            "docker branch must NOT include --authfile, got: {}",
-            dbg
+            !command_has_arg(&cmd, "--authfile"),
+            "docker branch must NOT include --authfile, got: {:?}",
+            cmd.as_std().get_args().collect::<Vec<_>>()
         );
+        let env = command_env(&cmd);
         assert!(
-            dbg.contains("DOCKER_CONFIG"),
-            "docker branch must include DOCKER_CONFIG env var, got: {}",
-            dbg
+            env.iter().any(|kv| kv.starts_with("DOCKER_CONFIG=")),
+            "docker branch must include DOCKER_CONFIG env var, got: {:?}",
+            env
         );
+        assert!(command_env_is(
+            &cmd,
+            "DOCKER_CONFIG",
+            guard
+                .docker_config_dir()
+                .expect("docker guard exposes its dir")
+        ));
         // path() returns None for docker-shape guards.
         assert!(
             guard.path().is_none(),
@@ -5702,18 +5750,18 @@ mod tests {
             .expect("build podman authfile");
         let mut cmd = tokio::process::Command::new("docker");
         guard.apply_to(&mut cmd, "docker");
-        let dbg = format!("{:?}", cmd);
+        let env = command_env(&cmd);
         assert!(
-            dbg.contains("REGISTRY_AUTH_FILE"),
+            env.iter().any(|kv| kv.starts_with("REGISTRY_AUTH_FILE=")),
             "Podman-shape guard always uses REGISTRY_AUTH_FILE regardless of \
-             runtime, got: {}",
-            dbg
+             runtime, got: {:?}",
+            env
         );
         assert!(
-            !dbg.contains("--authfile"),
+            !command_has_arg(&cmd, "--authfile"),
             "v0.2.49 fix: no --authfile in argv even on the fallback path, \
-             got: {}",
-            dbg
+             got: {:?}",
+            cmd.as_std().get_args().collect::<Vec<_>>()
         );
     }
 
@@ -5761,16 +5809,32 @@ mod tests {
         let guard = build_per_pull_authfile("ghcr.io", "bot", "tok", "docker")
             .expect("build docker authfile");
         // We can't read the contents through PerPullAuth's public API
-        // (intentional — credential material), but we can verify the
-        // directory exists and contains config.json by side-channel:
-        // apply_to a Command and inspect the env-var pointer.
+        // (intentionally — credential material), so the proof is the
+        // directory the guard points a `docker` command at: it must hold
+        // the `config.json` the name of this test promises (read through the
+        // docker-shape accessor, never by rebuilding its path here).
         let mut cmd = tokio::process::Command::new("docker");
         guard.apply_to(&mut cmd, "docker");
-        let dbg = format!("{:?}", cmd);
-        // The Command Debug impl prints env_vars; look for the
-        // DOCKER_CONFIG key pointing at a path that ends in a temp dir
-        // pattern. Robust assertion: just check the env var is set.
-        assert!(dbg.contains("DOCKER_CONFIG"));
+        let dir = guard
+            .docker_config_dir()
+            .expect("docker-shape guard exposes its config dir");
+        assert!(
+            command_env_is(&cmd, "DOCKER_CONFIG", dir),
+            "apply_to must point DOCKER_CONFIG at the guard's own dir, got: {:?}",
+            command_env(&cmd)
+        );
+        let config = dir.join("config.json");
+        assert!(
+            config.is_file(),
+            "the docker-shape guard must write {}, dir listing: {:?}",
+            config.display(),
+            std::fs::read_dir(dir)
+                .map(|rd| rd
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name())
+                    .collect::<Vec<_>>())
+                .unwrap_or_default()
+        );
     }
 
     /// Pin the de-dup sentinel. Both downstream call sites that

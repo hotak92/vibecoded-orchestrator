@@ -10,10 +10,7 @@ project process carries (``.claude/settings*.json`` ``env``, ``.claude/env``,
 counts as unset:
 
 1. ``LOCAL_MODELS_URL`` — the name the projection writes since v0.2.111;
-2. ``OLLAMA_URL`` — the pre-v0.2.111 name, read for ONE release so a project
-   whose files still carry only the old key keeps reaching the server until
-   its next projection writes the new one. v0.2.112 deletes this fallback;
-3. :data:`DEFAULT_URL` — VCO's own server on its canonical host port.
+2. :data:`DEFAULT_URL` — VCO's own server on its canonical host port.
 
 The same order is implemented by the code_embed container's server
 (``claude_mcp_servers/code_embedding_service/server.py``, which cannot import
@@ -33,7 +30,6 @@ __all__ = [
     "DEFAULT_URL",
     "ENV_URL",
     "ENV_PORT",
-    "LEGACY_ENV_URL",
     "base_url",
     "stated_url",
 ]
@@ -41,28 +37,20 @@ __all__ = [
 #: The projected transport names (``vco_lib.service_endpoints.transport_env``).
 ENV_URL = "LOCAL_MODELS_URL"
 ENV_PORT = "LOCAL_MODELS_PORT"
-#: Read-only fallback for values written before v0.2.111. Deleted in v0.2.112.
-LEGACY_ENV_URL = "OLLAMA_URL"
 #: MUST MATCH ``vco_lib.service_endpoints.DEFAULT_PORTS["local_models"]``.
 DEFAULT_PORT = 11435
 DEFAULT_URL = f"http://localhost:{DEFAULT_PORT}"
 
 
 def stated_url(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    """The URL the env STATES — ``LOCAL_MODELS_URL``, else ``OLLAMA_URL``
-    (one-release fallback, removed in v0.2.112) — or ``None`` when neither is
-    set. For the one caller that consults a config file between the env and
+    """The URL the env STATES (``LOCAL_MODELS_URL``), or ``None`` when it is
+    unset. For the one caller that consults a config file between the env and
     the compiled default (``templates/scripts/query_code_graph.py``)."""
     env = os.environ if environ is None else environ
-    for name in (ENV_URL, LEGACY_ENV_URL):
-        value = (env.get(name) or "").strip()
-        if value:
-            return value
-    return None
+    return (env.get(ENV_URL) or "").strip() or None
 
 
 def base_url(environ: Optional[Mapping[str, str]] = None) -> str:
     """The local model server's base URL from *environ* (default
-    ``os.environ``): ``LOCAL_MODELS_URL``, else ``OLLAMA_URL`` (one-release
-    fallback, removed in v0.2.112), else :data:`DEFAULT_URL`."""
+    ``os.environ``): ``LOCAL_MODELS_URL``, else :data:`DEFAULT_URL`."""
     return stated_url(environ) or DEFAULT_URL

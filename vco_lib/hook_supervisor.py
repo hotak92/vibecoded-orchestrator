@@ -38,6 +38,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "SUPERVISE_GRACE_S",
@@ -162,7 +163,7 @@ def stop_process_group(
 
             try:
                 (run or subprocess.run)(  # noqa: S603 — fixed argv, our own child's pid
-                    [windows_system32_executable("taskkill"), "/T", "/F", "/PID", str(pid)], capture_output=True, text=True,
+                    [windows_system32_executable("taskkill"), "/T", "/F", "/PID", str(pid)], capture_output=True, **_text_kwargs(),
                     timeout=max(grace_s, 5.0), **no_window_popen_kwargs())
             except (subprocess.TimeoutExpired, OSError, RuntimeError):
                 pass  # the child-alone stop below still runs

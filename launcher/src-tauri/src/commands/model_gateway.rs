@@ -950,15 +950,17 @@ pub(crate) fn port_answers(port: u16) -> bool {
     }
 }
 
-/// Can a listener BIND this loopback port right now?
-///
-/// The question that predicts whether the daemon we are about to spawn comes
-/// up, and the only one that sees a port held by something that is listening
-/// but not accepting. The listener is dropped immediately, so this leaves
-/// nothing behind.
-pub(crate) fn port_binds(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
+/// Can a listener BIND this port right now, on every loopback address the
+/// gateway binds? The shared rule in `vct_launcher_core::services::
+/// model_gateway_port::gateway_port_binds` — every address of the gateway's
+/// EFFECTIVE host (the daemon's recorded one, else the environment, else
+/// `127.0.0.1`), each asked through the same `child_supervision` bind
+/// primitive the hub's native local model server uses. The hub's gateway
+/// watchdog asks the same addresses whether the gateway is silent, so the
+/// starter's "free" and the watchdog's "nothing there" cannot disagree about
+/// which addresses are the gateway's (a daemon bound to `::1` only, or to
+/// both of `localhost`).
+pub(crate) use vct_launcher_core::services::model_gateway_port::gateway_port_binds as port_binds;
 
 /// Is this loopback port free for a gateway to bind? The composition, with
 /// both probes injected so the ORDER and the short-circuit are unit-testable
@@ -982,8 +984,9 @@ where
 ///      `127.0.0.1:P` there SUCCEEDS while another process listens on
 ///      `0.0.0.0:P`. The starter would then hand the daemon an address it
 ///      cannot serve on, and report a start that never happened.
-///   2. [`port_binds`] — can a listener take it? Catches the occupant that
-///      holds a port without accepting, which no connect can see.
+///   2. [`port_binds`] — can a listener take it, on every loopback address
+///      the gateway binds? Catches the occupant that holds a port without
+///      accepting, which no connect can see.
 ///
 /// The connect probe can only ever turn "free" into "taken", never the other
 /// way round, so this is a strict tightening of the previous bind-only
@@ -1368,11 +1371,22 @@ pub async fn model_gateway_start(
 /// state dir are the ones the rest of this module uses — a second spawn
 /// recipe here would be a second set of things to keep in step.
 fn run_dogfood(port: u16) -> Option<serde_json::Value> {
-    // The `_or` resolver (lane D, `vct_launcher_core::python_resolve`): a
-    // machine whose venv resolution fails still gets a chance at the proof
-    // through whatever `python3` is on PATH, and a wrong interpreter simply
-    // fails the spawn — which is reported, not treated as evidence.
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib_or("python3");
+    // The vco_lib ladder, like every other `vco_lib` call here — and NO
+    // fallback. Until v0.2.112 a failed ladder handed the proof a bare
+    // `python3`: on a fresh Windows 11 that is the Microsoft Store stub, so
+    // the "proof" reported the stub's Store text instead of saying it could
+    // not run.
+    let python = match vct_launcher_core::python_resolve::resolve_python_for_vco_lib() {
+        Some(python) => python,
+        None => {
+            tracing::warn!(
+                "[vct] model gateway: dogfood proof did not run: no Python \
+                 interpreter with vco_lib (checked $VCT_VENV and the \
+                 orchestrator venvs)"
+            );
+            return None;
+        }
+    };
     let root = crate::commands::installer::find_local_repo_root().ok();
     let mut cmd = vscode_settings_command(&python, root.as_deref());
     cmd.arg("dogfood").arg("--port").arg(port.to_string());

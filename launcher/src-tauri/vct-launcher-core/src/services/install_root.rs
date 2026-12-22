@@ -44,10 +44,15 @@
 //!
 //! Cross-language: the identity rule is a rule-C mirror. The shared case
 //! table is `tests/fixtures/install_root_cases.json` and the Python lock is
-//! `tests/test_v02100_install_root_identity.py` — MUST match both. The Rust
+//! `tests/test_v02100_install_root_identity.py` — MUST match both. Its
+//! `containment` rows belong to the Rust-only FILE-IDENTITY guard
+//! ([`exe_is_inside`], the self-update precondition) and are exercised here
+//! only; the MCP-OWNERSHIP predicate ([`path_sits_inside`]) mirrors
+//! `orchestrator_identity.py::path_sits_inside_install_root`. The Rust
 //! boot path cannot shell out to `python -m vco_lib` (no venv is guaranteed
 //! at launcher boot), which is why this is not rule A.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
@@ -128,38 +133,49 @@ pub fn strip_windows_verbatim_prefix(s: &str) -> String {
     }
 }
 
-/// Normalise a path string for containment: verbatim prefix stripped, `\`
-/// folded to `/`, trailing separators dropped; Windows-shaped paths (drive
-/// letter or UNC) are also ASCII-lowercased because Win32 paths are
-/// case-insensitive. POSIX paths keep their case (conservative: a mismatch
-/// reads as "outside", which refuses a self-update rather than risking one).
+/// Normalise a path string for containment: verbatim prefix stripped and
+/// trailing separators dropped. ONLY a Windows-shaped value ([`windows_shaped`])
+/// also folds `\` to `/` and ASCII case, because Win32 paths are
+/// case-insensitive. On POSIX a backslash is a filename byte: `<root>\x` is a
+/// sibling of `<root>`, never inside it. POSIX paths keep their case
+/// (conservative: a mismatch reads as "outside", which refuses a self-update
+/// rather than risking one).
 pub fn containment_key(p: &str) -> String {
     let stripped = strip_windows_verbatim_prefix(p);
-    let b = stripped.as_bytes();
-    let windows_shaped =
-        (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || stripped.starts_with(r"\\");
-    let mut s = stripped.replace('\\', "/");
+    let windows = windows_shaped(p);
+    let mut s = if windows {
+        stripped.replace('\\', "/")
+    } else {
+        stripped
+    };
     while s.len() > 1 && s.ends_with('/') {
         s.pop();
     }
-    if windows_shaped {
+    if windows {
         s.make_ascii_lowercase();
     }
     s
 }
 
-/// Is `exe` located under `root` (or equal to it)? String-level so the
-/// Windows verbatim / UNC shapes are decidable on every host. MUST match the
+/// Absolute POSIX, UNC, or Windows drive path under either separator. Shared
+/// by the MCP ownership predicate and its callers. MUST MATCH
+/// `orchestrator_identity.py::looks_absolute_path`.
+pub fn looks_absolute_path(candidate: &str) -> bool {
+    if candidate.starts_with('/') || candidate.starts_with(r"\\") {
+        return true;
+    }
+    let b = candidate.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
+}
+
+/// FILE IDENTITY for the self-update guard: the WHOLE exe path is
+/// canonicalised (its leaf symlink included) and must sit under the canonical
+/// root. MCP ownership uses [`path_sits_inside`] instead. MUST match the
 /// `containment` rows of `tests/fixtures/install_root_cases.json`.
 ///
-/// v0.2.102 NB-R1: both sides are CANONICALISED first
-/// (`std::fs::canonicalize`, falling back to the raw string key when that
-/// fails — a nonexistent path, or one this process cannot resolve) so a
-/// symlinked root (POSIX) or a `subst` drive / 8.3 short name / junction
-/// (Windows) cannot make a contained exe read as OUTSIDE and refuse a
-/// legitimate self-update. The fixture rows use literal strings, and
-/// canonicalisation only ever resolves paths that exist, so those rows are
-/// unaffected.
+/// Canonicalisation falls back to the raw string key when it fails — a
+/// nonexistent path, or one this process cannot resolve. The fixture rows use
+/// literal strings, so those rows are unaffected.
 pub fn exe_is_inside(root: &Path, exe: &Path) -> bool {
     let r = canonical_containment_key(root);
     let e = canonical_containment_key(exe);
@@ -170,13 +186,269 @@ pub fn exe_is_inside(root: &Path, exe: &Path) -> bool {
 }
 
 /// [`containment_key`] of `p`'s canonical form when `p` can be resolved,
-/// else of the raw string (see the NB-R1 note on [`exe_is_inside`]).
+/// else of the raw string (see the note on [`exe_is_inside`]).
 fn canonical_containment_key(p: &Path) -> String {
     containment_key(
         &std::fs::canonicalize(p)
             .unwrap_or_else(|_| p.to_path_buf())
             .to_string_lossy(),
     )
+}
+
+/// The ONE shape predicate: a drive letter or a UNC head once the verbatim
+/// prefix is stripped. Only such a value gets separators and case folded, on
+/// any host. MUST MATCH `orchestrator_identity.py::_windows_shaped`.
+pub fn windows_shaped(value: &str) -> bool {
+    let stripped = strip_windows_verbatim_prefix(value);
+    let b = stripped.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || stripped.starts_with(r"\\")
+}
+
+/// A Windows-shaped value normalised purely lexically (no filesystem access
+/// on any host), in two lockstep forms of the same byte length and the same
+/// component boundaries: the ownership KEY (ASCII-lowercased) and the SAME
+/// normalisation keeping every component's original spelling.
+fn windows_ownership_forms(value: &str) -> (String, String) {
+    let stripped = strip_windows_verbatim_prefix(value).replace('\\', "/");
+    let b = stripped.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    let unc = stripped.starts_with("//");
+    let rest = if drive { &stripped[2..] } else { &stripped[..] };
+    let rooted = drive && rest.starts_with('/');
+    let protected = if unc { 2 } else { 0 };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            if parts.len() > protected {
+                parts.pop();
+            } else if !rooted && !unc {
+                parts.push(part);
+            }
+        } else {
+            parts.push(part);
+        }
+    }
+    let spelled = parts.join("/");
+    let key = parts
+        .iter()
+        .map(|part| part.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("/");
+    let slash = if rooted { "/" } else { "" };
+    let (mut key, mut spelled) = if drive {
+        (
+            format!("{}{slash}{key}", stripped[..2].to_ascii_lowercase()),
+            format!("{}{slash}{spelled}", &stripped[..2]),
+        )
+    } else if unc {
+        (format!("//{key}"), format!("//{spelled}"))
+    } else {
+        (key, spelled)
+    };
+    if key != "/" && key != "//" {
+        while key.ends_with('/') {
+            key.pop();
+        }
+        while spelled.ends_with('/') {
+            spelled.pop();
+        }
+    }
+    (key, spelled)
+}
+
+/// Symlink hops [`posix_realpath`] follows through link text before it
+/// answers lexically (the budget `canonicalize` keeps too).
+const MAX_LINK_HOPS: usize = 40;
+
+/// The components of a POSIX-shaped path TEXT: `/` is the ONLY separator and
+/// `\` an ordinary character, on every host. Empty components and `.` are
+/// dropped; `..` is kept for the caller to apply.
+fn posix_split(value: &str) -> VecDeque<String> {
+    value
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(String::from)
+        .collect()
+}
+
+/// The resolved components joined back into a path text: from the root for a
+/// rooted value, bare otherwise.
+fn posix_join(rooted: bool, kept: &[String]) -> String {
+    if rooted {
+        format!("/{}", kept.join("/"))
+    } else {
+        kept.join("/")
+    }
+}
+
+/// A POSIX-shaped path looked up on the host. A path carrying `\` cannot
+/// exist on Windows (the byte is reserved there), so on that host it has
+/// nothing to resolve and is lexical by construction.
+fn posix_host_path(value: &str) -> Option<&Path> {
+    if cfg!(windows) && value.contains('\\') {
+        None
+    } else {
+        Some(Path::new(value))
+    }
+}
+
+fn posix_is_dir(value: &str) -> bool {
+    posix_host_path(value)
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+}
+
+/// A NON-STRICT realpath for a POSIX-shaped value, by POSIX rules on EVERY
+/// host. It never goes through Rust's host `Path` parsing, which splits at
+/// `\` on Windows and turned a POSIX filename byte into a separator there.
+/// Each component is resolved in turn: a symlink is replaced by its link text
+/// (an absolute target from the root, a relative one from the link's folder)
+/// whether or not the target exists, which is what Python's non-strict
+/// `realpath` does (MUST MATCH `orchestrator_identity.py::_nonstrict_realpath`
+/// on POSIX). A component that is not a readable link — absent, unreadable,
+/// past the hop budget — stays as spelled, and `..` pops what precedes it.
+/// A relative value is folded lexically only: nothing on disk is consulted.
+fn posix_realpath(value: &str) -> String {
+    let rooted = value.starts_with('/');
+    let mut rest = posix_split(value);
+    let mut kept: Vec<String> = Vec::new();
+    let mut hops = 0;
+    while let Some(component) = rest.pop_front() {
+        if component == ".." {
+            kept.pop();
+            continue;
+        }
+        let mut candidate = posix_join(rooted, &kept);
+        if rooted || !kept.is_empty() {
+            candidate.push('/');
+        }
+        candidate.push_str(&component);
+        let link = if rooted && hops < MAX_LINK_HOPS {
+            posix_host_path(&candidate)
+                .and_then(|path| std::fs::read_link(path).ok())
+                .map(|target| target.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        match link {
+            // On Windows a link may name its target in the host's own syntax;
+            // that text is not a POSIX path, so the link is not followed.
+            Some(target) if !(cfg!(windows) && windows_shaped(&target)) => {
+                hops += 1;
+                if target.starts_with('/') {
+                    kept.clear();
+                }
+                let mut next = posix_split(&target);
+                next.extend(rest);
+                rest = next;
+            }
+            _ => kept.push(component),
+        }
+    }
+    posix_join(rooted, &kept)
+}
+
+/// A POSIX value's ownership pair: nothing is folded, so the spelled form IS
+/// the key (verbatim prefix stripped, trailing separators dropped).
+fn posix_forms(resolved: &str) -> (String, String) {
+    let key = containment_key(resolved);
+    (key.clone(), key)
+}
+
+/// The ownership ROOT as a (KEY, SPELLED) pair: the KEY every containment
+/// answer compares ([`path_sits_inside`]) and, in lockstep (same byte length,
+/// same component boundaries), the same resolved form keeping every
+/// component's spelling. A Windows-shaped root takes the lexical pair on any
+/// host; a POSIX root is resolved whole, by POSIX rules on every host. Only
+/// the rewrite splice (`stale_mcp.rs::splice_stale_root`) reads the pair.
+pub(crate) fn ownership_root_forms(root: &Path) -> (String, String) {
+    let raw = root.to_string_lossy();
+    if raw.is_empty() {
+        return (String::new(), String::new());
+    }
+    if windows_shaped(&raw) {
+        windows_ownership_forms(&raw)
+    } else {
+        posix_forms(&posix_realpath(&raw))
+    }
+}
+
+/// The ownership CANDIDATE as a (KEY, SPELLED) pair, the candidate side of
+/// [`ownership_root_forms`]: the lexical pair for a Windows-shaped value, or
+/// the resolved form below — the SAME one the containment answer compares, so
+/// a candidate the gate calls under a root always carries that root's key as
+/// its own leading bytes.
+pub(crate) fn ownership_candidate_forms(candidate: &Path) -> (String, String) {
+    let raw = candidate.to_string_lossy();
+    if raw.is_empty() || !looks_absolute_path(&raw) {
+        return (String::new(), String::new());
+    }
+    if windows_shaped(&raw) {
+        return windows_ownership_forms(&raw);
+    }
+    posix_forms(&resolved_candidate(&raw))
+}
+
+/// The form a POSIX candidate is judged by (MUST MATCH
+/// `orchestrator_identity.py::_ownership_candidate_key`).
+fn resolved_candidate(raw: &str) -> String {
+    // A raw candidate that ends in `/` names its last component as a
+    // directory (an empty leaf in Python's `os.path.split`): it is resolved
+    // whole, so a DANGLING symlink there is followed through its link text
+    // and cannot pass for a folder inside the root. The separators are
+    // dropped first: with one left on, the host would follow the link in
+    // `read_link`'s lookup too, which would hide it from the resolver.
+    if raw.ends_with('/') {
+        let trimmed = raw.trim_end_matches('/');
+        return posix_realpath(if trimmed.is_empty() { "/" } else { trimmed });
+    }
+    // Existing directories (including an alias OF the root) resolve whole;
+    // file leaves stay as spelled so a venv interpreter is not followed out.
+    if posix_is_dir(raw) {
+        return posix_realpath(raw);
+    }
+    match raw.rsplit_once('/') {
+        Some((parent, leaf)) if !leaf.is_empty() => {
+            let mut resolved = posix_realpath(if parent.is_empty() { "/" } else { parent });
+            if !resolved.ends_with('/') {
+                resolved.push('/');
+            }
+            resolved.push_str(leaf);
+            resolved
+        }
+        _ => posix_realpath(raw),
+    }
+}
+
+fn ownership_root_key(root: &Path) -> String {
+    ownership_root_forms(root).0
+}
+
+fn ownership_candidate_key(candidate: &Path) -> String {
+    ownership_candidate_forms(candidate).0
+}
+
+/// MCP-OWNERSHIP: does this absolute candidate path sit under `root`?
+///
+/// The root resolves whole. A file candidate's parent gets a NON-STRICT
+/// realpath and its leaf stays as spelled, with no raw fallback. Windows-
+/// shaped paths collapse `.`/`..` and ASCII-case-fold purely lexically, and
+/// on every host a backslash in a POSIX-shaped value is a filename byte,
+/// never a separator. This
+/// deliberately does NOT answer the self-update guard's FILE-IDENTITY
+/// question ([`exe_is_inside`]). MUST MATCH
+/// `orchestrator_identity.py::path_sits_inside_install_root`.
+pub fn path_sits_inside(root: &Path, candidate: &Path) -> bool {
+    if !looks_absolute_path(&candidate.to_string_lossy()) {
+        return false;
+    }
+    let r = ownership_root_key(root);
+    let c = ownership_candidate_key(candidate);
+    !r.is_empty() && (c == r || c.starts_with(&format!("{}/", r.trim_end_matches('/'))))
 }
 
 // ─── resolver ────────────────────────────────────────────────────────────
@@ -489,6 +761,17 @@ mod tests {
         p.split('/').fold(base.to_path_buf(), |acc, c| acc.join(c))
     }
 
+    #[cfg(unix)]
+    fn venv_python_chain(root: &Path, system_python: &Path) -> PathBuf {
+        std::fs::create_dir_all(system_python.parent().unwrap()).unwrap();
+        std::fs::write(system_python, b"#!/bin/sh\n").unwrap();
+        let venv_bin = root.join(".venv/bin");
+        std::fs::create_dir_all(&venv_bin).unwrap();
+        std::os::unix::fs::symlink(system_python, venv_bin.join("python3")).unwrap();
+        std::os::unix::fs::symlink("python3", venv_bin.join("python")).unwrap();
+        venv_bin.join("python")
+    }
+
     fn plant(base: &Path, files: &serde_json::Value) {
         for (p, content) in files.as_object().expect("files object") {
             let target = rel(base, p);
@@ -529,6 +812,14 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             plant(tmp.path(), &row["files"]);
             let exe = rel(tmp.path(), row["exe"].as_str().unwrap());
+            // A running exe EXISTS, so the product canonicalises both sides.
+            // Create it: an uncreated exe keeps its raw spelling, and a temp
+            // dir reached through an 8.3 short name (GitHub's Windows runners:
+            // `C:\Users\RUNNER~1\…`) then made a contained exe read as outside.
+            if row["expect"]["exe_inside"].as_bool() == Some(true) {
+                std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+                std::fs::write(&exe, b"MZ").unwrap();
+            }
             let cached = row["db_cached"].as_str().map(|p| rel(tmp.path(), p));
             let got = resolve(cached, &exe);
             let want = &row["expect"];
@@ -547,7 +838,16 @@ mod tests {
                     };
                     assert_eq!(src, want["source"].as_str().unwrap(), "{}", name);
                     let inside = want["exe_inside"].as_bool().unwrap();
-                    assert_eq!(r.exe_inside(), inside, "{}", name);
+                    assert_eq!(
+                        r.exe_inside(),
+                        inside,
+                        "{}: root {:?} (canonical {:?}), exe {:?} (exists {})",
+                        name,
+                        r.path,
+                        std::fs::canonicalize(&r.path),
+                        r.exe,
+                        r.exe.is_file()
+                    );
                     match r.require_exe_inside() {
                         Ok(p) => {
                             assert!(inside, "{}", name);
@@ -620,6 +920,184 @@ mod tests {
         assert_eq!(strip_windows_verbatim_prefix("/opt/vco"), "/opt/vco");
     }
 
+    /// Separators fold only for Windows-shaped values (WIRING PIN for the
+    /// Windows rows, red-proof for the POSIX rows). MUST MATCH
+    /// `test_posix_backslash_is_a_filename_byte_not_a_separator`.
+    #[test]
+    fn containment_key_folds_only_windows_shaped_values() {
+        assert_eq!(containment_key(r"C:\VCO\x\"), "c:/vco/x");
+        assert_eq!(containment_key(r"\\?\C:\VCO\x"), "c:/vco/x");
+        assert_eq!(containment_key(r"\\Server\Share\x\"), "//server/share/x");
+        assert_eq!(containment_key("/opt/VCO/"), "/opt/VCO");
+        assert_eq!(containment_key(r"/opt/VCO\x"), r"/opt/VCO\x");
+        assert_eq!(containment_key(r"/opt/VCO\"), r"/opt/VCO\");
+    }
+
+    /// A backslash is a filename byte on POSIX: a sibling whose NAME carries
+    /// one is another directory, for ownership AND for file identity. MUST
+    /// MATCH `test_posix_backslash_is_a_filename_byte_not_a_separator`.
+    #[cfg(unix)]
+    #[test]
+    fn posix_backslash_sibling_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("current-vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let sibling = tmp.path().join("current-vco\\tools");
+        let sibling_python = sibling.join(".venv/bin/python");
+        assert!(
+            !path_sits_inside(&root, &sibling_python),
+            "missing tail: ownership"
+        );
+        plant(
+            tmp.path(),
+            &serde_json::json!({"current-vco\\tools/.venv/bin/python": "#!/bin/sh\n"}),
+        );
+        assert!(
+            !path_sits_inside(&root, &sibling_python),
+            "present tail: ownership"
+        );
+        let rooted = PathBuf::from(format!("{}/", root.to_string_lossy()));
+        assert!(
+            !path_sits_inside(&rooted, &sibling_python),
+            "trailing separator on the root: ownership"
+        );
+        // A backslash INSIDE the root is still inside.
+        assert!(path_sits_inside(&root, &root.join("a\\b/.venv/bin/python")));
+        // A root whose own name ends in a backslash is that directory only.
+        let backslash_root = tmp.path().join("other-vco\\");
+        std::fs::create_dir_all(&backslash_root).unwrap();
+        let plain = tmp.path().join("other-vco");
+        assert!(path_sits_inside(
+            &backslash_root,
+            &backslash_root.join(".venv/bin/python")
+        ));
+        assert!(!path_sits_inside(
+            &backslash_root,
+            &plain.join(".venv/bin/python")
+        ));
+        assert!(!path_sits_inside(
+            &plain,
+            &backslash_root.join(".venv/bin/python")
+        ));
+        // FILE IDENTITY (the self-update guard) answers the same.
+        assert!(!exe_is_inside(&root, &sibling_python));
+        assert!(exe_is_inside(
+            &root,
+            &root.join("a\\b/launcher/dist/linux-x64/vct-launcher")
+        ));
+        assert!(!exe_is_inside(
+            &root,
+            &backslash_root.join("launcher/dist/app")
+        ));
+        assert!(!exe_is_inside(
+            &backslash_root,
+            &plain.join("launcher/dist/app")
+        ));
+    }
+
+    /// The POSIX backslash rule holds on EVERY host, by construction: a
+    /// POSIX-shaped value is split at `/` only, never through the host's
+    /// `Path` parsing (which splits at `\` on Windows and read the byte as a
+    /// separator there, so the sibling below came out INSIDE on that host).
+    /// String-only, so it runs on Windows too. MUST MATCH the POSIX rows of
+    /// `test_posix_backslash_is_a_filename_byte_not_a_separator`.
+    #[test]
+    fn posix_backslash_is_a_filename_byte_on_every_host() {
+        let sits =
+            |root: &str, candidate: &str| path_sits_inside(Path::new(root), Path::new(candidate));
+        // ACT: the sibling whose NAME carries one is outside; its inside twin
+        // (the byte in a folder INSIDE the install) is inside.
+        assert!(!sits("/d/old", "/d/old\\tools/other.py"));
+        assert!(sits("/d/old", "/d/old/a\\b/.venv/bin/python"));
+        // A root whose own name ends in one is that directory only (the next
+        // component follows a `/`, the backslash stays part of the name).
+        assert!(sits("/d/old\\", "/d/old\\/.venv/bin/python"));
+        assert!(!sits("/d/old\\", "/d/old/.venv/bin/python"));
+        assert!(!sits("/d/old", "/d/old\\.venv/bin/python"));
+        assert!(!sits("/d/old\\", "/d/old\\.venv/bin/python"));
+        // A parent carrying one is a folder of the install, no boundary.
+        assert!(sits("/d/old", "/d/old/p\\q/.venv/bin/python"));
+        // `..` is lexical: the byte opens no extra level to climb out of.
+        assert!(!sits("/d/old", "/d/old\\tools/../x/python"));
+        assert!(sits("/d/old", "/d/old/a\\b/../c/python"));
+        // A trailing separator on either side changes nothing.
+        assert!(!sits("/d/old/", "/d/old\\tools/other.py"));
+        assert!(sits("/d/old/", "/d/old/a\\b/.venv/bin/python"));
+        assert!(!sits("/d/old", "/d/old\\tools/"));
+        assert!(sits("/d/old", "/d/old/a\\b/"));
+    }
+
+    /// A symlink whose target is missing is followed through its link text:
+    /// never lexical "inside" evidence for the directory it names. A dangling
+    /// link naming a missing directory of the SAME root still points inside
+    /// it, and a symlink loop stays the lexical path (parity with Python's
+    /// non-strict realpath, which gives up there). MUST MATCH
+    /// `test_dangling_parent_symlink_is_outside`.
+    #[cfg(unix)]
+    #[test]
+    fn dangling_parent_symlink_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("gone-nowhere"), root.join("dangling")).unwrap();
+        std::os::unix::fs::symlink("../gone-relative", root.join("drel")).unwrap();
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        std::os::unix::fs::symlink(root.join("not-created-yet"), root.join("within")).unwrap();
+        for candidate in [
+            "dangling/.venv/bin/python",
+            "dangling/../x/python",
+            "drel/.venv/bin/python",
+        ] {
+            assert!(
+                !path_sits_inside(&root, &root.join(candidate)),
+                "{}",
+                candidate
+            );
+        }
+        assert!(path_sits_inside(
+            &root,
+            &root.join("within/.venv/bin/python")
+        ));
+        assert!(path_sits_inside(&root, &root.join("loop/.venv/bin/python")));
+    }
+
+    /// A raw POSIX candidate that ends in `/` names its last component as a
+    /// directory (an empty leaf in Python's `os.path.split`), so it is
+    /// resolved WHOLE: a dangling symlink there is followed through its link
+    /// text and reads outside. Rust used to keep that leaf and answer inside
+    /// where Python answered outside — and the auto-scrub gate consumes this
+    /// predicate. MUST MATCH the trailing-slash rows of
+    /// `test_dangling_parent_symlink_is_outside`.
+    #[cfg(unix)]
+    #[test]
+    fn trailing_slash_dangling_leaf_symlink_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("not-created-yet"), root.join("within")).unwrap();
+        assert!(
+            !tmp.path().join("outside").exists(),
+            "fixture: the link must dangle"
+        );
+        let slashed = |name: &str| PathBuf::from(format!("{}/{}", root.display(), name));
+        assert!(
+            slashed("link").is_dir() == false && slashed("link/").is_dir() == false,
+            "fixture: not a directory by either spelling"
+        );
+        // ACT: the trailing slash resolves the link, so the path leaves the root.
+        assert!(
+            !path_sits_inside(&root, &slashed("link/")),
+            "trailing slash: a dangling leaf symlink is outside"
+        );
+        // LEAVE-ALONE: without the slash the leaf is kept as spelled (the
+        // venv-interpreter rule), and a dangling link that names a missing
+        // directory of the SAME root still points inside it, slash or not.
+        assert!(path_sits_inside(&root, &slashed("link")));
+        assert!(path_sits_inside(&root, &slashed("within")));
+        assert!(path_sits_inside(&root, &slashed("within/")));
+    }
+
     // ── v0.2.102 NB-R1: containment survives path indirection ──────────
 
     /// A symlinked root must not hide a contained exe: the launcher binary
@@ -653,6 +1131,158 @@ mod tests {
             .join("linux-x64")
             .join("vct-launcher");
         assert!(exe_is_inside(&real, &exe_via_link));
+    }
+
+    /// MCP ownership keeps the file leaf as spelled: a venv's interpreter is
+    /// inside even though its target is the system Python. FILE IDENTITY gives
+    /// the opposite answer for the same symlink, as the self-update guard must.
+    #[cfg(unix)]
+    #[test]
+    fn venv_chain_inside_root_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let python = venv_python_chain(&root, &tmp.path().join("usr/bin/python3.12"));
+        assert!(std::fs::canonicalize(&python).unwrap() != python);
+        assert!(path_sits_inside(&root, &python));
+        assert!(!exe_is_inside(&root, &python));
+    }
+
+    /// LEAVE-ALONE for the self-update guard: an executable located by a
+    /// symlink inside the clone but targeting a file outside it is external.
+    #[cfg(unix)]
+    #[test]
+    fn exe_symlink_to_external_file_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        let external = tmp.path().join("external/vct-launcher");
+        std::fs::create_dir_all(external.parent().unwrap()).unwrap();
+        std::fs::write(&external, b"#!/bin/sh\n").unwrap();
+        let exe = root.join("launcher/dist/linux-x64/vct-launcher");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&external, &exe).unwrap();
+        assert!(!exe_is_inside(&root, &exe));
+        let resolved = InstallRoot {
+            path: root.clone(),
+            source: RootSource::ExeWalk,
+            exe: exe.clone(),
+        };
+        assert_eq!(
+            resolved.require_exe_inside(),
+            Err(RootError::ExeOutsideClone { clone: root, exe })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dotdot_escape_is_outside_with_missing_or_present_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let candidate = root.join("../third-party/.venv/bin/python");
+        assert!(!path_sits_inside(&root, &candidate));
+        let present = tmp.path().join("third-party/.venv/bin/python");
+        std::fs::create_dir_all(present.parent().unwrap()).unwrap();
+        std::fs::write(&present, b"#!/bin/sh\n").unwrap();
+        assert!(!path_sits_inside(&root, &candidate));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_escape_is_outside_with_missing_or_present_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let other = tmp.path().join("other-clone");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("alias")).unwrap();
+        let candidate = root.join("alias/.venv/bin/python");
+        assert!(!path_sits_inside(&root, &candidate));
+        let present = other.join(".venv/bin/python");
+        std::fs::create_dir_all(present.parent().unwrap()).unwrap();
+        std::fs::write(&present, b"#!/bin/sh\n").unwrap();
+        assert!(!path_sits_inside(&root, &candidate));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dotdot_after_symlink_uses_the_alias_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let other = tmp.path().join("elsewhere/clone");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("alias")).unwrap();
+        let candidate = root.join("alias/../x/python");
+        assert!(!path_sits_inside(&root, &candidate));
+        let present = tmp.path().join("elsewhere/x/python");
+        std::fs::create_dir_all(present.parent().unwrap()).unwrap();
+        std::fs::write(&present, b"#!/bin/sh\n").unwrap();
+        assert!(!path_sits_inside(&root, &candidate));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_and_candidate_aliases_agree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(root.join(".venv/bin")).unwrap();
+        let alias = tmp.path().join("vco-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let real = root.join(".venv/bin/python");
+        let through_alias = alias.join(".venv/bin/python");
+        for (r, c) in [
+            (&root, &real),
+            (&alias, &real),
+            (&root, &through_alias),
+            (&alias, &through_alias),
+        ] {
+            assert!(path_sits_inside(r, c), "{} vs {}", r.display(), c.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn candidate_equal_to_root_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        std::fs::create_dir_all(&root).unwrap();
+        let alias = tmp.path().join("vco-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert!(path_sits_inside(&root, &root));
+        assert!(path_sits_inside(&root, &alias));
+        assert!(path_sits_inside(&alias, &root));
+        assert!(path_sits_inside(&alias, &alias));
+    }
+
+    #[test]
+    fn relative_candidate_is_outside() {
+        assert!(!path_sits_inside(
+            Path::new("relative-root"),
+            Path::new("relative-root/.venv/bin/python")
+        ));
+    }
+
+    /// A literal `C:\\...` directory on POSIX must not turn a Windows-shaped
+    /// string into a host path. The answer is identical before and after it
+    /// exists because this branch never touches the filesystem.
+    #[cfg(unix)]
+    #[test]
+    fn windows_shapes_ignore_the_host_cwd() {
+        let unique = uuid::Uuid::new_v4().simple();
+        let literal = PathBuf::from(format!(r"C:\vco-ownership-{unique}"));
+        let root = literal.to_string_lossy().into_owned();
+        let candidate = format!(r"{root}\.venv\bin\python");
+        let before = path_sits_inside(Path::new(&root), Path::new(&candidate));
+        std::fs::create_dir_all(&literal).unwrap();
+        let after = path_sits_inside(Path::new(&root), Path::new(&candidate));
+        std::fs::remove_dir(&literal).unwrap();
+        assert!(before);
+        assert_eq!(before, after);
+        assert!(!path_sits_inside(
+            Path::new(r"C:\old"),
+            Path::new(r"C:\old\..\third-party\.venv\bin\python")
+        ));
     }
 
     /// LEAVE-ALONE half: an exe genuinely outside the clone stays outside,

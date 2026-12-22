@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 
 from vco_lib import bundled_versions as _bundled_versions
 from vco_lib.deferral_report import DeferralEntry, DeferralReport
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # A no-op log callback so callers that don't care about forensic logging
 # (tests, ad-hoc use) don't have to pass one.
@@ -117,7 +118,7 @@ def query_installed_npm_version(
     try:
         result = subprocess.run(
             [npm_path, "ls", "-g", "--json", "--depth=0", package],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, **_text_kwargs(), timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -150,7 +151,7 @@ def installed_npm_integrity(
     try:
         result = subprocess.run(
             [npm_path, "ls", "-g", "--json", "--depth=0", package],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, **_text_kwargs(), timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -342,7 +343,7 @@ def install_pinned_npm(
 
     try:
         result = subprocess.run(
-            install_argv, capture_output=True, text=True, timeout=timeout,
+            install_argv, capture_output=True, **_text_kwargs(), timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         print(f"  WARN: npm install timed out after {timeout}s.")

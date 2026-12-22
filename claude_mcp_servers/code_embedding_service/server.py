@@ -63,8 +63,7 @@ Environment variables:
                           treated as successful without measuring freed bytes (a
                           cpu/mps model or a test mock holds no real VRAM, so there
                           is nothing to OOM on reload). Default: 64.
-  LOCAL_MODELS_URL        Local model server URL (default: http://localhost:11435;
-                          the pre-v0.2.111 OLLAMA_URL is read until v0.2.112)
+  LOCAL_MODELS_URL        Local model server URL (default: http://localhost:11435)
   CODE_EMBED_INSTRUCTION  OVERRIDE for the query-side instruction prefix.
                           Default "" — when unset, the service resolves the
                           LOADED model's prefix from the shared table
@@ -100,7 +99,8 @@ Usage:
 API:
   POST /embed  {"texts": [...], "is_query": false, "task": null}  → {"embeddings": [[...], ...], "dim": N}
   GET  /health  → {"status": "ok", "backend": "...", "model": "...", "dim": N,
-                   "source_sha": "<sha256 of the source files in this image>"}
+                   "source_sha": "<sha256 of the source files in this image>",
+                   "cuda_build": "cu126" | "cu128" | null}
 """
 
 from __future__ import annotations
@@ -339,19 +339,13 @@ QUEUE_WAIT_SECS = _resolve_queue_wait_secs()
 _UNLOAD_FREED_RATIO = 0.5
 
 def local_models_url(environ=None) -> str:
-    """The local model server URL: ``LOCAL_MODELS_URL``, else the pre-v0.2.111
-    ``OLLAMA_URL`` (one-release fallback for an image env written before the
-    rename; v0.2.112 deletes it), else ``http://localhost:11435``. Empty /
-    whitespace = unset. The container twin of
+    """The local model server URL: ``LOCAL_MODELS_URL``, else
+    ``http://localhost:11435``. Empty / whitespace = unset. The container twin of
     ``vco_lib.local_model_server.endpoint.base_url`` (this image carries no
     ``vco_lib``); ``tests/test_v02111_local_models_env.py`` runs both on one
     case table."""
     env = os.environ if environ is None else environ
-    for name in ("LOCAL_MODELS_URL", "OLLAMA_URL"):
-        value = (env.get(name) or "").strip()
-        if value:
-            return value
-    return "http://localhost:11435"
+    return (env.get("LOCAL_MODELS_URL") or "").strip() or "http://localhost:11435"
 
 
 OLLAMA_URL = local_models_url()
@@ -1547,6 +1541,11 @@ async def health():
             # passes `--build` when it is not provably current. A field that
             # is ABSENT (not null) identifies a pre-v0.2.92 image.
             "source_sha": SOURCE_SHA,
+            # v0.2.112: which CUDA build this image is ("cu126" / "cu128"),
+            # set by its Dockerfile; null in the CPU image. The host compares
+            # it with the build the machine's GPU needs, so a replaced GPU
+            # gets the right image on the next update.
+            "cuda_build": os.getenv("VCO_CUDA_BUILD") or None,
             "vco_lib_available": VCO_LIB_AVAILABLE,
         }
     except Exception as e:

@@ -21,6 +21,7 @@ a Windows task remains an integration gap, named as one).
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -32,6 +33,7 @@ sys.path.insert(0, str(REPO_ROOT / "claude_mcp_servers"))
 
 from vco_lib import boot_service as bs  # noqa: E402
 from vco_lib import gateway_ensure as ge  # noqa: E402
+from vco_lib import uninstall_quiesce  # noqa: E402
 
 ALL_OS = ("Linux", "Darwin", "Windows")
 
@@ -567,3 +569,25 @@ def test_the_shipped_hook_calls_this_module_and_registers_nothing():
         assert "vco_lib.gateway_ensure" in code, name
         for forbidden in ("systemctl", "launchctl", "schtasks", "register-boot"):
             assert forbidden not in code, f"{forbidden!r} in {name}"
+
+
+def test_a_pid_reused_after_the_pid_file_was_written_is_not_the_gateway(
+        sandbox, tools, monkeypatch):
+    """The file is older than the process it names (a reboot, a crash): the
+    ensure must start the daemon instead of reporting "already running"."""
+    home, state = sandbox
+    _register("Linux", home, state, argv=("/usr/bin/python3.12", "-m", "model_router"), tools=tools)
+    pid_file = state / ge.boot_service.GATEWAY_PID_BASENAME
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    assert ge.gateway_status(home=home, system="Linux", state_dir=state,
+                             runner=_runs()).state is ge.GatewayState.RUNNING
+    os.utime(pid_file, (1_000_000_000, 1_000_000_000))
+    # The clock was stepped forward under a live gateway: the program decides.
+    with monkeypatch.context() as m:
+        m.setattr(bs, "gateway_exec_candidates", lambda **_k: [["/venv/bin/gw"]])
+        m.setattr(uninstall_quiesce, "_stdlib_identity", lambda pid: uninstall_quiesce.GatewayProc(
+            pid, ("/venv/bin/gw", "serve"), Path("/venv/bin/gw")))
+        assert ge.gateway_status(home=home, system="Linux", state_dir=state,
+                                 runner=_runs()).state is ge.GatewayState.RUNNING
+    assert ge.gateway_status(home=home, system="Linux", state_dir=state,
+                             runner=_runs()).state is ge.GatewayState.REGISTERED_NOT_RUNNING

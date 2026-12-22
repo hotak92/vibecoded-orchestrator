@@ -607,7 +607,7 @@ class = "informational_record"
 owner = "vco_lib.bundle_leftovers"
 clear_probe = "bundle-reconciled"
 emit_surfaces = ["ledger"]
-notes = "v0.2.100 (AD-12, L5-F06, WP-15): a file outside the bundle manifest whose bytes match a version VCO shipped at a template path that no longer ships (deleted, or `_archive/`) was backed up and removed. A completed action. Emitted by `bundle_leftovers.remove_vco_leftovers` inside the bundle engine; cleared by `_reconcile_bundle_deferrals` on the next update that removed nothing. NOT install.py-owned (F-W1-12): the root bundle runs INSIDE an install.py run, whose finalize would drop an install-owned row it did not itself emit."
+notes = "v0.2.100 (AD-12, L5-F06, WP-15): a file outside the bundle manifest whose bytes match a version VCO shipped at a template path that no longer ships (deleted, or `_archive/`) was backed up and removed. Owner ruling 2026-12-22 widens it: an EDITED copy of a retired managed `.claude/` file is backed up and removed too — a manifest-tracked one by the orphan pass (`bundle_leftovers.retire_edited_orphan`), one already outside the manifest by the leftover pass. A completed action; every row names its backup. Emitted by `bundle_leftovers.run_leftover_policy` inside the bundle engine; cleared by `_reconcile_bundle_deferrals` on the next update that removed nothing. NOT install.py-owned (F-W1-12): the root bundle runs INSIDE an install.py run, whose finalize would drop an install-owned row it did not itself emit."
 
 [conditions.bundle_compose_copies_removed]
 class = "informational_record"
@@ -1928,7 +1928,11 @@ not per attempt: the breaker trip seam spawns `python -m vco_lib.\
 summary_health note-degradation` detached (best-effort, stdlib \
 constraint — `templates/scripts/summary_backends.py` cannot import \
 vco_lib from user projects), and the ledger's per-cid last-write-wins \
-makes a re-notify a REPLACE. action_required, NOT auto_retryable, on the \
+makes a re-notify a REPLACE. The entry is about the PREFERRED tier: a \
+FALLBACK tier tripping while the preferred tier still serves writes no \
+entry (v0.2.112 — the pending set is always measured against the \
+preferred tier); when both are open the entry is worded for the preferred \
+tier and names the fallback too. action_required, NOT auto_retryable, on the \
 `kg_sync_drift_detected` precedent: no dispatcher handler is wired for \
 this cid (deferral_retry.py is outside this work package's file set) and \
 the 5 h clock only restores the TIER — the frozen rows need the command, \

@@ -20,8 +20,8 @@ use crate::db::Db;
 use crate::services::vco_lib_bridge::TelemetryMaster;
 
 fn vibecoded_path(name: &str) -> PathBuf {
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".vibecoded").join(name))
+    vct_launcher_core::paths::user_home_dir()
+        .map(|home| home.join(".vibecoded").join(name))
         .unwrap_or_else(|| PathBuf::from(".vibecoded").join(name))
 }
 
@@ -409,6 +409,17 @@ fn queue_last_upload() -> Result<(Option<i64>, Option<String>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn vibecoded_paths_follow_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            consent_path(),
+            sd.path().join(".vibecoded").join("config.json")
+        );
+    }
 
     /// v0.2.111: "Clear local cache" deletes the rl_events logs of the live
     /// local home and keeps the `.v1.bak` archives and every other file.

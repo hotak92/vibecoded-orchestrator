@@ -548,8 +548,9 @@ class TestCallCliTransport:
         body = "Title: X\n\nContent:\n- a & b | c ^ d %PATH% > e"
         sb.call_cli(body)
         argv = seen["argv"]
-        assert argv == ["/usr/bin/claude", "-p", "--model", "haiku",
+        assert argv == ["/usr/bin/claude", "-p", "--model", sb.CLI_SUMMARY_MODEL,
                         "--max-turns", "1", "--no-session-persistence"]
+        assert sb.CLI_SUMMARY_MODEL == "sonnet"   # v0.2.112 (was haiku)
         joined_argv = " ".join(argv)
         assert body not in joined_argv
         assert sb.SYSTEM_PROMPT not in joined_argv, (

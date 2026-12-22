@@ -15,6 +15,7 @@
     routingGuidance,
     routingGuidanceAll,
     setProjectRoutingGuidance,
+    splitAgentIdProblems,
     type RoutingGuidanceState,
   } from '$lib/api/model_gateway';
   import { projects } from '$lib/stores/projects';
@@ -25,6 +26,7 @@
   const gwConfigured = $derived(gatewayPanelReady(ctl.gw));
   const agentDelivery = $derived(describeAgentDelivery(ctl.agentsGate));
   const heldVendors = $derived(describeHeldVendors(ctl.agentsGate));
+  const idProblems = $derived(splitAgentIdProblems(ctl.agentsGate?.agent_id_problems));
 
   // Per-project CLAUDE.md routing-guidance state, keyed by project id — the
   // TRI-STATE the render follows (v0.2.101 G1): `null` = the Python gate
@@ -123,15 +125,28 @@
       <strong>{heldVendors.label}</strong> — {heldVendors.detail}
     </p>
   {/if}
-  {#if ctl.agentsGate?.agent_id_problems?.length}
+  {#if idProblems.unknown.length}
     <div class="banner warn" data-testid="gw-agent-id-problems">
       These agent definitions name a gateway model id the gateway does not know, so dispatching
       them fails:
       <ul>
-        {#each ctl.agentsGate.agent_id_problems as pr}
+        {#each idProblems.unknown as pr}
           <li>
             <code>{pr.path}</code>: <code>{pr.model}</code>{#if pr.suggestions.length}
               — did you mean <code>{pr.suggestions.join(' or ')}</code>?{/if}
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+  {#if idProblems.superseded.length}
+    <div class="banner warn" data-testid="gw-agent-id-superseded">
+      These agent definitions pin a model a newer one of its family replaces in the picker. They
+      still work; edit the <code>model:</code> line to move them to the newest:
+      <ul>
+        {#each idProblems.superseded as pr}
+          <li>
+            <code>{pr.path}</code>: <code>{pr.model}</code> → <code>{pr.suggestions[0]}</code>
           </li>
         {/each}
       </ul>

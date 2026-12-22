@@ -292,8 +292,9 @@ def safe_add_exclude_entries(result: dict, folder: Path) -> list[str]:
 
 
 #: Bundle-envelope buckets of shipped files a release STOPPED shipping:
-#: ``orphan-deleted`` (VCO deleted its unmodified copy) and ``orphan-retired``
-#: (a user-modified copy kept on disk — it is the user's file now).
+#: ``orphan-deleted`` (VCO deleted its copy — an edited one after a backup,
+#: owner ruling 2026-12-22) and ``orphan-retired`` (an edited copy kept on disk:
+#: outside the managed ``.claude/`` kinds, or its backup failed).
 _RETIRED_ACTION_BUCKETS: tuple[str, ...] = ("orphan-deleted", "orphan-retired")
 
 

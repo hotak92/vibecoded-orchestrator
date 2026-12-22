@@ -63,6 +63,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
+use vct_launcher_core::services::hub_identity::hub_exe_name_match;
 
 /// Exit code MCP servers + hooks use when declining to start because an
 /// update is in progress. Distinct from 0 (normal) and 1 (error) so
@@ -1227,9 +1228,10 @@ pub fn vco_own_mcp_script<S: AsRef<str>>(argv: &[S], root: &Path) -> Option<&'st
         return None;
     };
     // One comparison key for both sides (`install_root::containment_key`:
-    // `/` separators, no `\\?\` prefix, no trailing separator, Windows-shaped
-    // paths lowercased).
-    use vct_launcher_core::services::install_root::containment_key;
+    // no `\\?\` prefix, no trailing separator, and `/` separators with
+    // lowercased ASCII only for Windows-shaped values — on POSIX a backslash
+    // is a filename byte, so a sibling whose name carries one is not `root`).
+    use vct_launcher_core::services::install_root::{containment_key, windows_shaped};
     let script = containment_key(script);
     if path_components(&script)
         .iter()
@@ -1245,9 +1247,17 @@ pub fn vco_own_mcp_script<S: AsRef<str>>(argv: &[S], root: &Path) -> Option<&'st
     if !root_is_absolute {
         return None;
     }
-    VCO_STDIO_MCP_SCRIPTS.iter().copied().find(|rel| {
-        script == containment_key(&format!("{}/{rel}", root.trim_end_matches(['/', '\\'])))
-    })
+    // A trailing `\` is a separator only on a Windows-shaped root; on a POSIX
+    // root it is the last byte of the root's own name.
+    let root_trimmed = if windows_shaped(&root) {
+        root.trim_end_matches(['/', '\\'])
+    } else {
+        root.trim_end_matches('/')
+    };
+    VCO_STDIO_MCP_SCRIPTS
+        .iter()
+        .copied()
+        .find(|rel| script == containment_key(&format!("{}/{rel}", root_trimmed)))
 }
 
 /// Why the boot reaper left an MCP-shaped process alone.
@@ -1628,30 +1638,6 @@ pub fn steady_state_orphaned_mcp_reap() -> usize {
     run_orphaned_mcp_reap(&sys, std::process::id(), &ctx, &mut terminate_mcp_server)
 }
 
-/// v0.2.59: return true if a process's executable BASENAME identifies it
-/// as a `vct-hub` instance we should reap during an update.
-///
-/// Matched on the executable file name (`vct-hub` / `vct-hub.exe`), NOT
-/// a cmdline substring — a substring like `"vct-hub"` would also hit
-/// `vct-hub-notes.txt` in someone's args, or a `vct-hub --stop` helper
-/// invocation. The exe basename is the precise signal: it IS a hub
-/// binary. (Windows comparison is case-insensitive; POSIX is exact.)
-///
-/// Pure helper, isolated for unit testing — process enumeration is hard
-/// to mock but the basename logic is deterministic.
-pub fn hub_exe_basename_match(exe_basename: &str) -> bool {
-    let b = exe_basename;
-    #[cfg(target_os = "windows")]
-    {
-        let lower = b.to_ascii_lowercase();
-        lower == "vct-hub.exe" || lower == "vct-hub"
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        b == "vct-hub"
-    }
-}
-
 /// One process the hub backstop sweep would terminate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HubSweepCandidate {
@@ -1674,7 +1660,7 @@ pub(crate) fn hub_sweep_candidates(sys: &sysinfo::System, my_pid: u32) -> Vec<Hu
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            hub_exe_basename_match(&exe_basename).then(|| HubSweepCandidate {
+            hub_exe_name_match(&exe_basename).then(|| HubSweepCandidate {
                 pid: pid.as_u32(),
                 exe_basename,
                 cmdline: joined_cmdline(proc),
@@ -2198,45 +2184,6 @@ mod tests {
         assert_eq!(npm_package_name("@playwright/mcp"), "@playwright/mcp");
         assert_eq!(npm_package_name("left-pad@1.0.0"), "left-pad");
         assert!(!is_mcp_npm_package("@playwright/mcp-extra@1"));
-    }
-
-    // ── hub_exe_basename_match (v0.2.59 backstop sweep) ─────────────────
-
-    #[test]
-    fn hub_match_accepts_bare_basename() {
-        // The exe basename sysinfo reports for an installed hub.
-        assert!(hub_exe_basename_match("vct-hub"));
-    }
-
-    #[test]
-    fn hub_match_rejects_launcher_and_unrelated() {
-        // The launcher itself must never be swept (we exclude our own
-        // pid too, but the basename filter is the first line of defense).
-        assert!(!hub_exe_basename_match("vct-launcher"));
-        assert!(!hub_exe_basename_match("vct-updater"));
-        assert!(!hub_exe_basename_match("python3"));
-        assert!(!hub_exe_basename_match(""));
-        // NOT a substring matcher: a hub-ish-looking but distinct binary
-        // name must not match.
-        assert!(!hub_exe_basename_match("vct-hub-notes"));
-        assert!(!hub_exe_basename_match("my-vct-hub"));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn hub_match_windows_is_case_insensitive_and_accepts_exe() {
-        assert!(hub_exe_basename_match("vct-hub.exe"));
-        assert!(hub_exe_basename_match("VCT-HUB.EXE"));
-        assert!(hub_exe_basename_match("Vct-Hub"));
-        assert!(!hub_exe_basename_match("vct-hub-notes.exe"));
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn hub_match_posix_is_exact() {
-        // POSIX exe basenames are case-sensitive and carry no `.exe`.
-        assert!(!hub_exe_basename_match("vct-hub.exe"));
-        assert!(!hub_exe_basename_match("VCT-HUB"));
     }
 
     // ── steady_state_mcp_should_reap (v0.2.71 P6 orphan predicate) ───────
@@ -3086,6 +3033,25 @@ mod tests {
         .is_none());
         // A relative root proves nothing.
         assert!(own(OWN_WEAVIATE, "vco").is_none());
+        // POSIX: a backslash is a filename byte, so a sibling install whose
+        // NAME carries one is not this root — whichever side spells it.
+        assert!(own(
+            &[
+                OWN_WEAVIATE[0],
+                "/opt/vco\\claude_mcp_servers/weaviate_mcp/server.py"
+            ],
+            ROOT
+        )
+        .is_none());
+        assert!(own(OWN_WEAVIATE, "/opt/vco\\").is_none());
+        assert!(own(
+            &[
+                "/opt/vco\\a/.venv/bin/python",
+                "/opt/vco\\a/claude_mcp_servers/weaviate_mcp/server.py"
+            ],
+            "/opt/vco\\a"
+        )
+        .is_some());
     }
 
     #[test]
@@ -3278,7 +3244,7 @@ mod tests {
             .iter()
             .find(|c| c.pid == child.pid())
             .expect("hub sweep misses a live process whose exe basename is vct-hub");
-        assert!(hub_exe_basename_match(&hit.exe_basename));
+        assert!(hub_exe_name_match(&hit.exe_basename));
         assert!(
             hit.cmdline.contains(&marker),
             "hub sweep candidate carries no cmdline: {hit:?}"

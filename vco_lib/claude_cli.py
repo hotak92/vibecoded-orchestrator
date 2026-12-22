@@ -25,6 +25,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: The Claude Code release that introduced exec-form command hooks
 #: (``args: string[]``, spawning ``command`` directly without a shell;
@@ -90,7 +91,7 @@ def probe_claude_version(
         proc = subprocess.run(
             [cli, "--version"],
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=timeout,
             check=False,
         )

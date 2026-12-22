@@ -21,6 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = ["STORAGE_CLI_REFUSED_EXIT", "persist_storage_choice", "storage_choice_refusals"]
 
@@ -73,7 +74,7 @@ def persist_storage_choice(
         for service, path in (choice.get("bind_paths") or {}).items():
             cmd.extend(["--bind-path", f"{service}={path}"])
         try:
-            result = run(cmd, capture_output=True, text=True, timeout=30)
+            result = run(cmd, capture_output=True, **_text_kwargs(), timeout=30)
             if result.returncode == 0:
                 return "launcher-cli"
             if result.returncode == STORAGE_CLI_REFUSED_EXIT:

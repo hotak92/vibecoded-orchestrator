@@ -982,7 +982,7 @@ def test_auth_headers_for_refuses_lan_foreign_and_shell_fallback_urls(monkeypatc
                       port=11435, source="install_probe")
     monkeypatch.setattr(sph, "_managed_local_models_row", lambda: own)
     assert api_key.auth_headers_for("http://127.0.0.1:11435/v1/embeddings") == api_key.auth_headers()
-    monkeypatch.setenv("OLLAMA_URL", "http://gpu.lan:11434")
+    monkeypatch.setenv("LOCAL_MODELS_URL", "http://gpu.lan:11434")
     for url in ("http://gpu.lan:11434/v1/embeddings", "http://127.0.0.1:11436/models",
                 "http://127.0.0.1:9/v1/models"):
         with pytest.raises(api_key.LocalModelsKeyError, match="refusing to send"):

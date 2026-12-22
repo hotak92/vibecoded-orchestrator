@@ -15,7 +15,9 @@ Sidecar contract (FROZEN v1 — plan §3 D1; the consumer codes against this):
   * Key: ``f"{file_path}::{full_name}"`` (composite — bare full_name
     collides across files; F-KEY).
   * Entry: ``{full_name, file_path, collection, one_liner, summary,
-    generated_at, content_hash, backend}`` + optional ``total_chunks`` /
+    generated_at, content_hash, backend, model}`` + optional ``total_chunks`` /
+    (``model`` is additive since v0.2.112: the model the backend asked for;
+    older entries lack it and stay current) /
     ``chunk_summaries`` (multi-chunk entities only). ``collection`` is the
     BASE class ("CodeFunction" / "CodeClass"). ``content_hash`` is the ROW's
     stored ``content_hash`` property — staleness checks need no file reads:
@@ -483,6 +485,7 @@ def build_entry(row: dict, collection: str, *, one_liner: str, summary: str,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": str(row.get("content_hash") or ""),
         "backend": backend,
+        "model": _sb.tier_model(backend),
     }
     total_chunks = row.get("total_chunks") or 1
     try:

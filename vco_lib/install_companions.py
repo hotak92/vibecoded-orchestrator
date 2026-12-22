@@ -31,6 +31,7 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 
 #: Reason codes returned by :func:`codegraph_ts_install_plan` when it decides
@@ -1032,7 +1033,7 @@ def measure_vco_lib_origin(
             result = run(
                 [str(venv_python), "-c", vco_lib_origin_script()],
                 capture_output=True,
-                text=True,
+                **_text_kwargs(),
                 timeout=timeout,
                 cwd=neutral_cwd,
                 env=env,

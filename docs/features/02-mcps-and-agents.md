@@ -141,7 +141,7 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 | `ACTIVE_EMBEDDING` | `qwen3` | Which embedding model drives search vectors |
 | `RL_SERVER_URL` | unset | Optional pin of the RL reranker endpoint (default: the port vct-hub reports, the global container on 11450) |
 | `WEAVIATE_URL` | `http://localhost:8081` | Weaviate HTTP endpoint |
-| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111; still read as a fallback) |
+| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111) |
 
 ---
 
@@ -276,7 +276,7 @@ The KG summary node of a long document in `documents/` (summary, links to relate
 Context-efficient file operations: `check`, `summary`, `find`, `section`. Avoids reading large files in full. Global script also available at `~/.claude/scripts/smart_file_ops.py`.
 
 ### `generate-kg-summary.py`
-Generates LLM summaries (Claude Haiku) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
+Generates LLM summaries (the summary backend ladder: Claude Sonnet at medium effort through the `claude` CLI, then GLM-5.3-Flash, then DeepSeek V4.1 Flash, then the local model) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
 
 ### `bash_security.py`
 Security scan backend for `pre-tool-use.sh`: SSRF guards, shell injection pattern matching.

@@ -87,6 +87,7 @@ from vco_lib import service_adoption as _service_adoption
 from vco_lib import service_endpoints as _se
 from vco_lib.console_text import console_print as _console_print
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CID_ADOPTED_WITHOUT_PROMPT",
@@ -350,9 +351,6 @@ def _env_statements(env: Mapping[str, str]) -> list[Statement]:
         ("WEAVIATE_PORT", "weaviate", False),
         ("LOCAL_MODELS_URL", "local_models", True),
         ("LOCAL_MODELS_PORT", "local_models", False),
-        # The pre-v0.2.111 names, read for one release (v0.2.112 deletes them).
-        ("OLLAMA_URL", "local_models", True),
-        ("OLLAMA_PORT", "local_models", False),
         ("CODE_EMBED_PORT", "code_embed", False),
     ):
         value = (env.get(name) or "").strip()
@@ -412,8 +410,8 @@ def _continuity(orchestrator_root: Path) -> dict[str, Statement]:
     out: dict[str, Statement] = {}
     for service, keys in (
         ("weaviate", ("WEAVIATE_URL",)),
-        # LOCAL_MODELS_URL, else the pre-v0.2.111 OLLAMA_URL (one release) —
-        # the order of vco_lib.local_model_server.endpoint.base_url.
+        # OLLAMA_URL: what the root's own settings said before v0.2.111. Read
+        # here only, once, to carry the address into the rows.
         ("local_models", ("LOCAL_MODELS_URL", "OLLAMA_URL")),
         ("code_embed", ("CODE_EMBED_SERVICE_URL", "CODE_EMBED_URL")),
     ):
@@ -1601,7 +1599,7 @@ def ensure_registry(orchestrator_root: Path, *, run: Optional[RunFn] = None,
         return False, "no vct-hub binary found (launcher/dist/<arch>/, $VCT_HUB_BIN, ~/.vct/bin)"
     try:
         proc = (run or subprocess.run)([str(binary), "--ensure-db"], capture_output=True,
-                                       text=True, timeout=120)
+                                       **_text_kwargs(), timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"`{binary} --ensure-db` could not run: {exc}"
     if proc.returncode != 0:
@@ -1719,7 +1717,7 @@ def _settle_native_retirement(result: ReconcileResult, existing: Mapping[str, _s
     for verb, timeout in (("stop", 120), ("rm", 60)):
         try:
             proc = (run or subprocess.run)([runtime, verb, name], capture_output=True,
-                                           text=True, timeout=timeout)
+                                           **_text_kwargs(), timeout=timeout)
         except (OSError, subprocess.SubprocessError) as exc:
             fail(f"`{runtime} {verb} {name}` failed: {exc}")
             return
@@ -2148,7 +2146,7 @@ def _autostart_adopted(result: ReconcileResult, runtime: Optional[str], run: Opt
             continue
         try:
             proc = (run or subprocess.run)([runtime, "start", c.name], capture_output=True,
-                                           text=True, timeout=60)
+                                           **_text_kwargs(), timeout=60)
             ok = proc.returncode == 0
         except (OSError, subprocess.SubprocessError):
             ok = False

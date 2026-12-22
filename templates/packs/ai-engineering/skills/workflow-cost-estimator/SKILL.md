@@ -63,8 +63,8 @@ Monthly cost = Cost per call × calls per day × 30
 |---|---|---|---|
 | Claude Haiku 5.5 | $0.10 | $0.50 | reads ~0.1x (≈90% discount) |
 | Claude Haiku 4.5 (legacy) | $1.00 | $5.00 | reads ~0.1x (≈90% discount) |
-| Claude Sonnet | $3.00 | $15.00 | reads ~0.1x (≈90% discount) |
-| Claude Opus | $5.00 | $25.00 | reads ~0.1x (≈90% discount) |
+| Claude Sonnet 5.6 | $2.00 | $10.00 | reads 0.05x (95% discount) |
+| Claude Opus 5.6 | $4.00 | $20.00 | reads 0.05x (95% discount) |
 | GPT-4o | $2.50 | $10.00 | discounted 50% |
 | GPT-4o-mini | $0.15 | $0.60 | discounted 50% |
 | Gemini 2.0 Flash | $0.10 | $0.40 | varies |

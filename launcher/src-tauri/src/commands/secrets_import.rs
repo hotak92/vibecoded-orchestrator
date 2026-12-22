@@ -734,6 +734,9 @@ mod tests {
     /// plumbing), so we exercise the allowlist check directly.
     #[test]
     fn source_allowlist_rejects_arbitrary_paths() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let db = Db::open_in_memory().expect("in-memory db");
         let allow = build_source_allowlist(&db);
         // Caller-crafted source pointing at /etc/passwd. Must not appear.
@@ -752,6 +755,9 @@ mod tests {
     /// runs on Linux / macOS / Windows.
     #[test]
     fn env_allowlist_is_db_driven_empty_db() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let db = Db::open_in_memory().expect("in-memory db");
         let allow = env_file_allowlist(&db);
         assert!(
@@ -767,6 +773,9 @@ mod tests {
     /// files at enumeration time.
     #[test]
     fn env_allowlist_includes_registered_project_env_files() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().expect("in-memory db");
         let folder = tmp(); // unique tempdir
@@ -803,6 +812,9 @@ mod tests {
     /// in the same order.
     #[test]
     fn env_allowlist_enumerates_multiple_projects() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().expect("in-memory db");
         let f_alpha = tmp();
@@ -842,6 +854,9 @@ mod tests {
     /// caller-crafted sources to files that aren't actually project envs.
     #[test]
     fn build_source_allowlist_skips_nonexistent_env_files() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().expect("in-memory db");
         let folder = tmp();

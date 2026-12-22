@@ -40,7 +40,9 @@ def finalize_embed_config_for_host(
     """Stamp host-derived fields onto the resolved embedding config:
 
     (a) ``gpu_vendor`` (v0.2.50 F1) so the .env writer picks the right
-        CODE_EMBED_DOCKERFILE variant (NVIDIA → Dockerfile.cuda; else default).
+        CODE_EMBED_DOCKERFILE variant (NVIDIA → a CUDA one; else default), and
+        on NVIDIA ``cuda_build`` (v0.2.112): the CUDA build the GPU needs
+        (:mod:`vco_lib.cuda_build`), ``None`` when it could not be read.
     (b) v0.2.77 5c task 2: the hardware-derived concurrency knobs
         (``code_embed_max_concurrent`` + ``update_all_max_parallel``) via the
         shared-pool budget, so the .env writer + app_state seed reflect the
@@ -55,6 +57,10 @@ def finalize_embed_config_for_host(
     """
     gpu_vendor = getattr(sysinfo, "gpu_vendor", "") or ""
     config["gpu_vendor"] = gpu_vendor
+    if gpu_vendor == "nvidia":
+        from vco_lib import cuda_build  # noqa: PLC0415
+
+        config["cuda_build"] = cuda_build.detect_known_build()
     # v0.2.102 W6-B2: the code_embed stack decision needs the host's GPU
     # verdict (compose_env.code_embed_container_in_stack).
     config["has_gpu"] = bool(getattr(sysinfo, "has_gpu", False))

@@ -43,6 +43,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.named_process import posix_copy, spawn_named
 from vco_lib import hub_ensure, launcher_ensure, project_init, settings_merge
 from vco_lib.parked_hooks import ParkedHook, ParkedHooksState
 
@@ -468,6 +469,7 @@ def test_a_resumed_session_in_a_project_starts_a_stopped_hub(tmp_path: Path) -> 
 
 
 @needs_bash
+@posix_copy
 def test_a_resumed_session_leaves_a_running_hub_alone(tmp_path: Path) -> None:
     marker = tmp_path / "hub-started"
     orch = tmp_path / "orch"
@@ -475,12 +477,17 @@ def test_a_resumed_session_leaves_a_running_hub_alone(tmp_path: Path) -> None:
     project = _project(tmp_path / "SomeProject")
     hook = _install_hook(project)
     env = _hook_env(tmp_path, project, orch)
-    # A live owner pid in the scratch lockfile = "the hub is running".
-    (tmp_path / "state" / "hub.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
-
-    res = _run_hook(hook, env, "resume")
-    assert res.returncode == 0, res.stderr
-    time.sleep(1.0)
+    # "The hub is running" = the lockfile names a live process whose
+    # executable is vct-hub; any other live pid is a reused number.
+    hub = spawn_named(tmp_path, "vct-hub")
+    try:
+        (tmp_path / "state" / "hub.pid").write_text(f"{hub.pid}\n", encoding="utf-8")
+        res = _run_hook(hook, env, "resume")
+        assert res.returncode == 0, res.stderr
+        time.sleep(1.0)
+    finally:
+        hub.kill()
+        hub.wait()
     assert not marker.exists(), "a running hub must not be spawned again"
     assert res.stdout.strip() == "", res.stdout
 

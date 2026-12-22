@@ -67,6 +67,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "COMPOSE_SNAPSHOT_ENV",
@@ -271,7 +272,7 @@ def timeout_s(environ: Optional[Mapping[str, str]] = None) -> float:
 def _run(run: RunFn, argv: Sequence[str], timeout: float = 120.0
          ) -> Optional["subprocess.CompletedProcess[str]"]:
     try:
-        return run(list(argv), capture_output=True, text=True, timeout=timeout)
+        return run(list(argv), capture_output=True, **_text_kwargs(), timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return None
 

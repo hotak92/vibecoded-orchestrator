@@ -39,15 +39,30 @@ use std::path::{Path, PathBuf};
 // appeared (`commands::artifact_tool`, which edits `~/.claude/settings.json`);
 // extracting was the alternative to a second copy drifting from this one.
 use crate::json_file::{acquire_lock, atomic_write_json, read_json_or_empty, BackupPolicy};
+use vct_launcher_core::services::install_root::path_sits_inside;
+use vct_launcher_core::services::stale_mcp::{looks_absolute_path, stale_mcp_path};
 
 /// Backup policy for `~/.claude.json`: refreshed on every write. This file is
 /// rewritten routinely (every MCP registration pass), and the useful recovery
 /// target is "the bytes from just before the write that broke it".
 const CLAUDE_JSON_BACKUP: BackupPolicy = BackupPolicy::EveryWrite { ext: "bak" };
 
+/// `~/.claude.json` — the user's home as the ONE Rust home resolver answers
+/// it (`vct_launcher_core::paths::user_home_dir`), plus the file name.
+///
+/// The resolver is the one seam that steers this path on EVERY OS. The home
+/// directory comes from `directories` (the known-folder API on Windows),
+/// which ignores `HOME` / `USERPROFILE` — so on Windows a test that fakes
+/// `$HOME` still reads and writes the developer's REAL file (measured: the
+/// launcher crate's unit tests rewrote it). A test isolates itself with the
+/// `vct_launcher_core::test_env` guards (`state_dir_guard`, `home_guard`),
+/// the only sanctioned way to set the test home
+/// (`tests/state_dir_env_lint.rs` bans a hand-rolled `set_var` /
+/// `remove_var` of it). Never build this path from a home directory here or
+/// anywhere else: this function and the resolver are its two homes.
 pub fn user_claude_json() -> PathBuf {
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".claude.json"))
+    vct_launcher_core::paths::user_home_dir()
+        .map(|home| home.join(".claude.json"))
         .unwrap_or_else(|| PathBuf::from(".claude.json"))
 }
 
@@ -836,12 +851,6 @@ fn scrub_auto_scrub_mcp_entries(claude_json: &Path, install_root: &Path) -> Vec<
     if auto_scrub.is_empty() || !claude_json.is_file() {
         return Vec::new();
     }
-    let root = match fs::canonicalize(install_root) {
-        Ok(c) => c,
-        Err(_) => install_root.to_path_buf(),
-    };
-    let root_str = root.display().to_string();
-    let root_str = root_str.trim_end_matches(['/', '\\']).to_string();
 
     let mut removed: Vec<String> = Vec::new();
     for name in auto_scrub {
@@ -858,7 +867,7 @@ fn scrub_auto_scrub_mcp_entries(claude_json: &Path, install_root: &Path) -> Vec<
         else {
             continue;
         };
-        if !entry_path_inside_install_root(entry, &root_str) {
+        if !entry_path_inside_install_root(entry, install_root) {
             // A user's own MCP that happens to share the name — leave it.
             continue;
         }
@@ -884,14 +893,14 @@ fn scrub_auto_scrub_mcp_entries(claude_json: &Path, install_root: &Path) -> Vec<
     removed
 }
 
-/// True iff an MCP entry's `command` or `args[0]` is an absolute path that
-/// starts with `install_root_str` (trailing separators trimmed). Mirrors the
-/// `_path_is_inside_install_root` gate on the Python side so the two agree on
-/// what "VCO's entry" means.
-fn entry_path_inside_install_root(entry: &serde_json::Value, install_root_str: &str) -> bool {
-    if install_root_str.is_empty() {
-        return false;
-    }
+/// True iff an MCP entry's `command` or `args[0]` is an absolute path inside
+/// `install_root`. This is the SAME MCP-OWNERSHIP containment the stale scan
+/// uses (`install_root::path_sits_inside`, which resolves the candidate's
+/// parent non-strictly and keeps its leaf); the self-update precondition uses
+/// the separate whole-file identity rule. Windows-shaped paths are lexical and
+/// case-folded, so every drive letter works without host-disk access. Mirrors
+/// the `_path_sits_inside_install_root` gate on the Python side.
+fn entry_path_inside_install_root(entry: &serde_json::Value, install_root: &Path) -> bool {
     let command = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
     let first_arg = entry
         .get("args")
@@ -900,19 +909,9 @@ fn entry_path_inside_install_root(entry: &serde_json::Value, install_root_str: &
         .and_then(|v| v.as_str())
         .unwrap_or("");
     [command, first_arg].iter().any(|candidate| {
-        if candidate.is_empty() {
-            return false;
-        }
-        let looks_absolute = candidate.starts_with('/')
-            || candidate.starts_with("C:\\")
-            || candidate.starts_with("c:\\")
-            || candidate.starts_with("\\\\");
-        if !looks_absolute {
-            return false;
-        }
-        let cand = candidate.replace('\\', "/");
-        let root = install_root_str.replace('\\', "/");
-        cand == root || cand.starts_with(&format!("{}/", root))
+        !candidate.is_empty()
+            && looks_absolute_path(candidate)
+            && path_sits_inside(install_root, Path::new(candidate))
     })
 }
 
@@ -927,10 +926,10 @@ fn entry_path_inside_install_root(entry: &serde_json::Value, install_root_str: &
 // Python side has gathered consent; the Rust function below does not
 // re-prompt). Two-level backup is the Python side's responsibility.
 //
-// Stale-entry detection here uses the same anchor as the install.py
-// mirror (`_scan_stale_mcp_entries`): only flag paths that look like
-// vco install layouts (claude_mcp_servers/ or .venv/ tokens). User-added
-// MCPs at /usr/bin/foo are not classified as orchestrator-stale.
+// Stale-entry detection here uses the one core decision shared with the GUI:
+// an existing marker parent must be another identity-confirmed orchestrator
+// clone; an absent one requires disk-free evidence that the entry is VCO's own.
+// User-added MCPs and another module's own venv are left alone.
 
 /// One entry the scan classified as stale.
 #[derive(Debug, Clone)]
@@ -957,9 +956,10 @@ pub struct RewriteReport {
 }
 
 /// Scan `~/.claude.json` (or `claude_json_override`) for `mcpServers`
-/// entries whose `command` or `args[0]` points at a vco-install-shaped
-/// path OUTSIDE `install_root`. Returns the list of `StaleMcpEntry`,
-/// each annotated with the env keys that would be dropped on rewrite.
+/// entries whose `command` or `args[0]` points into ANOTHER orchestrator
+/// clone outside `install_root`, as decided by the shared core predicate.
+/// Returns the list of `StaleMcpEntry`, each annotated with the env keys that
+/// would be dropped on rewrite.
 ///
 /// Pure read; never mutates the file.
 pub fn scan_stale_mcp_entries(
@@ -985,11 +985,6 @@ pub fn scan_stale_mcp_entries(
         None => return Vec::new(),
     };
 
-    let install_root_str = match fs::canonicalize(install_root) {
-        Ok(p) => p.display().to_string(),
-        Err(_) => install_root.display().to_string(),
-    };
-
     let mut stale = Vec::new();
     for (name, entry) in mcp_servers.iter() {
         let entry_obj = match entry.as_object() {
@@ -1000,48 +995,33 @@ pub fn scan_stale_mcp_entries(
             .get("command")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let first_arg = entry_obj
-            .get("args")
-            .and_then(|v| v.as_array())
+        let args_value = entry_obj.get("args").and_then(|v| v.as_array());
+        let first_arg = args_value
             .and_then(|arr| arr.first())
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        for candidate in [cmd, first_arg].iter() {
-            if candidate.is_empty() {
-                continue;
-            }
-            // Absolute-path heuristic (cross-OS).
-            let is_abs = candidate.starts_with('/')
-                || candidate.starts_with("C:\\")
-                || candidate.starts_with("c:\\")
-                || candidate.starts_with("\\\\");
-            if !is_abs {
-                continue;
-            }
-            // Anchor on vco install tokens.
-            if !candidate.contains("claude_mcp_servers") && !candidate.contains(".venv") {
-                continue;
-            }
-            if !candidate.starts_with(&install_root_str) {
-                // Compute env keys that would be dropped on rewrite.
-                let mut dropping = Vec::new();
-                if let Some(env) = entry_obj.get("env").and_then(|v| v.as_object()) {
-                    for k in env.keys() {
-                        if is_secret_shaped_env_key(k)
-                            || !ALLOWED_ENV_KEYS.iter().any(|a| *a == k.as_str())
-                        {
-                            dropping.push(k.clone());
-                        }
-                    }
+        let args: Vec<&str> = args_value
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let Some(candidate) = stale_mcp_path(install_root, name, cmd, first_arg, &args) else {
+            continue;
+        };
+
+        // Compute env keys that would be dropped on rewrite.
+        let mut dropping = Vec::new();
+        if let Some(env) = entry_obj.get("env").and_then(|v| v.as_object()) {
+            for k in env.keys() {
+                if is_secret_shaped_env_key(k) || !ALLOWED_ENV_KEYS.iter().any(|a| *a == k.as_str())
+                {
+                    dropping.push(k.clone());
                 }
-                stale.push(StaleMcpEntry {
-                    name: name.clone(),
-                    stale_path: (*candidate).to_string(),
-                    dropping_env_keys: dropping,
-                });
-                break;
             }
         }
+        stale.push(StaleMcpEntry {
+            name: name.clone(),
+            stale_path: candidate.to_string(),
+            dropping_env_keys: dropping,
+        });
     }
     stale
 }
@@ -1129,6 +1109,54 @@ fn find_project_id_for_folder(db: &crate::db::Db, target: &Path) -> Option<Strin
 mod tests {
     use super::*;
     use std::fs;
+
+    /// v0.2.112: the test home (`VCT_TEST_HOME`, through
+    /// `vct_launcher_core::paths::user_home_dir`) steers [`user_claude_json`]
+    /// on every OS — the seam that keeps a test off the real `~/.claude.json`
+    /// where a faked `$HOME` cannot (Windows resolves home through the
+    /// known-folder API, which ignores it). That the guard restores the prior
+    /// value is `test_env`'s own test (`env_guard_restores_set_and_unset_pairs`).
+    #[test]
+    fn user_claude_json_follows_the_test_home() {
+        let scratch = tempfile::tempdir().unwrap();
+        // The override ALONE — `HOME` untouched — so this is red on Linux
+        // too against a resolver that goes straight to `directories`.
+        let _g = vct_launcher_core::test_env::env_guard(&[(
+            vct_launcher_core::test_env::TEST_HOME_ENV,
+            Some(scratch.path().to_str().unwrap()),
+        )]);
+        assert_eq!(user_claude_json(), scratch.path().join(".claude.json"));
+    }
+
+    /// A state-dir guard alone is enough: its scratch dir is the test home,
+    /// so a test that redirects `VCT_STATE_DIR` writes a private
+    /// `~/.claude.json` without setting anything else.
+    #[test]
+    fn user_claude_json_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(user_claude_json(), sd.path().join(".claude.json"));
+    }
+
+    /// Without a test home the path is the OS home's — what a release build
+    /// resolves. Asked of `directories` directly, not of the resolver, so
+    /// this is an oracle and not the code checking itself.
+    #[test]
+    fn user_claude_json_is_the_os_home_file_without_a_test_home() {
+        let _g = vct_launcher_core::test_env::env_guard(&[(
+            vct_launcher_core::test_env::TEST_HOME_ENV,
+            Some("   "),
+        )]);
+        assert_eq!(
+            user_claude_json(),
+            os_home()
+                .map(|h| h.join(".claude.json"))
+                .unwrap_or_else(|| PathBuf::from(".claude.json"))
+        );
+    }
+
+    fn os_home() -> Option<PathBuf> {
+        directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
+    }
 
     /// v0.2.97: registration values are the machine rows' — host, port and
     /// the gRPC port — and no env var (`WEAVIATE_PORT` & co., the old
@@ -2114,10 +2142,11 @@ mod tests {
 
     #[test]
     fn scan_stale_leaves_third_party_entries_untouched() {
-        // scan_stale_mcp_entries only flags absolute paths containing vco
-        // install tokens (claude_mcp_servers / .venv) OUTSIDE install_root.
-        // Third-party MCPs — including a user's own searxng — at unrelated
-        // paths or via npx must NEVER be classified stale (== never rewritten).
+        // The shared stale-path decision requires another identity-confirmed
+        // orchestrator clone outside install_root, or a removed install the
+        // entry is provably VCO's own (exclusive name, or VCO launch shape).
+        // Third-party MCPs at unrelated paths or via npx are never classified
+        // stale (and therefore never rewritten).
         let root = make_pseudo_install_root();
         let target = tmp_target();
         fs::write(
@@ -2159,6 +2188,370 @@ mod tests {
 
         fs::remove_file(&target).ok();
         fs::remove_dir_all(&root).ok();
+    }
+
+    /// The destructive gate answers what the Python side answers for a raw
+    /// candidate ending in `/`: its last component is a directory, so a
+    /// DANGLING symlink leaf is resolved and the path is not this install's.
+    /// MUST MATCH `test_dangling_parent_symlink_is_outside` (trailing-slash
+    /// rows) and `install_root::trailing_slash_dangling_leaf_symlink_is_outside`.
+    #[cfg(unix)]
+    #[test]
+    fn entry_path_gate_trailing_slash_dangling_leaf_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vco");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("link")).unwrap();
+        let inside = |candidate: String| {
+            entry_path_inside_install_root(
+                &serde_json::json!({"command": "python", "args": [candidate]}),
+                &root,
+            )
+        };
+        // ACT: never scrubbed as this install's own.
+        assert!(!inside(format!("{}/link/", root.display())));
+        // LEAVE-ALONE: the bare leaf written without the slash is kept as
+        // spelled, so that entry IS this install's. (A tail under the link —
+        // `link/.venv/bin/python` — is outside with or without a slash: the
+        // dangling-parent rule from the previous round.)
+        assert!(inside(format!("{}/link", root.display())));
+        assert!(!inside(format!("{}/link/.venv/bin/python", root.display())));
+    }
+
+    /// The auto-scrub ownership gate is the shared containment, not a raw
+    /// `C:\`-only prefix test: any drive letter, either side's case, and a
+    /// sibling that merely shares the prefix stays outside. MUST MATCH
+    /// `test_d_drive_nested_path_matches_install_root` and friends in
+    /// tests/test_v0283_uninstall_scrub_migration.py.
+    #[test]
+    fn entry_path_gate_uses_shared_windows_containment() {
+        let inside = |command: &str| {
+            entry_path_inside_install_root(
+                &serde_json::json!({"command": command, "args": [command]}),
+                Path::new(r"D:\vco"),
+            )
+        };
+        assert!(inside(r"D:\vco\.venv\Scripts\python.exe"));
+        // The case variant of either side.
+        assert!(inside(r"d:\VCO\.venv\Scripts\python.exe"));
+        assert!(entry_path_inside_install_root(
+            &serde_json::json!({"command": r"d:\VCO\.venv\Scripts\python.exe"}),
+            Path::new(r"D:\vco")
+        ));
+        assert!(entry_path_inside_install_root(
+            &serde_json::json!({"command": "python", "args": [r"D:/vco/serve.py"]}),
+            Path::new(r"D:\vco")
+        ));
+        // LEAVE-ALONE: another drive, a sibling-prefix path, a relative command.
+        assert!(!inside(r"C:\vco\.venv\Scripts\python.exe"));
+        assert!(!inside(r"D:\vco-tools\.venv\Scripts\python.exe"));
+        assert!(!inside(r"D:\vcx"));
+        assert!(!inside(r"\vco\.venv\Scripts\python.exe"));
+        assert!(!inside("vco\\.venv\\Scripts\\python.exe"));
+        assert!(!inside("npx"));
+    }
+
+    /// The current install's own entry, launched by the venv's symlinked
+    /// `python` (the standard `python -> python3 -> <system interpreter>` chain)
+    /// and spelled through a symlink alias of the root, is VCO's: the shared
+    /// containment resolves the root whole and the candidate's PARENT only, so
+    /// it is scrubbed. MUST MATCH
+    /// tests/test_v0283_uninstall_scrub_migration.py (the Python gate).
+    #[cfg(unix)]
+    #[test]
+    fn auto_scrub_gate_follows_the_shared_containment_for_the_current_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("current-vco");
+        let outside = tmp.path().join("system-python");
+        fs::write(&outside, "#!/bin/sh\n").unwrap();
+        let venv_bin = root.join(".venv/bin");
+        fs::create_dir_all(&venv_bin).unwrap();
+        std::os::unix::fs::symlink(&outside, venv_bin.join("python3")).unwrap();
+        std::os::unix::fs::symlink("python3", venv_bin.join("python")).unwrap();
+        let alias = tmp.path().join("current-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let python = alias.join(".venv/bin/python");
+        let target = tmp.path().join(".claude.json");
+        let mut servers = serde_json::Map::new();
+        servers.insert(
+            "mermaid".to_string(),
+            serde_json::json!({
+                "command": python,
+                "args": ["-m", "claude_mcp_servers.wrappers.mermaid_proxy"]
+            }),
+        );
+        // LEAVE-ALONE: a user's own same-named MCP outside the install.
+        servers.insert(
+            "search".to_string(),
+            serde_json::json!({"command": "/usr/local/bin/own-mcp", "args": []}),
+        );
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({"mcpServers": servers})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            scrub_auto_scrub_mcp_entries(&target, &root),
+            vec!["mermaid".to_string()]
+        );
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        assert!(data["mcpServers"].get("mermaid").is_none());
+        assert!(data["mcpServers"].get("search").is_some());
+    }
+
+    fn plant_stale_identity_manifest(root: &Path, id: &str) {
+        fs::create_dir_all(root).unwrap();
+        fs::write(
+            root.join("vct-module.json"),
+            format!(r#"{{"id": "{}", "version": "0.0.0"}}"#, id),
+        )
+        .unwrap();
+    }
+
+    fn scan_entry(name: &str, command: &str, args: &[&str]) -> Vec<StaleMcpEntry> {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        // Rebase absolute-looking fixture paths beneath a fresh temp dir. The
+        // old install roots are therefore guaranteed absent on every host.
+        let rebase = |value: &str| {
+            tmp.path()
+                .join(value.trim_start_matches(['/', '\\']))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let command = rebase(command);
+        let args: Vec<String> = args.iter().map(|value| rebase(value)).collect();
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let target = tmp.path().join(".claude.json");
+        let mut servers = serde_json::Map::new();
+        servers.insert(
+            name.to_string(),
+            serde_json::json!({"type": "stdio", "command": command, "args": arg_refs}),
+        );
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({"mcpServers": servers})).unwrap(),
+        )
+        .unwrap();
+        scan_stale_mcp_entries(&install_root, Some(&target))
+    }
+
+    #[test]
+    fn removed_clone_via_claude_mcp_servers_path_is_stale() {
+        let stale = scan_entry(
+            "custom-mcp",
+            "/removed-vco/claude_mcp_servers/custom_mcp/server.py",
+            &[],
+        );
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0]
+            .stale_path
+            .ends_with("/removed-vco/claude_mcp_servers/custom_mcp/server.py"));
+    }
+
+    #[test]
+    fn removed_clone_venv_with_server_first_arg_is_stale() {
+        let stale = scan_entry(
+            "custom-mcp",
+            "/removed-vco/.venv/bin/python",
+            &["/removed-vco/claude_mcp_servers/custom_mcp/server.py"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0]
+            .stale_path
+            .ends_with("/removed-vco/.venv/bin/python"));
+    }
+
+    #[test]
+    fn removed_clone_venv_with_wrapper_module_arg_is_stale() {
+        let stale = scan_entry(
+            "custom-mcp",
+            "/removed-vco/.venv/bin/python",
+            &["-m", "claude_mcp_servers.wrappers.example_proxy"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0]
+            .stale_path
+            .ends_with("/removed-vco/.venv/bin/python"));
+    }
+
+    #[test]
+    fn removed_clone_vco_exclusive_name_is_stale() {
+        let stale = scan_entry(
+            "weaviate-kg",
+            "/removed-vco/.venv/bin/python",
+            &["serve.py"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0]
+            .stale_path
+            .ends_with("/removed-vco/.venv/bin/python"));
+    }
+
+    #[test]
+    fn removed_root_dual_use_name_alone_is_not_stale() {
+        for name in ["search", "ollama"] {
+            assert!(
+                scan_entry(name, "/removed-project/.venv/bin/python", &["serve.py"]).is_empty(),
+                "{name} is a plausible third-party MCP id: a user may run their own"
+            );
+        }
+    }
+
+    #[test]
+    fn removed_root_search_with_vco_launch_shape_is_stale() {
+        let stale = scan_entry(
+            "search",
+            "/removed-vco/.venv/bin/python",
+            &["/removed-vco/claude_mcp_servers/search_mcp/wrapper.sh"],
+        );
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0]
+            .stale_path
+            .ends_with("/removed-vco/.venv/bin/python"));
+    }
+
+    #[test]
+    fn removed_plain_project_venv_is_not_stale() {
+        assert!(scan_entry(
+            "project-mcp",
+            "/removed-project/.venv/bin/python",
+            &["serve.py"],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn removed_shape_gated_name_without_vco_shape_is_not_stale() {
+        assert!(scan_entry(
+            "playwright",
+            "/removed-project/.venv/bin/python",
+            &["serve.py"],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn present_clone_with_damaged_manifest_is_not_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("old-vco");
+        plant_stale_identity_manifest(&old, "orchestrator");
+        fs::write(old.join("vct-module.json"), "{not json").unwrap();
+        let python = old.join(".venv/bin/python");
+        let target = tmp.path().join(".claude.json");
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"weaviate-kg": {"command": python, "args": ["serve.py"]}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(scan_stale_mcp_entries(&install_root, Some(&target)).is_empty());
+    }
+
+    #[test]
+    fn removed_clone_entry_is_rewritten_to_current_install() {
+        let install_root = make_pseudo_install_root();
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("removed-vco");
+        let python = old.join(".venv/bin/python");
+        let server = old.join("claude_mcp_servers/weaviate_mcp/server.py");
+        let target = tmp.path().join(".claude.json");
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"weaviate-kg": {
+                    "type": "stdio", "command": python, "args": [server]
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let report = rewrite_stale_orchestrator_mcps(
+            &install_root,
+            ServicePorts::default(),
+            Some(&target),
+            None,
+            &["weaviate-kg".to_string()],
+        )
+        .unwrap();
+        assert_eq!(report.rewritten, vec!["weaviate-kg"]);
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        let entry = &data["mcpServers"]["weaviate-kg"];
+        assert!(entry["command"]
+            .as_str()
+            .unwrap()
+            .starts_with(install_root.to_string_lossy().as_ref()));
+        assert!(entry["args"][0]
+            .as_str()
+            .unwrap()
+            .starts_with(install_root.to_string_lossy().as_ref()));
+        fs::remove_dir_all(&install_root).ok();
+    }
+
+    #[test]
+    fn stale_mcp_entry_clone_identity_leaves_module_repo_byte_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let module = tmp.path().join("some-module");
+        plant_stale_identity_manifest(&module, "some-module");
+        let python = module.join(".venv/bin/python");
+        let server = module.join("mcp/server.py");
+        let target = tmp.path().join(".claude.json");
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {
+                "weaviate-kg": {
+                    "type": "stdio",
+                    "command": python,
+                    "args": [server],
+                }
+            }
+        }))
+        .unwrap();
+        fs::write(&target, &body).unwrap();
+
+        assert!(scan_stale_mcp_entries(&install_root, Some(&target)).is_empty());
+        let report = rewrite_stale_orchestrator_mcps(
+            &install_root,
+            ServicePorts::default(),
+            Some(&target),
+            None,
+            &["weaviate-kg".to_string()],
+        )
+        .unwrap();
+        assert!(report.stale_entries_found.is_empty());
+        assert!(report.rewritten.is_empty());
+        assert_eq!(fs::read(&target).unwrap(), body);
+        assert!(!target.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn stale_mcp_entry_clone_identity_sibling_prefix_clone_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let sibling = tmp.path().join("current-vco-tools");
+        plant_stale_identity_manifest(&sibling, "orchestrator");
+        let python = sibling.join(".venv/bin/python");
+        let target = tmp.path().join(".claude.json");
+        fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"weaviate-kg": {"command": python}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let stale = scan_stale_mcp_entries(&install_root, Some(&target));
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].stale_path, python.display().to_string());
     }
 
     // ── v0.2.101: per-project disabledMcpServers ─────────────────────────

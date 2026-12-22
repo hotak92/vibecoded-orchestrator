@@ -37,7 +37,7 @@ Test strategy
   ``knowledge/``/``docs/`` — the validation leg exits 2 BEFORE any
   service construction, so these are CI-safe (no Weaviate / Ollama), and
   the banner names exactly which root + channel won. WEAVIATE_URL /
-  OLLAMA_URL additionally point at unroutable endpoints so a precedence
+  LOCAL_MODELS_URL additionally point at unroutable endpoints so a precedence
   REGRESSION (root resolving to a tree that HAS knowledge/) fails fast
   instead of touching live services.
 * The field repro + launcher-fallback leave-alone go through the REAL
@@ -113,7 +113,7 @@ def _base_env(**extra: str) -> dict:
     env["KG_COLLECTION"] = "V0289RootTestKG"
     # Unroutable on purpose — see module docstring.
     env["WEAVIATE_URL"] = "http://127.0.0.1:9"
-    env["OLLAMA_URL"] = "http://127.0.0.1:9"
+    env["LOCAL_MODELS_URL"] = "http://127.0.0.1:9"
     # vco_lib lives in the orchestrator clone; copied-script runs need this.
     env["VCT_ORCHESTRATOR_ROOT"] = str(REPO_ROOT)
     env.update(extra)

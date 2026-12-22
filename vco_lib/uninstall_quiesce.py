@@ -36,9 +36,11 @@ Two processes, two identification rules, neither a bare name match:
   reported, never acted on.
 * **the native local model server** (Windows / macOS: ``llama-server`` run by
   vct-hub as its child, v0.2.111) — the hub stops the child it holds when it
-  shuts down, so stopping vct-hub (above) stops it on a graceful stop. A
-  server left behind (the hub was ended hard — ``vct-hub --stop`` on Windows
-  is ``TerminateProcess`` — or crashed) would keep VCO's runtime root open,
+  shuts down, so stopping vct-hub (above) stops it: ``vct-hub --stop`` asks
+  the hub to shut down on every OS (SIGTERM on Unix; the hub's shutdown
+  request on Windows, v0.2.112). A server left behind (the hub was ended
+  hard — it crashed, or outlived the stop's own wait and was terminated)
+  would keep VCO's runtime root open,
   so after the hub step every process whose executable lies INSIDE that root
   (:func:`vco_lib.local_model_server.launch.runtime_root`, the tree only VCO
   writes) is stopped, re-checked for the same executable first. A process
@@ -54,6 +56,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "ProcInfo", "GatewayProc", "stop_hub", "find_launchers", "stop_launchers",
@@ -103,6 +106,22 @@ def _default_runner(cmd: Sequence[str], timeout: int = 15) -> Optional[int]:
     return run_quiet(cmd, timeout=timeout)
 
 
+def _hub_stop_cli_timeout_s() -> int:
+    """Subprocess bound for one ``vct-hub --stop``.
+
+    The hub's ``--stop`` waits up to ``HUB_STOP_TIMEOUT`` before it answers
+    (an in-flight native local model server action may still hold the hub's
+    supervisor, then the final child stop — on every OS), plus the shutdown
+    request it sends on Windows and the confirmation after a last-resort
+    termination, so the caller must wait at least that long: a literal cut
+    it at 30 s, reported a WARN and fell to the idle wait while the hub was
+    still legitimately stopping.
+    """
+    from vco_lib import project_config
+
+    return project_config.HUB_STOP_CLI_TIMEOUT_S
+
+
 def stop_hub(
     binaries: Iterable[Optional[Path]],
     *,
@@ -122,7 +141,9 @@ def stop_hub(
         return ["WARN: vct-hub is running but no vct-hub binary was found to stop it — "
                 "run `vct-hub --stop` (or end the vct-hub process), then re-run the uninstall"]
     hub = hubs[0]
-    rc = (runner or _default_runner)([str(hub), "--stop"], timeout=30)
+    rc = (runner or _default_runner)(
+        [str(hub), "--stop"], timeout=_hub_stop_cli_timeout_s()
+    )
     if rc != 0:
         why = "could not be spawned / timed out" if rc is None else f"exited {rc}"
         return [f"WARN: `{hub} --stop` {why}"]
@@ -201,7 +222,7 @@ def _stdlib_lister(*, platform: Optional[str] = None,
             out.append(ProcInfo(int(d.name), name, exe))
         return out
     res = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True,
-                         text=True, timeout=60, check=True)
+                         **_text_kwargs(), timeout=60, check=True)
     for line in res.stdout.splitlines():
         pid, _, comm = line.strip().partition(" ")
         if pid.isdigit():
@@ -258,7 +279,7 @@ def _gone(pid: int) -> bool:
     import subprocess
 
     res = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
-                         text=True, timeout=30)
+                         **_text_kwargs(), timeout=30)
     return res.returncode != 0 or res.stdout.strip().startswith("Z")
 
 
@@ -686,12 +707,12 @@ def _stdlib_identity(pid: int, *, platform: Optional[str] = None,
         return GatewayProc(pid, toks or None, exe)
     runner = run or subprocess.run
     res: Any = runner(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
-                      text=True, errors="replace", timeout=30)
+                      **_text_kwargs(), timeout=30)
     line = res.stdout.strip()
     if res.returncode != 0 or not line:
         return None  # ps exits 1 for an unknown pid
     comm_res: Any = runner(["ps", "-ww", "-o", "comm=", "-p", str(pid)], capture_output=True,
-                           text=True, errors="replace", timeout=30)
+                           **_text_kwargs(), timeout=30)
     comm = comm_res.stdout.strip()
     # `ps` gives ONE joined line, not argv: the whitespace split below breaks
     # a gateway path containing spaces, so the raw line travels alongside for

@@ -554,9 +554,15 @@ pub(crate) fn copy_recursive_preserve_sync(
         return Ok(total);
     }
 
-    // It's a file. Compute install-relative path.
+    // It's a file. Compute install-relative path, spelled with `/` as the
+    // preserve list is on every OS: with Windows' `\` no listed file in a
+    // subfolder ever matched, and the user's own copy was overwritten.
     let rel = match dst.strip_prefix(install_root) {
-        Ok(r) => r.to_string_lossy().to_string(),
+        Ok(r) => r
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
         Err(_) => {
             // Should never happen — dst is always rooted at install_root
             // by construction. Fall back to plain copy.

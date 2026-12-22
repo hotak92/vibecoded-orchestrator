@@ -317,10 +317,14 @@ where
     R: FnOnce(
             LauncherDbHandle,
             &'static str,
-        ) -> Result<super::local_models_native::UserActionOutcome, String>
+        ) -> Result<
+            super::local_models_native::UserActionOutcome,
+            super::local_models_native::ServiceActionError,
+        >
         + Send
         + 'static,
 {
+    use super::local_models_native::ServiceActionError as NativeActionError;
     use vct_launcher_core::services::service_endpoints::{machine_row, CoreService};
 
     let native = CoreService::from_input(&name) == Some(CoreService::LocalModels)
@@ -340,7 +344,20 @@ where
     let result = tokio::task::spawn_blocking(move || run(h, action)).await;
     match result {
         Ok(Ok(outcome)) => Json(outcome).into_response(),
-        Ok(Err(why)) => error_response(
+        // v0.2.112 (fix wave C): the hub's shutdown trigger is set, so no
+        // Start or Restart begins any more. 503, like an absent supervisor:
+        // the service is going away, the request itself is fine.
+        Ok(Err(NativeActionError::ShuttingDown)) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "hub_shutting_down",
+            "the hub is shutting down; no native local model server action is started any more",
+        ),
+        Ok(Err(NativeActionError::NotSupervised)) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_supervisor_unavailable",
+            "the native local model server supervisor is not running in this hub",
+        ),
+        Ok(Err(NativeActionError::Failed(why))) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "native_lifecycle_failed",
             why,
@@ -545,18 +562,71 @@ async fn global_module_start(
         );
     }
 
-    match super::module_supervisor::start_global_container_supervisor(&manifest, &module_id, &h.0)
-        .await
-    {
-        Ok(container_name) => {
+    let db = h.0.clone();
+    let started = finish_or_keep_going(GLOBAL_START_ANSWER_WITHIN, {
+        let (db, module_id) = (db.clone(), module_id.clone());
+        async move {
+            let result = super::module_supervisor::start_global_container_supervisor(
+                &manifest, &module_id, &db,
+            )
+            .await;
+            record_global_start(&db, &module_id, &result);
+            result
+        }
+    })
+    .await;
+    match started {
+        Some(Ok(container_name)) => {
             Json(serde_json::json!({ "container_name": container_name })).into_response()
         }
-        Err(e) => error_response(
+        Some(Err(e)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "container_start_failed",
             format!("start_global_container_supervisor({}): {}", module_id, e),
         ),
+        None => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "container_start_in_progress",
+            format!(
+                "{module_id} is still being prepared (its image is being built or downloaded, which \
+                 can take many minutes); it starts by itself when that is done"
+            ),
+        ),
     }
+}
+
+/// How long [`global_module_start`] makes its caller wait. The launcher gives
+/// up at 90 s (`commands/module_service.rs::hub_proxy_global_module_start`), so
+/// the answer must come before that.
+const GLOBAL_START_ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// Run `work` in a task of its own and wait for it at most `within`. `None`: it
+/// is still running, and goes on. A caller that hangs up does not stop it
+/// either: a dropped request used to take an image build of many minutes with
+/// it, at every start again.
+async fn finish_or_keep_going<T: Send + 'static>(
+    within: std::time::Duration,
+    work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+) -> Option<Result<T, String>> {
+    match tokio::time::timeout(within, tokio::spawn(work)).await {
+        Ok(Ok(result)) => Some(result),
+        Ok(Err(e)) => Some(Err(format!("the start task ended abnormally: {e}"))),
+        Err(_) => None,
+    }
+}
+
+/// What the module's tile shows: the caller may be gone when the start ends.
+fn record_global_start(
+    db: &vct_launcher_core::db::Db,
+    module_id: &str,
+    result: &Result<String, String>,
+) {
+    let _ = match result {
+        Ok(name) => db
+            .set_global_module_container_name(module_id, name)
+            .and_then(|_| db.set_global_module_last_error(module_id, None)),
+        Err(e) => db.set_global_module_last_error(module_id, Some(e)),
+    };
 }
 
 /// `POST /projects/{project_id}/modules/{module_id}/stop` — stop +
@@ -910,6 +980,101 @@ mod tests {
             body,
             serde_json::json!({"action": "stop", "running": false, "pid": null})
         );
+    }
+
+    /// An inert native host for the route's gate test: the row says "native,
+    /// managed" (so the route takes the native path), and nothing it can be
+    /// asked to do reaches the machine — no paths, no preset, no pause
+    /// marker, no deferral record. The production host (`HubHost`) must not
+    /// be used here: a gate regression would let a Start reach it, and it
+    /// runs the real deferral writer against the checkout the test binary
+    /// was built from.
+    struct InertNativeHost(Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow>);
+
+    impl super::super::local_models_native::NativeHost for InertNativeHost {
+        fn row(&self) -> Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow> {
+            self.0.clone()
+        }
+        fn auto_restart_enabled(&self) -> bool {
+            false
+        }
+        fn paused(&self) -> bool {
+            false
+        }
+        fn set_paused(&mut self, _paused: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn paths(&mut self) -> Result<super::super::local_models_native::NativePaths, String> {
+            Err("inert test host: no launch paths".into())
+        }
+        fn write_preset(&mut self) -> Result<(), String> {
+            Err("inert test host: no preset".into())
+        }
+        fn log_path(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+        fn emit_unsupervised(&mut self, _detected: &str) -> Result<(), String> {
+            Err("inert test host: no deferral writer".into())
+        }
+        fn resolve_unsupervised(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// v0.2.112 (fix wave C): once the hub's shutdown trigger is set, the
+    /// route starts no native local model server action. The REAL chain —
+    /// route → [`super::super::local_models_native::run_user_action`] with
+    /// the gate answering "shutting down" → status — over the table of
+    /// actions: Start and Restart answer 503 `hub_shutting_down`; a Stop
+    /// starts nothing and is still served.
+    #[tokio::test]
+    async fn native_start_and_restart_answer_503_once_the_hub_is_shutting_down() {
+        use super::super::local_models_native::{run_user_action, NativeSupervisor};
+        let _state = VctStateDirGuard::new();
+        use vct_launcher_core::db::service_endpoints::{
+            EndpointBackend, EndpointMode, ServiceEndpointRow,
+        };
+        let (_base, h) = spawn_lifecycle_api_hub().await;
+        let mut row =
+            ServiceEndpointRow::new("local_models", EndpointMode::VcoManaged, "localhost", 11435);
+        row.backend = EndpointBackend::Native;
+        h.0.service_endpoint_seed_for_tests(&row).unwrap();
+
+        for (action, status, code) in [
+            ("start", 503, "hub_shutting_down"),
+            ("restart", 503, "hub_shutting_down"),
+            ("stop", 200, ""),
+        ] {
+            let host_row = row.clone();
+            let resp = native_service_action_with(
+                h.clone(),
+                "local_models".into(),
+                action,
+                || true,
+                move |_h, action| {
+                    let mut supervisor =
+                        NativeSupervisor::with_backoff(std::time::Duration::from_secs(1));
+                    let mut host = InertNativeHost(Some(host_row));
+                    run_user_action(&mut supervisor, &mut host, action, &|| true)
+                },
+            )
+            .await;
+            assert_eq!(resp.status(), status, "action {action:?}");
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if code.is_empty() {
+                assert_eq!(body["action"], action, "a Stop is still served");
+                assert_eq!(body["running"], false);
+            } else {
+                assert_eq!(
+                    body.pointer("/error/code").and_then(|v| v.as_str()),
+                    Some(code),
+                    "action {action:?}"
+                );
+            }
+        }
     }
 
     /// SE-4 red-proof (4): the skeleton's ports and health URLs are the
@@ -1491,5 +1656,43 @@ mod tests {
                 body
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_start_that_outlasts_its_caller_goes_on() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let seen = done.clone();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let slow = async move {
+            let _ = wait.await;
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        };
+        let short = std::time::Duration::from_millis(20);
+        assert!(super::finish_or_keep_going(short, slow).await.is_none());
+        assert!(!done.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        for _ in 0..200 {
+            if done.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("the start did not go on after its caller got its answer");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_ends_in_time_answers_itself() {
+        let within = std::time::Duration::from_secs(30);
+        assert_eq!(
+            super::finish_or_keep_going(within, async { Ok(7) }).await,
+            Some(Ok(7))
+        );
+        let failed: Result<(), String> = Err("no engine".into());
+        assert_eq!(
+            super::finish_or_keep_going(within, async { failed }).await,
+            Some(Err("no engine".into()))
+        );
     }
 }

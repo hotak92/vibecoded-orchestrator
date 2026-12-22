@@ -44,6 +44,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -441,6 +442,70 @@ class CrossPrefixSelfHealTests(unittest.TestCase):
         # The kg_binding_self_healed entry must NOT be emitted in
         # multi-only mode (there were no actual heals to report).
         self.assertNotIn("kg_binding_self_healed", ids)
+
+    def test_t4b_every_printed_pick_records_the_prefix_adopt_sentinel(
+            self):
+        """A printed command is shipped code: run exactly as printed, each
+        alternative has to record the pick on the row. This stanza had the
+        same ``coalesce(config_json, '{}')`` base as the ambiguity ask's: on
+        a row whose ``config_json`` is the JSON text ``null`` it changed the
+        collection and wrote no sentinel, so the automated heal was not
+        stopped and the entry returned on every update.
+
+        MUTATION: put ``coalesce(config_json, '{{}}')`` back in this stanza —
+        red on every row except the SQL-NULL one.
+        """
+        _build_launcher_db(
+            self._db_path,
+            rows=[("p1", "shared", "VibeCodedOrchestrator_KnowledgeGraph", "{}")],
+        )
+        self._server, self._port = _start_stub_weaviate(
+            classes=["VCODev_KnowledgeGraph", "OtherProj_KnowledgeGraph"],
+            counts={"VCODev_KnowledgeGraph": 1033, "OtherProj_KnowledgeGraph": 442},
+        )
+        self._set_weaviate_url(self._port)
+
+        report = DeferralReport()
+        install._self_heal_kg_bindings_on_update(report)
+
+        multi = next(e for e in report.entries
+                     if e.condition_id == "multi_candidate_prefix_adopt")
+        statements = re.findall(
+            r"UPDATE project_kg_bindings .*?;", multi.command_to_apply)
+        self.assertEqual(len(statements), 2, multi.command_to_apply)
+        shapes = {
+            "sql null": None,
+            "json null": "null",
+            "empty text": "",
+            "a list": "[]",
+            "an object carrying another key": '{"evidence_repoint": {"from": "X"}}',
+        }
+        for label, value in shapes.items():
+            for statement in statements:
+                with self.subTest(shape=label, pick=statement[:70]):
+                    db = sqlite3.connect(":memory:")
+                    self.addCleanup(db.close)
+                    db.execute(
+                        "CREATE TABLE project_kg_bindings (project_id TEXT, "
+                        "role TEXT, collection_name TEXT, config_json TEXT, "
+                        "updated_at INTEGER)")
+                    db.execute(
+                        "INSERT INTO project_kg_bindings VALUES "
+                        "('p1', 'shared', 'Old_KnowledgeGraph', ?, 0)", (value,))
+                    db.executescript(statement)
+                    name, config_json, _ = db.execute(
+                        "SELECT collection_name, config_json, updated_at "
+                        "FROM project_kg_bindings").fetchone()
+                    config = json.loads(config_json)
+                    self.assertEqual(
+                        config.get("manual_override"), "v0.2.40-prefix-adopt")
+                    expected_other = ({"from": "X"}
+                                      if label == "an object carrying another key"
+                                      else None)
+                    self.assertEqual(config.get("evidence_repoint"), expected_other)
+                    picked = re.search(r"collection_name = '([^']+)'", statement)
+                    assert picked is not None, statement
+                    self.assertEqual(name, picked.group(1))
 
     # ── T5 (key) ─────────────────────────────────────────────────────
     def test_t5_idempotency_second_run_is_noop(self):

@@ -53,6 +53,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: The one name of the slot (``vct-module.json`` ``bundled_secrets``).
 OPENAI_SECRET_NAME = "openai_api_key"
@@ -516,7 +517,7 @@ def _store_in_file_store(value: str) -> None:
         )
     done = subprocess.run(
         [*argv, "set", "--shared", "--key", OPENAI_SECRET_NAME],
-        input=value, capture_output=True, text=True, timeout=30,
+        input=value, capture_output=True, **_text_kwargs(), timeout=30,
     )
     if done.returncode != 0:
         # The CLI's own messages name keys and paths only.
@@ -856,7 +857,7 @@ def run_dotenv_migration_under(
         "migrate-dotenv", "--root", str(root),
     ]
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(argv, capture_output=True, **_text_kwargs(), timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise MigrationUnavailable(
             f"the venv migration timed out after {timeout:.0f}s"

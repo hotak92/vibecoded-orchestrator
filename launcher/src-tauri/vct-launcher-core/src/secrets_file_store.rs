@@ -75,7 +75,8 @@ impl Presence {
 /// directory no consumer reads.
 ///
 /// `None` when the home directory cannot be resolved at all (no
-/// `$HOME` / `%USERPROFILE%`); callers treat that as
+/// `$HOME` / `%USERPROFILE%`; it is `paths::user_home_dir`, the one home
+/// lookup, so a test's override steers it too); callers treat that as
 /// [`Presence::Unknown`], never as absence.
 pub fn secrets_root() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("VCT_SECRETS_DIR") {
@@ -84,7 +85,7 @@ pub fn secrets_root() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    directories::UserDirs::new().map(|u| u.home_dir().join(".vct-secrets"))
+    crate::paths::user_home_dir().map(|home| home.join(".vct-secrets"))
 }
 
 /// `<root>/shared` — the cross-project namespace (`vct set --shared`).
@@ -322,6 +323,15 @@ pub fn read_key_value(dir: &Path, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.112: without `$VCT_SECRETS_DIR` the store root is
+    /// `<home>/.vct-secrets` under the ONE home lookup, so a state-dir guard
+    /// steers it off the real `~/.vct-secrets`.
+    #[test]
+    fn secrets_root_without_the_env_var_is_under_the_test_home() {
+        let sd = crate::test_env::state_dir_guard_with(&[("VCT_SECRETS_DIR", None)]);
+        assert_eq!(secrets_root(), Some(sd.path().join(".vct-secrets")));
+    }
 
     fn scratch() -> PathBuf {
         let p = std::env::temp_dir().join(format!(

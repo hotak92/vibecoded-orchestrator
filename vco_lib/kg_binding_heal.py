@@ -94,6 +94,28 @@ _KG_BINDING_PREFIX_ADOPT_SUFFIXES: tuple[str, ...] = (
 )
 
 
+
+def _merge_config_json_sql(key: str, value: str) -> str:
+    """SQL expression for a printed statement: the row's ``config_json``
+    with ``key`` set to ``value``.
+
+    The ONE home for "merge into a binding's config_json" in the statements
+    VCO prints for the user to run. The base must be a JSON object: a
+    binding with no extra config stores the JSON text ``null``, which
+    ``coalesce(config_json, '{}')`` keeps, and ``json_set`` on a non-object
+    writes nothing — the pick is then never recorded and its deferral entry
+    returns on every update. An empty or malformed value made the statement
+    fail outright. Both printed picks (the ambiguity ask and the
+    multi-candidate prefix adopt) use this; tests execute the printed text.
+    """
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "'" in value:
+        raise ValueError(f"refusing to build SQL from {key!r} / {value!r}")
+    return (
+        "json_set(CASE WHEN json_valid(config_json) AND "
+        "json_type(config_json) = 'object' "
+        f"THEN config_json ELSE '{{}}' END, '$.{key}', '{value}')"
+    )
+
 def _is_fixture_shaped(class_name: str) -> bool:
     """Is ``class_name``'s project stem one of VCO's test-fixture names?
 
@@ -1003,8 +1025,7 @@ def emit_ambiguous_evidence_entry(
                 # key or a prefix-adopt sentinel the row may already carry.
                 f"UPDATE project_kg_bindings SET collection_name = "
                 f"'{c.name}', config_json = "
-                f"json_set(coalesce(config_json, '{{}}'), "
-                f"'$.manual_override', 'user-pick'), "
+                f"{_merge_config_json_sql('manual_override', 'user-pick')}, "
                 f"updated_at = strftime('%s','now') * 1000 "
                 f"WHERE project_id = '{r.project_id}' AND role = 'primary';"
             )
@@ -2773,14 +2794,14 @@ def self_heal_kg_bindings(
         for (pid, role, _old, cands) in prefix_multi_candidates:
             for (cand_name, _cnt) in cands:
                 sql_lines.append(
-                    # json_set MERGES into the existing config_json — same
-                    # no-clobber rule as the ambiguity ask's stanza: a
-                    # wholesale overwrite would drop an evidence_repoint
-                    # audit key the row may already carry.
+                    # json_set MERGES into the existing config_json — the
+                    # same no-clobber rule and the SAME expression as the
+                    # ambiguity ask's stanza (one home:
+                    # _merge_config_json_sql): a wholesale overwrite would
+                    # drop an evidence_repoint audit key the row may carry.
                     f"UPDATE project_kg_bindings SET collection_name = "
                     f"'{cand_name}', config_json = "
-                    f"json_set(coalesce(config_json, '{{}}'), "
-                    f"'$.manual_override', 'v0.2.40-prefix-adopt'), "
+                    f"{_merge_config_json_sql('manual_override', 'v0.2.40-prefix-adopt')}, "
                     f"updated_at = strftime('%s','now') * 1000 "
                     f"WHERE project_id = '{pid}' AND role = '{role}';"
                 )

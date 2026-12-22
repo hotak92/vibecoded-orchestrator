@@ -1321,7 +1321,7 @@ mod tests {
 
         assert_eq!(
             rows.len(),
-            29,
+            31,
             "the cited GLM rows of handoff §7 minus glm-5.2 (owner-retired in \
              v0.2.100) plus glm-5.4 (v0.2.110), the four Claude 5 rows plus the three 5.5 rows \
              (v0.2.102: Opus/Sonnet owner-confirmed 2026-10-07, Haiku read \
@@ -1373,7 +1373,9 @@ mod tests {
         // page — no per-model page exists for it (the claude-fable-5-1
         // convention); figures confirmed by the owner 2026-10-07. Haiku 5.5
         // (2026-10-08) is the current Haiku; the legacy Haiku 4.5 (200K)
-        // keeps no row, so the launcher table never decorates it.
+        // keeps no row, so the launcher table never decorates it. The 5.6
+        // generation (v0.2.112) adds Opus 5.6 and Sonnet 5.6, each cited to
+        // its own migration-guide page.
         for id in [
             "claude-fable-5-1",
             "claude-fable-5",
@@ -1382,6 +1384,8 @@ mod tests {
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
         ] {
             let row = by_id(id);
             assert_eq!(row.vendor, "anthropic", "{}", id);

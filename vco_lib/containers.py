@@ -90,6 +90,7 @@ from typing import Callable, Mapping, Optional, Sequence
 # ~/bin or /opt/homebrew/bin as absent. Every default ``which`` / ``run`` below
 # goes through it; an injected probe is the whole world, as before.
 from vco_lib import tool_search_dirs as _tsd
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CANONICAL_CONTAINERS",
@@ -336,7 +337,7 @@ def find_existing_container(
             res = _tsd.run(
                 [bin_name, "container", "inspect",
                  "--format", "{{.Name}}", name],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (subprocess.TimeoutExpired, OSError):
             # Don't let a single hung/missing probe poison the whole
@@ -397,7 +398,7 @@ def inspect_container_entry(
     try:
         res = (run or _tsd.run)(
             [runtime, "inspect", "--type", "container", name],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return None, "error", _tail(str(exc))
@@ -595,7 +596,7 @@ def compose_identity_of(
     argv = [bin_name, "inspect", "--type", "container", "--format", fmt, container]
     try:
         res = (run or _tsd.run)(
-            argv, capture_output=True, text=True, timeout=10,
+            argv, capture_output=True, **_text_kwargs(), timeout=10,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -653,7 +654,7 @@ def list_external_containers(
     try:
         res = (run or _tsd.run)(
             [runtime, "ps", "-a", "--external", "--format", "json"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -1031,7 +1032,7 @@ def _probe(
     """``True`` exit 0, ``False`` non-zero, ``None`` when the probe could not
     run at all (timeout / OSError) — the UNKNOWN input."""
     try:
-        res = run(list(argv), capture_output=True, text=True, timeout=timeout)
+        res = run(list(argv), capture_output=True, **_text_kwargs(), timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return None
     return res.returncode == 0
@@ -1489,7 +1490,7 @@ def selinux_enforcing(
     getenforce = _which("getenforce")
     if getenforce:
         try:
-            res = _run([getenforce], capture_output=True, text=True, timeout=5)
+            res = _run([getenforce], capture_output=True, **_text_kwargs(), timeout=5)
             if res.returncode == 0:
                 return (res.stdout or "").strip().lower() == "enforcing"
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):

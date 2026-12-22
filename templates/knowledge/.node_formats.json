@@ -245,7 +245,7 @@
     "summary": "Auto-generates 2–3 sentence summaries for every KG node into `knowledge/.node_formats.json` (triggered by a PostToolUse hook on `knowledge/**/*.md` edits and `store_knowledge_node` MCP calls) by descending a seven-rung backend ladder: `claude` CLI (smoke-tested, not just `--version`-checked",
     "generated_at": "2026-12-17T01:43:16.451091+00:00",
     "backend": "zai",
-    "content_hash": "905ff37592095835",
+    "content_hash": "23dcd3553285a88c",
     "total_chunks": 1
   },
   "knowledge/concepts/knowledge-graph.md": {
@@ -480,7 +480,7 @@
     "description": "This node defines prompt patterns for orchestrating multiple LLM agents to collaborate on complex tasks.\nIt supports parallel specialist work, iterative refinement, and lateral communication between agents.\nUse it for domains requiring diverse expertise where simple single-agent prompts would regress quality.\nIt matters because it enables distributed planning loops and system contracts that prevent coordination overhead from slowing simple linear tasks.",
     "summary": "Multi-agent systems utilize specialized LLM agents (orchestrators and specialists) to handle complex, parallelizable tasks requiring iterative refinement, avoiding them for simple or low-latency scenarios. Coordination follows three topologies: **Orchestration** (a central agent delegates and synthesizes), **Agent-to-Agent (A2A)** (specialists share findings via a shared protocol like `[BROADCAST]`), and **Distributed Planning** (agents maintain independent goals/states). Effective prompts use a \"shared-context-then-agent-specific\" structure where the system prompt acts as a short contract defining Role, Goal, Constraints, Uncertainty Handling, Output Format, Tools, and Success Criteria. Model selection stratifies costs by assigning premium models to high-weight decision roles, balanced models to planning/coding, and cheap models to validation/routing. Key anti-patterns include overloaded orchestrators, echo chambers, implicit handoffs, scope creep, and unresolved disagreements, all mitigated by strict delegation, cross-agent broadcasting, defined schemas, and explicit decision criteria.",
     "generated_at": "2026-07-20T18:53:30.473173+00:00",
-    "content_hash": "860b36b32d0c1837",
+    "content_hash": "407370280346ac76",
     "total_chunks": 1
   },
   "knowledge/concepts/qlora.md": {
@@ -839,7 +839,7 @@
     "description": "The Claude Code CLI enables headless, scripted automation by leveraging active Claude Max subscriptions without per-token API billing.\nIt supports session management through flags like `--resume` and `--fork-session` to handle persistent or ephemeral conversation states.\nUsers can inject custom context via `--append-system-prompt` while restricting tool access with `--allowedTools` for safe orchestration.\nThis capability matters because it provides a cost-free, programmatic path for building complex multi-agent workflows without relying on standard API keys.",
     "summary": "The `claude` CLI supports headless, programmatic usage via the `-p` flag, utilizing the active `claude.ai` login for Claude Max subscriptions without per-token billing, unlike the API-key based Agent SDK. Session management includes resuming via `--resume` or `--continue`, forking with `--fork-session`, and ephemeral execution with `--no-session-persistence`. Context is injected by appending to defaults (`--append-system-prompt`) or replacing them (`--system-prompt`), while tool access is controlled through `--tools`, `--allowedTools`, `--disallowedTools`, and permission modes. Multi-agent workflows are defined inline or via named files, and output can be streamed as JSON events (`--output-format stream-json`) for real-time UI integration. Sessions are stored in `.claude/sessions/` and auto-compact at 65% context usage, automatically loading project memory, skills, and hooks. Development channels (`--dangerously-load-development-channels`) require an interactive TTY prime; external orchestrators must use a PTY to authorize a session ID before resuming headlessly. Additional controls include model selection, spending caps, structured output schemas, and PR-linked session resumption.",
     "generated_at": "2026-07-21T01:31:52.074740+00:00",
-    "content_hash": "bcedd4987dad1e81",
+    "content_hash": "a668cb228b4c3590",
     "total_chunks": 1
   },
   "knowledge/tools/claude-code-mcp-configuration.md": {

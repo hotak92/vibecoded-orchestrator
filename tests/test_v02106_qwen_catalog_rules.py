@@ -54,6 +54,9 @@ QWEN_LIVE = json.loads(
 # comes from the coordinator's live Messages probe on 2026-12-19, not a claim
 # that the November /v1/models response already carried it.
 QWEN_LIVE["data"].append({"id": "deepseek-v4.1-flash-1214"})
+# The live list also carries two unversioned non-chat ids since (owner report
+# 2026-12-22): dropped by the row's catalog_require_version rule.
+QWEN_LIVE["data"].extend([{"id": "decision-model"}, {"id": "happywan"}])
 ZAI_LIVE = json.loads(
     (FIXTURES / "zai-models-live-2026-11-10.json").read_text(encoding="utf-8"),
 )
@@ -64,7 +67,7 @@ Z = "claude-gw/"
 #: Never published AND never reported hidden: non-chat modalities, the router
 #: alias, dated builds the row does not offer, and the retired glm-5.2.
 QWEN_NEVER_LISTED = (
-    "auto", "wan2.7-image", "wan2.7-image-pro", "wan3.0-video",
+    "auto", "decision-model", "happywan", "wan2.7-image", "wan2.7-image-pro", "wan3.0-video",
     "qwen-image-3.0-pro", "qwen-audio-3.0-tts-plus",
     "qwen-audio-3.0-realtime-plus", "qwen-audio-3.0-asr-flash",
     "deepseek-v4-flash-0731", "deepseek-v4-pro-0813",
@@ -73,6 +76,7 @@ QWEN_NEVER_LISTED = (
 
 #: Curated-hidden: reported in ``hidden``, routable by name.
 QWEN_CURATED_HIDDEN = (
+    f"{Q}glm-5.3{ONE_M_SUFFIX}",   # by prefix (glm), owner 2026-12-22
     f"{Q}qwen3.7-plus{ONE_M_SUFFIX}",
     f"{Q}deepseek-v4-pro{ONE_M_SUFFIX}",
     f"{Q}deepseek-v4.1-flash{ONE_M_SUFFIX}",
@@ -84,14 +88,12 @@ QWEN_PUBLISHED_ALL = (
     f"{Q}qwen3.6-flash{ONE_M_SUFFIX}",
     f"{Q}qwen3.8-max{ONE_M_SUFFIX}",
     f"{Q}qwen3.8-flash{ONE_M_SUFFIX}",
-    f"{Q}glm-5.3{ONE_M_SUFFIX}",
     f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
 )
 
 QWEN_PUBLISHED_LATEST = (
     f"{Q}qwen3.8-max{ONE_M_SUFFIX}",
     f"{Q}qwen3.8-flash{ONE_M_SUFFIX}",
-    f"{Q}glm-5.3{ONE_M_SUFFIX}",
     f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
 )
 
@@ -208,6 +210,72 @@ class QwenLiveListTests(unittest.TestCase):
         self.assertIn(f"{Q}deepseek-v4.1-flash{ONE_M_SUFFIX}", union.hidden)
         self.assertNotIn(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}", ids)
         self.assertIn(f"{Q}deepseek-v4.1-flash-1017{ONE_M_SUFFIX}", union.hidden)
+
+
+class QwenPickerCleanupTests(unittest.TestCase):
+    """Owner 2026-12-22: no GLM on the QwenCloud picker, no unversioned
+    non-chat ids, and one qwen max generation at a time. Older ids stay
+    routable by name; only the picker changes."""
+
+    PAYLOAD = {"data": [{"id": m} for m in (
+        "qwen4-max", "qwen3.8-max", "qwen3.7-max", "qwen3.8-flash",
+        "qwen3.6-flash", "glm-5.3", "glm-5.5", "deepseek-v4.1-flash-1214",
+        "deepseek-v4.1-flash-1017", "decision-model", "happywan",
+        "decision-model-pro",
+    )]}
+
+    def test_the_latest_picker_for_a_live_list_with_these_ids(self) -> None:
+        union = _union(VENDORS["qwen"], self.PAYLOAD, cat.CATALOG_FILTER_LATEST)
+        self.assertEqual(
+            sorted(e.id for e in union.entries if e.id.startswith(Q)),
+            sorted([
+                f"{Q}qwen4-max{ONE_M_SUFFIX}",
+                f"{Q}qwen3.8-flash{ONE_M_SUFFIX}",
+                f"{Q}deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
+            ]),
+        )
+        hidden = set(union.hidden)
+        for model_id in ("qwen3.8-max", "qwen3.7-max", "qwen3.6-flash", "glm-5.3",
+                         "deepseek-v4.1-flash-1017"):
+            self.assertIn(f"{Q}{model_id}{ONE_M_SUFFIX}", hidden, model_id)
+        # An undeclared future GLM is hidden by the same prefix rule.
+        self.assertTrue(any(h.startswith(f"{Q}glm-5.5") for h in hidden))
+        listed = {e.id for e in union.entries} | hidden
+        for model_id in ("decision-model", "happywan", "decision-model-pro"):
+            for spelling in _spellings(model_id, Q):
+                self.assertNotIn(spelling, listed, "excluded, not hidden")
+
+    def test_the_glm_ids_are_hidden_under_the_all_filter_too(self) -> None:
+        union = _union(VENDORS["qwen"], self.PAYLOAD, cat.CATALOG_FILTER_ALL)
+        published = {e.id for e in union.entries}
+        self.assertFalse(any(i.startswith(f"{Q}glm") for i in published))
+        self.assertIn(f"{Q}qwen3.8-max{ONE_M_SUFFIX}", published)
+
+    def test_hidden_ids_stay_routable_by_name(self) -> None:
+        for model_id in ("glm-5.3", "qwen3.8-max"):
+            decision = routing.route(f"{Q}{model_id}{ONE_M_SUFFIX}")
+            self.assertIsInstance(decision, Route, model_id)
+            assert isinstance(decision, Route)
+            self.assertEqual(decision.forward_model, model_id)
+
+    def test_a_qwen_generation_supersedes_the_previous_one(self) -> None:
+        q4, q38 = parse_model_id("qwen4-max"), parse_model_id("qwen3.8-max")
+        self.assertEqual(q4.family, q38.family)
+        self.assertGreater(q4.version, q38.version)
+        # Other families keep their own lines.
+        self.assertNotEqual(parse_model_id("qwen3.8-flash").family, q4.family)
+        self.assertEqual(parse_model_id("glm-5.3-flash").family, "glm-flash")
+        self.assertGreater(parse_model_id("deepseek-v4.1-flash-1214").version,
+                           parse_model_id("deepseek-v4.1-flash-1017").version)
+        self.assertEqual(parse_model_id("gpt-4o").family, "gpt-4o")
+
+    def test_the_version_rule_is_per_row(self) -> None:
+        """An unversioned CHAT id on a row without the flag is untouched."""
+        self.assertFalse(GenericRuleTests.ACME.catalog_require_version)
+        payload = {"data": [{"id": "acme-chat-2"}, {"id": "acme-coder"}]}
+        union = _union(GenericRuleTests.ACME, payload, cat.CATALOG_FILTER_ALL)
+        listed = {e.id for e in union.entries} | set(union.hidden)
+        self.assertIn("claude-acme/acme-coder", listed)
 
 
 class GenericRuleTests(unittest.TestCase):

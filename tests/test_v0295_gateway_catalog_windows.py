@@ -836,21 +836,19 @@ class ShippedDataInvariantTests(unittest.TestCase):
             [
                 f"claude-fable-5-1{ONE_M_SUFFIX}",
                 f"claude-haiku-5-5{ONE_M_SUFFIX}",
-                # v0.2.102 W4-G: Opus / Sonnet 5.5 joined the static
+                # 2026-12-22: Opus / Sonnet 5.6 joined the static
                 # snapshot, so they are their families' latest.
-                f"claude-opus-5-5{ONE_M_SUFFIX}",
-                f"claude-sonnet-5-5{ONE_M_SUFFIX}",
+                f"claude-opus-5-6{ONE_M_SUFFIX}",
+                f"claude-sonnet-5-6{ONE_M_SUFFIX}",
                 # v0.2.110: glm-5.4 is the glm family's latest; glm-5.3
                 # (still verified, routable by name) is withheld below.
                 f"claude-gw/glm-5.4{ONE_M_SUFFIX}",
                 f"claude-gw/glm-5.3-flash{ONE_M_SUFFIX}",
-                # v0.2.110: the declared-only qwen4-max parses as its own
-                # family (qwen4-max), so the latest-only filter publishes it
-                # beside qwen3.8-max.
+                # 2026-12-22: qwen4-max and qwen3.8-max are one family
+                # (qwen-max), so only qwen4-max publishes; QwenCloud's GLM
+                # ids are hidden by prefix (z.ai is GLM's picker home).
                 f"claude-gw/qwen/qwen4-max{ONE_M_SUFFIX}",
-                f"claude-gw/qwen/qwen3.8-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.8-flash{ONE_M_SUFFIX}",
-                f"claude-gw/qwen/glm-5.3{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
                 # Kimi Code (owner ruling 2026-11-10: K3.1 Pro only), from
                 # its shipped snapshot block (the injected fetch answers
@@ -861,8 +859,8 @@ class ShippedDataInvariantTests(unittest.TestCase):
         self.assertEqual(
             sorted(latest.hidden),
             [
-                # ``claude-fable-5-1``, ``claude-opus-5-5`` and
-                # ``claude-sonnet-5-5`` are here as the PLAIN spelling of a 1M
+                # ``claude-fable-5-1``, ``claude-opus-5-6`` and
+                # ``claude-sonnet-5-6`` are here as the PLAIN spelling of a 1M
                 # model, withheld by the ``window_rows`` default (one model,
                 # one row) rather than by the latest filter — reported, and
                 # still routable by name.
@@ -885,17 +883,22 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 f"claude-gw/qwen/deepseek-v4-pro{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash{ONE_M_SUFFIX}",
+                f"claude-gw/qwen/glm-5.3{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.6-flash{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.7-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.7-plus{ONE_M_SUFFIX}",
+                f"claude-gw/qwen/qwen3.8-max{ONE_M_SUFFIX}",
                 # The legacy Haiku (older sibling of claude-haiku-5-5) and
                 # the current Haiku's plain spelling (window_rows default).
                 "claude-haiku-4-5-20251001", "claude-haiku-5-5",
-                # v0.2.102 W4-G: claude-opus-5 / claude-sonnet-5 are now
-                # older siblings of the 5.5 rows (latest filter), and the
-                # 5.5 plain spellings are withheld by the window_rows default.
+                # 2026-12-22: claude-opus-5 / -5-5 and claude-sonnet-5 / -5-5
+                # are older siblings of the 5.6 rows (latest filter), and
+                # the 5.6 plain spellings are withheld by the window_rows
+                # default.
                 "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+                "claude-opus-5-6",
                 "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5",
+                "claude-sonnet-5-6",
             ],
         )
 

@@ -82,3 +82,28 @@ rustflags = [
 # the `--test-threads` flag in the test-runner step.
 [env]
 RUST_TEST_THREADS = "1"
+
+# Test-isolation floor for `VCT_STATE_DIR` (the launcher's state root —
+# `launcher.db`, `hub.pid`, `hub.token`, `logs/`, …).
+#
+# What it does: every process cargo starts from this directory (every
+# `cargo test` binary, on every OS) BEGINS with `VCT_STATE_DIR` pointing at
+# `<src-tauri>/target/vct-test-state`, a repo-local directory that git
+# ignores. A test that never redirects the variable therefore writes there,
+# never to the real `~/.vct`; a `test_env` guard restores to this sandbox
+# instead of to "unset", which used to send every later test in the binary
+# to the real one (see tests/state_dir_env_lint.rs). It reaches the test
+# binaries through the same `[env]` channel as `RUST_TEST_THREADS` above.
+#
+# `force = false`: an exported `VCT_STATE_DIR` keeps winning — a CI job, the
+# pre-tag gate or a developer shell that sets it is authoritative.
+#
+# ONE SIDE EFFECT, by design: a developer binary started with `cargo run`
+# now defaults to that same directory instead of the real `~/.vct`, so a
+# dev launcher's state no longer touches the installed one. To run a `cargo
+# run` build against the real state dir, export `VCT_STATE_DIR` (for
+# example to `$HOME/.vct`). A binary launched WITHOUT cargo is unaffected.
+#
+# `relative = true` resolves the value against this file's parent
+# (`launcher/src-tauri/`), not the invoking cwd.
+VCT_STATE_DIR = { value = "target/vct-test-state", relative = true, force = false }

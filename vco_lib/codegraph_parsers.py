@@ -71,6 +71,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -506,7 +507,7 @@ def _runner_env(argv: Sequence[str]) -> Dict[str, str]:
 
 def subprocess_runner(argv: Sequence[str], timeout: int) -> Tuple[int, str, str]:
     """The real runner (see :func:`_runner_env` for the environment)."""
-    proc = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout,
+    proc = subprocess.run(list(argv), capture_output=True, **_text_kwargs(), timeout=timeout,
                           env=_runner_env(argv), stdin=subprocess.DEVNULL)
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
@@ -520,8 +521,8 @@ def streaming_runner(on_line: Callable[[str], None]) -> Runner:
 
     def run(argv: Sequence[str], timeout: int) -> Tuple[int, str, str]:
         proc = subprocess.Popen(
-            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", env=_runner_env(argv),
+            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            **_text_kwargs(), env=_runner_env(argv),
             stdin=subprocess.DEVNULL)
         kept: Dict[str, List[str]] = {"out": [], "err": []}
 

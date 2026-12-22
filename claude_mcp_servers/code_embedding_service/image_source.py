@@ -32,7 +32,8 @@ Covered surface (deliberately exact, so the guarantee is not overstated):
 the files the Dockerfiles ``COPY`` into the image.  A change to a Dockerfile
 itself (e.g. a base-image bump) is NOT covered — the Dockerfile is not
 present in the image, so the two sides could not hash the same bytes, and an
-asymmetric hash is worse than an honest gap.  Both Dockerfiles must therefore
+asymmetric hash is worse than an honest gap.  WHICH CUDA Dockerfile an image
+came from is answered beside it, by ``/health.cuda_build``.  Every Dockerfile must
 keep their ``COPY`` set in step with :data:`IMAGE_SOURCE_FILES`; the parity
 test ``tests/test_v0292_code_embed_image_rebuild.py`` fails if they drift.
 """
@@ -48,8 +49,8 @@ from typing import Optional
 IMAGE_SOURCE_SCHEME = "vco-code-embed-source-v1"
 
 #: Every file the Dockerfiles COPY into the image, in a fixed order.
-#: MUST match the ``COPY`` lines in BOTH ``Dockerfile`` and
-#: ``Dockerfile.cuda`` (pinned by a test).
+#: MUST match the ``COPY`` lines in ``Dockerfile``, ``Dockerfile.cuda`` and
+#: ``Dockerfile.cuda128`` (pinned by a test).
 IMAGE_SOURCE_FILES = ("requirements.txt", "image_source.py", "server.py")
 
 

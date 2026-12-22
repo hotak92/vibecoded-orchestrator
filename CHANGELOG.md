@@ -20,18 +20,245 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
   the update reports the build's steps the same way the install does.
+
+### Changed
+- A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
+  the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
+  where the tray icon reports no clicks, the menu is the way to both).
+- A module image build shows its step on one line ("Building image - step 18/34") and what that step is doing on a
+  second line (the step's own output on Docker, its command on Podman), with the elapsed minutes and a bar for the
+  step count.
+
+## [0.2.112] - 2026-12-22
+
+### Added
+- `check-agent-ids`, `vco doctor` and the Services card's agent section now also list an agent definition that pins a
+  gateway model a newer model of its family replaces in the picker (for example `claude-gw/qwen/qwen3.8-max` after
+  `qwen4-max`), with the newest id as the fix. Such a pin still works; it is listed so it does not go unnoticed.
+- CI: a Windows-native Rust leg (`Rust (cargo test --lib, windows-latest)`) runs the unit suites of the launcher core
+  and the hub on `windows-latest`, as a blocking check. Until now `cargo test` ran only on Linux, so tests that depend
+  on POSIX fixtures, on `Command` debug output, or on the host having a working container runtime were red on a real
+  Windows machine while every CI run was green. The launcher crate itself joins the leg after its own Windows triage.
+- On Windows, a process that has already exited is no longer reported as running while another program still holds a
+  handle to it (the usual state right after its parent has waited for it). The launcher and the hub use that check
+  before they reclaim a stopped hub's lockfile, before they treat a server as stopped, and when they sweep dead
+  processes; each of them now sees such a process as gone. A process that exits with code 259 is still read as
+  running while a handle to it is open.
+
+### Changed
+- For developers: `cargo test` in `launcher/src-tauri` no longer touches the real `~/.vct`. Cargo now starts every
+  process with `VCT_STATE_DIR` pointing at the repo-local `launcher/src-tauri/target/vct-test-state` (an exported
+  `VCT_STATE_DIR` still wins), and a test per crate fails when that setting is removed. The sanctioned test wrapper (`scripts/test-keychain-safe.sh` and its
+  PowerShell sibling) now starts cargo inside `launcher/src-tauri`, because cargo reads that setting from the
+  working directory only: run from the repo root, the wrapper had been going around it. One side effect, by design: a
+  developer binary started with `cargo run` now defaults to that same state dir, so its state stays apart from the
+  installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
+  `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected.
+- For developers: the Rust unit suites no longer read the real `~/.vct`, `~/.claude` files or sibling launcher
+  databases. In the launcher workspace, every lookup of the home directory through the OS home API goes through one resolver
+  (`paths::user_home_dir`), and in test and debug builds it follows the test home (`VCT_TEST_HOME`, set only by the `test_env` guards; a state-dir guard's
+  scratch dir is the home too). Until now a test could only fake `$HOME`, which the home lookup ignores on Windows
+  (it is the known-folder API there), so the launcher's unit tests rewrote the real `~/.claude.json` and
+  `~/.claude/settings.json` and the hub's opened the real `~/.vct/launcher.db` on every `/env` request. A source
+  lint fails a direct home lookup in product code. `VCT_CLAUDE_JSON_PATH`, added earlier in this cycle for
+  `~/.claude.json` alone, is replaced by that one key.
+- The model-selection grid's Opus and Sonnet rows are now **Opus 5.6 and Sonnet 5.6** (`claude-opus-5-6` /
+  `claude-sonnet-5-6`): only the newest model of a line is kept, so the 5.5 rows are replaced; a cell with no
+  benchmark of its own is marked `*` (assumed). The shipped defaults follow: the model the launcher pre-selects as
+  default is `claude-opus-5-6`, and the examples that named `claude-sonnet-4-6` now name `claude-sonnet-5-6` (the
+  agent frontmatter example uses the `sonnet` alias). The direct-API defaults (`claude-api-run`, `api-review`, the
+  summary backends) stay on Fable 5.2 and Haiku 5.5, the newest of their lines. Note: Anthropic serves Opus 5.6 only
+  to organizations with 30-day data retention (or an approved zero-retention arrangement) and answers 400 otherwise;
+  pick another model there.
+- The QwenCloud rows of the model picker no longer show GLM models (the z.ai row is where GLM is picked), nor the
+  `decision-model` / `happywan` entries of QwenCloud's live list, and show only the newest Qwen Max (`qwen4-max`, which
+  now replaces `qwen3.8-max` in the picker). All of these stay usable by name.
+- KG and code summaries now run on **Claude Sonnet at medium effort** first (was Haiku), then GLM-5.3-Flash at medium, then DeepSeek V4.1 Flash at
+  medium; the local, OpenAI and direct-API tiers are unchanged. The `claude` CLI availability probe asks for the same model and effort as the real
+  call, `--effort` is passed only when the installed CLI lists it, and the probe's timeout grows from 20 s to 60 s to fit the larger model. The cloud
+  requests send `medium` explicitly; QwenCloud's endpoint maps it to `high` on DeepSeek itself. Both sidecars also record the model the tier asked for
+  (an additive `model` field): existing entries stay current and nothing is regenerated.
+- DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
+  The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
+- CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
+  run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
+  `main` only. The launcher leak check and the managed-paths check run in one job.
+- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`) and `VCO_TEST_SHARD=i/N` file sharding. CI
+  runs the suite as four gating shards (about 15-20 minutes instead of 85 for the former serial job); the required
+  `Python (pytest)` check passes only when every shard passed. The local pre-ship check runs pytest in parallel.
+- The model gateway escalates the wait it hands a client that was refused on provider quota, instead of relaying the provider's `Retry-After` unchanged (the `Retrying in 33s · attempt 1 of 10` banner was a quota `429` with `Retry-After: 30`, repeated for a whole exhausted window). Per (provider, key): 2x the provider's value first, then 1.2x after each wait that has passed, up to 300 s (a longer provider value is obeyed); chats refused together are told the same wait; the streak ends when that key serves a request again, on a fail-fast answer, or after 20 idle minutes. When the gateway's own current usage reading shows the refused key's window at 100 % used with its reset still ahead, the refusal is answered at once instead: 429 `rate_limit_error` naming the exact UTC reset time, `x-should-retry: false`, no `Retry-After`, no re-probe. Unknown, malformed, stale, below-full or already-reset readings never fail fast; the key fallback and the fallback ladder run first as before, and every other `Retry-After` the gateway emits is unchanged.
+
+### Removed
+- The old names `OLLAMA_URL` and `OLLAMA_PORT` are no longer read, as v0.2.111 announced: the local model server's
+  address comes from `LOCAL_MODELS_URL`, which every update writes from the Services settings. An `OLLAMA_URL` line of
+  your own in a project's `.env` stays there for your app and no longer changes which server VCO uses.
+- The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
+  pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
+
+### Fixed
+- On Windows, installing over a folder that already has files keeps your own `.claude/CONTEXT_STATE.md` (and any other
+  listed file in a subfolder) and writes the shipped one beside it as `.new.md`, as on Linux and macOS. The list was
+  compared with a differently spelled path there, so the file was overwritten.
+- The command VCO prints for "KG data is split across several collections — pick the one to keep" now records the pick:
+  a binding whose stored config is the JSON value `null` (the usual case for a binding with no extra settings) made the
+  printed statement write nothing, so the warning returned on every update.
+- The Windows installer now skips a Microsoft Store `python3` alias (or any other candidate) that raises, exits
+  non-zero, or returns no version, and tries the next interpreter instead of aborting.
+- Install, update, and doctor subprocess output is decoded as UTF-8 with replacement for invalid bytes, so a
+  third-party tool's non-UTF-8 output can no longer raise `UnicodeDecodeError` or lose a step's output on Windows.
+- Docker Desktop installed for the current user only on Windows (`%LOCALAPPDATA%\Programs\DockerDesktop`, its `docker` CLI in
+  `resources\bin`) is no longer reported as missing by `install.py` and the launcher: the CLI lookup now knows that folder, and the
+  engine auto-start finds `Docker Desktop.exe` there when no machine-wide install exists (a machine-wide install still wins).
+- Developers on Windows could not run the launcher's unit tests: the library's test executable exited `0xC0000139`
+  before its first test because, unlike the release binary, it was built without the application manifest that binds
+  Common-Controls 6. The test executables now carry the same manifest; the release binary's is unchanged.
+- An update or uninstall on Windows no longer interrupts a running local-model-server action when it stops the hub.
+  `vct-hub --stop` there used to end the hub with `TerminateProcess` at once: the action was cut off wherever it was,
+  the hub never stopped the server it held (the next hub's tick re-adopted or replaced it), and `hub.pid` was left
+  behind. The hub now has an authenticated shutdown route, `POST /api/v1/internal/shutdown` (the hub's own
+  `hub.token`; a request without it gets the usual 401 and changes nothing), and `--stop` sends it: the hub finishes
+  the action within its own budget, stops its own child, releases `hub.pid` and exits 0 — the sequence it already ran
+  for SIGTERM on Unix. Once the shutdown is requested the hub starts no further local-model-server action (Start and
+  Restart answer 503). A hub that is still running when the stop's wait runs out, or one that did not take the
+  request (an older hub without the route, an unreadable `hub.token`, a refused connection), is terminated as before,
+  and the stop's log line says which path was taken ("stopped gracefully in X s", or "did not exit within Y s;
+  terminated"). The bound the update and the uninstall give the `--stop` command is 367 s instead of 362 s, because
+  the request and the final confirmation are now part of what the command can spend.
+- Stopping the hub no longer ends a program that is not the hub. After a crash or a power cut `hub.pid` can name a pid
+  that now belongs to another program of the same user; `vct-hub --stop`, an update (launcher or `install.py`) and the
+  uninstall stopped whatever ran under it. The pid's executable must now be `vct-hub`: any other program is left alone,
+  the stale `hub.pid` is removed and the hub counts as not running, so the update or uninstall goes on. When the
+  executable cannot be read nothing is stopped and the message says to delete `hub.pid` if that pid is not the hub. On
+  Windows the process is held open from that check to its end, so a pid reused during the wait is never terminated.
+- The hub starts again after a crash or a reboot when `hub.pid` names a pid that now belongs to another program. On
+  Windows and macOS (on Linux when the program is another user's) the hub was taken for "already running", so none
+  started until a `vct-hub --stop` or an update cleared the file. `vct-hub --start-if-not-running` and `--status`, the
+  hub's own claim of the file, the launcher's tray and the session-start check now ask whether the pid is the hub. The
+  model gateway's start check likewise no longer takes a program that started after the gateway's pid file was written
+  for the gateway.
+- `vct-hub --stop` on Linux and macOS reports why a stop signal failed (for example "Operation not permitted") instead
+  of a wait that never happened, and no longer removes the `hub.pid` of a hub started meanwhile. A re-install that finds
+  a stale hub waits for it to stop before starting the new one (it gave up after 15 s, leaving no hub).
+- The native local model server (Windows, macOS) starts again: the hub no longer reads a free port as taken. On
+  Windows a connect to a closed loopback port is refused only after about two seconds, past the hub's probe, and that
+  timeout counted as "occupied" ("Port 11435 answers, but its pid record is not a proven orphan"), so the server never
+  came up. A timed-out connect is now decided by a bind attempt on every address the server itself needs — loopback on
+  Linux; on Windows the wildcard address AND loopback together, because a wildcard bind there coexists with a loopback
+  listener and proves nothing about it; on macOS the wildcard address — so a listener on another interface alone on Linux,
+  a loopback listener on Windows, or, on macOS, a wildcard listener that stopped accepting, still reads as occupied and no
+  second server is started; the launcher's gateway port check uses the same probe. A socket that is bound without
+  listening — it refuses the connect exactly like a closed port — reads as occupied on every OS, since no "free"
+  verdict is given without the bind attempt.
+- The hub's model-gateway watchdog works on Windows: a stopped gateway there timed out inside the watchdog's 1.5 s
+  `/health` probe and was read as "could not tell", so it was never restarted. A failed probe is now settled by a
+  connect-level check on the gateway's own bind address — a refusal, or a timeout followed by a successful bind, is
+  the only evidence that nothing listens; a gateway that accepts but answers slowly is still left alone (one tick is
+  at most 3 s of probing plus the 60 s ensure for a gateway on one address, 6 s for `localhost`, which is two). The
+  gateway's addresses are the ones its daemon binds — the daemon now records its bind host beside its port file, and the
+  hub asks every loopback address that host names — so a gateway on `localhost` is restarted on Windows too, and one
+  bound to `::1` only is no longer mistaken for a stopped one on `127.0.0.1`. The launcher's gateway port check asks
+  the same addresses. The hub reads the native local model server's `/health` the same way, so a closed port is
+  reported as "nothing listens yet" instead of "unreadable". A damaged copy of that host record (a truncated
+  or non-loopback line no daemon could have written) is ignored instead of refusing every gateway start; and an
+  uninstall removes the record with the gateway's other three files.
+- The native local model server now gets its `models.ini`: `launch.json` named the preset, but nothing wrote it. It is
+  written beside `launch.json` whenever that is written (install, update, port move) and again by the hub before every
+  start, with the model files at their host paths. That write's budget, the budget of the two `launch paths` runs a
+  worst-case restart can sit through (one on the supervisor loop's host, one on the restart's own) and the budget of the
+  two deferral payloads its two ticks can each run are part of the launcher's restart timeout, together with the
+  bounded runner's own overhead around each of those six runs (process creation, two pipe drains, one kill-and-reap),
+  both spawn allowances, and the Windows tree-kill run (327.5 s instead of 40.5 s, the hub-stop wait 356.5 s), so a
+  slow-but-finishing write, path lookup or deferral record is no longer reported as a failed restart while the hub is
+  still working. `python install.py --update` and the uninstall no longer cut `vct-hub --stop` short of that hub-stop
+  wait (they waited 15 s and 30 s) and force-killed or reported a hub that was still legitimately stopping on Unix.
+  On Windows `vct-hub --stop` asks the hub to shut down first (see the first entry of this section); a hub that is
+  still running when the same wait runs out is terminated.
+- An update and the launcher's own stale-MCP scan no longer report another project's own MCP as a "stale" entry from a previous
+  orchestrator install: when the directory above an entry's `.venv` or `claude_mcp_servers` exists, it must be another
+  orchestrator clone. When that install no longer exists, one of VCO's own entries is still reported from an exclusive MCP name
+  (not `search` or `ollama`: a user may run their own, so those need VCO's launch shape) or from VCO launch shape. A root that
+  cannot be reached (an offline network share) counts as unknown, not as removed. The install's own entries are no longer
+  mistaken for leftovers: the directory above an entry's marker that is the install root's own directory is the current
+  install however it is spelled (a junction, a `subst` drive, an 8.3 name, a folder link), and
+  whether a path is inside the install now resolves the folder it sits in and keeps its last component as
+  written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
+  `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). Ownership resolves the
+  parent even when the tail is missing, so `..` and symlink escapes stay outside; Windows-shaped paths are lexical and never
+  resolved against the host's working directory. A backslash is a separator only in Windows-shaped paths: in a POSIX-shaped
+  path it is an ordinary filename character, whichever system the launcher runs on (the launcher splits such a path at `/`
+  only; on Windows it used to take the byte for a separator, treat that sibling as the install and rewrite such an argument
+  with `/` in its place), so a sibling folder whose name contains one (`<install>\tools` beside `<install>`)
+  is not the install, and its own MCP entries are no longer removed by the update or by uninstall. A symlink whose target
+  is missing is followed through its target text, so it cannot pass for a folder inside the install (the command line and
+  the launcher now agree on it). The self-update guard separately follows the whole executable path, so an
+  in-clone symlink to an external binary is refused. The launcher's automatic
+  removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
+  launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
+  offered to either rewrite path, and the GUI rewrite now repoints the entry's command and every absolute-path argument that
+  lies under the old install, not only the first path it found. An argument that carries the old path inside a longer token
+  (`--root=/old/vco`) and every `env` value are kept as written: the report lists those fields as still naming the old
+  install instead of calling the entry fully rewritten. Each of those fields is taken relative to the old install as the ownership rule resolves it, so
+  an entry that names the old install two ways (its command through a folder link, an argument directly) moves whole instead of
+  leaving the argument behind while the entry was reported rewritten; a field is written with the separators of the install it
+  moves to (a Windows stale path lands in a Linux or macOS install as a `/` path, not as `\d\new\...`); and a field the rule
+  places inside the old install but cannot rewrite leaves the whole entry unchanged and reports it, never part of it. The GUI
+  rewrite takes the same lock as the registration writer and writes through the same backup-then-replace step, so a
+  registration in flight is not overwritten and a backup that cannot be written leaves `~/.claude.json` unchanged, reported. The report
+  names those fields without their values (it is also kept in the audit log) and stays open until it is closed. A lock file
+  left on `~/.claude.json` by a process that crashed is removed instead of failing every later registration or rewrite.
+  A path
+  written with a trailing slash names a folder, so a broken link written that way is resolved as the command line resolves it
+  and is not taken for a folder of the install by the launcher's automatic removal.
+- A file VCO stopped shipping now leaves the project on the next bundle update even when its copy was edited (for
+  example the retired `glm-implementer-high` / `qwen-implementer-high` agents). The edited copy is backed up under
+  `.claude/backups/bundle-adoptions/<ts>/` first, and the update's notes and `UPDATE_DEFERRED.md` name the backup.
+  Edited copies that earlier updates had left behind are removed in the same way. Your own file that merely has a name
+  VCO once used is left alone, knowledge nodes are never touched, and a file is never removed when its backup fails.
+- The model gateway serves Claude Opus 5.6 and Sonnet 5.6 (`claude-opus-5-6`, `claude-sonnet-5-6`) with their 1M
+  context window. The account-fallback notice no longer breaks a conversation on models that check their history
+  (Opus 5.6, Sonnet 5.6, Fable 5.2 answered every later turn with HTTP 400 "bound to a different conversation"): the
+  gateway now repeats the notice, unchanged and in the same place, on every later turn of that conversation, also
+  after a gateway restart and in a fork or resume of it, and never adds it to another conversation.
+- A license key found in `~/.vct/license.key` is now validated when the launcher starts, so the tier badge (ADMIN
+  included) appears by itself; before, the key was registered but the badge stayed "Free" until **Re-validate now** was
+  pressed. If the launcher is offline, it tries again at the next start.
+- A Wi-Fi sign-in page or a proxy that answers in place of the licence server no longer resets your tier to Free: only
+  the licence server's own answer changes it, for the main key and for a module's key. An error of the licence service
+  itself no longer clears a module's tier either.
+- Starting a module whose image has to be built or downloaded first (for example the reranker after a change of GPU) no
+  longer fails after 90 seconds and starts over at the next launch: the work goes on in the background, the module's
+  tile says so, and the module starts by itself at the end. Two starts at once build the image once.
+- Knowledge-graph search no longer mixes another project's private content into the results of a caller VCO cannot
+  identify (a server started outside any VCO project, without `CLAUDE_PROJECT_DIR`). It used to add the orchestrator's
+  own knowledge graph, documents and granted peers; now such a caller searches only the collections its environment
+  names, plus the shared knowledge graph.
+- The `kg_summaries_degraded` notice no longer counts and names the wrong summary tier. Pending rows are always measured against the
+  preferred (`cli`) tier, and a fallback tier tripping while the preferred tier still serves writes no entry at all (log line only; an
+  existing entry is left as it is). When both are open the one entry is worded for the preferred tier and names the fallback too. The
+  tripped fallback also writes the entry when the preferred tier was not serving for another reason: the `claude` CLI is missing, logged
+  out or out of quota at its check, or summaries are pinned to the fallback. The
+  entry now says the model and provider (`DeepSeek V4.1 Flash (QwenCloud)`) beside the raw tier id.
 - Windows: installing a module that needs the hub from its container (the RL reranker) no longer fails after a
-  successful image build with "vct-hub was started but did not become ready in time". Two causes, both fixed: the
-  liveness check read an exited process as alive while any handle to it stayed open, so `vct-hub --stop` waited its
-  full timeout on a hub it had already ended; and the hub's listening socket was inheritable, so llama-server (a child
-  of the hub) kept the hub port open after the hub exited and no new hub could answer on it.
-- NVIDIA RTX 50 series (Blackwell, sm_120): the code-embed and RL reranker CUDA images now use PyTorch 2.11 on CUDA
-  12.8. The CUDA 12.6 builds had no kernels for these GPUs, so every code embedding answered 500 ("no kernel image is
-  available") and code graphs were stored without vectors while the walk waited. Both services now run a test kernel
-  before choosing CUDA and use the CPU, with a warning naming the GPU, when it fails. The CUDA 12.8 build covers
-  Turing (sm_75) and newer: Maxwell, Pascal and Volta GPUs now run these two services on the CPU.
+  successful image build with "vct-hub was started but did not become ready in time" because of a port the old hub
+  still held: the hub's listening socket was inheritable, so llama-server (a child of the hub) kept the hub port open
+  after the hub exited and no new hub could answer on it. The socket is no longer passed to child processes.
+- NVIDIA RTX 50 series (Blackwell): code embeddings and the RL reranker now run on the GPU. Their images use PyTorch
+  for CUDA 12.6, which has no kernels for these cards, so every code embedding answered 500 ("no kernel image is
+  available") and code graphs were stored without vectors while the walk waited. VCO now picks the build from the GPU:
+  CUDA 12.8 for compute capability 10.0 and above, the CUDA 12.6 build as before for every other NVIDIA card (GTX 900
+  to RTX 40 keep it, and keep CUDA). An RTX 50 install moves on its next update (code embeddings) and at the next
+  module start (reranker); so does a machine whose GPU is replaced. A `CODE_EMBED_DOCKERFILE` you set to a file of
+  your own is kept. `python -m vco_lib.cuda_build` prints the build for this machine.
+- The code-embed and RL reranker services run a test kernel before they choose CUDA, and use the CPU, with a warning
+  naming the GPU, when it fails, instead of failing every request.
 - A module image build now shows where it is in the launcher (step n/m with the command, then "writing the image",
-  and the minutes so far) instead of a static "Building image" for the whole build; each step is also logged.
+  and the minutes so far, also while a long step prints nothing) instead of a static "Building image" for the whole
+  build, with docker and podman; each step is also logged.
+- A cleanup of old RL training events no longer makes the hub unreachable (on a 68 GB `launcher.db` it stopped answering
+  for ~30 minutes, `/api/v1/health` included). The cleanup finds its rows through the existing indexes instead of reading
+  the whole table for every batch, and selects, reads and archives them without holding the lock every other request
+  needs. Listing and counting events over all projects got the same treatment. A request waiting for the database no
+  longer takes a server thread with it, so the health check answers however long the database is busy.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
@@ -57,27 +284,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
-
-### Changed
-- A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
-  the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
-  where the tray icon reports no clicks, the menu is the way to both).
-- A module image build shows its step on one line ("Building image - step 18/34") and what that step is doing on a
-  second line (the step's own output on Docker, its command on Podman), with the elapsed minutes and a bar for the
-  step count.
-- DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
-  The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
-- CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
-  run); scheduled and manually dispatched runs never cancel or get cancelled. The installer smoke runs on pushes to
-  `main` only. The launcher leak check and the managed-paths check run in one job.
-- Tests run in parallel: pytest-xdist (`pytest -n auto --dist loadfile`) and `VCO_TEST_SHARD=i/N` file sharding. CI
-  runs the suite as four gating shards (about 15-20 minutes instead of 85 for the former serial job); the required
-  `Python (pytest)` check passes only when every shard passed. The local pre-ship check runs pytest in parallel.
-
-### Removed
-- The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
-  pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
-
+- The rule that keeps the agent from overwriting a project's `.env` works again: every project's
+  `.claude/settings.json` denied `Write(./.env)` and `Write(./.env.*)`, which current Claude Code never matches
+  (`/doctor` warned "only Edit(path) rules are"), so the protection was off. Both rules are now shipped as
+  `Edit(./.env)` / `Edit(./.env.*)`. On update, an existing project's two `Write(...)` entries are rewritten in place
+  to the `Edit(...)` ones (dropped when the `Edit(...)` one is already there); the rest of its deny list, including a
+  rule it removed on purpose, is left as it is.
+- The native local model server starts again after a runtime change when VCO's runtime root is reached through a symbolic
+  link (on macOS every temporary path is; a linked home or state directory is too). A previous runtime's server left running
+  by a dead hub is recognised by its recorded location inside the runtime root, and that record is now compared with the root
+  in the same resolved form (its directory resolved, the executable itself never). Compared as written, it never matched
+  through a link: the server read as one VCO did not start, its port stayed taken and no new server came up.
+- A newly added project no longer gets a `schema_migration_failed_6_to_7` or `schema_migration_probe_unreachable`
+  entry: the schema-migration check now runs before the code-graph build and the KG sync are started, so it reads the
+  project's classes as absent (registered at the current schema) instead of probing them while they are being created.
+  The check still runs on every bundle update.
+- A project whose code-graph binding is healthy no longer keeps an old `codegraph_rename_split_pending` entry ("Stale
+  project-root .env …") for ever: the launcher settles it at start when the project-root `.env` carries no
+  `KG_COLLECTION` line or the project's own collection. A `.env` that still names another collection keeps the entry,
+  and so do code-graph classes that still exist under the old name.
+- A project whose knowledge graph and code graph were built from scratch no longer keeps
+  `chunker_preset_overhaul_pending`, which a chunker sentinel or bundle manifest carried over from another machine
+  had armed: a completed first full code-graph walk now records the code-graph half of that re-sync. "First" means it
+  created every code-graph class of the project: a walk that only adds a missing class, one limited to some files or
+  languages, or one that does not finish, records nothing.
+- An agent or skill the project itself owns is no longer labelled `bundled` in the launcher's Agents and Skills tabs
+  and no longer draws "bundled skill … has no `model:` … re-propagate the bundle". Only a file the bundle shipped
+  (listed in `.vco-manifest.json`) is `bundled` and warned about; the project's own files are labelled `project`,
+  and their row still disappears once the file is deleted.
+- The launcher no longer starts a Python child through a bare `python` / `python3` / `py`. On a fresh Windows 11
+  those names are Microsoft Store stubs that print the Store message and exit 9009, so the child never ran Python.
+  Re-rendering a project's `CLAUDE.md` now runs under VCO's own interpreter: the project's own environment, tried
+  first until now, does not contain VCO, so there the re-render failed without a message. When VCO's interpreter
+  cannot be found, the re-render is skipped with a warning that names the project. The manifest sanitizer and
+  the model gateway's proof ask for the VCO environment instead of a system Python. The first install and the
+  update use the absolute path of a probed interpreter (`py -3` first on Windows), never a bare name. A source
+  guard keeps the launcher's Rust code to this rule.
 
 ## [0.2.111] - 2026-12-17
 

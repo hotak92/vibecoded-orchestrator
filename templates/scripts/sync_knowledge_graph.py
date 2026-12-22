@@ -511,8 +511,8 @@ except Exception:
 # Keeping the env names in `_redacted_env_snapshot()` failure log helps
 # diagnose drift.
 WEAVIATE_URL = weaviate_url_default()
-# The local model server through the ONE reader (LOCAL_MODELS_URL, else the
-# pre-v0.2.111 OLLAMA_URL until v0.2.112, else localhost:11435).
+# The local model server through the ONE reader (LOCAL_MODELS_URL, else
+# localhost:11435).
 OLLAMA_URL = _local_models_base_url()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 

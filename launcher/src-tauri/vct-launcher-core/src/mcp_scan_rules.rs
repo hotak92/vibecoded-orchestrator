@@ -115,6 +115,11 @@ pub struct McpScanRules {
     /// `project_mcp_servers::BUNDLED_MCP_DEFAULT_DISABLED` (WP-B5). Subset of
     /// bundled_mcp_names.
     pub bundled_mcp_default_disabled: Vec<String>,
+    /// [bundled].uninstall_scrub_names — names the uninstaller may remove.
+    pub uninstall_scrub_mcp_names: Vec<String>,
+    /// [bundled].uninstall_scrub_shape_gated — dual-use names for which a
+    /// bare name match is not ownership evidence.
+    pub uninstall_scrub_shape_gated_mcp_names: Vec<String>,
     /// [deprecated.*] — MCPs dropped from the default set, keyed by name.
     /// Python-only until v0.2.91 WP-E; the convergence engine's MCP-rows
     /// tenant now reads the SAME registry to retire stale per-project rows,
@@ -197,6 +202,10 @@ struct RawBundled {
     all_names: Vec<String>,
     #[serde(default)]
     default_disabled: Vec<String>,
+    #[serde(default)]
+    uninstall_scrub_names: Vec<String>,
+    #[serde(default)]
+    uninstall_scrub_shape_gated: Vec<String>,
 }
 
 /// Parse a TOML string into [`McpScanRules`]. Validates `format_version`.
@@ -221,6 +230,8 @@ pub fn parse_str(toml_text: &str) -> Result<McpScanRules, McpScanRulesError> {
         default_mcp_entry_names: raw.entries.default_names,
         bundled_mcp_names: raw.bundled.all_names,
         bundled_mcp_default_disabled: raw.bundled.default_disabled,
+        uninstall_scrub_mcp_names: raw.bundled.uninstall_scrub_names,
+        uninstall_scrub_shape_gated_mcp_names: raw.bundled.uninstall_scrub_shape_gated,
         deprecated_default_mcps: raw.deprecated,
     })
 }
@@ -331,6 +342,16 @@ pub fn bundled_mcp_names() -> &'static [String] {
 /// `project_mcp_servers::BUNDLED_MCP_DEFAULT_DISABLED` (v0.2.83 WP-B5).
 pub fn bundled_mcp_default_disabled() -> &'static [String] {
     &RULES.bundled_mcp_default_disabled
+}
+
+/// MCP names the uninstaller may remove (`[bundled].uninstall_scrub_names`).
+pub fn uninstall_scrub_mcp_names() -> &'static [String] {
+    &RULES.uninstall_scrub_mcp_names
+}
+
+/// Dual-use MCP names that require positive VCO shape, not just a name match.
+pub fn uninstall_scrub_shape_gated_mcp_names() -> &'static [String] {
+    &RULES.uninstall_scrub_shape_gated_mcp_names
 }
 
 /// MCPs dropped from the default install set, keyed by name (v0.2.91 WP-E).
@@ -503,6 +524,11 @@ mod tests {
         assert_eq!(
             bundled_mcp_default_disabled(),
             r.bundled_mcp_default_disabled.as_slice()
+        );
+        assert_eq!(uninstall_scrub_mcp_names(), r.uninstall_scrub_mcp_names);
+        assert_eq!(
+            uninstall_scrub_shape_gated_mcp_names(),
+            vec!["excalidraw", "mermaid", "playwright"]
         );
     }
 

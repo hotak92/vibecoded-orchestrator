@@ -60,6 +60,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: The ``infrastructure/.env`` key compose substitutes into ``mem_limit``.
 ENV_KEY = "VCT_WEAVIATE_MEM_LIMIT"
@@ -129,7 +130,7 @@ def engine_memory_gb(runtime: Optional[str], *, run: Optional[RunFn] = None) -> 
     formats = _INFO_FORMATS["docker" if "docker" in name else "podman"]
     for fmt in formats:
         try:
-            res = run([runtime, "info", "--format", fmt], capture_output=True, text=True, timeout=30)
+            res = run([runtime, "info", "--format", fmt], capture_output=True, **_text_kwargs(), timeout=30)
         except (OSError, subprocess.SubprocessError):
             return None
         text = (getattr(res, "stdout", "") or "").strip()
@@ -255,7 +256,7 @@ def wanted_limit(root: Path, environ: Optional[Mapping[str, str]] = None) -> Opt
 def _memory_of(runtime: str, name: str, run: RunFn) -> Optional[int]:
     try:
         res = run([runtime, "inspect", "--type", "container", "--format",
-                   "{{.HostConfig.Memory}}", name], capture_output=True, text=True, timeout=30)
+                   "{{.HostConfig.Memory}}", name], capture_output=True, **_text_kwargs(), timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
     text = (getattr(res, "stdout", "") or "").strip()
@@ -316,7 +317,7 @@ def ensure_foreign_limit(
         return ForeignLimit(WOULD_APPLY, name, current, wanted,
                             f"  [weaviate] would run: {' '.join(argv)}")
     try:
-        res = run(argv, capture_output=True, text=True, timeout=60)
+        res = run(argv, capture_output=True, **_text_kwargs(), timeout=60)
         ok = getattr(res, "returncode", 1) == 0
         err = ((getattr(res, "stderr", "") or "").strip().splitlines() or [""])[-1]
     except (OSError, subprocess.SubprocessError) as exc:

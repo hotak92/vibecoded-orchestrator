@@ -172,7 +172,7 @@ git branch -D agent-work                    # if you created it
 
 ```yaml
 ---
-model: claude-sonnet-4-6
+model: sonnet
 isolation: worktree
 description: "Brief description of what this agent does"
 ---

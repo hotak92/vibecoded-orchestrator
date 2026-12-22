@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from vco_lib import containers as _containers
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = ["LegacyContainer", "find", "plan_lines", "remove"]
 
@@ -131,7 +132,7 @@ def remove(
     audit: list[str] = []
     for c in found:
         try:
-            res = runner([runtime, "rm", "--force", c.name], capture_output=True, text=True, timeout=60)
+            res = runner([runtime, "rm", "--force", c.name], capture_output=True, **_text_kwargs(), timeout=60)
         except (subprocess.TimeoutExpired, OSError) as exc:
             audit.append(f"WARN: could not remove legacy container {c.name}: {exc}")
             continue

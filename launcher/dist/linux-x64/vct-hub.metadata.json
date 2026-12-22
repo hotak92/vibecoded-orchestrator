@@ -1,11 +1,11 @@
 {
-  "source_sha": "ac77efbce594f2526329cd228085dda64c37ee37",
-  "source_short_sha": "ac77efb",
-  "source_hash": "5d88131c7fb4a9008c614d202b581e7b652fe694",
-  "built_at": "2026-12-18T05:38:11Z",
-  "launcher_version": "0.2.111",
+  "source_sha": "89221dbe737de0a68194f04daa9ad2e92b84b959",
+  "source_short_sha": "89221db",
+  "source_hash": "63f67cd38001af9955a1bb6413cc880b1c7c2063",
+  "built_at": "2026-12-22T17:57:09Z",
+  "launcher_version": "0.2.112",
   "host_target": "linux-x64",
   "binary_name": "vct-hub",
-  "binary_size_bytes": 12664048,
+  "binary_size_bytes": 12876240,
   "tier": "stable"
 }

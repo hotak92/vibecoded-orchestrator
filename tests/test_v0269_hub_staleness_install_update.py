@@ -25,6 +25,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 import install  # type: ignore  # noqa: E402
+from vco_lib import hub_process  # noqa: E402
 
 
 class _StateDir:
@@ -88,6 +89,16 @@ class HubPidFromLockfile(unittest.TestCase):
 
 
 class StopRunningHubForUpdate(unittest.TestCase):
+    """The pids here are made up, so the identity answer is too; the real one
+    is tested on real children in ``tests/test_v02112_hub_process.py``."""
+
+    def setUp(self) -> None:
+        patcher = mock.patch.object(
+            hub_process, "hub_identity", return_value=(hub_process.HUB, Path("vct-hub"))
+        )
+        self.identity = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_returns_false_when_no_lockfile(self) -> None:
         import tempfile
         with tempfile.TemporaryDirectory() as td:
@@ -156,9 +167,46 @@ class StopRunningHubForUpdate(unittest.TestCase):
                     pid_file.exists(), "lockfile must be cleaned after stop"
                 )
 
+    def test_polite_stop_is_not_cut_short_of_the_hub_stop_timeout(self) -> None:
+        # `vct-hub --stop` waits up to HUB_STOP_TIMEOUT (on Unix: an
+        # in-flight native local model server action, then the hub's final
+        # child stop) before it answers. A 15 s subprocess cut, then the
+        # 10 s poll, force-killed a hub that was still legitimately stopping.
+        import tempfile
+        from vco_lib import project_config
+        with tempfile.TemporaryDirectory() as td:
+            with _StateDir(Path(td)) as root:
+                pid_file = root / "hub.pid"
+                pid_file.write_text("4242\n", encoding="utf-8")
+                binary = root / "vct-hub"
+                binary.write_text("#!/bin/sh\n", encoding="utf-8")
+                binary.chmod(0o755)
+                alive_sequence = iter([True, False])
+                bounds: list = []
+
+                def fake_alive(pid: int) -> bool:
+                    return next(alive_sequence, False)
+
+                def fake_run(cmd, **kwargs):  # noqa: ANN001
+                    bounds.append(kwargs.get("timeout"))
+                    return mock.Mock(returncode=0)
+
+                with mock.patch.object(
+                    install, "_pid_is_alive_for_deferral", side_effect=fake_alive
+                ), mock.patch.object(install.subprocess, "run", side_effect=fake_run):
+                    result = install._stop_running_vct_hub_for_update(binary)
+
+                self.assertTrue(result)
+                self.assertEqual(
+                    bounds,
+                    [project_config.HUB_STOP_CLI_TIMEOUT_S],
+                    "the polite --stop must keep the hub's whole stop wait",
+                )
+                self.assertGreater(bounds[0], project_config.HUB_STOP_TIMEOUT_S)
+
     def test_live_pid_force_killed_when_polite_stop_does_not_take(self) -> None:
         # Polite --stop runs but the pid stays alive through the 10s poll →
-        # escalate to _force_kill_pid. We mock the force-kill to succeed.
+        # escalate to force_kill_hub. We mock the force-kill to succeed.
         import tempfile
         with tempfile.TemporaryDirectory() as td:
             with _StateDir(Path(td)) as root:
@@ -175,7 +223,7 @@ class StopRunningHubForUpdate(unittest.TestCase):
                 ), mock.patch.object(
                     install.subprocess, "run", return_value=mock.Mock(returncode=0)
                 ), mock.patch.object(
-                    install, "_force_kill_pid", return_value=True
+                    hub_process, "force_kill_hub", return_value=hub_process.KILLED
                 ) as fk, mock.patch.object(install.time, "time", side_effect=[
                     # start, then immediately past the 10s deadline so the
                     # poll loop exits at once into the escalation branch.
@@ -184,7 +232,7 @@ class StopRunningHubForUpdate(unittest.TestCase):
                     result = install._stop_running_vct_hub_for_update(binary)
 
                 self.assertTrue(result)
-                fk.assert_called_once_with(5555)
+                fk.assert_called_once_with(5555, alive=mock.ANY)
                 self.assertFalse(pid_file.exists())
 
 
@@ -202,8 +250,10 @@ class DeployStartEnvPinning(unittest.TestCase):
             binary.chmod(0o755)
 
             captured_env: dict[str, str] = {}
+            bounds: list = []
 
             def fake_run(cmd, **kwargs):  # noqa: ANN001
+                bounds.append(kwargs.get("timeout"))
                 captured_env.update(kwargs.get("env") or {})
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
@@ -225,6 +275,10 @@ class DeployStartEnvPinning(unittest.TestCase):
                         install_root, stop_running_first=False
                     )
 
+            # The start may first stop a stale hub: it keeps that stop's bound.
+            from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
+            self.assertEqual(len(bounds), 1)
+            self.assertGreater(bounds[0], HUB_STOP_CLI_TIMEOUT_S)
             self.assertEqual(
                 captured_env.get("VCT_ORCHESTRATOR_ROOT"),
                 str(install_root.resolve()),

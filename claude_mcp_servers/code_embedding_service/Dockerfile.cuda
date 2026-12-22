@@ -6,16 +6,18 @@
 # hitting CUDA-image-pull failures.
 #
 # How install.py picks the right one:
-#   - nvidia-smi detected → writes `CODE_EMBED_DOCKERFILE=Dockerfile.cuda`
-#     into the rendered `.env`. compose then builds from THIS file.
+#   - NVIDIA GPU detected → writes `CODE_EMBED_DOCKERFILE` into
+#     `infrastructure/.env`: this file (CUDA 12.6) for a compute capability
+#     below 10.0 or unknown, `Dockerfile.cuda128` (CUDA 12.8) for 10.0 and
+#     above (Blackwell, RTX 50). The rule: vco_lib/cuda_build.py.
 #   - Any other host (AMD / Apple Silicon / CPU-only / unknown) →
 #     `CODE_EMBED_DOCKERFILE` left unset; compose defaults to
 #     `Dockerfile` (the CPU multi-arch sibling).
 #
-# Manual override is supported — set CODE_EMBED_DOCKERFILE in your `.env`
-# (or shell env) to either filename to force a specific variant. Useful
-# when running CI on a non-GPU host but you want to validate the CUDA
-# image build path.
+# Manual override: export CODE_EMBED_DOCKERFILE, or set it in
+# `infrastructure/.env`, to `Dockerfile` (the CPU image) or a Dockerfile of
+# your own; VCO then leaves it alone. The two CUDA names are VCO's own values:
+# every update sets them again from the GPU.
 #
 # Runtime semantics: server.py uses CUDA only when a test kernel actually
 # runs on the GPU (`_cuda_kernels_run`), otherwise the CPU, so this image
@@ -23,26 +25,15 @@
 # this PyTorch build has no kernels for. The compose `--profile gpu` gate is
 # the layer that makes "image starts == GPU is wired up" the default.
 #
-# Base: PyTorch 2.11 on CUDA 12.8. The former 2.6 / CUDA 12.6 base has no
-# kernels for NVIDIA Blackwell (RTX 50 series, sm_120): every embed returned
-# 500 "no kernel image is available" on an RTX 5060 Ti. PyTorch added
-# Blackwell with its CUDA 12.8 wheels in 2.7 (pytorch.org/blog/pytorch-2-7);
-# 2.11 ships CUDA 12.6 / 12.8 / 13.0 (RELEASE.md compatibility matrix). The
-# 2.11+cu128 build covers sm_75 sm_80 sm_86 sm_90 sm_100 sm_120 (read from
-# torch.cuda.get_arch_list()), i.e. Turing and newer; an older GPU
-# (Maxwell / Pascal / Volta) now runs this service on the CPU.
-FROM docker.io/pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
+# Keep in step with Dockerfile.cuda128: only the base, the pip flag it needs
+# and VCO_CUDA_BUILD differ (pinned by tests/test_cuda_build.py).
+FROM docker.io/pytorch/pytorch:2.6.0-cuda12.6-cudnn9-runtime
 
 WORKDIR /app
 
 # Install Python dependencies (sentence-transformers pulls torch but base image has it)
 COPY requirements.txt .
-# The 2.11 base is Ubuntu's system Python 3.12 (PEP 668 EXTERNALLY-MANAGED)
-# with torch 2.11.0+cu128 already installed in /usr/local/lib/python3.12/
-# dist-packages, so a plain `pip install` is refused. This image is
-# single-purpose: install into that same Python, where pip sees the bundled
-# torch and leaves it alone.
-RUN pip install --no-cache-dir --break-system-packages -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
 # v0.2.92 BLOCKER-1: `image_source.py` holds the ONE definition of "which
 # files this image is built from" and is hashed BY the service itself for
@@ -54,6 +45,9 @@ COPY server.py .
 # Redirect ALL HuggingFace state (model weights + modules cache) to mounted volume.
 # This ensures custom model code (trust_remote_code=True) is also cached persistently.
 ENV HF_HOME=/cache
+
+# Reported on /health, so the host can tell which CUDA build is running.
+ENV VCO_CUDA_BUILD=cu126
 
 EXPOSE 11440
 
