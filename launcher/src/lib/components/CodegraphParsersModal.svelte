@@ -20,18 +20,25 @@
   // GatewayRestartModal.
 
   import DialogRoot from '$lib/components/DialogRoot.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
   import { codegraphParsers } from '$lib/stores/codegraph-parsers';
   import {
     explanation,
     joinNames,
     languageName,
     MODAL_TITLE,
+    PARSERS_INSTALL_ACTIVITY_ID,
     projectName,
   } from '$lib/codegraph-parsers';
 
   const state = $derived($codegraphParsers);
   const intro = $derived(explanation(state.offers));
   const settled = $derived(state.result !== null || state.error !== null);
+  // The backend reports the install's two lines to the activity registry.
+  const installJob = $derived(
+    $activity.running.find((a) => a.id === PARSERS_INSTALL_ACTIVITY_ID),
+  );
 
   // Escape / dialog close: after a result it is Close, before it Not now.
   // One unconditional handler (DialogRoot's onClose is a notification).
@@ -83,9 +90,16 @@
       </ul>
 
       {#if state.installing}
-        <div class="cpm-progress" role="status">
-          <span class="cpm-spinner" aria-hidden="true"></span>
-          Installing into VCO's environment and checking each parser loads…
+        <!-- Line 1 = the phase (installing / checking they load), line 2 =
+             the latest line pip or the check printed. No bar: the install is
+             one pip run, there is no real total. -->
+        <div class="cpm-progress" role="status" data-testid="cpm-progress">
+          <ProgressLines
+            line1={installJob?.line1}
+            line2={installJob?.line2}
+            startedAtMs={installJob?.started_at_ms}
+            fallback="Installing parsers"
+          />
         </div>
       {/if}
 
@@ -205,25 +219,7 @@
     color: var(--color-mid);
   }
   .cpm-progress {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 12px;
-    font-size: 12px;
-    color: var(--color-mid);
-  }
-  .cpm-spinner {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: 2px solid rgba(0, 191, 166, 0.25);
-    border-top-color: var(--color-teal);
-    animation: cpm-spin 0.9s linear infinite;
-  }
-  @keyframes cpm-spin {
-    to {
-      transform: rotate(360deg);
-    }
+    margin-top: 14px;
   }
   .cpm-result {
     margin-top: 12px;

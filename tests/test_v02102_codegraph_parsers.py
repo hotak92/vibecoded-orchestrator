@@ -450,3 +450,96 @@ def test_offer_cli_prints_one_json_object(tmp_path, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert set(payload) == {"offers", "broken", "languages", "errors"}
     assert Path(os.environ["VCT_STATE_DIR"], cp.STATE_BASENAME).exists()
+
+
+# ---------------------------------------------------------------------------
+# Live progress (launcher audit #16): the phase and the child's own lines
+# ---------------------------------------------------------------------------
+
+
+def test_install_reports_its_two_phases_in_order(tmp_path) -> None:
+    seen: List[Tuple[str, str]] = []
+    result = cp.install_parsers(["powershell"], python="py", runner=_FakePip().run,
+                                state_file=tmp_path / "s.json", log_path=tmp_path / "l.log",
+                                progress=lambda kind, text: seen.append((kind, text)))
+    assert result.ok
+    assert [k for k, _ in seen] == [cp.PROGRESS_STEP, cp.PROGRESS_STEP]
+    assert seen[0][1].startswith("Installing the parsers for ")
+    assert seen[1][1].startswith("Checking they load: ")
+
+
+def test_a_failing_progress_callback_never_fails_the_install(tmp_path) -> None:
+    def boom(kind: str, text: str) -> None:
+        raise RuntimeError("display is gone")
+
+    result = cp.install_parsers(["powershell"], python="py", runner=_FakePip().run,
+                                state_file=tmp_path / "s.json", log_path=tmp_path / "l.log",
+                                progress=boom)
+    assert result.ok
+
+
+def test_no_progress_callback_means_no_verify_phase_report_after_a_pip_failure(tmp_path) -> None:
+    seen: List[str] = []
+    result = cp.install_parsers(["powershell"], python="py", runner=_FakePip(pip_rc=1).run,
+                                state_file=tmp_path / "s.json", log_path=tmp_path / "l.log",
+                                progress=lambda kind, text: seen.append(text))
+    assert not result.ok
+    assert len(seen) == 1 and seen[0].startswith("Installing")
+
+
+def test_streaming_runner_hands_over_lines_live_and_keeps_the_runner_contract() -> None:
+    lines: List[str] = []
+    code = ("import sys; print('Collecting x'); print('warn y', file=sys.stderr); "
+            "print(); print('Installing z'); sys.exit(3)")
+    rc, out, err = cp.streaming_runner(lines.append)([sys.executable, "-c", code], 60)
+    assert rc == 3
+    assert out.splitlines() == ["Collecting x", "", "Installing z"]
+    assert err.strip() == "warn y"
+    # Blank lines are not progress; order within one stream is kept.
+    assert sorted(lines) == ["Collecting x", "Installing z", "warn y"]
+    assert lines.index("Collecting x") < lines.index("Installing z")
+
+
+def test_streaming_runner_raises_timeout_like_the_plain_runner() -> None:
+    with pytest.raises(subprocess.TimeoutExpired):
+        cp.streaming_runner(lambda _l: None)(
+            [sys.executable, "-c", "import time; time.sleep(60)"], 1)
+
+
+def test_streaming_runner_survives_a_raising_line_callback() -> None:
+    def boom(_line: str) -> None:
+        raise RuntimeError("no")
+
+    rc, out, _ = cp.streaming_runner(boom)([sys.executable, "-c", "print('a'); print('b')"], 60)
+    assert rc == 0 and out.splitlines() == ["a", "b"]
+
+
+def test_install_cli_progress_goes_to_stderr_and_stdout_stays_one_json(monkeypatch, capsys) -> None:
+    captured = {}
+
+    def fake_install_parsers(ids, **kw):
+        captured.update(kw)
+        kw["progress"](cp.PROGRESS_STEP, "Installing the parsers for  PowerShell")
+        return cp.InstallResult(True, "Installed.", installed=list(ids))
+
+    monkeypatch.setattr(cp, "install_parsers", fake_install_parsers)
+    assert cp.main(["install", "--parsers", "powershell", "--progress"]) == 0
+    io = capsys.readouterr()
+    assert json.loads(io.out)["installed"] == ["powershell"]
+    assert io.err.splitlines() == ["VCO-PROGRESS step Installing the parsers for PowerShell"]
+    assert captured["runner"] is not cp.subprocess_runner
+
+
+def test_install_cli_without_progress_is_unchanged(monkeypatch, capsys) -> None:
+    captured = {"called": False}
+
+    def fake_install_parsers(ids, **kw):
+        captured["called"] = True
+        assert kw == {}
+        return cp.InstallResult(True, "Installed.", installed=list(ids))
+
+    monkeypatch.setattr(cp, "install_parsers", fake_install_parsers)
+    assert cp.main(["install", "--parsers", "powershell"]) == 0
+    io = capsys.readouterr()
+    assert captured["called"] and io.err == ""
+    assert json.loads(io.out)["ok"] is True
