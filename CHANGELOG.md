@@ -215,6 +215,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/.claude/settings.json` and the hub's opened the real `~/.vct/launcher.db` on every `/env` request. A source
   lint fails a direct home lookup in product code. `VCT_CLAUDE_JSON_PATH`, added earlier in this cycle for
   `~/.claude.json` alone, is replaced by that one key.
+- The model-selection grid's Opus and Sonnet rows are now **Opus 5.6 and Sonnet 5.6** (`claude-opus-5-6` /
+  `claude-sonnet-5-6`): only the newest model of a line is kept, so the 5.5 rows are replaced; a cell with no
+  benchmark of its own is marked `*` (assumed). The shipped defaults follow: the model the launcher pre-selects as
+  default is `claude-opus-5-6`, and the examples that named `claude-sonnet-4-6` now name `claude-sonnet-5-6` (the
+  agent frontmatter example uses the `sonnet` alias). The direct-API defaults (`claude-api-run`, `api-review`, the
+  summary backends) stay on Fable 5.2 and Haiku 5.5, the newest of their lines. Note: Anthropic serves Opus 5.6 only
+  to organizations with 30-day data retention (or an approved zero-retention arrangement) and answers 400 otherwise;
+  pick another model there.
 - The QwenCloud rows of the model picker no longer show GLM models (the z.ai row is where GLM is picked), nor the
   `decision-model` / `happywan` entries of QwenCloud's live list, and show only the newest Qwen Max (`qwen4-max`, which
   now replaces `qwen3.8-max` in the picker). All of these stay usable by name.

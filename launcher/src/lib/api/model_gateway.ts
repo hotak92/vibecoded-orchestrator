@@ -46,7 +46,7 @@ import type {
  * MUST MATCH `vco_lib/vscode_settings.py::DEFAULT_GATEWAY_MODEL`, pinned by
  * `tests/test_v0292_model_gateway_gui_contract.py`.
  */
-export const DEFAULT_GATEWAY_MODEL = 'claude-opus-5';
+export const DEFAULT_GATEWAY_MODEL = 'claude-opus-5-6';
 
 /**
  * The gateway's vendor namespace and the client's context-window suffix.

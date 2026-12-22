@@ -366,7 +366,7 @@ describe('R15 — the model is the user’s choice', () => {
     // It was 'claude-gw/glm-5.3' until 2026-09-08. ANTHROPIC_MODEL is what a
     // RESTARTED panel resumes on, so this pre-selection is how a machine ran
     // a release cycle on GLM while the picker still said Fable.
-    expect(DEFAULT_GATEWAY_MODEL).toBe('claude-opus-5');
+    expect(DEFAULT_GATEWAY_MODEL).toBe('claude-opus-5-6');
     expect(DEFAULT_GATEWAY_MODEL).not.toContain('flash');
     expect(DEFAULT_GATEWAY_MODEL).not.toContain('claude-gw/');
   });

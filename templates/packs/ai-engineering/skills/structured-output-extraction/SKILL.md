@@ -186,7 +186,7 @@ Per extraction:
   "input_type": "invoice_pdf",
   "input_chars": 4271,
   "preprocessing_ms": 84,
-  "model": "claude-sonnet-4-6",
+  "model": "claude-sonnet-5-6",
   "tokens_in": 5012,
   "tokens_out": 487,
   "cost_usd": 0.018,
