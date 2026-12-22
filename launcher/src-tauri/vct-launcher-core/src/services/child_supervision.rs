@@ -408,7 +408,12 @@ pub fn health_after_connect<T>(
 }
 
 /// The status code of an `HTTP/1.x NNN …` status line.
-fn parse_status_line(head: &[u8]) -> Option<u16> {
+///
+/// The one raw-socket status-line reader: the `/health` probes above and the
+/// hub's shutdown request (`vct_hub::stop_request`, v0.2.112) both read a
+/// loopback answer with it, so the two cannot drift on what counts as a
+/// status line.
+pub fn parse_status_line(head: &[u8]) -> Option<u16> {
     let text = String::from_utf8_lossy(head);
     let line = text.lines().next()?;
     let mut parts = line.split_whitespace();

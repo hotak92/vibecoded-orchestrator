@@ -5,9 +5,9 @@
 //! that the binary's `main` translates into an exit code.
 
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use crate::lockfile::{self, AcquireOutcome};
+use crate::stop_request::{RequestOutcome, StopIo, StopVerdict};
 use vct_launcher_core::process::pid_is_alive;
 use vct_launcher_core::process::CommandExt as _;
 
@@ -57,11 +57,11 @@ pub fn start_if_not_running() -> LifecycleResult {
                     "[vct-hub] running hub is a stale or foreign binary; \
                      stopping it so the current binary takes over"
                 );
-                // Reuse the stop path (signals the pid in the lockfile,
-                // waits up to `native_lifecycle_timing::HUB_STOP_TIMEOUT` —
-                // for the hub's graceful shutdown on Unix, for the process
-                // to be gone after its termination on Windows — and
-                // releases the lockfile). Soft-fail: if the stop did not free the
+                // Reuse the stop path (asks the pid in the lockfile to shut
+                // down — SIGTERM on Unix, the shutdown request on Windows —
+                // and waits up to `native_lifecycle_timing::HUB_STOP_TIMEOUT`
+                // for the hub's graceful shutdown, which releases the
+                // lockfile). Soft-fail: if the stop did not free the
                 // lockfile, fall through — the spawn below would no-op on
                 // the old hub, no worse than pre-v0.2.69.
                 match stop() {
@@ -164,114 +164,182 @@ pub fn start_if_not_running() -> LifecycleResult {
 
 /// `vct-hub --stop`.
 ///
-/// Read the lockfile. If absent → no hub running → exit 0. If present,
-/// stop the running hub, then poll for up to
-/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` and fail if it is still
-/// there when that runs out. What the stop IS depends on the OS:
+/// Read the lockfile. If absent → no hub running → exit 0. If present and
+/// its owner is already dead → release the lockfile, exit 0, nothing sent.
+/// Otherwise stop the running hub, then wait for it to exit — up to
+/// `native_lifecycle_timing::HUB_STOP_TIMEOUT`, measured from the moment
+/// the stop reached the hub — and fail if it is still there when that runs
+/// out. The decision is `stop_request::stop_hub` (one function, with this
+/// OS's closures); what the stop IS depends on the OS:
 ///
-/// * **Unix** — SIGTERM. The hub's graceful shutdown waits for an in-flight
-///   native local model server action to release its supervisor, then stops
-///   its own child; the wait is sized for that whole sequence, so a
-///   legitimate action is not cut short.
-/// * **Windows** — `TerminateProcess`: the hub ends AT ONCE. Nothing waits
-///   for an in-flight action; it is interrupted wherever it is. The native
-///   child is left to the existing orphan design (`local_models_native.rs`,
-///   `proven_dead_hub_orphan`): the next hub's tick re-adopts a server whose
-///   pid record names a dead recording hub, or replaces an older runtime —
-///   both on start-token and argv proof. A server the hub had spawned but
-///   not yet recorded has no record to prove it: it reads `PortTaken`, is
-///   left untouched and reported. The poll below only waits for the process
-///   to be gone. No graceful Windows shutdown request exists: the hub has no
-///   shutdown IPC this CLI could use.
+/// * **Unix** — SIGTERM, as before.
+/// * **Windows** — the hub's shutdown request,
+///   `POST /api/v1/internal/shutdown` with the hub's own `hub.token`
+///   (`stop_request`). The hub is spawned detached there, so no console
+///   signal can reach it. It answers 202 and runs the same graceful
+///   sequence it runs for SIGTERM: an in-flight native local model server
+///   action finishes within its own budget, `local_models_native::shutdown`
+///   stops the hub's child, the lockfile is released, exit 0. The wait is
+///   sized for that whole sequence, so a legitimate action is not cut
+///   short. `TerminateProcess` is the last resort: for a hub still alive
+///   when the wait runs out, or one that did not take the request (it
+///   refused, the port or token file was unreadable, the connection was
+///   refused). The result line says which path was taken.
 ///
-/// We don't go through HTTP `/api/v1/internal/shutdown` yet — Step 15
-/// wires that endpoint. Until then, signal-based shutdown is the only
-/// IPC the hub binary understands, which is fine because the server's
-/// main task listens on SIGTERM/SIGINT (see `bin/main.rs`).
+/// The lifecycle of a native child left by a hub that was ended hard (a
+/// crash, a power cut) is the orphan design (`local_models_native.rs`,
+/// `proven_dead_hub_orphan`): the next hub's tick re-adopts a server whose
+/// pid record names a dead recording hub, or replaces an older runtime —
+/// both on start-token and argv proof.
 pub fn stop() -> LifecycleResult {
     let Some(pid) = lockfile::read_pid() else {
         tracing::info!("[vct-hub] no lockfile; assuming hub is not running");
         return LifecycleResult::Ok;
     };
 
-    if !pid_is_alive(pid) {
-        tracing::info!(
-            pid,
-            "[vct-hub] lockfile present but owner is dead; cleaning up"
-        );
-        let _ = lockfile::release();
-        return LifecycleResult::Ok;
-    }
-
-    // Send the polite shutdown signal.
-    #[cfg(unix)]
-    {
-        // SIGTERM. Async-signal-safe; kill() returns -1 on failure.
-        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-        if rc != 0 {
-            return LifecycleResult::Err(format!(
-                "kill({}, SIGTERM): {}",
+    let mut request = || request_platform(pid);
+    let mut is_alive = || pid_is_alive(pid);
+    let mut identify = || identify_platform(pid);
+    let mut terminate = || terminate_platform(pid);
+    let mut io = StopIo {
+        request: Box::new(&mut request),
+        is_alive: Box::new(&mut is_alive),
+        identify: Box::new(&mut identify),
+        terminate: Box::new(&mut terminate),
+        now: Box::new(std::time::Instant::now),
+        sleep: Box::new(std::thread::sleep),
+    };
+    match crate::stop_request::stop_hub(pid, &mut io) {
+        StopVerdict::AlreadyGone => {
+            tracing::info!(
                 pid,
-                std::io::Error::last_os_error()
-            ));
-        }
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
-        };
-        // Safety: thin FFI calls. We close every handle we open. The
-        // pid was validated alive via pid_is_alive above; race with a
-        // newly-recycled pid is acceptable (we'd terminate an unrelated
-        // process, which is the same risk every signal-based stop has —
-        // POSIX has the identical race).
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle.is_null() {
-                return LifecycleResult::Err(format!(
-                    "OpenProcess({}, TERMINATE): {}",
-                    pid,
-                    std::io::Error::last_os_error()
-                ));
-            }
-            // Exit code 0 signals graceful exit; the hub's signal
-            // handler would have used the same code.
-            if TerminateProcess(handle, 0) == 0 {
-                let e = std::io::Error::last_os_error();
-                CloseHandle(handle);
-                return LifecycleResult::Err(format!("TerminateProcess({}): {}", pid, e));
-            }
-            CloseHandle(handle);
-        }
-    }
-
-    // A native Restart may still hold the supervisor mutex when SIGTERM
-    // arrives (Unix). Hub shutdown waits for that action, then stops its own
-    // child. Wait for the computed action bound + final tree stop + margin.
-    // On Windows the hub was terminated above and this only waits for the
-    // process to be gone. This is the code that enforces the former "stop
-    // grace must not outlast hub stop" invariant; exceeding it is an error,
-    // never a silent successful stop.
-    let deadline = std::time::Instant::now()
-        + vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT;
-    while std::time::Instant::now() < deadline {
-        if !pid_is_alive(pid) {
-            // The process is gone. The graceful-shutdown path SHOULD
-            // have removed the lockfile; if it didn't, do it now.
+                "[vct-hub] lockfile present but owner is dead; cleaning up"
+            );
             let _ = lockfile::release();
-            tracing::info!(pid, "[vct-hub] stopped");
-            return LifecycleResult::Ok;
+            LifecycleResult::Ok
         }
-        std::thread::sleep(Duration::from_millis(100));
+        StopVerdict::Graceful {
+            after,
+            unacknowledged,
+        } => {
+            let _ = lockfile::release();
+            if let Some(note) = unacknowledged {
+                tracing::warn!(
+                    pid,
+                    note,
+                    "[vct-hub] the hub did not acknowledge the shutdown request; it exited anyway"
+                );
+            }
+            tracing::info!(
+                pid,
+                "[vct-hub] stopped gracefully in {:.1}s",
+                after.as_secs_f64()
+            );
+            LifecycleResult::Ok
+        }
+        StopVerdict::Terminated { after, why } => {
+            let _ = lockfile::release();
+            tracing::warn!(
+                pid,
+                "[vct-hub] hub pid {} {}; terminated after {:.1}s",
+                pid,
+                why,
+                after.as_secs_f64()
+            );
+            LifecycleResult::Ok
+        }
+        StopVerdict::Refused(why) => LifecycleResult::Err(why),
     }
+}
 
-    LifecycleResult::Err(format!(
+/// Unix: the stop IS the hub's graceful shutdown signal.
+#[cfg(unix)]
+fn request_platform(pid: u32) -> RequestOutcome {
+    // SIGTERM. Async-signal-safe; kill() returns -1 on failure.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    if rc != 0 {
+        return RequestOutcome::NotDelivered(format!(
+            "kill({}, SIGTERM): {}",
+            pid,
+            std::io::Error::last_os_error()
+        ));
+    }
+    RequestOutcome::Accepted
+}
+
+/// Unix has no identity step before the signal (as before).
+#[cfg(unix)]
+fn identify_platform(_pid: u32) -> Result<(), String> {
+    Ok(())
+}
+
+/// Unix has no last resort behind SIGTERM (as before): a hub that outlives
+/// the wait is reported, never killed.
+#[cfg(unix)]
+fn terminate_platform(pid: u32) -> Result<(), String> {
+    Err(format!(
         "hub pid {} did not exit within {:.1}s of the stop signal",
         pid,
         vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT.as_secs_f64()
     ))
+}
+
+/// Windows: the stop IS the hub's shutdown request.
+#[cfg(windows)]
+fn request_platform(_pid: u32) -> RequestOutcome {
+    crate::stop_request::request_shutdown()
+}
+
+/// Windows: confirm the pid can be terminated BEFORE anything is sent to
+/// it — the check today's stop made before `TerminateProcess`. An alive pid
+/// this process cannot open is refused: nothing is sent, nothing is
+/// terminated.
+#[cfg(windows)]
+fn identify_platform(pid: u32) -> Result<(), String> {
+    // Safety: one FFI call; the handle is closed at once.
+    unsafe {
+        let handle = open_for_terminate(pid)?;
+        windows_sys::Win32::Foundation::CloseHandle(handle);
+    }
+    Ok(())
+}
+
+/// Windows last resort: `TerminateProcess`, as before.
+#[cfg(windows)]
+fn terminate_platform(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::System::Threading::TerminateProcess;
+    // Safety: thin FFI calls. We close every handle we open. The pid was
+    // validated alive by the stop decision; the race with a newly-recycled
+    // pid is the same risk every signal-based stop has (POSIX has the
+    // identical race).
+    unsafe {
+        let handle = open_for_terminate(pid)?;
+        // Exit code 0 signals graceful exit; the hub's signal handler
+        // would have used the same code.
+        if TerminateProcess(handle, 0) == 0 {
+            let e = std::io::Error::last_os_error();
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            return Err(format!("TerminateProcess({}): {}", pid, e));
+        }
+        windows_sys::Win32::Foundation::CloseHandle(handle);
+    }
+    Ok(())
+}
+
+/// `OpenProcess(PROCESS_TERMINATE)` on `pid`, or today's refusal text.
+#[cfg(windows)]
+fn open_for_terminate(pid: u32) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE};
+    // Safety: thin FFI call.
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return Err(format!(
+            "OpenProcess({}, TERMINATE): {}",
+            pid,
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(handle)
 }
 
 /// `vct-hub --status`.
