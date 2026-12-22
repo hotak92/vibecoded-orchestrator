@@ -50,6 +50,7 @@
   // Uninstall-then-Install loop).
   import {
     catalogRetryLines,
+    installProgressLines,
     resolveTileDisplay,
     truncateLastError,
     statusBadgeLabel,
@@ -648,6 +649,9 @@
       alert(`Start failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       startingModuleId = null;
+      // The start reported on the install-progress event (image rebuild or
+      // pull, then the container); nothing else clears it for a start.
+      modules.clearInstallProgress(m.id);
     }
   }
 
@@ -1248,6 +1252,25 @@
               >
                 Uninstall
               </button>
+              <!-- A start from this tile reports where it is: a missing
+                   image is rebuilt or pulled first (minutes), so the two
+                   lines appear under the buttons while Start says
+                   "Starting…". Nothing before the first report. -->
+              {#if startingModuleId === m.id}
+                {@const startLines = installProgressLines(progress)}
+                {#if startLines}
+                  <div class="install-lines" data-testid="module-start-progress">
+                    <ProgressLines
+                      line1={startLines.line1}
+                      line2={startLines.line2}
+                      done={startLines.done}
+                      total={startLines.total}
+                      startedAtMs={startLines.startedAtMs}
+                      fallback="Starting"
+                    />
+                  </div>
+                {/if}
+              {/if}
             {:else if display.kind === 'errored'}
               <!-- v0.2.35 (Agent J): retry + uninstall pair for
                    status='error' (install pipeline failed) and

@@ -390,8 +390,18 @@ async fn start_container_with_gpu_mode_reporting(
     // implementation (`vct_launcher_core::services::container_build`),
     // also applied by the hub's two start paths.
     if manifest.install.method == crate::manifest::InstallMethod::ContainerBuild {
-        match vct_launcher_core::services::container_build::ensure_bundled_image(
-            manifest, gpu_mode, &podman,
+        // A rebuild (up to a quarter of an hour) reports its steps to the
+        // start's listener, so the tile shows "Building image - step n/m"
+        // under a Start button that says "Starting…".
+        match vct_launcher_core::services::container_build::ensure_bundled_image_reporting(
+            manifest,
+            gpu_mode,
+            &podman,
+            &|progress| {
+                report(StartEvent::Image(
+                    crate::installer_engine::ImageProgress::Build(progress),
+                ))
+            },
         )
         .await
         {

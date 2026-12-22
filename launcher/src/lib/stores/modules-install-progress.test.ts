@@ -17,7 +17,11 @@
 // surfaced the fast 401 → `failed` transition.
 
 import { describe, expect, it } from 'vitest';
-import { mergeInstallProgress, type ModuleInstallProgress } from './modules';
+import {
+  dropInstallProgress,
+  mergeInstallProgress,
+  type ModuleInstallProgress,
+} from './modules';
 
 function ev(over: Partial<{
   project_id: string;
@@ -123,5 +127,21 @@ describe('mergeInstallProgress', () => {
       done: null,
       total: null,
     });
+  });
+});
+
+describe('dropInstallProgress', () => {
+  it("removes one module's entry and leaves the others", () => {
+    let map: Record<string, ModuleInstallProgress> = {};
+    map = mergeInstallProgress(map, ev({ module_id: 'a', stage: 'building', message: 'Building image - step 9/28' }));
+    map = mergeInstallProgress(map, ev({ module_id: 'b', stage: 'pulling', message: 'Pulling image' }));
+    const next = dropInstallProgress(map, 'a');
+    expect(Object.keys(next)).toEqual(['b']);
+    expect(map.a, 'the input map is not mutated').toBeDefined();
+  });
+
+  it('returns the same map when there is nothing to remove', () => {
+    const map: Record<string, ModuleInstallProgress> = {};
+    expect(dropInstallProgress(map, 'missing')).toBe(map);
   });
 });

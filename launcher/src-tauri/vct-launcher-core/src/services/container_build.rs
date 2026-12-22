@@ -599,10 +599,30 @@ pub enum EnsureImageOutcome {
 /// Callers surface the outcome themselves (log line + audit row); an `Err`
 /// propagates to the start's existing failure surface (the module tile's
 /// `last_error`, the HTTP error envelope).
+///
+/// This form has nobody listening to the rebuild. It is what the hub's
+/// start paths call: the hub is a separate process with no channel to the
+/// launcher's window or to its activity registry, so a rebuild it runs is
+/// visible in the hub log only — `container_build_reporting` logs every
+/// step change (`[container_build] Building image - step n/m: …`) whoever
+/// listens. A start from the launcher uses
+/// [`ensure_bundled_image_reporting`].
 pub async fn ensure_bundled_image(
     manifest: &ModuleManifest,
     gpu_mode: Option<GpuMode>,
     runtime: &str,
+) -> Result<(String, EnsureImageOutcome), String> {
+    ensure_bundled_image_reporting(manifest, gpu_mode, runtime, &|_| {}).await
+}
+
+/// [`ensure_bundled_image`] that tells `on_progress` where the rebuild is
+/// (the same reports as an install's build; nothing is reported when the
+/// image is present — there is no build).
+pub async fn ensure_bundled_image_reporting(
+    manifest: &ModuleManifest,
+    gpu_mode: Option<GpuMode>,
+    runtime: &str,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(String, EnsureImageOutcome), String> {
     if manifest.install.method != InstallMethod::ContainerBuild {
         return Ok((String::new(), EnsureImageOutcome::Present));
@@ -615,7 +635,7 @@ pub async fn ensure_bundled_image(
             )
         })?
         .path;
-    ensure_bundled_image_in(&root, manifest, gpu_mode, runtime).await
+    ensure_bundled_image_in_reporting(&root, manifest, gpu_mode, runtime, on_progress).await
 }
 
 /// [`ensure_bundled_image`] against an explicit checkout root (what the
@@ -625,6 +645,18 @@ pub async fn ensure_bundled_image_in(
     manifest: &ModuleManifest,
     gpu_mode: Option<GpuMode>,
     runtime: &str,
+) -> Result<(String, EnsureImageOutcome), String> {
+    ensure_bundled_image_in_reporting(root, manifest, gpu_mode, runtime, &|_| {}).await
+}
+
+/// [`ensure_bundled_image_in`] with a listener for the rebuild: the ONE
+/// body of the start-path guard.
+pub async fn ensure_bundled_image_in_reporting(
+    root: &Path,
+    manifest: &ModuleManifest,
+    gpu_mode: Option<GpuMode>,
+    runtime: &str,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(String, EnsureImageOutcome), String> {
     if manifest.install.method != InstallMethod::ContainerBuild {
         return Ok((String::new(), EnsureImageOutcome::Present));
@@ -652,7 +684,7 @@ pub async fn ensure_bundled_image_in(
         Some(g) => variant_build_arg(g),
         None => "cpu",
     };
-    container_build(runtime, &image_ref, variant, &inputs).await?;
+    container_build_reporting(runtime, &image_ref, variant, &inputs, on_progress).await?;
     Ok((image_ref, EnsureImageOutcome::Rebuilt))
 }
 
@@ -1038,6 +1070,48 @@ mod tests {
         // shape): the recorded `--tag <ref>` pair names the variant ref.
         let state = std::fs::read_to_string(root.path().join("state.txt")).unwrap();
         assert_eq!(state.trim(), "--tag localhost/vco-rl-reranker:0.3.0-cuda");
+    }
+
+    /// The start-path guard tells its listener about a rebuild and stays
+    /// silent when there is none. Unix-only (the fake engine is a shell
+    /// script), like the two tests above it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rebuild_for_start_is_reported_and_a_present_image_is_not() {
+        let reports = std::sync::Mutex::new(Vec::<BuildProgress>::new());
+        let listen = |p: &BuildProgress| reports.lock().unwrap().push(p.clone());
+
+        let root = checkout_with();
+        let bin = fake_runtime(root.path(), true);
+        ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+            &listen,
+        )
+        .await
+        .unwrap();
+        assert!(reports.lock().unwrap().is_empty(), "no build, no report");
+
+        let root = checkout_with();
+        let bin = fake_runtime(root.path(), false);
+        let (_, outcome) = ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+            &listen,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, EnsureImageOutcome::Rebuilt);
+        let reports = reports.lock().unwrap();
+        assert_eq!(
+            reports.first().map(|p| p.line1.as_str()),
+            Some("Building image"),
+            "the rebuild announces itself before its first step"
+        );
     }
 
     #[tokio::test]
