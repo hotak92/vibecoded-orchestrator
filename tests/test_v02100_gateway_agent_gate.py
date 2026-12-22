@@ -376,8 +376,9 @@ class UnknownCarriesForwardTests(_Env):
 
 class RetiredDefinitionTests(_Env):
     """F-W1-18: a definition the release stops shipping leaves installed
-    projects on a decisive update (unmodified → deleted, edited → kept and
-    no longer managed), and is carried forward on an undecidable one."""
+    projects on a decisive update (unmodified → deleted, edited → backed up
+    and deleted, owner ruling 2026-12-22), and is carried forward on an
+    undecidable one."""
 
     RETIRED = "glm-flash-reviewer.md"
 
@@ -401,13 +402,18 @@ class RetiredDefinitionTests(_Env):
         self.assertFalse(self.dst.exists())
         self.assertEqual(self.delivered(), set(MODULE_GATEWAY_AGENT_FILES))
 
-    def test_edited_retired_copy_is_kept_and_unmanaged(self) -> None:
+    def test_edited_retired_copy_is_backed_up_and_removed(self) -> None:
+        """Owner ruling 2026-12-22: an edited copy of a retired definition
+        leaves the project too, after a backup of the edited bytes."""
         self.dst.write_text("user edit\n", encoding="utf-8")
         with _patch_signal(True):
             self.install(update=True)
-        self.assertTrue(self.dst.exists())
+        self.assertFalse(self.dst.exists())
         rel = str(Path(".claude") / "agents" / self.RETIRED)
         self.assertNotIn(rel, self.manifest_files())
+        backups = list((self.proj / ".claude" / "backups" / "bundle-adoptions")
+                       .rglob(self.RETIRED))
+        self.assertEqual([b.read_text(encoding="utf-8") for b in backups], ["user edit\n"])
 
     def test_unknown_run_carries_the_retired_copy_forward(self) -> None:
         self.corrupt_db()

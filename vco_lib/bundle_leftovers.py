@@ -30,6 +30,13 @@ completed action — nothing is pending):
   up (when edited) and removed there too — the disable choice does not make a
   VCO file the user's, and the walk above never descends into ``.disabled``.
 
+* :func:`retire_edited_orphan` — owner ruling 2026-12-22 ("those were
+  retired and should have been removed"): the orphan pass's case (c). A
+  manifest-tracked file of a managed kind that VCO stopped shipping, whose
+  copy was EDITED, is backed up and removed — no longer kept on disk as the
+  user's (the v0.2.83 B-F5 rule it replaces). A backup failure leaves the
+  file in place, warned. ``knowledge/**`` keeps its own branch.
+
 * :func:`retire_compose_copies` — owner Q3: project bundles no longer ship
   copies of the orchestrator's compose files (the hooks resolve the compose
   directory from the orchestrator root). Every manifest-tracked
@@ -63,6 +70,7 @@ __all__ = [
     "remove_vco_leftovers",
     "retire_compose_copies",
     "retire_disabled_orphan",
+    "retire_edited_orphan",
     "retire_generated_outputs",
     "run_leftover_policy",
 ]
@@ -312,15 +320,59 @@ def remove_vco_leftovers(
             outcome.errors.append((dest_rel, f"{type(exc).__name__}: {exc}"))
             continue
         outcome.removed.append((dest_rel, backup_rel, detail))
-    if outcome.removed and not dry_run:
-        _emit(folder, "bundle_leftover_removed",
-              "Retired VCO files removed (backed up)", outcome.removed,
-              "An earlier VCO release shipped these files and a later one retired "
-              "them; they were outside the bundle manifest, so no update removed "
-              "them. Their bytes match what VCO shipped, so they were not yours. "
-              "Each was backed up before removal. Files that match nothing VCO "
-              "ever shipped are treated as yours and were not touched.")
     return outcome
+
+
+def retire_edited_orphan(
+    folder: Path,
+    prior_rel: str,
+    prior_entry: Optional[dict],
+    outcome: LeftoverOutcome,
+    *,
+    backup_ts: Callable[[], str],
+    dry_run: bool = False,
+    log: Callable[[str], None] = lambda _m: None,
+) -> bool:
+    """Case (c) of the orphan pass — owner ruling 2026-12-22: a VCO file that
+    VCO retired leaves the project even when its copy was EDITED (users do not
+    edit VCO's code files; VCO updates them, it does not keep them).
+
+    Applies to the managed ``.claude/`` kinds only (hooks, scripts, agents,
+    skills, specializations — :func:`vco_lib.bundle_kinds.bundle_op_kind`);
+    anything else (``knowledge/**`` at the root, other bundle files) and a
+    symlink return ``False`` untouched, and the caller keeps the v0.2.83 B-F5
+    rule for them (on disk, manifest entry retired). The edited bytes are
+    backed up under ``.claude/backups/bundle-adoptions/<ts>/`` FIRST, then the
+    file is removed and now-empty parents (a skill directory) pruned — the
+    ``_backup_and_remove`` contract :func:`retire_disabled_orphan` uses. A
+    backup or unlink failure leaves the file in place, records it in
+    ``outcome.errors`` (warned by :func:`run_leftover_policy`) and returns
+    ``False`` — never a removal without the backup. ``True``: removed (or,
+    in a dry run, would be), its ``(dest_rel, backup_rel | None, detail)``
+    row appended to ``outcome.removed`` and logged with the backup path.
+    """
+    from vco_lib.bundle_kinds import bundle_op_kind
+
+    if bundle_op_kind(prior_rel) is None:
+        return False
+    target = Path(folder) / prior_rel
+    if target.is_symlink() or not target.is_file():
+        return False
+    source = _posix(str((prior_entry or {}).get("source", "") or ""))
+    detail = ("retired VCO file you had edited"
+              + (f" (shipped as `{source}`)" if source else "")
+              + " — your edits backed up, then removed")
+    rel = _posix(prior_rel)
+    backup_rel = None
+    if not dry_run:
+        try:
+            backup_rel = _backup_and_remove(Path(folder), prior_rel, backup_ts(), backup=True)
+        except Exception as exc:  # noqa: BLE001 — reported; file left in place
+            outcome.errors.append((rel, f"{type(exc).__name__}: {exc}"))
+            return False
+    outcome.removed.append((rel, backup_rel, detail))
+    log(f"{rel}: {detail}" + (f"; backup: {backup_rel}" if backup_rel else ""))
+    return True
 
 
 def retire_disabled_orphan(
@@ -472,12 +524,17 @@ def run_leftover_policy(
     dry_run: bool,
     backup_ts: Callable[[], str],
     log: Callable[[str], None],
+    edited_orphans: Optional[LeftoverOutcome] = None,
 ) -> dict:
     """The bundle engine's single call: the three rules, their envelope keys
     (``compose_copies_removed`` / ``leftovers_removed`` /
     ``generated_outputs_removed``, present only when non-empty), one
     informational ``notes`` line each, a warning per file that could not be
-    removed. Returns ``{cid: removed-this-run}`` for the bundle reconcile (a
+    removed. ``edited_orphans`` carries the orphan pass's case (c) removals
+    (:func:`retire_edited_orphan`, owner ruling 2026-12-22): they get their
+    own ``edited_orphans_removed`` key + ``notes`` line and share the
+    ``bundle_leftover_removed`` ledger row with the leftover pass, so every
+    retired VCO file removed with a backup is named in one place. Returns ``{cid: removed-this-run}`` for the bundle reconcile (a
     record clears on the next update that removed nothing); the generated-
     output rule writes no ledger row — its ``notes`` line is the report, and
     a backed-up copy is named in the log. The leftover and generated-output
@@ -497,11 +554,13 @@ def run_leftover_policy(
         retire_generated_outputs(folder, backup_ts=backup_ts, dry_run=dry_run)
         if update_mode else LeftoverOutcome()
     )
+    edited = edited_orphans if edited_orphans is not None else LeftoverOutcome()
     for rel, _err in compose.errors:
         new_files[rel] = compose_prior[rel]  # still ours; the next run retries
     verb = "would be removed (dry run)" if dry_run else "removed"
     for outcome, key, label in (
         (compose, "compose_copies_removed", "compose-file copies"),
+        (edited, "edited_orphans_removed", "retired VCO file(s) you had edited"),
         (leftovers, "leftovers_removed", "retired VCO file(s)"),
         (generated, "generated_outputs_removed", "output(s) of retired VCO producers"),
     ):
@@ -515,7 +574,18 @@ def run_leftover_policy(
             log(f"{label} {verb}: {', '.join(result[key])}")
         for rel, err in outcome.errors:
             result["warnings"].append(f"could not remove {rel} ({err}); left in place")
+    retired_rows = edited.removed + leftovers.removed
+    if retired_rows and not dry_run:
+        _emit(folder, "bundle_leftover_removed",
+              "Retired VCO files removed (backed up)", retired_rows,
+              "An earlier VCO release shipped these files and a later one retired "
+              "them, so they leave the project (owner ruling 2026-12-22: VCO "
+              "updates its own files, it does not keep retired ones). A copy that "
+              "differs from what VCO shipped — edited, or a file of yours at a "
+              "path VCO once shipped — was removed too. Each was backed up before "
+              "removal; the row names the backup. Files at paths VCO never "
+              "shipped were not touched.")
     return {
         "bundle_compose_copies_removed": bool(compose.removed) and not dry_run,
-        "bundle_leftover_removed": bool(leftovers.removed) and not dry_run,
+        "bundle_leftover_removed": bool(retired_rows) and not dry_run,
     }
