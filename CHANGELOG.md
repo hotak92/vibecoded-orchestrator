@@ -9,25 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - The tray icon now shows what the launcher is doing. A small dot on the icon is blue while work is running or
-  queued, red after a failure you have not looked at yet, and amber when an orchestrator update is waiting; the
-  tooltip names the work in one line ("VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310"). A new activity
-  panel lists what is running (the step, what it is doing right now and for how long, and a bar when the total is
-  known), what is queued, and what finished or failed in the last hour.
-- Long-running operations report into one activity registry (`vct_launcher_core::activity`), and pages show them
-  with one two-line progress display (`ProgressLines`). Module install and module update are the first operations
-  wired to it; `launcher/docs/ACTIVITY.md` describes how to wire the others.
-
-### Fixed
-- Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
-  the update reports the build's steps the same way the install does.
+  queued, red after a failure you have not looked at yet, and amber when something finished with a warning you have
+  not looked at yet or an orchestrator update is waiting. The tooltip names the work in one line ("VCT: 1 running,
+  3 queued - Code graph MyProject 1,120/3,310"). A left click on the icon opens a new activity panel that lists what
+  is running, what is queued, and what finished, finished with a warning or failed in the last hour; opening the
+  panel clears the red and the warning dot.
+- Long-running operations show their progress in one shape everywhere (the activity panel and the page that started
+  them): one line for the step ("Building image - step 18/34"), one line for what is happening right now, taken from
+  the operation's own output ("Downloading torch-2.11.0 (2.4 GB)"), the elapsed minutes, and a bar only when the
+  real total is known.
+- Modules: install and update show the image build step by step, the layers of an image pull as they are counted,
+  and what the module's setup command prints. Starting a module shows its steps, including the image rebuild a start
+  sometimes needs and the default-weights download. A model download shows bytes done of the real size. While the
+  module catalog is retried, the Modules page says which attempt is running and when the next one starts.
+- Code graph and knowledge graph: a code-graph build shows the files done of the files to do and the file being
+  read, also for a build the launcher did not start itself (the one that follows an install or an update), with the
+  time since that build began. The code-graph parser install and the knowledge-graph duplicate scan show their
+  progress too, and the queue of owed index work in Preferences > Services shows the job in progress.
+- Install, update and services: the first install shows its steps and live output in the wizard, the orchestrator
+  update overlay shows the step and what `install.py` (pip included) is printing, and starting the services shows
+  the output of the start itself. Moving the data volumes shows the bytes copied of each volume's size. "Update
+  bundle" on a project shows its steps and the index work it starts.
+- Update all (the Projects page button and the "Update all" of the pop-up after an orchestrator update) shows the
+  progress of the whole run at the top of its dialog: "Updating projects - 2 / 5" with a bar, and the project and
+  step in progress, above the per-project rows. The run is also listed in the activity panel and on the tray icon;
+  it ends with a warning when some projects failed and others were updated.
 
 ### Changed
 - A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
   the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
   where the tray icon reports no clicks, the menu is the way to both).
-- A module image build shows its step on one line ("Building image - step 18/34") and what that step is doing on a
-  second line (the step's own output on Docker, its command on Podman), with the elapsed minutes and a bar for the
-  step count.
+- Two outcomes that are not failures are no longer shown as failures: a module catalog that could not be refreshed
+  after its retries (the saved catalog is still shown) and a started module whose default weights were not
+  downloaded now finish with a warning (amber) instead of a red failure.
+
+### Fixed
+- Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
+  the update reports the build's steps the same way the install does.
+- An operation that is cut short (an early exit, a cancelled task) no longer stays listed as running: it is shown as
+  failed, "interrupted".
 
 ## [0.2.112] - 2026-12-22
 
