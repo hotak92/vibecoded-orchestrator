@@ -3313,6 +3313,9 @@ pub(crate) async fn run_schema_migration_check(folder: &Path, project_id: &str) 
     warnings
 }
 
+/// How every [`BundleUpdateStep::line1`] begins.
+const BUNDLE_STEP_PREFIX: &str = "Update bundle: ";
+
 /// The steps of ONE project's bundle update, in the order
 /// [`update_project_v2`] runs them — line 1 of its progress (activity
 /// registry; the project's Settings tab shows it under "Update bundle").
@@ -3337,6 +3340,13 @@ impl BundleUpdateStep {
         Self::Modules,
     ];
 
+    /// The step without its "Update bundle: " prefix ("copying files"): what
+    /// Update all shows after the project's name. Pure.
+    pub(crate) fn what(self) -> &'static str {
+        let line1 = self.line1();
+        line1.strip_prefix(BUNDLE_STEP_PREFIX).unwrap_or(line1)
+    }
+
     /// Pure.
     pub(crate) fn line1(self) -> &'static str {
         match self {
@@ -3357,12 +3367,15 @@ pub(crate) fn bundle_update_activity_id(project_id: &str) -> String {
     format!("update_bundle:{project_id}")
 }
 
-/// Report that `project_id`'s bundle update reached `step`.
+/// Report that `project_id`'s bundle update reached `step`: on the project's
+/// own activity, and on the Update all activity's second line when that run
+/// is the one updating this project (a no-op otherwise).
 fn report_bundle_step(project_id: &str, step: BundleUpdateStep) {
     vct_launcher_core::activity::progress(
         &bundle_update_activity_id(project_id),
         vct_launcher_core::activity::Progress::step(step.line1()),
     );
+    vct_launcher_core::activity::update_all::global().step(project_id, step.what());
 }
 
 /// PR 5 (2026-05-01): re-run the bundle install in update mode against an
@@ -3937,6 +3950,24 @@ pub async fn update_all_projects(
     // >u32::MAX case rather than wrapping.
     let total: u32 = projects.len().min(u32::MAX as usize) as u32;
 
+    // The run as ONE activity (tray, activity panel, the modal's overall
+    // block): "Updating projects - k / N" with a real bar, and the project
+    // and step in progress. `None` for an empty run. Dropped on any early
+    // exit, which ends the activity as interrupted; the normal exit ends it
+    // from what the projects did (`finish` below).
+    use vct_launcher_core::activity::update_all::{self as update_all_activity, ProjectResult};
+    let run_activity = update_all_activity::global().begin(u64::from(total));
+    let run_started = |row_id: &str, row_name: &str| {
+        if let Some(run) = &run_activity {
+            run.project_started(row_id, row_name);
+        }
+    };
+    let run_finished = |row_name: &str, result: ProjectResult| {
+        if let Some(run) = &run_activity {
+            run.project_finished(row_name, result);
+        }
+    };
+
     // v0.2.101 (12b): resolve the orchestrator root once for the root-skip
     // gate. `None` (standalone binary, no clone discoverable) disables the
     // gate — every row updates, as before.
@@ -3952,6 +3983,7 @@ pub async fn update_all_projects(
                 UPDATE_ALL_PROGRESS_EVENT,
                 build_progress_finished(&row.id, &row.name, index, total, "skipped", 0),
             );
+            run_finished(&row.name, ProjectResult::NotReached);
             entries.push(UpdateAllProjectEntry {
                 project_id: row.id.clone(),
                 project_name: row.name.clone(),
@@ -3990,6 +4022,7 @@ pub async fn update_all_projects(
                     UPDATE_ALL_PROGRESS_EVENT,
                     build_progress_finished(&row.id, &row.name, index, total, "skipped", 0),
                 );
+                run_finished(&row.name, ProjectResult::AlreadyCurrent);
                 entries.push(root_current_skip_entry(&row.id, &row.name));
                 total_skipped += 1;
                 continue;
@@ -4004,6 +4037,7 @@ pub async fn update_all_projects(
             UPDATE_ALL_PROGRESS_EVENT,
             build_progress_started(&row.id, &row.name, index, total),
         );
+        run_started(&row.id, &row.name);
 
         // Use the same internal pipeline as `update_project_v2`. Going
         // through the public command would require Tauri State plumbing
@@ -4023,6 +4057,7 @@ pub async fn update_all_projects(
                         warnings_count,
                     ),
                 );
+                run_finished(&row.name, ProjectResult::Succeeded);
                 entries.push(UpdateAllProjectEntry {
                     project_id: row.id.clone(),
                     project_name: row.name.clone(),
@@ -4040,6 +4075,7 @@ pub async fn update_all_projects(
                     UPDATE_ALL_PROGRESS_EVENT,
                     build_progress_finished(&row.id, &row.name, index, total, "failed", 0),
                 );
+                run_finished(&row.name, ProjectResult::Failed);
                 entries.push(UpdateAllProjectEntry {
                     project_id: row.id.clone(),
                     project_name: row.name.clone(),
@@ -4068,6 +4104,9 @@ pub async fn update_all_projects(
         total_skipped,
         total
     );
+    if let Some(run) = run_activity {
+        run.finish();
+    }
     Ok(UpdateAllReport {
         updated: entries,
         total_succeeded,
@@ -7146,9 +7185,18 @@ mod tests {
 
         assert_eq!(
             *calls.lock().unwrap(),
-            ["recorded", "check started", "check finished", "spawn called", "spawned"]
+            [
+                "recorded",
+                "check started",
+                "check finished",
+                "spawn called",
+                "spawned"
+            ]
         );
-        assert_eq!(warnings, ["record warning", "check warning", "spawn warning"]);
+        assert_eq!(
+            warnings,
+            ["record warning", "check warning", "spawn warning"]
+        );
     }
 
     // ─── v0.2.71 Piece 5b: kg-sync spawn gate (skip-when-unchanged) ─────
@@ -12071,6 +12119,69 @@ SHARED_KG_OPT_OUT=false\n"
             assert!(!line.ends_with('…') && !line.ends_with('.'), "{line}");
         }
         assert_eq!(bundle_update_activity_id("p-1"), "update_bundle:p-1");
+    }
+
+    /// Update all shows a project's step after the project's name, so the
+    /// step is named without the "Update bundle: " every line 1 begins with.
+    #[test]
+    fn bundle_update_steps_have_a_short_name_for_update_all() {
+        for step in BundleUpdateStep::ALL {
+            let what = step.what();
+            assert!(
+                !what.is_empty() && !what.starts_with("Update bundle"),
+                "{what}"
+            );
+            assert_eq!(format!("Update bundle: {what}"), step.line1());
+        }
+        assert_eq!(BundleUpdateStep::Files.what(), "copying files");
+    }
+
+    /// Update all is reported as ONE activity by the command itself (the one
+    /// home for the Projects page button and the post-update pop-up): begun
+    /// after the single-flight guards (a refused second call must not touch
+    /// the running one's activity), told about every project boundary, and
+    /// finished on the command's normal exit. Each project step reaches it
+    /// through `report_bundle_step`.
+    #[test]
+    fn update_all_reports_the_run_as_one_activity() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/commands/projects_v2.rs");
+        let src = std::fs::read_to_string(&path).expect("read projects_v2.rs");
+        let start = src
+            .find("pub async fn update_all_projects(")
+            .expect("update_all_projects");
+        let end = start
+            + src[start..]
+                .find("\n}\n")
+                .expect("end of update_all_projects");
+        let body = &src[start..end];
+
+        let begin = body
+            .find("update_all_activity::global().begin(")
+            .expect("the run begins its activity");
+        for guard in ["begin_or_refuse(", "begin_update_all_exclusion()"] {
+            assert!(body.find(guard).expect(guard) < begin, "{guard} runs first");
+        }
+        assert_eq!(body.matches("run_started(&row.id, &row.name);").count(), 1);
+        for result in ["NotReached", "AlreadyCurrent", "Succeeded", "Failed"] {
+            let call = format!("run_finished(&row.name, ProjectResult::{result});");
+            assert_eq!(body.matches(&call).count(), 1, "{call}");
+        }
+        // One `started` and one terminal event per project, each paired with
+        // its report to the activity.
+        assert_eq!(
+            body.matches("build_progress_finished(").count(),
+            body.matches("run_finished(&row.name").count()
+        );
+        let finish = body.rfind("run.finish();").expect("the run is finished");
+        assert!(finish > body.rfind("run_finished(").unwrap());
+        assert!(body[finish..].contains("Ok(UpdateAllReport {"));
+
+        let step_start = src
+            .find("fn report_bundle_step(")
+            .expect("report_bundle_step");
+        let step_body = &src[step_start..step_start + src[step_start..].find("\n}\n").unwrap()];
+        assert!(step_body.contains("update_all::global().step(project_id, step.what())"));
     }
 
     /// The bundle update reports each step in the order it runs them, and

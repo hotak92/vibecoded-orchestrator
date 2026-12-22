@@ -34,6 +34,8 @@
     progressTotal as computeProgressTotal,
     progressIcon,
     updateAllModalDismissable,
+    overallProgress,
+    UPDATE_ALL_ACTIVITY_ID,
   } from './update-all-progress';
   import { onDestroy } from 'svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
@@ -124,10 +126,20 @@
   function codeGraphJob(projectId: string) {
     return $activity.running.find((a) => a.id === codeGraphActivityId(projectId));
   }
-  const currentProject = $derived(progress.current);
   // Total count carried by the events (falls back to the confirm-phase count
   // before the first event arrives).
   const progressTotal = $derived(computeProgressTotal(progress, projectCount));
+  // The run as a whole: "Updating projects - k / N" with a real bar, and the
+  // project and step in progress. The backend reports the run as ONE activity
+  // (the tray panel shows the same lines); until it is there the block is
+  // derived from this modal's own event rows.
+  const overall = $derived(
+    overallProgress(
+      progress,
+      projectCount,
+      $activity.running.find((a) => a.id === UPDATE_ALL_ACTIVITY_ID),
+    ),
+  );
 
   // Background-activity footer (v0.2.89 review MAJOR-2): kg-sync / codegraph
   // work is spawned fire-and-forget by the backend and mostly runs AFTER a
@@ -486,19 +498,18 @@
 
     {#if phase === 'running'}
       <div class="ua-running">
-        <div class="ua-spinner" aria-label="Loading"></div>
-        {#if currentProject}
-          <p class="ua-running-current">
-            Updating <strong>{currentProject.name}</strong>
-            ({currentProject.index}/{progressTotal})…
-          </p>
-        {:else if progressRows.length > 0}
-          <p class="ua-running-current">
-            Finishing up ({progressRows.length}/{progressTotal})…
-          </p>
-        {:else}
-          <p>Running bundle update for {progressTotal} project{progressTotal === 1 ? '' : 's'}…</p>
-        {/if}
+        <!-- The run as a whole: finished projects of chosen projects (a real
+             bar), and the project and step in progress. -->
+        <div class="ua-overall" data-testid="update-all-overall">
+          <ProgressLines
+            line1={overall.line1}
+            line2={overall.line2}
+            done={overall.done}
+            total={overall.total}
+            startedAtMs={overall.startedAtMs}
+            fallback={`Updating ${progressTotal} project${progressTotal === 1 ? '' : 's'}`}
+          />
+        </div>
         <p class="ua-hint">
           This may take several minutes. Each project runs in sequence; the list
           below fills in as each one completes.
@@ -743,13 +754,10 @@
     margin: 0;
     font-size: 13px;
   }
-  .ua-spinner {
-    width: 28px;
-    height: 28px;
-    border: 3px solid rgba(0, 191, 166, 0.2);
-    border-top-color: rgb(0, 191, 166);
-    border-radius: 50%;
-    animation: ua-spin 0.8s linear infinite;
+  /* The overall two-line block spans the dialog, so its bar is readable. */
+  .ua-overall {
+    align-self: stretch;
+    text-align: left;
   }
   @keyframes ua-spin {
     to { transform: rotate(360deg); }
@@ -925,13 +933,6 @@
   /* Live per-project checklist during phase==='running' (v0.2.73). */
   .ua-rows-live {
     margin-top: 12px;
-  }
-  .ua-running-current {
-    margin: 0;
-    font-size: 13px;
-  }
-  .ua-running-current strong {
-    color: rgb(0, 191, 166);
   }
   .ua-row-running .ua-row-icon {
     color: rgb(0, 191, 166);

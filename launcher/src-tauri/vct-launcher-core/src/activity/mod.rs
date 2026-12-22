@@ -29,6 +29,7 @@
 //! How to wire an operation: `launcher/docs/ACTIVITY.md`.
 
 pub mod tray_view;
+pub mod update_all;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;

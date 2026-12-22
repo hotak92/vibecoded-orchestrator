@@ -22,6 +22,7 @@ import type { KgSyncView } from '$lib/types/launcher';
 // reached the banner and not the Update-all modal. Importing is the fix; a
 // second copy here is what created the defect.
 import { kgSyncDoneCount, kgSyncPhaseKind } from './kg-sync-banner-logic';
+import type { Activity } from '$lib/activity/activity';
 
 /**
  * Mirror of the Rust `UpdateAllProgressEvent` payload. Field names are
@@ -151,6 +152,70 @@ export function progressTotal(
   fallbackCount: number,
 ): number {
   return state.rows.length > 0 ? state.rows[0].total : fallbackCount;
+}
+
+// ── The run as a whole ────────────────────────────────────────────────────
+
+/**
+ * The id of the activity the backend reports the whole Update all run under
+ * (tray, activity panel, this modal's overall block). MUST MATCH `ACTIVITY_ID`
+ * in `src-tauri/vct-launcher-core/src/activity/update_all.rs`.
+ */
+export const UPDATE_ALL_ACTIVITY_ID = 'update_all';
+
+/** What the overall block at the top of the modal gives `ProgressLines`. */
+export interface OverallProgress {
+  /** "Updating projects - 2 / 5". */
+  line1: string;
+  /** The project being updated and its step; null between two projects. */
+  line2: string | null;
+  /** Projects finished (updated, failed or skipped). */
+  done: number;
+  /** Projects chosen; null when unknown (no bar is drawn then). */
+  total: number | null;
+  startedAtMs: number | null;
+}
+
+/**
+ * The run's two lines and its bar: k finished projects of N chosen ones.
+ *
+ * `job` is the running `update_all` activity (`UPDATE_ALL_ACTIVITY_ID`) when
+ * the registry has it: the SAME lines the tray panel shows, so the two never
+ * disagree. Without it (the first moments of a run, a browser preview) the
+ * block is derived from the modal's own event rows, with the same wording.
+ */
+export function overallProgress(
+  state: ProgressState,
+  fallbackCount: number,
+  job?: Pick<Activity, 'line1' | 'line2' | 'done' | 'total' | 'started_at_ms'> | null,
+): OverallProgress {
+  if (job && job.line1 && typeof job.total === 'number' && job.total > 0) {
+    return {
+      line1: job.line1,
+      line2: job.line2,
+      done: job.done ?? 0,
+      total: job.total,
+      startedAtMs: job.started_at_ms,
+    };
+  }
+  const total = progressTotal(state, fallbackCount);
+  const done = Math.min(
+    state.rows.filter((r) => r.status !== 'running').length,
+    Math.max(total, 0),
+  );
+  const running = state.rows.find((r) => r.status === 'running');
+  const line2 = running
+    ? running.sub
+      ? `${running.project_name} - ${running.sub}`
+      : running.project_name
+    : null;
+  return {
+    line1: `Updating projects - ${done} / ${total}`,
+    line2,
+    done,
+    total: total > 0 ? total : null,
+    startedAtMs: job?.started_at_ms ?? null,
+  };
 }
 
 /** Checklist glyph for a row's status. Unicode so we don't pull an icon dep. */

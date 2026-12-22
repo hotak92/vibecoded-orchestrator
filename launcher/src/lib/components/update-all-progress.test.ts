@@ -31,6 +31,8 @@ import {
   progressTotal,
   progressIcon,
   updateAllModalDismissable,
+  overallProgress,
+  UPDATE_ALL_ACTIVITY_ID,
   type UpdateAllPhase,
 } from './update-all-progress';
 import { kgSyncPhaseKind } from './kg-sync-banner-logic';
@@ -577,6 +579,102 @@ describe('applySubProgress — fold a sub-label into the running row', () => {
       started('a', 'Alpha', 1, 3),
     );
     expect(s.rows[0].sub).toBeNull();
+  });
+});
+
+describe('overallProgress — the run as a whole', () => {
+  it('counts finished projects of chosen projects, from the event rows', () => {
+    const empty = overallProgress(emptyProgressState(), 5);
+    expect(empty).toEqual({
+      line1: 'Updating projects - 0 / 5',
+      line2: null,
+      done: 0,
+      total: 5,
+      startedAtMs: null,
+    });
+
+    let s = fold([started('a', 'Alpha', 1, 3)]);
+    expect(overallProgress(s, 9)).toMatchObject({
+      line1: 'Updating projects - 0 / 3',
+      line2: 'Alpha',
+      done: 0,
+      total: 3,
+    });
+
+    s = fold([
+      started('a', 'Alpha', 1, 3),
+      finished('a', 'Alpha', 1, 3, 'succeeded', 0),
+      started('b', 'Beta', 2, 3),
+    ]);
+    expect(overallProgress(s, 9)).toMatchObject({
+      line1: 'Updating projects - 1 / 3',
+      line2: 'Beta',
+      done: 1,
+      total: 3,
+    });
+  });
+
+  it('counts a failed and a skipped project as finished', () => {
+    const s = fold([
+      started('a', 'Alpha', 1, 3),
+      finished('a', 'Alpha', 1, 3, 'failed', 0),
+      finished('b', 'Beta', 2, 3, 'skipped', 0),
+      finished('c', 'Gamma', 3, 3, 'skipped', 0),
+    ]);
+    const o = overallProgress(s, 3);
+    expect(o.line1).toBe('Updating projects - 3 / 3');
+    expect(o.line2).toBeNull();
+    expect([o.done, o.total]).toEqual([3, 3]);
+  });
+
+  it('names the step in progress after the project', () => {
+    let s = fold([started('a', 'Alpha', 1, 2)]);
+    s = applySubProgress(s, 'a', 'syncing docs 3/9', 'kg_sync');
+    expect(overallProgress(s, 2).line2).toBe('Alpha - syncing docs 3/9');
+  });
+
+  it('shows the lines of the activity registry when the run is in it', () => {
+    const s = fold([started('a', 'Alpha', 1, 4)]);
+    const o = overallProgress(s, 4, {
+      line1: 'Updating projects - 2 / 4',
+      line2: 'Gamma - copying files',
+      done: 2,
+      total: 4,
+      started_at_ms: 1_000,
+    });
+    expect(o).toEqual({
+      line1: 'Updating projects - 2 / 4',
+      line2: 'Gamma - copying files',
+      done: 2,
+      total: 4,
+      startedAtMs: 1_000,
+    });
+  });
+
+  it('falls back to the rows while the activity has no report yet', () => {
+    const s = fold([started('a', 'Alpha', 1, 4)]);
+    const o = overallProgress(s, 4, {
+      line1: null,
+      line2: null,
+      done: null,
+      total: null,
+      started_at_ms: 2_000,
+    });
+    expect(o.line1).toBe('Updating projects - 0 / 4');
+    expect(o.startedAtMs).toBe(2_000);
+  });
+
+  it('never draws a bar without a real total', () => {
+    expect(overallProgress(emptyProgressState(), 0).total).toBeNull();
+  });
+
+  it('reads the activity under the id the backend reports', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const rust = readFileSync(
+      resolve(here, '../../../src-tauri/vct-launcher-core/src/activity/update_all.rs'),
+      'utf8',
+    );
+    expect(rust).toContain(`pub const ACTIVITY_ID: &str = "${UPDATE_ALL_ACTIVITY_ID}";`);
   });
 });
 
