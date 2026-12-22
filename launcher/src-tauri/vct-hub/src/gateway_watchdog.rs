@@ -174,7 +174,8 @@ const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Loopback addresses a NAME can add beside the literal ones: `localhost`
 /// resolves to the IPv6 and the IPv4 loopback. The tick bound above counts
-/// with this number.
+/// with this number, and only its test needs it as a value.
+#[cfg(test)]
 const MAX_LOOPBACK_TARGETS_OF_A_NAME: u32 = 2;
 
 /// `app_state` key holding the hub's last gateway verdict, as JSON.
