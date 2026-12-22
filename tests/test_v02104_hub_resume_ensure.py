@@ -43,6 +43,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.named_process import posix_copy, spawn_named
 from vco_lib import hub_ensure, launcher_ensure, project_init, settings_merge
 from vco_lib.parked_hooks import ParkedHook, ParkedHooksState
 
@@ -468,8 +469,7 @@ def test_a_resumed_session_in_a_project_starts_a_stopped_hub(tmp_path: Path) -> 
 
 
 @needs_bash
-@pytest.mark.skipif(
-    sys.platform == "darwin", reason="macOS kills a renamed copy of a signed platform binary")
+@posix_copy
 def test_a_resumed_session_leaves_a_running_hub_alone(tmp_path: Path) -> None:
     marker = tmp_path / "hub-started"
     orch = tmp_path / "orch"
@@ -479,12 +479,7 @@ def test_a_resumed_session_leaves_a_running_hub_alone(tmp_path: Path) -> None:
     env = _hook_env(tmp_path, project, orch)
     # "The hub is running" = the lockfile names a live process whose
     # executable is vct-hub; any other live pid is a reused number.
-    sleep = shutil.which("sleep")
-    assert sleep
-    hub_exe = tmp_path / "vct-hub"
-    shutil.copy(os.path.realpath(sleep), hub_exe)
-    hub_exe.chmod(0o755)
-    hub = subprocess.Popen(["sleep", "120"], executable=str(hub_exe))
+    hub = spawn_named(tmp_path, "vct-hub")
     try:
         (tmp_path / "state" / "hub.pid").write_text(f"{hub.pid}\n", encoding="utf-8")
         res = _run_hook(hook, env, "resume")

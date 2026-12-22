@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -17,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import install
+from tests.common.named_process import posix_copy, spawn_named
 from vco_lib import hub_process
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -35,19 +35,7 @@ def spawn(tmp_path):
     children: list = []
 
     def start(name: str) -> subprocess.Popen:
-        if sys.platform == "win32":
-            exe = tmp_path / f"{name}.exe"
-            shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE", exe)
-            argv = [str(exe), "-n", "120", "127.0.0.1"]
-            child = subprocess.Popen(argv, stdout=subprocess.DEVNULL)
-        else:
-            exe = tmp_path / name
-            source = shutil.which("sleep")
-            assert source
-            shutil.copy(os.path.realpath(source), exe)
-            exe.chmod(0o755)
-            # argv0 stays "sleep": a multi-call binary picks its applet by it.
-            child = subprocess.Popen(["sleep", "120"], executable=str(exe))
+        child = spawn_named(tmp_path, name)
         children.append(child)
         deadline = time.monotonic() + 10
         while hub_process._read_exe(child.pid) is None and time.monotonic() < deadline:
@@ -65,9 +53,6 @@ def _alive(child):
     """Reaps, so an exited child does not read as alive."""
     return lambda _pid: child.poll() is None
 
-
-posix_copy = pytest.mark.skipif(
-    sys.platform == "darwin", reason="macOS kills a renamed copy of a signed platform binary")
 
 
 @posix_copy
