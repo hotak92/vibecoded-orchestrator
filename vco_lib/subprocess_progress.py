@@ -19,17 +19,24 @@ Three pieces, each usable alone:
   one per ``min_interval``, plus a repeat of the last line every
   ``heartbeat`` seconds while the child prints nothing (one long download is
   one line followed by minutes of silence).
-* :class:`ByteTicker` — the same for a download with a known size:
-  ``Downloading <name> 393.2 MB / 609.5 MB``.
+* :class:`ByteTicker` — the same for a download: bytes done and the real
+  total, as numbers the launcher formats (``393.2 MB / 609.5 MB``) and
+  draws as a bar.
 
-THE EVENTS. ``[VCO-EVENT] <token> start <text>`` where ``<token>`` is an
-UN-NUMBERED step token (``pip-install``, ``model-download``). The grammar and
-the env gate are ``vco_lib.progress_event``'s; the consumer
-(``launcher/src-tauri/vct-launcher-core/src/install_lines.rs``) shows an
-un-numbered event as LINE 2 under the current numbered step and leaves the
-step's name and the percentage alone. The phase is ``start`` because the
-launcher forwards only ``start`` / ``ok`` to its progress display. Every
-stdout line also counts as activity for the launcher's stall notice
+THE EVENTS. The grammar and the env gate are ``vco_lib.progress_event``'s;
+the consumer is ``launcher/src-tauri/vct-launcher-core/src/install_lines.rs``.
+
+* ``[VCO-EVENT] <token> start <text>`` — an output line. ``<token>`` is an
+  UN-NUMBERED step token (``pip-install``): the launcher shows such an event
+  as LINE 2 under the current numbered step and leaves the step's name and
+  the percentage alone. The phase is ``start`` because the launcher forwards
+  only ``start`` / ``ok`` text to its progress display.
+* ``[VCO-EVENT] model-download bytes <done> <total> <name>`` — a download's
+  position (``<total>`` is ``0`` when unknown). Numbers, not a sentence: the
+  byte rendering has ONE home, in Rust (``units::human_bytes``), so nothing
+  here formats megabytes.
+
+Every stdout line also counts as activity for the launcher's stall notice
 (``update_pipeline.rs``: "ANY stdout line is heartbeat").
 
 These events go to stdout ONLY, never to ``install.jsonl``: one line every
@@ -53,7 +60,6 @@ from vco_lib import progress_event
 __all__ = [
     "ByteTicker",
     "LiveLineTicker",
-    "bytes_label",
     "communicate_live",
     "communicate_streaming",
     "kill_and_reap",
@@ -104,27 +110,6 @@ def short_line(raw: str) -> Optional[str]:
         return text
     cut = encoded[: MAX_DETAIL_BYTES - 3].decode("utf-8", errors="ignore").rstrip()
     return cut + "…"
-
-
-def bytes_label(done: int, total: int) -> str:
-    """``393.2 MB / 609.5 MB`` (binary multiples, one decimal).
-
-    MUST MATCH ``vct_launcher_core::units::human_bytes`` (the launcher's one
-    byte-size rendering), so a download reads the same whether the launcher
-    formats the bytes or shows this text.
-    """
-    return f"{_human_bytes(done)} / {_human_bytes(total)}"
-
-
-def _human_bytes(n: int) -> str:
-    kb, mb, gb = 1024, 1024 ** 2, 1024 ** 3
-    if n >= gb:
-        return f"{n / gb:.1f} GB"
-    if n >= mb:
-        return f"{n / mb:.1f} MB"
-    if n >= kb:
-        return f"{n / kb:.1f} KB"
-    return f"{n} B"
 
 
 class LiveLineTicker:
@@ -189,41 +174,47 @@ class LiveLineTicker:
             pass
 
 
+#: MUST MATCH ``DOWNLOAD_STEP`` / ``BYTES_PHASE`` in
+#: ``launcher/src-tauri/vct-launcher-core/src/install_lines.rs``.
+DOWNLOAD_STEP = "model-download"
+BYTES_PHASE = "bytes"
+
+
 class ByteTicker:
-    """Throttled ``Downloading <name> <done> / <total>`` events.
+    """Throttled byte reports of one download:
+    ``[VCO-EVENT] model-download bytes <done> <total> <name>``.
 
     ``update(done, total)`` from the download loop, as often as it likes:
     the first call and the completing one are always emitted, the others at
     most once per ``min_interval`` seconds. With no real total (``None`` or
-    ``0``) only the bytes done are shown — a total is never invented.
+    ``0``) the report carries ``0`` and the launcher shows the bytes done
+    with no bar — a total is never invented. MUST MATCH
+    ``DownloadBytes::parse`` (``install_lines.rs``).
     """
 
     def __init__(
         self,
         name: str,
         *,
-        token: str = "model-download",
         min_interval: float = 2.0,
         emit: Callable[[str, str, str], None] = progress_event.emit,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._name = name
-        self._token = step_token(token)
+        # The name is the report's last field and may contain spaces, never
+        # a line break (the consumer is line-oriented).
+        self._name = " ".join((name or "").split()) or "file"
         self._min_interval = min_interval
         self._emit = emit
         self._clock = clock
         self._last_emit: Optional[float] = None
         self._completed = False
 
-    def text(self, done: int, total: Optional[int]) -> str:
-        if total and total > 0:
-            return f"Downloading {self._name} {bytes_label(min(done, total), total)}"
-        return f"Downloading {self._name} {_human_bytes(done)}"
-
     def update(self, done: int, total: Optional[int]) -> None:
         try:
             now = self._clock()
-            complete = bool(total) and done >= (total or 0)
+            real_total = int(total) if total and total > 0 else 0
+            done = max(int(done), 0)
+            complete = real_total > 0 and done >= real_total
             if complete and self._completed:
                 return
             due = (
@@ -235,7 +226,7 @@ class ByteTicker:
                 return
             self._last_emit = now
             self._completed = complete
-            self._emit(self._token, LIVE_PHASE, self.text(done, total))
+            self._emit(DOWNLOAD_STEP, BYTES_PHASE, f"{done} {real_total} {self._name}")
         except Exception:  # noqa: BLE001
             pass
 

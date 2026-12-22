@@ -347,6 +347,13 @@ export interface ModelEnsureEvent {
   outcome: ModelEnsureOutcome;
 }
 
+/** The activity-registry id of a running model ensure: its two progress
+ *  lines and, during a download, the bytes with a real total.
+ *  MUST MATCH `model_ensure_activity_id` in `src-tauri/src/commands/dual_flags.rs`. */
+export function modelEnsureActivityId(scope: DualScope, projectId: string | undefined): string {
+  return `model_ensure:${scope === 'global' ? 'global' : (projectId ?? '')}`;
+}
+
 /** The line shown while the ensure runs (after a write that started it). */
 export const MODEL_ENSURE_RUNNING_TEXT =
   'Checking that the embedding models this needs are installed (in the background)…';

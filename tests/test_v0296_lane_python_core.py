@@ -760,8 +760,11 @@ class FolderToProjectIdHasOneHome(unittest.TestCase):
 class VcoEventLineGrammarParity(unittest.TestCase):
     """`[VCO-EVENT] <step> <phase> <detail>` — Python producer ↔ Rust consumer."""
 
-    RUST = (REPO_ROOT / "launcher" / "src-tauri" / "src" / "commands"
-            / "update_pipeline.rs")
+    # The grammar's one Rust home since the two-line progress display: the
+    # update reader (`commands/update_pipeline.rs`) and the model-download
+    # reader (`commands/dual_flags.rs`) both call `parse_event_line` there.
+    RUST = (REPO_ROOT / "launcher" / "src-tauri" / "vct-launcher-core" / "src"
+            / "install_lines.rs")
 
     def setUp(self):
         self.src = self.RUST.read_text(encoding="utf-8")

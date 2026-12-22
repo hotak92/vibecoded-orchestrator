@@ -1966,32 +1966,25 @@ pub(crate) async fn run_install_py_update(
                             .note_progress();
                     }
                     let Some(window) = stream_to else { continue };
-                    // MUST MATCH `vco_lib/progress_event.py` — `EVENT_PREFIX`
-                    // (this literal, trailing space included) and
-                    // `EVENT_FIELD_COUNT` (the `splitn` below). That module is
-                    // the ONE Python home for the grammar; both producers
-                    // (`install.py::_log_install_event`,
-                    // `templates/scripts/sync_knowledge_graph.py::_emit_sync_event`)
-                    // and the relay filter
-                    // (`vco_lib/child_process.py::_EVENT_LINE_RE`) build their
-                    // lines from it. Parity is enforced by
-                    // `tests/test_v0296_lane_python_core.py::VcoEventLineGrammarParity`,
-                    // which reads THIS file and compares — not a marker scan.
-                    // Change either side alone and every progress tick stops
-                    // reaching the modal, which looks identical to a stalled
-                    // update.
-                    let Some(rest) = line.strip_prefix("[VCO-EVENT] ") else {
+                    // The grammar's one Rust home (and its "must match the
+                    // Python producer" contract) is
+                    // `install_lines::parse_event_line`.
+                    let Some(event) = vct_launcher_core::install_lines::parse_event_line(&line)
+                    else {
                         continue;
                     };
-                    // Format: `<step> <phase> <detail...>`. Only `start` / `ok`
-                    // become progress messages — warn/error/skip stay silent
-                    // here; they are already in the JSONL log + the failure
-                    // path's stderr.
-                    let mut parts = rest.splitn(3, ' ');
-                    let step = parts.next().unwrap_or("");
-                    let phase = parts.next().unwrap_or("");
-                    let detail = parts.next().unwrap_or("");
-                    if phase != "start" && phase != "ok" {
+                    // A download's byte report (`model-download bytes …`)
+                    // is numbers: formatted here, shown as line 2.
+                    let bytes = vct_launcher_core::install_lines::DownloadBytes::parse(&event);
+                    let (step, phase) = (event.step, event.phase);
+                    let detail: std::borrow::Cow<'_, str> = match &bytes {
+                        Some(b) => b.line().into(),
+                        None => event.detail.into(),
+                    };
+                    // Otherwise only `start` / `ok` become progress
+                    // messages — warn/error/skip stay silent here; they are
+                    // already in the JSONL log + the failure path's stderr.
+                    if bytes.is_none() && phase != "start" && phase != "ok" {
                         continue;
                     }
                     // v0.2.106: the bar follows install.py's own step
@@ -2008,7 +2001,7 @@ pub(crate) async fn run_install_py_update(
                     // download): shown without colour codes or redraw
                     // frames, bounded.
                     let shown =
-                        vct_launcher_core::line_stream::display_line(detail).unwrap_or_default();
+                        vct_launcher_core::line_stream::display_line(&detail).unwrap_or_default();
                     let report = install_lines
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())

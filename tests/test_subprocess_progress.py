@@ -80,22 +80,6 @@ def test_short_line_stays_under_the_consumers_detail_limit():
         assert len(shown.encode("utf-8")) <= sp.MAX_DETAIL_BYTES < limit
 
 
-def test_bytes_label_matches_the_launchers_byte_rendering():
-    """Parity with ``vct_launcher_core::units::human_bytes``, through the
-    case the Rust side pins (``line_stream.rs``): same bytes, same text."""
-    rust = (CORE_SRC / "line_stream.rs").read_text(encoding="utf-8")
-    m = re.search(
-        r"ByteProgress::new\(([\d_]+), ([\d_]+)\)\.unwrap\(\);\s*"
-        r'assert_eq!\(p\.label\(\), "([^"]+)"\);',
-        rust,
-    )
-    assert m, "the Rust byte-label case moved; update this parity test"
-    done, total, expected = int(m.group(1).replace("_", "")), int(m.group(2).replace("_", "")), m.group(3)
-    assert sp.bytes_label(done, total) == expected
-    assert sp.bytes_label(0, 2048) == "0 B / 2.0 KB"
-    assert sp.bytes_label(5 * 1024 ** 3, 5 * 1024 ** 3) == "5.0 GB / 5.0 GB"
-
-
 # ── LiveLineTicker ───────────────────────────────────────────────────────
 
 
@@ -172,48 +156,66 @@ def test_ticker_never_raises_when_the_emitter_fails():
 # ── ByteTicker ───────────────────────────────────────────────────────────
 
 
-def _bytes(clock, **kw):
+def _bytes(clock, name="qwen3-embedding:0.6b", **kw):
     events: list[tuple[str, str, str]] = []
-    ticker = sp.ByteTicker(
-        "qwen3-embedding", emit=lambda s, p, d: events.append((s, p, d)), clock=clock, **kw,
-    )
+    ticker = sp.ByteTicker(name, emit=lambda s, p, d: events.append((s, p, d)), clock=clock, **kw)
     return ticker, events
 
 
 def test_byte_ticker_reports_first_throttled_and_final():
     clock = FakeClock()
     ticker, events = _bytes(clock, min_interval=2.0)
-    mb = 1024 ** 2
-    ticker.update(0, 600 * mb)
+    ticker.update(0, 600)
     clock.now += 0.5
-    ticker.update(100 * mb, 600 * mb)       # throttled
+    ticker.update(100, 600)       # throttled
     clock.now += 2.0
-    ticker.update(300 * mb, 600 * mb)       # due
+    ticker.update(300, 600)       # due
     clock.now += 0.1
-    ticker.update(600 * mb, 600 * mb)       # complete: always
-    ticker.update(600 * mb, 600 * mb)       # complete again: once is enough
+    ticker.update(600, 600)       # complete: always
+    ticker.update(600, 600)       # complete again: once is enough
     assert events == [
-        ("model-download", "start", "Downloading qwen3-embedding 0 B / 600.0 MB"),
-        ("model-download", "start", "Downloading qwen3-embedding 300.0 MB / 600.0 MB"),
-        ("model-download", "start", "Downloading qwen3-embedding 600.0 MB / 600.0 MB"),
+        ("model-download", "bytes", "0 600 qwen3-embedding:0.6b"),
+        ("model-download", "bytes", "300 600 qwen3-embedding:0.6b"),
+        ("model-download", "bytes", "600 600 qwen3-embedding:0.6b"),
     ]
 
 
 def test_byte_ticker_never_invents_a_total():
     clock = FakeClock()
     ticker, events = _bytes(clock)
-    ticker.update(5 * 1024 ** 2, None)
+    ticker.update(5, None)
     clock.now += 5
-    ticker.update(9 * 1024 ** 2, 0)
+    ticker.update(9, 0)
     assert [d for _, _, d in events] == [
-        "Downloading qwen3-embedding 5.0 MB",
-        "Downloading qwen3-embedding 9.0 MB",
+        "5 0 qwen3-embedding:0.6b",
+        "9 0 qwen3-embedding:0.6b",
     ]
 
 
-def test_byte_ticker_never_shows_more_than_the_total():
-    ticker, _ = _bytes(FakeClock())
-    assert ticker.text(700, 600).endswith("600 B / 600 B")
+def test_byte_ticker_name_cannot_break_the_line():
+    ticker, events = _bytes(FakeClock(), name="my\nmodel  v2")
+    ticker.update(1, 2)
+    assert events == [("model-download", "bytes", "1 2 my model v2")]
+
+
+def test_byte_reports_match_the_rust_parser():
+    """Parity with ``DownloadBytes::parse`` (``install_lines.rs``): the same
+    step token, the same phase, and ``<done> <total> <name>`` in that order
+    with the name last (it may contain spaces)."""
+    rust = (CORE_SRC / "install_lines.rs").read_text(encoding="utf-8")
+    assert re.search(r'pub const DOWNLOAD_STEP: &str = "([^"]+)";', rust).group(1) == sp.DOWNLOAD_STEP
+    assert re.search(r'pub const BYTES_PHASE: &str = "([^"]+)";', rust).group(1) == sp.BYTES_PHASE
+    parse = rust[rust.index("pub fn parse(event: &EventLine<'_>)"):]
+    parse = parse[:parse.index("\n    }\n")]
+    assert "event.detail.splitn(3, ' ')" in parse
+    assert parse.index("let done =") < parse.index("let total =") < parse.index("let name =")
+    # …and the case the Rust tests pin parses to the same fields here.
+    m = re.search(r'"\[VCO-EVENT\] model-download bytes (\d+) (\d+) ([^"]+)"', rust)
+    assert m, "the Rust byte-report case moved; update this parity test"
+    events: list[tuple[str, str, str]] = []
+    sp.ByteTicker(m.group(3), emit=lambda s, p, d: events.append((s, p, d))).update(
+        int(m.group(1)), int(m.group(2)))
+    assert progress_event.format_event(*events[0]).rstrip("\n") == m.group(0).strip('"')
 
 
 # ── communicate_streaming ────────────────────────────────────────────────
@@ -298,6 +300,7 @@ def test_live_events_pass_the_rust_readers_phase_filter(monkeypatch, capsys):
     forwarded = set(re.findall(r'phase != "(\w+)"', src))
     assert forwarded == {"start", "ok"}, "the Rust phase filter moved; re-check LIVE_PHASE"
     assert sp.LIVE_PHASE in forwarded
+    assert sp.BYTES_PHASE not in forwarded, "a byte report is numbers, never shown as text"
 
     monkeypatch.setenv(progress_event.STREAM_ENV, "1")
     sp.LiveLineTicker("pip-install").feed("Downloading torch-2.11.0-cp312-win_amd64.whl (2.4 GB)\n")
@@ -323,7 +326,7 @@ def test_the_stall_notice_counts_any_stdout_line_as_activity():
     src = UPDATE_PIPELINE.read_text(encoding="utf-8")
     loop = src[src.index("let read_stdout = async {"):]
     note = loop.index(".note_progress()")
-    first_filter = loop.index('line.strip_prefix("[VCO-EVENT] ")')
+    first_filter = loop.index("parse_event_line(&line)")
     assert note < first_filter, (
         "note_progress() must run for every stdout line, before the "
         "[VCO-EVENT] filter — otherwise a pip line would not reset the stall clock"

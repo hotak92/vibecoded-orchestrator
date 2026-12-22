@@ -20,6 +20,110 @@
 //! Pure: no clock, no I/O. The launcher's reader
 //! (`commands/update_pipeline.rs`) owns the percentage and the emit.
 
+/// One `[VCO-EVENT] <step> <phase> <detail>` line, split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventLine<'a> {
+    pub step: &'a str,
+    pub phase: &'a str,
+    /// Free text; keeps its own spaces. Empty when the line has none.
+    pub detail: &'a str,
+}
+
+/// Split one stdout line of install.py (or of a `vco_lib` CLI run with
+/// `VCO_PROGRESS_STREAM=1`) into its event; `None` for any other line.
+///
+/// MUST MATCH `vco_lib/progress_event.py` — `EVENT_PREFIX` (the literal
+/// below, trailing space included) and `EVENT_FIELD_COUNT` (the `splitn`
+/// below). That module is the ONE Python home for the grammar; every
+/// producer (`install.py::_log_install_event`,
+/// `templates/scripts/sync_knowledge_graph.py::_emit_sync_event`,
+/// `vco_lib/subprocess_progress.py`) and the relay filter
+/// (`vco_lib/child_process.py::_EVENT_LINE_RE`) build their lines from it.
+/// Parity is enforced by
+/// `tests/test_v0296_lane_python_core.py::VcoEventLineGrammarParity`, which
+/// reads THIS file and compares — not a marker scan. Change either side
+/// alone and every progress tick stops reaching the GUI, which looks
+/// identical to a stalled update. Pure.
+pub fn parse_event_line(line: &str) -> Option<EventLine<'_>> {
+    let rest = line.strip_prefix("[VCO-EVENT] ")?;
+    let mut parts = rest.splitn(3, ' ');
+    Some(EventLine {
+        step: parts.next().unwrap_or(""),
+        phase: parts.next().unwrap_or(""),
+        detail: parts.next().unwrap_or(""),
+    })
+}
+
+/// The step token of a download's byte report
+/// (`vco_lib/subprocess_progress.py::ByteTicker`).
+pub const DOWNLOAD_STEP: &str = "model-download";
+/// Its phase. Not `start` / `ok`: the detail is numbers for the launcher to
+/// format, not a sentence, so a reader that only forwards `start` / `ok`
+/// text (an older launcher) ignores it instead of showing raw digits.
+pub const BYTES_PHASE: &str = "bytes";
+
+/// A download's position: `[VCO-EVENT] model-download bytes <done> <total>
+/// <name>`, `<total>` being `0` when the size is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadBytes {
+    pub name: String,
+    pub done: u64,
+    /// The REAL total, when the producer knows it.
+    pub total: Option<u64>,
+}
+
+impl DownloadBytes {
+    /// Parse a byte report; `None` for any other event or a malformed one.
+    /// MUST MATCH `ByteTicker.update` in `vco_lib/subprocess_progress.py`
+    /// (parity: `tests/test_subprocess_progress.py`). Pure.
+    pub fn parse(event: &EventLine<'_>) -> Option<Self> {
+        if event.step != DOWNLOAD_STEP || event.phase != BYTES_PHASE {
+            return None;
+        }
+        let mut parts = event.detail.splitn(3, ' ');
+        let done = parts.next()?.parse::<u64>().ok()?;
+        let total = parts.next()?.parse::<u64>().ok()?;
+        let name = parts.next().unwrap_or("").trim();
+        if name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: name.to_string(),
+            done,
+            total: (total > 0).then_some(total),
+        })
+    }
+
+    /// The pair a progress bar draws; `None` without a real total.
+    pub fn progress(&self) -> Option<crate::line_stream::ByteProgress> {
+        crate::line_stream::ByteProgress::new(self.done, self.total?)
+    }
+
+    /// The same report for the activity registry: the step is the download
+    /// (`Downloading <name>`), line 2 the bytes, and the bar is drawn only
+    /// from a real total.
+    pub fn activity_progress(&self) -> crate::activity::Progress {
+        let step = crate::activity::Progress::step(format!("Downloading {}", self.name));
+        match self.progress() {
+            Some(p) => step.detail(p.label()).of(p.done, p.total),
+            None => step.detail(crate::units::human_bytes(self.done)),
+        }
+    }
+
+    /// `Downloading qwen3-embedding 393.2 MB / 609.5 MB`, or only the bytes
+    /// done when there is no total (one is never invented).
+    pub fn line(&self) -> String {
+        match self.progress() {
+            Some(p) => format!("Downloading {} {}", self.name, p.label()),
+            None => format!(
+                "Downloading {} {}",
+                self.name,
+                crate::units::human_bytes(self.done)
+            ),
+        }
+    }
+}
+
 /// A parsed numbered step tag: `7c/10` is step 7, sub-step `c`, of 10.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepTag {
@@ -163,6 +267,84 @@ impl InstallLines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_lines_split_into_step_phase_and_a_detail_that_keeps_its_spaces() {
+        let event =
+            parse_event_line("[VCO-EVENT] 7c/10 ok syncing knowledge: 42/100 nodes").unwrap();
+        assert_eq!(
+            (event.step, event.phase, event.detail),
+            ("7c/10", "ok", "syncing knowledge: 42/100 nodes")
+        );
+        let bare = parse_event_line("[VCO-EVENT] session ok").unwrap();
+        assert_eq!((bare.step, bare.phase, bare.detail), ("session", "ok", ""));
+        assert_eq!(parse_event_line("Collecting torch"), None);
+        assert_eq!(parse_event_line("[VCO-EVENT]no-space"), None);
+    }
+
+    #[test]
+    fn a_byte_report_parses_into_a_line_and_a_bar_with_a_real_total() {
+        let event = parse_event_line(
+            "[VCO-EVENT] model-download bytes 412300000 639150592 qwen3-embedding:0.6b",
+        )
+        .unwrap();
+        let bytes = DownloadBytes::parse(&event).unwrap();
+        assert_eq!(bytes.name, "qwen3-embedding:0.6b");
+        assert_eq!(
+            bytes.line(),
+            "Downloading qwen3-embedding:0.6b 393.2 MB / 609.5 MB"
+        );
+        let bar = bytes.progress().unwrap();
+        assert_eq!((bar.done, bar.total), (412_300_000, 639_150_592));
+    }
+
+    #[test]
+    fn a_byte_report_without_a_total_shows_bytes_done_and_no_bar() {
+        let event =
+            parse_event_line("[VCO-EVENT] model-download bytes 5242880 0 some model").unwrap();
+        let bytes = DownloadBytes::parse(&event).unwrap();
+        assert_eq!(bytes.total, None);
+        assert_eq!(bytes.progress(), None);
+        assert_eq!(bytes.line(), "Downloading some model 5.0 MB");
+    }
+
+    #[test]
+    fn a_byte_report_gives_the_activity_a_bar_only_with_a_real_total() {
+        let with_total = DownloadBytes {
+            name: "qwen3".into(),
+            done: 412_300_000,
+            total: Some(639_150_592),
+        }
+        .activity_progress();
+        assert_eq!(with_total.line1.as_deref(), Some("Downloading qwen3"));
+        assert_eq!(with_total.line2.as_deref(), Some("393.2 MB / 609.5 MB"));
+        assert_eq!(
+            (with_total.done, with_total.total),
+            (Some(412_300_000), Some(639_150_592))
+        );
+        let without = DownloadBytes {
+            name: "qwen3".into(),
+            done: 5_242_880,
+            total: None,
+        }
+        .activity_progress();
+        assert_eq!(without.line2.as_deref(), Some("5.0 MB"));
+        assert_eq!((without.done, without.total), (None, None));
+    }
+
+    #[test]
+    fn only_a_well_formed_byte_report_is_one() {
+        for line in [
+            "[VCO-EVENT] model-download start Downloading x",
+            "[VCO-EVENT] kg-sync bytes 1 2 x",
+            "[VCO-EVENT] model-download bytes 1 2",
+            "[VCO-EVENT] model-download bytes one 2 x",
+            "[VCO-EVENT] model-download bytes 1 -2 x",
+        ] {
+            let event = parse_event_line(line).unwrap();
+            assert_eq!(DownloadBytes::parse(&event), None, "{line}");
+        }
+    }
 
     #[test]
     fn step_tags_parse_numbered_steps_only() {

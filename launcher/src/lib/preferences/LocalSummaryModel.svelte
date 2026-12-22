@@ -5,7 +5,13 @@
   // `$lib/api/local_summary_model` (vitest-pinned); this is markup over it.
   import { onMount } from 'svelte';
   import { invoke, listen } from '$lib/tauri';
-  import { MODEL_ENSURE_EVENT, type ModelEnsureEvent } from '$lib/dual-flags';
+  import {
+    MODEL_ENSURE_EVENT,
+    modelEnsureActivityId,
+    type ModelEnsureEvent,
+  } from '$lib/dual-flags';
+  import { activity } from '$lib/stores/activity';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
   import {
     canDownload,
     canRemove,
@@ -68,6 +74,13 @@
     }
     busy = false;
   }
+
+  // "Download now" runs the host-wide model ensure; while it runs, its
+  // activity carries the model being downloaded and the bytes of its real
+  // size (a bar), instead of one sentence for the whole download.
+  const downloadJob = $derived(
+    $activity.running.find((a) => a.id === modelEnsureActivityId('global', undefined)),
+  );
 
   async function download() {
     busy = true;
@@ -141,7 +154,18 @@
       <p class="lsm-warn">{envOverrideNote(st)}</p>
     {/if}
   {/if}
-  {#if note}
+  {#if downloading && downloadJob}
+    <div class="lsm-progress" data-testid="local-summary-model-progress">
+      <ProgressLines
+        line1={downloadJob.line1}
+        line2={downloadJob.line2}
+        done={downloadJob.done}
+        total={downloadJob.total}
+        startedAtMs={downloadJob.started_at_ms}
+        fallback={downloadJob.title}
+      />
+    </div>
+  {:else if note}
     <p class="lsm-hint lsm-ok">{note}</p>
   {/if}
   {#if error}
@@ -158,6 +182,7 @@
     border: 1px solid rgba(255,255,255,0.06);
   }
   .lsm-text { display: flex; flex-direction: column; gap: 3px; }
+  .lsm-progress { margin: 8px 2px 0; }
   .lsm-text strong { font-size: 12px; color: #ccc; font-weight: 500; }
   .lsm-hint { font-size: 11px; color: #888; max-width: 480px; line-height: 1.5; }
   .lsm-line { margin: 8px 0 0; max-width: none; }
