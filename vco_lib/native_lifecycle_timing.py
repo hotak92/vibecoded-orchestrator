@@ -45,8 +45,8 @@ NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 327.5
 HUB_STOP_TIMEOUT_S: float = 356.5
 
 #: Python mirror of Rust ``native_lifecycle_timing::SHUTDOWN_REQUEST_MS``
-#: (3_000 ms — the connect and the answer of the shutdown request, each at
-#: the health-probe bound). MUST MATCH that constant.
+#: (3_000 ms — the bound of EACH step of the shutdown request: connect, write,
+#: read; counted once in the stop's budget). MUST MATCH that constant.
 SHUTDOWN_REQUEST_S: float = 3.0
 
 #: Python mirror of Rust ``native_lifecycle_timing::HUB_STOP_CLI_BOUND_MS``

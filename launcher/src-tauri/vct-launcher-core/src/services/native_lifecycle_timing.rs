@@ -182,17 +182,21 @@ pub const ACTION_CLIENT_TIMEOUT: Duration = Duration::from_millis(ACTION_CLIENT_
 /// bounded but never shorter than that legitimate sequence. The wait is the
 /// same on every OS: the hub runs that sequence for SIGTERM (Unix) and for
 /// the shutdown request (Windows, [`SHUTDOWN_REQUEST_MS`]), and the CLI
-/// measures it from the moment the stop reached the hub.
+/// adds one [`SHUTDOWN_REQUEST_MS`] for the request itself.
 pub const HUB_STOP_TIMEOUT_MS: u64 = ACTION_CLIENT_TIMEOUT_MS + TREE_STOP_MS + IPC_MARGIN_MS;
 pub const HUB_STOP_TIMEOUT: Duration = Duration::from_millis(HUB_STOP_TIMEOUT_MS);
 
 /// One shutdown request: `vct-hub --stop` → `POST /api/v1/internal/shutdown`
 /// over a raw loopback `TcpStream` (`vct_hub::stop_request`), no HTTP client
-/// behind it. The connect and the read of the status line, each at the
-/// health-probe bound ([`HEALTH_PROBE_MS`]); the request itself is one
-/// write of a few hundred bytes to a hub that has just accepted it. The
-/// bound is per request, not per stop: the hub answers before it begins
-/// shutting down.
+/// behind it. This is the bound of EACH step — the connect, the write, the
+/// read of the answer — and not of the three together: Windows refuses a
+/// connect to a closed loopback port only after about two seconds, so half
+/// of it would not do for one connect. In the stop's budget it is counted
+/// once: a hub that accepts the connection answers at once (before it begins
+/// shutting down), so at most one step runs near its bound. A request that
+/// did run several steps long takes that time from the wait for the exit —
+/// the deadline is measured from the start of the stop — so
+/// [`HUB_STOP_CLI_BOUND_MS`] holds either way.
 pub const SHUTDOWN_REQUEST_MS: u64 = 2 * HEALTH_PROBE_MS;
 pub const SHUTDOWN_REQUEST: Duration = Duration::from_millis(SHUTDOWN_REQUEST_MS);
 
@@ -201,7 +205,7 @@ pub const SHUTDOWN_REQUEST: Duration = Duration::from_millis(SHUTDOWN_REQUEST_MS
 /// | step | covered by |
 /// |---|---|
 /// | the shutdown request (connect, the answer) | [`SHUTDOWN_REQUEST_MS`] |
-/// | waiting for the hub to exit, measured from the request | [`HUB_STOP_TIMEOUT_MS`] |
+/// | waiting for the hub to exit | [`HUB_STOP_TIMEOUT_MS`] |
 /// | confirming the exit after a last-resort termination at that deadline | [`STOP_CONFIRM_MS`] |
 ///
 /// (plus the 100 ms poll granularity and the lockfile, port and token reads
