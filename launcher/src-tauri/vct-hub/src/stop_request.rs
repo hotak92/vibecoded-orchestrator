@@ -38,6 +38,10 @@ use vct_launcher_core::services::native_lifecycle_timing::{
 const POLL: Duration = Duration::from_millis(100);
 
 /// What the shutdown request got back.
+///
+/// `Unconfirmed` and `Refused` are built by the shutdown request only — on
+/// Windows, and on every OS in the tests — so a Unix build that is not
+/// running them never constructs the two.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RequestOutcome {
     /// The hub acknowledged (202): it is shutting down.
@@ -47,8 +51,10 @@ pub(crate) enum RequestOutcome {
     /// status line). The hub may have taken it — the sequence can finish
     /// before the 202 is written — so the stop waits exactly as after an
     /// acknowledgement.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Unconfirmed(String),
     /// Something answered, but not with the acknowledgement.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Refused(String),
     /// Nothing was written: no port, no token, or the connect failed.
     NotDelivered(String),
