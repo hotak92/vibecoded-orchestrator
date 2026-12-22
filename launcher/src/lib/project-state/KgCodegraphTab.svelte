@@ -22,6 +22,7 @@
   // Preferences → Embedding profile; owner 2026-10-11).
   import {
     hasSlotsText,
+    duplicateScanActivityId,
     missingVectorExplanation,
     runDuplicateScan,
     type DuplicateScanResult,
@@ -31,6 +32,8 @@
   // Always passes --prune-stale (authoritative refresh); --language is
   // optional and scopes the re-walk to one language at a time.
   import CodeGraphReanalysisModal from '$lib/components/CodeGraphReanalysisModal.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
 
   const ROLE_OPTIONS = [
     { value: 'primary', label: 'primary' },
@@ -54,6 +57,11 @@
   let dupScan = $state<DuplicateScanResult | null>(null);
   let dupScanning = $state(false);
   let dupScanError = $state('');
+  // The scan's two lines come from the activity registry (the backend
+  // reports it there); the button keeps its own state.
+  const dupScanJob = $derived(
+    $activity.running.find((a) => a.id === duplicateScanActivityId(projectId)),
+  );
 
   async function scanKgDuplicates() {
     dupScanning = true;
@@ -428,6 +436,16 @@ Continue?`;
           disabled={dupScanning}
           onclick={() => void scanKgDuplicates()}
         >{dupScanning ? 'Scanning…' : 'Check for duplicates'}</button>
+        {#if dupScanning}
+          <div class="ps-dupscan-progress" data-testid="kg-duplicates-progress">
+            <ProgressLines
+              line1={dupScanJob?.line1}
+              line2={dupScanJob?.line2}
+              startedAtMs={dupScanJob?.started_at_ms}
+              fallback="Scanning for duplicate knowledge nodes"
+            />
+          </div>
+        {/if}
         {#if dupScanError}
           <p class="ps-hint ps-scan-warn">Duplicate scan failed: {dupScanError}</p>
         {/if}
@@ -639,6 +657,7 @@ Continue?`;
   .ps-hint { font-size: 11px; color: #888; }
   /* v0.2.102 W6-J: the duplicate scan block under the KG bindings list. */
   .ps-dupscan { margin-top: 14px; }
+  .ps-dupscan-progress { margin-top: 8px; }
   .ps-dupscan .ps-hint { margin: 8px 0 0; line-height: 1.5; }
   .ps-dupscan ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .ps-dupscan code { background: rgba(255,255,255,0.05); padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, monospace; }

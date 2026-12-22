@@ -328,13 +328,57 @@ pub async fn kg_rebuild_current_project(
 /// Run `.claude/scripts/kg-duplicates --json --threshold <t>` and parse
 /// the resulting pairs. Default threshold = 0.95 (matches the script's
 /// own default).
+///
+/// The scan is reported to the activity registry (tray + the tab's two
+/// lines) as RUNNING with no counter: `kg-duplicates --json` writes nothing
+/// to stdout until its final document, so there is no real total to show —
+/// the display adds the elapsed time on its own.
 #[command]
 pub async fn kg_check_duplicates(
     project_id: String,
     threshold: Option<f64>,
     db: State<'_, Db>,
 ) -> Result<DuplicateScanResult, String> {
-    let folder = resolve_project_folder(&db, &project_id)?;
+    use vct_launcher_core::activity;
+    let id = kg_duplicates_activity_id(&project_id);
+    // The subject is the name the user knows; an unknown project still gets
+    // an activity (its id) so the failure below is visible in the panel.
+    let subject = db
+        .get_project(&project_id)
+        .ok()
+        .flatten()
+        .map(|p| p.name)
+        .unwrap_or_else(|| project_id.clone());
+    activity::start(activity::ActivitySpec::new(
+        id.clone(),
+        "kg_duplicates",
+        subject,
+        "Duplicate scan",
+    ));
+    activity::progress(
+        &id,
+        activity::Progress::step(KG_DUPLICATES_STEP).detail(KG_DUPLICATES_DETAIL),
+    );
+    let result = kg_check_duplicates_run(&project_id, threshold, &db).await;
+    activity::finish(&id, &result);
+    result
+}
+
+/// Activity-registry id of a project's KG duplicate scan. Must match
+/// `duplicateScanActivityId` in `launcher/src/lib/project-state/kg-duplicates.ts`.
+pub(crate) fn kg_duplicates_activity_id(project_id: &str) -> String {
+    format!("kg_duplicates:{project_id}")
+}
+
+const KG_DUPLICATES_STEP: &str = "Scanning for duplicate knowledge nodes";
+const KG_DUPLICATES_DETAIL: &str = "kg-duplicates is running";
+
+async fn kg_check_duplicates_run(
+    project_id: &str,
+    threshold: Option<f64>,
+    db: &Db,
+) -> Result<DuplicateScanResult, String> {
+    let folder = resolve_project_folder(db, project_id)?;
     let threshold = threshold.unwrap_or(0.95);
     if !(0.0..=1.0).contains(&threshold) {
         return Err(format!(
@@ -420,7 +464,7 @@ pub async fn kg_check_duplicates(
 
     db.audit(
         "orchestrator_core_kg_dupcheck",
-        Some(&project_id),
+        Some(project_id),
         None,
         &serde_json::json!({
             "threshold": payload.threshold,
@@ -799,6 +843,25 @@ pub async fn validate_clone_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tab looks the scan's two lines up in the activity registry by
+    /// this id, so its shape is a contract with `kg-duplicates.ts`.
+    #[test]
+    fn kg_duplicates_activity_id_is_per_project() {
+        assert_eq!(kg_duplicates_activity_id("p-1"), "kg_duplicates:p-1");
+        assert_ne!(
+            kg_duplicates_activity_id("p-1"),
+            kg_duplicates_activity_id("p-2")
+        );
+    }
+
+    /// The two lines never carry elapsed time: the display appends it.
+    #[test]
+    fn kg_duplicates_lines_carry_no_elapsed_time() {
+        for line in [KG_DUPLICATES_STEP, KG_DUPLICATES_DETAIL] {
+            assert!(!line.contains("min") && !line.chars().any(|c| c.is_ascii_digit()));
+        }
+    }
 
     /// v0.2.103 (review R1-1): the two project-local wrapper spawns
     /// (`code_graph_reanalyze_current` / `code_graph_prune_stale`) map the
