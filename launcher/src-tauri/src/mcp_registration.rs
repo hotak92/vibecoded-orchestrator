@@ -59,7 +59,15 @@ const CLAUDE_JSON_BACKUP: BackupPolicy = BackupPolicy::EveryWrite { ext: "bak" }
 /// floored in `.cargo/config.toml` the way `VCT_STATE_DIR` is: the tests
 /// that fake `$HOME` expect a PRIVATE file each, and one repo-wide default
 /// would hand them all the same file.
+///
+/// The override is read only in builds that carry the test support
+/// (`debug_assertions`: every `cargo test` and dev build, the same condition
+/// under which `vct_launcher_core::test_env` exists). The shipped release
+/// binary always resolves the home path: a test seam is not a knob a user's
+/// environment can turn, and referencing `test_env` from release code did not
+/// compile (the launcher's release build failed on exactly that).
 pub fn user_claude_json() -> PathBuf {
+    #[cfg(debug_assertions)]
     if let Ok(custom) = std::env::var(vct_launcher_core::test_env::CLAUDE_JSON_PATH_ENV) {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
