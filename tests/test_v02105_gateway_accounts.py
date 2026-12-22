@@ -103,6 +103,13 @@ class AccountsTestBase(GatewayTestBase):
 
     async def send(self, body: dict, account: str | None = None, session: str = "sess-1",
                    path: str = "/v1/messages") -> int:
+        if self.anthropic_up.messages_status == 200:
+            # The answer :func:`conversation` puts after this turn, as a real
+            # client would: the gateway recognises a told turn by its answer.
+            nth = sum(m["role"] == "assistant" for m in body["messages"])
+            self.anthropic_up.messages_body = {
+                **self.anthropic_up.messages_body,
+                "content": [{"type": "text", "text": f"ok {nth}"}]}
         resp = await self.client.post(path, json=body, headers=self.headers(account, session))
         await resp.read()
         return resp.status

@@ -156,16 +156,8 @@ from vco_lib.gateway_accounts import PRIMARY_ID as PRIMARY_ACCOUNT_ID
 from vco_lib.log_setup import log_safe as _log_safe
 from vco_lib.retry_after import parse_retry_after
 
-from .accounts import (
-    AccountChoice,
-    AccountService,
-    NoticeRecord,
-    append_notice,
-    conversation_key,
-    message_digest,
-    notice_eligible,
-    reapply_notices,
-)
+from .account_notices import AnswerReader, ToldTurn, carry_notices
+from .accounts import AccountChoice, AccountService
 from .auth import OAuthReader, OAuthState, host_token_stamp, token_matches
 from .catalog import (
     USER_AGENT_HEADER,
@@ -1686,6 +1678,10 @@ class RequestFacts:
     #: whether it was a fallback (:mod:`model_router.accounts`). ``None`` on
     #: a vendor route, where no Claude account answers.
     account: Optional[AccountChoice] = None
+    #: This request tells the model about an account fallback: its answer is
+    #: what later requests recognise the told turn by
+    #: (:mod:`model_router.account_notices`).
+    told: Optional[ToldTurn] = None
 
 
 async def _read_login(reader: OAuthReader) -> OAuthState:
@@ -2976,89 +2972,18 @@ def _ladder_escalation(
     return escalate
 
 
-def _reapply_fallback_notices(
-    gateway: "Gateway",
-    session: Optional[str],
-    client_payload: Mapping[str, Any],
-    forward_payload: dict,
-) -> Optional[tuple]:
-    """``(forward_payload with every notice this conversation was given put
-    back, how many)`` or ``None`` when the conversation carries none.
-
-    Once the model has seen a fallback notice it is part of the
-    conversation's history, but the client never stored it; a later request
-    without it fails Claude's thinking prefix check (HTTP 400 "bound to a
-    different conversation", see :mod:`model_router.accounts`). So it is
-    re-appended, byte-identical and at the same message, on every later
-    request of that conversation — whether or not a fallback is still on."""
-    conv = conversation_key(session, client_payload)
-    if conv is None:
-        return None
-    records = gateway.accounts.notices.records(conv)
-    if not records:
-        return None
-    patched, applied = reapply_notices(forward_payload, records)
-    if not applied:
-        return None
-    return dict(patched), applied
-
-
-def _inject_fallback_notice(
-    gateway: "Gateway",
-    choice: AccountChoice,
-    episode: int,
-    session: Optional[str],
-    client_payload: Mapping[str, Any],
-    forward_payload: dict,
-) -> Optional[tuple]:
-    """``(forward_payload with the fallback notice appended, claim key)``, or
-    ``None`` when this request must not carry it (not eligible, or the
-    conversation was already told). The conversation is recognised on the
-    CLIENT's own body (``client_payload``) so a gateway-side repair cannot
-    change it. The claim records the exact text and the message it went to
-    (persisted), so every later request of the conversation re-appends it
-    (:func:`_reapply_fallback_notices`). It is held only until the upstream
-    answers: the caller releases it (:func:`_settle_notice_claim`) when the
-    injected turn did not reach the model, so the client's retry carries the
-    notice again."""
-    if not notice_eligible(forward_payload):
-        return None
-    conv = conversation_key(session, client_payload)
-    if conv is None:
-        return None
-    index = len(forward_payload["messages"]) - 1
-    digest = message_digest(forward_payload, index)
-    if digest is None:
-        return None
-    record = NoticeRecord(
-        requested=choice.requested, episode=episode, index=index,
-        digest=digest, text=gateway.accounts.notice_for(choice),
+def _carry_fallback_notices(
+    gateway: "Gateway", choice: AccountChoice, episode: int, forward_payload: dict,
+) -> tuple:
+    """:func:`model_router.account_notices.carry_notices` for this request:
+    its history's own notices back in place, and a new one on its last turn
+    when a fallback serves it and the conversation was not told yet."""
+    return carry_notices(
+        gateway.accounts.notices,
+        forward_payload,
+        (lambda: (choice.requested, episode, gateway.accounts.notice_for(choice)))
+        if choice.fell_back else None,
     )
-    if not gateway.accounts.notices.claim(conv, record):
-        return None
-    key = (conv, record)
-    try:
-        return append_notice(forward_payload, record.text, index), key
-    except Exception:
-        gateway.accounts.notices.release(conv, record)
-        raise
-
-
-def _settle_notice_claim(gateway: "Gateway", key: Optional[tuple],
-                         status: Optional[int]) -> None:
-    """Keep the "already told" claim only when the injected turn was
-    ANSWERED (2xx). A refused / failed / aborted turn (``status`` non-2xx or
-    ``None``) never reached the model, so the conversation was not told:
-    release the claim and let the client's retry of the same turn carry the
-    notice (review A5)."""
-    if key is None:
-        return
-    if status is not None and 200 <= status < 300:
-        return
-    try:
-        gateway.accounts.notices.release(*key)
-    except Exception:  # noqa: BLE001 — a ledger hiccup never fails the chat
-        logger.debug("model-gateway: notice claim release failed", exc_info=True)
 
 
 async def messages_handler(request: web.Request) -> web.StreamResponse:
@@ -3360,9 +3285,6 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
     #: v0.2.111: the secret NAME of the vendor key sent (vendor route only).
     vendor_key_name = ""
     account_note = ""
-    #: The "conversation already told" claim taken when the fallback notice
-    #: is injected; settled after the upstream answers (A5).
-    notice_key: Optional[tuple] = None
     if decision.is_anthropic:
         # v0.2.105: WHICH login serves this request (``x-vco-account``, else
         # the default account), with the loud fallback when it cannot be
@@ -3414,45 +3336,29 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
                         ", ".join(str(i) for i in repair.touched_indexes) or "-",
                     )
 
-        # A notice this conversation was given earlier is its history now:
-        # put it back where the model saw it, or the thinking prefix check
-        # refuses the request. See `model_router.accounts`.
-        if (
-            forward_payload is not None
-            and payload is not None
-            and not is_count_tokens
-        ):
-            reapplied = _guarded(
-                _reapply_fallback_notices,
-                gateway, facts.session, payload, forward_payload,
-                what="account fallback notice re-append",
-            )
-            if reapplied is _ABANDON:
-                rewrite_failed = True
-            elif reapplied is not None:
-                forward_payload, count = reapplied
-                mutated = True
-                account_note = f"{account_note} note=account_notice_kept:{count}"
-        # v0.2.105 (owner ruling 2026-11-03): tell the MODEL about a
-        # fallback — once per conversation, appended LAST so the cached
-        # prompt prefix is untouched. See `model_router.accounts`.
-        if (
-            choice.fell_back
-            and forward_payload is not None
-            and payload is not None
-            and not is_count_tokens
-        ):
-            injected = _guarded(
-                _inject_fallback_notice,
-                gateway, choice, episode, facts.session, payload, forward_payload,
+        # Account-fallback notices: the ones this history contains go back
+        # where the model saw them, or the thinking prefix check refuses the
+        # request; and (owner ruling 2026-11-03) the MODEL is told about a
+        # fallback, once per conversation, appended LAST so the cached prompt
+        # prefix is untouched. See `model_router.account_notices`.
+        if forward_payload is not None and not is_count_tokens:
+            carried = _guarded(
+                _carry_fallback_notices,
+                gateway, choice, episode, forward_payload,
                 what="account fallback notice",
             )
-            if injected is _ABANDON:
+            if carried is _ABANDON:
                 rewrite_failed = True
-            elif injected is not None:
-                forward_payload, notice_key = injected
-                mutated = True
-                account_note = f"{account_note} note=account_notice_injected"
+            else:
+                patched, kept, told = carried
+                if kept:
+                    account_note = f"{account_note} note=account_notice_kept:{kept}"
+                if told is not None:
+                    facts = _dc_replace(facts, told=told)
+                    account_note = f"{account_note} note=account_notice_injected"
+                if kept or told is not None:
+                    forward_payload = dict(patched)
+                    mutated = True
     else:
         vendor = decision.vendor
         assert vendor is not None  # noqa: S101 — guaranteed by Route
@@ -3663,6 +3569,14 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
             f"{REWRITE_BUFFER_NOTE} bytes>={buffer_limit} "
             f"forwarded_unrewritten {model_note}"
         )
+        if (
+            decision.is_anthropic
+            and not is_count_tokens
+            and len(gateway.accounts.notices)
+        ):
+            # Not parsed, so a notice this history may contain is not put
+            # back; said here because the upstream's 400 would not say it.
+            note = f"{note} note=account_notice_unchecked"
     else:
         # The routed name must be in the BYTES, not only in the router's copy.
         if decision.forward_model != requested_model:
@@ -3696,30 +3610,24 @@ async def messages_handler(request: web.Request) -> web.StreamResponse:
         images=images_field,
         facts=facts,
     )
-    try:
-        response = await _proxy(
-            request,
-            gateway,
-            decision,
-            url,
-            headers,
-            body,
-            requested_model=str(requested_model),
-            stream_requested=stream_requested,
-            started=started,
-            note=note,
-            images=images_field,
-            facts=facts,
-            ladder_escalate=ladder_hook,
-            effort_requested=effort_requested,
-            effort_forwarded=effort_forwarded,
-            key_name=vendor_key_name,
-        )
-    except BaseException:
-        _settle_notice_claim(gateway, notice_key, None)
-        raise
-    _settle_notice_claim(gateway, notice_key, getattr(response, "status", None))
-    return response
+    return await _proxy(
+        request,
+        gateway,
+        decision,
+        url,
+        headers,
+        body,
+        requested_model=str(requested_model),
+        stream_requested=stream_requested,
+        started=started,
+        note=note,
+        images=images_field,
+        facts=facts,
+        ladder_escalate=ladder_hook,
+        effort_requested=effort_requested,
+        effort_forwarded=effort_forwarded,
+        key_name=vendor_key_name,
+    )
 
 
 def _reread_oauth_headers(
@@ -4529,6 +4437,17 @@ async def _proxy(
             # not accounted — the work is small, but so is the reason to do it.
             if facts is not None and not facts.count_tokens:
                 accumulator = UsageAccumulator(stream=is_stream)
+            # The answer to a turn that carries a new account notice is read
+            # for its identity. First-party 2xx only: a ladder rung was sent
+            # the client's own body, and a refusal is no answer.
+            answer: Optional[AnswerReader] = None
+            if (
+                facts is not None
+                and facts.told is not None
+                and decision.is_anthropic
+                and 200 <= upstream.status < 300
+            ):
+                answer = facts.told.answer_reader(stream=is_stream)
 
             if (
                 vendor is not None
@@ -4670,6 +4589,12 @@ async def _proxy(
                             accumulator.feed, out, what="usage accounting",
                         ) is _ABANDON:
                             accumulator = None
+                        # Before the write as well: the client's next request
+                        # may follow the last byte of this answer at once.
+                        if answer is not None and _guarded(
+                            answer.feed, out, what="account notice answer",
+                        ) is _ABANDON:
+                            answer = None
                         if not await send(out):
                             # The CLIENT went away (closed a tab, hit Esc). Routine,
                             # not an error, and NOT something to abort over: there
@@ -4701,6 +4626,8 @@ async def _proxy(
                             return response
                         total += len(tail)
 
+                if answer is not None:
+                    _guarded(answer.close, what="account notice answer")
                 try:
                     await response.write_eof()
                 except (
