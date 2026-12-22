@@ -13,9 +13,9 @@ Auto-generated 2-3 sentence summaries for every KG node, written to `knowledge/.
 
 ## Backend selection (auto, in order)
 
-1. **`claude` CLI on PATH** — best quality, requires CLI install (Max sub OAuth or API key). Gated by a smoke-test, not just `--version`, so an installed-but-unauthenticated CLI doesn't get picked. Since v0.2.112 it asks for Claude Sonnet (the `sonnet` alias) at medium effort.
-2. **z.ai GLM (cloud, `zai`)** — selectable only when the z.ai key resolves on this machine, through the model gateway's own vendor registry and key resolver; the model is the gateway fallback ladder's cheap rung for that vendor (GLM-5.3-Flash), at medium effort. No key → the tier is skipped with a log line, never an error.
-3. **QwenCloud (cloud, `qwen`)** — the same shape on the qwen key, on DeepSeek V4.1 Flash. `medium` effort is sent; QwenCloud's endpoint maps it to `high` on this model itself.
+1. **`claude` CLI on PATH** — best quality, requires CLI install (Max sub OAuth or API key). Gated by a smoke-test, not just `--version`, so an installed-but-unauthenticated CLI doesn't get picked.
+2. **z.ai GLM (cloud, `zai`)** — selectable only when the z.ai key resolves on this machine, through the model gateway's own vendor registry and key resolver; the model is the gateway fallback ladder's cheap rung for that vendor. No key → the tier is skipped with a log line, never an error.
+3. **QwenCloud (cloud, `qwen`)** — the same shape on the qwen key.
 4. **Local model server** (local, FREE; llama.cpp since v0.2.111, Ollama before — tier id `ollama`) at `http://localhost:11435` — the machine's ONE generation model (see "Local model defaults" below). The tier is **skipped** when the server does not already hold that model (nothing is placed at runtime), and **deferred** — the node stays owed for the next run — while a code-graph embedding walk is running or free VRAM is below a floor derived from the model's own size (on-disk weights plus a KV-cache margin; 8192 MB when the size cannot be read; override `KG_SUMMARY_MIN_FREE_VRAM_MB`). A model already resident on the server needs no new VRAM, so the floor is not applied to it.
 5. **OpenAI API (opt-in)** — needs a key **and** consent: the `kg_summary_openai_consent` app_state key (default false; set via launcher Preferences → KG Summaries; operator bypass `--force-api`). Costs apply. The only consent-gated tier: z.ai and QwenCloud are subscriptions and need no consent.
 6. **`ANTHROPIC_API_KEY` direct** — legacy opt-in fallback, cost warning logged.
@@ -33,7 +33,7 @@ The order above says which tier is preferred. Until v0.2.92 nothing said how to 
 |---|---|---|---|
 | `rate_limit` | 1 occurrence | 900 s (`VCO_SUMMARY_BREAKER_COOLDOWN`) | Retrying cannot succeed, and the clock is not yours to move. |
 | `auth` | 1 occurrence | 120 s (`VCO_SUMMARY_BREAKER_AUTH_COOLDOWN`) | Also unretryable — but *you* are the fix, and after re-authenticating you expect the next node to use the tier. |
-| `quota` / `trust` | 1 occurrence | 18 000 s = 5 h (`VCO_SUMMARY_BREAKER_QUOTA_COOLDOWN`) | Budget exhaustion lasts the account window; an untrusted workspace ends only when a human re-accepts the dialog. A fresh trip of the **preferred** tier also records a `kg_summaries_degraded` deferral naming the pending rows (a fallback tier tripping while the preferred tier still serves only logs: nothing is degraded). |
+| `quota` / `trust` | 1 occurrence | 18 000 s = 5 h (`VCO_SUMMARY_BREAKER_QUOTA_COOLDOWN`) | Budget exhaustion lasts the account window; an untrusted workspace ends only when a human re-accepts the dialog. A fresh trip also records a `kg_summaries_degraded` deferral naming the pending rows. |
 | `capacity` (529/503/timeout) | 3 consecutive (`VCO_SUMMARY_BREAKER_CAPACITY_STRIKES`) | 60 s (`VCO_SUMMARY_BREAKER_CAPACITY_COOLDOWN`) | Transient and self-recovering; a permanent latch on one 529 would be its own bug. |
 | `other` | 3 consecutive (`VCO_SUMMARY_BREAKER_OTHER_STRIKES`) | 18 000 s (`VCO_SUMMARY_BREAKER_OTHER_COOLDOWN`) | One unknown error never demotes, but an unclassified *storm* does (v0.2.96 — before it, a night of 304 consecutive failures never moved the breaker). |
 
