@@ -61,6 +61,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{command, State};
 
 use crate::db::Db;
+use crate::json_file::{acquire_lock, atomic_write_json, BackupPolicy};
 use crate::mcp_registration::{register_default_orchestrator_mcps, user_claude_json};
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::install_root::path_sits_inside;
@@ -1115,6 +1116,10 @@ fn rewrite_stale_mcp_entries_at(
     install_root: &str,
     claude_json: &Path,
 ) -> Result<RewriteReport, String> {
+    // The SAME sidecar lock `register_mcp` takes, held from the read to the
+    // write: a registration that starts meanwhile waits, so neither write
+    // lands on a document that has not seen the other.
+    let _lock = acquire_lock(claude_json, 5000)?;
     let raw = std::fs::read_to_string(claude_json)
         .map_err(|e| format!("read {}: {}", claude_json.display(), e))?;
     let mut parsed: serde_json::Value = serde_json::from_str(&raw)
@@ -1224,16 +1229,22 @@ fn rewrite_stale_mcp_entries_at(
     }
 
     if !rewritten.is_empty() {
-        // Atomic write via the same temp+rename pattern register_mcp uses.
-        let body =
-            serde_json::to_string_pretty(&parsed).map_err(|e| format!("serialize: {}", e))?;
-        // Backup first.
-        let bak = claude_json.with_extension("json.bak");
-        let _ = std::fs::copy(claude_json, &bak);
-        let tmp = claude_json.with_extension("json.tmp");
-        std::fs::write(&tmp, body).map_err(|e| format!("write tmp: {}", e))?;
-        std::fs::rename(&tmp, claude_json)
-            .map_err(|e| format!("rename tmp -> claude.json: {}", e))?;
+        // The writer every read-modify-write of `~/.claude.json` goes through:
+        // the backup copy first, then temp + rename. A backup that cannot be
+        // written is an error and the file is NOT replaced; it used to be
+        // ignored, so the entry could be rewritten with no copy to go back to.
+        atomic_write_json(
+            claude_json,
+            &parsed,
+            BackupPolicy::EveryWrite { ext: "bak" },
+        )
+        .map_err(|e| {
+            format!(
+                "{} was not rewritten (no field of it changed): {}",
+                claude_json.display(),
+                e
+            )
+        })?;
     }
 
     Ok(RewriteReport {
@@ -2031,19 +2042,16 @@ mod tests {
         // and one that is not a path at all: the first moves, the second stays.
         let extra = old.join("plugins/custom/plugin.py");
         let target = tmp.path().join(".claude.json");
-        std::fs::write(
-            &target,
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "mcpServers": {"custom-mcp": {
-                    "type": "stdio",
-                    "command": python,
-                    "args": [server, "-m", extra, "/elsewhere/keep.py"],
-                    "env": {"KEEP": "me"}
-                }}
-            }))
-            .unwrap(),
-        )
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {"custom-mcp": {
+                "type": "stdio",
+                "command": python,
+                "args": [server, "-m", extra, "/elsewhere/keep.py"],
+                "env": {"KEEP": "me"}
+            }}
+        }))
         .unwrap();
+        std::fs::write(&target, &body).unwrap();
 
         let stale = detect_stale_mcp_entries(&install_root.to_string_lossy(), &target);
         assert_eq!(stale.len(), 1);
@@ -2076,6 +2084,92 @@ mod tests {
         assert!(!std::fs::read_to_string(&target)
             .unwrap()
             .contains("removed-vco"));
+        // The write went through the shared writer: the pre-write bytes are
+        // the backup, and the lock sidecar is released.
+        assert_eq!(std::fs::read(&target.with_extension("json.bak")).unwrap(), body);
+        assert!(!target.with_extension("json.lock").exists());
+    }
+
+    /// The rewrite takes the lock `register_mcp` takes. While another holder
+    /// has it, the rewrite refuses and `~/.claude.json` is not touched — it
+    /// used to write with no lock at all, so a registration in flight could
+    /// be overwritten by a document that had not seen it.
+    #[test]
+    fn gui_rewrite_refuses_while_another_writer_holds_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("removed-vco");
+        let target = tmp.path().join(".claude.json");
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {"custom-mcp": {
+                "command": old.join(".venv/bin/python"),
+                "args": [old.join("claude_mcp_servers/custom_mcp/server.py")]
+            }}
+        }))
+        .unwrap();
+        std::fs::write(&target, &body).unwrap();
+
+        let held = crate::json_file::acquire_lock(&target, 0).unwrap();
+        let outcome = rewrite_stale_mcp_entries_at(
+            &[("custom-mcp".to_string(), true)],
+            &install_root.to_string_lossy(),
+            &target,
+        );
+        drop(held);
+        let error = outcome.expect_err("the lock is held by another writer");
+        assert!(error.contains("timed out waiting for lock"), "{error}");
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!target.with_extension("json.bak").exists());
+        assert!(!target.with_extension("json.tmp").exists());
+    }
+
+    /// A backup that cannot be written means NO rewrite: the file keeps its
+    /// bytes, the entry is not reported rewritten, and the reason names the
+    /// backup. The failed copy used to be ignored.
+    #[test]
+    fn gui_rewrite_does_not_write_when_the_backup_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("removed-vco");
+        let target = tmp.path().join(".claude.json");
+        let body = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {"custom-mcp": {
+                "command": old.join(".venv/bin/python"),
+                "args": [old.join("claude_mcp_servers/custom_mcp/server.py")]
+            }}
+        }))
+        .unwrap();
+        std::fs::write(&target, &body).unwrap();
+        // A directory where the backup copy must land: the copy fails.
+        let bak = target.with_extension("json.bak");
+        std::fs::create_dir(&bak).unwrap();
+
+        let outcome = rewrite_stale_mcp_entries_at(
+            &[("custom-mcp".to_string(), true)],
+            &install_root.to_string_lossy(),
+            &target,
+        );
+        let error = outcome.expect_err("no backup, no rewrite");
+        assert!(error.contains("not rewritten"), "{error}");
+        assert!(error.contains("backup"), "{error}");
+        assert!(error.contains(&bak.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!target.with_extension("json.tmp").exists());
+        assert!(bak.is_dir());
+        assert!(!target.with_extension("json.lock").exists());
+
+        // The same entry rewrites once the backup can be written.
+        std::fs::remove_dir(&bak).unwrap();
+        let report = rewrite_stale_mcp_entries_at(
+            &[("custom-mcp".to_string(), true)],
+            &install_root.to_string_lossy(),
+            &target,
+        )
+        .unwrap();
+        assert_eq!(report.rewritten, vec!["custom-mcp"], "{:?}", report.errors);
+        assert_eq!(std::fs::read(&bak).unwrap(), body);
     }
 
     /// ONE entry naming the same old install two ways — the command through a
