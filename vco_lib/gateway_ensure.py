@@ -216,9 +216,10 @@ def _pid_was_reused(pid: int, state_dir: Optional[Path]) -> bool:
     """Did ``pid`` start only after the pid file naming it was written — a
     reboot or a crash, then another program under the same number?
 
-    A wrong yes (a clock stepped forward) starts nothing twice: the daemon's
-    own single-instance guard asks the recorded pid's ports for ``/health``
-    and exits when a gateway answers. Cannot tell → ``False``."""
+    The two times come from one clock at different moments, so a clock stepped
+    forward looks the same; the program the pid runs settles it (asked only
+    then: reading it spawns a process on Windows and macOS). Cannot tell →
+    ``False``."""
     from vco_lib.update_lock import process_start_time
 
     root = state_dir if state_dir is not None else vct_root_dir()
@@ -227,7 +228,16 @@ def _pid_was_reused(pid: int, state_dir: Optional[Path]) -> bool:
         written = (root / boot_service.GATEWAY_PID_BASENAME).stat().st_mtime
     except OSError:
         return False
-    return started is not None and started > written + _REUSED_PID_SLACK_S
+    if started is None or started <= written + _REUSED_PID_SLACK_S:
+        return False
+    from vco_lib import uninstall_quiesce as _uq
+
+    try:
+        proc = _uq._stdlib_identity(pid)
+        return proc is not None and bool(proc.cmdline) and not _uq.is_vco_gateway(
+            proc, boot_service.gateway_exec_candidates())
+    except Exception:  # noqa: BLE001 — cannot look: cannot tell
+        return False
 
 
 # ---------------------------------------------------------------------------

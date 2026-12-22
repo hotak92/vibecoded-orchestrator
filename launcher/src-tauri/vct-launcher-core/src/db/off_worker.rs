@@ -21,3 +21,33 @@ pub(crate) fn run<R>(f: impl FnOnce() -> R) -> R {
         _ => f(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::run;
+
+    /// Every way a caller reaches the database: a worker, a blocking-pool
+    /// thread, `block_on` on a plain thread (the command-line paths), a
+    /// current-thread runtime, no runtime at all. None may panic.
+    #[test]
+    fn it_runs_wherever_it_is_called_from() {
+        assert_eq!(run(|| 1), 1);
+        let multi = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        assert_eq!(multi.block_on(async { run(|| 2) }), 2);
+        assert_eq!(
+            multi.block_on(async { tokio::spawn(async { run(|| 3) }).await.unwrap() }),
+            3
+        );
+        assert_eq!(
+            multi.block_on(async { tokio::task::spawn_blocking(|| run(|| 4)).await.unwrap() }),
+            4
+        );
+        let current = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(current.block_on(async { run(|| 5) }), 5);
+    }
+}
