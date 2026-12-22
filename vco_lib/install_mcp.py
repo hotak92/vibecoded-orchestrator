@@ -543,6 +543,22 @@ def _removed_root_entry_is_vco(name: str, command: str, args: list[str]) -> bool
     )
 
 
+def _same_install_directory(root: Path, install_root: Path) -> bool:
+    """True only when both directories exist and are the SAME directory.
+
+    A Windows-shaped path is compared as text (a junction, a ``subst`` drive
+    and an 8.3 name are not something a string can resolve), so an existing
+    candidate root is the current install whenever it is the install root's
+    own directory. Only the two directories are compared: a venv
+    interpreter's leaf symlink is never followed here.
+    MUST MATCH ``stale_mcp.rs::same_directory``."""
+    try:
+        return os.path.samefile(root, install_root)
+    except OSError:
+        # Either directory does not exist or cannot be read: not "same".
+        return False
+
+
 def _scan_stale_mcp_entries(
     install_root: Path,
     claude_json: Path,
@@ -555,8 +571,11 @@ def _scan_stale_mcp_entries(
 
     An absolute ``command`` or ``args[0]`` must lie outside the current install
     root and have a whole ``.venv`` / ``claude_mcp_servers`` path component.
-    When the directory above that marker exists, it must pass the install-root
-    identity rule. When it is positively absent, the entry must instead be
+    When the directory above that marker exists, it is the current install —
+    and not stale — when it is the same directory as the install root
+    (:func:`_same_install_directory`), and otherwise it must pass the
+    install-root identity rule. When it is positively absent, the entry must
+    instead be
     VCO's own by disk-free evidence: a VCO-exclusive MCP id that is not one a
     user may legitimately run (see :data:`_REMOVED_ROOT_DUAL_USE_MCP_NAMES`),
     or a ``claude_mcp_servers`` path component / module prefix in its command
@@ -618,6 +637,10 @@ def _scan_stale_mcp_entries(
             if state is None:
                 continue
             if state:
+                # The same directory as the install root is the current
+                # install, however it is spelled: it is nobody's leftover.
+                if _same_install_directory(Path(root), install_root):
+                    continue
                 if not identity_probe(Path(root)):
                     continue
             elif not _removed_root_entry_is_vco(name, cmd, args):

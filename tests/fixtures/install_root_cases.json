@@ -45,5 +45,12 @@
     {"name": "windows: UNC verbatim form", "root": "\\\\server\\share\\vco", "exe": "\\\\?\\UNC\\server\\share\\vco\\launcher\\dist\\windows-x64\\vct-launcher.exe", "inside": true},
     {"name": "windows: other drive is outside", "root": "C:\\vco", "exe": "D:\\vco\\launcher\\dist\\windows-x64\\vct-launcher.exe", "inside": false},
     {"name": "windows: Program Files copy is outside", "root": "C:\\Users\\u\\vco", "exe": "C:\\Program Files\\VCT\\vct-launcher.exe", "inside": false}
+  ],
+  "stale_alias": [
+    {"name": "subst drive of the current install is not stale", "install_root": "D:\\vco", "command": "C:\\dev\\vco\\.venv\\Scripts\\python.exe", "first_arg": "C:\\dev\\vco\\claude_mcp_servers\\weaviate_mcp\\server.py", "same_directory": true, "root_state": "exists", "expect_stale": false},
+    {"name": "8.3 spelling of the current install is not stale", "install_root": "C:\\Users\\Long Name\\vco", "command": "C:\\Users\\LONGNA~1\\vco\\.venv\\Scripts\\python.exe", "first_arg": "serve.py", "same_directory": true, "root_state": "exists", "expect_stale": false},
+    {"name": "junction to the current install is not stale", "install_root": "C:\\dev\\vco", "command": "C:\\links\\vco\\.venv\\Scripts\\python.exe", "first_arg": "serve.py", "same_directory": true, "root_state": "exists", "expect_stale": false},
+    {"name": "another directory is stale when it is an identity-confirmed clone", "install_root": "D:\\vco", "command": "C:\\dev\\old-vco\\.venv\\Scripts\\python.exe", "first_arg": "serve.py", "same_directory": false, "root_state": "exists", "expect_stale": true},
+    {"name": "an unreachable root stays unknown, never stale", "install_root": "C:\\dev\\vco", "command": "\\\\offline\\share\\vco\\.venv\\Scripts\\python.exe", "first_arg": "serve.py", "same_directory": null, "root_state": "unknown", "expect_stale": false}
   ]
 }

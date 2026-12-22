@@ -12,11 +12,14 @@
 //!
 //! A candidate is outside the current install root and has a whole
 //! `.venv` or `claude_mcp_servers` path component. If the directory above that
-//! marker exists, it must pass the install-root identity rule. If it is
-//! positively absent, the entry must be VCO's own by disk-free evidence: an
-//! MCP id no user would legitimately run themselves, or VCO's launch shape.
-//! Another module's repository, a plain project virtualenv, and an unreadable
-//! or unreachable candidate root are not stale.
+//! marker exists, it is the CURRENT install when it is the same directory as
+//! the install root ([`same_directory`]) — a Windows-shaped path is compared
+//! as text, so a junction, a `subst` drive or an 8.3 spelling of the install
+//! reads as outside it — and otherwise it must pass the install-root identity
+//! rule. If it is positively absent, the entry must be VCO's own by disk-free
+//! evidence: an MCP id no user would legitimately run themselves, or VCO's
+//! launch shape. Another module's repository, a plain project virtualenv, and
+//! an unreadable or unreachable candidate root are not stale.
 //!
 //! MUST MATCH `vco_lib/install_mcp.py::_scan_stale_mcp_entries` and
 //! `vco_lib/orchestrator_identity.py::orchestrator_root_candidate`. The
@@ -30,9 +33,22 @@ use std::path::Path;
 /// Shared absolute-path predicate, re-exported for the MCP registration gate.
 pub use super::install_root::looks_absolute_path;
 use super::install_root::{
-    is_orchestrator_clone, ownership_candidate_forms, ownership_root_forms, path_sits_inside,
-    windows_shaped,
+    containment_key, is_orchestrator_clone, ownership_candidate_forms, ownership_root_forms,
+    path_sits_inside, windows_shaped,
 };
+
+/// True only when BOTH directories exist and resolve to the same canonical
+/// path (links and case resolved). Only the two existing directories are
+/// compared, so a venv interpreter's leaf symlink is never followed here.
+/// MUST MATCH `_same_install_directory` in `vco_lib/install_mcp.py`.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => {
+            containment_key(&a.to_string_lossy()) == containment_key(&b.to_string_lossy())
+        }
+        _ => false,
+    }
+}
 use crate::mcp_scan_rules::{uninstall_scrub_mcp_names, uninstall_scrub_shape_gated_mcp_names};
 
 /// Return the entry's stale `command` or `args[0]` path, or `None` when the
@@ -53,6 +69,7 @@ pub fn stale_mcp_path<'a>(
         args,
         disk_root_state,
         is_orchestrator_clone,
+        same_directory,
     )
 }
 
@@ -112,10 +129,11 @@ where
         args,
         |_| RootState::Exists,
         is_clone,
+        same_directory,
     )
 }
 
-fn stale_mcp_path_with_state<'a, S, F>(
+fn stale_mcp_path_with_state<'a, S, F, D>(
     install_root: &Path,
     name: &str,
     command: &'a str,
@@ -123,10 +141,12 @@ fn stale_mcp_path_with_state<'a, S, F>(
     args: &[&str],
     root_state: S,
     is_clone: F,
+    same_dir: D,
 ) -> Option<&'a str>
 where
     S: Fn(&Path) -> RootState,
     F: Fn(&Path) -> bool,
+    D: Fn(&Path, &Path) -> bool,
 {
     for candidate in [command, first_arg] {
         if !looks_absolute_path(candidate) {
@@ -139,7 +159,11 @@ where
             continue;
         };
         let owned = match root_state(Path::new(root)) {
-            RootState::Exists => is_clone(Path::new(root)),
+            // The same directory as the install root is the current install,
+            // however it is spelled: it is nobody's leftover.
+            RootState::Exists => {
+                !same_dir(Path::new(root), install_root) && is_clone(Path::new(root))
+            }
             RootState::Missing => removed_root_entry_is_vco(name, command, args),
             RootState::Unreadable => false,
         };
@@ -517,6 +541,99 @@ mod tests {
                 row["name"]
             );
         }
+    }
+
+    /// The shared `stale_alias` rows (MUST MATCH
+    /// `test_stale_alias_rows_agree_with_the_same_directory_rule`): a
+    /// Windows-shaped candidate root that exists is the CURRENT install when
+    /// it is the same directory as the install root — a `subst` drive, a
+    /// junction, an 8.3 spelling — and only then goes to the identity rule.
+    /// A root that cannot be reached is unknown whatever else is true of it.
+    /// The disk answers are injected because a POSIX host cannot create these
+    /// paths; the real probes are covered by `same_directory_resolves_links`
+    /// and the POSIX symlink cases above.
+    #[test]
+    fn stale_alias_rows_agree_with_the_same_directory_rule() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/install_root_cases.json");
+        let fixture: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&fixture_path).expect("identity fixture reads"),
+        )
+        .expect("identity fixture parses");
+        for row in fixture["stale_alias"].as_array().unwrap() {
+            let install_root = Path::new(row["install_root"].as_str().unwrap());
+            let command = row["command"].as_str().unwrap();
+            let first_arg = row["first_arg"].as_str().unwrap();
+            let same = row["same_directory"].as_bool();
+            let state = match row["root_state"].as_str().unwrap() {
+                "exists" => RootState::Exists,
+                "unknown" => RootState::Unreadable,
+                other => panic!("unknown root_state {other}"),
+            };
+            let got = stale_mcp_path_with_state(
+                install_root,
+                "custom-mcp",
+                command,
+                first_arg,
+                &[first_arg],
+                |_| state,
+                // An identity-confirmed clone: only the same-directory rule
+                // can keep the entry.
+                |_| true,
+                |a, b| {
+                    assert!(
+                        row["same_directory"].is_boolean(),
+                        "row `{}`: the same-directory probe must not be consulted",
+                        row["name"]
+                    );
+                    // The probe compares the candidate root with the
+                    // install root, nothing else.
+                    assert_eq!(b, install_root, "row `{}`", row["name"]);
+                    assert!(
+                        [command, first_arg]
+                            .iter()
+                            .any(|value| install_root_candidate(value) == Some(a.to_string_lossy().as_ref())),
+                        "row `{}`: probe given {}",
+                        row["name"],
+                        a.display()
+                    );
+                    same.unwrap()
+                },
+            );
+            assert_eq!(
+                got.is_some(),
+                row["expect_stale"].as_bool().unwrap(),
+                "alias row: {}",
+                row["name"]
+            );
+        }
+    }
+
+    /// The production same-directory probe: two spellings of ONE directory
+    /// (a link, a `..` spelling) are the same directory; a sibling is not;
+    /// a path that does not exist answers false, never an error.
+    #[cfg(unix)]
+    #[test]
+    fn same_directory_resolves_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real-vco");
+        fs::create_dir_all(&real).unwrap();
+        let alias = tmp.path().join("alias-vco");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let sibling = tmp.path().join("real-vco-tools");
+        fs::create_dir_all(&sibling).unwrap();
+        assert!(same_directory(&real, &real));
+        assert!(same_directory(&real, &alias));
+        assert!(same_directory(&alias, &real));
+        assert!(same_directory(&tmp.path().join("alias-vco/."), &real));
+        assert!(!same_directory(&real, &sibling));
+        assert!(!same_directory(&alias, &sibling));
+        assert!(!same_directory(&real, &tmp.path().join("missing")));
+        assert!(!same_directory(&tmp.path().join("missing"), &real));
+        assert!(!same_directory(
+            &tmp.path().join("alias-vco/missing/.."),
+            &real
+        ));
     }
 
     #[cfg(unix)]

@@ -48,6 +48,9 @@ REPO = Path(__file__).resolve().parents[1]
 IDENTITY_ROWS = json.loads(
     (REPO / "tests" / "fixtures" / "install_root_cases.json").read_text(encoding="utf-8")
 )["identity"]
+ALIAS_ROWS = json.loads(
+    (REPO / "tests" / "fixtures" / "install_root_cases.json").read_text(encoding="utf-8")
+)["stale_alias"]
 
 CLONE_MANIFEST = '{"id": "orchestrator", "version": "0.0.0"}'
 MODULE_MANIFEST = '{"id": "some-module", "version": "0.0.0"}'
@@ -345,6 +348,72 @@ def test_stale_answers_exactly_what_the_identity_rule_answers(tmp_path, row):
     assert bool(stale) is row["expect"]
 
 
+@pytest.mark.parametrize("row", ALIAS_ROWS, ids=[r["name"] for r in ALIAS_ROWS])
+def test_stale_alias_rows_agree_with_the_same_directory_rule(tmp_path, row, monkeypatch):
+    """MUST MATCH ``stale_mcp.rs::stale_alias_rows_agree_with_the_same_directory_rule``.
+
+    An EXISTING candidate root is the current install when it is the same
+    directory as the install root — a ``subst`` drive, a junction, an 8.3
+    spelling of it — so the identity rule never sees it. The disk answers are
+    injected because a POSIX host cannot create these paths (the identity probe
+    says "clone" for every root, so only the same-directory rule can keep the
+    first three entries). A root that cannot be reached is unknown whatever
+    else is true of it.
+    """
+    consulted = []
+    monkeypatch.setattr(
+        _install_mcp,
+        "_same_install_directory",
+        lambda root, install_root: consulted.append((root, install_root))
+        or row["same_directory"],
+    )
+    install_root = Path(row["install_root"])
+    target = tmp_path / ".claude.json"
+    target.write_text(
+        json.dumps({"mcpServers": {"custom-mcp": _entry(row["command"], row["first_arg"])}}),
+        encoding="utf-8",
+    )
+    state = True if row["root_state"] == "exists" else None
+    stale = _scan_stale_mcp_entries(
+        install_root,
+        target,
+        is_clone=lambda _d: True,
+        root_state=lambda _d: state,
+    )
+    assert bool(stale) is row["expect_stale"], row["name"]
+    # The probe is asked only of an existing root, and only it can keep the
+    # entry here: a kept entry went through it, a flagged one went past it.
+    assert bool(consulted) is (state is True), row["name"]
+    if consulted:
+        # It compares a candidate root (the directory above the entry's
+        # install marker) with the install root, nothing else.
+        assert {install_root for _, install_root in consulted} == {install_root}
+        candidate_roots = {
+            orchestrator_identity.orchestrator_root_candidate(value)
+            for value in (row["command"], row["first_arg"])
+        }
+        assert {str(root) for root, _ in consulted} <= candidate_roots, row["name"]
+
+
+def test_same_install_directory_is_the_same_directory_not_the_same_spelling(tmp_path):
+    """The production probe: two spellings of ONE directory are the same; a
+    sibling is not; a path that does not exist answers False, never raises."""
+    real = tmp_path / "real-vco"
+    real.mkdir()
+    alias = tmp_path / "alias-vco"
+    _symlink(alias, real, target_is_directory=True)
+    sibling = tmp_path / "real-vco-tools"
+    sibling.mkdir()
+    assert _install_mcp._same_install_directory(real, real)
+    assert _install_mcp._same_install_directory(real, alias)
+    assert _install_mcp._same_install_directory(alias, real)
+    assert _install_mcp._same_install_directory(tmp_path / "alias-vco" / ".", real)
+    assert not _install_mcp._same_install_directory(real, sibling)
+    assert not _install_mcp._same_install_directory(alias, sibling)
+    assert not _install_mcp._same_install_directory(real, tmp_path / "missing")
+    assert not _install_mcp._same_install_directory(tmp_path / "missing", real)
+
+
 def test_unreadable_manifest_follows_the_identity_rule(tmp_path):
     """An unreadable manifest is no identity: ``manifest_id`` answers ``None``,
     so the path is not flagged — the answer ``is_orchestrator_clone`` gives."""
@@ -467,9 +536,10 @@ def test_venv_directory_symlinked_out_of_the_clone_never_costs_an_entry(tmp_path
     the limit). A clone whose ``.venv`` directory is a symlink to a venv
     outside it makes that install's OWN entries read outside the root. Every
     deleting caller acts on INSIDE only, so for the CURRENT install nothing
-    is removed; the stale scan only reports them. For a REMOVED install the
-    same paths read inside it and are scrubbed as that install's leftovers,
-    symlink or not."""
+    is removed; the stale scan reports nothing either, because the directory
+    above the entry's marker is the install root itself (the same-directory
+    rule: it is nobody's leftover). For a REMOVED install the same paths read
+    inside it and are scrubbed as that install's leftovers, symlink or not."""
     root = tmp_path / "current-vco"
     _plant(root / "vct-module.json")
     shared = tmp_path / "shared-venv"
@@ -500,8 +570,9 @@ def test_venv_directory_symlinked_out_of_the_clone_never_costs_an_entry(tmp_path
             assert _install_mcp.auto_scrub_mcp_entries(root, target) == []
             assert on_disk() == names
             assert _install_mcp.uninstall_scrub_mcp_names(root, target) == []
-            # Report only: the scan names them and the file is untouched.
-            assert [name for name, _, _ in _scan_stale_mcp_entries(root, target)] == names
+            # The file is untouched, and the scan names nobody's leftover: the
+            # directory above each entry's marker is the install root itself.
+            assert _scan_stale_mcp_entries(root, target) == []
             assert on_disk() == names
         else:
             assert _install_mcp._mcp_entry_path_inside_install_root(
