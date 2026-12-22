@@ -55,7 +55,17 @@ export type ProgressRow = {
    * `status === 'running'` so a done row never shows a stale sub-line.
    */
   sub: string | null;
+  /**
+   * Which sub-event stream `sub` came from. The modal renders the code-graph
+   * build's two-line display (from the activity registry) on a row whose
+   * latest sub-event is the code graph's; a KG-sync label stays a plain line.
+   * Absent / null whenever `sub` is null.
+   */
+  subKind?: SubProgressKind | null;
 };
+
+/** The two sub-event streams a project's update produces. */
+export type SubProgressKind = 'kg_sync' | 'code_graph';
 
 /** The "Updating <name> (i/N)…" headline target, or null between projects. */
 export type CurrentProject = {
@@ -187,9 +197,17 @@ export type KgSyncProgress = KgSyncView;
 export type CodeGraphBuildProgress = {
   project_id: string;
   status: string;
+  /** On a `running` event: files finished so far. */
   files_analyzed: number;
   current_phase: string | null;
+  /** Files dispatched this walk — the real total; null/absent when unknown. */
+  files_total?: number | null;
 };
+
+/** `current_phase` of the stage after the last file. Must match
+ *  `PHASE_CROSS_REFERENCES` in
+ *  `src-tauri/vct-launcher-core/src/analyzer_progress.rs`. */
+export const CODE_GRAPH_PHASE_CROSS_REFERENCES = 'cross-references';
 
 /**
  * Files fully accounted for on ONE side of the sync (knowledge/ or docs/),
@@ -257,14 +275,26 @@ export function codeGraphSubLabel(evt: CodeGraphBuildProgress): string | null {
   if (evt.status !== 'running') return null;
 
   const phase = evt.current_phase ?? null;
-  if (phase === 'weaviate-upload') {
-    return 'uploading code graph…';
+  // The backend emits these while the build runs (`run_build_task` reads the
+  // analyzer's per-file progress): the stage after the last file…
+  if (phase === CODE_GRAPH_PHASE_CROSS_REFERENCES) {
+    return 'code graph: linking cross-references…';
+  }
+  // …and, during the language phases (python / typescript / …), the files
+  // finished so far with their real total.
+  const total = evt.files_total ?? 0;
+  if (total > 0) {
+    return `code graph ${count(evt.files_analyzed)} / ${count(total)} files`;
   }
   if (evt.files_analyzed > 0) {
-    // Language phases (python / typescript / …) — show files analysed so far.
-    return `building code graph (${evt.files_analyzed} files)…`;
+    return `building code graph (${count(evt.files_analyzed)} files)…`;
   }
   return 'building code graph…';
+}
+
+/** `1120` → `1,120` — the same grouping the backend's lines use. */
+function count(n: number): string {
+  return Math.max(0, Math.trunc(n)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 /**
@@ -275,21 +305,26 @@ export function codeGraphSubLabel(evt: CodeGraphBuildProgress): string | null {
  *     done row never regrows a sub-line.
  *   - An unknown `projectId` (no matching row) is a no-op.
  *   - `label === null` clears the row's sub-line.
- *   - If the row's `sub` already equals `label`, return the SAME state object
- *     (identity no-op) so reactive consumers don't re-render on a repeat.
+ *   - If the row's `sub` already equals `label` (and came from the same
+ *     stream), return the SAME state object (identity no-op) so reactive
+ *     consumers don't re-render on a repeat.
+ *   - `kind` names the stream the label came from (`subKind` on the row).
  */
 export function applySubProgress(
   state: ProgressState,
   projectId: string,
   label: string | null,
+  kind: SubProgressKind | null = null,
 ): ProgressState {
   const idx = state.rows.findIndex((r) => r.project_id === projectId);
   if (idx < 0) return state; // unknown project — ignore
   const row = state.rows[idx];
   if (row.status !== 'running') return state; // terminal row — ignore late event
-  if (row.sub === label) return state; // no change — identity no-op
+  // The stream is recorded only beside a label: a cleared sub-line has none.
+  const subKind = label === null ? null : kind;
+  if (row.sub === label && (row.subKind ?? null) === subKind) return state; // no change — identity no-op
 
-  const rows = state.rows.map((r, i) => (i === idx ? { ...r, sub: label } : r));
+  const rows = state.rows.map((r, i) => (i === idx ? { ...r, sub: label, subKind } : r));
   return { rows, current: state.current };
 }
 

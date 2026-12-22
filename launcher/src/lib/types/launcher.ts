@@ -673,8 +673,16 @@ export interface CodeGraphBuildView {
   error_message: string | null;
   /** Last ~4 KiB of analyzer stdout/stderr — debugging aid. */
   log_tail: string | null;
-  /** Live phase indicator on `running` events (e.g. "scan", "analyze"). */
+  /** Live phase indicator on `running` events: "scan", "analyze",
+   *  "migrate-identity", "queued", then the language of the file being
+   *  analysed ("python", "typescript", …) and finally "cross-references". */
   current_phase: string | null;
+  /** Files the analyzer dispatched this walk — the real total behind
+   *  `files_analyzed` on a `running` event. Null/absent when unknown. */
+  files_total?: number | null;
+  /** What the analyzer is doing now ("Analyzing src/foo.py"); `running`
+   *  events only. */
+  current_detail?: string | null;
 }
 
 /**

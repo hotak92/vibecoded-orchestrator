@@ -1426,48 +1426,27 @@ fn handle_analyzer_line(
     app: &AppHandle,
     final_report: &mut Option<AnalyzerFinalReport>,
 ) {
-    let value: serde_json::Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
-    let obj = match value.as_object() {
-        Some(o) => o,
-        None => return,
-    };
-
-    if obj.get("final").and_then(|v| v.as_bool()) == Some(true) {
-        if let Ok(report) = serde_json::from_value::<AnalyzerFinalReport>(value) {
-            *final_report = Some(report);
+    // Classified by the ONE reader of the analyzer's stream (shared with the
+    // code-graph build and Re-analyze).
+    use vct_launcher_core::analyzer_progress::{parse_line, AnalyzerLine};
+    match parse_line(line) {
+        AnalyzerLine::Final(value) => {
+            if let Ok(report) = serde_json::from_value::<AnalyzerFinalReport>(value) {
+                *final_report = Some(report);
+            }
         }
-        return;
-    }
-
-    if obj.contains_key("progress") {
-        let progress = obj.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let message = obj
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let file = obj
-            .get("file")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let lang = obj
-            .get("lang")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let payload = ExtrasProgress {
-            project_id: project_id.to_string(),
-            label: label.to_string(),
-            progress,
-            message,
-            file,
-            lang,
-        };
-        let _ = app.emit(PROGRESS_EVENT, payload);
+        AnalyzerLine::Progress(p) => {
+            let payload = ExtrasProgress {
+                project_id: project_id.to_string(),
+                label: label.to_string(),
+                progress: p.progress,
+                message: p.message,
+                file: p.file,
+                lang: p.lang,
+            };
+            let _ = app.emit(PROGRESS_EVENT, payload);
+        }
+        AnalyzerLine::Other => {}
     }
 }
 

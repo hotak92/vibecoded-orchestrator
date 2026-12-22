@@ -31,8 +31,11 @@
     isPruneFailurePartial as computeIsPruneFailurePartial,
     buildDropRecreateCommand,
     buildDetailLine as detailLine,
+    codeGraphActivityId,
   } from './codegraph-build-banner-logic';
   import StatusBannerShell from './StatusBannerShell.svelte';
+  import ProgressLines from './ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
   import { toneForCodeGraphBuildStatus } from './status-banner-tone';
 
   interface Props {
@@ -49,6 +52,12 @@
   let { projectId, projectName = '', hideTerminalAfterMs = 30_000 }: Props = $props();
 
   let view = $state<CodeGraphBuildView | null>(null);
+  // The build's live two lines ("Code graph: 1,120 / 3,310 files" +
+  // "Analyzing src/…") come from the activity registry, where the backend
+  // reports every step of the build; the text is built once, in Rust.
+  const job = $derived(
+    $activity.running.find((a) => a.id === codeGraphActivityId(projectId)),
+  );
   let unlisten: (() => void) | null = null;
   let expanded = $state(false);
   let rerunning = $state(false);
@@ -137,6 +146,8 @@
           status: e.payload.status,
           files_analyzed: e.payload.files_analyzed ?? view?.files_analyzed ?? 0,
           current_phase: e.payload.current_phase,
+          files_total: e.payload.files_total ?? null,
+          current_detail: e.payload.current_detail ?? null,
           error_message: e.payload.error_message ?? view?.error_message ?? null,
         };
 
@@ -224,6 +235,21 @@
   });
 </script>
 
+<!-- Declared outside the shell's tag: a snippet inside it would be passed
+     as a prop of its own name on every render, running or not. -->
+{#snippet buildProgress()}
+  <!-- The shell's glyph already spins: no second spinner here. -->
+  <ProgressLines
+    line1={job?.line1}
+    line2={job?.line2}
+    done={job?.done}
+    total={job?.total}
+    startedAtMs={job?.started_at_ms}
+    fallback={statusLabel(view!)}
+    spinning={false}
+  />
+{/snippet}
+
 {#if view && visible}
   <!-- v0.2.93 (G): `spinning` also covers OUR rebuild invoke being pending,
        not only the background poll reporting `running`. -->
@@ -236,6 +262,7 @@
     alert={view.status === 'failed'}
     showExpanded={expanded && view.status === 'failed'}
     expandedLabel="Code graph build failure detail"
+    progress={view.status === 'running' && job ? buildProgress : undefined}
   >
     {#snippet actions()}
       {#if view?.status === 'failed'}
