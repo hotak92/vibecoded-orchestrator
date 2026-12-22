@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
 
 ### Changed
+- The model-selection grid's Opus and Sonnet rows are now **Opus 5.6 and Sonnet 5.6** (`claude-opus-5-6` /
+  `claude-sonnet-5-6`): only the newest model of a line is kept, so the 5.5 rows are replaced, and a cell with no
+  evidence yet carries the 5.5 value marked `*`. The shipped defaults follow: the model the launcher pre-selects as
+  default is `claude-opus-5-6`, and the examples that named `claude-sonnet-4-6` now name `claude-sonnet-5-6` (the
+  agent frontmatter example uses the `sonnet` alias). The direct-API defaults (`claude-api-run`, `api-review`, the
+  summary backends) stay on Fable 5.2 and Haiku 5.5, the newest of their lines.
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
   The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older
