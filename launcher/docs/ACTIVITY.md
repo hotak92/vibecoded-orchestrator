@@ -10,7 +10,8 @@ This page is for whoever wires a new operation into it.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Registry | `launcher/src-tauri/vct-launcher-core/src/activity/mod.rs` | State machine (`queued → running → done / failed`), 1 hour of recent items, throttled emit. Process-wide, no `AppHandle` needed. |
+| Registry | `launcher/src-tauri/vct-launcher-core/src/activity/mod.rs` | State machine (`queued → running → done / warning / failed`), 1 hour of recent items, throttled emit, the drop guard. Process-wide, no `AppHandle` needed. |
+| Update all | `…/activity/update_all.rs` | The Update all run as one activity: the pure run state and the tracker the command and the per-project steps report through. |
 | Tray decisions | `…/activity/tray_view.rs` | Pure functions: dot colour, tooltip, menu label, panel position, click toggle. |
 | Bridge + panel window | `launcher/src-tauri/src/activity_panel.rs` | Registry → `activity://changed` event and tray; commands; the frameless panel window. |
 | Tray | `launcher/src-tauri/src/tray.rs` | Left click = panel, right click = menu, `apply_activity` sets dot / tooltip / "Activity (…)" label. |
@@ -51,12 +52,25 @@ impl Progress {
 
 pub fn queue(spec: ActivitySpec) -> bool;                // waiting for its turn
 pub fn start(spec: ActivitySpec) -> bool;                // running (queued before or not)
+pub fn start_at(spec: ActivitySpec, started_at_ms: i64) -> bool; // found already running
 pub fn progress(id: &str, progress: Progress) -> bool;   // replaces the previous report
 pub fn finish_ok(id: &str) -> bool;
+pub fn finish_warn(id: &str, warning: impl Display) -> bool; // done, with a warning
 pub fn finish_err(id: &str, error: impl Display) -> bool;
 pub fn finish<T, E: Display>(id: &str, result: &Result<T, E>) -> bool;
 pub fn snapshot() -> ActivitySnapshot;
 pub fn get(id: &str) -> Option<Activity>;
+
+pub struct ActivityGuard;                                // ends its activity when dropped
+impl ActivityGuard {
+    pub fn start(spec: ActivitySpec) -> Self;
+    pub fn interrupted_as(self, error: impl Into<String>) -> Self; // wording of a drop
+    pub fn progress(&self, progress: Progress) -> bool;
+    pub fn finish_ok(self) -> bool;
+    pub fn finish_warn(self, warning: impl Display) -> bool;
+    pub fn finish_err(self, error: impl Display) -> bool;
+    pub fn finish<T, E: Display>(self, result: &Result<T, E>) -> bool;
+}
 ```
 
 Each call returns whether it changed anything. All of them are safe from any
@@ -69,9 +83,8 @@ always delivered.
   `module:<project_id>:<module_id>` (see `installer_engine::module_activity_id`).
   Starting or queueing an id that already FINISHED begins a new run in its
   place; one that is still queued or running is left as it is.
-- `kind` — machine name: `code_graph_build`, `module_install`,
-  `module_update`, `image_pull`, `kg_sync`, `update_bundle`, `install_step`,
-  `model_download`, … (free text; pick one per operation type).
+- `kind` — machine name, one per operation type (free text). The kinds in
+  use are listed under "Operations wired today" below.
 - `subject` — the project or module name the user knows.
 - `title` — the operation in a few words: `Code graph`, `Module update`.
 - `progress` replaces the previous report WHOLE: a report without a detail or
@@ -93,14 +106,122 @@ activity::finish(&id, &result);   // Ok → done, Err(e) → failed with e's tex
 For work that waits behind other work, call `activity::queue(spec)` when it
 is scheduled and `activity::start(spec)` (same id) when it begins.
 
-Make sure every path ends the activity — the easy way is one wrapper around
-the operation that calls `finish(&id, &result)`, as `installer_engine::tracked`
-does. An activity that is never finished stays "running" in the panel.
+Make sure every path ends the activity. An activity that is never finished
+stays "running" in the panel. Two ways:
+
+- one wrapper around the operation that calls `finish(&id, &result)`, as
+  `installer_engine::tracked` does — when the operation is one future with
+  one result;
+- an `ActivityGuard` — when the operation is a long function with many early
+  returns (see below).
+
+### Done with a warning
+
+`finish_warn(id, text)` ends a run whose work IS usable but left something
+the user should know: the status is `warning`, the text is in the activity's
+`warning` field (`error` stays empty). It is amber in the panel
+("done with a warning", the text under the row) and on the tray dot, never
+red, and it is counted in the snapshot's `unseen_warnings` (not in
+`unseen_failures`) until the panel is opened. The bar is left where it was
+(a `finish_ok` fills it).
+
+Use it when the result is still good to use; use `finish_err` when it is
+not. Today:
+
+- the module catalog fetch that gave up after its retries (the saved catalog
+  is shown) — `module_catalog_client::fetch_module_catalog`;
+- a module start whose default-weights download left
+  `weights_download_deferred` set (the module runs, without its default
+  weights) — `commands/modules.rs`;
+- an Update all in which some projects failed and others were updated.
+
+### The drop guard
+
+`ActivityGuard::start(spec)` starts the activity and returns a value that
+ends it when it goes away:
+
+```rust
+let job = ActivityGuard::start(ActivitySpec::new(id, "volume_migration", "VCO data", "Moving volumes"))
+    .interrupted_as("the volume migration did not complete (Preferences > Volume location shows why)");
+job.progress(Progress::step("Copying"));
+copy_everything()?;          // an early return drops `job` → failed, with the text above
+job.finish_ok();             // the one successful exit
+```
+
+- Dropped while the activity is still running — an early return (`?`), a
+  cancelled task, a panic — the activity ends as FAILED with the error
+  `interrupted` (`activity::INTERRUPTED`), or with the caller's own wording
+  when `interrupted_as(..)` gave one.
+- `finish_ok` / `finish_warn` / `finish_err` / `finish(&result)` consume the
+  guard and record the real result; nothing more happens on drop.
+- A guard created for an id that was ALREADY running does not own that run
+  (`owns_run()` is false): it reports nothing and ends nothing.
+
+`commands/storage_ux.rs` (`migrate_volumes`, a dozen early exits) and the
+Update all run use it.
+
+### An operation found already running
+
+`start_at(spec, started_at_ms)` is `start` for work that began before the
+launcher noticed it — a detached code-graph walk started by the installer or
+by the owed-work worker. The activity's start time is the operation's own
+(the `code_graph_builds` row's `started_at`), so the elapsed minutes on line 2
+are the walk's, not the time since the launcher was opened. A start time in
+the future is "now"; an id that is already running keeps the start it has.
+`commands/codegraph_detached_watch.rs` uses it.
+
+## Operations wired today
+
+Every `kind` and `id` in the code (`grep -rn "ActivitySpec::new"` under
+`launcher/src-tauri`). Nothing calls `queue` yet: every operation below goes
+straight to `running`.
+
+| Operation | `kind` | `id` | Title | Where |
+|---|---|---|---|---|
+| Module install | `module_install` | `module:<project id>:<module id>` | Module install | `installer_engine.rs` (`tracked`) |
+| Module update | `module_update` | `module:<project id>:<module id>` | Module update | `installer_engine.rs` (`tracked`) |
+| Module start (image rebuild, container start, default weights) | `module_start` | `module:<project id>:<module id>` (the same row as the install it follows) | Module start | `commands/module_start_progress.rs`, ended in `commands/modules.rs` / `commands/module_service.rs` |
+| Module catalog fetch, from its first retry | `catalog_fetch` | `module_catalog` | Module catalog | `commands/module_catalog_client.rs` |
+| Local model download (model ensure) | `model_download` | `model_ensure:<project id>` or `model_ensure:global` | Model download | `commands/dual_flags.rs` |
+| Code-graph build, launcher-run or detached walk | `code_graph_build` | `code_graph:<project id>` | Code graph | `commands/codegraph.rs`, `commands/codegraph_detached_watch.rs` |
+| Code-graph parsers install | `codegraph_parsers_install` | `codegraph_parsers:install` | Code-graph parsers | `commands/codegraph_parsers.rs` |
+| KG duplicate scan | `kg_duplicates` | `kg_duplicates:<project id>` | Duplicate scan | `commands/orchestrator_core.rs` |
+| Orchestrator install / update (`install.py`) | `install_step` | `orchestrator:install` | Orchestrator install / Orchestrator update | `commands/update_pipeline.rs` |
+| Starting the services | `services_start` | `services:start` | Starting services | `commands/lifecycle.rs` |
+| Volume migration | `volume_migration` | `volumes:migrate` | Moving volumes | `commands/storage_ux.rs` |
+| Bundle update of one project | `update_bundle` | `update_bundle:<project id>` | Update bundle | `commands/projects_v2.rs` (`update_project_v2`) |
+| Update all (the whole run) | `update_all` | `update_all` | Update all | `commands/projects_v2.rs` (`update_all_projects`), `activity/update_all.rs` |
+
+Several ids are read by the GUI by name; each has a "must match" comment on
+both sides (`codeGraphActivityId`, `bundleUpdateActivityId`,
+`modelEnsureActivityId`, `duplicateScanActivityId`,
+`MODULE_CATALOG_ACTIVITY_ID`, `UPDATE_ALL_ACTIVITY_ID`).
+
+### Update all
+
+`update_all_projects` is the one command behind the Projects page's
+"Update all" button and the pop-up after an orchestrator update, so the run
+is reported there, once:
+
+- line 1 `Updating projects - 2 / 5`, with a real bar: finished projects
+  (updated, failed or skipped) of chosen projects;
+- line 2 the project being updated and its step: `MyProject - copying files`
+  (each `update_bundle` step is forwarded by `report_bundle_step`);
+- the end: done; done with a warning when some projects failed and at least
+  one was updated; failed when projects failed and none was updated; failed
+  `interrupted` when the command exits early.
+
+Each project's own `update_bundle:<project id>` activity still runs under
+it. `UpdateAllProjectsModal` shows the same two lines and bar at its top
+(`overallProgress` in `update-all-progress.ts`).
 
 ## GUI API
 
 - Event `activity://changed` — payload: the full `ActivitySnapshot`
-  (`running`, `queued`, `recent`, `unseen_failures`, `counts_label`, `seq`).
+  (`running`, `queued`, `recent`, `unseen_failures`, `unseen_warnings`,
+  `counts_label`, `seq`). An activity's `status` is `queued`, `running`,
+  `done`, `warning` or `failed`; `error` is set on `failed`, `warning` on
+  `warning`.
 - Command `activity_snapshot` — the same snapshot on demand.
 - Types and helpers: `launcher/src/lib/activity/activity.ts`.
 
@@ -127,13 +248,17 @@ the same five values from there.
 
 - **Dot** (bottom-right of the icon): red = a failure not looked at yet
   (cleared when the panel opens), blue = something is running or queued,
-  amber = an orchestrator update is waiting, none = idle. Priority in that
-  order. The amber source is `tray.rs::update_attention`; return a short
-  text from there to make another condition draw it. The dot is static (no
+  amber = a run that finished with a warning and was not looked at yet
+  (cleared when the panel opens) or an orchestrator update is waiting,
+  none = idle. Priority in that order. The standing amber source is
+  `tray.rs::update_attention`; return a short text from there to make
+  another condition draw it. The dot is static (no
   pulse): an animated tray icon means re-encoding the icon several times a
   second for as long as work runs.
 - **Tooltip**: `VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310`,
-  cut at 120 characters; idle: `VibeCoded Tools Launcher`.
+  cut at 120 characters; with nothing running, `VCT: 1 failed - <what>`, else
+  `VCT: 1 with a warning - <what>`, else the standing condition
+  (`VCT: update available`); idle: `VibeCoded Tools Launcher`.
 - **Left click**: opens the panel above the icon, a second click or a click
   anywhere else closes it. **Right click**: the menu, whose
   `Activity (N running, M queued)` item opens the same panel. On Linux the
