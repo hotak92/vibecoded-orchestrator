@@ -149,7 +149,7 @@ The mechanism to build yourself: prime the session interactively through a PTY, 
 | `--max-turns N` | Limit agentic loop iterations (print mode) |
 | `--max-budget-usd N` | Spending cap (API users only) |
 | `--json-schema '{...}'` | Enforce structured JSON output |
-| `--model claude-sonnet-5-6` | Override model for session |
+| `--model claude-sonnet-4-6` | Override model for session |
 | `--fallback-model sonnet` | Auto-fallback if overloaded |
 | `--verbose` | Full turn-by-turn output (debugging) |
 | `--from-pr 123` | Resume sessions linked to GitHub PR |

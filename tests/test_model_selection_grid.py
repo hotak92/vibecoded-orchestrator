@@ -45,8 +45,8 @@ from vco_lib import materialize, model_selection
 #: Columns: Code, Debug, Review, Plan, Bulk, Tools, Instr, LongCtx, Docs,
 #: Vision, Cost.
 EXPECTED_SCORES = {
-    # v0.2.112: measured Code/Debug/Tools/Vision/Cost at medium; `*` = the
-    # cells carried from Opus 5.5 (Review, Plan, Bulk, Instr, LongCtx, Docs).
+    # v0.2.112: `*` = the cells carried from Opus 5.5 (Review, Plan, Bulk,
+    # Instr, LongCtx, Docs).
     "opus": ["10", "10", "9*", "9*", "5*", "10", "8*", "10*", "9*", "10", "4"],
     "fable": ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"],
     # v0.2.110: the GLM lanes' new pin; no benchmark yet, so every cell is
@@ -60,9 +60,9 @@ EXPECTED_SCORES = {
     # 2026-12-19: 1214 replaces 1017; scores are the research lane's proposal
     # from DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, all public results max.
     "deepseek-v4.1-flash": ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
-    # v0.2.112: measured at medium except Review / Instr / LongCtx, carried
-    # from Sonnet 5.5.
-    "sonnet": ["8", "7", "5*", "6", "7", "7", "7*", "7*", "8", "9", "7"],
+    # v0.2.112: `*` = carried from Sonnet 5.5 (Review, Instr, LongCtx) or
+    # raised by inference (Debug, Plan, Bulk, Docs).
+    "sonnet": ["8", "7*", "5*", "6*", "7*", "7", "6*", "7*", "8*", "9", "7"],
     # v0.2.110: the production Qwen4-Max id (the preview id is retired);
     # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
     # re-measure) — see the comment above the row in model_selection.toml.
@@ -94,8 +94,9 @@ EXPECTED_NOTES = [
      "**Opus 5.6** — at medium the strongest model on the board "
      "(independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per "
      "task at max) and far more concise than Opus 5.5. Two regressions to "
-     "watch: long context (it ran out of context on 52% of one long-context "
-     "coding benchmark) and document-style deliverables. Its first-pass "
+     "watch: long context (in a vendor test it ran out of context on 52% of "
+     "one long coding benchmark's tasks, but scored 95.4% when shown how "
+     "many tokens it had left) and document-style deliverables. Its first-pass "
      "lanes still need an independent review."),
     (('opus', 'fable'),
      "At medium, **Opus 5.6** outscores **Fable 5.2** on the independent "
@@ -111,8 +112,8 @@ EXPECTED_NOTES = [
      "missed."),
     ('sonnet',
      "**Sonnet 5.6** — at medium it codes close to where the previous "
-     "Opus did at medium (independent index 49 vs 45; CursorBench 51.1% vs "
-     "50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can "
+     "Opus did at medium (independent index 49, against 45 for that Opus on "
+     "a vendor chart; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can "
      "carry a default implementer lane. Its default effort dropped to "
      "medium (5.5 defaulted to high), so numbers quoted against 5.5 are "
      "effort-mismatched unless the effort is set. One regression: terminal "

@@ -878,6 +878,9 @@ first-party 1M-native models (`claude-opus-5-6`, `claude-sonnet-5-6`, `claude-op
 `context-1m` beta, so the ledger derives `window_client` for those routes from the chat-model context table instead of
 defaulting every row to 200K.
 
+The model the launcher pre-selects for the gateway is `claude-opus-5-6`. Anthropic serves it only to organizations with
+30-day data retention (or an approved zero-retention arrangement) and answers 400 otherwise; there, pick another model.
+
 **Usage in the `/model` picker.** The same data also rides in the picker itself, as text on each vendor row's
 label: `glm-5.3 · Z.ai subscription · 1M ctx · 5h 10% · wk 72% used`. It always reads *used*, shortest window
 first; an unknown window is left out and a vendor with nothing known gets no suffix at all — a vendor with no quota

@@ -82,9 +82,10 @@ general_notes = [
 ]
 
 # Opus 5.6 (v0.2.112, owner 2026-12-22; `claude-opus-5-6`, 1M context)
-# replaces the Opus 5.5 row. Code, Debug, Tools, Vision and Cost are measured
-# at medium effort (FrontierCode 2.0 56.0% vs 5.5's 31.4%; Terminal-Bench 4.1
-# 73.0% at max; independent index 59 at ≈$1.62/task, ≈4.6 min). `*` marks
+# replaces the Opus 5.5 row. Code, Debug and Cost rest on medium-effort
+# figures (FrontierCode 2.0 56.0% vs 5.5's 31.4%; independent index 59 at
+# ≈$1.62/task, ≈4.6 min); Tools and Vision on max-effort ones
+# (Terminal-Bench 4.1 73.0%), with 5.5 already at 10 on both. `*` marks
 # the cells carried from Opus 5.5 (Review, Plan, Bulk, Instr, LongCtx, Docs):
 # no benchmark covers them yet, and ProgramBench (vendor) shows a long-context
 # regression (78.6% vs 5.5's 91.2%). No dagger: medium-effort data exists.
@@ -184,16 +185,18 @@ providers = ["qwen"]
 scores = ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"]
 
 # Sonnet 5.6 (v0.2.112, owner 2026-12-22; `claude-sonnet-5-6`, 1M context)
-# replaces the Sonnet 5.5 row. Measured at medium effort (FrontierCode 2.0
-# 46.6% vs 5.5's 15.0%; independent index 49 vs 45; ≈$0.74/task, ≈3.5 min);
-# `*` marks Review / Instr / LongCtx, carried from Sonnet 5.5. Its default
-# effort is medium where 5.5's was high. No dagger: medium-effort data exists.
+# replaces the Sonnet 5.5 row. Code and Cost rest on medium-effort figures
+# (FrontierCode 2.0 46.6% vs 5.5's 15.0%; independent index 49 at ≈$0.74/task,
+# ≈3.5 min). `*`: Review, Instr and LongCtx are carried from Sonnet 5.5;
+# Debug, Plan, Bulk and Docs are raised by inference from the coding gain and
+# vendor/tester statements, with no benchmark of their own. Its default effort
+# is medium where 5.5's was high. No dagger: medium-effort data exists.
 [[row]]
 id = "sonnet"
 model = "Sonnet 5.6"
 reach_via = "model: sonnet"
 providers = ["anthropic"]
-scores = ["8", "7", "5*", "6", "7", "7", "7*", "7*", "8", "9", "7"]
+scores = ["8", "7*", "5*", "6*", "7*", "7", "6*", "7*", "8*", "9", "7"]
 
 # Qwen4-Max (v0.2.110): the shipped qwen implementers pin the production id
 # qwen4-max; the vendor retired the preview id on 2026-11-25 (v0.2.108 pinned
@@ -252,7 +255,7 @@ scores = ["4", "4", "3*", "3", "8", "5", "6*", "7", "4*", "6", "9"]
 # so the Flash guidance never renders for a table that lacks the Flash row.
 [[note]]
 models = ["opus"]
-text = "**Opus 5.6** — at medium the strongest model on the board (independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per task at max) and far more concise than Opus 5.5. Two regressions to watch: long context (it ran out of context on 52% of one long-context coding benchmark) and document-style deliverables. Its first-pass lanes still need an independent review."
+text = "**Opus 5.6** — at medium the strongest model on the board (independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per task at max) and far more concise than Opus 5.5. Two regressions to watch: long context (in a vendor test it ran out of context on 52% of one long coding benchmark's tasks, but scored 95.4% when shown how many tokens it had left) and document-style deliverables. Its first-pass lanes still need an independent review."
 
 [[note]]
 models = ["opus", "fable"]
@@ -265,7 +268,7 @@ text = "**Fable 5.2** — effort decides both the score and the bill: at medium 
 
 [[note]]
 models = ["sonnet"]
-text = "**Sonnet 5.6** — at medium it codes close to where the previous Opus did at medium (independent index 49 vs 45; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can carry a default implementer lane. Its default effort dropped to medium (5.5 defaulted to high), so numbers quoted against 5.5 are effort-mismatched unless the effort is set. One regression: terminal work, a hair below 5.5."
+text = "**Sonnet 5.6** — at medium it codes close to where the previous Opus did at medium (independent index 49, against 45 for that Opus on a vendor chart; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can carry a default implementer lane. Its default effort dropped to medium (5.5 defaulted to high), so numbers quoted against 5.5 are effort-mismatched unless the effort is set. One regression: terminal work, a hair below 5.5."
 
 [[note]]
 models = ["haiku"]
