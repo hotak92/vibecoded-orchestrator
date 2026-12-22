@@ -1112,6 +1112,7 @@ mod tests {
                 &manifest(),
                 Some(GpuMode::Cpu),
                 script.to_str().unwrap(),
+                no_gpu_question(),
             )
             .await
             .unwrap_err();
