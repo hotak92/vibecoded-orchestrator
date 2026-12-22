@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Knowledge-graph search no longer mixes another project's private content into the results of a caller VCO cannot
+  identify (a server started outside any VCO project, without `CLAUDE_PROJECT_DIR`). It used to add the orchestrator's
+  own knowledge graph, documents and granted peers; now such a caller searches only the collections its environment
+  names, plus the shared knowledge graph.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
