@@ -24,12 +24,14 @@
 //! * [`stop_hub`] — the decision, over injected closures (`request`,
 //!   `is_alive`, `identify`, `terminate`, a clock and a sleep). One
 //!   function for every OS: Unix passes SIGTERM as the request and has no
-//!   termination to fall back to, so its behaviour and messages are what
-//!   they were.
+//!   termination to fall back to. Nothing is sent to, waited for or
+//!   terminated on a pid that `identify` did not confirm as the hub
+//!   ([`identified`]).
 //! * `lifecycle::stop` — the production closures of each OS.
 
 use std::time::{Duration, Instant};
 
+use vct_launcher_core::services::hub_identity::HubIdentity;
 use vct_launcher_core::services::native_lifecycle_timing::{
     HUB_STOP_TIMEOUT, SHUTDOWN_REQUEST, STOP_CONFIRM,
 };
@@ -65,6 +67,9 @@ pub(crate) enum RequestOutcome {
 pub(crate) enum StopVerdict {
     /// The lockfile's owner was already gone: nothing was sent.
     AlreadyGone,
+    /// The pid is a live process that is not the hub (its executable): the
+    /// lockfile is stale and the hub is not running. Nothing was sent.
+    NotTheHub(std::path::PathBuf),
     /// The hub exited after the request. `unacknowledged` is set when the
     /// request was sent but not answered.
     Graceful {
@@ -79,15 +84,54 @@ pub(crate) enum StopVerdict {
     Refused(String),
 }
 
+/// What the pid of the lockfile turned out to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Identified {
+    /// The hub, and this process may act on it.
+    Hub,
+    /// Another program (its executable).
+    NotTheHub(std::path::PathBuf),
+    /// It exited meanwhile.
+    Gone,
+    /// The hub cannot be confirmed, or cannot be acted on: the reason.
+    No(String),
+}
+
+/// The identity decision, from what the OS said: `access` — may this process
+/// act on the pid (Windows: did it open; Unix has no such step) — `exited`,
+/// and the executable's identity. Provably another program wins over a
+/// denied access: a stale lockfile naming a service's pid must not read as
+/// "a hub that cannot be stopped". An unreadable executable is refused, not
+/// guessed (`services::hub_identity` says why that blocks no stop that
+/// would have worked).
+pub(crate) fn identified(
+    pid: u32,
+    access: Result<(), String>,
+    exited: bool,
+    identity: HubIdentity,
+) -> Identified {
+    match (identity, access) {
+        _ if exited => Identified::Gone,
+        (HubIdentity::NotHub(exe), _) => Identified::NotTheHub(exe),
+        (_, Err(why)) => Identified::No(why),
+        (HubIdentity::Hub, Ok(())) => Identified::Hub,
+        (HubIdentity::Unreadable, Ok(())) => Identified::No(format!(
+            "cannot read which program pid {pid} is, so it was not stopped. If it is not \
+             vct-hub, delete {} and retry",
+            crate::lockfile::pid_path().display()
+        )),
+    }
+}
+
 /// Everything [`stop_hub`] does to the world, injected.
 pub(crate) struct StopIo<'a> {
     /// Send the stop to the hub (the shutdown request, or SIGTERM on Unix).
     pub request: Box<dyn FnMut() -> RequestOutcome + 'a>,
     /// Is the pid still alive?
     pub is_alive: Box<dyn FnMut() -> bool + 'a>,
-    /// Confirm the pid can be acted on as today's stop did before it sent
-    /// anything. `Err` refuses the whole stop.
-    pub identify: Box<dyn FnMut() -> Result<(), String> + 'a>,
+    /// Confirm the pid is the hub and can be acted on, before anything is
+    /// sent to it ([`identified`]).
+    pub identify: Box<dyn FnMut() -> Identified + 'a>,
     /// Today's last resort on this OS.
     pub terminate: Box<dyn FnMut() -> Result<(), String> + 'a>,
     pub now: Box<dyn Fn() -> Instant + 'a>,
@@ -97,12 +141,12 @@ pub(crate) struct StopIo<'a> {
 /// The stop decision for the lockfile's `pid`, in today's order:
 ///
 /// 1. dead already → [`StopVerdict::AlreadyGone`], nothing sent;
-/// 2. not identifiable → [`StopVerdict::Refused`], nothing sent (today's
-///    `OpenProcess(pid, TERMINATE)` refusal on Windows);
+/// 2. another program → [`StopVerdict::NotTheHub`]; not identifiable or not
+///    accessible → [`StopVerdict::Refused`]; nothing sent either way;
 /// 3. the request:
 ///     * acknowledged, or sent and unanswered → wait up to
-///       [`HUB_STOP_TIMEOUT`] (measured so the hub gets its whole budget
-///       after a worst-case request) for the pid to exit;
+///       [`HUB_STOP_TIMEOUT`] (plus one request bound,
+///       [`SHUTDOWN_REQUEST`], from the start of the stop) for the pid to exit;
 ///     * refused or not delivered → today's termination at once, with the
 ///       reason carried in the verdict;
 /// 4. still alive when the wait runs out → today's termination, then
@@ -115,8 +159,11 @@ pub(crate) fn stop_hub(pid: u32, io: &mut StopIo<'_>) -> StopVerdict {
     if !(io.is_alive)() {
         return StopVerdict::AlreadyGone;
     }
-    if let Err(why) = (io.identify)() {
-        return StopVerdict::Refused(why);
+    match (io.identify)() {
+        Identified::Hub => {}
+        Identified::NotTheHub(exe) => return StopVerdict::NotTheHub(exe),
+        Identified::Gone => return StopVerdict::AlreadyGone,
+        Identified::No(why) => return StopVerdict::Refused(why),
     }
     let deadline = entered + SHUTDOWN_REQUEST + HUB_STOP_TIMEOUT;
     let unacknowledged = match (io.request)() {
@@ -159,7 +206,7 @@ fn terminate_and_confirm(
 ) -> StopVerdict {
     let at = (io.now)();
     if let Err(refusal) = (io.terminate)() {
-        return StopVerdict::Refused(refusal);
+        return StopVerdict::Refused(format!("hub pid {pid} {why}; not terminated: {refusal}"));
     }
     let confirm_by = if at < deadline { deadline } else { at + STOP_CONFIRM };
     loop {
@@ -216,7 +263,7 @@ pub(crate) fn request_shutdown() -> RequestOutcome {
 }
 
 /// One `POST /api/v1/internal/shutdown` over a raw loopback socket, each
-/// step (connect, the read) bounded by `timeout`. The token appears only in
+/// step (connect, write, read) bounded by `timeout` on its own. The token appears only in
 /// the request's `Authorization` header: every outcome text is built from
 /// the port, an error KIND and an HTTP status, never from the request.
 #[cfg(any(windows, test))]
@@ -318,7 +365,7 @@ mod tests {
             StopIo {
                 request: Box::new(|| RequestOutcome::Accepted),
                 is_alive: Box::new(|| false),
-                identify: Box::new(|| Ok(())),
+                identify: Box::new(|| Identified::Hub),
                 terminate: Box::new(|| Ok(())),
                 now: Box::new(move || self.now()),
                 sleep: Box::new(move |d| self.sleep(d)),
@@ -342,7 +389,7 @@ mod tests {
     fn run(
         alive: Vec<bool>,
         request: RequestOutcome,
-        identify: Result<(), String>,
+        identify: Identified,
         terminate: Result<(), String>,
     ) -> (StopVerdict, Counts) {
         let clock = Clock::default();
@@ -404,7 +451,7 @@ mod tests {
     fn a_hub_that_exits_after_the_graceful_request_is_never_terminated() {
         // Alive at the entry check, alive on the first poll, gone on the
         // second: one poll of 100 ms.
-        let (verdict, counts) = run(vec![true, true, false], RequestOutcome::Accepted, Ok(()), Ok(()));
+        let (verdict, counts) = run(vec![true, true, false], RequestOutcome::Accepted, Identified::Hub, Ok(()));
         assert_eq!(
             verdict,
             StopVerdict::Graceful {
@@ -421,7 +468,7 @@ mod tests {
         let (verdict, counts) = run(
             vec![true, false],
             RequestOutcome::Unconfirmed("no answer from the hub (TimedOut)".into()),
-            Ok(()),
+            Identified::Hub,
             Ok(()),
         );
         assert_eq!(
@@ -439,7 +486,7 @@ mod tests {
         // Alive at the entry check and for every poll of the whole budget,
         // gone right after the termination.
         let alive = vec![true; polls_within(whole_budget()) + 1];
-        let (verdict, counts) = run(alive, RequestOutcome::Accepted, Ok(()), Ok(()));
+        let (verdict, counts) = run(alive, RequestOutcome::Accepted, Identified::Hub, Ok(()));
         assert_eq!(
             verdict,
             StopVerdict::Terminated {
@@ -459,7 +506,7 @@ mod tests {
             RequestOutcome::NotDelivered("read /x/hub.port: not found".into()),
             RequestOutcome::NotDelivered("/x/hub.token is empty".into()),
         ] {
-            let (verdict, counts) = run(vec![true, true, false], outcome.clone(), Ok(()), Ok(()));
+            let (verdict, counts) = run(vec![true, true, false], outcome.clone(), Identified::Hub, Ok(()));
             let why = match &outcome {
                 RequestOutcome::Refused(w) | RequestOutcome::NotDelivered(w) => w.clone(),
                 _ => unreachable!(),
@@ -478,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_pid_already_gone_before_the_request_sends_nothing() {
-        let (verdict, counts) = run(vec![], RequestOutcome::Accepted, Ok(()), Ok(()));
+        let (verdict, counts) = run(vec![], RequestOutcome::Accepted, Identified::Hub, Ok(()));
         assert_eq!(verdict, StopVerdict::AlreadyGone);
         assert_eq!(counts.requests, 0, "nothing was sent");
         assert_eq!(counts.identifies, 0);
@@ -490,7 +537,7 @@ mod tests {
         let (verdict, counts) = run(
             vec![true, true],
             RequestOutcome::Accepted,
-            Err("OpenProcess(4242, TERMINATE): access is denied (os error 5)".into()),
+            Identified::No("OpenProcess(4242, TERMINATE): access is denied (os error 5)".into()),
             Ok(()),
         );
         assert_eq!(
@@ -503,20 +550,64 @@ mod tests {
 
     #[test]
     fn a_termination_that_fails_is_the_refusal_with_its_reason() {
-        // Unix's shape: the request is SIGTERM and the "termination" is
-        // the refusal there is no fallback there.
+        // Both reasons are kept: why the graceful stop did not work, and
+        // why the termination did not. (`lifecycle`'s tests do the same
+        // through the production closures.)
         let (verdict, _) = run(
             vec![true, true],
-            RequestOutcome::NotDelivered("kill(4242, SIGTERM): operation not permitted (os error 1)".into()),
-            Ok(()),
-            Err("kill(4242, SIGTERM): operation not permitted (os error 1)".into()),
+            RequestOutcome::NotDelivered("connect failed".into()),
+            Identified::Hub,
+            Err("TerminateProcess(4242): access is denied (os error 5)".into()),
         );
         assert_eq!(
             verdict,
             StopVerdict::Refused(
-                "kill(4242, SIGTERM): operation not permitted (os error 1)".into()
+                "hub pid 4242 did not take the shutdown request (connect failed); not \
+                 terminated: TerminateProcess(4242): access is denied (os error 5)"
+                    .into()
             )
         );
+    }
+
+    #[test]
+    fn a_pid_that_is_another_program_is_left_alone() {
+        for (identity, want) in [
+            (
+                Identified::NotTheHub("/usr/bin/editor".into()),
+                StopVerdict::NotTheHub("/usr/bin/editor".into()),
+            ),
+            (Identified::Gone, StopVerdict::AlreadyGone),
+        ] {
+            let (verdict, counts) = run(vec![true, true], RequestOutcome::Accepted, identity, Ok(()));
+            assert_eq!(verdict, want);
+            assert_eq!(counts.requests, 0, "nothing was sent");
+            assert_eq!(counts.terminates, 0, "nothing was terminated");
+        }
+    }
+
+    /// The whole identity table: only a readable, accessible, live hub is
+    /// acted on.
+    #[test]
+    fn only_a_confirmed_hub_is_identified_as_one() {
+        let denied = || Err::<(), _>("OpenProcess(7): denied".to_string());
+        let other = || HubIdentity::NotHub("/usr/bin/editor".into());
+        let not_hub = Identified::NotTheHub("/usr/bin/editor".into());
+        assert_eq!(identified(7, Ok(()), false, HubIdentity::Hub), Identified::Hub);
+        assert_eq!(identified(7, Ok(()), false, other()), not_hub);
+        assert_eq!(identified(7, denied(), false, other()), not_hub);
+        for identity in [HubIdentity::Hub, HubIdentity::Unreadable] {
+            assert_eq!(
+                identified(7, denied(), false, identity),
+                Identified::No("OpenProcess(7): denied".into())
+            );
+        }
+        match identified(7, Ok(()), false, HubIdentity::Unreadable) {
+            Identified::No(why) => assert!(why.contains("pid 7") && why.contains("hub.pid"), "{why}"),
+            other => panic!("an unreadable identity must not be acted on: {other:?}"),
+        }
+        for identity in [HubIdentity::Hub, other(), HubIdentity::Unreadable] {
+            assert_eq!(identified(7, Ok(()), true, identity), Identified::Gone);
+        }
     }
 
     #[test]
@@ -524,7 +615,7 @@ mod tests {
         // Alive at the entry check, through the whole budget and through
         // the confirmation budget after the termination.
         let alive = vec![true; polls_within(whole_budget()) + polls_within(STOP_CONFIRM) + 3];
-        let (verdict, counts) = run(alive, RequestOutcome::Accepted, Ok(()), Ok(()));
+        let (verdict, counts) = run(alive, RequestOutcome::Accepted, Identified::Hub, Ok(()));
         assert_eq!(
             verdict,
             StopVerdict::Refused(
@@ -544,7 +635,7 @@ mod tests {
         let (verdict, _) = run(
             vec![true; 101],
             RequestOutcome::Refused("the hub answered HTTP 500".into()),
-            Ok(()),
+            Identified::Hub,
             Ok(()),
         );
         assert_eq!(

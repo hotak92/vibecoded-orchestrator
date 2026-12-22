@@ -445,7 +445,10 @@ _MAIN_SPAN_MAX = 1426
 # (measured with `wc -l`): an update marks its own hub outage at the run start
 # and clears it after step 8 (vco_lib.update_gate); the session-start log and
 # step 8 moved out of main() into _begin_install_session / _start_hub_step.
-_TOTAL_LINES_MAX = 21554
+# v0.2.112 (#448 fix round) — re-pinned DOWN 21554 -> 21515 (measured with
+# `wc -l`): the hub's force-kill moved to `vco_lib.hub_process`, which checks
+# that the pid is the hub first.
+_TOTAL_LINES_MAX = 21515
 
 
 def _measure() -> tuple:

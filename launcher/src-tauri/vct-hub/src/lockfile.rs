@@ -542,23 +542,19 @@ pub fn write_pid_and_identity(pid: u32, identity: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove the lockfile UNCONDITIONALLY. Only appropriate when the caller
-/// has positively confirmed the recorded owner is DEAD (the cleanup arms
-/// in `lifecycle::stop` / `lifecycle::start_if_not_running`). The hub's
-/// own shutdown/failure paths must use `release_owned` instead — see its
-/// docstring for the F-6 wrongful-release hazard.
-pub fn release() -> Result<(), String> {
+/// Remove the lockfile while it still names `pid`, whose hub the caller has
+/// confirmed gone (or never was one): the cleanup arms of `lifecycle::stop` /
+/// `lifecycle::start_if_not_running`. The stopped hub released its own claim,
+/// so a file naming another pid is a hub started since — left alone.
+pub fn release_naming(pid: u32) -> Result<(), String> {
     let path = pid_path();
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove {}: {}", path.display(), e)),
-    }
+    vct_launcher_core::services::hub_identity::remove_lockfile_naming(&path, pid)
+        .map_err(|e| format!("remove {}: {}", path.display(), e))
 }
 
 /// Remove the lockfile ONLY when it still records OUR pid (F-6,
 /// v0.2.73). The hub binary's own failure/shutdown paths
-/// (`main.rs::run_foreground`) must use this instead of `release()`:
+/// (`main.rs::run_foreground`) use this:
 /// pre-fix, a hub that failed its port bind released the lockfile
 /// UNCONDITIONALLY — by that point the file could record a different,
 /// HEALTHY hub (e.g. after a stale-version takeover), so the release
@@ -569,11 +565,7 @@ pub fn release() -> Result<(), String> {
 /// A leftover file from our own kill -9 is detected at the next
 /// `acquire()` as dead-owner-stale anyway.
 pub fn release_owned() -> Result<(), String> {
-    match read_pid() {
-        Some(pid) if pid == std::process::id() => release(),
-        // Someone else's claim (or unreadable) — leave it alone.
-        _ => Ok(()),
-    }
+    release_naming(std::process::id())
 }
 
 #[cfg(test)]
@@ -987,11 +979,11 @@ mod tests {
     #[test]
     fn release_is_idempotent() {
         with_state_dir(|_root| {
-            release().expect("release on absent");
+            release_naming(42).expect("release on absent");
             write_pid(42).expect("write");
-            release().expect("release on present");
+            release_naming(42).expect("release on present");
             assert_eq!(read_pid(), None);
-            release().expect("release on absent again");
+            release_naming(42).expect("release on absent again");
         });
     }
 

@@ -7,9 +7,10 @@
 use std::process::Command as StdCommand;
 
 use crate::lockfile::{self, AcquireOutcome};
-use crate::stop_request::{RequestOutcome, StopIo, StopVerdict};
+use crate::stop_request::{identified, Identified, RequestOutcome, StopIo, StopVerdict};
 use vct_launcher_core::process::pid_is_alive;
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::services::hub_identity::hub_identity;
 
 /// Process-level outcome of a lifecycle action.
 #[derive(Debug)]
@@ -91,7 +92,7 @@ pub fn start_if_not_running() -> LifecycleResult {
             }
         } else {
             tracing::info!(pid, "[vct-hub] stale lockfile (owner is dead); cleaning up");
-            let _ = lockfile::release();
+            let _ = lockfile::release_naming(pid);
         }
     }
 
@@ -165,10 +166,12 @@ pub fn start_if_not_running() -> LifecycleResult {
 /// `vct-hub --stop`.
 ///
 /// Read the lockfile. If absent → no hub running → exit 0. If present and
-/// its owner is already dead → release the lockfile, exit 0, nothing sent.
+/// its owner is already dead, or its pid now belongs to a program that is not
+/// `vct-hub` (`services::hub_identity`) → release the lockfile, exit 0,
+/// nothing sent. A pid whose program cannot be read is refused (exit 1).
 /// Otherwise stop the running hub, then wait for it to exit — up to
-/// `native_lifecycle_timing::HUB_STOP_TIMEOUT`, measured from the moment
-/// the stop reached the hub — and fail if it is still there when that runs
+/// `native_lifecycle_timing::HUB_STOP_TIMEOUT` after
+/// the request's own bound — and fail if it is still there when that runs
 /// out. The decision is `stop_request::stop_hub` (one function, with this
 /// OS's closures); what the stop IS depends on the OS:
 ///
@@ -197,32 +200,34 @@ pub fn stop() -> LifecycleResult {
         return LifecycleResult::Ok;
     };
 
-    let mut request = || request_platform(pid);
-    let mut is_alive = || pid_is_alive(pid);
-    let mut identify = || identify_platform(pid);
-    let mut terminate = || terminate_platform(pid);
-    let mut io = StopIo {
-        request: Box::new(&mut request),
-        is_alive: Box::new(&mut is_alive),
-        identify: Box::new(&mut identify),
-        terminate: Box::new(&mut terminate),
-        now: Box::new(std::time::Instant::now),
-        sleep: Box::new(std::thread::sleep),
-    };
+    let target = StopTarget::new(pid);
+    let mut io = target.io();
     match crate::stop_request::stop_hub(pid, &mut io) {
         StopVerdict::AlreadyGone => {
             tracing::info!(
                 pid,
                 "[vct-hub] lockfile present but owner is dead; cleaning up"
             );
-            let _ = lockfile::release();
+            let _ = lockfile::release_naming(pid);
+            LifecycleResult::Ok
+        }
+        StopVerdict::NotTheHub(exe) => {
+            // The owner died without releasing it and its pid was reused.
+            tracing::warn!(
+                pid,
+                "[vct-hub] stale lockfile: pid {} is {}, not vct-hub; it was left alone and \
+                 the hub is not running",
+                pid,
+                exe.display()
+            );
+            let _ = lockfile::release_naming(pid);
             LifecycleResult::Ok
         }
         StopVerdict::Graceful {
             after,
             unacknowledged,
         } => {
-            let _ = lockfile::release();
+            let _ = lockfile::release_naming(pid);
             if let Some(note) = unacknowledged {
                 tracing::warn!(
                     pid,
@@ -238,7 +243,7 @@ pub fn stop() -> LifecycleResult {
             LifecycleResult::Ok
         }
         StopVerdict::Terminated { after, why } => {
-            let _ = lockfile::release();
+            let _ = lockfile::release_naming(pid);
             tracing::warn!(
                 pid,
                 "[vct-hub] hub pid {} {}; terminated after {:.1}s",
@@ -252,94 +257,108 @@ pub fn stop() -> LifecycleResult {
     }
 }
 
+/// The lockfile's pid as `--stop` acts on it: the production side of
+/// [`StopIo`].
+struct StopTarget {
+    pid: u32,
+    /// Windows: opened by [`StopTarget::identify`] and used for the wait and
+    /// the termination, so a pid reused meanwhile cannot redirect either.
+    #[cfg(windows)]
+    process: std::cell::OnceCell<vct_launcher_core::process::PinnedProcess>,
+}
+
+impl StopTarget {
+    fn new(pid: u32) -> Self {
+        Self {
+            pid,
+            #[cfg(windows)]
+            process: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn io(&self) -> StopIo<'_> {
+        StopIo {
+            request: Box::new(|| self.request()),
+            is_alive: Box::new(|| self.is_alive()),
+            identify: Box::new(|| self.identify()),
+            terminate: Box::new(|| self.terminate()),
+            now: Box::new(std::time::Instant::now),
+            sleep: Box::new(std::thread::sleep),
+        }
+    }
+}
+
 /// Unix: the stop IS the hub's graceful shutdown signal.
 #[cfg(unix)]
-fn request_platform(pid: u32) -> RequestOutcome {
-    // SIGTERM. Async-signal-safe; kill() returns -1 on failure.
-    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-    if rc != 0 {
-        return RequestOutcome::NotDelivered(format!(
-            "kill({}, SIGTERM): {}",
-            pid,
-            std::io::Error::last_os_error()
-        ));
+impl StopTarget {
+    fn is_alive(&self) -> bool {
+        pid_is_alive(self.pid)
     }
-    RequestOutcome::Accepted
-}
 
-/// Unix has no identity step before the signal (as before).
-#[cfg(unix)]
-fn identify_platform(_pid: u32) -> Result<(), String> {
-    Ok(())
-}
-
-/// Unix has no last resort behind SIGTERM (as before): a hub that outlives
-/// the wait is reported, never killed.
-#[cfg(unix)]
-fn terminate_platform(pid: u32) -> Result<(), String> {
-    Err(format!(
-        "hub pid {} did not exit within {:.1}s of the stop signal",
-        pid,
-        vct_launcher_core::services::native_lifecycle_timing::HUB_STOP_TIMEOUT.as_secs_f64()
-    ))
-}
-
-/// Windows: the stop IS the hub's shutdown request.
-#[cfg(windows)]
-fn request_platform(_pid: u32) -> RequestOutcome {
-    crate::stop_request::request_shutdown()
-}
-
-/// Windows: confirm the pid can be terminated BEFORE anything is sent to
-/// it — the check today's stop made before `TerminateProcess`. An alive pid
-/// this process cannot open is refused: nothing is sent, nothing is
-/// terminated.
-#[cfg(windows)]
-fn identify_platform(pid: u32) -> Result<(), String> {
-    // Safety: one FFI call; the handle is closed at once.
-    unsafe {
-        let handle = open_for_terminate(pid)?;
-        windows_sys::Win32::Foundation::CloseHandle(handle);
+    fn identify(&self) -> Identified {
+        identified(self.pid, Ok(()), false, hub_identity(self.pid))
     }
-    Ok(())
-}
 
-/// Windows last resort: `TerminateProcess`, as before.
-#[cfg(windows)]
-fn terminate_platform(pid: u32) -> Result<(), String> {
-    use windows_sys::Win32::System::Threading::TerminateProcess;
-    // Safety: thin FFI calls. We close every handle we open. The pid was
-    // validated alive by the stop decision; the race with a newly-recycled
-    // pid is the same risk every signal-based stop has (POSIX has the
-    // identical race).
-    unsafe {
-        let handle = open_for_terminate(pid)?;
-        // Exit code 0 signals graceful exit; the hub's signal handler
-        // would have used the same code.
-        if TerminateProcess(handle, 0) == 0 {
-            let e = std::io::Error::last_os_error();
-            windows_sys::Win32::Foundation::CloseHandle(handle);
-            return Err(format!("TerminateProcess({}): {}", pid, e));
+    fn request(&self) -> RequestOutcome {
+        // SIGTERM. Async-signal-safe; kill() returns -1 on failure.
+        let rc = unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
+        if rc != 0 {
+            return RequestOutcome::NotDelivered(format!(
+                "kill({}, SIGTERM): {}",
+                self.pid,
+                std::io::Error::last_os_error()
+            ));
         }
-        windows_sys::Win32::Foundation::CloseHandle(handle);
+        RequestOutcome::Accepted
     }
-    Ok(())
+
+    /// No last resort behind SIGTERM: a hub that outlives the wait is
+    /// reported, never killed.
+    fn terminate(&self) -> Result<(), String> {
+        Err("vct-hub --stop has no forced stop on this OS".into())
+    }
 }
 
-/// `OpenProcess(PROCESS_TERMINATE)` on `pid`, or today's refusal text.
+/// Windows: the stop IS the hub's shutdown request, `TerminateProcess` the
+/// last resort.
 #[cfg(windows)]
-fn open_for_terminate(pid: u32) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE};
-    // Safety: thin FFI call.
-    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
-    if handle.is_null() {
-        return Err(format!(
-            "OpenProcess({}, TERMINATE): {}",
-            pid,
-            std::io::Error::last_os_error()
-        ));
+impl StopTarget {
+    fn is_alive(&self) -> bool {
+        match self.process.get() {
+            Some(process) => !process.has_exited(),
+            None => pid_is_alive(self.pid),
+        }
     }
-    Ok(handle)
+
+    fn identify(&self) -> Identified {
+        // Open first, read the executable second: an open handle keeps the
+        // pid from being reused in between.
+        let access = match vct_launcher_core::process::PinnedProcess::open(self.pid) {
+            Ok(process) => {
+                let _ = self.process.set(process);
+                Ok(())
+            }
+            Err(e) => Err(format!("OpenProcess({}, TERMINATE): {}", self.pid, e)),
+        };
+        let identity = hub_identity(self.pid);
+        let exited = self.process.get().is_some_and(|p| p.has_exited());
+        identified(self.pid, access, exited, identity)
+    }
+
+    fn request(&self) -> RequestOutcome {
+        crate::stop_request::request_shutdown()
+    }
+
+    fn terminate(&self) -> Result<(), String> {
+        let process = self
+            .process
+            .get()
+            .ok_or_else(|| format!("pid {} was never opened", self.pid))?;
+        // Exit code 0: the code of the hub's own graceful exit.
+        process
+            .terminate(0)
+            .map_err(|e| format!("TerminateProcess({}): {}", self.pid, e))
+    }
 }
 
 /// `vct-hub --status`.
@@ -486,6 +505,143 @@ mod tests {
             Ok(()) => {}
             other => panic!("expected Ok(()) on a clean state dir; got {:?}", other),
         });
+    }
+
+    // ─── `--stop` on real processes this test spawned ───────────────────
+
+    const PROBE_ENV: &str = "VCT_HUB_STOP_PROBE_SLEEP";
+
+    /// Not a test of its own: the body of [`spawn_named`]'s child.
+    #[test]
+    fn stop_probe_child() {
+        if std::env::var_os(PROBE_ENV).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(120));
+        }
+    }
+
+    /// A child of this test whose executable is this test binary under
+    /// `name`; killed and reaped when dropped.
+    struct Named {
+        child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+        pid: u32,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Named {
+        /// Reap the child as init would when it exits (an unreaped zombie
+        /// reads as alive): true when it exited by itself within `secs`.
+        /// Kills it otherwise, so a broken stop never sits out its budget.
+        fn reap_within(&self, secs: u64) -> std::thread::JoinHandle<bool> {
+            let child = self.child.clone();
+            std::thread::spawn(move || {
+                for _ in 0..secs * 20 {
+                    if child.lock().unwrap().try_wait().unwrap().is_some() {
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let mut child = child.lock().unwrap();
+                let _ = child.kill();
+                let _ = child.wait();
+                false
+            })
+        }
+    }
+
+    impl Drop for Named {
+        fn drop(&mut self) {
+            let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn spawn_named(name: &str) -> Named {
+        let exe = std::env::current_exe().unwrap();
+        let dir = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let path = dir.path().join(name);
+        if std::fs::hard_link(&exe, &path).is_err() {
+            std::fs::copy(&exe, &path).unwrap();
+        }
+        let child = StdCommand::new(&path)
+            .silent()
+            .args(["--exact", "lifecycle::tests::stop_probe_child"])
+            .env(PROBE_ENV, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        Named {
+            child: std::sync::Arc::new(std::sync::Mutex::new(child)),
+            pid,
+            _dir: dir,
+        }
+    }
+
+    const HUB: &str = if cfg!(windows) { "vct-hub.exe" } else { "vct-hub" };
+    const NOT_HUB: &str = if cfg!(windows) { "editor.exe" } else { "editor" };
+
+    /// ACT: the lockfile names a live process that IS a hub executable. On
+    /// Unix it gets SIGTERM; on Windows there is no `hub.port`, so the
+    /// request is not delivered and it is terminated.
+    #[test]
+    fn stop_ends_a_live_hub_and_releases_its_lockfile() {
+        with_state_dir(|_root| {
+            let hub = spawn_named(HUB);
+            lockfile::write_pid(hub.pid).unwrap();
+            let reaper = hub.reap_within(30);
+            assert!(matches!(stop(), LifecycleResult::Ok));
+            assert!(reaper.join().unwrap(), "the stop ended it, not the test");
+            assert_eq!(lockfile::read_pid(), None);
+        });
+    }
+
+    /// LEAVE ALONE: a stale lockfile whose pid is a live process that is
+    /// not the hub. Exit 0, lockfile gone, process untouched.
+    #[test]
+    fn stop_leaves_a_live_process_that_is_not_the_hub_alone() {
+        with_state_dir(|_root| {
+            let other = spawn_named(NOT_HUB);
+            lockfile::write_pid(other.pid).unwrap();
+            let reaper = other.reap_within(2);
+            assert!(matches!(stop(), LifecycleResult::Ok));
+            assert_eq!(lockfile::read_pid(), None, "the stale lockfile is cleared");
+            assert!(!reaper.join().unwrap(), "a process that is not the hub was stopped");
+        });
+    }
+
+    /// A hub that claimed the lockfile while the old one was stopping keeps
+    /// its claim.
+    #[test]
+    fn release_naming_leaves_a_newer_hubs_lockfile() {
+        with_state_dir(|_root| {
+            lockfile::write_pid(4242).unwrap();
+            lockfile::release_naming(4241).unwrap();
+            assert_eq!(lockfile::read_pid(), Some(4242));
+            lockfile::release_naming(4242).unwrap();
+            assert_eq!(lockfile::read_pid(), None);
+        });
+    }
+
+    /// The production request and terminate: a `kill()` that fails is
+    /// reported with its own error, not as a wait that never happened. The
+    /// pid is above every OS's maximum, so no process can have it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_signal_is_reported_with_its_own_error() {
+        let pid = i32::MAX as u32;
+        let target = StopTarget::new(pid);
+        let mut io = target.io();
+        io.is_alive = Box::new(|| true);
+        io.identify = Box::new(|| Identified::Hub);
+        let StopVerdict::Refused(why) = crate::stop_request::stop_hub(pid, &mut io) else {
+            panic!("a signal that was not delivered is not a stop");
+        };
+        assert!(why.contains("kill(2147483647, SIGTERM): "), "{why}");
+        assert!(why.contains("os error 3"), "{why}");
+        assert!(!why.contains("did not exit within"), "no wait happened: {why}");
     }
 
     // NOTE: `start_if_not_running` is NOT unit-tested here because its

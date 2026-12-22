@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the stop's log line says which path was taken ("stopped gracefully in X s", or "did not exit within Y s;
   terminated"). The bound the update and the uninstall give the `--stop` command is 367 s instead of 362 s, because
   the request and the final confirmation are now part of what the command can spend.
+- Stopping the hub no longer ends a program that is not the hub. After a crash or a power cut `hub.pid` can name a pid
+  that now belongs to another program of the same user; `vct-hub --stop`, an update (launcher or `install.py`) and the
+  uninstall stopped whatever ran under it. The pid's executable must now be `vct-hub`: any other program is left alone,
+  the stale `hub.pid` is removed and the hub counts as not running, so the update or uninstall goes on. When the
+  executable cannot be read nothing is stopped and the message says to delete `hub.pid` if that pid is not the hub. On
+  Windows the process is held open from that check to its end, so a pid reused during the wait is never terminated.
+- `vct-hub --stop` on Linux and macOS reports why a stop signal failed (for example "Operation not permitted") instead
+  of a wait that never happened, and no longer removes the `hub.pid` of a hub started meanwhile. A re-install that finds
+  a stale hub waits for it to stop before starting the new one (it gave up after 15 s, leaving no hub).
 - The native local model server (Windows, macOS) starts again: the hub no longer reads a free port as taken. On
   Windows a connect to a closed loopback port is refused only after about two seconds, past the hub's probe, and that
   timeout counted as "occupied" ("Port 11435 answers, but its pid record is not a proven orphan"), so the server never

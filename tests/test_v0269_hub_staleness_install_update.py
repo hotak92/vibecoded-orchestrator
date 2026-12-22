@@ -25,6 +25,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 import install  # type: ignore  # noqa: E402
+from vco_lib import hub_process  # noqa: E402
 
 
 class _StateDir:
@@ -88,6 +89,16 @@ class HubPidFromLockfile(unittest.TestCase):
 
 
 class StopRunningHubForUpdate(unittest.TestCase):
+    """The pids here are made up, so the identity answer is too; the real one
+    is tested on real children in ``tests/test_v02112_hub_process.py``."""
+
+    def setUp(self) -> None:
+        patcher = mock.patch.object(
+            hub_process, "hub_identity", return_value=(hub_process.HUB, Path("vct-hub"))
+        )
+        self.identity = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_returns_false_when_no_lockfile(self) -> None:
         import tempfile
         with tempfile.TemporaryDirectory() as td:
@@ -195,7 +206,7 @@ class StopRunningHubForUpdate(unittest.TestCase):
 
     def test_live_pid_force_killed_when_polite_stop_does_not_take(self) -> None:
         # Polite --stop runs but the pid stays alive through the 10s poll →
-        # escalate to _force_kill_pid. We mock the force-kill to succeed.
+        # escalate to force_kill_hub. We mock the force-kill to succeed.
         import tempfile
         with tempfile.TemporaryDirectory() as td:
             with _StateDir(Path(td)) as root:
@@ -212,7 +223,7 @@ class StopRunningHubForUpdate(unittest.TestCase):
                 ), mock.patch.object(
                     install.subprocess, "run", return_value=mock.Mock(returncode=0)
                 ), mock.patch.object(
-                    install, "_force_kill_pid", return_value=True
+                    hub_process, "force_kill_hub", return_value=hub_process.KILLED
                 ) as fk, mock.patch.object(install.time, "time", side_effect=[
                     # start, then immediately past the 10s deadline so the
                     # poll loop exits at once into the escalation branch.
@@ -221,7 +232,7 @@ class StopRunningHubForUpdate(unittest.TestCase):
                     result = install._stop_running_vct_hub_for_update(binary)
 
                 self.assertTrue(result)
-                fk.assert_called_once_with(5555)
+                fk.assert_called_once_with(5555, alive=mock.ANY)
                 self.assertFalse(pid_file.exists())
 
 

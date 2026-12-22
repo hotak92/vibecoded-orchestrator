@@ -32,6 +32,9 @@ pub mod deferral_lock;
 // the launcher (re-exported from its `services::deferral`) and the hub.
 pub mod deferral_bridge;
 
+// v0.2.112: "is this pid the hub?", asked before every forced stop.
+pub mod hub_identity;
+
 // v0.2.97 R12-bis P2-1: the ONE allowlist of env keys a scrubbed child
 // receives after `env_clear()` — the shared home/temp/system family.
 // Three hand-rolled shapes (runtime_verdict's decide child,
