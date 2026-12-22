@@ -1117,8 +1117,18 @@ fn probe_default_collection_locked_ephemeral() -> Option<bool> {
 /// Non-Linux platforms have no Secret-Service `Locked` probe. Always UNKNOWN →
 /// callers proceed as before. (macOS apple-native / Windows Credential Manager
 /// prompt semantics are out of scope this release — DEFERRALS D4.)
+///
+/// The test seam is honoured here exactly as on Linux: the gates that consult
+/// this probe (`background_lock_gate`, the hub's full-env handler) are
+/// platform-independent code, and a `TestProbeGuard` that only the Linux body
+/// reads made their tests assert nothing on Windows and macOS (five of them
+/// went red there, v0.2.112).
 #[cfg(not(target_os = "linux"))]
 pub fn probe_default_collection_locked() -> Option<bool> {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(forced) = test_probe_override() {
+        return forced;
+    }
     None
 }
 

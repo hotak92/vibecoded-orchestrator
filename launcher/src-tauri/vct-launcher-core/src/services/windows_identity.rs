@@ -107,13 +107,22 @@ mod tests {
         use std::ffi::OsStr;
         use std::path::Path;
 
+        // v0.2.112: the fixture root must be absolute ON THIS OS. `/Windows`
+        // is not absolute on Windows (no drive), so the resolver correctly
+        // refused it ("%SystemRoot% is unset or not absolute") and the test
+        // failed on a right answer.
+        let root = if cfg!(windows) {
+            r"C:\Windows"
+        } else {
+            "/Windows"
+        };
         assert_eq!(
-            system32_executable_from_root(OsStr::new("/Windows"), "whoami").unwrap(),
-            Path::new("/Windows/System32/whoami.exe")
+            system32_executable_from_root(OsStr::new(root), "whoami").unwrap(),
+            Path::new(root).join("System32").join("whoami.exe")
         );
         assert_eq!(
-            system32_executable_from_root(OsStr::new("/Windows"), "icacls").unwrap(),
-            Path::new("/Windows/System32/icacls.exe")
+            system32_executable_from_root(OsStr::new(root), "icacls").unwrap(),
+            Path::new(root).join("System32").join("icacls.exe")
         );
         assert!(system32_executable_from_root(OsStr::new(""), "whoami").is_err());
         assert!(system32_executable_from_root(OsStr::new("relative"), "whoami").is_err());

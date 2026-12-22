@@ -823,25 +823,47 @@ mod tests {
         });
     }
 
+    /// v0.2.112 (renamed from `acquire_reports_stale_version_for_alive_
+    /// foreign_identity`, which claimed an outcome the body never asserted).
+    /// Own live pid + OUR recorded identity ⇒ `AlreadyRunning`, on every OS.
+    ///
+    /// The old name and seed (`0.2.69+…`) passed on Linux only through the
+    /// `/proc/<pid>/exe` shortcut in `running_hub_is_stale`, which answers
+    /// "fresh" before the identity is read. Every other OS takes the
+    /// identity rule, where `0.2.69` against our version is POSITIVE
+    /// confirmation of stale — the documented behaviour — so the test was red
+    /// on Windows for a correct answer. "Stale version on a version
+    /// mismatch" is pinned where it can be honest, in
+    /// `running_hub_is_stale_true_on_version_mismatch` above.
     #[test]
-    fn acquire_reports_stale_version_for_alive_foreign_identity() {
-        // Seed a LIVE pid (our own) but force the stale path by passing a
-        // foreign identity AND an uninspectable exe. We cannot easily fake
-        // a different /proc inode for our own live pid on Linux, so this
-        // test asserts the OUTCOME wiring via a dead-pid+identity unit on
-        // running_hub_is_stale (covered above) and the acquire mapping for
-        // the live-but-fresh case (own pid ⇒ AlreadyRunning) below. The
-        // StaleVersion enum + mapping is exercised by the lifecycle tests.
+    fn acquire_maps_own_live_exe_and_own_identity_to_already_running() {
         with_state_dir(|_root| {
             let me = std::process::id();
-            write_pid_and_identity(me, "0.2.69+ourfingerprint").expect("seed");
-            // Own pid + own exe ⇒ fresh ⇒ AlreadyRunning (never StaleVersion
-            // for the binary that is actually running).
+            write_pid_and_identity(me, &crate::identity::fingerprint_or_version()).expect("seed");
+            // Own pid + own exe + own identity ⇒ AlreadyRunning (never
+            // StaleVersion for the binary that is actually running).
             match acquire().expect("acquire") {
                 AcquireOutcome::AlreadyRunning { pid } => assert_eq!(pid, me),
                 other => panic!("own live exe must map to AlreadyRunning; got {:?}", other),
             }
         });
+    }
+
+    /// PIN (v0.2.112): this crate's test binary starts ON the state-dir
+    /// floor — `VCT_STATE_DIR` set by the `[env]` row of
+    /// `launcher/src-tauri/.cargo/config.toml`, and not the real `~/.vct`.
+    /// Lives beside the lockfile tests because the hub's `hub.pid` /
+    /// `hub.token` / `launcher.db` writes are the ones the floor keeps off
+    /// the real state dir. Red-proof: delete the row, this fails. Sibling
+    /// pin in `vct-launcher-core`: `paths::tests::
+    /// this_test_binary_starts_on_the_state_dir_floor`.
+    #[test]
+    fn this_test_binary_starts_on_the_state_dir_floor() {
+        assert_eq!(
+            vct_launcher_core::test_env::state_dir_floor_problem(),
+            None,
+            "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
+        );
     }
 
     #[test]

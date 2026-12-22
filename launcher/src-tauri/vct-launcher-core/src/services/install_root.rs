@@ -529,6 +529,14 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             plant(tmp.path(), &row["files"]);
             let exe = rel(tmp.path(), row["exe"].as_str().unwrap());
+            // A running exe EXISTS, so the product canonicalises both sides.
+            // Create it: an uncreated exe keeps its raw spelling, and a temp
+            // dir reached through an 8.3 short name (GitHub's Windows runners:
+            // `C:\Users\RUNNER~1\…`) then made a contained exe read as outside.
+            if row["expect"]["exe_inside"].as_bool() == Some(true) {
+                std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+                std::fs::write(&exe, b"MZ").unwrap();
+            }
             let cached = row["db_cached"].as_str().map(|p| rel(tmp.path(), p));
             let got = resolve(cached, &exe);
             let want = &row["expect"];
@@ -547,7 +555,16 @@ mod tests {
                     };
                     assert_eq!(src, want["source"].as_str().unwrap(), "{}", name);
                     let inside = want["exe_inside"].as_bool().unwrap();
-                    assert_eq!(r.exe_inside(), inside, "{}", name);
+                    assert_eq!(
+                        r.exe_inside(),
+                        inside,
+                        "{}: root {:?} (canonical {:?}), exe {:?} (exists {})",
+                        name,
+                        r.path,
+                        std::fs::canonicalize(&r.path),
+                        r.exe,
+                        r.exe.is_file()
+                    );
                     match r.require_exe_inside() {
                         Ok(p) => {
                             assert!(inside, "{}", name);

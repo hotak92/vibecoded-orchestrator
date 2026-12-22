@@ -1280,17 +1280,44 @@ mod tests {
         .unwrap_or_else(|| std::ffi::OsString::from(current))
     }
 
-    /// Augmentation is idempotent — a second call adds nothing. On Windows
-    /// it is a no-op and the PATH is unchanged.
+    /// Augmentation is idempotent — a second call adds nothing.
+    ///
+    /// v0.2.112: the candidate list is INJECTED through the table's own
+    /// override, so the FIRST call provably adds an entry on every OS. With
+    /// the committed table a host can have no candidate to add, and the test
+    /// then passed on a no-op (it did on Windows).
     #[test]
     fn augment_path_is_idempotent() {
-        let first = after_augment("/usr/bin:/bin", Some("/tmp/vct-augment-test-home"));
+        let _g = crate::test_env::env_guard(&[(
+            "VCT_TOOL_SEARCH_DIRS",
+            Some("/zzz_vct_augment_candidate"),
+        )]);
+        let current = std::env::join_paths([
+            PathBuf::from("/zzz_marker_a"),
+            PathBuf::from("/zzz_marker_b"),
+        ])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+        let home = Some(std::path::Path::new("/tmp/vct-augment-test-home"));
+        let first = after_augment(&current, Some("/tmp/vct-augment-test-home"));
+        let first_parts: Vec<PathBuf> = std::env::split_paths(&first).collect();
         assert!(
-            augmented_path(
-                &first,
-                Some(std::path::Path::new("/tmp/vct-augment-test-home"))
-            )
-            .is_none(),
+            first_parts.contains(&PathBuf::from("/zzz_vct_augment_candidate")),
+            "the first call must ADD the injected candidate (otherwise the \
+             idempotence check below is vacuous); got {:?}",
+            first_parts
+        );
+        assert_eq!(
+            first_parts.iter().take(2).collect::<Vec<_>>(),
+            vec![
+                &PathBuf::from("/zzz_marker_a"),
+                &PathBuf::from("/zzz_marker_b")
+            ],
+            "an appended candidate goes AFTER the inherited PATH, in its order"
+        );
+        assert!(
+            augmented_path(&first, home).is_none(),
             "second augment_path call must NOT modify PATH again"
         );
     }
@@ -1299,10 +1326,17 @@ mod tests {
     /// ahead of or behind it, per placement — R10) — order is not destroyed.
     #[test]
     fn augment_path_preserves_user_path_order() {
-        let after = after_augment(
-            "/zzz_marker_a:/zzz_marker_b",
-            Some("/tmp/vct-augment-test-home"),
-        );
+        // v0.2.112: the input is joined with THIS OS's separator. A `:`-joined
+        // literal is ONE entry on Windows (`;` is its separator), so the two
+        // markers were never two entries there and the order check failed.
+        let current = std::env::join_paths([
+            PathBuf::from("/zzz_marker_a"),
+            PathBuf::from("/zzz_marker_b"),
+        ])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+        let after = after_augment(&current, Some("/tmp/vct-augment-test-home"));
         let parts: Vec<PathBuf> = std::env::split_paths(&after).collect();
 
         let pos_a = parts
@@ -1758,33 +1792,38 @@ mod tests {
     /// here that detection on a real host succeeds, so the modal —
     /// and therefore the open call — is never reached in normal use.
     ///
-    /// Skipped via #[ignore] when the host genuinely has no runtime.
-    /// The test runner reports `1 ignored` instead of failing, and the
-    /// "doesn't panic" test above still covers the negative path.
+    /// OPT-IN (v0.2.112). This is a LIVE host probe: its premise is a host
+    /// with a WORKING container runtime, and that is host state, not a
+    /// property of the code. It used to run by default and return silently
+    /// when no runtime was on PATH — and to FAIL when one was installed but
+    /// not running (Docker Desktop stopped is the normal Windows state; the
+    /// product correctly answers "installed but not usable"). The default
+    /// suite must not depend on the host, so the probe is `#[ignore]`d and
+    /// STRICT when opted in: on a host without a usable runtime it fails
+    /// and says so, it never passes on an early return.
+    #[ignore = "live host probe: needs a WORKING container runtime on PATH (podman, or docker with the daemon answering `info`) and the checkout venv. Run: cargo test -p vct-launcher-core --lib -- --ignored detect_runtime_succeeds_when_runtime_on_path"]
     #[tokio::test]
     async fn detect_runtime_succeeds_when_runtime_on_path() {
         // Probe PATH ourselves first so we know which case we're in.
         let host_has_podman = which_on_path("podman").is_some();
         let host_has_docker = which_on_path("docker").is_some();
-        if !host_has_podman && !host_has_docker {
-            eprintln!(
-                "host has neither podman nor docker on PATH; skipping \
-                 detect_runtime_succeeds_when_runtime_on_path"
-            );
-            return;
-        }
+        assert!(
+            host_has_podman || host_has_docker,
+            "opt-in live probe: this host has neither podman nor docker on PATH"
+        );
         invalidate_cache();
         // The verdict comes from Python now (2026-09-25 consolidation): on a
         // host whose interpreter ladder cannot run the CLI the loud-fail
         // refusal — not a silent None — is the contract; that branch is
         // pinned by the contract tests, skip here.
         let detailed = detect_runtime_detailed().await;
-        if let Some(r) = &detailed.refusal {
-            if r.contains("runtime_reconcile") || r.contains("broken install") {
-                eprintln!("decide could not run on this host ({r}); skipping");
-                return;
-            }
-        }
+        assert!(
+            detailed.refusal.is_none(),
+            "opt-in live probe: the verdict could not be obtained on this host — \
+             the runtime on PATH is not usable, or the interpreter ladder found \
+             no venv. Refusal: {:?}",
+            detailed.refusal
+        );
         let info = detailed.info;
         assert!(
             info.is_some(),
@@ -1883,28 +1922,25 @@ mod tests {
     /// is installed). This is the bypass mechanism used by the
     /// "Re-detect runtime" GUI button.
     ///
-    /// Skipped via early-return when the host has no runtime installed —
-    /// we'd be re-probing nothing, which yields None, which is also
-    /// valid behaviour. The cache-stability test above covers the
-    /// non-None branch.
+    /// OPT-IN (v0.2.112), same reason and same strictness as
+    /// `detect_runtime_succeeds_when_runtime_on_path`: its premise is a host
+    /// with a WORKING runtime. It used to return silently without one —
+    /// passing on every host that could not exercise it — and to fail where a
+    /// runtime was installed but not running.
+    #[ignore = "live host probe: needs a WORKING container runtime on PATH (podman, or docker with the daemon answering `info`) and the checkout venv. Run: cargo test -p vct-launcher-core --lib -- --ignored invalidate_then_detect_repopulates_cache"]
     #[tokio::test]
     async fn invalidate_then_detect_repopulates_cache() {
         let host_has_runtime =
             which_on_path("podman").is_some() || which_on_path("docker").is_some();
-        if !host_has_runtime {
-            eprintln!(
-                "host has neither podman nor docker; skipping \
-                 invalidate_then_detect_repopulates_cache"
-            );
-            return;
-        }
-        // Loud-fail skip, same as detect_runtime_succeeds_when_runtime_on_path.
-        if let Some(r) = &detect_runtime_detailed().await.refusal {
-            if r.contains("runtime_reconcile") || r.contains("broken install") {
-                eprintln!("decide could not run on this host ({r}); skipping");
-                return;
-            }
-        }
+        assert!(
+            host_has_runtime,
+            "opt-in live probe: this host has neither podman nor docker on PATH"
+        );
+        assert!(
+            detect_runtime_detailed().await.refusal.is_none(),
+            "opt-in live probe: the runtime on PATH is not usable here, or the \
+             interpreter ladder found no venv"
+        );
         // Invalidate it.
         invalidate_cache();
         // Cache should now be empty.

@@ -59,6 +59,8 @@ use std::ffi::OsString;
 #[cfg(any(test, debug_assertions))]
 use std::path::Path;
 #[cfg(any(test, debug_assertions))]
+use std::path::PathBuf;
+#[cfg(any(test, debug_assertions))]
 use std::sync::{Mutex, MutexGuard};
 
 /// Workspace-wide serialization mutex for env-var mutations in tests.
@@ -274,6 +276,104 @@ pub fn dead_proxy_env_guard() -> EnvGuard {
         ("NO_PROXY", None),
         ("no_proxy", None),
     ])
+}
+
+/// The env var `mcp_registration::user_claude_json` reads FIRST: when set
+/// (and not blank) the launcher edits THAT file instead of `~/.claude.json`.
+///
+/// Named here because the test side of that key lives in this module:
+/// `launcher/src-tauri/.cargo/config.toml` `[env]` floors it for every
+/// cargo-started process (the launcher crate's tests cannot reach the real
+/// file otherwise — on Windows the home dir comes from the known-folder
+/// API, which ignores `HOME` / `USERPROFILE`), and
+/// `tests/state_dir_env_lint.rs` bans mutating it by literal name anywhere
+/// but this file. A test that needs its own file takes
+/// [`claude_json_guard`].
+pub const CLAUDE_JSON_PATH_ENV: &str = "VCT_CLAUDE_JSON_PATH";
+
+/// Point [`CLAUDE_JSON_PATH_ENV`] at `<dir>/.claude.json` for the lifetime
+/// of the returned guard (prior value restored on drop, [`GLOBAL_ENV_MUTEX`]
+/// held throughout). `dir` is the test's own scratch dir; the file itself
+/// is created by whatever writes it.
+#[cfg(any(test, debug_assertions))]
+pub fn claude_json_guard(dir: &Path) -> EnvGuard {
+    let path = dir.join(".claude.json");
+    let value = path.to_string_lossy().into_owned();
+    env_guard(&[(CLAUDE_JSON_PATH_ENV, Some(value.as_str()))])
+}
+
+/// The `VCT_STATE_DIR` test-isolation floor, or why it is missing.
+///
+/// The floor is the `[env] VCT_STATE_DIR` row of
+/// `launcher/src-tauri/.cargo/config.toml`: cargo hands every process it
+/// starts a repo-local state dir (`<src-tauri>/target/vct-test-state`), so a
+/// test that never redirects the variable writes THERE and never to the
+/// real `~/.vct`. It reaches the test binaries by the same channel as
+/// `RUST_TEST_THREADS`, and nothing else enforces it — which is why each
+/// crate pins it with a test: remove the row and this answers `Some`.
+///
+/// `None` = the floor holds. `Some(reason)` = it does not:
+///   * the variable is unset or blank in this test binary (the row is gone,
+///     or the binary was not started through cargo);
+///   * the value is the real state dir (`<home>/.vct`) or inside it — an
+///     exported `VCT_STATE_DIR` aimed at the real install wins over the
+///     row (`force = false`), and must be refused here;
+///   * a test that ran earlier in this binary left the variable mutated:
+///     the value now differs from the one recorded at the first call.
+///
+/// "Real state dir" is resolved exactly as `paths::vct_root_dir` resolves
+/// its fallback (`directories::UserDirs::home_dir`, the known-folder API on
+/// Windows), not from `$HOME`, so a faked `HOME` cannot hide the real one.
+#[cfg(any(test, debug_assertions))]
+pub fn state_dir_floor_problem() -> Option<String> {
+    static FIRST_SEEN: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    let _lock = env_lock();
+    let first = FIRST_SEEN.get_or_init(|| std::env::var_os("VCT_STATE_DIR"));
+    let now = std::env::var_os("VCT_STATE_DIR");
+    if now.as_ref() != first.as_ref() {
+        return Some(format!(
+            "VCT_STATE_DIR was mutated and not restored: this test binary started with \
+             {first:?}, it now reads {now:?}"
+        ));
+    }
+    let Some(raw) = now else {
+        return Some(
+            "VCT_STATE_DIR is unset in this test binary: the `[env] VCT_STATE_DIR` row \
+             of launcher/src-tauri/.cargo/config.toml — the test-isolation floor that \
+             keeps `cargo test` off the real ~/.vct — is missing or was not applied"
+                .to_string(),
+        );
+    };
+    let text = raw.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(format!(
+            "VCT_STATE_DIR is blank ({text:?}) in this test binary: the `[env] \
+             VCT_STATE_DIR` row of launcher/src-tauri/.cargo/config.toml — the \
+             test-isolation floor that keeps `cargo test` off the real ~/.vct — \
+             is missing or was not applied"
+        ));
+    }
+    let floor = PathBuf::from(trimmed);
+    if !floor.is_absolute() {
+        return Some(format!("VCT_STATE_DIR {trimmed:?} is not an absolute path"));
+    }
+    let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()) else {
+        return Some(
+            "the user's home directory cannot be resolved, so the real ~/.vct that \
+             VCT_STATE_DIR must stay clear of is unknown"
+                .to_string(),
+        );
+    };
+    let real = home.join(".vct");
+    if floor == real || floor.starts_with(&real) {
+        return Some(format!(
+            "VCT_STATE_DIR {trimmed:?} is the REAL state dir ({}). An exported value \
+             wins over the config row; unset it before `cargo test`",
+            real.display()
+        ));
+    }
+    None
 }
 
 /// The save-and-restore half, on its own so both guards share ONE

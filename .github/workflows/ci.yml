@@ -251,6 +251,57 @@ jobs:
           cargo test --locked --lib -p vct-launcher-core -- child_supervision native_lifecycle_timing model_gateway_port --test-threads=1
           cargo test --locked --lib -p vct-hub -- gateway_watchdog local_models_native --test-threads=1
 
+  # v0.2.112: the same unit suites, NATIVELY on Windows. Until this job
+  # existed nothing ran `cargo test` on Windows, which is how 20 tests of
+  # these two crates came to be red on a real Windows machine (POSIX-shim
+  # fixtures, `Command` Debug output, host-state assumptions) while every
+  # CI run was green. Pinned by tests/test_ci_windows_rust_leg.py.
+  #
+  #   * Scope: `--lib` of vct-launcher-core and vct-hub ONLY. The launcher
+  #     crate (Tauri) has its own Windows triage pending and is added here
+  #     when it is green.
+  #   * Same crate cache as the Linux job (`workspaces` key), same venv +
+  #     `VCT_VENV` shape as the Linux `rust` job: a checkout venv with
+  #     vco_lib installed, which every real install has. Without it the
+  #     interpreter ladder answers None and the tests that spawn
+  #     `python -m vco_lib.*` refuse with `no_python`.
+  #   * `VCT_STATE_DIR` is deliberately NOT set here: the `[env]` row of
+  #     launcher/src-tauri/.cargo/config.toml is the test-isolation floor
+  #     (force = false — an exported value would win, and none is).
+  #   * Blocking: no `continue-on-error`, no skipped step. The only
+  #     `#[ignore]`d tests are the repo's existing set plus the three live
+  #     host probes made opt-in in v0.2.112.
+  rust-windows:
+    name: Rust (cargo test --lib, windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: launcher/src-tauri
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install vco_lib into a checkout venv (what every real install has)
+        working-directory: ${{ github.workspace }}
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install --quiet --upgrade pip
+          .venv/Scripts/pip install --quiet -r requirements.txt
+          .venv/Scripts/pip install --quiet --no-deps -e .
+          .venv/Scripts/python -c 'import vco_lib, vco_lib.hooks_settings; print(vco_lib.__file__)'
+      - name: cargo test --lib (vct-launcher-core + vct-hub)
+        env:
+          VCT_VENV: ${{ github.workspace }}/.venv
+        run: cargo test -p vct-launcher-core -p vct-hub --lib
+
   # PR-4 (2026-05-06): regression guard for the audit class
   # "developer machine paths leak into shipped launcher binary".
   # Builds the launcher in release mode (no bundle, just the

@@ -1211,6 +1211,69 @@ def _redirect_user_state_dir(request):
                 os.environ[key] = value
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# W-HOME-SPELLING (v0.2.112): ONE answer for "a test fakes ``$HOME``"
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# On POSIX ``Path.home()`` / ``expanduser("~")`` read ``$HOME``, so the more
+# than 80 test files that ``monkeypatch.setenv("HOME", ...)`` steer every
+# home-derived path with one line. On Windows ``ntpath.expanduser`` never
+# looks at ``HOME``:
+# it reads ``USERPROFILE`` (then ``HOMEPATH``), so the SAME test resolves the
+# developer's REAL profile there — the faked home steers nothing, and the
+# audit-hook tripwires above (whose "real" roots are the real profile, as they
+# must be) refuse the write and red the test.
+#
+# The one fixture-level answer: for the duration of every test, the Windows
+# home resolver gets POSIX's precedence — ``$HOME`` first. It is evaluated at
+# CALL time, so a ``setenv("HOME")`` in the test body is honoured too, and
+# nothing changes when ``HOME`` is unset (the real resolver answers) or on
+# POSIX (``posixpath`` is not touched). ``Path.home()``, ``Path.expanduser()``
+# and a bare ``os.path.expanduser`` all go through this ONE function.
+#
+# Scope, stated so nobody reads more into it: THIS process only. A CHILD
+# process computes its own home from the env it is handed; the suite's VCO
+# levers (``VCT_STATE_DIR``, ``VCT_CLAUDE_DIR``, ``VCT_USER_HOME_OVERRIDE``)
+# are re-established in ``os.environ`` per test above and so reach children,
+# but a child that calls ``Path.home()`` directly on Windows still gets the
+# real profile. The real roots the tripwires guard were captured at import
+# (``_REAL_VCT_ROOT`` …), i.e. BEFORE this patch could exist, so a faked
+# ``HOME`` can never move what "real" means.
+#
+# Pinned by tests/test_windows_home_spelling.py — which also refuses a test
+# file that stubs the resolver itself (``patch.object(Path, "home", ...)``):
+# that is the per-symbol bet this fixture replaces.
+_real_expanduser = os.path.expanduser
+
+
+def _expanduser_following_home(path):
+    """``os.path.expanduser`` with ``$HOME`` consulted first.
+
+    ``~``, ``~/x`` and ``~\\x`` expand under ``$HOME`` when it is set;
+    everything else (an absolute path, ``~otheruser``, ``HOME`` unset) is the
+    platform resolver's answer, unchanged.
+    """
+    text = os.fspath(path)
+    home = os.environ.get("HOME")
+    if home and (text == "~" or text[:2] in ("~/", "~\\")):
+        return home + text[1:]
+    return _real_expanduser(path)
+
+
+@pytest.fixture(autouse=True)
+def _home_follows_home_on_windows():
+    """Windows parity for a faked ``$HOME`` (see the W-HOME-SPELLING block)."""
+    if os.name != "nt":
+        yield
+        return
+    saved = os.path.expanduser
+    os.path.expanduser = _expanduser_following_home
+    try:
+        yield
+    finally:
+        os.path.expanduser = saved
+
+
 def _is_inside(root: Path, candidate: Path) -> bool:
     """True when ``candidate`` IS ``root`` or lives under it. Never raises.
 

@@ -45,6 +45,21 @@
 //! Comments are stripped before matching, so prose that MENTIONS the banned
 //! call (this module's own header does) is not a finding.
 //!
+//! ## v0.2.112 — the second key: `VCT_CLAUDE_JSON_PATH`
+//!
+//! The same ban, for the same reason, covers `VCT_CLAUDE_JSON_PATH` (read
+//! first by `mcp_registration::user_claude_json`): it is set only through
+//! `vct_launcher_core::test_env` (`env_guard` / `state_dir_guard_with` /
+//! `claude_json_guard`), never by a literal `set_var` / `remove_var`
+//! elsewhere. A bare unset there has the same shape as the `VCT_STATE_DIR`
+//! one — it destroys an outer redirect and sends the rest of the binary to
+//! the developer's REAL `~/.claude.json`.
+//!
+//! A second scan pins the resolver's ONE home: no other `.rs` file under
+//! the launcher crate's `src/` may build the `.claude.json` path from a
+//! home directory itself. Two uninstall paths did (`commands/modules.rs`),
+//! which is how a hand-rolled copy makes an override unreachable.
+//!
 //! Fixture-path resolution mirrors `check_state_lint.rs`.
 
 use std::path::{Path, PathBuf};
@@ -102,7 +117,12 @@ fn strip_line_comments(src: &str) -> String {
         .join("\n")
 }
 
-const BANNED: &[&str] = &["set_var(\"VCT_STATE_DIR\"", "remove_var(\"VCT_STATE_DIR\")"];
+const BANNED: &[&str] = &[
+    "set_var(\"VCT_STATE_DIR\"",
+    "remove_var(\"VCT_STATE_DIR\")",
+    "set_var(\"VCT_CLAUDE_JSON_PATH\"",
+    "remove_var(\"VCT_CLAUDE_JSON_PATH\")",
+];
 
 /// The scan itself, over any directory. Separated from the assertion so the
 /// SAME code can be pointed at a synthetic tree that DOES contain the banned
@@ -194,6 +214,17 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
     )
     .unwrap();
 
+    // Offenders 3 + 4: the second key (`VCT_CLAUDE_JSON_PATH`), both
+    // spellings, in the launcher crate's own tree.
+    let app = root.join("src");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("offender_claude.rs"),
+        "fn t() {\n    std::env::set_var(\"VCT_CLAUDE_JSON_PATH\", p);\n    \
+         std::env::remove_var(\"VCT_CLAUDE_JSON_PATH\");\n}\n",
+    )
+    .unwrap();
+
     // NEAR-MISSES — each must be silent, and each is a shape that really
     // occurs in this workspace:
     std::fs::write(
@@ -204,7 +235,7 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
          fn c() { let _e = env_guard(&[(\"VCT_STATE_DIR\", None)]); }\n\
          // 2. a COMMENT naming the banned call:\n\
          //    std::env::remove_var(\"VCT_STATE_DIR\");\n\
-         // 3. a DIFFERENT variable — only VCT_STATE_DIR is policed here:\n\
+         // 3. a DIFFERENT variable — only the two policed keys are banned:\n\
          fn d() { std::env::remove_var(\"VCT_SECRETS_DIR\"); }\n\
          fn e() { std::env::set_var(\"VCT_HUB_PORT\", \"7700\"); }\n\
          // 4. a non-literal name (the helpers' own restore loop):\n\
@@ -234,8 +265,8 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
     let findings = scan(root);
     assert_eq!(
         findings.len(),
-        2,
-        "expected exactly the two planted offenders, got: {findings:?}"
+        4,
+        "expected exactly the four planted offenders (2 per key), got: {findings:?}"
     );
     assert!(
         findings
@@ -248,6 +279,12 @@ fn scan_finds_planted_offenders_in_a_synthetic_tree() {
             .iter()
             .any(|f| f.contains("offender_set.rs") && f.contains("set_var")),
         "the `set_var` offender in a SUBDIRECTORY must be reported: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("offender_claude.rs") && f.contains("VCT_CLAUDE_JSON_PATH")),
+        "both `VCT_CLAUDE_JSON_PATH` offenders must be reported: {findings:?}"
     );
 }
 
@@ -300,10 +337,120 @@ fn the_lint_actually_walks_the_workspace_and_excludes_only_test_env() {
         "the sanctioned file must actually contain `{set_needle}` — otherwise \
          the exclusion is protecting nothing and the ban is untested"
     );
+    for banned in BANNED.iter().filter(|b| b.starts_with("remove_var")) {
+        assert!(
+            !strip_line_comments(&body).contains(banned),
+            "`{banned}` by literal name, even in the sanctioned file, is the shape that \
+             leaked the real state (or ~/.claude.json) into concurrent tests; restore \
+             through a guard"
+        );
+    }
+    // The second key is SET through the generic `set_var(k, val)` loop and
+    // `claude_json_guard`, so its proof is the key's own name.
     assert!(
-        !strip_line_comments(&body).contains(BANNED[1]),
-        "`{}` by literal name, even in the sanctioned file, is the shape that \
-         leaked the real ~/.vct into concurrent tests; restore through a guard",
-        BANNED[1]
+        body.contains("\"VCT_CLAUDE_JSON_PATH\""),
+        "the sanctioned file must name `VCT_CLAUDE_JSON_PATH` — the const behind \
+         `claude_json_guard` — otherwise the ban on that key protects nothing"
+    );
+}
+
+/// `VCT_CLAUDE_JSON_PATH` is read by exactly ONE resolver, and that
+/// resolver is the only place the `~/.claude.json` path is built from a
+/// home directory (v0.2.112). A second builder is how an override becomes
+/// unreachable: the two uninstall paths in `commands/modules.rs` built the
+/// path themselves until this scan was written.
+#[test]
+fn the_claude_json_path_is_built_from_a_home_dir_in_one_place_only() {
+    let root = src_tauri_dir();
+    let mut files = Vec::new();
+    rust_sources(&root.join("src"), &mut files);
+    let offenders = second_builders(&files, &root);
+    assert!(
+        offenders.is_empty(),
+        "`~/.claude.json` is resolved by `mcp_registration::user_claude_json` alone \
+         (it honours `VCT_CLAUDE_JSON_PATH`); call it instead of building the path \
+         from a home dir. Offenders: {offenders:#?}"
+    );
+    // Guard for the guard: the scan must see the resolver itself, or an
+    // empty walk passes for ever.
+    let resolver = root.join("src").join("mcp_registration.rs");
+    assert!(
+        files.contains(&resolver),
+        "the walk must reach {}",
+        resolver.display()
+    );
+}
+
+/// Every file in `files` that is not the resolver and builds the
+/// `.claude.json` path from a home directory (comments stripped).
+fn second_builders(files: &[PathBuf], root: &Path) -> Vec<String> {
+    const NEEDLE: &str = "home_dir().join(\".claude.json\")";
+    files
+        .iter()
+        .filter(|f| !is_the_resolver(f, root))
+        .filter_map(|f| {
+            std::fs::read_to_string(f).ok().and_then(|body| {
+                strip_line_comments(&body)
+                    .contains(NEEDLE)
+                    .then(|| f.display().to_string())
+            })
+        })
+        .collect()
+}
+
+/// `<root>/src/mcp_registration.rs`, compared component-wise.
+fn is_the_resolver(path: &Path, root: &Path) -> bool {
+    path.strip_prefix(root)
+        .map(|rel| {
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .eq(["src".to_string(), "mcp_registration.rs".to_string()])
+        })
+        .unwrap_or(false)
+}
+
+/// RED-PROOF for the one-home scan: a synthetic tree with a hand-rolled
+/// builder beside the resolver reports exactly that builder — not the
+/// resolver (excluded), not the comment (stripped).
+#[test]
+fn the_one_home_scan_finds_a_planted_second_builder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("mcp_registration.rs"),
+        "fn r() { let p = home.home_dir().join(\".claude.json\"); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("hand_rolled.rs"),
+        "fn t() { let p = home.home_dir().join(\".claude.json\"); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("innocent.rs"),
+        "// home_dir().join(\".claude.json\") in a comment is prose\n",
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    rust_sources(&src, &mut files);
+    let offenders = second_builders(&files, tmp.path());
+    assert_eq!(offenders.len(), 1, "{offenders:#?}");
+    assert!(offenders[0].ends_with("hand_rolled.rs"), "{offenders:#?}");
+}
+
+/// PIN (v0.2.112): this integration-test binary — like the unit-test
+/// binaries of every crate in the workspace — starts ON the state-dir
+/// floor: `VCT_STATE_DIR` comes from the `[env]` row of
+/// `.cargo/config.toml` and is not the real `~/.vct`. The launcher crate's
+/// tests carry the same pin through this file's binary because the floor is
+/// a property of what cargo hands EVERY test process, not of one crate's
+/// sources. Red-proof: delete the row, this fails.
+#[test]
+fn this_test_binary_starts_on_the_state_dir_floor() {
+    assert_eq!(
+        vct_launcher_core::test_env::state_dir_floor_problem(),
+        None,
+        "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
     );
 }

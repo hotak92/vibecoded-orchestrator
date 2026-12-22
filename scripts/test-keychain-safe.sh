@@ -102,9 +102,18 @@ done
 # --no-fail-fast: run every crate's tests even after one crate fails, so a CI
 # round reports ALL failures (v0.2.102: a failing vct-launcher-core masked six
 # vct-launcher-temp failures until the next round).
-CMD=(cargo test --workspace --tests --no-fail-fast --manifest-path "$MANIFEST"
+#
+# v0.2.112: cargo starts IN the workspace directory, no `--manifest-path`.
+# Cargo discovers `.cargo/config.toml` from the working directory, never from
+# the manifest, so the workspace's `[env]` rows (`RUST_TEST_THREADS`, and the
+# `VCT_STATE_DIR` test-isolation floor) applied to nobody who ran this
+# wrapper from the repo root — CI and the pre-ship check included. The floor's
+# pin tests (`this_test_binary_starts_on_the_state_dir_floor`) go red when a
+# caller starts cargo elsewhere; this wrapper is the one sanctioned entry.
+CMD=(cargo test --workspace --tests --no-fail-fast
      ${CARGO_ARGS[@]+"${CARGO_ARGS[@]}"}
      -- --test-threads=1 ${TEST_ARGS[@]+"${TEST_ARGS[@]}"})
 
-echo "[test-keychain-safe] ${CMD[*]}"
+echo "[test-keychain-safe] (in $(dirname "$MANIFEST")) ${CMD[*]}"
+cd "$(dirname "$MANIFEST")" || exit 2
 exec "${CMD[@]}"
