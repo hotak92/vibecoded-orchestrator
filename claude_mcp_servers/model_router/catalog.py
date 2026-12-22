@@ -101,6 +101,7 @@ from .vendors import (
     OAUTH_BETA,
     AnthropicFamily,
     Vendor,
+    is_catalog_hidden,
     offered_ids,
     vendor_display_name,
 )
@@ -841,7 +842,7 @@ def _publish_family(
     # published even when a live refresh lists them or they would win the
     # latest ranking. Resolution still sees them (a hidden sibling may
     # feed a published family floor), so this runs AFTER resolution.
-    hide = {i.lower() for i in (vendor.catalog_hide_ids if vendor else ())}
+    # By exact id or by prefix (:func:`model_router.vendors.is_catalog_hidden`).
 
     candidates: list[_Candidate] = []
     for entry in entries:
@@ -866,7 +867,7 @@ def _publish_family(
             and bool(row.window_1m)
             and window_pos > CLIENT_DEFAULT_WINDOW
         )
-        if vendor is not None and entry.id.lower() in hide:
+        if vendor is not None and is_catalog_hidden(vendor, entry.id):
             # Curated-hidden spells the id the way the picker would have
             # advertised it ([1m] when the resolved window is 1M), mirroring
             # latest-withheld below; the truth filter's withheld spelling
@@ -989,7 +990,10 @@ def _exclude_by_rule(
       an ``-MMDD`` / ``-YYYYMMDD`` tail) is a snapshot, curated out of every
       vendor picker (owner ruling 2026-09-22) UNLESS the row explicitly
       offers that exact id (:func:`model_router.vendors.offered_ids`) — the
-      owner's way to pin one build on purpose.
+      owner's way to pin one build on purpose;
+    * on a row flagged ``catalog_require_version``, an **unversioned** id (no
+      version number in it at all — a router alias or a non-chat app such as
+      ``decision-model``) is not a chat row, again unless offered by name.
 
     Same contract as :func:`_exclude_by_prefix`: fetched entries only (the
     row's declared ids are never second-guessed), and an excluded id is
@@ -1001,6 +1005,9 @@ def _exclude_by_rule(
         entry for entry in entries
         if not is_non_chat_modality(entry.id)
         and not (is_dated_build(entry.id) and entry.id.lower() not in offered)
+        and not (vendor.catalog_require_version
+                 and not parse_model_id(entry.id).version
+                 and entry.id.lower() not in offered)
     )
 
 

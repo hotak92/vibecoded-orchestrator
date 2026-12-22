@@ -844,13 +844,11 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 # (still verified, routable by name) is withheld below.
                 f"claude-gw/glm-5.4{ONE_M_SUFFIX}",
                 f"claude-gw/glm-5.3-flash{ONE_M_SUFFIX}",
-                # v0.2.110: the declared-only qwen4-max parses as its own
-                # family (qwen4-max), so the latest-only filter publishes it
-                # beside qwen3.8-max.
+                # 2026-12-22: qwen4-max and qwen3.8-max are one family
+                # (qwen-max), so only qwen4-max publishes; QwenCloud's GLM
+                # ids are hidden by prefix (z.ai is GLM's picker home).
                 f"claude-gw/qwen/qwen4-max{ONE_M_SUFFIX}",
-                f"claude-gw/qwen/qwen3.8-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.8-flash{ONE_M_SUFFIX}",
-                f"claude-gw/qwen/glm-5.3{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash-1214{ONE_M_SUFFIX}",
                 # Kimi Code (owner ruling 2026-11-10: K3.1 Pro only), from
                 # its shipped snapshot block (the injected fetch answers
@@ -885,9 +883,11 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 f"claude-gw/qwen/deepseek-v4-pro{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash-1017{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/deepseek-v4.1-flash{ONE_M_SUFFIX}",
+                f"claude-gw/qwen/glm-5.3{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.6-flash{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.7-max{ONE_M_SUFFIX}",
                 f"claude-gw/qwen/qwen3.7-plus{ONE_M_SUFFIX}",
+                f"claude-gw/qwen/qwen3.8-max{ONE_M_SUFFIX}",
                 # The legacy Haiku (older sibling of claude-haiku-5-5) and
                 # the current Haiku's plain spelling (window_rows default).
                 "claude-haiku-4-5-20251001", "claude-haiku-5-5",

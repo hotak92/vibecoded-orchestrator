@@ -51,6 +51,10 @@ is left on ``-``, ``.`` and ``/``, then classify each segment BY SHAPE:
 
 * an all-digit segment of exactly **8** digits is the release ``date``;
 * any other all-digit segment joins ``version``, in order;
+* a segment of letters then digits (``qwen4``, ``v4``, ``k3``) is split: the
+  letters join ``family``, the number joins ``version`` (2026-12-22, so a
+  vendor's next generation — ``qwen4-max`` after ``qwen3.8-max`` — is the
+  same model a version later, not a second family);
 * every remaining segment joins ``family``, hyphen-separated, in order.
 
 Eight digits specifically because that is ``YYYYMMDD``, the shape of the dated
@@ -95,6 +99,12 @@ _SEGMENT_RE = re.compile(f"[{re.escape(''.join(SEGMENT_SEPARATORS))}]")
 #: Length of an all-digit segment that is a ``YYYYMMDD`` release date rather
 #: than a version component.
 DATE_SEGMENT_DIGITS = 8
+
+#: A segment of ASCII letters followed by ASCII digits (``qwen4``, ``v4``,
+#: ``k3``): the generation number glued onto the name. Letters AFTER the
+#: digits (``4o``, ``256k``, ``5v``) do not match — that is a name, not a
+#: version. The digit run is never a date here (no shipped id glues one).
+_GLUED_VERSION_RE = re.compile(r"^(?P<name>[A-Za-z]+)(?P<number>[0-9]{1,7})$")
 
 
 @dataclass(frozen=True)
@@ -188,6 +198,14 @@ def parse_model_id(
                 date = segment
             else:
                 version.append(int(segment))
+            continue
+        glued = _GLUED_VERSION_RE.match(segment)
+        if glued is not None:
+            # ``qwen4`` / ``qwen3`` / ``v4``: the generation number written
+            # onto the name. Split off, so ``qwen4-max`` and ``qwen3.8-max``
+            # are one family (``qwen-max``) at (4,) and (3, 8).
+            family_parts.append(glued["name"])
+            version.append(int(glued["number"]))
             continue
         family_parts.append(segment)
 

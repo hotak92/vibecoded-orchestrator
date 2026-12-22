@@ -24,7 +24,9 @@ from pathlib import Path
 
 from model_router import catalog as cat
 from model_router.context_table import ContextTable, ModelContext, load_seed
-from model_router.vendors import ANTHROPIC_FAMILY, VENDORS, AnthropicFamily, Vendor
+from model_router.vendors import (
+    ANTHROPIC_FAMILY, VENDORS, AnthropicFamily, Vendor, is_catalog_hidden,
+)
 from model_router.routing import ONE_M_SUFFIX
 
 
@@ -707,16 +709,13 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
         """The shipped Token-Plan row HAS discovery (``catalog_url``), so
         this drives its fallback: the injected fetch answers nothing, the
         row's declared ids answer instead, under the ``declared`` source.
-        Five rows survive as the owner's final advertised qwen list
-        (older same-family siblings hide under the latest filter; the
-        curated-hidden ids hide under both filters; qwen4-max, declared
-        since v0.2.110 in place of the retired preview id, parses as its
-        own family and survives),
-        and ``all`` publishes the eleven declared minus the curated-hidden
-        four. The shared glm ids
-        are published with the ``[1m]`` suffix — the context table keys on
-        the bare id and those ids' verified window is 1M, whatever endpoint
-        serves them."""
+        Three rows survive as the owner's final advertised qwen list
+        (2026-12-22: older same-family siblings hide under the latest
+        filter — qwen4-max now outranks qwen3.8-max in one qwen-max family;
+        the curated-hidden ids, and every glm-* id by prefix, hide under
+        both filters), and ``all`` publishes the eleven declared minus the
+        curated-hidden ones. Published ids carry the ``[1m]`` suffix when
+        the context table's verified window for the bare id is 1M."""
         default_catalog = await _service(
             responses={}, clock=_Clock(), vendor=VENDORS["qwen"],
         ).union(table=load_seed())
@@ -724,9 +723,13 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
             e.id for e in default_catalog.entries
             if e.id.startswith("claude-gw/qwen/")
         ]
-        self.assertEqual(len(ids), 5)
-        self.assertIn("claude-gw/qwen/glm-5.3[1m]", ids)
-        self.assertIn("claude-gw/qwen/qwen4-max[1m]", ids)
+        self.assertEqual(sorted(ids), [
+            "claude-gw/qwen/deepseek-v4.1-flash-1214[1m]",
+            "claude-gw/qwen/qwen3.8-flash[1m]",
+            "claude-gw/qwen/qwen4-max[1m]",
+        ])
+        self.assertIn("claude-gw/qwen/glm-5.3[1m]", default_catalog.hidden)
+        self.assertIn("claude-gw/qwen/qwen3.8-max[1m]", default_catalog.hidden)
         self.assertEqual(default_catalog.sources["qwen"], cat.SOURCE_DECLARED)
 
         full_catalog = await _service(
@@ -755,7 +758,7 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
                 "claude-gw/qwen/" + model_id
                 + (ONE_M_SUFFIX if model_id in one_m_ids else "")
                 for model_id in VENDORS["qwen"].static_ids
-                if model_id not in VENDORS["qwen"].catalog_hide_ids
+                if not is_catalog_hidden(VENDORS["qwen"], model_id)
             ),
         )
         self.assertEqual(full_catalog.sources["qwen"], cat.SOURCE_DECLARED)
