@@ -1047,7 +1047,10 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
         return;
     }
 
-    let python = match resolve_project_python(&folder) {
+    // The child imports `vco_lib`, so it runs under VCO's own interpreter. A
+    // project's `.venv` is the user's: it has no `vco_lib`, and with the
+    // child's output discarded the re-render failed without a trace there.
+    let python = match vct_launcher_core::python_resolve::resolve_python_for_vco_lib() {
         Some(p) => p,
         None => {
             tracing::warn!(
@@ -1100,19 +1103,6 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
             );
         }
     }
-}
-
-/// Pick a Python interpreter for the project-folder re-render — a `python -m
-/// vco_lib.*` child. The project's own `.venv` first, then the orchestrator's
-/// `claude_mcp_servers/.venv` (the canonical install layout), then the vco_lib
-/// ladder: all three in `vct_launcher_core::python_resolve`. Returns `None`
-/// when none of them answers, and the caller soft-fails in that case.
-///
-/// Nothing here ends in a bare program name. Until v0.2.112 the last resort
-/// was a bare `python.exe` / `python3`, so on a fresh Windows 11 this handed
-/// out the Microsoft Store stub and this doc's "returns `None`" was false.
-fn resolve_project_python(folder: &Path) -> Option<PathBuf> {
-    vct_launcher_core::python_resolve::python_for_project(folder)
 }
 
 // ─── Module-active lookup ───────────────────────────────────────────────
@@ -1537,52 +1527,5 @@ mod tests {
         db.set_project_module_enabled("p1", "model_gateway", false)
             .unwrap();
         assert!(!db.is_module_active("p1", "model_gateway").unwrap());
-    }
-
-    #[test]
-    fn resolve_project_python_prefers_project_venv() {
-        // Mirror the canonical install layout: <project>/.venv/{bin|Scripts}/python
-        // wins over <project>/claude_mcp_servers/.venv/...
-        let dir = tempfile::tempdir().unwrap();
-        let bin_dir = if cfg!(windows) { "Scripts" } else { "bin" };
-        let exe_name = if cfg!(windows) {
-            "python.exe"
-        } else {
-            "python"
-        };
-        let project_venv_py = dir.path().join(".venv").join(bin_dir).join(exe_name);
-        let mcp_venv_py = dir
-            .path()
-            .join("claude_mcp_servers")
-            .join(".venv")
-            .join(bin_dir)
-            .join(exe_name);
-        std::fs::create_dir_all(project_venv_py.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(mcp_venv_py.parent().unwrap()).unwrap();
-        std::fs::write(&project_venv_py, b"").unwrap();
-        std::fs::write(&mcp_venv_py, b"").unwrap();
-        let picked = resolve_project_python(dir.path()).unwrap();
-        assert_eq!(picked, project_venv_py);
-    }
-
-    /// v0.2.112: a folder with no venv of its own is answered by the vco_lib
-    /// ladder, or by `None` — never by a bare program name (that used to be
-    /// `python.exe` / `python3`, the Microsoft Store stub on a fresh Windows
-    /// 11). Whatever comes back is a real interpreter file at an absolute
-    /// path; the decision itself is unit-tested in
-    /// `python_resolve::a_folder_without_a_venv_and_a_failed_ladder_answers_none`.
-    #[test]
-    fn resolve_project_python_never_answers_a_bare_program_name() {
-        let dir = tempfile::tempdir().unwrap();
-        if let Some(picked) = resolve_project_python(dir.path()) {
-            assert!(
-                picked.is_absolute(),
-                "a bare program name is not a resolution; got {picked:?}"
-            );
-            assert!(
-                picked.is_file(),
-                "only a real interpreter file may come back; got {picked:?}"
-            );
-        }
     }
 }
