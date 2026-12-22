@@ -242,8 +242,25 @@ class LeftoverPolicyTests(_Base):
         self.assertEqual([b.read_bytes() for b in backups], [OLD_AGENT + b"my own line\n"])
         row = self._ledger()["bundle_leftover_removed"]
         self.assertIn(".claude/agents/old-helper.md", row.detected)
-        self.assertIn("differs from every shipped version", row.detected)
+        self.assertIn("was edited after VCO wrote it", row.detected)
         self.assertIn("backup: `.claude/backups/bundle-adoptions/", row.detected)
+
+    def test_the_users_own_file_at_a_retired_name_is_untouched(self):
+        """Only VCO's files are VCO's to remove: a hand-written agent that
+        happens to be called what VCO once called one stays, unreported."""
+        self._install(update_mode=False)
+        self._archive_old_helper()
+        own = self.proj / ".claude/agents/old-helper.md"
+        self._drop_manifest_entries(".claude/agents/old-helper.md")
+        own.write_text("---\nname: old-helper\n---\nWritten by the project's owner,\n"
+                       "for the project's own work.\nNothing of VCO's in it.\n",
+                       encoding="utf-8")
+
+        result = self._install(update_mode=True)
+
+        self.assertTrue(own.exists())
+        self.assertEqual(result.get("leftovers_removed", []), [])
+        self.assertNotIn("bundle_leftover_removed", self._ledger())
 
     def test_edited_leftover_dry_run_reports_without_deleting(self):
         self._install(update_mode=False)

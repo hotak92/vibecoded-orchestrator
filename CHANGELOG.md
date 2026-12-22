@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file VCO stopped shipping now leaves the project on the next bundle update even when its copy was edited (for
   example the retired `glm-implementer-high` / `qwen-implementer-high` agents). The edited copy is backed up under
   `.claude/backups/bundle-adoptions/<ts>/` first, and the update's notes and `UPDATE_DEFERRED.md` name the backup.
-  Edited copies that earlier updates had left behind are removed in the same way. Knowledge nodes are never touched,
-  and a file is never removed when its backup fails.
+  Edited copies that earlier updates had left behind are removed in the same way. Your own file that merely has a name
+  VCO once used is left alone, knowledge nodes are never touched, and a file is never removed when its backup fails.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

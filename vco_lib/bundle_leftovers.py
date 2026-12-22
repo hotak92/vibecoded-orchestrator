@@ -14,12 +14,14 @@ completed action — nothing is pending):
   moved to ``templates/agents/_archive/``) — git history decides. When its
   bytes equal a shipped version (:func:`vco_lib.shipped_artifact.match_shipped_history`,
   the core ``_file_action`` uses too) the row names the release that shipped
-  it; when they match none — an edited copy that the v0.2.83 B-F5 rule had
-  already dropped from the manifest, or a file of the user's at a retired
-  name — it is removed all the same (owner ruling 2026-12-22: a VCO file VCO
-  retired leaves the project) and the row says so. Every removal is backed
-  up to ``.claude/backups/bundle-adoptions/<ts>/`` first and the row names the
-  backup. A path VCO never shipped is the user's: untouched, unreported. A
+  it; when they match none but the text is recognisably an EDITED copy of one
+  (:func:`vco_lib.shipped_artifact.edited_copy_of_shipped`; the v0.2.83 B-F5
+  rule had dropped such copies from the manifest) it is removed all the same
+  (owner ruling 2026-12-22: a VCO file VCO retired leaves the project) and the
+  row says so. Every removal is backed up to
+  ``.claude/backups/bundle-adoptions/<ts>/`` first and the row names the
+  backup. A path VCO never shipped, and a file of the user's own at a name VCO
+  once used (``coder.md``), is the user's: untouched, unreported. A
   path a live template still ships to (a gated-off gateway agent, an opt-in
   pack member the project did not install) is never a candidate — "not
   delivered this run" is a decision, not a retirement. ``knowledge/**``, ``.claude/state``,
@@ -300,7 +302,8 @@ def remove_vco_leftovers(
     VCO's exact bytes or an edited copy alike (owner ruling 2026-12-22).
     See the module docstring for the rule and its limits."""
     from vco_lib.hashing import sha256_file
-    from vco_lib.shipped_artifact import match_shipped_history, release_containing
+    from vco_lib.shipped_artifact import (
+        edited_copy_of_shipped, match_shipped_history, release_containing)
 
     outcome = LeftoverOutcome()
     folder = Path(folder)
@@ -332,14 +335,16 @@ def remove_vco_leftovers(
                       f"as `{match.template_rel}`, no longer shipped")
         elif _still_shipped(root, kind, dest_rel):
             continue  # a live template still ships here: not a retirement
+        elif not edited_copy_of_shipped(
+                root, sources, (folder / dest_rel).read_bytes(),
+                render=_md_render(root, folder, dest_rel)):
+            continue  # the user's own file at a name VCO once used
         else:
-            # Owner ruling 2026-12-22: the PATH is one VCO shipped and retired,
-            # the bytes match no shipped version — an edited copy (an earlier
-            # case (c) kept it outside the manifest) or a file of the user's
-            # at a retired name. It leaves the project, backed up first.
+            # Owner ruling 2026-12-22: an EDITED copy of a file VCO shipped
+            # and retired (an earlier case (c) kept it outside the manifest).
+            # It leaves the project, backed up first.
             detail = (f"VCO shipped `{sources[0]}` and retired it; this copy "
-                      "differs from every shipped version (edited, or your own "
-                      "file at that path) — backed up, then removed")
+                      "was edited after VCO wrote it — backed up, then removed")
         if dry_run:
             outcome.removed.append((dest_rel, None, detail))
             continue
