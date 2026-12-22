@@ -670,6 +670,7 @@ def _record_refusal(formats: dict, rel_path: str, title: str, c_hash: str,
         "refusal": str(exc),
         "content_hash": c_hash,
         "backend": _BACKEND_CACHE.get("choice", "?"),
+        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
     }
 
 
@@ -750,6 +751,7 @@ def _process_node_bulk(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": c_hash,
         "backend": _BACKEND_CACHE.get("choice", "?"),
+        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
     }
 
     chunks = get_chunks_from_weaviate(title, rel_path)
@@ -1069,6 +1071,7 @@ def main():
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": c_hash,
         "backend": _BACKEND_CACHE.get("choice", "?"),
+        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
     }
 
     chunks = get_chunks_from_weaviate(title, rel_path)
