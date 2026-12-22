@@ -1147,11 +1147,10 @@ mod tests {
     /// `vct_launcher_core::paths::user_home_dir`) steers [`user_claude_json`]
     /// on every OS — the seam that keeps a test off the real `~/.claude.json`
     /// where a faked `$HOME` cannot (Windows resolves home through the
-    /// known-folder API, which ignores it). Set through the sanctioned
-    /// guard; restored on drop.
+    /// known-folder API, which ignores it). That the guard restores the prior
+    /// value is `test_env`'s own test (`env_guard_restores_set_and_unset_pairs`).
     #[test]
     fn user_claude_json_follows_the_test_home() {
-        let prior = std::env::var_os(vct_launcher_core::test_env::TEST_HOME_ENV);
         let scratch = tempfile::tempdir().unwrap();
         // The override ALONE — `HOME` untouched — so this is red on Linux
         // too against a resolver that goes straight to `directories`.
@@ -1160,21 +1159,6 @@ mod tests {
             Some(scratch.path().to_str().unwrap()),
         )]);
         assert_eq!(user_claude_json(), scratch.path().join(".claude.json"));
-        drop(_g);
-        let _lock = vct_launcher_core::test_env::env_lock();
-        assert_eq!(
-            std::env::var_os(vct_launcher_core::test_env::TEST_HOME_ENV),
-            prior,
-            "the guard must restore the variable to its PRIOR value"
-        );
-        if prior.is_none() {
-            assert_eq!(
-                user_claude_json(),
-                os_home()
-                    .map(|h| h.join(".claude.json"))
-                    .unwrap_or_else(|| PathBuf::from(".claude.json"))
-            );
-        }
     }
 
     /// A state-dir guard alone is enough: its scratch dir is the test home,
