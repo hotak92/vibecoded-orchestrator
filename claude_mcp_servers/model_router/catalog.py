@@ -993,8 +993,8 @@ def _exclude_by_rule(
       offers that exact id (:func:`model_router.vendors.offered_ids`) — the
       owner's way to pin one build on purpose;
     * on a row flagged ``catalog_require_version``, an **unversioned** id (no
-      version number in it at all — a router alias or a non-chat app such as
-      ``decision-model``) is not a chat row, again unless offered by name.
+      version number in it at all — a router alias or a non-chat app) is not
+      a chat row, again unless offered by name.
 
     Same contract as :func:`_exclude_by_prefix`: fetched entries only (the
     row's declared ids are never second-guessed), and an excluded id is
@@ -1020,7 +1020,7 @@ def superseding_model_id(
 
     For a definition that pins a model still routable by name but withheld
     from the picker because a newer member of its family exists (a pin to
-    ``qwen3.8-max`` once ``qwen4-max`` ships). Judged on the row's OFFERED
+    ``<name>3.8-max`` once ``<name>4-max`` ships). Judged on the row's OFFERED
     ids (:func:`model_router.vendors.offered_ids`, no fetch), skipping the
     curated-hidden ones — the same family and version order as
     :func:`_latest_only`. A first-party id, an unknown id, or the newest of

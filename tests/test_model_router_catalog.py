@@ -34,6 +34,7 @@ from tests.common.qwen_catalog import (  # noqa: E402
     QWEN_CHAT_IDS,
     QWEN_EXCLUDED,
     QWEN_HIDDEN_IDS,
+    QWEN_HIDDEN_PREFIXES,
     QWEN_RETIRED,
     QWEN_LIVE_MODELS,
     assert_matches_shipped_row,
@@ -816,11 +817,14 @@ class CatalogExcludePrefixTests(unittest.IsolatedAsyncioTestCase):
                     if e.id.startswith("claude-gw/qwen/")
                 }
                 chat = {"claude-gw/qwen/" + m for m in QWEN_CHAT_IDS}
-                hidden_curated = {"claude-gw/qwen/" + m for m in QWEN_HIDDEN_IDS}
+                hidden_curated = {"claude-gw/qwen/" + m for m in QWEN_HIDDEN_IDS} | {
+                    "claude-gw/qwen/" + m for m in QWEN_CHAT_IDS
+                    if m.startswith(QWEN_HIDDEN_PREFIXES)
+                }
                 self.assertTrue(published <= chat - hidden_curated, published - chat)
                 if catalog_filter == cat.CATALOG_FILTER_ALL:
                     self.assertEqual(published, chat - hidden_curated,
-                                     "all minus the curated-hidden four")
+                                     "all minus the curated-hidden ids (by id and by prefix)")
                 for hid in hidden_curated:
                     self.assertIn(hid, catalog.hidden)
                 listed = published | set(catalog.hidden)
