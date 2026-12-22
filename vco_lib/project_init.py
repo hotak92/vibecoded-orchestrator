@@ -9232,8 +9232,7 @@ def install_project_bundle(
     #
     # We populate result["actions"]["orphan-deleted"] /
     # ["orphan-preserved"] / ["orphan-retired"] for caller introspection.
-    # The orphan deletion in case (b) needs no backup — the file matches
-    # what VCO shipped exactly; case (c) always backs up first.
+    # Case (b) needs no backup (exactly what VCO shipped); case (c) backs up first.
     orphan_deleted: list[str] = []
     orphan_preserved: list[str] = []
     orphan_retired: list[str] = []  # kept on disk, manifest entry retired (see case (c))

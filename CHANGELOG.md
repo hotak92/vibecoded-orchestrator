@@ -69,6 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
 
 ### Fixed
+- On Windows, installing over a folder that already has files keeps your own `.claude/CONTEXT_STATE.md` (and any other
+  listed file in a subfolder) and writes the shipped one beside it as `.new.md`, as on Linux and macOS. The list was
+  compared with a differently spelled path there, so the file was overwritten.
 - The command VCO prints for "KG data is split across several collections — pick the one to keep" now records the pick:
   a binding whose stored config is the JSON value `null` (the usual case for a binding with no extra settings) made the
   printed statement write nothing, so the warning returned on every update.

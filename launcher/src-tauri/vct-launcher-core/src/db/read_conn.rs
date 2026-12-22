@@ -179,11 +179,12 @@ impl Db {
         // mutex, one at a time; now each may wait for the disk on its own.
         off_worker::run(|| {
             let reader = Reader::open(&path)?;
-            reader
+            let snapshot = reader
                 .conn()
-                .execute_batch("PRAGMA busy_timeout = 5000; BEGIN")
+                .busy_timeout(Duration::from_millis(5000))
+                .and_then(|()| reader.conn().unchecked_transaction())
                 .map_err(|e| format!("begin read on {}: {}", path, e))?;
-            f(reader.conn())
+            f(&snapshot)
         })
     }
 }

@@ -2394,7 +2394,7 @@ def _copy_recursive_preserve(
             new_files += n
         return files_visited, new_files
 
-    rel = str(dst.relative_to(install_root))
+    rel = dst.relative_to(install_root).as_posix()  # `/` as in the preserve list, Windows too
 
     # v0.2.46 V47-B: dst is a symlink (file or dangling). Refuse to
     # overwrite the symlink; write VCO's content to the sibling.

@@ -976,11 +976,11 @@ mod tests {
             // unreliably around labels and blocks). The script finds its own
             // state file next to itself (`%~dp0`), so no path is embedded in
             // the text; "image inspect" is answered by a marker FILE rather
-            // than by grepping the state, and `build` appends `--tag <ref>`
-            // to the state file exactly as the POSIX shim does. The redirect
-            // is written BEFORE the command (`>>"%STATE%" echo …`): after it,
-            // `%7>>` would end in a digit next to `>>`, which cmd reads as a
-            // file-descriptor redirect.
+            // than by grepping the state, and `build` appends its arguments
+            // to the state file. The redirect is written BEFORE the command
+            // (`>>"%STATE%" echo …`): after it, an argument ending in a digit
+            // would stand next to `>>`, which cmd reads as a file-descriptor
+            // redirect.
             let state = dir.join("state.txt");
             std::fs::write(&state, if present { "present\n" } else { "" }).unwrap();
             if present {
@@ -995,7 +995,7 @@ mod tests {
                 "exit /b 1",
                 ":build",
                 "if /i not \"%~1\"==\"build\" exit /b 0",
-                ">>\"%STATE%\" echo %6 %7",
+                ">>\"%STATE%\" echo %*",
                 "exit /b 0",
             ]
             .join("\r\n");
