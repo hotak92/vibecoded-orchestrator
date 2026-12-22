@@ -45,8 +45,7 @@ fn main() {
     // same, HERE — before the tokio runtime exists, so no other thread can
     // be reading the environment while it changes.
     vct_launcher_core::services::runtime::augment_path_for_graphical_launch();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
+    server::hub_runtime_builder()
         .build()
         .expect("vct-hub: could not build the tokio runtime")
         .block_on(async_main());

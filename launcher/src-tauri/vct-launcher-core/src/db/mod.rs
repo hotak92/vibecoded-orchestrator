@@ -14,7 +14,7 @@
 //! (installs, downloads) never holds the DB lock.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LockResult, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use rusqlite::Connection;
 
@@ -89,6 +89,11 @@ pub mod license_keys;
 // `POST /api/v1/rl/events` route; the hub is the sole writer (preserves
 // the launcher's single-writer architectural rule).
 pub mod rl_events;
+mod rl_events_select;
+// v0.2.112 — how a database wait stays off the async workers and off the
+// shared mutex: `off_worker` (blocking waits), `read_conn` (long reads).
+mod off_worker;
+mod read_conn;
 // Migration 026 — per-project extra codegraph paths (v0.2.47). Read-only
 // filesystem roots contributing entities to the project's codegraph
 // collection. Tauri command surface in
@@ -160,12 +165,26 @@ fn apply_connection_pragmas(conn: &Connection) -> Result<(), String> {
 /// Thread-safe connection handle stored in Tauri managed state.
 ///
 /// A single `rusqlite::Connection` is NOT `Sync`, so we wrap it in a `Mutex`.
-/// The DB operations here are short (single-digit ms) so lock contention is
-/// not a concern at launcher scale. If it becomes one we'll switch to
-/// `deadpool-sqlite` or similar.
+/// Operations under it must be short: every caller of this process waits for
+/// the holder. A read that may take long goes through [`Db::with_read_conn`],
+/// which leaves the mutex free (WAL readers do not block the writer). Every
+/// accessor waits through one place (`Db::acquire`), which keeps a contended
+/// wait off the async runtime's worker threads.
 pub struct Db(pub Mutex<Connection>);
 
 impl Db {
+    /// Take the mutex. A free one is taken on the spot; a contended one is
+    /// waited for outside the runtime's workers ([`off_worker::run`]), so one
+    /// long holder can no longer park them all and stop every other task of
+    /// the process — the hub's health probe included (v0.2.112).
+    fn acquire(&self) -> LockResult<MutexGuard<'_, Connection>> {
+        match self.0.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(p)) => Err(p),
+            Err(TryLockError::WouldBlock) => off_worker::run(|| self.0.lock()),
+        }
+    }
+
     /// Open the DB, ensure parent dir exists, apply all pending migrations.
     pub fn open() -> Result<Self, String> {
         let path = db_path();
@@ -221,8 +240,8 @@ impl Db {
     /// The caller receives a `MutexGuard<Connection>`. Drop it promptly —
     /// do NOT hold it across an `.await`. For async operations, collect
     /// needed data under the lock then release before awaiting.
-    pub fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.0.lock().expect("db mutex poisoned")
+    pub fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.acquire().expect("db mutex poisoned")
     }
 
     /// v0.2.100 WP-02 (L2-F07): the managed connection, but ONLY when it is
@@ -236,8 +255,8 @@ impl Db {
     ///
     /// Poison-tolerant like [`Db::lock_recover`]: callers that adopted the
     /// typed-error API should not be able to panic on a poisoned mutex.
-    pub fn lock_live(&self) -> Result<std::sync::MutexGuard<'_, Connection>, DbStandby> {
-        let guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+    pub fn lock_live(&self) -> Result<MutexGuard<'_, Connection>, DbStandby> {
+        let guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         if conn_is_update_standin(&guard) {
             return Err(DbStandby);
         }
@@ -275,8 +294,8 @@ impl Db {
     /// that), so reading through a recovered guard is sound for the
     /// short read-only queries the watchdog issues. Same poison-recovery
     /// pattern already used by [`Db::close_for_update`].
-    pub fn lock_recover(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    pub fn lock_recover(&self) -> MutexGuard<'_, Connection> {
+        self.acquire().unwrap_or_else(|p| p.into_inner())
     }
 
     /// v0.2.60: release the launcher's OS handle on `launcher.db` for the
@@ -297,6 +316,10 @@ impl Db {
     /// best-effort (flushes/shrinks the `-wal`); a partial checkpoint is
     /// fine since the pollers stand down.
     ///
+    /// Read-only connections lent by [`Db::with_read_conn`] count as handles
+    /// too: they are interrupted and closed first, and refused until the
+    /// reopen.
+    ///
     /// Pair with [`reopen_after_update`] (an RAII guard in the launcher
     /// calls it on every exit path).
     pub fn close_for_update(&self) -> Result<(), String> {
@@ -304,7 +327,12 @@ impl Db {
         let standin = Connection::open_in_memory()
             .map_err(|e| format!("close_for_update: open stand-in: {}", e))?;
 
-        let mut guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let file = read_conn::file_of(&self.lock_recover());
+        if let Some(file) = &file {
+            read_conn::close_readers(file);
+        }
+
+        let mut guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         // Best-effort WAL flush + shrink so install.py sees a consistent
         // main DB and the -wal/-shm aren't left large/open.
         if let Err(e) = guard.pragma_update(None, "wal_checkpoint", "TRUNCATE") {
@@ -349,9 +377,13 @@ impl Db {
         apply_connection_pragmas(&conn)?;
         migrations::apply(&conn)?;
 
-        let mut guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let file = read_conn::file_of(&conn);
+        let mut guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         let standin = std::mem::replace(&mut *guard, conn);
         drop(guard);
+        if let Some(file) = &file {
+            read_conn::allow_readers(file);
+        }
         // The stand-in was in-memory; dropping it is cheap and infallible.
         drop(standin);
         Ok(())
@@ -375,7 +407,7 @@ impl Db {
     /// an empty schema. A probe failure also reports `false` (fail toward
     /// the loud side).
     pub fn is_update_standby(&self) -> bool {
-        let guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         conn_is_update_standin(&guard)
     }
 

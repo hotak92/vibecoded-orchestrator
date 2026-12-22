@@ -168,6 +168,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A module image build now shows where it is in the launcher (step n/m with the command, then "writing the image",
   and the minutes so far, also while a long step prints nothing) instead of a static "Building image" for the whole
   build, with docker and podman; each step is also logged.
+- A cleanup of old RL training events no longer makes the hub unreachable (on a 68 GB `launcher.db` it stopped answering
+  for ~30 minutes, `/api/v1/health` included). The cleanup finds its rows through the existing indexes instead of reading
+  the whole table for every batch, and selects, reads and archives them without holding the lock every other request
+  needs. Listing and counting events over all projects got the same treatment. A request waiting for the database no
+  longer takes a server thread with it, so the health check answers however long the database is busy.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
