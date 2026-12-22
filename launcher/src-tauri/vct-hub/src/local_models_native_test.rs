@@ -877,8 +877,63 @@ fn a_previous_runtime_orphan_is_stopped_and_replaced_by_the_current_descriptor()
     drop(orphan);
 }
 
+/// A runtime root reached through a symlink (`/var` on macOS, a linked home
+/// or state dir): the record is spelled through the link, the root arrives
+/// canonicalised. The raw comparison never matched, so a previous runtime's
+/// orphan read as a stranger's server and the port stayed taken.
 #[cfg(unix)]
 #[test]
+fn a_recorded_exe_is_judged_against_the_root_in_the_same_resolved_form() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir_all(real.join("runtime").join("cpu")).unwrap();
+    let server = real.join("runtime").join("cpu").join("llama-server");
+    std::fs::write(&server, "x").unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::write(&outside, "x").unwrap();
+    symlink(&real, tmp.path().join("link")).unwrap();
+    let root = dunce::canonicalize(real.join("runtime")).unwrap();
+    let through_the_link = tmp
+        .path()
+        .join("link")
+        .join("runtime")
+        .join("cpu")
+        .join("llama-server");
+    assert!(
+        !lexical_runtime_member(&through_the_link, &root),
+        "the raw comparison this test replaces did not match"
+    );
+    assert!(recorded_exe_inside_runtime_root(&through_the_link, &root));
+
+    // The leaf is never resolved: an executable that is a symlink INSIDE the
+    // root stays a member (the stale-MCP rule: canonicalise the parent only).
+    let linked_leaf = real.join("runtime").join("cpu").join("linked-server");
+    symlink(&outside, &linked_leaf).unwrap();
+    assert!(recorded_exe_inside_runtime_root(&linked_leaf, &root));
+
+    assert!(!recorded_exe_inside_runtime_root(&outside, &root));
+    assert!(!recorded_exe_inside_runtime_root(
+        std::path::Path::new("runtime/cpu/llama-server"),
+        &root
+    ));
+    assert!(!recorded_exe_inside_runtime_root(
+        &real
+            .join("runtime")
+            .join("cpu")
+            .join("..")
+            .join("other")
+            .join("x"),
+        &root
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux and by the real llama-server binary"
+)]
 fn a_hub_pid_reused_by_an_unrelated_process_does_not_block_re_adoption() {
     let Some(mut f) = fixture() else { return };
     let mut reused = Owned(Command::new("sleep").arg("30").spawn().unwrap());
@@ -994,6 +1049,10 @@ fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux and by the real llama-server binary"
+)]
 fn a_dead_hubs_identity_proven_orphan_is_readopted_then_pause_stops_it() {
     let Some(mut f) = fixture() else { return };
     let mut first_hub = NativeSupervisor::with_backoff(Duration::from_millis(200));
@@ -1544,6 +1603,9 @@ fn the_python_paths_command_answers_the_shape_parsed_here() {
     // a fallback: on a fresh Windows 11 that is the Microsoft Store alias
     // stub, which prints its own message and fails the test.
     let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
+        // [vct-print-contract] this test's own output, read by the person who
+        // runs `cargo test -- --nocapture`: the skip must say so there is no
+        // interpreter to ask, never pass as if the shape had been checked.
         println!(
             "SKIP: the_python_paths_command_answers_the_shape_parsed_here — no VCO interpreter \
              resolves in this environment (no VCT_VENV, no install root venv); \

@@ -79,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release: the Supabase deploy no longer fails when the dist-binaries job moves the release tag; it is a reusable
   workflow (`supabase-deploy.yml`) the release calls with the commit the run started from, and an operator can run it
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
+- The native local model server starts again after a runtime change when VCO's runtime root is reached through a symbolic
+  link (on macOS every temporary path is; a linked home or state directory is too). A previous runtime's server left running
+  by a dead hub is recognised by its recorded location inside the runtime root, and that record is now compared with the root
+  in the same resolved form (its directory resolved, the executable itself never). Compared as written, it never matched
+  through a link: the server read as one VCO did not start, its port stayed taken and no new server came up.
 
 ### Changed
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).

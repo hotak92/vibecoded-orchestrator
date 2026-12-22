@@ -436,6 +436,26 @@ fn lexical_runtime_member(path: &Path, canonical_root: &Path) -> bool {
         && path.starts_with(canonical_root)
 }
 
+/// Is the exe a dead hub recorded one that lives inside VCO's runtime
+/// root? The record is compared with the root in the SAME resolved form:
+/// the root arrives canonicalised, so the record's PARENT directory is
+/// canonicalised too — never the leaf, which keeps an executable that is a
+/// symlink inside the root a member. Compared lexically against the raw
+/// record (as before v0.2.112), any root reached through a symlink
+/// (`/var` on macOS, a home or state dir that is a link) never matched:
+/// a previous runtime's orphan read as a stranger's server, the port
+/// stayed "taken" and no server was started after a runtime change.
+fn recorded_exe_inside_runtime_root(recorded: &Path, canonical_root: &Path) -> bool {
+    let resolved = recorded
+        .parent()
+        .and_then(|parent| dunce::canonicalize(parent).ok())
+        .and_then(|parent| recorded.file_name().map(|name| parent.join(name)));
+    match resolved {
+        Some(path) => lexical_runtime_member(&path, canonical_root),
+        None => lexical_runtime_member(recorded, canonical_root),
+    }
+}
+
 /// Prove a dead hub's server before adopting it. The LIVE argv must carry the
 /// same single --api-key-file/--host/--port as the validated descriptor; a
 /// wrong key is never adopted. If the token-proven process instead runs an
@@ -499,7 +519,7 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Orphan
     }
     let root = dunce::canonicalize(&paths.runtime_root)
         .map_err(|e| format!("the runtime root cannot be resolved: {e}"))?;
-    if lexical_runtime_member(&recorded_path, &root) {
+    if recorded_exe_inside_runtime_root(&recorded_path, &root) {
         return Ok(OrphanProof::Replace(held));
     }
     Err("the live/recorded executable differs and the record is not confined to the VCO runtime root".into())

@@ -242,44 +242,6 @@ jobs:
       # a runner temp dir so no test reads or writes the runner's own `~/.vct`.
       # Single-threaded like the keychain-safe wrapper (the launcher's
       # keychain-touching tests crashed gnome-keyring under parallel runs).
-      # TEMPORARY DIAGNOSTIC (2026-12-22) — remove before merge. On the macOS
-      # runner 28 `local_models_native` tests never see their fake server come
-      # up (the fixture nulls the child's output). This runs the fixture's
-      # own mechanism — the interpreter installed as `llama-server` — with the
-      # output kept, hard link and symlink alike.
-      - name: Fake-server fixture diagnostic (macOS only; temporary)
-        if: matrix.os == 'macos-latest'
-        working-directory: launcher/src-tauri
-        run: |
-          set -uo pipefail
-          d="$(mktemp -d)"
-          printf 'diag-key\n' > "$d/key"
-          script="$PWD/../../tests/common/fake_llama_server.py"; ls -l "$script"
-          real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
-          echo "python3 on PATH: $(command -v python3)"; echo "real: $real"; "$real" -VV
-          i=0
-          # One server: `pre` runs first (port history), then the server; up to 25 s of /health polling.
-          try_server() {
-            label="$1"; port="$2"; pre="$3"; bin="$d/$4"; mkdir -p "$bin"
-            eval "$pre"
-            "$bin/llama-server" "$script" --host 127.0.0.1 --port "$port" --api-key-file "$d/key" > "$bin/out.txt" 2>&1 &
-            pid=$!; got=""; t0=$(date +%s)
-            for n in $(seq 1 50); do got="$(curl -s -m 1 "http://127.0.0.1:$port/health" || true)"; [ -n "$got" ] && break; sleep 0.5; done
-            alive=no; kill -0 "$pid" 2>/dev/null && alive=yes
-            echo "== $label : port=$port waited=$(( $(date +%s) - t0 ))s alive=$alive health='$got'"
-            ps -o stat,etime,wchan,command -p "$pid" 2>/dev/null | tail -1 | cut -c1-160 || true
-            (lsof -nP -a -p "$pid" 2>/dev/null | grep -E 'TCP|UDP' | head -4) || true
-            head -8 "$bin/out.txt"
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-          }
-          # A hard link can be refused (a protected system interpreter): fall back to a copy.
-          install_exe() { mkdir -p "$d/$1"; ln "$real" "$d/$1/llama-server" 2>/dev/null || cp "$real" "$d/$1/llama-server"; }
-          install_exe A; install_exe B; install_exe C
-          mkdir -p "$d/D"; ln -s "$real" "$d/D/llama-server"
-          try_server "A fresh port, hard link" 28461 "true" A
-          try_server "B SAME port after A was killed (A had served a request)" 28461 "true" B
-          try_server "C fresh port that was just bound and closed by another process (free_port pattern)" 28462 "python3 -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 28462)); s.close()'" C
-          try_server "D fresh port, symlink" 28463 "true" D
       - name: cargo test (the affected filters only, not the full suite)
         # The workspace root manifest lives in launcher/src-tauri, like the `rust` job's cwd.
         working-directory: launcher/src-tauri
