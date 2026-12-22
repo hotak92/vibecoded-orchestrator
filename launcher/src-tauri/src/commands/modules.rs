@@ -1869,6 +1869,11 @@ pub(crate) fn enable_dependency_gate(
     }
 }
 
+/// What the activity panel says when a started module's default weights were
+/// not downloaded (`weights_download_deferred` is left set).
+const WEIGHTS_DEFERRED_WARNING: &str = "The module is started, but its default weights were not \
+     downloaded - use \"Download default weights\" on the module tile";
+
 /// Does the default-weights download follow this module's start? Only for
 /// the RL reranker (the one module that ships weights), never for a
 /// `container_build` install (its image is built with its bundled weights),
@@ -2500,10 +2505,12 @@ pub async fn install_module_for_project(
                                         Ok(Some(serde_json::Value::Bool(true)))
                                     );
                                     if deferred {
-                                        vct_launcher_core::activity::finish_err(
+                                        // The module IS started; only its
+                                        // default weights are missing: a
+                                        // warning (amber), not a failure.
+                                        vct_launcher_core::activity::finish_warn(
                                             &weights_activity,
-                                            "default weights were not downloaded - use \"Download \
-                                             default weights\" on the module tile",
+                                            WEIGHTS_DEFERRED_WARNING,
                                         );
                                     } else {
                                         vct_launcher_core::activity::finish_ok(&weights_activity);

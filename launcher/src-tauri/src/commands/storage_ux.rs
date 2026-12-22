@@ -1523,39 +1523,23 @@ fn emit_phase_lines(
     );
 }
 
-/// The migration's activity, ended whichever way `migrate_volumes` returns:
-/// the command has a dozen early exits (refusals, rollbacks), and an
-/// activity that is never finished stays "running" in the tray.
-struct MigrationActivity {
-    succeeded: bool,
-}
-
-impl MigrationActivity {
-    fn start() -> Self {
-        vct_launcher_core::activity::start(vct_launcher_core::activity::ActivitySpec::new(
+/// Start the migration's activity. The returned guard ends it whichever way
+/// `migrate_volumes` returns: the command has a dozen early exits (refusals,
+/// rollbacks), and an activity that is never finished stays "running" in the
+/// tray. The one successful exit calls `finish_ok()` on it; every other way
+/// out drops it, which ends the activity as failed with the text below.
+fn start_migration_activity() -> vct_launcher_core::activity::ActivityGuard {
+    vct_launcher_core::activity::ActivityGuard::start(
+        vct_launcher_core::activity::ActivitySpec::new(
             MIGRATE_ACTIVITY_ID,
             "volume_migration",
             "VCO data",
             "Moving volumes",
-        ));
-        Self { succeeded: false }
-    }
-
-    fn succeed(mut self) {
-        self.succeeded = true;
-        vct_launcher_core::activity::finish_ok(MIGRATE_ACTIVITY_ID);
-    }
-}
-
-impl Drop for MigrationActivity {
-    fn drop(&mut self) {
-        if !self.succeeded {
-            vct_launcher_core::activity::finish_err(
-                MIGRATE_ACTIVITY_ID,
-                "the volume migration did not complete (Preferences > Volume location shows why)",
-            );
-        }
-    }
+        ),
+    )
+    .interrupted_as(
+        "the volume migration did not complete (Preferences > Volume location shows why)",
+    )
 }
 
 /// How often a running copy's destination is measured.
@@ -2554,7 +2538,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     if !confirmed {
         return Err("migration requires confirmed=true".into());
     }
-    let migration_activity = MigrationActivity::start();
+    let migration_activity = start_migration_activity();
 
     // Volume migration is Linux-only for v0.1.0. The pipeline shells out
     // to POSIX `cp -a` (line ~838) and assumes podman/docker host bind-mount
@@ -2820,7 +2804,7 @@ pub async fn migrate_volumes(app: AppHandle, path: String, confirmed: bool) -> R
     };
     write_launcher_config(&cfg)?;
     emit_phase(&app, MigratePhase::Done, "Migration complete");
-    migration_activity.succeed();
+    migration_activity.finish_ok();
     Ok(())
 }
 

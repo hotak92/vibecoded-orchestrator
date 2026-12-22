@@ -26,7 +26,9 @@ pub enum TrayDot {
     Working,
     /// A failure the user has not looked at yet (red).
     Failed,
-    /// The launcher waits for a decision of the user (amber).
+    /// Something the user should look at without hurry (amber): a run that
+    /// finished with a warning and was not looked at yet, or a standing
+    /// condition such as a waiting orchestrator update.
     Attention,
 }
 
@@ -44,14 +46,15 @@ impl TrayDot {
 
 /// Which dot the icon carries. A failure nobody looked at wins over work
 /// in progress (it is the one thing the user must not miss); work in
-/// progress wins over `attention`, which describes a standing condition
+/// progress wins over amber, which is a run that finished with a warning
+/// nobody looked at yet, or `attention`, a standing condition
 /// (`attention` = a short text naming it, e.g. "update available").
 pub fn tray_dot(snapshot: &ActivitySnapshot, attention: Option<&str>) -> TrayDot {
     if snapshot.unseen_failures > 0 {
         TrayDot::Failed
     } else if !snapshot.running.is_empty() || !snapshot.queued.is_empty() {
         TrayDot::Working
-    } else if attention.is_some() {
+    } else if snapshot.unseen_warnings > 0 || attention.is_some() {
         TrayDot::Attention
     } else {
         TrayDot::None
@@ -114,6 +117,7 @@ fn cut(text: String, max: usize) -> String {
 /// The tray tooltip, at most [`TOOLTIP_MAX_CHARS`] characters:
 ///   - work in progress: `VCT: 1 running, 3 queued - Code graph Transcrypt 1,120/3,310`
 ///   - else an unseen failure: `VCT: 1 failed - KG summary SerataPerfetta`
+///   - else an unseen warning: `VCT: 1 with a warning - Module catalog`
 ///   - else `attention`: `VCT: update available`
 ///   - else [`IDLE_TOOLTIP`].
 pub fn tray_tooltip(snapshot: &ActivitySnapshot, attention: Option<&str>) -> String {
@@ -141,6 +145,18 @@ pub fn tray_tooltip(snapshot: &ActivitySnapshot, attention: Option<&str>) -> Str
         if let Some(failed) = last_failed {
             text.push_str(" - ");
             text.push_str(&activity_name(failed));
+        }
+        return cut(text, TOOLTIP_MAX_CHARS);
+    }
+    if snapshot.unseen_warnings > 0 {
+        let mut text = format!("VCT: {} with a warning", snapshot.unseen_warnings);
+        let last_warned = snapshot
+            .recent
+            .iter()
+            .find(|a| a.status == super::ActivityStatus::Warning);
+        if let Some(warned) = last_warned {
+            text.push_str(" - ");
+            text.push_str(&activity_name(warned));
         }
         return cut(text, TOOLTIP_MAX_CHARS);
     }
@@ -387,6 +403,41 @@ mod tests {
         );
         assert_eq!(tray_dot(&mockup_snapshot(), attention), TrayDot::Working);
         assert_eq!(tray_dot(&failed_snapshot(), attention), TrayDot::Failed);
+    }
+
+    fn warned_snapshot() -> ActivitySnapshot {
+        let mut book = Book::new();
+        book.start(spec("cat", "", "Module catalog"), 1_000);
+        book.finish_warn("cat", "could not be refreshed".into(), 2_000);
+        book.snapshot(3_000)
+    }
+
+    #[test]
+    fn an_unseen_warning_is_amber_never_red_and_below_work_and_failures() {
+        assert_eq!(tray_dot(&warned_snapshot(), None), TrayDot::Attention);
+        assert_eq!(TrayDot::Attention.rgb(), Some([0xfb, 0xbf, 0x24]), "amber");
+
+        let mut book = Book::new();
+        book.start(spec("cat", "", "Module catalog"), 1_000);
+        book.finish_warn("cat", "w".into(), 2_000);
+        book.start(spec("cg", "P", "Code graph"), 2_000);
+        assert_eq!(tray_dot(&book.snapshot(3_000), None), TrayDot::Working);
+        book.finish("cg", Some("boom".into()), 3_000);
+        assert_eq!(tray_dot(&book.snapshot(3_000), None), TrayDot::Failed);
+        book.mark_seen();
+        assert_eq!(
+            tray_dot(&book.snapshot(3_000), None),
+            TrayDot::None,
+            "looking at the panel clears the warning too"
+        );
+    }
+
+    #[test]
+    fn the_tooltip_names_the_run_that_finished_with_a_warning() {
+        assert_eq!(
+            tray_tooltip(&warned_snapshot(), Some("update available")),
+            "VCT: 1 with a warning - Module catalog"
+        );
     }
 
     #[test]

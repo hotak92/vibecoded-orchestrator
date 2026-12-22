@@ -14,7 +14,7 @@
   import { onMount } from 'svelte';
   import ProgressLines from '$lib/components/ProgressLines.svelte';
   import { activity, refreshActivity } from '$lib/stores/activity';
-  import { activityName, recentLabel } from '$lib/activity/activity';
+  import { activityName, recentLabel, recentNote } from '$lib/activity/activity';
   import { invoke, tauriAvailable } from '$lib/tauri';
 
   const snap = $derived($activity);
@@ -106,9 +106,17 @@
         <h5>Recent, last hour</h5>
         <ul class="act-q">
           {#each snap.recent as a (a.id)}
-            <li data-testid="activity-recent" class:failed={a.status === 'failed'}>
+            {@const note = recentNote(a)}
+            <li
+              data-testid="activity-recent"
+              data-status={a.status}
+              class:failed={a.status === 'failed'}
+              class:warned={a.status === 'warning'}
+            >
               {#if a.status === 'failed'}
                 <span class="pos ko" aria-label="Failed">✕</span>
+              {:else if a.status === 'warning'}
+                <span class="pos warn" aria-label="Done with a warning">!</span>
               {:else}
                 <span class="pos ok" aria-label="Done">✓</span>
               {/if}
@@ -119,8 +127,8 @@
                   - <button type="button" class="link" onclick={openLauncher}>Details</button>
                 {/if}
               </span>
-              {#if a.status === 'failed' && a.error}
-                <span class="err" title={a.error}>{a.error}</span>
+              {#if note}
+                <span class="err" class:warn-note={a.status === 'warning'} title={note}>{note}</span>
               {/if}
             </li>
           {/each}
@@ -286,7 +294,18 @@
     color: #ff6b7d;
   }
 
-  /* The error of a failed run, one line under its row. */
+  /* Done with a warning: amber, never the red of a failure. */
+  .act-q .warn {
+    font-weight: 700;
+    color: #fbbf24;
+  }
+
+  .act-q .err.warn-note {
+    color: #fcd980;
+  }
+
+  /* The error of a failed run (or the warning of a warned one), one line
+     under its row. */
   .act-q .err {
     grid-column: 2 / -1;
     overflow: hidden;

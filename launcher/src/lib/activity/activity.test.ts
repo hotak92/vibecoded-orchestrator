@@ -10,6 +10,7 @@ import {
   elapsedLabel,
   newerSnapshot,
   recentLabel,
+  recentNote,
   type Activity,
   type ActivitySnapshot,
 } from './activity';
@@ -29,6 +30,7 @@ function activity(over: Partial<Activity> = {}): Activity {
     started_at_ms: 0,
     finished_at_ms: null,
     error: null,
+    warning: null,
     ...over,
   };
 }
@@ -131,5 +133,40 @@ describe('recentLabel', () => {
     expect(
       recentLabel(activity({ status: 'done', started_at_ms: null, finished_at_ms: at })),
     ).toBe('done - 16:21');
+  });
+
+  it('says that a run finished with a warning, not that it failed', () => {
+    expect(
+      recentLabel(
+        activity({
+          status: 'warning',
+          started_at_ms: at - 5_000,
+          finished_at_ms: at,
+          warning: 'catalog not refreshed',
+        }),
+      ),
+    ).toBe('done with a warning - 16:21');
+  });
+});
+
+describe('recentNote', () => {
+  it('is the error of a failed run and the warning of a warned one', () => {
+    expect(recentNote(activity({ status: 'failed', error: 'exit 1' }))).toBe('exit 1');
+    expect(recentNote(activity({ status: 'warning', warning: 'weights not downloaded' }))).toBe(
+      'weights not downloaded',
+    );
+  });
+
+  it('is nothing for a run that simply finished, or without a text', () => {
+    expect(recentNote(activity({ status: 'done', error: 'stale', warning: 'stale' }))).toBeNull();
+    expect(recentNote(activity({ status: 'failed', error: null }))).toBeNull();
+    expect(recentNote(activity({ status: 'warning', warning: '' }))).toBeNull();
+  });
+});
+
+describe('EMPTY_SNAPSHOT', () => {
+  it('has no unseen failures or warnings', () => {
+    expect(EMPTY_SNAPSHOT.unseen_failures).toBe(0);
+    expect(EMPTY_SNAPSHOT.unseen_warnings).toBe(0);
   });
 });

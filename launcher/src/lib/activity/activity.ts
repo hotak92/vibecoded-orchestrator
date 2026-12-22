@@ -9,7 +9,7 @@
 // rebuilds them. Pure: no Svelte, no Tauri, so vitest covers it as is.
 // How operations report: launcher/docs/ACTIVITY.md.
 
-export type ActivityStatus = 'queued' | 'running' | 'done' | 'failed';
+export type ActivityStatus = 'queued' | 'running' | 'done' | 'warning' | 'failed';
 
 export interface Activity {
   id: string;
@@ -30,7 +30,10 @@ export interface Activity {
   queued_at_ms: number;
   started_at_ms: number | null;
   finished_at_ms: number | null;
+  /** Set on `failed` only. */
   error: string | null;
+  /** Set on `warning` only: the run finished, and this is what to know. */
+  warning: string | null;
 }
 
 export interface ActivitySnapshot {
@@ -40,6 +43,8 @@ export interface ActivitySnapshot {
   queued: Activity[];
   recent: Activity[];
   unseen_failures: number;
+  /** Runs that finished with a warning since the panel was last opened. */
+  unseen_warnings: number;
   /** "1 running, 3 queued"; null when idle. Built once, in Rust. */
   counts_label: string | null;
 }
@@ -51,6 +56,7 @@ export const EMPTY_SNAPSHOT: ActivitySnapshot = {
   queued: [],
   recent: [],
   unseen_failures: 0,
+  unseen_warnings: 0,
   counts_label: null,
 };
 
@@ -118,15 +124,27 @@ export function durationLabel(ms: number): string {
 }
 
 /**
- * The right-hand text of a Recent row: "done in 1.5 min - 16:21" or
- * "failed - 16:05" (local time of day). The duration is left out for a run
- * that never started (it failed while queued).
+ * The right-hand text of a Recent row: "done in 1.5 min - 16:21",
+ * "done with a warning - 16:30" or "failed - 16:05" (local time of day).
+ * The duration is left out for a run that never started (it failed while
+ * queued).
  */
 export function recentLabel(a: Activity): string {
   const at = typeof a.finished_at_ms === 'number' ? ` - ${clock(a.finished_at_ms)}` : '';
   if (a.status === 'failed') return `failed${at}`;
+  if (a.status === 'warning') return `done with a warning${at}`;
   if (typeof a.started_at_ms === 'number' && typeof a.finished_at_ms === 'number') {
     return `done in ${durationLabel(a.finished_at_ms - a.started_at_ms)}${at}`;
   }
   return `done${at}`;
+}
+
+/**
+ * The text under a Recent row, or null for a run that simply finished: the
+ * error of a failed run, the warning of a run that finished with one.
+ */
+export function recentNote(a: Pick<Activity, 'status' | 'error' | 'warning'>): string | null {
+  if (a.status === 'failed') return a.error || null;
+  if (a.status === 'warning') return a.warning || null;
+  return null;
 }

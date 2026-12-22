@@ -318,9 +318,30 @@ pub async fn fetch_module_catalog() -> Result<L0CatalogResponse, String> {
     )
     .await;
     if retrying.load(std::sync::atomic::Ordering::Relaxed) {
-        vct_launcher_core::activity::finish(CATALOG_ACTIVITY_ID, &result);
+        // A fetch that gave up is a WARNING, not a failure: the Modules page
+        // keeps working on the catalog it has saved (and on the bundled
+        // modules), only the refresh did not happen.
+        match &result {
+            Ok(_) => vct_launcher_core::activity::finish_ok(CATALOG_ACTIVITY_ID),
+            Err(e) => vct_launcher_core::activity::finish_warn(
+                CATALOG_ACTIVITY_ID,
+                catalog_not_refreshed_warning(e),
+            ),
+        };
     }
     result
+}
+
+/// What the activity panel says about a catalog fetch that gave up after its
+/// retries. Pure.
+pub(crate) fn catalog_not_refreshed_warning(error: &str) -> String {
+    let error = error.trim();
+    let base = "The module catalog could not be refreshed; the saved catalog is shown";
+    if error.is_empty() {
+        format!("{base}.")
+    } else {
+        format!("{base}. Last error: {error}")
+    }
 }
 
 /// The activity a retrying catalog fetch runs under. The Modules page looks
@@ -401,7 +422,8 @@ pub(crate) fn retry_event_lines(event: &RetryEvent) -> (String, String) {
 }
 
 /// Show a retry event as the `module_catalog` activity (started at the
-/// first event; `fetch_module_catalog` ends it). No bar: an attempt count
+/// first event; `fetch_module_catalog` ends it: done, or done with a warning
+/// when every attempt failed). No bar: an attempt count
 /// is not progress towards the catalog.
 fn report_retry_to_activity(event: &RetryEvent) {
     use vct_launcher_core::activity::{self, ActivitySpec, Progress};
@@ -810,6 +832,33 @@ fn bust_cache_if_version_changed_inner(db: &Db, running_version: &str) -> Versio
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_fetch_that_gave_up_is_worded_as_a_warning_with_its_last_error() {
+        assert_eq!(
+            catalog_not_refreshed_warning(" HTTP 503 "),
+            "The module catalog could not be refreshed; the saved catalog is shown. \
+             Last error: HTTP 503"
+        );
+        assert_eq!(
+            catalog_not_refreshed_warning(""),
+            "The module catalog could not be refreshed; the saved catalog is shown."
+        );
+    }
+
+    /// Source gate: the retrying fetch ends its activity with a warning, never
+    /// as a failure (a red tray dot for a catalog that is still usable).
+    #[test]
+    fn the_retrying_fetch_ends_with_a_warning_not_a_failure() {
+        let src = include_str!("module_catalog_client.rs");
+        let body = &src[src.find("pub async fn fetch_module_catalog").unwrap()
+            ..src
+                .find("pub(crate) fn catalog_not_refreshed_warning")
+                .unwrap()];
+        assert!(body.contains("activity::finish_warn("));
+        assert!(!body.contains("activity::finish_err("));
+        assert!(!body.contains("activity::finish(CATALOG_ACTIVITY_ID"));
+    }
 
     fn canonical_fixture() -> &'static str {
         // The shape of the v0.2.33 L0 seed for the (then paid) RL reranker,

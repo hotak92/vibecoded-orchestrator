@@ -40,6 +40,9 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) struct Observed {
     pub project_id: String,
     pub project_name: String,
+    /// When the walk began (the row's `started_at`, unix ms), when the row
+    /// has it.
+    pub started_at_ms: Option<i64>,
     /// The walk's latest report, when it has sent one.
     pub progress: Option<DetachedWalkProgress>,
 }
@@ -47,10 +50,14 @@ pub(crate) struct Observed {
 /// What the watcher does about one project after a poll.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
-    /// A walk appeared: it becomes a running activity.
+    /// A walk appeared: it becomes a running activity that began when the
+    /// WALK began (`started_at_ms`), not when this watcher first saw it — a
+    /// walk found an hour in (the launcher was opened late) shows its hour.
+    /// `None` (a row without a start time) = it starts now.
     Start {
         project_id: String,
         project_name: String,
+        started_at_ms: Option<i64>,
     },
     /// Its report changed: new lines, new event.
     Progress {
@@ -87,6 +94,7 @@ pub(crate) fn plan(tracked: &Tracked, observed: &[Observed]) -> (Vec<Action>, Tr
             actions.push(Action::Start {
                 project_id: o.project_id.clone(),
                 project_name: o.project_name.clone(),
+                started_at_ms: o.started_at_ms,
             });
         }
         let shown = known.cloned().flatten();
@@ -119,6 +127,9 @@ fn observe(db: &Db) -> Result<Vec<Observed>, String> {
         };
         out.push(Observed {
             progress: db.detached_code_graph_build_progress(&project_id)?,
+            started_at_ms: db
+                .get_code_graph_build(&project_id)?
+                .and_then(|row| row.started_at),
             project_id,
             project_name: project.name,
         });
@@ -132,14 +143,19 @@ fn apply(app: &AppHandle, action: Action) {
         Action::Start {
             project_id,
             project_name,
+            started_at_ms,
         } => {
             let id = build_progress::activity_id(&project_id);
-            activity::start(activity::ActivitySpec::new(
+            let spec = activity::ActivitySpec::new(
                 id.clone(),
                 build_progress::ACTIVITY_KIND,
                 project_name,
                 build_progress::ACTIVITY_TITLE,
-            ));
+            );
+            match started_at_ms {
+                Some(at) => activity::start_at(spec, at),
+                None => activity::start(spec),
+            };
             let walk = WalkProgress::default();
             activity::progress(&id, walk.to_activity());
             crate::commands::codegraph::emit_walk_progress(app, &project_id, &walk);
@@ -233,8 +249,39 @@ mod tests {
         Observed {
             project_id: id.to_string(),
             project_name: format!("Project {id}"),
+            started_at_ms: Some(1_000),
             progress,
         }
+    }
+
+    #[test]
+    fn a_walk_found_already_running_starts_at_its_own_start_time() {
+        let found = Observed {
+            started_at_ms: Some(1_700_000_000_000),
+            ..seen("a", None)
+        };
+        let (actions, _) = plan(&Tracked::new(), &[found]);
+        assert_eq!(
+            actions,
+            vec![Action::Start {
+                project_id: "a".into(),
+                project_name: "Project a".into(),
+                started_at_ms: Some(1_700_000_000_000),
+            }]
+        );
+        // A row without a start time: the activity starts when it is seen.
+        let unknown = Observed {
+            started_at_ms: None,
+            ..seen("b", None)
+        };
+        let (actions, _) = plan(&Tracked::new(), &[unknown]);
+        assert!(matches!(
+            &actions[0],
+            Action::Start {
+                started_at_ms: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -245,7 +292,8 @@ mod tests {
             vec![
                 Action::Start {
                     project_id: "a".into(),
-                    project_name: "Project a".into()
+                    project_name: "Project a".into(),
+                    started_at_ms: Some(1_000),
                 },
                 Action::Progress {
                     project_id: "a".into(),
@@ -263,7 +311,8 @@ mod tests {
             actions,
             vec![Action::Start {
                 project_id: "a".into(),
-                project_name: "Project a".into()
+                project_name: "Project a".into(),
+                started_at_ms: Some(1_000),
             }]
         );
         // Unchanged at the next poll: nothing to do (no repeated start).

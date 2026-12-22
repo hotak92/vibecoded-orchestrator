@@ -20,6 +20,7 @@ const job = (over: Partial<Activity> = {}): Activity => ({
   started_at_ms: 1000,
   finished_at_ms: null,
   error: null,
+  warning: null,
   ...over,
 });
 
