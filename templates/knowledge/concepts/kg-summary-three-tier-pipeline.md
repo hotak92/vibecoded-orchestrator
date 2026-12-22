@@ -33,7 +33,7 @@ The order above says which tier is preferred. Until v0.2.92 nothing said how to 
 |---|---|---|---|
 | `rate_limit` | 1 occurrence | 900 s (`VCO_SUMMARY_BREAKER_COOLDOWN`) | Retrying cannot succeed, and the clock is not yours to move. |
 | `auth` | 1 occurrence | 120 s (`VCO_SUMMARY_BREAKER_AUTH_COOLDOWN`) | Also unretryable — but *you* are the fix, and after re-authenticating you expect the next node to use the tier. |
-| `quota` / `trust` | 1 occurrence | 18 000 s = 5 h (`VCO_SUMMARY_BREAKER_QUOTA_COOLDOWN`) | Budget exhaustion lasts the account window; an untrusted workspace ends only when a human re-accepts the dialog. A fresh trip also records a `kg_summaries_degraded` deferral naming the pending rows. |
+| `quota` / `trust` | 1 occurrence | 18 000 s = 5 h (`VCO_SUMMARY_BREAKER_QUOTA_COOLDOWN`) | Budget exhaustion lasts the account window; an untrusted workspace ends only when a human re-accepts the dialog. A fresh trip of the **preferred** tier also records a `kg_summaries_degraded` deferral naming the pending rows (a fallback tier tripping while the preferred tier still serves only logs: nothing is degraded). |
 | `capacity` (529/503/timeout) | 3 consecutive (`VCO_SUMMARY_BREAKER_CAPACITY_STRIKES`) | 60 s (`VCO_SUMMARY_BREAKER_CAPACITY_COOLDOWN`) | Transient and self-recovering; a permanent latch on one 529 would be its own bug. |
 | `other` | 3 consecutive (`VCO_SUMMARY_BREAKER_OTHER_STRIKES`) | 18 000 s (`VCO_SUMMARY_BREAKER_OTHER_COOLDOWN`) | One unknown error never demotes, but an unclassified *storm* does (v0.2.96 — before it, a night of 304 consecutive failures never moved the breaker). |
 

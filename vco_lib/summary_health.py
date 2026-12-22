@@ -10,13 +10,17 @@ The stopping half of quota exhaustion shipped in v0.2.92 WP-Q
 (``summary_backends``' circuit breaker). This module is the THREE halves
 that were missing:
 
-1. NOTICE. When the preferred summary tier breaker-opens on a ``quota``
+1. NOTICE. When a summary tier's breaker opens on a ``quota``
    (token/budget exhaustion) or ``trust`` (headless CLI refused: workspace
    not trusted) failure, the trip seam in ``summary_backends`` spawns
    ``python -m vco_lib.summary_health note-degradation`` detached, which
-   emits ONE ledger entry (``kg_summaries_degraded``) stating: summaries
+   emits ONE ledger entry (``kg_summaries_degraded``) — ONLY when the
+   PREFERRED tier is the one that cannot serve (it tripped, or its breaker
+   is open too; v0.2.112: a fallback tripping while the preferred tier is
+   usable is a log line, no entry) — stating: summaries
    are generating on a fallback tier (or not at all), exactly WHICH rows
-   are pending, and that the retry happens on the 5 h cooldown or via the
+   are pending (always measured against the preferred tier), and that the
+   retry happens on the 5 h cooldown or via the
    recheck command. ONE entry per event, not per attempt: the ledger's
    add-entry is last-write-wins per condition_id, so re-notify replaces
    rather than stacks.
@@ -59,6 +63,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -80,6 +85,12 @@ CONDITION_ID = "kg_summaries_degraded"
 #: The ladder's top tier — what "regenerated" means for the recheck. It is
 #: the first rung ``select_backend`` tries with the latch cleared.
 PREFERRED_TIER = "cli"
+
+#: How a model id's family token is written in a display name — the vendors'
+#: own spelling (``DeepSeek``, not ``Deepseek``). Presentation only.
+_FAMILY_LABELS = {
+    "claude": "Claude", "deepseek": "DeepSeek", "glm": "GLM", "qwen": "Qwen",
+}
 
 #: Prefix of the ONE summary line ``summary-recheck`` prints. MUST MATCH
 #: ``launcher/src-tauri/src/commands/kg_summary.rs`` — ``RECHECK_LINE_PREFIX``
@@ -195,32 +206,169 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
 # ──────────────────────────────────────────────────────────────────────
 # Degradation notice (once per event; last-write-wins per condition_id)
 # ──────────────────────────────────────────────────────────────────────
+def _model_label(model_id: str) -> str:
+    """A model id as a person reads it: ``deepseek-v4.1-flash-1214`` ->
+    ``DeepSeek V4.1 Flash 1214``, ``claude-haiku-5-5`` -> ``Claude Haiku
+    5.5``. Presentation only — the id itself is never changed."""
+    id_ = re.sub(r"(?<=\d)-(?=\d)", ".", model_id.strip().lower())
+    words = []
+    for token in id_.replace("_", "-").split("-"):
+        if not token:
+            continue
+        words.append(_FAMILY_LABELS.get(token) or (token[0].upper() + token[1:]))
+    return " ".join(words)
+
+
+def tier_display_name(tier: str) -> str:
+    """``<model> (<provider>, tier `<id>`)`` — what a summary tier is called
+    where a user reads it (the degradation entry).
+
+    v0.2.112: the entry named the raw tier id (``'qwen'``), which a user
+    meets nowhere but ``KG_SUMMARY_BACKEND``. The MODEL is never a second
+    table here: cloud tiers read ``summary_backends._summary_model_id`` (the
+    one tier -> model rule: ``SUMMARY_TIER_MODELS`` override, else the
+    gateway's cheap rung), the others the same constant their call uses.
+    The provider name is the gateway registry's own vendor display name.
+    Anything unresolvable degrades to the raw id — the raw id always stays,
+    because ``KG_SUMMARY_BACKEND`` takes it.
+    """
+    model = provider = ""
+    try:
+        if tier in _sb.CLOUD_VENDOR_TIERS:
+            vendors, ladder, _version, _resolver = _sb._load_gateway_registry()
+            model = _sb._summary_model_id(tier, vendors, ladder) or ""
+            vendor = vendors.get(tier)
+            if vendor is not None:
+                from model_router.vendors import vendor_display_name
+
+                provider = vendor_display_name(vendor)
+        elif tier == PREFERRED_TIER:
+            model, provider = f"claude-{_sb.CLI_SUMMARY_MODEL}", "Claude Code"
+        elif tier == "ollama":
+            model, provider = _sb.ollama_default_model(), "local model server"
+        elif tier == "api":
+            model, provider = _sb.ANTHROPIC_MODEL, "Anthropic API"
+        elif tier == "openai":
+            model, provider = _sb._openai_model(), "OpenAI API"
+    except Exception:  # noqa: BLE001 — a name is never worth failing the notice
+        pass
+    named = f"{_model_label(model)} ({provider})" if model and provider else \
+        provider
+    return f"{named} [`{tier}`]" if named else f"tier `{tier}`"
+
+
+def _failure_flavour(tier: str, reason: str) -> str:
+    if reason == "trust" and tier == PREFERRED_TIER:
+        return (
+            "the headless `claude -p` summary call was refused because the "
+            "workspace has not been trusted (terminal for this tier — "
+            "re-accept the trust dialog in that project, then recheck)"
+        )
+    if reason == "quota":
+        return (
+            f"token/budget exhaustion on the `{tier}` tier (the 5 h or "
+            f"one-week account window)"
+        )
+    return f"a `{reason}` failure on the `{tier}` tier"
+
+
 def note_degradation(project_root: Path, *, tier: str, reason: str) -> bool:
-    """Emit/refresh the ONE ``kg_summaries_degraded`` ledger entry.
+    """Emit — or deliberately NOT emit — the ONE ``kg_summaries_degraded``
+    ledger entry.
 
     Called by the breaker trip seam (detached child) on a FRESH quota or
     trust latch, and safe to re-run by hand. Re-notifying REPLACES the
     entry (the ledger's per-cid last-write-wins), which is what makes it
     once-per-event rather than once-per-attempt.
+
+    The entry is about the PREFERRED tier (v0.2.112). *tier* is whichever
+    tier tripped, and the pending set is ALWAYS scanned against
+    :data:`PREFERRED_TIER` — the previous scan took the tripped tier as the
+    yardstick, so a FALLBACK tripping counted every preferred-tier summary as
+    "on a fallback backend" (a real project's notice said 603 pending; the
+    true figure was 14) and called the fallback the preferred backend.
+
+    What the user must act on is read from the breaker's own state (the
+    latch file — no second store):
+
+    * *tier* IS the preferred tier, or its breaker is ALSO open: emit /
+      refresh the one entry, worded for the preferred tier; a tripped
+      fallback is named as unavailable too.
+    * a fallback tripped and the preferred tier is usable: summaries keep
+      coming from the preferred tier, so NO entry — a log line only — and
+      an existing entry is left exactly as it is.
+    * the state cannot be read: emit, correctly worded for the tier that
+      tripped — a real degradation is never lost. "Cannot be read" is
+      recognised by the trip that spawned this call being invisible: the
+      seam writes the latch BEFORE spawning, so a readable store shows
+      *tier* open (``summary_backends._load_breaker_file`` swallows every
+      read error, so a missing/corrupt file is otherwise indistinguishable
+      from "nothing open").
     """
     project_root = Path(project_root).resolve()
-    pending = scan_pending(project_root, preferred=tier)
-    if reason == "trust":
-        flavour = (
-            "the headless `claude -p` summary call was refused because the "
-            "workspace has not been trusted (terminal for this tier — "
-            "re-accept the trust dialog in that project, then recheck)"
+    pending = scan_pending(project_root)
+    tripped_name = tier_display_name(tier)
+    if tier == PREFERRED_TIER:
+        preferred_reason, state_unreadable = reason, False
+    else:
+        preferred = _sb.breaker_state(PREFERRED_TIER)
+        if preferred is None:
+            if _sb.breaker_state(tier) is not None:
+                _log(
+                    f"[summary-health] {tripped_name} breaker-open ({reason}) "
+                    f"while the preferred `{PREFERRED_TIER}` tier is usable — "
+                    f"summaries keep coming from it; no {CONDITION_ID} entry"
+                )
+                return True
+            state_unreadable = True
+            preferred_reason = ""
+        else:
+            state_unreadable = False
+            preferred_reason = str(preferred.get("reason") or reason)
+    flavour = _failure_flavour(tier, reason)
+
+    if tier == PREFERRED_TIER:
+        title = (f"KG/code summaries degraded (backend '{tier}' "
+                 f"breaker-open: {reason})")
+        head = (
+            f"Preferred summary backend {tripped_name} opened its circuit "
+            f"breaker on a {reason} failure: {flavour}."
+        )
+        tail = (
+            "Until it returns, summaries generate on a fallback tier (or "
+            "not at all when no fallback answers)."
+        )
+    elif state_unreadable:
+        title = (f"KG/code summaries degraded (backend '{tier}' "
+                 f"breaker-open: {reason}; preferred tier state unreadable)")
+        head = (
+            f"Summary backend {tripped_name} opened its circuit "
+            f"breaker on a {reason} failure: {flavour}."
+        )
+        tail = (
+            "The preferred tier's breaker state could not be read (the "
+            f"latch file is missing, unreadable or the breaker is off), so "
+            f"whether `{PREFERRED_TIER}` still serves is unknown: summaries "
+            "may be generating on a fallback tier or not at all."
         )
     else:
-        flavour = (
-            f"token/budget exhaustion on the '{tier}' backend (the 5 h or "
-            f"one-week account window)"
+        title = (f"KG/code summaries degraded (backend '{PREFERRED_TIER}' "
+                 f"breaker-open: {preferred_reason})")
+        flavour = _failure_flavour(PREFERRED_TIER, preferred_reason)
+        head = (
+            f"Preferred summary backend {tier_display_name(PREFERRED_TIER)} "
+            f"opened its circuit breaker on a {preferred_reason} failure: "
+            f"{flavour}."
+        )
+        tail = (
+            f"The fallback {tripped_name} is unavailable too "
+            f"(breaker open: {reason}). Until the preferred tier returns, "
+            "summaries generate on a lower fallback tier (or not at all "
+            "when none answers)."
         )
     detected = (
-        f"Preferred summary backend '{tier}' opened its circuit breaker on a "
-        f"{reason} failure: {flavour}. Until it returns, summaries generate on "
-        f"a fallback tier (or not at all when no fallback answers). Pending "
-        f"regeneration, derived from the sidecars' recorded backends: "
+        f"{head} {tail} Pending regeneration, derived from the sidecars' "
+        f"recorded backends: "
         f"{len(pending.kg_stale)} KG node(s) on a fallback backend, "
         f"{len(pending.kg_missing)} KG node(s) with no summary, "
         f"{len(pending.code_stale)} code entit(y/ies) on a fallback backend "
@@ -236,7 +384,7 @@ def note_degradation(project_root: Path, *, tier: str, reason: str) -> bool:
     )
     entry = DeferralEntry(
         condition_id=CONDITION_ID,
-        title=f"KG/code summaries degraded (backend '{tier}' breaker-open: {reason})",
+        title=title,
         detected=detected,
         why_deferred=why,
         command_to_apply=(
@@ -516,7 +664,9 @@ def main(argv: "list[str] | None" = None) -> int:
     )
     note.add_argument("--project-root", required=True)
     note.add_argument("--tier", required=True,
-                      help="The tier that breaker-opened (e.g. 'cli')")
+                      help="The tier that breaker-opened (e.g. 'cli'). The "
+                           "entry is written only when the preferred tier "
+                           "cannot serve (see note_degradation)")
     note.add_argument("--reason", required=True,
                       help="Breaker reason: 'quota' or 'trust'")
 
@@ -533,7 +683,7 @@ def main(argv: "list[str] | None" = None) -> int:
     project_root = Path(args.project_root).resolve()
     ok = note_degradation(
         project_root, tier=args.tier, reason=args.reason)
-    print(f"[summary-health] degradation notice {'emitted' if ok else 'FAILED'}"
+    print(f"[summary-health] degradation notice {'ok' if ok else 'FAILED'}"
           f" for {project_root} ({args.reason}/{args.tier})")
     return 0 if ok else 1
 

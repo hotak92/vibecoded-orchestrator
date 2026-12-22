@@ -221,6 +221,15 @@ import urllib.request
 from pathlib import Path
 
 ANTHROPIC_MODEL = "claude-haiku-5-5"
+
+#: The model the `cli` summary tier asks the headless `claude -p` for — ONE
+#: constant for BOTH spawns, the availability probe (:func:`cli_available`)
+#: and the real call (:func:`call_cli`): the probe must ask for the model the
+#: real call uses, or it does not prove that model can answer. Also the
+#: model half of the tier's user-facing name
+#: (``vco_lib.summary_health.tier_display_name``). NOT the direct pay-per-use
+#: API tier (:data:`ANTHROPIC_MODEL`).
+CLI_SUMMARY_MODEL = "haiku"
 def _resolve_ollama_model() -> str:
     """The machine's local generation model (v0.2.102 W5-D).
 
@@ -960,8 +969,14 @@ def _degradation_notify_argv(tier: str, reason: str) -> "list[str] | None":
 
 
 def _notify_degradation(tier: str, reason: str) -> None:
-    """Best-effort DETACHED notice that the preferred tier just demoted
-    on a quota/trust failure.
+    """Best-effort DETACHED notice that *tier* just demoted on a
+    quota/trust failure.
+
+    *tier* is whichever tier tripped — the preferred one or a fallback.
+    The child (``vco_lib.summary_health.note_degradation``) reads the
+    breaker state and writes the ledger entry only when the PREFERRED tier
+    is unusable: a fallback tripping while the preferred tier still serves
+    is a log line there, not something the user must act on.
 
     This module cannot emit the ledger entry itself: it is stdlib-only by
     contract (it runs inside user projects' ``.claude/scripts/`` with no
@@ -1375,7 +1390,7 @@ def cli_available() -> bool:
         # one install). Verified on Claude CLI 2.1.258+; the shipped
         # post-git-commit-kg-sync.{sh,ps1} hooks already use this flag.
         result = _sub.run(
-            [claude_path, "-p", "say ok", "--model", "haiku", "--max-turns", "1",
+            [claude_path, "-p", "say ok", "--model", CLI_SUMMARY_MODEL, "--max-turns", "1",
              "--no-session-persistence", *cli_isolation_args(claude_path)],
             capture_output=True,
             text=True,
@@ -1540,7 +1555,7 @@ def call_cli(prompt: str) -> str:
     # generated transcripts / 1.05 GB measured on one install). Verified
     # on Claude CLI 2.1.258+; post-git-commit-kg-sync.{sh,ps1} already
     # use this flag.
-    argv = [claude_path, "-p", "--model", "haiku", "--max-turns", "1",
+    argv = [claude_path, "-p", "--model", CLI_SUMMARY_MODEL, "--max-turns", "1",
             "--no-session-persistence", *cli_isolation_args(claude_path)]
     base_env = {**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
@@ -1712,6 +1727,22 @@ def _vendor_tier_state(vendor_id: str) -> "dict | None":
     return state
 
 
+def _summary_model_id(vendor_id: str, vendors: dict, ladder) -> "str | None":
+    """The summary model for *vendor_id*'s tier, or ``None``.
+
+    The ONE statement of the tier -> model rule: an explicit override
+    (``SUMMARY_TIER_MODELS``) when the vendor has no FALLBACK_LADDER rung
+    (kimi), else the ladder's cheap rung. Selection
+    (:func:`_vendor_tier_state_uncached`) and the user-facing tier name
+    (``vco_lib.summary_health.tier_display_name``) both read it here —
+    never a second table.
+    """
+    return SUMMARY_TIER_MODELS.get(vendor_id) or next(
+        (rung.to_model_id for rung in ladder if rung.to_vendor_id == vendor_id),
+        None,
+    )
+
+
 def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
     try:
         registry = _load_gateway_registry()
@@ -1725,12 +1756,7 @@ def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
     vendor = vendors.get(vendor_id)
     if vendor is None:
         return None
-    # The summary model: an explicit override (SUMMARY_TIER_MODELS) when the
-    # vendor has no FALLBACK_LADDER rung (kimi), else the ladder's cheap rung.
-    model = SUMMARY_TIER_MODELS.get(vendor_id) or next(
-        (rung.to_model_id for rung in ladder if rung.to_vendor_id == vendor_id),
-        None,
-    )
+    model = _summary_model_id(vendor_id, vendors, ladder)
     if model is None:
         _log(f"  summary: cloud tier '{vendor_id}' not selectable "
              "(no model override and no cheap rung in the gateway fallback ladder)")

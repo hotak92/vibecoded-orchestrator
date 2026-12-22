@@ -1928,7 +1928,11 @@ not per attempt: the breaker trip seam spawns `python -m vco_lib.\
 summary_health note-degradation` detached (best-effort, stdlib \
 constraint — `templates/scripts/summary_backends.py` cannot import \
 vco_lib from user projects), and the ledger's per-cid last-write-wins \
-makes a re-notify a REPLACE. action_required, NOT auto_retryable, on the \
+makes a re-notify a REPLACE. The entry is about the PREFERRED tier: a \
+FALLBACK tier tripping while the preferred tier still serves writes no \
+entry (v0.2.112 — the pending set is always measured against the \
+preferred tier); when both are open the entry is worded for the preferred \
+tier and names the fallback too. action_required, NOT auto_retryable, on the \
 `kg_sync_drift_detected` precedent: no dispatcher handler is wired for \
 this cid (deferral_retry.py is outside this work package's file set) and \
 the 5 h clock only restores the TIER — the frozen rows need the command, \
