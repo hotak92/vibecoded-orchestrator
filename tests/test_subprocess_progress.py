@@ -279,6 +279,26 @@ def test_timeout_raises_with_the_output_so_far_and_leaves_the_kill_to_the_caller
     assert proc.poll() is not None
 
 
+def test_output_the_text_layer_cannot_decode_does_not_block_the_child():
+    """A child that prints a byte the pipe's encoding rejects and then keeps
+    printing past the OS pipe buffer must still be drained to its exit —
+    not left blocked on a full pipe until the timeout."""
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-c",
+         "import sys\n"
+         "sys.stdout.buffer.write(b'good line\\n')\n"
+         "sys.stdout.buffer.write(b'bad \\xff byte\\n')\n"
+         "sys.stdout.buffer.write(b'x' * 300000 + b'\\n')\n"
+         "sys.stdout.buffer.flush()\n"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="ascii",
+    )
+    started = time.monotonic()
+    out, _ = sp.communicate_streaming(proc, timeout=60)
+    assert time.monotonic() - started < 30, "the child was left blocked on a full pipe"
+    assert proc.returncode == 0
+    assert out.splitlines()[0] == "good line"
+
+
 def test_a_failing_callback_does_not_stop_the_drain():
     proc = _popen("print('a'); print('b')")
 

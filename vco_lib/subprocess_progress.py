@@ -245,7 +245,22 @@ def _pump(stream: Optional[IO[str]], sink: list[str],
                 except Exception:  # noqa: BLE001 — reporting never stops the drain
                     pass
     except (OSError, ValueError):
-        # A closed or broken pipe: whatever was read is what there is.
+        # A closed or broken pipe, or bytes the text layer cannot decode
+        # (UnicodeDecodeError is a ValueError): what was read is what there
+        # is — but the pipe must still be emptied, or a child that keeps
+        # printing blocks on a full pipe until the timeout kills it.
+        _drain_undecoded(stream)
+
+
+def _drain_undecoded(stream: IO[str]) -> None:
+    """Read the rest of ``stream``'s bytes to EOF and drop them. Never raises."""
+    raw = getattr(stream, "buffer", None)
+    if raw is None:
+        return
+    try:
+        while raw.read(65536):
+            pass
+    except (OSError, ValueError):
         pass
 
 
