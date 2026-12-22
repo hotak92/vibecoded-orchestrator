@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   orchestrator clone. When that install no longer exists, one of VCO's own entries is still reported from an exclusive MCP name
   (not `search` or `ollama`: a user may run their own, so those need VCO's launch shape) or from VCO launch shape. A root that
   cannot be reached (an offline network share) counts as unknown, not as removed. The install's own entries are no longer
-  mistaken for leftovers: whether a path is inside the install now resolves the folder it sits in and keeps its last component as
+  mistaken for leftovers: the directory above an entry's marker that is the install root's own directory is the current
+  install however it is spelled (a junction, a `subst` drive, an 8.3 name, a folder link), and
+  whether a path is inside the install now resolves the folder it sits in and keeps its last component as
   written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
   `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). Ownership resolves the
   parent even when the tail is missing, so `..` and symlink escapes stay outside; Windows-shaped paths are lexical and never
@@ -27,12 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in-clone symlink to an external binary is refused. The launcher's automatic
   removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
   launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
-  offered to either rewrite path, and the GUI rewrite now repoints every command and argument that names the old install, not
-  only the first path it found. Each of those fields is taken relative to the old install as the ownership rule resolves it, so
+  offered to either rewrite path, and the GUI rewrite now repoints the entry's command and every absolute-path argument that
+  lies under the old install, not only the first path it found. An argument that carries the old path inside a longer token
+  (`--root=/old/vco`) and every `env` value are kept as written: the report lists those fields as still naming the old
+  install instead of calling the entry fully rewritten. Each of those fields is taken relative to the old install as the ownership rule resolves it, so
   an entry that names the old install two ways (its command through a folder link, an argument directly) moves whole instead of
   leaving the argument behind while the entry was reported rewritten; a field is written with the separators of the install it
   moves to (a Windows stale path lands in a Linux or macOS install as a `/` path, not as `\d\new\...`); and a field the rule
-  places inside the old install but cannot rewrite leaves the whole entry unchanged and reports it, never part of it. A path
+  places inside the old install but cannot rewrite leaves the whole entry unchanged and reports it, never part of it. The GUI
+  rewrite takes the same lock as the registration writer and writes through the same backup-then-replace step, so a
+  registration in flight is not overwritten and a backup that cannot be written leaves `~/.claude.json` unchanged, reported.
+  A path
   written with a trailing slash names a folder, so a broken link written that way is resolved as the command line resolves it
   and is not taken for a folder of the install by the launcher's automatic removal.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only

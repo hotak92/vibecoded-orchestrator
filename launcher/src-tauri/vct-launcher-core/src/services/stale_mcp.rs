@@ -592,7 +592,8 @@ mod tests {
                     assert!(
                         [command, first_arg]
                             .iter()
-                            .any(|value| install_root_candidate(value) == Some(a.to_string_lossy().as_ref())),
+                            .any(|value| install_root_candidate(value)
+                                == Some(a.to_string_lossy().as_ref())),
                         "row `{}`: probe given {}",
                         row["name"],
                         a.display()

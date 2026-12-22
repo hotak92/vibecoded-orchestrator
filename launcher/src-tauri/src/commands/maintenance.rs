@@ -64,7 +64,9 @@ use crate::db::Db;
 use crate::json_file::{acquire_lock, atomic_write_json, BackupPolicy};
 use crate::mcp_registration::{register_default_orchestrator_mcps, user_claude_json};
 use vct_launcher_core::process::CommandExt as _;
-use vct_launcher_core::services::install_root::path_sits_inside;
+use vct_launcher_core::services::install_root::{
+    path_sits_inside, strip_windows_verbatim_prefix, windows_shaped,
+};
 use vct_launcher_core::services::stale_mcp::{
     install_root_candidate, splice_stale_root, stale_mcp_path,
 };
@@ -986,12 +988,108 @@ pub struct StaleMcpEntry {
     pub suggested_path: String,
 }
 
+/// A field of a repointed entry that still names the old install. The
+/// rewrite repoints the command and the absolute-path arguments that lie
+/// under the old install; an argument that carries the path inside a longer
+/// token (`--root=/old/vco`) and every `env` value are left as written.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeftoverField {
+    pub mcp: String,
+    /// `args[2]` or `env.KEY`.
+    pub field: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RewriteReport {
     pub claude_json_path: String,
     pub rewritten: Vec<String>,
     pub skipped: Vec<String>,
     pub errors: Vec<String>,
+    /// Per repointed entry, the fields that still name the old install.
+    pub leftovers: Vec<LeftoverField>,
+}
+
+fn is_path_component_byte(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '/' | '\\')
+}
+
+/// Does `value` name `stale_root` as a path, also inside a longer token
+/// (`--root=/old/vco`, an `env` value)? A Windows-shaped stale root is
+/// matched without regard to separator or letter case, like the ownership
+/// rule; a POSIX one exactly. The root must be whole: what precedes and what
+/// follows it is a delimiter or the end of the value, never the rest of a
+/// longer name (`/old/vco-tools`, `/x/old/vco`).
+fn names_stale_root(value: &str, stale_root: &str) -> bool {
+    let fold = |s: &str| {
+        let stripped = strip_windows_verbatim_prefix(s);
+        if windows_shaped(stale_root) {
+            stripped.replace('\\', "/").to_ascii_lowercase()
+        } else {
+            stripped
+        }
+    };
+    let value = fold(value);
+    let root = fold(stale_root);
+    if root.is_empty() {
+        return false;
+    }
+    value.match_indices(&root).any(|(start, _)| {
+        let before_is_delimiter = value[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_path_component_byte(c));
+        let rest = &value[start + root.len()..];
+        let after_is_delimiter = rest
+            .chars()
+            .next()
+            .is_none_or(|c| !is_path_component_byte(c) || matches!(c, '/' | '\\'));
+        before_is_delimiter && after_is_delimiter
+    })
+}
+
+/// The fields of a REWRITTEN entry that still name the old install, read
+/// after the plan was applied (a repointed field no longer names it).
+fn leftover_fields(
+    entry: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    stale_root: &str,
+) -> Vec<LeftoverField> {
+    let mut leftovers = Vec::new();
+    for (index, value) in entry
+        .get("args")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if let Some(value) = value.as_str() {
+            if names_stale_root(value, stale_root) {
+                leftovers.push(LeftoverField {
+                    mcp: name.to_string(),
+                    field: format!("args[{index}]"),
+                    value: value.to_string(),
+                });
+            }
+        }
+    }
+    for (key, value) in entry
+        .get("env")
+        .and_then(|v| v.as_object())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(value) = value.as_str() {
+            if names_stale_root(value, stale_root) {
+                leftovers.push(LeftoverField {
+                    mcp: name.to_string(),
+                    field: format!("env.{key}"),
+                    value: value.to_string(),
+                });
+            }
+        }
+    }
+    leftovers
 }
 
 /// Apply the ONE core stale-path decision and add the GUI's suggested rewrite.
@@ -1132,6 +1230,7 @@ fn rewrite_stale_mcp_entries_at(
     let mut rewritten = Vec::new();
     let mut skipped = Vec::new();
     let mut errors = Vec::new();
+    let mut leftovers = Vec::new();
 
     let servers = parsed.get_mut("mcpServers").and_then(|v| v.as_object_mut());
     let Some(servers) = servers else {
@@ -1225,6 +1324,9 @@ fn rewrite_stale_mcp_entries_at(
                 }
             }
         }
+        // What the rewrite does not touch and still names the old install
+        // is reported, so the entry is not called fully rewritten.
+        leftovers.extend(leftover_fields(entry, name, stale_root));
         rewritten.push(name.clone());
     }
 
@@ -1252,6 +1354,7 @@ fn rewrite_stale_mcp_entries_at(
         rewritten,
         skipped,
         errors,
+        leftovers,
     })
 }
 
@@ -1280,6 +1383,7 @@ pub async fn rewrite_stale_mcp_entries(
             "rewritten": report.rewritten.clone(),
             "skipped": report.skipped.clone(),
             "errors": report.errors.clone(),
+            "leftovers": report.leftovers.clone(),
         }),
     );
 
@@ -2086,7 +2190,10 @@ mod tests {
             .contains("removed-vco"));
         // The write went through the shared writer: the pre-write bytes are
         // the backup, and the lock sidecar is released.
-        assert_eq!(std::fs::read(&target.with_extension("json.bak")).unwrap(), body);
+        assert_eq!(
+            std::fs::read(&target.with_extension("json.bak")).unwrap(),
+            body
+        );
         assert!(!target.with_extension("json.lock").exists());
     }
 
@@ -2244,6 +2351,144 @@ mod tests {
                 "old-root spelling `{old_spelling}` survived: {written}"
             );
         }
+    }
+
+    /// The rewrite repoints the command and the absolute-path arguments under
+    /// the old install. What it does not touch and still names that install
+    /// — an argument carrying the path inside a token, an `env` value — is
+    /// listed as a leftover, so the entry is not called fully rewritten.
+    #[test]
+    fn gui_rewrite_reports_the_fields_that_still_name_the_old_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_root = tmp.path().join("current-vco");
+        plant_stale_identity_manifest(&install_root, "orchestrator");
+        let old = tmp.path().join("old-vco");
+        plant_stale_identity_manifest(&old, "orchestrator");
+        let stale_root = old.to_string_lossy().into_owned();
+        let install_root = install_root.to_string_lossy().into_owned();
+        let target = tmp.path().join(".claude.json");
+        std::fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {
+                    "custom-mcp": {
+                        "command": format!("{stale_root}/.venv/bin/python"),
+                        "args": [
+                            format!("{stale_root}/claude_mcp_servers/custom_mcp/server.py"),
+                            format!("--root={stale_root}"),
+                            // A sibling is not the old install.
+                            format!("--tag={stale_root}-tools"),
+                            "/elsewhere/keep.py"
+                        ],
+                        "env": {
+                            "VCT_ORCHESTRATOR_ROOT": stale_root,
+                            "PYTHONPATH": format!("{stale_root}/.venv/lib"),
+                            "KEEP": "me"
+                        }
+                    },
+                    "clean-mcp": {"command": format!("{stale_root}/.venv/bin/python")}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let report = rewrite_stale_mcp_entries_at(
+            &[
+                ("custom-mcp".to_string(), true),
+                ("clean-mcp".to_string(), true),
+            ],
+            &install_root,
+            &target,
+        )
+        .unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.rewritten, vec!["custom-mcp", "clean-mcp"]);
+        assert_eq!(
+            report.leftovers,
+            vec![
+                LeftoverField {
+                    mcp: "custom-mcp".to_string(),
+                    field: "args[1]".to_string(),
+                    value: format!("--root={stale_root}"),
+                },
+                LeftoverField {
+                    mcp: "custom-mcp".to_string(),
+                    field: "env.VCT_ORCHESTRATOR_ROOT".to_string(),
+                    value: stale_root.clone(),
+                },
+                LeftoverField {
+                    mcp: "custom-mcp".to_string(),
+                    field: "env.PYTHONPATH".to_string(),
+                    value: format!("{stale_root}/.venv/lib"),
+                },
+            ]
+        );
+        // The leftovers are reported, not rewritten: each is still as written,
+        // and every other field moved.
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        let entry = &data["mcpServers"]["custom-mcp"];
+        assert_eq!(entry["command"], format!("{install_root}/.venv/bin/python"));
+        assert_eq!(
+            entry["args"][0],
+            format!("{install_root}/claude_mcp_servers/custom_mcp/server.py")
+        );
+        assert_eq!(entry["args"][1], format!("--root={stale_root}"));
+        assert_eq!(entry["args"][2], format!("--tag={stale_root}-tools"));
+        assert_eq!(entry["args"][3], "/elsewhere/keep.py");
+        assert_eq!(entry["env"]["VCT_ORCHESTRATOR_ROOT"], stale_root);
+        assert_eq!(entry["env"]["KEEP"], "me");
+        assert_eq!(
+            data["mcpServers"]["clean-mcp"]["command"],
+            format!("{install_root}/.venv/bin/python")
+        );
+
+        // A declined entry is neither rewritten nor inspected for leftovers.
+        std::fs::write(
+            &target,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcpServers": {"custom-mcp": {
+                    "command": format!("{stale_root}/.venv/bin/python"),
+                    "args": [format!("--root={stale_root}")]
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let report = rewrite_stale_mcp_entries_at(
+            &[("custom-mcp".to_string(), false)],
+            &install_root,
+            &target,
+        )
+        .unwrap();
+        assert!(report.leftovers.is_empty(), "{:?}", report.leftovers);
+        assert_eq!(report.skipped, vec!["custom-mcp"]);
+    }
+
+    /// A Windows-shaped old install is recognised inside a token without
+    /// regard to separator or letter case; a POSIX one exactly. Either way the
+    /// root must be whole: a longer name is a sibling, a path that merely
+    /// ends with the root's components is another directory.
+    #[test]
+    fn a_field_names_the_old_install_only_as_a_whole_path() {
+        assert!(names_stale_root("--root=C:\\old\\vco", r"C:\old\vco"));
+        assert!(names_stale_root("--root=c:/OLD/VCO", r"C:\old\vco"));
+        assert!(names_stale_root(r"C:\old\vco;C:\x", r"\\?\C:\old\vco"));
+        assert!(names_stale_root(r"C:\old\vco\sub", r"C:\old\vco"));
+        assert!(!names_stale_root(r"C:\old\vco-tools", r"C:\old\vco"));
+        assert!(!names_stale_root(r"C:\x\old\vco", r"C:\old\vco"));
+        assert!(!names_stale_root(r"C:\old\vco.zip", r"C:\old\vco"));
+        assert!(!names_stale_root("--root=/old/vco", r"C:\old\vco"));
+
+        assert!(names_stale_root("--root=/old/vco", "/old/vco"));
+        assert!(names_stale_root("--root=/old/vco,other", "/old/vco"));
+        assert!(names_stale_root("/old/vco/.venv/lib", "/old/vco"));
+        assert!(!names_stale_root("--root=/old/vco-tools", "/old/vco"));
+        assert!(!names_stale_root("--root=/Old/vco", "/old/vco"));
+        assert!(!names_stale_root("--root=/x/old/vco", "/old/vco"));
+        assert!(!names_stale_root("serve.py", "/old/vco"));
+        assert!(!names_stale_root("anything", ""));
     }
 
     /// LEAVE-ALONE, whole entry: a field the ownership gate calls inside the

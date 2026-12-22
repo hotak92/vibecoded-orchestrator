@@ -24,11 +24,20 @@
     current_path: string;
     suggested_path: string;
   }
+  // A field of a repointed entry that still names the old install: the
+  // rewrite moves the command and the absolute-path arguments that lie
+  // under it, and leaves every other field as written.
+  interface LeftoverField {
+    mcp: string;
+    field: string;
+    value: string;
+  }
   interface RewriteReport {
     claude_json_path: string;
     rewritten: string[];
     skipped: string[];
     errors: string[];
+    leftovers: LeftoverField[];
   }
 
   let {
@@ -75,6 +84,10 @@
       report = res;
       if (res.errors.length > 0) {
         toast.error(`Rewrote ${res.rewritten.length}; ${res.errors.length} error(s) — see report`);
+      } else if (res.leftovers.length > 0) {
+        toast.info(
+          `Repointed ${res.rewritten.length} entry/entries; ${res.leftovers.length} field(s) still name the old install — see report`,
+        );
       } else {
         toast.success(
           `Rewrote ${res.rewritten.length} entry/entries (${res.skipped.length} skipped)`,
@@ -103,7 +116,11 @@
         install root. These were typically left behind by a previous
         install at a different path. Check the entries you want to
         rewrite to point at the current install — anything left
-        unchecked is preserved as-is.
+        unchecked is preserved as-is. The rewrite repoints the entry's
+        command and each absolute-path argument that lies under the old
+        install; every other field (an argument such as
+        <code>--root=/old/vco</code>, <code>env</code> values) is kept as
+        written and listed in the report.
       </p>
     </div>
   {/snippet}
@@ -117,9 +134,19 @@
         </p>
         {#if report.rewritten.length > 0}
           <p class="smm-line smm-line-ok">
-            <strong>Rewritten:</strong>
+            <strong>Repointed (command and absolute-path arguments):</strong>
             {report.rewritten.join(', ')}
           </p>
+        {/if}
+        {#if report.leftovers.length > 0}
+          <p class="smm-line">
+            <strong>Kept as written — still names the old install:</strong>
+          </p>
+          <ul class="smm-errors">
+            {#each report.leftovers as item (`${item.mcp}:${item.field}:${item.value}`)}
+              <li><code>{item.mcp}</code> {item.field} = <code>{item.value}</code></li>
+            {/each}
+          </ul>
         {/if}
         {#if report.skipped.length > 0}
           <p class="smm-line">
