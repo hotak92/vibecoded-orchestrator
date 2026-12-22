@@ -18573,8 +18573,10 @@ def _deploy_and_start_vct_hub(
         )
 
     # 8c. Idempotent start. `--start-if-not-running` exits 0 when the
-    # hub is already up; it spawns a detached child and returns
-    # quickly (~100 ms), so a short subprocess timeout is fine here.
+    # hub is already up, and spawns a detached child in ~100 ms otherwise —
+    # but a STALE running hub is stopped first, by the `--stop` path and with
+    # its whole wait: a shorter bound would kill the starter after the old hub
+    # took the request, leaving no hub at all.
     print(
         "[8/10] Starting vct-hub (--start-if-not-running) ... ",
         end="", flush=True,
@@ -18591,7 +18593,8 @@ def _deploy_and_start_vct_hub(
     # there is nothing for the daemon to inherit. The /health poll below
     # (8c') remains the real success signal; the error-log path already
     # guards with `(proc.stdout or "")`, so None is safe there.
-    run_kwargs: dict = {"timeout": 15, "text": True}
+    from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
+    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, "text": True}
     if os.name == "nt":
         run_kwargs.update(
             stdin=subprocess.DEVNULL,

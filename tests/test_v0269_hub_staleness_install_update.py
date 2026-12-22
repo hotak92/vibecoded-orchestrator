@@ -250,8 +250,10 @@ class DeployStartEnvPinning(unittest.TestCase):
             binary.chmod(0o755)
 
             captured_env: dict[str, str] = {}
+            bounds: list = []
 
             def fake_run(cmd, **kwargs):  # noqa: ANN001
+                bounds.append(kwargs.get("timeout"))
                 captured_env.update(kwargs.get("env") or {})
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
@@ -273,6 +275,10 @@ class DeployStartEnvPinning(unittest.TestCase):
                         install_root, stop_running_first=False
                     )
 
+            # The start may first stop a stale hub: it keeps that stop's bound.
+            from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
+            self.assertEqual(len(bounds), 1)
+            self.assertGreater(bounds[0], HUB_STOP_CLI_TIMEOUT_S)
             self.assertEqual(
                 captured_env.get("VCT_ORCHESTRATOR_ROOT"),
                 str(install_root.resolve()),
