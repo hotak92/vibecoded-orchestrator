@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Windows: installing a module that needs the hub from its container (the RL reranker) no longer fails after a
+  successful image build with "vct-hub was started but did not become ready in time". Two causes, both fixed: the
+  liveness check read an exited process as alive while any handle to it stayed open, so `vct-hub --stop` waited its
+  full timeout on a hub it had already ended; and the hub's listening socket was inheritable, so llama-server (a child
+  of the hub) kept the hub port open after the hub exited and no new hub could answer on it.
+- A module image build now shows where it is in the launcher (step n/m with the command, then "writing the image",
+  and the minutes so far) instead of a static "Building image" for the whole build; each step is also logged.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

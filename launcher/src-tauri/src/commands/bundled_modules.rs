@@ -173,7 +173,7 @@ pub fn bundled_versions() -> Vec<(String, String)> {
 // pre-existing caller (installer_engine, the tests below) keeps compiling
 // against these re-exports.
 pub use vct_launcher_core::services::container_build::{
-    build_inputs, container_build, variant_build_arg,
+    build_inputs, container_build_reporting, variant_build_arg,
 };
 
 /// Make `install_dir` (`~/.vct/modules/<id>/`) mirror the module
@@ -327,11 +327,13 @@ pub fn refresh_installed_bundled_manifests() {
 /// `installer_engine::run_install_inner` and `refetch_artifact`: build the
 /// variant image from the checkout, then materialise `install_dir`.
 /// Returns the image tag that was built (the `container_pull` paths return
-/// the pulled tag the same way).
+/// the pulled tag the same way). `on_progress` receives the build's
+/// progress messages (see `container_build_reporting`).
 pub async fn build_and_materialize(
     manifest: &ModuleManifest,
     install_dir: &Path,
     gpu_mode: GpuMode,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<String, String> {
     let entry = bundled_entry(&manifest.id).ok_or_else(|| {
         format!(
@@ -359,7 +361,14 @@ pub async fn build_and_materialize(
             )
         })?;
     let runtime = crate::installer_engine::detect_container_runtime().await?;
-    container_build(&runtime, &image_ref, variant_build_arg(gpu_mode), &inputs).await?;
+    container_build_reporting(
+        &runtime,
+        &image_ref,
+        variant_build_arg(gpu_mode),
+        &inputs,
+        on_progress,
+    )
+    .await?;
     materialize_install_dir(&root.join(entry.dir), install_dir, &manifest.id)?;
     Ok(tag)
 }

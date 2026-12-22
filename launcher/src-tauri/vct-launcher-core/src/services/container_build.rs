@@ -126,14 +126,139 @@ pub fn build_argv(image_ref: &str, variant: &str, inputs: &BuildInputs) -> Vec<S
 ///
 /// No timeout: a first build downloads the PyTorch wheel for the variant
 /// and can take many minutes on a slow link (shipped timeouts are long by
-/// design; the GUI shows the "Building image" stage meanwhile). A failure
-/// returns the tail of the engine's stderr.
+/// design). A failure returns the tail of the engine's stderr. Callers that
+/// can show progress use [`container_build_reporting`]; this is the same
+/// build with nobody listening.
 pub async fn container_build(
     runtime: &str,
     image_ref: &str,
     variant: &str,
     inputs: &BuildInputs,
 ) -> Result<(), String> {
+    container_build_reporting(runtime, image_ref, variant, inputs, &|_| {}).await
+}
+
+/// How much of the engine's stderr a failure quotes (characters).
+const STDERR_TAIL_CHARS: usize = 2000;
+/// Bytes of recent stderr kept while the build runs; always more than the
+/// tail quoted ([`STDERR_TAIL_CHARS`]), even for 4-byte characters.
+const STDERR_WINDOW_BYTES: usize = 4 * STDERR_TAIL_CHARS * 2;
+/// Longest command text a progress message carries (characters).
+const STEP_TEXT_CHARS: usize = 70;
+
+/// Engine flags that make its progress readable line by line. Docker
+/// (BuildKit) draws a terminal UI by default and, with no terminal, may
+/// print nothing useful until a step ends; `--progress=plain` prints one
+/// line per event. Podman's default output is already line-based and its
+/// `build` has no such flag.
+fn progress_argv(runtime: &str) -> Vec<String> {
+    // Split on both separators by hand: a Windows path must read the same
+    // on every host (the unit test runs on Linux CI too).
+    let file = runtime.rsplit(['/', '\\']).next().unwrap_or(runtime);
+    let name = file.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if name == "docker" {
+        vec!["--progress=plain".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        text
+    } else {
+        let cut: String = text.chars().take(max).collect();
+        format!("{cut}…")
+    }
+}
+
+/// A `n/m` token with digits on both sides.
+fn is_step_count(token: &str) -> bool {
+    match token.split_once('/') {
+        Some((a, b)) => {
+            !a.is_empty()
+                && !b.is_empty()
+                && a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// What one line of build output says about where the build is, in words
+/// a person can follow, or `None` for the many lines that change nothing
+/// (download chunks, `DONE`, cache notes). Pure.
+///
+/// Docker plain: `#12 [runtime 5/34] RUN pip install ...` →
+/// `step 5/34 (runtime): RUN pip install ...`; `#49 exporting layers` →
+/// `writing the image`. Podman: `STEP 5/12: RUN ...` → `step 5/12: RUN ...`.
+pub fn build_progress_step(line: &str) -> Option<String> {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix("STEP ") {
+        let (count, text) = rest.split_once(':')?;
+        if !is_step_count(count.trim()) {
+            return None;
+        }
+        return Some(format!(
+            "step {}: {}",
+            count.trim(),
+            shorten(text, STEP_TEXT_CHARS)
+        ));
+    }
+    let rest = line.strip_prefix('#')?;
+    let (id, rest) = rest.split_once(' ')?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    if rest.starts_with("exporting to image") || rest.starts_with("exporting layers") {
+        return Some("writing the image".to_string());
+    }
+    let inner_and_text = rest.strip_prefix('[')?;
+    let (inner, text) = inner_and_text.split_once(']')?;
+    let mut tokens: Vec<&str> = inner.split_whitespace().collect();
+    let count = tokens.pop().filter(|t| is_step_count(t))?;
+    let text = shorten(text, STEP_TEXT_CHARS);
+    if text.is_empty() {
+        return None;
+    }
+    Some(match tokens.first() {
+        Some(stage) => format!("step {count} ({stage}): {text}"),
+        None => format!("step {count}: {text}"),
+    })
+}
+
+/// The message a caller shows for a build that has run for `elapsed` and
+/// last reported `step` (`None` before the first step line). Pure.
+pub fn build_progress_message(step: Option<&str>, elapsed: std::time::Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
+    let time = if minutes == 0 {
+        "under a minute".to_string()
+    } else {
+        format!("{minutes} min")
+    };
+    match step {
+        Some(step) => format!("Building image - {step} - {time}"),
+        None => format!("Building image - {time}"),
+    }
+}
+
+/// [`container_build`] that also tells `on_progress` where the build is:
+/// a message from [`build_progress_message`] each time the step changes and
+/// at least once a minute while lines keep coming, so a long `pip install`
+/// still shows the clock moving. Each step change is also logged, so the
+/// launcher / hub log records how far a build got.
+pub async fn container_build_reporting(
+    runtime: &str,
+    image_ref: &str,
+    variant: &str,
+    inputs: &BuildInputs,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), String> {
+    use tokio::io::AsyncBufReadExt as _;
+
     tracing::info!(
         "[container_build] {} build {} (VARIANT={}) from {} ({})",
         runtime,
@@ -142,37 +267,97 @@ pub async fn container_build(
         inputs.context_dir.display(),
         inputs.dockerfile.display()
     );
+    let mut argv = build_argv(image_ref, variant, inputs);
+    for (i, flag) in progress_argv(runtime).into_iter().enumerate() {
+        argv.insert(1 + i, flag);
+    }
     // v0.2.111: every failure is LOGGED here (launcher / hub log), not only
     // returned: the caller turns it into a toast and a `last_error` that the
     // next install clears, so a failed build used to leave no trace on disk.
     // The build's argv carries only the image ref, the variant and two paths
     // (no secret), and the stderr tail is the same text the toast shows.
-    let output = match Command::new(runtime)
+    let mut child = match Command::new(runtime)
         .silent()
-        .args(build_argv(image_ref, variant, inputs))
+        .args(&argv)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
-        .await
+        .spawn()
     {
-        Ok(o) => o,
+        Ok(c) => c,
         Err(e) => {
             let err = format!("spawn {} build: {}", runtime, e);
             tracing::error!(image = %image_ref, error = %err, "[container_build] image build could not start");
             return Err(err);
         }
     };
-    if output.status.success() {
+
+    let started = std::time::Instant::now();
+    on_progress(&build_progress_message(None, started.elapsed()));
+    // Keep a bounded window of stderr for the failure message: a long
+    // build prints tens of thousands of lines.
+    let mut window = String::new();
+    let mut step: Option<String> = None;
+    let mut last_minute = 0u64;
+    if let Some(stderr) = child.stderr.take() {
+        let mut reader = tokio::io::BufReader::new(stderr);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(image = %image_ref, error = %e, "[container_build] reading build output failed");
+                    break;
+                }
+            }
+            let line = String::from_utf8_lossy(&buf);
+            window.push_str(&line);
+            if window.len() > 2 * STDERR_WINDOW_BYTES {
+                let keep_from = window.len() - STDERR_WINDOW_BYTES;
+                let cut = (keep_from..window.len())
+                    .find(|&i| window.is_char_boundary(i))
+                    .unwrap_or(window.len());
+                window.drain(..cut);
+            }
+            let minute = started.elapsed().as_secs() / 60;
+            let mut changed = false;
+            if let Some(new_step) = build_progress_step(&line) {
+                if step.as_deref() != Some(new_step.as_str()) {
+                    tracing::info!(image = %image_ref, "[container_build] {}", new_step);
+                    step = Some(new_step);
+                    changed = true;
+                }
+            }
+            if changed || minute != last_minute {
+                last_minute = minute;
+                on_progress(&build_progress_message(step.as_deref(), started.elapsed()));
+            }
+        }
+    }
+    let status = match child.wait().await {
+        Ok(s) => s,
+        Err(e) => {
+            let err = format!("wait for {} build: {}", runtime, e);
+            tracing::error!(image = %image_ref, error = %err, "[container_build] image build could not be awaited");
+            return Err(err);
+        }
+    };
+    if status.success() {
+        tracing::info!(
+            image = %image_ref,
+            "[container_build] built in {} s",
+            started.elapsed().as_secs()
+        );
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
     let tail: String = {
-        let chars: Vec<char> = stderr.chars().collect();
-        let start = chars.len().saturating_sub(2000);
+        let chars: Vec<char> = window.chars().collect();
+        let start = chars.len().saturating_sub(STDERR_TAIL_CHARS);
         chars[start..].iter().collect()
     };
-    let code = output.status.code().unwrap_or(-1);
+    let code = status.code().unwrap_or(-1);
     tracing::error!(
         image = %image_ref,
         variant,
@@ -289,6 +474,89 @@ pub async fn ensure_bundled_image_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── build progress: what a line of engine output says ──────────────
+
+    #[test]
+    fn a_docker_step_line_names_the_step_the_stage_and_the_command() {
+        assert_eq!(
+            build_progress_step(
+                "#32 [runtime 18/34] COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py          /app/rl_reranker/online_learning.py"
+            )
+            .as_deref(),
+            Some("step 18/34 (runtime): COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py…")
+        );
+        assert_eq!(
+            build_progress_step("#7 [3/9] RUN pip install torch").as_deref(),
+            Some("step 3/9: RUN pip install torch")
+        );
+    }
+
+    #[test]
+    fn the_export_at_the_end_is_reported() {
+        assert_eq!(
+            build_progress_step("#49 exporting to image").as_deref(),
+            Some("writing the image")
+        );
+        assert_eq!(
+            build_progress_step("#49 exporting layers 105.2s done").as_deref(),
+            Some("writing the image")
+        );
+    }
+
+    #[test]
+    fn a_podman_step_line_is_read_too() {
+        assert_eq!(
+            build_progress_step("STEP 5/12: RUN pip install --no-cache-dir -r requirements.txt")
+                .as_deref(),
+            Some("step 5/12: RUN pip install --no-cache-dir -r requirements.txt")
+        );
+    }
+
+    #[test]
+    fn lines_that_change_nothing_are_ignored() {
+        for line in [
+            "#32 DONE 0.0s",
+            "#5 sha256:572cebbc2b15 1.05GB / 2.48GB 45.2s",
+            "#1 [internal] load build definition from Dockerfile",
+            "#12 [runtime 5/34]",
+            "Collecting torch==2.5.1",
+            "STEP five: RUN x",
+            "",
+        ] {
+            assert_eq!(build_progress_step(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_message_carries_the_step_and_the_minutes() {
+        use std::time::Duration;
+        assert_eq!(
+            build_progress_message(None, Duration::from_secs(20)),
+            "Building image - under a minute"
+        );
+        assert_eq!(
+            build_progress_message(
+                Some("step 3/9: RUN pip install torch"),
+                Duration::from_secs(14 * 60 + 5)
+            ),
+            "Building image - step 3/9: RUN pip install torch - 14 min"
+        );
+    }
+
+    #[test]
+    fn only_docker_gets_the_plain_progress_flag() {
+        assert_eq!(
+            progress_argv("docker"),
+            vec!["--progress=plain".to_string()]
+        );
+        assert_eq!(
+            progress_argv(r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"),
+            vec!["--progress=plain".to_string()]
+        );
+        assert!(progress_argv("podman").is_empty());
+        assert!(progress_argv("/usr/bin/podman").is_empty());
+    }
 
     const MANIFEST: &str = r#"{
         "manifest_version": 1,

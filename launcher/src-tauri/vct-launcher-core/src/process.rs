@@ -126,18 +126,31 @@ pub fn pid_is_alive(pid: u32) -> bool {
     {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        // SAFETY: OpenProcess is a thin FFI call. On failure we get
-        // NULL; on success we close the returned handle immediately.
+        // `OpenProcess` alone is NOT a liveness probe: a process that has
+        // EXITED keeps its kernel object (and its pid) for as long as any
+        // other process holds a handle to it, and `OpenProcess` succeeds on
+        // it. Seen on Windows 11: `vct-hub --stop` terminated the hub at
+        // once, then waited the whole HUB_STOP_TIMEOUT on a dead pid and
+        // reported "did not exit", so a module install that restarts the
+        // hub failed. The exit code settles it: `STILL_ACTIVE` (259) while
+        // running, the real code once exited. Same rule as the Python twin
+        // `vco_lib.deferral_probes.pid_is_alive`. If the exit code cannot be
+        // read we keep the previous answer (alive): conservative, never a
+        // guess that frees a lockfile a live hub still owns.
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: thin FFI calls. On failure OpenProcess returns NULL; on
+        // success the handle is closed before returning.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
-                false
-            } else {
-                CloseHandle(handle);
-                true
+                return false;
             }
+            let mut code: u32 = 0;
+            let read = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            read == 0 || code == STILL_ACTIVE
         }
     }
     #[cfg(not(any(unix, windows)))]
@@ -906,6 +919,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── pid_is_alive on an exited process whose handle is still held ────
+
+    /// A child that has exited reads as dead even while we still hold its
+    /// `Child` (on Windows that is an open process handle, which keeps the
+    /// kernel object and its pid alive). Before the exit-code check this
+    /// returned true on Windows, and `vct-hub --stop` waited out its whole
+    /// timeout on an already-terminated hub.
+    #[test]
+    fn an_exited_child_reads_as_dead_while_its_handle_is_held() {
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .expect("spawn cmd");
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn true");
+        let pid = child.id();
+        child.wait().expect("wait");
+        // `child` is still in scope: its handle is open on Windows.
+        assert!(
+            !pid_is_alive(pid),
+            "pid_is_alive({pid}) returned true for a child that has exited"
+        );
+        drop(child);
+    }
+
+    /// The process that runs the test is alive by definition.
+    #[test]
+    fn the_current_process_reads_as_alive() {
+        assert!(pid_is_alive(std::process::id()));
+    }
 
     // ─── walk single-flight claim surface (v0.2.103) ─────────────────────
 
