@@ -11,6 +11,9 @@
 // The one place long-running operations report into (tray icon, tray
 // panel, in-page progress lines). See `launcher/docs/ACTIVITY.md`.
 pub mod activity;
+// The one reader of `analyze_code_graph.py --json-progress` (code-graph
+// build, Re-analyze, extra-folder sync) and the two lines shown for a walk.
+pub mod analyzer_progress;
 pub mod bundled_manifests;
 pub mod bundled_versions;
 // v0.2.92 WP-13: the ONE "what did this probe establish?" shape —

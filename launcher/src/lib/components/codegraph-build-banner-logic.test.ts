@@ -5,13 +5,24 @@
 // drop-and-recreate command builder used by CodeGraphBuildBanner.
 
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import {
   isPruneFailurePartial,
   buildDropRecreateCommand,
   buildDetailLine,
   PRUNE_FAILURE_SIGNATURE,
+  codeGraphActivityId,
 } from './codegraph-build-banner-logic';
 import type { CodeGraphBuildView } from '$lib/types/launcher';
+
+function dirnameOf(url: string): string {
+  return dirname(fileURLToPath(url));
+}
+function readSource(here: string, rel: string): string {
+  return readFileSync(resolve(here, rel), 'utf8');
+}
 
 function view(partial: Partial<CodeGraphBuildView>): CodeGraphBuildView {
   return {
@@ -188,5 +199,39 @@ describe('buildDetailLine', () => {
       }),
     );
     expect(line).toBe('Languages: py · Took 1.0s');
+  });
+});
+
+// ── Live build progress (audit #1) ─────────────────────────────────────────
+//
+// The banner used to show the static "Code graph: indexing…" for the whole
+// build. It now renders the build's two lines from the activity registry.
+describe('the running banner shows the build activity', () => {
+  const here = dirnameOf(import.meta.url);
+  const banner = readSource(here, 'CodeGraphBuildBanner.svelte');
+  const shell = readSource(here, 'StatusBannerShell.svelte');
+
+  it('the id the banner looks up is the id the Rust build registers', () => {
+    const rust = readSource(here, '../../../src-tauri/src/commands/codegraph_build_progress.rs');
+    expect(rust).toContain('format!("code_graph:{project_id}")');
+    expect(codeGraphActivityId('p-1')).toBe('code_graph:p-1');
+    expect(banner).toContain('a.id === codeGraphActivityId(projectId)');
+  });
+
+  it('renders <ProgressLines> with the real counter only while running with a job', () => {
+    expect(banner).toMatch(
+      /progress=\{view\.status === 'running' && job \? buildProgress : undefined\}/,
+    );
+    const snippet = banner.slice(
+      banner.indexOf('{#snippet buildProgress()}'),
+      banner.indexOf('{/snippet}', banner.indexOf('{#snippet buildProgress()}')),
+    );
+    for (const prop of ['line1={job?.line1}', 'line2={job?.line2}', 'done={job?.done}', 'total={job?.total}', 'startedAtMs={job?.started_at_ms}']) {
+      expect(snippet).toContain(prop);
+    }
+  });
+
+  it('the shell renders the progress snippet in place of the static headline', () => {
+    expect(shell).toMatch(/\{#if progress\}\s*\{@render progress\(\)\}\s*\{:else\}/);
   });
 });

@@ -31,6 +31,12 @@ export interface InvokeDeps {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+/** Activity-registry id of a project's duplicate scan. Must match
+ *  `kg_duplicates_activity_id` in `src-tauri/src/commands/orchestrator_core.rs`. */
+export function duplicateScanActivityId(projectId: string): string {
+  return `kg_duplicates:${projectId}`;
+}
+
 export function runDuplicateScan(projectId: string, deps: InvokeDeps): Promise<DuplicateScanResult> {
   return deps.invoke<DuplicateScanResult>('kg_check_duplicates', { projectId });
 }

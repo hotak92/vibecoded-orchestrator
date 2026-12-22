@@ -86,6 +86,8 @@ export function kgSummaryJob(e: KgSummaryView): [BgJobKind, string, string | nul
 
 export interface BgJobLine {
   key: string;
+  /** Which job this is — a code-graph line can show its two-line progress. */
+  kind: BgJobKind;
   project_id: string;
   project_name: string;
   label: string;
@@ -96,15 +98,30 @@ export interface BgJobLine {
 export function bgJobLines(jobs: BgJobs, nameById: ReadonlyMap<string, string>): BgJobLine[] {
   return Object.entries(jobs).map(([key, j]) => ({
     key,
+    kind: j.kind,
     project_id: j.project_id,
     project_name: nameById.get(j.project_id) ?? j.project_id,
     label: j.label,
   }));
 }
 
-/** The indicator's short text: `null` hides it. */
+/** The indicator's short text: `null` hides it. It counts the running jobs;
+ *  the one exception is a single code-graph walk that reports a real file
+ *  counter, which the pill shows as it moves ("code graph 1,120 / 3,310") —
+ *  the long wait the count alone said nothing about. */
 export function bgSummary(jobs: BgJobs): string | null {
-  const n = Object.keys(jobs).length;
-  if (n === 0) return null;
-  return n === 1 ? '1 job running' : `${n} jobs running`;
+  const all = Object.values(jobs);
+  if (all.length === 0) return null;
+  if (all.length === 1) {
+    return (all[0].kind === 'code-graph' ? counterPillText(all[0].label) : null) ?? '1 job running';
+  }
+  return `${all.length} jobs running`;
+}
+
+/** `code graph 1,120 / 3,310 files` (the label `codeGraphSubLabel` gives a
+ *  walk with a real total) → `code graph 1,120 / 3,310`; any other label →
+ *  `null`. The pill is narrow: the list under it carries the full line. */
+export function counterPillText(label: string): string | null {
+  const m = /^(code graph [\d,]+ \/ [\d,]+) files$/.exec(label);
+  return m ? m[1] : null;
 }

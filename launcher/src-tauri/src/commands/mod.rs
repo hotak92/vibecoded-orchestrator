@@ -20,6 +20,12 @@ pub mod bundled_modules;
 pub mod changes_cmd;
 pub mod claude_env;
 pub mod codegraph;
+// Live progress of the launcher-run code-graph build (streamed analyzer run,
+// activity-registry lines, event throttle).
+pub mod codegraph_build_progress;
+// Follows detached code-graph walks (rows the hub writes) into the activity
+// registry and the build-progress event.
+pub mod codegraph_detached_watch;
 pub mod gpu;
 pub mod gpu_policy;
 pub mod kg_reviewer_model;

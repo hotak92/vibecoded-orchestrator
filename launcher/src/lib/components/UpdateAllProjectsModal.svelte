@@ -37,6 +37,9 @@
   } from './update-all-progress';
   import { onDestroy } from 'svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
+  import { codeGraphActivityId } from './codegraph-build-banner-logic';
   import RegenerateOrDeferModal, {
     type StaleDerivedArtifact,
   } from '$lib/components/RegenerateOrDeferModal.svelte';
@@ -116,6 +119,11 @@
   // `commands/projects_v2.rs` is the source of truth.
   let progress = $state<ProgressState>(emptyProgressState());
   const progressRows = $derived(progress.rows);
+  // The code-graph build of a project, as the activity registry reports it
+  // (line 1 = files n / N, line 2 = the file being read, a real bar).
+  function codeGraphJob(projectId: string) {
+    return $activity.running.find((a) => a.id === codeGraphActivityId(projectId));
+  }
   const currentProject = $derived(progress.current);
   // Total count carried by the events (falls back to the confirm-phase count
   // before the first event arrives).
@@ -242,7 +250,7 @@
     try {
       const un = await listen<KgSyncProgress>('kg-sync-progress', (e) => {
         const label = kgSyncSubLabel(e.payload);
-        progress = applySubProgress(progress, e.payload.project_id, label);
+        progress = applySubProgress(progress, e.payload.project_id, label, 'kg_sync');
         background = applyBackgroundActivity(
           background,
           e.payload.project_id,
@@ -264,7 +272,7 @@
         'code-graph-build-progress',
         (e) => {
           const label = codeGraphSubLabel(e.payload);
-          progress = applySubProgress(progress, e.payload.project_id, label);
+          progress = applySubProgress(progress, e.payload.project_id, label, 'code_graph');
           background = applyBackgroundActivity(
             background,
             e.payload.project_id,
@@ -514,8 +522,22 @@
                   <!-- Live intra-project sub-detail (v0.2.89): show the KG-sync
                        / codegraph sub-label while it's in flight so a slow
                        project doesn't look frozen; fall back to the generic
-                       "updating…" during quiet phases (never a stale count). -->
-                  {#if p.sub}{p.sub}{:else}updating…{/if}
+                       "updating…" during quiet phases (never a stale count).
+                       While the row's latest sub-event is the code graph's and
+                       its build is in the activity registry, the row shows the
+                       build's two lines (files n / N + the file being read). -->
+                  {@const cg = p.subKind === 'code_graph' ? codeGraphJob(p.project_id) : undefined}
+                  {#if cg}
+                    <ProgressLines
+                      line1={cg.line1}
+                      line2={cg.line2}
+                      done={cg.done}
+                      total={cg.total}
+                      startedAtMs={cg.started_at_ms}
+                      fallback={p.sub ?? 'building code graph…'}
+                      spinning={false}
+                    />
+                  {:else if p.sub}{p.sub}{:else}updating…{/if}
                 {:else}{p.status}{/if}
               </span>
             </li>

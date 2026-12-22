@@ -29,6 +29,7 @@ import { parse } from 'svelte/compiler';
 import { sourceFile } from '../test-support/source-census';
 import { isIdent, rustStructFields, tsInterfaceFields, walk } from '../test-support/wiring-ast';
 import {
+  duplicateScanActivityId,
   duplicateScanSummary,
   hasSlotsText,
   missingVectorExplanation,
@@ -81,6 +82,28 @@ describe('the duplicate scan helper', () => {
     const d = recordingInvoke({ threshold: 0.95, pairs: [], nodes_skipped: 0, objects_missing_vector: [] });
     await runDuplicateScan('p-1', d);
     expect(d.calls).toEqual([['kg_check_duplicates', { projectId: 'p-1' }]]);
+  });
+});
+
+describe('the duplicate scan activity (two-line progress under the button)', () => {
+  it('the id the tab looks up is the id the Rust command registers', () => {
+    const rust = readFileSync(
+      resolve(here, '../../../src-tauri/src/commands/orchestrator_core.rs'),
+      'utf8',
+    );
+    // Rust: format!("kg_duplicates:{project_id}")
+    expect(rust).toContain('format!("kg_duplicates:{project_id}")');
+    expect(duplicateScanActivityId('p-1')).toBe('kg_duplicates:p-1');
+  });
+
+  it('the KG tab renders ProgressLines from that activity while scanning', () => {
+    const src = readFileSync(resolve(here, 'KgCodegraphTab.svelte'), 'utf8');
+    expect(src).toContain('duplicateScanActivityId(projectId)');
+    expect(src).toMatch(/\{#if dupScanning\}[\s\S]*?<ProgressLines[\s\S]*?\{\/if\}/);
+    // No counter and no total: the scan reports none, so no bar is drawn.
+    const block = src.slice(src.indexOf('kg-duplicates-progress'));
+    const tag = block.slice(0, block.indexOf('/>'));
+    expect(tag).not.toMatch(/\btotal=|\bdone=/);
   });
 });
 

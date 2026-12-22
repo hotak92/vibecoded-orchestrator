@@ -10,7 +10,11 @@
 // than mounting the Svelte component.
 
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import {
+  CODE_GRAPH_PHASE_CROSS_REFERENCES,
   type UpdateAllProgress,
   type KgSyncProgress,
   type CodeGraphBuildProgress,
@@ -30,6 +34,8 @@ import {
   type UpdateAllPhase,
 } from './update-all-progress';
 import { kgSyncPhaseKind } from './kg-sync-banner-logic';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 import { isErrorWarning } from '$lib/warning-severity';
 
 function started(
@@ -352,12 +358,78 @@ describe('kgSyncSubLabel — WP-B1 parity (review MAJOR-9)', () => {
 });
 
 describe('codeGraphSubLabel — condensed codegraph sub-progress label', () => {
-  it('labels the weaviate-upload phase', () => {
+  it('labels the cross-references stage (after the last file)', () => {
     expect(
       codeGraphSubLabel(
-        codeGraph({ project_id: 'a', current_phase: 'weaviate-upload' }),
+        codeGraph({
+          project_id: 'a',
+          current_phase: CODE_GRAPH_PHASE_CROSS_REFERENCES,
+          files_analyzed: 3310,
+          files_total: 3310,
+        }),
       ),
-    ).toBe('uploading code graph…');
+    ).toBe('code graph: linking cross-references…');
+  });
+
+  it('shows files finished / real total during a language phase', () => {
+    expect(
+      codeGraphSubLabel(
+        codeGraph({
+          project_id: 'a',
+          current_phase: 'python',
+          files_analyzed: 1120,
+          files_total: 3310,
+        }),
+      ),
+    ).toBe('code graph 1,120 / 3,310 files');
+    // The first file: 0 finished is still a real counter.
+    expect(
+      codeGraphSubLabel(
+        codeGraph({ project_id: 'a', current_phase: 'rust', files_analyzed: 0, files_total: 12 }),
+      ),
+    ).toBe('code graph 0 / 12 files');
+  });
+
+  it('never invents a total (older analyzer: count only, or nothing)', () => {
+    expect(
+      codeGraphSubLabel(
+        codeGraph({ project_id: 'a', current_phase: 'go', files_analyzed: 42, files_total: null }),
+      ),
+    ).toBe('building code graph (42 files)…');
+    expect(
+      codeGraphSubLabel(codeGraph({ project_id: 'a', current_phase: 'go', files_total: 0 })),
+    ).toBe('building code graph…');
+  });
+
+  it('the phase and field names are the ones the backend emits', () => {
+    const core = readFileSync(
+      resolve(HERE, '../../../src-tauri/vct-launcher-core/src/analyzer_progress.rs'),
+      'utf8',
+    );
+    expect(core).toContain(
+      `pub const PHASE_CROSS_REFERENCES: &str = "${CODE_GRAPH_PHASE_CROSS_REFERENCES}";`,
+    );
+    const cmd = readFileSync(
+      resolve(HERE, '../../../src-tauri/src/commands/codegraph.rs'),
+      'utf8',
+    );
+    // The struct the event serialises carries the fields this label reads…
+    const view = cmd.slice(cmd.indexOf('pub struct CodeGraphBuildView'), cmd.indexOf('impl CodeGraphBuildView'));
+    for (const field of ['files_analyzed', 'current_phase', 'files_total']) {
+      expect(view).toContain(`pub ${field}:`);
+    }
+    // …and the build really reads the analyzer's progress while it runs
+    // (the promise both comments make): no `.output()` wait in the task.
+    const task = cmd.slice(
+      cmd.indexOf('async fn run_build_task_reporting('),
+      cmd.indexOf('fn upsert_quiet('),
+    );
+    expect(task).toContain('build_progress::run_streaming(cmd');
+    expect(task).not.toContain('cmd.output()');
+    // No reader left for a phase nobody emits.
+    expect(readFileSync(resolve(HERE, 'update-all-progress.ts'), 'utf8')).not.toContain(
+      'weaviate-upload',
+    );
   });
 
   it('shows the files-analysed count during a language phase', () => {
@@ -390,6 +462,21 @@ describe('codeGraphSubLabel — condensed codegraph sub-progress label', () => {
 });
 
 describe('applySubProgress — fold a sub-label into the running row', () => {
+  it('records which stream the label came from, and clears it with the label', () => {
+    const s0 = applyProgressEvent(emptyProgressState(), started('a', 'Alpha', 1, 3));
+    const s1 = applySubProgress(s0, 'a', 'code graph 5 / 10 files', 'code_graph');
+    expect(s1.rows[0].subKind).toBe('code_graph');
+    // Same label, same stream → identity no-op.
+    expect(applySubProgress(s1, 'a', 'code graph 5 / 10 files', 'code_graph')).toBe(s1);
+    // A KG-sync label takes the row over.
+    const s2 = applySubProgress(s1, 'a', 'syncing docs 5/10', 'kg_sync');
+    expect(s2.rows[0].subKind).toBe('kg_sync');
+    // A cleared sub-line has no stream.
+    const s3 = applySubProgress(s2, 'a', null, 'code_graph');
+    expect(s3.rows[0].sub).toBeNull();
+    expect(s3.rows[0].subKind ?? null).toBeNull();
+  });
+
   it('folds a label into the matching running row', () => {
     const s0 = applyProgressEvent(
       emptyProgressState(),

@@ -3584,6 +3584,11 @@ def _hub_post_codegraph_build(project_name: str, payload: dict,
         POST .../projects/<project>/codegraph-builds/terminal
              — terminal report (``path_suffix="/terminal"``,
                ``report_codegraph_build_terminal``)
+        POST .../projects/<project>/codegraph-builds/progress
+             — files n / N while the walk runs (``path_suffix="/progress"``,
+               ``report_codegraph_build_progress``; sent by
+               ``_walk_progress_channel``). A subpath for the same reason:
+               a hub older than the route answers 404, never a registration.
 
     The terminal report is a SUBPATH, not a status on the registration
     route (M4, v0.2.91): a pre-#31 hub ignores unknown body fields, so a
@@ -3659,6 +3664,61 @@ def _hub_post_codegraph_build(project_name: str, payload: dict,
             raise http_exc from None
         logger.warning("%s", STALE_ENV_TOKEN_MESSAGE)
         return resp
+
+
+class _walk_progress_channel:
+    """Context manager around the driver's analyzer run: the walk's live
+    progress (files n / N) reaches the hub while it runs, not only "started"
+    and "finished". The mechanism lives in ``vco_lib.codegraph_walk_progress``
+    (kept out of this file); this is the driver's thin end of it:
+
+    * names the progress file to the analyzer child through the environment
+      (inherited — the ``subprocess.run`` call itself is unchanged, and an
+      analyzer copy older than the channel simply ignores the variable);
+    * relays that file to ``POST …/codegraph-builds/progress`` on the wire
+      helper registration and the terminal report already use.
+
+    Observability only: nothing in here can fail, delay or change the walk.
+    """
+
+    def __init__(self, project_name: str, repo_root: "Path | str") -> None:
+        self._project_name = project_name
+        self._repo_root = repo_root
+        self._relay = None
+        self._env_key: Optional[str] = None
+        self._env_prev: Optional[str] = None
+
+    def __enter__(self) -> "_walk_progress_channel":
+        try:
+            from vco_lib import codegraph_walk_progress as _wp
+
+            path = _wp.progress_path(self._repo_root)
+            relay = _wp.HubRelay(
+                path,
+                post=lambda body: _hub_post_codegraph_build(
+                    self._project_name, body, path_suffix="/progress"),
+                pid=os.getpid(), repo_root=self._repo_root,
+            )
+            relay.__enter__()
+            self._relay = relay
+            self._env_key = _wp.PROGRESS_FILE_ENV
+            self._env_prev = os.environ.get(self._env_key)
+            os.environ[self._env_key] = str(path)
+        except Exception as exc:  # noqa: BLE001 — never a gate on the walk
+            logger.debug("codegraph resync: walk-progress channel not started: %s", exc)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        try:
+            if self._env_key is not None:
+                if self._env_prev is None:
+                    os.environ.pop(self._env_key, None)
+                else:
+                    os.environ[self._env_key] = self._env_prev
+            if self._relay is not None:
+                self._relay.__exit__(None, None, None)
+        except Exception as exc:  # noqa: BLE001 — never a gate on the walk
+            logger.debug("codegraph resync: walk-progress channel not closed: %s", exc)
 
 
 def _register_spawn_with_hub(
@@ -4745,7 +4805,7 @@ def _run_resync_and_verify_slotted(
     from vco_lib.codegraph_walk import WalkAlreadyRunning, walk_claim
 
     try:
-        with walk_claim(project_name):
+        with walk_claim(project_name), _walk_progress_channel(project_name, repo_root):
             rc = subprocess.run(argv, cwd=str(repo_root)).returncode  # noqa: S603
     except WalkAlreadyRunning:
         _revheal.drop_list_file(heal_list)

@@ -133,7 +133,11 @@ _ANALYZER = REPO_ROOT / "templates" / "scripts" / "analyze_code_graph.py"
 # `vco_lib.codegraph_source_filter` and the empty-walk verdict + incremental
 # gate to `vco_lib.codegraph_walk_diagnosis` (thin seams here) — net
 # 7002 -> 6995, re-pinned DOWNWARD.
-_ANALYZER_LINES_MAX = 6995
+# Live progress (launcher audit #1/#2): the `--json-progress` stdout emitter
+# moved to `vco_lib.codegraph_walk_progress` with the new walk-progress file
+# emitter and the stage line (one call each here) — net 6995 -> 6982,
+# re-pinned DOWNWARD.
+_ANALYZER_LINES_MAX = 6982
 
 
 def _measure() -> int:

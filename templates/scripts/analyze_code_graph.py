@@ -391,6 +391,7 @@ try:
     # live there; this file keeps only the I/O seams.
     from vco_lib import codegraph_extractor_generation as _extractor_gen
     from vco_lib import code_embed_model as _cem  # v0.2.102 W6-B2: the code-model resolver
+    from vco_lib import codegraph_walk_progress as _walk_progress  # the progress emitters
     # v0.2.92 (BLOCKER-2): "may this run DROP the five <prefix>_Code* classes?"
     # — composes the W8 identity SSOT; no second identity rule lives here.
     from vco_lib.codegraph_drop_guard import (  # noqa: F401 — re-export
@@ -1404,7 +1405,8 @@ class CodeGraphAnalyzer:
         # Tauri command. main() installs a JSON-line-emitter when invoked
         # with `--json-progress`; otherwise this stays None and analyze
         # proceeds with the existing human-readable prints. The signature
-        # is `(fraction: float, message: str, file: str, lang: str) -> None`.
+        # is `(fraction, message, file, lang, *, seen=None, total=None,
+        # phase=None) -> None` (vco_lib.codegraph_walk_progress.build_emitter).
         self._progress_emitter: Optional[Any] = None
         # Scoping for the prune pass. Set by analyze_repository from its
         # `language=` parameter (see _prune_stale_objects). Empty string =
@@ -3716,6 +3718,8 @@ class CodeGraphAnalyzer:
                             f"Analyzing {rel}",
                             rel,
                             lang_name,
+                            seen=seen_files,
+                            total=total_files,
                         )
                     except Exception:
                         # Progress emission must never block analysis.
@@ -6635,31 +6639,12 @@ def main():
             print(f"❌ Failed to create collections: {e}", file=sys.stderr)
             return 1
 
-        # v0.2.18 (Plan C): wire JSON-progress emitter for the Tauri
-        # Re-analyze modal. Each emit prints one JSON line on stdout that
-        # the parent process reads via BufReader::lines() and forwards to
-        # the front-end as a `vct-reanalysis-progress` Tauri event.
-        if args.json_progress:
-            def _emit_progress(frac: float, msg: str, fpath: str, lang: str) -> None:
-                # Bounded fraction so float drift doesn't push the bar past 1.
-                try:
-                    frac_f = float(frac)
-                except Exception:
-                    frac_f = 0.0
-                if frac_f < 0.0:
-                    frac_f = 0.0
-                elif frac_f > 1.0:
-                    frac_f = 1.0
-                payload = {
-                    "progress": frac_f,
-                    "message": msg,
-                    "file": fpath,
-                    "lang": lang,
-                }
-                # `flush=True` so the parent's line reader doesn't wait
-                # for the analyzer to finish before seeing per-file ticks.
-                print(json.dumps(payload), flush=True)
-            analyzer._progress_emitter = _emit_progress
+        # Per-file progress: one JSON line on stdout per file with
+        # `--json-progress` (the launcher reads them as they come), and/or the
+        # walk-progress file a detached walk's driver named. Both emitters
+        # live in vco_lib.codegraph_walk_progress; None when neither is asked.
+        analyzer._progress_emitter = _walk_progress.build_emitter(
+            json_progress=args.json_progress)
 
         # WS-4 Finding 3: drop any --extra-path that is an ephemeral agent
         # git-worktree under the system temp dir (same pollution vector as the
@@ -6725,6 +6710,9 @@ def main():
             )
             _changed_rel = None
         _guards.walk_tally_mark_xref()
+        # Every file is done: name the stage that follows (no per-file tick).
+        _walk_progress.emit_stage(
+            analyzer._progress_emitter, _walk_progress.PHASE_CROSS_REFERENCES)
         ref_stats = analyzer.create_cross_references(changed_files=_changed_rel)
         _tally_line = _guards.walk_tally_line()
 

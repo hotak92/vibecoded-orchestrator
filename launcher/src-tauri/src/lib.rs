@@ -2763,6 +2763,9 @@ pub fn run() {
 
             let (cg_swept, cg_resumed) =
                 commands::codegraph::resume_pending_builds(resume_handle, &incomplete_setups);
+            // Detached code-graph walks (install resync, owed work) report on
+            // rows the hub writes: follow them into the activity registry.
+            commands::codegraph_detached_watch::spawn(resume_handle.clone());
             let (kg_swept, kg_resumed) =
                 commands::kg_sync::resume_pending_syncs(resume_handle, &incomplete_setups);
             // KG summary backfill (v0.2.3 / 2026-05-12) — extends the

@@ -23,8 +23,12 @@ pub fn status_args() -> [&'static str; 2] {
     ["status", "--json"]
 }
 
-/// `{ok, queued, worker_running, projects: [{key, folder, enqueued_at, tries}]}`
-/// — see `vco_lib.owed_work.status`.
+/// `{ok, queued, worker_running, projects: [{key, folder, enqueued_at, tries}],
+/// running}` — see `vco_lib.owed_work.status`. `projects` is in the order the
+/// worker takes them; `running` is the job in progress with its two progress
+/// lines (`{key, folder, started_at, log, line1, line2[, done, total]}`, a
+/// counter only for a code-graph walk's real file total) or `null`. Passed
+/// through as the Python side builds it: the shape has ONE home.
 #[command]
 pub async fn get_owed_work_status(db: State<'_, Db>) -> Result<serde_json::Value, String> {
     let args = status_args();

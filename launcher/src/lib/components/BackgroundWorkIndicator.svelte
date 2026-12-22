@@ -12,6 +12,9 @@
   import { backgroundWork } from '$lib/stores/background-work';
   import { projects } from '$lib/stores/projects';
   import { bgJobLines, bgSummary } from '$lib/background-work';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
+  import { codeGraphActivityId } from '$lib/components/codegraph-build-banner-logic';
 
   let open = $state(false);
   let wrapperEl: HTMLDivElement | undefined = $state();
@@ -19,6 +22,13 @@
   const nameById = $derived(new Map($projects.projects.map((p) => [p.id, p.name])));
   const lines = $derived(bgJobLines($backgroundWork, nameById));
   const summary = $derived(bgSummary($backgroundWork));
+
+  // A code-graph job's two lines (files n / N + what the analyzer is doing)
+  // come from the activity registry: the launcher reports its own builds
+  // there, and mirrors a detached walk's reports into it.
+  function codeGraphJob(projectId: string) {
+    return $activity.running.find((a) => a.id === codeGraphActivityId(projectId));
+  }
 
   // Seed from the status rows once the project list is known (and again for
   // any project added later — `seed` skips ids it has already read).
@@ -68,7 +78,21 @@
             <li>
               <button type="button" class="bgw-row" onclick={() => openProject(l.project_id)}>
                 <span class="bgw-name">{l.project_name}</span>
-                <span class="bgw-label">{l.label}</span>
+                {#if l.kind === 'code-graph' && codeGraphJob(l.project_id)}
+                  {@const cg = codeGraphJob(l.project_id)}
+                  <span class="bgw-progress">
+                    <ProgressLines
+                      line1={cg?.line1}
+                      line2={cg?.line2}
+                      done={cg?.done}
+                      total={cg?.total}
+                      startedAtMs={cg?.started_at_ms}
+                      fallback={l.label}
+                    />
+                  </span>
+                {:else}
+                  <span class="bgw-label">{l.label}</span>
+                {/if}
               </button>
             </li>
           {/each}
@@ -130,5 +154,6 @@
   .bgw-row:hover { background: rgba(255, 255, 255, 0.04); }
   .bgw-name { font: 600 12px/1.4 'Inter', system-ui, sans-serif; }
   .bgw-label { color: #94a3b8; font: 400 11px/1.4 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+  .bgw-progress { display: block; margin-top: 4px; }
   .bgw-hint { margin: 6px 0 0; color: #475569; font-size: 11px; font-style: italic; }
 </style>

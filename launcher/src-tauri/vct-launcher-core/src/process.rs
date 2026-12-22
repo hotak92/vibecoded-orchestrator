@@ -617,6 +617,25 @@ pub fn output_bounded(
     stdin: Option<&[u8]>,
     limit: std::time::Duration,
 ) -> Result<BoundedOutput, BoundedError> {
+    output_bounded_tapped(cmd, stdin, limit, None)
+}
+
+/// Sees each chunk of a child's stderr as it is read, on the drain thread.
+pub type StderrTap = Box<dyn FnMut(&[u8]) + Send + 'static>;
+
+/// [`output_bounded`] that also hands every chunk of the child's STDERR to
+/// `stderr_tap` while the child runs — for a caller that shows live progress
+/// from a helper whose stdout is a machine document. The chunks are raw
+/// bytes cut wherever the read returned (not at line ends); the whole stderr
+/// is still returned at the end exactly as without a tap. The tap runs on
+/// the drain thread, so it must return quickly; one that panics stops only
+/// that thread's reading.
+pub fn output_bounded_tapped(
+    cmd: &mut std::process::Command,
+    stdin: Option<&[u8]>,
+    limit: std::time::Duration,
+    stderr_tap: Option<StderrTap>,
+) -> Result<BoundedOutput, BoundedError> {
     use std::io::{Read, Write};
     use std::process::Stdio;
 
@@ -640,29 +659,42 @@ pub fn output_bounded(
     fn drain<P: Read + Send + 'static>(
         pipe: Option<P>,
         done: std::sync::mpsc::Sender<()>,
+        mut tap: Option<StderrTap>,
     ) -> Shared {
         let buf: Shared = Default::default();
         let sink = buf.clone();
         std::thread::spawn(move || {
+            // `done` is sent on every exit of this thread, a panicking tap
+            // included, so the caller's bounded wait for EOF still ends.
+            struct Done(std::sync::mpsc::Sender<()>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    let _ = self.0.send(());
+                }
+            }
+            let _done = Done(done);
             if let Some(mut p) = pipe {
                 let mut chunk = [0u8; 8192];
                 loop {
                     match p.read(&mut chunk) {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => sink
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .extend_from_slice(&chunk[..n]),
+                        Ok(n) => {
+                            sink.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend_from_slice(&chunk[..n]);
+                            if let Some(tap) = tap.as_mut() {
+                                tap(&chunk[..n]);
+                            }
+                        }
                     }
                 }
             }
-            let _ = done.send(());
         });
         buf
     }
     let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let out_buf = drain(child.stdout.take(), done_tx.clone());
-    let err_buf = drain(child.stderr.take(), done_tx);
+    let out_buf = drain(child.stdout.take(), done_tx.clone(), None);
+    let err_buf = drain(child.stderr.take(), done_tx, stderr_tap);
     // The stdin write runs on its OWN thread, under the same deadline as
     // the wait below (v0.2.102 NB-R4): pre-fix `sink.write_all(body)` ran
     // on the calling thread BEFORE the deadline loop, so a child that never
@@ -1278,6 +1310,45 @@ mod bounded_tests {
             c.args(["-c", script]);
             c
         }
+    }
+
+    /// The tap sees the child's stderr while it runs, the returned stderr is
+    /// the same bytes, and stdout never reaches the tap.
+    #[test]
+    fn a_stderr_tap_sees_exactly_the_stderr_that_is_returned() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = seen.clone();
+        let out = output_bounded_tapped(
+            &mut sh("echo to-out& echo to-err 1>&2"),
+            None,
+            Duration::from_secs(20),
+            Some(Box::new(move |chunk| {
+                sink.lock().unwrap().extend_from_slice(chunk)
+            })),
+        )
+        .expect("ran");
+        assert!(out.status.success());
+        let tapped = seen.lock().unwrap().clone();
+        assert_eq!(tapped, out.stderr);
+        assert!(String::from_utf8_lossy(&tapped).contains("to-err"));
+        assert!(!String::from_utf8_lossy(&tapped).contains("to-out"));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("to-out"));
+    }
+
+    /// A tap that panics loses the live view, never the run: the child is
+    /// still reaped and its exit status returned.
+    #[test]
+    fn a_panicking_stderr_tap_does_not_hang_or_fail_the_run() {
+        let started = Instant::now();
+        let out = output_bounded_tapped(
+            &mut sh("echo x 1>&2"),
+            None,
+            Duration::from_secs(20),
+            Some(Box::new(|_| panic!("tap failed (expected in this test)"))),
+        )
+        .expect("ran");
+        assert!(out.status.success());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
