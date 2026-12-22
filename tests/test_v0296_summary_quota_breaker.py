@@ -507,10 +507,10 @@ class TestDegradationNotice:
             sh._sb, "_load_gateway_registry",
             lambda: (rows, ladder, "2023-06-01", None))
         assert sh.tier_display_name("qwen") == \
-            "DeepSeek V4.1 Flash 1214 (QwenCloud) [`qwen`]"
+            "DeepSeek V4.1 Flash (QwenCloud) [`qwen`]"
         assert sh.tier_display_name("zai") == \
-            "GLM 5.3 Flash (Z.ai) [`zai`]"
-        assert sh.tier_display_name("cli") == "Claude Haiku (Claude Code) [`cli`]"
+            "GLM-5.3-Flash (Z.ai) [`zai`]"
+        assert sh.tier_display_name("cli") == "Claude Sonnet (Claude Code) [`cli`]"
         # The raw ids stay (KG_SUMMARY_BACKEND uses them) — even with no
         # model resolvable.
         assert sh.tier_display_name("nope") == "tier `nope`"
@@ -519,8 +519,8 @@ class TestDegradationNotice:
         self._trip(sb, "qwen")
         sh.note_degradation(degraded_project, tier="qwen", reason="quota")
         ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
-        assert "Claude Haiku (Claude Code) [`cli`]" in ledger
-        assert "DeepSeek V4.1 Flash 1214 (QwenCloud) [`qwen`]" in ledger
+        assert "Claude Sonnet (Claude Code) [`cli`]" in ledger
+        assert "DeepSeek V4.1 Flash (QwenCloud) [`qwen`]" in ledger
 
     def test_breaker_trip_spawns_the_notifier_only_for_quota_or_trust(
             self, sb, monkeypatch):

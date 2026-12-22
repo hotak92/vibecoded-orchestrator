@@ -55,6 +55,8 @@ Sidecar shapes (read-only here; the generators own the writes):
   code ``<root>/.claude/.code_formats.json`` — keyed
        ``file_path::full_name``, entry carries ``backend`` +
        ``content_hash`` taken from the Weaviate row.
+  Both also carry ``model`` since v0.2.112 (additive: older entries lack
+  it and stay current — the pending scan reads backend and hash only).
 """
 
 from __future__ import annotations
@@ -207,49 +209,55 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
 # Degradation notice (once per event; last-write-wins per condition_id)
 # ──────────────────────────────────────────────────────────────────────
 def _model_label(model_id: str) -> str:
-    """A model id as a person reads it: ``deepseek-v4.1-flash-1214`` ->
-    ``DeepSeek V4.1 Flash 1214``, ``claude-haiku-5-5`` -> ``Claude Haiku
-    5.5``. Presentation only — the id itself is never changed."""
+    """A model id as a person reads it: ``sonnet`` -> ``Sonnet``,
+    ``deepseek-v4.1-flash-1214`` -> ``DeepSeek V4.1 Flash``,
+    ``glm-5.3-flash`` -> ``GLM-5.3-Flash``, ``claude-haiku-5-5`` ->
+    ``Claude Haiku 5.5``. Presentation only — the id itself is never
+    changed. A trailing bare build number (``1214``) is dropped and a family
+    written as an acronym keeps the vendor's hyphenated form.
+    """
     id_ = re.sub(r"(?<=\d)-(?=\d)", ".", model_id.strip().lower())
-    words = []
-    for token in id_.replace("_", "-").split("-"):
-        if not token:
-            continue
-        words.append(_FAMILY_LABELS.get(token) or (token[0].upper() + token[1:]))
-    return " ".join(words)
+    tokens = [t for t in id_.replace("_", "-").split("-") if t]
+    if len(tokens) > 1 and tokens[-1].isdigit():
+        tokens.pop()
+    words = [_FAMILY_LABELS.get(t, t[0].upper() + t[1:]) for t in tokens]
+    if not words:
+        return model_id.strip()
+    acronym = words[0].isalpha() and words[0].isupper()
+    return ("-".join(words) if acronym and len(words) > 1
+            else " ".join(words))
 
 
 def tier_display_name(tier: str) -> str:
-    """``<model> (<provider>, tier `<id>`)`` — what a summary tier is called
+    """``<model> (<provider>) [`<id>`]`` — what a summary tier is called
     where a user reads it (the degradation entry).
 
     v0.2.112: the entry named the raw tier id (``'qwen'``), which a user
     meets nowhere but ``KG_SUMMARY_BACKEND``. The MODEL is never a second
-    table here: cloud tiers read ``summary_backends._summary_model_id`` (the
-    one tier -> model rule: ``SUMMARY_TIER_MODELS`` override, else the
-    gateway's cheap rung), the others the same constant their call uses.
+    table here: it is :func:`summary_backends.tier_model` — the one
+    tier -> model rule (``SUMMARY_TIER_MODELS`` override, else the
+    gateway's cheap rung; each other tier the constant its own call uses).
     The provider name is the gateway registry's own vendor display name.
     Anything unresolvable degrades to the raw id — the raw id always stays,
     because ``KG_SUMMARY_BACKEND`` takes it.
     """
-    model = provider = ""
+    model, provider = _sb.tier_model(tier), ""
     try:
         if tier in _sb.CLOUD_VENDOR_TIERS:
-            vendors, ladder, _version, _resolver = _sb._load_gateway_registry()
-            model = _sb._summary_model_id(tier, vendors, ladder) or ""
+            vendors = _sb._load_gateway_registry()[0]
             vendor = vendors.get(tier)
             if vendor is not None:
                 from model_router.vendors import vendor_display_name
 
                 provider = vendor_display_name(vendor)
         elif tier == PREFERRED_TIER:
-            model, provider = f"claude-{_sb.CLI_SUMMARY_MODEL}", "Claude Code"
+            model, provider = (f"claude-{model}" if model else ""), "Claude Code"
         elif tier == "ollama":
-            model, provider = _sb.ollama_default_model(), "local model server"
+            provider = "local model server"
         elif tier == "api":
-            model, provider = _sb.ANTHROPIC_MODEL, "Anthropic API"
+            provider = "Anthropic API"
         elif tier == "openai":
-            model, provider = _sb._openai_model(), "OpenAI API"
+            provider = "OpenAI API"
     except Exception:  # noqa: BLE001 — a name is never worth failing the notice
         pass
     named = f"{_model_label(model)} ({provider})" if model and provider else \

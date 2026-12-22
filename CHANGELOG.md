@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a tag by hand, as a dry run (`db push --dry-run`, nothing applied) by default.
 
 ### Changed
+- KG and code summaries now run on **Claude Sonnet at medium effort** first (was Haiku), then GLM-5.3-Flash at medium, then DeepSeek V4.1 Flash at
+  medium; the local, OpenAI and direct-API tiers are unchanged. The `claude` CLI availability probe asks for the same model and effort as the real
+  call, `--effort` is passed only when the installed CLI lists it, and the probe's timeout grows from 20 s to 60 s to fit the larger model. The cloud
+  requests send `medium` explicitly; QwenCloud's endpoint maps it to `high` on DeepSeek itself. Both sidecars also record the model that answered
+  (an additive `model` field): existing entries stay current and nothing is regenerated.
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).
   The 1017 checkpoint stays hidden in the model picker but routable by its dated id for rollback.
 - CI: push and pull-request runs of the same branch share one concurrency group (a newer commit cancels the older

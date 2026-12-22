@@ -15,6 +15,8 @@ vendor tiers BETWEEN the CLI and local Ollama, so a machine with a vendor
 subscription never loads a local generation model onto a GPU the code-embed
 re-index may need:
   1. `claude` CLI on PATH      → best quality, requires CLI install (Max sub or API key)
+                                 v0.2.112: Claude Sonnet (CLI_SUMMARY_MODEL) at medium
+                                 effort (SUMMARY_EFFORT) — as do the two cloud tiers.
                                  v0.2.23 C10: gated by a smoke-test, not just --version,
                                  so an installed-but-unauthenticated CLI doesn't get picked.
   2. z.ai GLM (cloud)          → v0.2.103 8b: the vendor's cheap/flash model, used
@@ -228,8 +230,19 @@ ANTHROPIC_MODEL = "claude-haiku-5-5"
 #: real call uses, or it does not prove that model can answer. Also the
 #: model half of the tier's user-facing name
 #: (``vco_lib.summary_health.tier_display_name``). NOT the direct pay-per-use
-#: API tier (:data:`ANTHROPIC_MODEL`).
-CLI_SUMMARY_MODEL = "haiku"
+#: API tier (:data:`ANTHROPIC_MODEL`). An ALIAS on purpose (owner 2026-12-22),
+#: so it follows the newest Sonnet. The summary ladder: Sonnet -> GLM-5.3-
+#: Flash -> DeepSeek V4.1 Flash, then the local / OpenAI / API tiers.
+CLI_SUMMARY_MODEL = "sonnet"
+
+#: The reasoning effort every summary tier asks for explicitly (owner
+#: 2026-12-22): ``--effort`` on the headless CLI, ``output_config.effort`` in
+#: the cloud vendors' Anthropic-shaped payload. What a vendor then SERVES is
+#: the vendor's documented business: QwenCloud accepts ``medium`` on the
+#: DeepSeek family and maps it to ``high`` itself (a vendor-side collapse —
+#: see ``model_router/effort.py``, which rewrites nothing there); z.ai serves
+#: ``medium`` as asked on glm-5.3-flash (accepted live).
+SUMMARY_EFFORT = "medium"
 def _resolve_ollama_model() -> str:
     """The machine's local generation model (v0.2.102 W5-D).
 
@@ -545,6 +558,8 @@ def reset_backend_cache() -> None:
     _BACKEND_CACHE.clear()
     _BREAKER_MEM.clear()
     _CLI_ISOLATION.clear()
+    _CLI_FLAGS.clear()
+    _EFFORT_MISSING_LOGGED.clear()
     _VENDOR_STATE.clear()
     _API_KEY_MEMO.clear()
 
@@ -1180,6 +1195,10 @@ _ISOLATION_DIR: dict[str, Path] = {}
 
 EMPTY_MCP_CONFIG = {"mcpServers": {}}
 NO_HOOKS_SETTINGS = {"disableAllHooks": True}
+#: How long the CLI availability probe may take (seconds). A timed-out probe
+#: only costs its own time (a served one is cached); a HASTY one would
+#: wrongly demote the preferred tier. Shipped timeouts are long by design.
+CLI_PROBE_TIMEOUT_S = 60
 CLI_HELP_TIMEOUT_S = 20
 #: v0.2.103 (8g): how many times ``--help`` may be re-read while hunting the
 #: complete text. Measured on Claude CLI 2.1.285: the CLI's own writer
@@ -1320,9 +1339,12 @@ def cli_isolation_args(claude_path: str) -> list[str]:
                 and isinstance(entry.get("verdict"), dict)):
             verdict = {
                 str(k): bool(v)
-                for k, v in entry["verdict"].items() if k in ("strict_mcp", "settings")
+                for k, v in entry["verdict"].items()
+                if k in ("strict_mcp", "settings", "effort")
             }
-            if len(verdict) != 2:
+            # A cache row written before v0.2.112 carries no ``effort``
+            # verdict: re-probe once and the row is rewritten with all three.
+            if len(verdict) != 3:
                 verdict = None
     if verdict is None:
         help_text = _cli_help_text(claude_path)
@@ -1330,6 +1352,7 @@ def cli_isolation_args(claude_path: str) -> list[str]:
             "strict_mcp": (_cli_lists_flag(help_text, "--strict-mcp-config")
                            and _cli_lists_flag(help_text, "--mcp-config")),
             "settings": _cli_lists_flag(help_text, "--settings"),
+            "effort": _cli_lists_flag(help_text, "--effort"),
         }
         if fingerprint is not None:
             cache = _load_isolation_cache()
@@ -1355,7 +1378,32 @@ def cli_isolation_args(claude_path: str) -> list[str]:
         _log("  summary: the claude CLI at " + claude_path + " does not offer "
              + "; ".join(missing) + " — summary calls run without it")
     _CLI_ISOLATION[claude_path] = args
+    _CLI_FLAGS[claude_path] = verdict
     return list(args)
+
+
+#: The per-binary flag verdict of :func:`cli_isolation_args` (the effort
+#: verdict lives only here — it is not an isolation flag).
+_CLI_FLAGS: dict[str, dict] = {}
+_EFFORT_MISSING_LOGGED: set = set()
+
+
+def cli_effort_args(claude_path: str) -> list[str]:
+    """``["--effort", SUMMARY_EFFORT]`` when the CLI lists ``--effort``.
+
+    The SAME verdict machinery as the isolation flags (one ``--help`` read
+    per binary, cached on disk), and the same contract: a CLI without the
+    flag runs at its own default effort and says so once — never refused,
+    never guessed (an unknown flag would fail every summary call).
+    """
+    cli_isolation_args(claude_path)
+    if _CLI_FLAGS.get(claude_path, {}).get("effort"):
+        return ["--effort", SUMMARY_EFFORT]
+    if claude_path not in _EFFORT_MISSING_LOGGED:
+        _EFFORT_MISSING_LOGGED.add(claude_path)
+        _log("  summary: the claude CLI at " + claude_path + " does not offer "
+             "--effort — summary calls run at the CLI's default effort")
+    return []
 
 
 def cli_available() -> bool:
@@ -1368,9 +1416,13 @@ def cli_available() -> bool:
     the local model server. The smoke-test catches this case at backend-selection
     time.
 
-    The smoke-test is cheap (~1-2 s with `--max-turns 1` against
-    haiku). Result is cached in `_BACKEND_CACHE["cli_probe_ok"]` so
-    repeated `select_backend()` calls don't re-probe.
+    The smoke-test is cheap (one short turn on the summary tier's own model,
+    ``CLI_SUMMARY_MODEL``). Result is cached in
+    `_BACKEND_CACHE["cli_probe_ok"]` so repeated `select_backend()` calls
+    don't re-probe.
+
+    The probe asks for the SAME model and effort as the real call: a probe
+    on another model proves nothing about the model every summary uses.
     """
     if "cli_probe_ok" in _BACKEND_CACHE:
         return _BACKEND_CACHE["cli_probe_ok"] == "yes"
@@ -1390,11 +1442,17 @@ def cli_available() -> bool:
         # one install). Verified on Claude CLI 2.1.258+; the shipped
         # post-git-commit-kg-sync.{sh,ps1} hooks already use this flag.
         result = _sub.run(
-            [claude_path, "-p", "say ok", "--model", CLI_SUMMARY_MODEL, "--max-turns", "1",
-             "--no-session-persistence", *cli_isolation_args(claude_path)],
+            [claude_path, "-p", "say ok", "--model", CLI_SUMMARY_MODEL,
+             "--max-turns", "1",
+             "--no-session-persistence", *cli_isolation_args(claude_path),
+             *cli_effort_args(claude_path)],
             capture_output=True,
             text=True,
-            timeout=20,  # Generous — first-call cold-start can be slow.
+            # v0.2.112: 20 s was sized for Haiku (~1-2 s). The probe now runs
+            # Sonnet at medium effort, whose first turn on a cold start is
+            # slower; a timeout here would read as "CLI unusable" and move
+            # every summary to a fallback tier, so the ceiling is generous.
+            timeout=CLI_PROBE_TIMEOUT_S,
             env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
         )
         ok = (result.returncode == 0 and bool(result.stdout.strip()))
@@ -1556,7 +1614,8 @@ def call_cli(prompt: str) -> str:
     # on Claude CLI 2.1.258+; post-git-commit-kg-sync.{sh,ps1} already
     # use this flag.
     argv = [claude_path, "-p", "--model", CLI_SUMMARY_MODEL, "--max-turns", "1",
-            "--no-session-persistence", *cli_isolation_args(claude_path)]
+            "--no-session-persistence", *cli_isolation_args(claude_path),
+            *cli_effort_args(claude_path)]
     base_env = {**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
     def _attempt(env: dict) -> "tuple[str | None, str, str, str]":
@@ -1733,14 +1792,40 @@ def _summary_model_id(vendor_id: str, vendors: dict, ladder) -> "str | None":
     The ONE statement of the tier -> model rule: an explicit override
     (``SUMMARY_TIER_MODELS``) when the vendor has no FALLBACK_LADDER rung
     (kimi), else the ladder's cheap rung. Selection
-    (:func:`_vendor_tier_state_uncached`) and the user-facing tier name
-    (``vco_lib.summary_health.tier_display_name``) both read it here —
-    never a second table.
+    (:func:`_vendor_tier_state_uncached`) and :func:`tier_model` both read
+    it here — never a second table.
     """
     return SUMMARY_TIER_MODELS.get(vendor_id) or next(
         (rung.to_model_id for rung in ladder if rung.to_vendor_id == vendor_id),
         None,
     )
+
+
+def tier_model(tier: str) -> str:
+    """The MODEL the *tier* asks for, or ``""`` when it cannot be named.
+
+    The sidecars' additive ``model`` field (v0.2.112) and the user-facing
+    tier name (``vco_lib.summary_health.tier_display_name``) both read it
+    here: a sidecar records ``backend: cli`` alone, so two generations of
+    the CLI tier's model could not be told apart. Every id is the one the
+    tier's own call already uses — this function names models, it never
+    picks them. Never raises: an unnamed model must not fail a summary.
+    """
+    try:
+        if tier in CLOUD_VENDOR_TIERS:
+            vendors, ladder, _version, _resolver = _load_gateway_registry()
+            return _summary_model_id(tier, vendors, ladder) or ""
+        if tier == "cli":
+            return CLI_SUMMARY_MODEL
+        if tier == "ollama":
+            return ollama_default_model()
+        if tier == "api":
+            return ANTHROPIC_MODEL
+        if tier == "openai":
+            return _openai_model()
+    except Exception:  # noqa: BLE001 — a provenance field, never a failure
+        pass
+    return ""
 
 
 def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
@@ -1821,6 +1906,9 @@ def _call_vendor(vendor_id: str, prompt: str) -> str:
             "max_tokens": 350,
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": prompt}],
+            # v0.2.112: the effort is asked for EXPLICITLY (see
+            # :data:`SUMMARY_EFFORT` for what each vendor does with it).
+            "output_config": {"effort": SUMMARY_EFFORT},
         }
     ).encode("utf-8")
     req = urllib.request.Request(

@@ -63,6 +63,7 @@ _CARRY_FIELDS = (
     "summary",
     "generated_at",
     "backend",
+    "model",
     "chunk_summaries",
     "total_chunks",
 )

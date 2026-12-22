@@ -945,7 +945,7 @@ async fn run_summary_task(
     );
 
     // 6. Walk and invoke. Per-node subprocess, sequential — the summariser
-    //    is already async-LLM-bound; running 50 concurrent Haiku calls
+    //    is already async-LLM-bound; running 50 concurrent summary-model calls
     //    would not be faster (rate-limited) and would obliterate the
     //    "current node X of N" progress signal in the GUI.
     let outcome = run_subprocess_loop(
