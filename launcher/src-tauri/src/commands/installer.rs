@@ -199,9 +199,14 @@ pub struct InstallConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallProgress {
     pub stage: String,
+    /// The step (line 1 of the two-line display).
     pub message: String,
     pub percentage: f32,
     pub error: Option<String>,
+    /// What is happening inside the step right now (line 2): a pip line, a
+    /// download's bytes, a sync tick. Absent when the step said nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

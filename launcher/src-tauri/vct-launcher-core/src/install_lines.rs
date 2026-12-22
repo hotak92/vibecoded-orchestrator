@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 VibeCoded Tools
+//! The two progress lines of an `install.py` run, folded from its
+//! `[VCO-EVENT] <step> <phase> <detail>` lines (grammar:
+//! `vco_lib/progress_event.py`).
+//!
+//! install.py speaks in two kinds of event:
+//!
+//! * a NUMBERED step (`4/10`, `7c/10`) — one of its own steps. It becomes
+//!   line 1, and it is what moves the percentage;
+//! * an UN-NUMBERED producer (`kg-sync`, `pip-install`, `model-download`,
+//!   `doctor`, …) — something happening INSIDE the current step: a pip line,
+//!   a download's bytes, a sync tick. It becomes line 2 and leaves line 1 and
+//!   the percentage alone.
+//!
+//! Before this fold existed both kinds replaced one message, so a KG-sync
+//! tick wiped the step's name while the bar stood still, and a step that
+//! takes twenty minutes showed one sentence for twenty minutes.
+//!
+//! Pure: no clock, no I/O. The launcher's reader
+//! (`commands/update_pipeline.rs`) owns the percentage and the emit.
+
+/// A parsed numbered step tag: `7c/10` is step 7, sub-step `c`, of 10.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepTag {
+    pub n: u32,
+    /// The sub-step letter (`b`, `c`, …), when the tag has one.
+    pub sub: Option<char>,
+    pub total: u32,
+}
+
+/// Parse a numbered step tag (`N/M`, `N<letter>/M`); `None` for anything
+/// else (`kg-sync`, `session`, `x/10`, `4/0`). Pure.
+pub fn parse_step_tag(step: &str) -> Option<StepTag> {
+    let (n_part, m_part) = step.split_once('/')?;
+    let total = m_part.trim().parse::<u32>().ok().filter(|m| *m > 0)?;
+    let digits_end = n_part
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_digit())
+        .map(|(i, _)| i)
+        .unwrap_or(n_part.len());
+    let n = n_part[..digits_end].parse::<u32>().ok()?;
+    let sub = n_part[digits_end..]
+        .chars()
+        .next()
+        .filter(|c| c.is_ascii_lowercase());
+    Some(StepTag { n, sub, total })
+}
+
+/// Where in a run of `M` numbered steps an event puts the bar, `0.0..=1.0`;
+/// `None` for an event that carries no position (un-numbered producers).
+/// A step that STARTS sits at the beginning of its slot, one that is `ok` a
+/// fifth into it, a letter sub-step (`7c`) between `N` and `N+1` (b = 1/5 of
+/// the slot, c = 2/5, … capped below the next step), and the final
+/// `session ok` is the end. Pure.
+pub fn step_fraction(step: &str, phase: &str) -> Option<f32> {
+    if step == "session" {
+        return (phase == "ok").then_some(1.0);
+    }
+    let tag = parse_step_tag(step)?;
+    let sub = tag
+        .sub
+        .map(|c| ((c as u8 - b'a') as f32 / 5.0).min(0.8))
+        .unwrap_or(0.0);
+    let done = if phase == "ok" { 1.0 / 5.0 } else { 0.0 };
+    let slot = ((tag.n as f32 - 1.0).max(0.0) + sub + done) / tag.total as f32;
+    Some(slot.clamp(0.0, 1.0))
+}
+
+/// Longest detail shown as a line; a longer one is a data dump, not a
+/// sentence (the limit the step-label fallback always used).
+pub const DETAIL_MAX_BYTES: usize = 200;
+
+/// What to show after an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinesReport {
+    /// The step.
+    pub line1: String,
+    /// What is happening inside it now, when something said so.
+    pub line2: Option<String>,
+}
+
+/// Line 1 for a numbered step: `Install - step 4/10: Installing Python
+/// dependencies`. The label's trailing ellipsis / full stop is dropped (the
+/// display draws a spinner); the sub-step letter is not shown — `7c/10` is
+/// still step 7 of 10 to the reader. Pure.
+pub fn step_line1(tag: StepTag, label: &str) -> String {
+    let label = label.trim().trim_end_matches(['…', '.']).trim_end();
+    format!("Install - step {}/{}: {}", tag.n, tag.total, label)
+}
+
+fn showable(detail: &str) -> Option<&str> {
+    let detail = detail.trim();
+    (!detail.is_empty() && detail.len() < DETAIL_MAX_BYTES).then_some(detail)
+}
+
+/// The fold. One per install.py run.
+#[derive(Debug, Default, Clone)]
+pub struct InstallLines {
+    line1: Option<String>,
+    line2: Option<String>,
+}
+
+impl InstallLines {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fold one `start` / `ok` event. `known_label` is the launcher's own
+    /// wording for a step it knows (`None` for any other step). Returns what
+    /// to show, or `None` when the event changes nothing (an unknown step
+    /// with no showable detail).
+    pub fn event(
+        &mut self,
+        step: &str,
+        detail: &str,
+        known_label: Option<&str>,
+    ) -> Option<LinesReport> {
+        if let Some(tag) = parse_step_tag(step) {
+            // A step of install.py's own: line 1. A step the launcher has no
+            // wording for is named by its own detail.
+            let label = known_label.or_else(|| showable(detail))?;
+            self.line1 = Some(step_line1(tag, label));
+            self.line2 = None;
+            return self.current();
+        }
+        let detail = showable(detail)?;
+        if self.line1.is_none() {
+            // Nothing numbered yet (an event before step 1): the detail is
+            // all there is to show. Not kept as the step — the first
+            // numbered step takes line 1.
+            return Some(LinesReport {
+                line1: detail.to_string(),
+                line2: None,
+            });
+        }
+        self.line2 = Some(detail.to_string());
+        self.current()
+    }
+
+    /// A notice from the launcher itself about the run (the stall watchdog):
+    /// shown as line 2 under the current step, or alone before any step.
+    pub fn notice(&mut self, text: &str) -> LinesReport {
+        if self.line1.is_none() {
+            return LinesReport {
+                line1: text.to_string(),
+                line2: None,
+            };
+        }
+        self.line2 = Some(text.to_string());
+        self.current().expect("line1 is set")
+    }
+
+    /// The lines as they stand; `None` before the first numbered step.
+    pub fn current(&self) -> Option<LinesReport> {
+        self.line1.as_ref().map(|line1| LinesReport {
+            line1: line1.clone(),
+            line2: self.line2.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_tags_parse_numbered_steps_only() {
+        assert_eq!(
+            parse_step_tag("4/10"),
+            Some(StepTag {
+                n: 4,
+                sub: None,
+                total: 10
+            })
+        );
+        assert_eq!(
+            parse_step_tag("7c/10"),
+            Some(StepTag {
+                n: 7,
+                sub: Some('c'),
+                total: 10
+            })
+        );
+        for not_numbered in [
+            "kg-sync",
+            "session",
+            "x/10",
+            "4/0",
+            "4/x",
+            "",
+            "pip-install",
+        ] {
+            assert_eq!(parse_step_tag(not_numbered), None, "{not_numbered}");
+        }
+    }
+
+    #[test]
+    fn step_fraction_places_steps_sub_steps_and_the_end() {
+        assert_eq!(step_fraction("1/10", "start"), Some(0.0));
+        assert_eq!(step_fraction("session", "ok"), Some(1.0));
+        assert_eq!(step_fraction("session", "start"), None);
+        assert_eq!(step_fraction("kg-sync", "start"), None);
+        assert_eq!(step_fraction("4/0", "ok"), None, "no division by zero");
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(close(step_fraction("4/10", "start").unwrap(), 0.3));
+        assert!(close(step_fraction("4/10", "ok").unwrap(), 0.32));
+        assert!(close(step_fraction("7c/10", "start").unwrap(), 0.64));
+        // Forward only within a step's own slot, and never past the end.
+        assert!(step_fraction("7c/10", "ok").unwrap() < step_fraction("8/10", "start").unwrap());
+        assert!(step_fraction("12/10", "ok").unwrap() <= 1.0);
+    }
+
+    #[test]
+    fn a_numbered_step_is_line_one_and_clears_the_previous_detail() {
+        let mut lines = InstallLines::new();
+        let first = lines
+            .event(
+                "4/10",
+                "pip install (production)",
+                Some("Installing Python dependencies…"),
+            )
+            .unwrap();
+        assert_eq!(
+            first,
+            LinesReport {
+                line1: "Install - step 4/10: Installing Python dependencies".into(),
+                line2: None,
+            }
+        );
+        lines.event("pip-install", "Collecting torch>=2.11.0", None);
+        let next = lines
+            .event("5/10", "", Some("Starting containers…"))
+            .unwrap();
+        assert_eq!(next.line1, "Install - step 5/10: Starting containers");
+        assert_eq!(next.line2, None, "the previous step's detail is gone");
+    }
+
+    /// The defect this module closes: an un-numbered tick used to REPLACE
+    /// the step's name. It is line 2 now, and line 1 stays.
+    #[test]
+    fn an_unnumbered_event_is_line_two_under_the_current_step() {
+        let mut lines = InstallLines::new();
+        lines.event(
+            "7c/10",
+            "",
+            Some("Seeding Weaviate KG (continues in the background)…"),
+        );
+        let tick = lines
+            .event("kg-sync", "knowledge 84/127 nodes", None)
+            .unwrap();
+        assert_eq!(
+            tick.line1,
+            "Install - step 7/10: Seeding Weaviate KG (continues in the background)"
+        );
+        assert_eq!(tick.line2.as_deref(), Some("knowledge 84/127 nodes"));
+        let later = lines
+            .event("kg-sync", "knowledge 127/127 nodes", None)
+            .unwrap();
+        assert_eq!(later.line1, tick.line1);
+        assert_eq!(later.line2.as_deref(), Some("knowledge 127/127 nodes"));
+    }
+
+    #[test]
+    fn a_step_without_launcher_wording_is_named_by_its_own_detail() {
+        let mut lines = InstallLines::new();
+        let report = lines
+            .event("2b/10", "Checking the container runtime", None)
+            .unwrap();
+        assert_eq!(
+            report.line1,
+            "Install - step 2/10: Checking the container runtime"
+        );
+    }
+
+    #[test]
+    fn an_event_with_nothing_to_show_changes_nothing() {
+        let mut lines = InstallLines::new();
+        assert_eq!(lines.event("2/10", "", None), None);
+        assert_eq!(lines.event("doctor", "", None), None);
+        let dump = "x".repeat(DETAIL_MAX_BYTES);
+        assert_eq!(lines.event("doctor", &dump, None), None);
+        assert_eq!(lines.current(), None);
+        lines.event("4/10", "", Some("Installing Python dependencies…"));
+        lines.event("pip-install", "Collecting torch", None);
+        // A data-dump detail does not wipe the line that was showing.
+        assert_eq!(lines.event("pip-install", &dump, None), None);
+        assert_eq!(
+            lines.current().unwrap().line2.as_deref(),
+            Some("Collecting torch")
+        );
+    }
+
+    #[test]
+    fn before_the_first_step_a_detail_is_shown_alone_and_not_kept_as_the_step() {
+        let mut lines = InstallLines::new();
+        let early = lines
+            .event("preflight", "Checking prerequisites", None)
+            .unwrap();
+        assert_eq!(
+            early,
+            LinesReport {
+                line1: "Checking prerequisites".into(),
+                line2: None
+            }
+        );
+        assert_eq!(lines.current(), None);
+    }
+
+    #[test]
+    fn a_notice_goes_under_the_current_step_or_alone_before_any() {
+        let mut lines = InstallLines::new();
+        assert_eq!(
+            lines.notice("update may be stalled"),
+            LinesReport {
+                line1: "update may be stalled".into(),
+                line2: None
+            }
+        );
+        lines.event("4/10", "", Some("Installing Python dependencies…"));
+        let noticed = lines.notice("update may be stalled");
+        assert_eq!(
+            noticed.line1,
+            "Install - step 4/10: Installing Python dependencies"
+        );
+        assert_eq!(noticed.line2.as_deref(), Some("update may be stalled"));
+    }
+
+    #[test]
+    fn step_line1_drops_the_trailing_ellipsis_and_the_sub_step_letter() {
+        let tag = parse_step_tag("7b/10").unwrap();
+        assert_eq!(
+            step_line1(
+                tag,
+                "Configuring the local model server (this can take a minute)…"
+            ),
+            "Install - step 7/10: Configuring the local model server (this can take a minute)"
+        );
+        assert_eq!(step_line1(tag, "Done."), "Install - step 7/10: Done");
+    }
+}

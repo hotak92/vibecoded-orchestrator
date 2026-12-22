@@ -74,6 +74,7 @@
   } from '$lib/stores/updater';
   import { ui } from '$lib/stores/ui';
   import { progressTick } from './update-progress-phase';
+  import ProgressLines from './ProgressLines.svelte';
 
   const COMPLETED_HOLD_MS = 1800;
   const FADE_OUT_MS = 400;
@@ -209,6 +210,13 @@
     if (phase === 'failed')    return upd.error ?? 'Update failed';
     return orchState.progress?.message ?? runningMessageForUpdateOp(upd.op);
   });
+  // The two lines under the title while the update runs: line 1 the step
+  // (`message`), line 2 what is happening inside it (`detail` — a pip line,
+  // a download's bytes, a KG-sync tick), with the minutes the step has been
+  // running. The bar below stays the update's own percentage, which follows
+  // install.py's numbered steps: a detail never moves it.
+  const lines = $derived(orchState.progressLines);
+  const showLines = $derived(phase === 'running' && lines.line1 !== null);
   const hint = $derived(
     updateOpRestartsOnSuccess(upd.op)
       ? "Please don't close the launcher — it will restart automatically when the update finishes."
@@ -230,7 +238,7 @@
       ? `Update failed: ${upd.error ?? 'unknown error'}`
       : phase === 'completed'
         ? 'Update complete'
-        : `Updating, ${Math.round(fillPct)} percent: ${message}`
+        : `Updating, ${Math.round(fillPct)} percent: ${message}${lines.line2 ? ` - ${lines.line2}` : ''}`
   );
 </script>
 
@@ -283,7 +291,16 @@
 
     <!-- Stage tag (small uppercase teal). Only shown when we have one;
          the early ticks (~2%) may not have a stage string yet. -->
-    {#if stage && phase === 'running'}
+    {#if showLines}
+      <div class="oup-lines" data-testid="update-progress-lines">
+        <ProgressLines
+          line1={lines.line1}
+          line2={lines.line2}
+          startedAtMs={lines.stepStartedAtMs}
+          align="center"
+        />
+      </div>
+    {:else if stage && phase === 'running'}
       <p class="oup-stage">{stage}</p>
     {/if}
 
@@ -315,7 +332,9 @@
         {#if !indeterminate}
           <span class="oup-pct">{Math.round(fillPct)}%</span>
         {/if}
-        <span class="oup-message">{message}</span>
+        <!-- The step is in the two lines above; beside the percentage goes
+             what the percentage is of. -->
+        <span class="oup-message">{showLines ? 'of the update' : message}</span>
       {/if}
     </p>
 
@@ -487,6 +506,11 @@
     font-weight: 700;
     color: var(--color-text, #F1F5F9);
   }
+  .oup-lines {
+    width: 100%;
+    margin: 0 0 0.75rem;
+  }
+
   .oup-stage {
     margin: 0;
     font-size: 11px;

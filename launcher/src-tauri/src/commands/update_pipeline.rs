@@ -45,15 +45,14 @@ use crate::commands::git_user_editable_merge::{
 use crate::commands::installer::{
     abort_update_restore_binaries_and_hub, assert_head_reached_upstream,
     clear_update_resume_deferral_if_solo, clear_update_resume_sentinel, collect_conflicted_files,
-    collect_diverged_files, emit_progress, ensure_hub_stopped_for_update,
+    collect_diverged_files, emit_progress, emit_progress_lines, ensure_hub_stopped_for_update,
     handle_install_phase_exit, handle_merge_in_progress_refusal,
-    handle_untracked_overwrite_post_pull, installer_step_to_user_label,
-    is_merge_or_rebase_conflict, log_conflict_payload_return, log_generic_pull_failure,
-    maybe_emit_pre_merge_deferrals, pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha,
-    record_install_spawn_failure, refuse_if_merge_or_rebase_in_progress,
-    run_pre_merge_user_editable, write_autostash_pop_conflict_deferral,
-    write_resume_sentinel_and_deferral, write_update_resume_sentinel, DivergedFiles,
-    HeadAdvanceOutcome,
+    handle_untracked_overwrite_post_pull, install_step_known_label, is_merge_or_rebase_conflict,
+    log_conflict_payload_return, log_generic_pull_failure, maybe_emit_pre_merge_deferrals,
+    pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha, record_install_spawn_failure,
+    refuse_if_merge_or_rebase_in_progress, run_pre_merge_user_editable,
+    write_autostash_pop_conflict_deferral, write_resume_sentinel_and_deferral,
+    write_update_resume_sentinel, DivergedFiles, HeadAdvanceOutcome,
 };
 use crate::commands::update_gate::UpdateInProgressGuard;
 use crate::services::binary_freshness::pre_pull_rename_running_binary;
@@ -1789,29 +1788,10 @@ pub(crate) const INSTALL_PCT_END: f32 = 90.0;
 /// STARTS sits at the beginning of its slot, one that is `ok` at its end, and
 /// the final `session ok` event is the end of the band.
 pub(crate) fn install_step_percentage(step: &str, phase: &str) -> Option<f32> {
-    if step == "session" {
-        return (phase == "ok").then_some(INSTALL_PCT_END);
-    }
-    let (n_part, m_part) = step.split_once('/')?;
-    let total: f32 = m_part.trim().parse::<u32>().ok().filter(|m| *m > 0)? as f32;
-    let digits_end = n_part
-        .char_indices()
-        .find(|(_, c)| !c.is_ascii_digit())
-        .map(|(i, _)| i)
-        .unwrap_or(n_part.len());
-    let n: f32 = n_part[..digits_end].parse::<u32>().ok()? as f32;
-    // a sub-step letter: b = 1/5 of the slot, c = 2/5, … (capped below the
-    // next main step).
-    let sub = n_part[digits_end..]
-        .chars()
-        .next()
-        .filter(|c| c.is_ascii_lowercase())
-        .map(|c| ((c as u8 - b'a') as f32 / 5.0).min(0.8))
-        .unwrap_or(0.0);
-    let done = if phase == "ok" { 1.0 / 5.0 } else { 0.0 };
-    let slot = ((n - 1.0).max(0.0) + sub + done) / total;
-    let pct = INSTALL_PCT_START + (INSTALL_PCT_END - INSTALL_PCT_START) * slot.clamp(0.0, 1.0);
-    Some(pct)
+    // The position inside the run is `install_lines::step_fraction` (one
+    // parser for the step tag, shared with the two-line fold).
+    let slot = vct_launcher_core::install_lines::step_fraction(step, phase)?;
+    Some(INSTALL_PCT_START + (INSTALL_PCT_END - INSTALL_PCT_START) * slot)
 }
 
 /// The install band's running maximum: install.py's steps only ever move the
@@ -1950,6 +1930,12 @@ pub(crate) async fn run_install_py_update(
     // Shared by the stdout reader (advances it) and the stall watchdog (reads
     // it), so a stall notice repeats the current percentage.
     let install_pct = InstallProgressBand::new();
+    // The two lines the modal shows, folded from install.py's events: a
+    // numbered step is line 1, anything un-numbered (a pip line, a download's
+    // bytes, a KG-sync tick) is line 2 under it. Shared with the watchdog,
+    // whose notice goes under the current step instead of replacing it.
+    let install_lines =
+        std::sync::Mutex::new(vct_launcher_core::install_lines::InstallLines::new());
 
     let read_stdout = async {
         let mut buf = Vec::<u8>::new();
@@ -2013,10 +1999,23 @@ pub(crate) async fn run_install_py_update(
                     // never moves backwards. It used to be pinned at 50 %
                     // for the whole run, so a finished install.py still
                     // read "50 %" until the post-install phases spoke.
+                    //
+                    // An un-numbered event (`kg-sync`, a pip line, a model
+                    // download) has no position: it changes line 2 and
+                    // leaves the step and the percentage where they are.
                     let pct = install_pct.advance(step, phase);
-                    let sub_msg = installer_step_to_user_label(step, detail);
-                    if !sub_msg.is_empty() {
-                        emit_progress(window, "install", &sub_msg, pct);
+                    let report = install_lines
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .event(step, detail, install_step_known_label(step));
+                    if let Some(report) = report {
+                        emit_progress_lines(
+                            window,
+                            "install",
+                            &report.line1,
+                            report.line2.as_deref(),
+                            pct,
+                        );
                     }
                 }
                 Ok(None) => break, // EOF
@@ -2063,7 +2062,18 @@ pub(crate) async fn run_install_py_update(
                     // feeds (see `read_stdout` above); the message is short
                     // by construction to honour the GUI's <200-char detail
                     // contract (progress.rs unknown-step fallback).
-                    emit_progress(window, "install", &msg, install_pct.current());
+                    // Under the current step (line 2), not in its place.
+                    let report = install_lines
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .notice(&msg);
+                    emit_progress_lines(
+                        window,
+                        "install",
+                        &report.line1,
+                        report.line2.as_deref(),
+                        install_pct.current(),
+                    );
                     tracing::warn!("[vct] {}: {}", surface, msg);
                 },
             )
