@@ -120,7 +120,12 @@ struct Fixture {
 /// Install an interpreter without leaving a destination WRITE fd in this
 /// test process. A forked sibling inheriting that fd makes exec fail ETXTBSY.
 fn install_interpreter(source: &Path, destination: &Path) {
-    if std::fs::hard_link(source, destination).is_ok() {
+    // macOS: a hard link shares the file's vnode, and the kernel answers a live
+    // process's executable path with the vnode's cached name — which can be
+    // the interpreter's own (`…/bin/python3.15`), not `llama-server`. The live
+    // exe then differed from the recorded one and no orphan was "proven"
+    // (6 tests on the macOS CI leg, 2026-12-22). A copy has a vnode of its own.
+    if !cfg!(target_os = "macos") && std::fs::hard_link(source, destination).is_ok() {
         return;
     }
     let status = Command::new(source)
@@ -821,6 +826,47 @@ fn a_previous_runtime_orphan_is_stopped_and_replaced_by_the_current_descriptor()
     assert!(wait_until(10, || !pid_is_alive(old_pid)
         || process_cmdline(old_pid).is_none()));
     drop(orphan);
+}
+
+/// A runtime root reached through a symlink (`/var` on macOS, a linked home
+/// or state dir): the record is spelled through the link, the root arrives
+/// canonicalised. The raw comparison never matched, so a previous runtime's
+/// orphan read as a stranger's server and the port stayed taken.
+#[cfg(unix)]
+#[test]
+fn a_recorded_exe_is_judged_against_the_root_in_the_same_resolved_form() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir_all(real.join("runtime").join("cpu")).unwrap();
+    let server = real.join("runtime").join("cpu").join("llama-server");
+    std::fs::write(&server, "x").unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::write(&outside, "x").unwrap();
+    symlink(&real, tmp.path().join("link")).unwrap();
+    let root = dunce::canonicalize(real.join("runtime")).unwrap();
+    let through_the_link = tmp.path().join("link").join("runtime").join("cpu").join("llama-server");
+    assert!(
+        !lexical_runtime_member(&through_the_link, &root),
+        "the raw comparison this test replaces did not match"
+    );
+    assert!(recorded_exe_inside_runtime_root(&through_the_link, &root));
+
+    // The leaf is never resolved: an executable that is a symlink INSIDE the
+    // root stays a member (the stale-MCP rule: canonicalise the parent only).
+    let linked_leaf = real.join("runtime").join("cpu").join("linked-server");
+    symlink(&outside, &linked_leaf).unwrap();
+    assert!(recorded_exe_inside_runtime_root(&linked_leaf, &root));
+
+    assert!(!recorded_exe_inside_runtime_root(&outside, &root));
+    assert!(!recorded_exe_inside_runtime_root(
+        std::path::Path::new("runtime/cpu/llama-server"),
+        &root
+    ));
+    assert!(!recorded_exe_inside_runtime_root(
+        &real.join("runtime").join("cpu").join("..").join("other").join("x"),
+        &root
+    ));
 }
 
 #[cfg(unix)]
