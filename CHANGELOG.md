@@ -139,6 +139,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Opus 5.6, Sonnet 5.6, Fable 5.2 answered every later turn with HTTP 400 "bound to a different conversation"): the
   gateway now repeats the notice, unchanged and in the same place, on every later turn of that conversation, also
   after a gateway restart and in a fork or resume of it, and never adds it to another conversation.
+- A license key found in `~/.vct/license.key` is now validated when the launcher starts, so the tier badge (ADMIN
+  included) appears by itself; before, the key was registered but the badge stayed "Free" until **Re-validate now** was
+  pressed. If the launcher is offline, it tries again at the next start.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
