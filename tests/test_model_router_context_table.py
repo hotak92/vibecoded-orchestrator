@@ -88,9 +88,12 @@ EXPECTED_KIMI_SEED_IDS = {"k3.1-pro"}
 #: (v0.2.102, 2026-10-08) is the current Haiku: the models-overview page
 #: states its 1M window / 128K output directly. Its legacy predecessor
 #: ``claude-haiku-4-5-20251001`` (200K) keeps NO row — the older-family rule.
+#: ``claude-opus-5-6`` / ``claude-sonnet-5-6`` (2026-12-22) cite their own
+#: per-model overview pages (1M / 128K stated there).
 EXPECTED_CLAUDE_SEED_IDS = {
     "claude-fable-5-1", "claude-fable-5", "claude-opus-5", "claude-sonnet-5",
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+    "claude-opus-5-6", "claude-sonnet-5-6",
 }
 
 #: The seed, and nothing else.

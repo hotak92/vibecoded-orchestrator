@@ -836,10 +836,10 @@ class ShippedDataInvariantTests(unittest.TestCase):
             [
                 f"claude-fable-5-1{ONE_M_SUFFIX}",
                 f"claude-haiku-5-5{ONE_M_SUFFIX}",
-                # v0.2.102 W4-G: Opus / Sonnet 5.5 joined the static
+                # 2026-12-22: Opus / Sonnet 5.6 joined the static
                 # snapshot, so they are their families' latest.
-                f"claude-opus-5-5{ONE_M_SUFFIX}",
-                f"claude-sonnet-5-5{ONE_M_SUFFIX}",
+                f"claude-opus-5-6{ONE_M_SUFFIX}",
+                f"claude-sonnet-5-6{ONE_M_SUFFIX}",
                 # v0.2.110: glm-5.4 is the glm family's latest; glm-5.3
                 # (still verified, routable by name) is withheld below.
                 f"claude-gw/glm-5.4{ONE_M_SUFFIX}",
@@ -861,8 +861,8 @@ class ShippedDataInvariantTests(unittest.TestCase):
         self.assertEqual(
             sorted(latest.hidden),
             [
-                # ``claude-fable-5-1``, ``claude-opus-5-5`` and
-                # ``claude-sonnet-5-5`` are here as the PLAIN spelling of a 1M
+                # ``claude-fable-5-1``, ``claude-opus-5-6`` and
+                # ``claude-sonnet-5-6`` are here as the PLAIN spelling of a 1M
                 # model, withheld by the ``window_rows`` default (one model,
                 # one row) rather than by the latest filter — reported, and
                 # still routable by name.
@@ -891,11 +891,14 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 # The legacy Haiku (older sibling of claude-haiku-5-5) and
                 # the current Haiku's plain spelling (window_rows default).
                 "claude-haiku-4-5-20251001", "claude-haiku-5-5",
-                # v0.2.102 W4-G: claude-opus-5 / claude-sonnet-5 are now
-                # older siblings of the 5.5 rows (latest filter), and the
-                # 5.5 plain spellings are withheld by the window_rows default.
+                # 2026-12-22: claude-opus-5 / -5-5 and claude-sonnet-5 / -5-5
+                # are older siblings of the 5.6 rows (latest filter), and
+                # the 5.6 plain spellings are withheld by the window_rows
+                # default.
                 "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+                "claude-opus-5-6",
                 "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5",
+                "claude-sonnet-5-6",
             ],
         )
 
