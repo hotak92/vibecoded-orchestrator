@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Dependabot auto-merge workflow (the repository never allows auto-merge, so it never merged anything) and the
   pre-ship `allow_auto_merge` gate. Open Dependabot alerts are reported by the pre-ship check but never fail it.
 
+### Fixed
+- The launcher no longer starts a Python child through a bare `python` / `python3` / `py`. On a fresh Windows 11
+  those names are Microsoft Store stubs that print the Store message and exit 9009, so the child never ran Python.
+  A project without its own environment no longer re-renders `CLAUDE.md` through the stub or through a system
+  Python without VCO: the re-render is skipped with a warning that names the project. The manifest sanitizer and
+  the model gateway's proof ask for the VCO environment instead of a system Python. The first install and the
+  update use the absolute path of a probed interpreter (`py -3` first on Windows), never a bare name. A source
+  guard keeps the launcher's Rust code to this rule.
 
 ## [0.2.111] - 2026-12-17
 
