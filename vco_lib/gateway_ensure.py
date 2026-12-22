@@ -196,8 +196,8 @@ def is_running(state_dir: Optional[Path] = None) -> bool:
     """True when the recorded pid is still alive.
 
     A stale pid file (the crash case) reads as NOT running, so the ensure
-    starts a fresh daemon — and the daemon's own ``/health`` identity check is
-    what settles a REUSED pid, because only it can ask the process what it is.
+    starts a fresh daemon. A REUSED pid still reads as running here;
+    :func:`gateway_status` is where that is told apart.
     """
     pid = gateway_pid(state_dir)
     if pid is None:
@@ -205,6 +205,29 @@ def is_running(state_dir: Optional[Path] = None) -> bool:
     from vco_lib.deferral_probes import pid_is_alive
 
     return pid_is_alive(pid)
+
+
+#: A process that started this much later than the pid file was written did
+#: not write it (the daemon writes it within moments of its own start).
+_REUSED_PID_SLACK_S = 5.0
+
+
+def _pid_was_reused(pid: int, state_dir: Optional[Path]) -> bool:
+    """Did ``pid`` start only after the pid file naming it was written — a
+    reboot or a crash, then another program under the same number?
+
+    A wrong yes (a clock stepped forward) starts nothing twice: the daemon's
+    own single-instance guard asks the recorded pid's ports for ``/health``
+    and exits when a gateway answers. Cannot tell → ``False``."""
+    from vco_lib.update_lock import process_start_time
+
+    root = state_dir if state_dir is not None else vct_root_dir()
+    started = process_start_time(pid)
+    try:
+        written = (root / boot_service.GATEWAY_PID_BASENAME).stat().st_mtime
+    except OSError:
+        return False
+    return started is not None and started > written + _REUSED_PID_SLACK_S
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +268,9 @@ def gateway_status(
         )
 
     pid = gateway_pid(state_dir)
-    running = is_running(state_dir)
+    running = (
+        pid is not None and is_running(state_dir) and not _pid_was_reused(pid, state_dir)
+    )
     if running:
         return GatewayEnsureResult(
             state=GatewayState.RUNNING,

@@ -160,3 +160,30 @@ def test_only_the_lockfile_that_names_the_pid_is_removed(tmp_path):
     hub_process.remove_lockfile_naming(pid_file, 42)
     assert not pid_file.exists()
     hub_process.remove_lockfile_naming(pid_file, 42)  # already gone is fine
+
+
+# ── "is the hub running?" ────────────────────────────────────────────────
+@posix_copy
+def test_only_a_live_hub_reads_as_running(spawn, tmp_path, monkeypatch):
+    """A reused pid taken for the hub would keep every hub from starting."""
+    from vco_lib import hub_ensure
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "state"))
+    pid_file = hub_ensure.hub_pid_file()
+    pid_file.parent.mkdir(parents=True)
+    hub, other = spawn("vct-hub"), spawn("editor")
+    pid_file.write_text(f"{hub.pid}\n0.2.112\n", encoding="utf-8")
+    assert hub_ensure.is_running() is True
+    pid_file.write_text(f"{other.pid}\n0.2.112\n", encoding="utf-8")
+    assert hub_ensure.is_running() is False
+    hub.kill()
+    hub.wait()
+    pid_file.write_text(f"{hub.pid}\n0.2.112\n", encoding="utf-8")
+    assert hub_ensure.is_running() is False
+
+
+def test_the_executable_of_a_live_process_is_read_on_this_os():
+    """Runs the per-OS reader for real (Win32 API, /proc, ps)."""
+    exe = hub_process._read_exe(os.getpid())
+    assert exe is not None and exe.name
+    assert hub_process.pid_is_hub(os.getpid()) is False

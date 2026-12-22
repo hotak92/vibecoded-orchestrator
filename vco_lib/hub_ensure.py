@@ -379,20 +379,19 @@ def hub_pid() -> Optional[int]:
 
 
 def is_running() -> bool:
-    """True when the lockfile names a PID that is still alive.
+    """True when the lockfile names a PID that is a running hub.
 
-    A stale lockfile (owner dead — the crash-recovery state) reads as NOT
-    running, so the caller starts a fresh hub. Liveness uses the ONE
-    cross-OS probe, :func:`vco_lib.deferral_probes.pid_is_alive`, rather
-    than a second ``os.kill`` copy (the Windows footgun is worth getting
-    wrong in only one place).
+    A stale lockfile (owner dead, or its pid reused by another program after
+    a crash or a reboot) reads as NOT running, so the caller starts a fresh
+    hub. The rule is :func:`vco_lib.hub_process.pid_is_hub`, the one the hub
+    itself claims the lockfile by.
     """
     pid = hub_pid()
     if pid is None:
         return False
-    from vco_lib.deferral_probes import pid_is_alive
+    from vco_lib.hub_process import pid_is_hub
 
-    return pid_is_alive(pid)
+    return pid_is_hub(pid)
 
 
 def probe_hub_health(timeout: float = 0.5, vct_root: Optional[Path] = None) -> bool:

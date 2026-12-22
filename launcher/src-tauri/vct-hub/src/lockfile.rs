@@ -453,13 +453,24 @@ fn reap_stale_claim(path: &std::path::Path, allow_corrupt: bool) -> ReapOutcome 
     ReapOutcome::RestoredLive
 }
 
+/// Is `pid` a running hub? The rule is
+/// [`pid_is_hub`](vct_launcher_core::services::hub_identity::pid_is_hub); a
+/// process running THIS executable is a hub whatever the file is called.
+pub fn owner_is_running_hub(pid: u32) -> bool {
+    use vct_launcher_core::{process::process_exe, services::hub_identity::pid_is_hub};
+    pid_is_hub(pid)
+        || (pid_is_alive(pid)
+            && process_exe(pid).is_some_and(|exe| std::env::current_exe().ok() == Some(exe)))
+}
+
 /// Try to claim the lockfile for the current process.
 ///
 /// Sequence (under the cross-process `ClaimGuard` mutex — F-6, v0.2.73):
 /// 1. Read existing PID. If absent → write our PID+identity, return Claimed.
-/// 2. If present + alive + CURRENT binary → AlreadyRunning. Don't touch it.
-/// 3. If present + alive + STALE binary → StaleVersion (caller stops + retries).
-/// 4. If present + dead (or unreadable — stale-equivalent) → overwrite
+/// 2. If present + a running hub + CURRENT binary → AlreadyRunning. Don't touch it.
+/// 3. If present + a running hub + STALE binary → StaleVersion (caller stops + retries).
+/// 4. If present + dead, or alive but not a hub ([`owner_is_running_hub`]: the
+///    pid was reused after a crash or a reboot), or unreadable → overwrite
 ///    with our PID+identity, return Claimed.
 ///
 /// History: pre-v0.2.73 this was an UNGUARDED read-then-write, and the
@@ -473,7 +484,7 @@ fn reap_stale_claim(path: &std::path::Path, allow_corrupt: bool) -> ReapOutcome 
 pub fn acquire() -> Result<AcquireOutcome, String> {
     let _guard = ClaimGuard::acquire()?;
     if let Some(existing_pid) = read_pid() {
-        if pid_is_alive(existing_pid) {
+        if owner_is_running_hub(existing_pid) {
             let recorded = read_identity();
             if running_hub_is_stale(existing_pid, recorded.as_deref()) {
                 return Ok(AcquireOutcome::StaleVersion {
@@ -483,7 +494,7 @@ pub fn acquire() -> Result<AcquireOutcome, String> {
             }
             return Ok(AcquireOutcome::AlreadyRunning { pid: existing_pid });
         }
-        // Dead — stale lockfile. Fall through to overwrite (safe: we hold
+        // Dead, or not a hub — stale lockfile. Fall through to overwrite (safe: we hold
         // the claim guard, no concurrent acquire can interleave).
     }
     write_pid(std::process::id())?;

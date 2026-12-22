@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the stale `hub.pid` is removed and the hub counts as not running, so the update or uninstall goes on. When the
   executable cannot be read nothing is stopped and the message says to delete `hub.pid` if that pid is not the hub. On
   Windows the process is held open from that check to its end, so a pid reused during the wait is never terminated.
+- The hub starts again after a crash or a reboot when `hub.pid` names a pid that now belongs to another program. On
+  Windows and macOS (on Linux when the program is another user's) the hub was taken for "already running", so none
+  started until a `vct-hub --stop` or an update cleared the file. `vct-hub --start-if-not-running` and `--status`, the
+  hub's own claim of the file, the launcher's tray and the session-start check now ask whether the pid is the hub. The
+  model gateway's start check likewise no longer takes a program that started after the gateway's pid file was written
+  for the gateway.
 - `vct-hub --stop` on Linux and macOS reports why a stop signal failed (for example "Operation not permitted") instead
   of a wait that never happened, and no longer removes the `hub.pid` of a hub started meanwhile. A re-install that finds
   a stale hub waits for it to stop before starting the new one (it gave up after 15 s, leaving no hub).

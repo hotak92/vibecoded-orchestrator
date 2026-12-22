@@ -4,7 +4,7 @@
 
 ``hub.pid`` survives a crash or a power cut, and after a reboot its pid can
 belong to any other process of the same user, so a live pid is not enough to
-kill it. Python twin of ``vct_launcher_core::services::hub_identity``, which
+kill it, nor to say that the hub runs. Python twin of ``vct_launcher_core::services::hub_identity``, which
 states the rule and what each answer means; it exists because ``install.py``
 must be able to stop a hub with no hub binary on disk to ask. MUST MATCH that
 file — both run ``tests/fixtures/hub_exe_name_cases.json``.
@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 __all__ = ["HUB", "NOT_HUB", "UNREADABLE", "KILLED", "SURVIVED", "hub_exe_name_match",
-           "hub_identity", "force_kill_hub", "remove_lockfile_naming"]
+           "hub_identity", "pid_is_hub", "force_kill_hub", "remove_lockfile_naming"]
 
 #: :func:`hub_identity` answers.
 HUB, NOT_HUB, UNREADABLE = "hub", "not_hub", "unreadable"
@@ -42,7 +42,34 @@ def hub_exe_name_match(name: str, *, windows: Optional[bool] = None) -> bool:
     return name.lower() in ("vct-hub", "vct-hub.exe") if windows else name == "vct-hub"
 
 
+def _windows_exe(pid: int) -> Optional[Path]:
+    """The executable of ``pid`` through the Win32 API: "is the hub running?"
+    is asked in polling loops, where a PowerShell per look costs seconds."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return None
+        return Path(buf.value) if buf.value else None
+    finally:
+        k32.CloseHandle(handle)
+
+
 def _read_exe(pid: int) -> Optional[Path]:
+    if sys.platform == "win32":
+        return _windows_exe(pid)
     from vco_lib.uninstall_quiesce import _stdlib_identity
 
     proc = _stdlib_identity(pid)
@@ -58,6 +85,15 @@ def hub_identity(pid: int) -> "tuple[str, Optional[Path]]":
     if exe is None or not exe.name:
         return UNREADABLE, None
     return (HUB if hub_exe_name_match(exe.name) else NOT_HUB), exe
+
+
+def pid_is_hub(pid: int) -> bool:
+    """Does a running hub own ``pid``? Alive is not enough: a reused pid taken
+    for the hub would keep every hub from starting. UNREADABLE is a no — the
+    hub is this user's process, whose executable is readable."""
+    from vco_lib.deferral_probes import pid_is_alive
+
+    return pid_is_alive(pid) and hub_identity(pid)[0] == HUB
 
 
 def remove_lockfile_naming(pid_file: Path, pid: int) -> None:

@@ -26,7 +26,7 @@ pub enum LifecycleResult {
 
 /// `vct-hub --start-if-not-running`.
 ///
-/// Probe the lockfile; if the owner is alive, exit 0 immediately
+/// Probe the lockfile; if the owner is a running hub, exit 0 immediately
 /// (idempotent — many call sites: SessionStart hook, .vscode/tasks.
 /// json, launcher GUI startup, install.py post-install). If no live
 /// owner, spawn a detached child of ourselves with `--foreground` and
@@ -43,7 +43,7 @@ pub enum LifecycleResult {
 /// port ladder in `server::try_bind` had silently defeated.)
 pub fn start_if_not_running() -> LifecycleResult {
     if let Some(pid) = lockfile::read_pid() {
-        if pid_is_alive(pid) {
+        if lockfile::owner_is_running_hub(pid) {
             // v0.2.69 (hub-staleness home #3): liveness alone is not
             // enough — a live hub may be a STALE or FOREIGN binary (a
             // leftover dev build, or an older build a manual
@@ -76,7 +76,7 @@ pub fn start_if_not_running() -> LifecycleResult {
                         // If the lockfile is still held by a live owner, do
                         // NOT spawn a duplicate — report no-op.
                         if let Some(still) = lockfile::read_pid() {
-                            if pid_is_alive(still) {
+                            if lockfile::owner_is_running_hub(still) {
                                 return LifecycleResult::Ok;
                             }
                         }
@@ -91,7 +91,10 @@ pub fn start_if_not_running() -> LifecycleResult {
                 return LifecycleResult::Ok;
             }
         } else {
-            tracing::info!(pid, "[vct-hub] stale lockfile (owner is dead); cleaning up");
+            tracing::info!(
+                pid,
+                "[vct-hub] stale lockfile (its pid is dead or not the hub); cleaning up"
+            );
             let _ = lockfile::release_naming(pid);
         }
     }
@@ -376,7 +379,7 @@ impl StopTarget {
 /// can alter or suppress them.
 pub fn status() -> LifecycleResult {
     match lockfile::read_pid() {
-        Some(pid) if pid_is_alive(pid) => {
+        Some(pid) if lockfile::owner_is_running_hub(pid) => {
             println!("running pid={}", pid); // [vct-print-contract]
             LifecycleResult::Ok
         }
@@ -609,6 +612,26 @@ mod tests {
             assert!(matches!(stop(), LifecycleResult::Ok));
             assert_eq!(lockfile::read_pid(), None, "the stale lockfile is cleared");
             assert!(!reaper.join().unwrap(), "a process that is not the hub was stopped");
+        });
+    }
+
+    /// A live pid that is not the hub (reused after a reboot) must not keep
+    /// the hub from starting: it reads as stale and the claim takes over. A
+    /// live hub executable keeps its claim.
+    #[test]
+    fn a_reused_pid_reads_as_stale_and_never_blocks_the_claim() {
+        with_state_dir(|_root| {
+            let hub = spawn_named(HUB);
+            lockfile::write_pid(hub.pid).unwrap();
+            assert!(matches!(status(), LifecycleResult::Ok));
+            assert!(!matches!(lockfile::acquire().unwrap(), AcquireOutcome::Claimed));
+            assert_eq!(lockfile::read_pid(), Some(hub.pid));
+
+            let other = spawn_named(NOT_HUB);
+            lockfile::write_pid(other.pid).unwrap();
+            assert!(matches!(status(), LifecycleResult::OkExit(2)));
+            assert_eq!(lockfile::acquire().unwrap(), AcquireOutcome::Claimed);
+            assert_eq!(lockfile::read_pid(), Some(std::process::id()));
         });
     }
 

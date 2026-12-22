@@ -2,7 +2,8 @@
 // Copyright (c) 2026 VibeCoded Tools
 
 //! Is the pid in `hub.pid` really the hub? — asked before anything is
-//! signalled or terminated on that pid's account.
+//! signalled or terminated on that pid's account, and before the hub counts
+//! as running ([`pid_is_hub`]).
 //!
 //! `hub.pid` survives a crash or a power cut, and after a reboot its pid can
 //! belong to any other process of the same user. A live pid is therefore not
@@ -28,7 +29,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::process::process_exe;
+use crate::process::{pid_is_alive, process_exe};
 
 /// What the executable of a pid says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,17 @@ pub fn classify_exe(exe: Option<&Path>) -> HubIdentity {
 /// The identity of the process running as `pid`.
 pub fn hub_identity(pid: u32) -> HubIdentity {
     classify_exe(process_exe(pid).as_deref())
+}
+
+/// Does a running hub own `pid`? — the question behind "already running"
+/// (`vct-hub --start-if-not-running` / `--status` / the lockfile claim, the
+/// launcher's tray). A pid that is alive but not provably the hub is NOT one:
+/// taken for the hub, a reused pid would keep every hub from starting.
+/// [`HubIdentity::Unreadable`] is a no here as well: the hub is this user's
+/// process, whose executable is readable (see the module docs), and starting
+/// a hub harms nothing that is running.
+pub fn pid_is_hub(pid: u32) -> bool {
+    pid_is_alive(pid) && hub_identity(pid) == HubIdentity::Hub
 }
 
 /// Remove the lockfile at `path` only while its first line still names
@@ -131,7 +143,9 @@ mod tests {
     fn a_live_process_that_is_not_the_hub_reads_as_not_the_hub() {
         // This test binary.
         assert!(matches!(hub_identity(std::process::id()), HubIdentity::NotHub(_)));
+        assert!(!pid_is_hub(std::process::id()));
         assert_eq!(hub_identity(u32::MAX), HubIdentity::Unreadable);
+        assert!(!pid_is_hub(u32::MAX));
     }
 
     #[test]
