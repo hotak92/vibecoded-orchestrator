@@ -59,6 +59,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -1090,6 +1091,62 @@ class AmbiguityIsAskedAboutTests(_SplitBase):
         self.assertIn(
             f"collection_name = '{self.BOUND}'", entry.command_to_apply)
         self.assertIn("manual_override", entry.command_to_apply)
+
+    def test_every_printed_pick_records_the_sentinel_whatever_config_json_holds(
+            self):
+        """A printed command is shipped code: run exactly as printed, it has
+        to record the pick on the row. ``coalesce(config_json, '{}')`` covers
+        only SQL NULL — on a row whose ``config_json`` is the JSON text
+        ``null`` (what a binding with no extra config carries on a real
+        install) the sentinel was never written while SQLite reported a
+        change, so the entry came back on every update; an empty or non-object
+        value made the command fail outright.
+
+        MUTATION: put ``coalesce(config_json, '{{}}')`` back in the printed
+        expression — red on every row except the SQL-NULL one.
+        """
+        self.seed_bound_dominant(30, 28)
+
+        entry = self.entry(self.m.run_update())
+
+        statements = re.findall(
+            r"UPDATE project_kg_bindings .*?;", entry.command_to_apply)
+        # One printed pick per class the user may keep (the bound one included).
+        self.assertGreaterEqual(len(statements), 2, entry.command_to_apply)
+        shapes = {
+            "sql null": None,
+            "json null": "null",
+            "empty text": "",
+            "a list": "[]",
+            "an object carrying another key":
+                '{"evidence_repoint": {"from": "X_KnowledgeGraph"}}',
+        }
+        for label, value in shapes.items():
+            for statement in statements:
+                with self.subTest(shape=label, pick=statement[:70]):
+                    db = sqlite3.connect(":memory:")
+                    self.addCleanup(db.close)
+                    db.execute(
+                        "CREATE TABLE project_kg_bindings (project_id TEXT, "
+                        "role TEXT, collection_name TEXT, config_json TEXT, "
+                        "updated_at INTEGER)")
+                    db.execute(
+                        "INSERT INTO project_kg_bindings VALUES "
+                        "('p1', 'primary', ?, ?, 0)", (self.BOUND, value))
+                    db.executescript(statement)
+                    name, config_json, _ = db.execute(
+                        "SELECT collection_name, config_json, updated_at "
+                        "FROM project_kg_bindings").fetchone()
+                    config = json.loads(config_json)
+                    self.assertEqual(config.get("manual_override"), "user-pick")
+                    # An object the row already carried is merged into, not replaced.
+                    expected_other = ({"from": "X_KnowledgeGraph"}
+                                      if label == "an object carrying another key"
+                                      else None)
+                    self.assertEqual(config.get("evidence_repoint"), expected_other)
+                    self.assertEqual(
+                        name, re.search(r"collection_name = '([^']+)'",
+                                        statement).group(1))
 
     def test_a_manual_override_row_is_never_asked_about_again(self):
         """A DECLARED clear route, made real. The registry says this entry
