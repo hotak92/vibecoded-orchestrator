@@ -21,7 +21,7 @@ use tower_http::cors::{Any, CorsLayer};
 use super::{
     api, auth, chat_model_context_api, cli_api, config_api, db, gateway_watchdog, infra_watchdog,
     lifecycle_api, mcp_tool_grants_api, module_db_api, module_supervisor, modules_api,
-    project_state_api, project_tokens, rl_events_api, secrets_api, weaviate_probe,
+    project_state_api, project_tokens, rl_events_api, secrets_api, shutdown, weaviate_probe,
 };
 
 /// The one default, shared with every Rust reader of `hub.port`.
@@ -320,6 +320,12 @@ pub async fn start_hub_server() -> Result<u16, String> {
             "/api/v1",
             super::local_models_lifetime::router().with_state(local_models_lifetime_api.clone()),
         )
+        // v0.2.112 (fix wave C): `POST /api/v1/internal/shutdown` sets the
+        // hub's ONE shutdown trigger — the request `vct-hub --stop` sends on
+        // Windows, where the detached hub cannot be signalled. Mounted INSIDE
+        // the hub-wide auth layer like its siblings: the global hub.token
+        // only, the standard 401 for everything else.
+        .nest("/api/v1", shutdown::router(shutdown::trigger().clone()))
         // v0.2.31: module-owned DB rows. Uses its OWN bearer-scope
         // middleware (require_module_scope) — token is the per-(module,
         // project) shared secret stored in launcher.db's

@@ -929,6 +929,45 @@ mod tests {
         );
     }
 
+    /// An inert native host for the route's gate test: the row says "native,
+    /// managed" (so the route takes the native path), and nothing it can be
+    /// asked to do reaches the machine — no paths, no preset, no pause
+    /// marker, no deferral record. The production host (`HubHost`) must not
+    /// be used here: a gate regression would let a Start reach it, and it
+    /// runs the real deferral writer against the checkout the test binary
+    /// was built from.
+    struct InertNativeHost(Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow>);
+
+    impl super::super::local_models_native::NativeHost for InertNativeHost {
+        fn row(&self) -> Option<vct_launcher_core::db::service_endpoints::ServiceEndpointRow> {
+            self.0.clone()
+        }
+        fn auto_restart_enabled(&self) -> bool {
+            false
+        }
+        fn paused(&self) -> bool {
+            false
+        }
+        fn set_paused(&mut self, _paused: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn paths(&mut self) -> Result<super::super::local_models_native::NativePaths, String> {
+            Err("inert test host: no launch paths".into())
+        }
+        fn write_preset(&mut self) -> Result<(), String> {
+            Err("inert test host: no preset".into())
+        }
+        fn log_path(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+        fn emit_unsupervised(&mut self, _detected: &str) -> Result<(), String> {
+            Err("inert test host: no deferral writer".into())
+        }
+        fn resolve_unsupervised(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     /// v0.2.112 (fix wave C): once the hub's shutdown trigger is set, the
     /// route starts no native local model server action. The REAL chain —
     /// route → [`super::super::local_models_native::run_user_action`] with
@@ -937,7 +976,7 @@ mod tests {
     /// starts nothing and is still served.
     #[tokio::test]
     async fn native_start_and_restart_answer_503_once_the_hub_is_shutting_down() {
-        use super::super::local_models_native::{run_user_action, HubHost, NativeSupervisor};
+        use super::super::local_models_native::{run_user_action, NativeSupervisor};
         let _state = VctStateDirGuard::new();
         use vct_launcher_core::db::service_endpoints::{
             EndpointBackend, EndpointMode, ServiceEndpointRow,
@@ -953,15 +992,16 @@ mod tests {
             ("restart", 503, "hub_shutting_down"),
             ("stop", 200, ""),
         ] {
+            let host_row = row.clone();
             let resp = native_service_action_with(
                 h.clone(),
                 "local_models".into(),
                 action,
                 || true,
-                |h, action| {
+                move |_h, action| {
                     let mut supervisor =
                         NativeSupervisor::with_backoff(std::time::Duration::from_secs(1));
-                    let mut host = HubHost::new(h);
+                    let mut host = InertNativeHost(Some(host_row));
                     run_user_action(&mut supervisor, &mut host, action, &|| true)
                 },
             )
