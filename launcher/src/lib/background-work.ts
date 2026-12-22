@@ -105,18 +105,23 @@ export function bgJobLines(jobs: BgJobs, nameById: ReadonlyMap<string, string>):
   }));
 }
 
-/** The indicator's short text: `null` hides it. One job shows what it is
- *  doing ("code graph 1,120 / 3,310 files"); several show how many. */
+/** The indicator's short text: `null` hides it. It counts the running jobs;
+ *  the one exception is a single code-graph walk that reports a real file
+ *  counter, which the pill shows as it moves ("code graph 1,120 / 3,310") —
+ *  the long wait the count alone said nothing about. */
 export function bgSummary(jobs: BgJobs): string | null {
   const all = Object.values(jobs);
   if (all.length === 0) return null;
-  if (all.length === 1) return pillText(all[0].label);
+  if (all.length === 1) {
+    return (all[0].kind === 'code-graph' ? counterPillText(all[0].label) : null) ?? '1 job running';
+  }
   return `${all.length} jobs running`;
 }
 
-/** A job label as the pill shows it: no trailing ellipsis, no " files" unit
- *  (the pill is narrow; the list under it carries the full line). */
-function pillText(label: string): string {
-  const text = label.replace(/…$/, '').replace(/ files$/, '').trim();
-  return text || '1 job running';
+/** `code graph 1,120 / 3,310 files` (the label `codeGraphSubLabel` gives a
+ *  walk with a real total) → `code graph 1,120 / 3,310`; any other label →
+ *  `null`. The pill is narrow: the list under it carries the full line. */
+export function counterPillText(label: string): string | null {
+  const m = /^(code graph [\d,]+ \/ [\d,]+) files$/.exec(label);
+  return m ? m[1] : null;
 }

@@ -104,12 +104,13 @@ def test_the_file_emitter_exists_only_when_the_driver_asked(tmp_path) -> None:
 
 def test_the_analyzer_installs_the_file_emitter_and_names_the_xref_stage_for_it() -> None:
     src = _ANALYZER.read_text(encoding="utf-8")
-    assert "from vco_lib.codegraph_walk_progress import emitter_from_env" in src
-    # The stage line is not gated on --json-progress any more: a detached
-    # walk (no --json-progress) must name it too.
+    assert "from vco_lib import codegraph_walk_progress as _walk_progress" in src
+    assert "_walk_progress.build_emitter(" in src
+    # The stage line is not gated on --json-progress: a detached walk (no
+    # --json-progress) must name it too.
     xref = src[src.index("_guards.walk_tally_mark_xref()"):
                src.index("ref_stats = analyzer.create_cross_references(")]
-    assert "if analyzer._progress_emitter is not None:" in xref
+    assert "_walk_progress.emit_stage(" in xref
     assert "args.json_progress" not in xref
 
 

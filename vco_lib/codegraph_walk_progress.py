@@ -11,7 +11,9 @@ told the hub only "started" and "finished" — so the launcher showed
 The channel, all of it best-effort (a failure here never fails a walk):
 
 1. the driver sets :data:`PROGRESS_FILE_ENV` for the analyzer; the analyzer's
-   per-file progress emitter then also writes :func:`progress_path`'s file —
+   per-file progress emitter (:func:`build_emitter` — the ``--json-progress``
+   stdout lines live here too, so the analyzer holds one call) then also
+   writes :func:`progress_path`'s file —
    ``{seen, total, file, lang, phase, message, pid, at}`` — atomically, at
    most every :data:`WRITE_INTERVAL_S` (a stage change is written at once);
 2. while the analyzer runs, the driver's :class:`HubRelay` thread reads that
@@ -54,6 +56,89 @@ STALE_AFTER_S = 1800.0
 GIVE_UP_HTTP_CODES = (404, 409)
 #: Line 2 is one display line.
 DETAIL_MAX_CHARS = 200
+#: ``phase`` of the one progress line emitted after the last file, when the
+#: cross-reference pass starts. The launcher shows it as the walk's phase.
+# must match launcher/src-tauri/vct-launcher-core/src/analyzer_progress.rs (PHASE_CROSS_REFERENCES)
+PHASE_CROSS_REFERENCES = "cross-references"
+#: What the analyzer says while that stage runs (line 2).
+STAGE_MESSAGES = {PHASE_CROSS_REFERENCES: "Linking cross-references"}
+
+
+def json_progress_payload(frac: Any, msg: str, fpath: str, lang: str, *,
+                          seen: Optional[int] = None, total: Optional[int] = None,
+                          phase: Optional[str] = None) -> Dict[str, Any]:
+    """One ``--json-progress`` line of the analyzer as a dict: ``progress``
+    (bounded to [0, 1], so float drift cannot push a bar past the end),
+    ``message``, ``file``, ``lang``; plus ``seen`` / ``total`` — the REAL file
+    counters a reader draws "n / N files" and a bar from — only when the
+    caller has both and the total is positive, and ``phase`` only when the
+    line names a stage rather than a file.
+
+    Read by ``launcher/src-tauri/vct-launcher-core/src/analyzer_progress.rs``.
+    """
+    try:
+        frac_f = float(frac)
+    except Exception:  # noqa: BLE001 — a garbage fraction is 0, never a crash
+        frac_f = 0.0
+    frac_f = min(1.0, max(0.0, frac_f))
+    payload: Dict[str, Any] = {"progress": frac_f, "message": msg, "file": fpath, "lang": lang}
+    try:
+        if seen is not None and total is not None and int(total) > 0:
+            seen_i, total_i = int(seen), int(total)  # both, or neither
+            payload["seen"] = max(0, seen_i)
+            payload["total"] = total_i
+    except (TypeError, ValueError):
+        pass
+    if phase:
+        payload["phase"] = str(phase)
+    return payload
+
+
+def stdout_emitter(out: Any = None) -> Callable[..., None]:
+    """The analyzer's ``--json-progress`` emitter: one JSON line per call on
+    stdout, flushed so the parent's line reader sees each file as it starts."""
+
+    def emit(frac: Any, msg: str, fpath: str, lang: str, *, seen: Any = None,
+             total: Any = None, phase: Optional[str] = None) -> None:
+        print(json.dumps(json_progress_payload(
+            frac, msg, fpath, lang, seen=seen, total=total, phase=phase)),
+            file=out, flush=True)
+
+    return emit
+
+
+def build_emitter(*, json_progress: bool, environ: Optional[Dict[str, str]] = None,
+                  out: Any = None) -> Optional[Callable[..., None]]:
+    """The analyzer's per-file progress emitter: the stdout JSON lines when
+    ``json_progress``, the walk-progress file when the driver named one
+    (:data:`PROGRESS_FILE_ENV`), both, or ``None`` when neither is asked.
+    A failing file write never reaches the analysis; the stdout emitter keeps
+    its own behaviour (the analyzer already guards every call)."""
+    to_stdout = stdout_emitter(out) if json_progress else None
+    to_file = emitter_from_env(environ)
+    if to_file is None:
+        return to_stdout
+
+    def emit(frac: Any, msg: str, fpath: str, lang: str, **counters: Any) -> None:
+        try:
+            to_file(frac, msg, fpath, lang, **counters)
+        except Exception:  # noqa: BLE001 — observability only
+            pass
+        if to_stdout is not None:
+            to_stdout(frac, msg, fpath, lang, **counters)
+
+    return emit
+
+
+def emit_stage(emitter: Optional[Callable[..., None]], phase: str) -> None:
+    """Tell ``emitter`` (when there is one) that the walk entered ``phase`` —
+    a stage with no per-file tick. Never raises."""
+    if emitter is None:
+        return
+    try:
+        emitter(1.0, STAGE_MESSAGES.get(phase, phase), "", "", phase=phase)
+    except Exception:  # noqa: BLE001 — progress never blocks the analysis
+        pass
 
 
 def progress_path(repo_root: "Path | str") -> Path:
@@ -146,7 +231,7 @@ def describe(data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     seen = data.get("seen")
     has_counter = isinstance(total, int) and total > 0 and isinstance(seen, int)
     phase = data.get("phase")
-    if phase == "cross-references":
+    if phase == PHASE_CROSS_REFERENCES:
         line1 = "code graph: linking cross-references"
     elif phase:
         line1 = f"code graph: {phase}"
@@ -286,8 +371,9 @@ class HubRelay:
 
 
 __all__ = [
-    "DETAIL_MAX_CHARS", "GIVE_UP_HTTP_CODES", "HubRelay", "PROGRESS_FILE_ENV", "PROGRESS_REL", "RELAY_INTERVAL_S",
-    "STALE_AFTER_S", "ThrottledWriter", "WRITE_INTERVAL_S", "clear_progress", "describe",
-    "emitter_from_env", "hub_payload", "progress_path", "progress_payload", "read_progress",
-    "write_progress",
+    "DETAIL_MAX_CHARS", "GIVE_UP_HTTP_CODES", "HubRelay", "PHASE_CROSS_REFERENCES",
+    "PROGRESS_FILE_ENV", "PROGRESS_REL", "RELAY_INTERVAL_S", "STAGE_MESSAGES", "STALE_AFTER_S",
+    "ThrottledWriter", "WRITE_INTERVAL_S", "build_emitter", "clear_progress", "describe",
+    "emit_stage", "emitter_from_env", "hub_payload", "json_progress_payload", "progress_path",
+    "progress_payload", "read_progress", "stdout_emitter", "write_progress",
 ]

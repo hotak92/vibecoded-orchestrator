@@ -240,43 +240,6 @@ logger = logging.getLogger(__name__)
 # Base collection names (used as suffixes with project prefix)
 CODE_GRAPH_BASES = ["CodeModule", "CodeClass", "CodeFunction", "CodeAPI", "CodeInteraction"]
 
-#: `phase` value of the one `--json-progress` line emitted after the last file,
-#: when the cross-reference pass starts. The launcher shows it as the build's
-#: current phase.
-# must match launcher/src-tauri/vct-launcher-core/src/analyzer_progress.rs (PHASE_CROSS_REFERENCES)
-JSON_PROGRESS_PHASE_XREF = "cross-references"
-
-
-def json_progress_payload(frac: Any, msg: str, fpath: str, lang: str, *,
-                          seen: Optional[int] = None, total: Optional[int] = None,
-                          phase: Optional[str] = None) -> Dict[str, Any]:
-    """One ``--json-progress`` line as a dict: ``progress`` (bounded to
-    [0, 1], so float drift cannot push a bar past the end), ``message``,
-    ``file``, ``lang``; plus ``seen`` / ``total`` — the REAL file counters a
-    reader draws "n / N files" and a bar from — only when the caller has both
-    and the total is positive, and ``phase`` only when the line names a stage
-    rather than a file."""
-    try:
-        frac_f = float(frac)
-    except Exception:
-        frac_f = 0.0
-    frac_f = min(1.0, max(0.0, frac_f))
-    payload: Dict[str, Any] = {
-        "progress": frac_f,
-        "message": msg,
-        "file": fpath,
-        "lang": lang,
-    }
-    try:
-        if seen is not None and total is not None and int(total) > 0:
-            payload["seen"] = max(0, int(seen))
-            payload["total"] = int(total)
-    except (TypeError, ValueError):
-        pass
-    if phase:
-        payload["phase"] = str(phase)
-    return payload
-
 
 # Import the canonical sanitizer (single source of truth shared with the
 # launcher's Rust port at launcher/src-tauri/src/project_naming.rs).
@@ -428,6 +391,7 @@ try:
     # live there; this file keeps only the I/O seams.
     from vco_lib import codegraph_extractor_generation as _extractor_gen
     from vco_lib import code_embed_model as _cem  # v0.2.102 W6-B2: the code-model resolver
+    from vco_lib import codegraph_walk_progress as _walk_progress  # the progress emitters
     # v0.2.92 (BLOCKER-2): "may this run DROP the five <prefix>_Code* classes?"
     # — composes the W8 identity SSOT; no second identity rule lives here.
     from vco_lib.codegraph_drop_guard import (  # noqa: F401 — re-export
@@ -1441,11 +1405,8 @@ class CodeGraphAnalyzer:
         # Tauri command. main() installs a JSON-line-emitter when invoked
         # with `--json-progress`; otherwise this stays None and analyze
         # proceeds with the existing human-readable prints. The signature
-        # is `(fraction: float, message: str, file: str, lang: str, *,
-        # seen: Optional[int] = None, total: Optional[int] = None,
-        # phase: Optional[str] = None) -> None`: `seen`/`total` are the files
-        # finished / dispatched this walk (the per-file call passes both),
-        # `phase` names a stage that is not a file (the cross-reference pass).
+        # is `(fraction, message, file, lang, *, seen=None, total=None,
+        # phase=None) -> None` (vco_lib.codegraph_walk_progress.build_emitter).
         self._progress_emitter: Optional[Any] = None
         # Scoping for the prune pass. Set by analyze_repository from its
         # `language=` parameter (see _prune_stale_objects). Empty string =
@@ -6678,42 +6639,12 @@ def main():
             print(f"❌ Failed to create collections: {e}", file=sys.stderr)
             return 1
 
-        # v0.2.18 (Plan C): wire JSON-progress emitter for the Tauri
-        # Re-analyze modal. Each emit prints one JSON line on stdout that
-        # the parent process reads via BufReader::lines() and forwards to
-        # the front-end as a `vct-reanalysis-progress` Tauri event.
-        if args.json_progress:
-            def _emit_progress(frac: float, msg: str, fpath: str, lang: str, *,
-                               seen: Optional[int] = None, total: Optional[int] = None,
-                               phase: Optional[str] = None) -> None:
-                payload = json_progress_payload(
-                    frac, msg, fpath, lang, seen=seen, total=total, phase=phase)
-                # `flush=True` so the parent's line reader doesn't wait
-                # for the analyzer to finish before seeing per-file ticks.
-                print(json.dumps(payload), flush=True)
-            analyzer._progress_emitter = _emit_progress
-
-        # A DETACHED walk has no pipe to a reader: its driver names a file
-        # (vco_lib.codegraph_walk_progress) that the same per-file emitter
-        # keeps current, throttled. Best-effort — a walk never fails, and an
-        # emitter that cannot be set up is just absent.
-        try:
-            from vco_lib.codegraph_walk_progress import emitter_from_env as _file_emitter_from_env
-            _file_emitter = _file_emitter_from_env()
-        except Exception as _exc:  # noqa: BLE001 — observability only
-            _file_emitter = None
-            print(f"⚠️  walk-progress file not available: {_exc}", file=sys.stderr)
-        if _file_emitter is not None:
-            _stdout_emitter = analyzer._progress_emitter
-
-            def _emit_both(frac: float, msg: str, fpath: str, lang: str, **counters: Any) -> None:
-                if _stdout_emitter is not None:
-                    _stdout_emitter(frac, msg, fpath, lang, **counters)
-                try:
-                    _file_emitter(frac, msg, fpath, lang, **counters)
-                except Exception:  # noqa: BLE001 — never blocks the analysis
-                    pass
-            analyzer._progress_emitter = _emit_both
+        # Per-file progress: one JSON line on stdout per file with
+        # `--json-progress` (the launcher reads them as they come), and/or the
+        # walk-progress file a detached walk's driver named. Both emitters
+        # live in vco_lib.codegraph_walk_progress; None when neither is asked.
+        analyzer._progress_emitter = _walk_progress.build_emitter(
+            json_progress=args.json_progress)
 
         # WS-4 Finding 3: drop any --extra-path that is an ephemeral agent
         # git-worktree under the system temp dir (same pollution vector as the
@@ -6779,18 +6710,9 @@ def main():
             )
             _changed_rel = None
         _guards.walk_tally_mark_xref()
-        # Every file is done; what follows (cross-references, then the stale
-        # prune) can take minutes on a large graph with no per-file tick, so
-        # name the stage for whoever follows the progress (a `--json-progress`
-        # reader, or the walk-progress file of a detached walk).
-        if analyzer._progress_emitter is not None:
-            try:
-                analyzer._progress_emitter(
-                    1.0, "Linking cross-references", "", "",
-                    phase=JSON_PROGRESS_PHASE_XREF,
-                )
-            except Exception:
-                pass
+        # Every file is done: name the stage that follows (no per-file tick).
+        _walk_progress.emit_stage(
+            analyzer._progress_emitter, _walk_progress.PHASE_CROSS_REFERENCES)
         ref_stats = analyzer.create_cross_references(changed_files=_changed_rel)
         _tally_line = _guards.walk_tally_line()
 

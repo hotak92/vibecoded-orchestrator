@@ -24,7 +24,7 @@ use crate::activity::tray_view::thousands;
 
 /// `phase` of the line the analyzer emits when every file is done and the
 /// cross-reference pass starts.
-// must match templates/scripts/analyze_code_graph.py (JSON_PROGRESS_PHASE_XREF)
+// must match vco_lib/codegraph_walk_progress.py (PHASE_CROSS_REFERENCES)
 pub const PHASE_CROSS_REFERENCES: &str = "cross-references";
 
 /// One progress line. `seen` / `total` are the analyzer's own file counters
