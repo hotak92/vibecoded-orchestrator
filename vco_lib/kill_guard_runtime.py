@@ -48,6 +48,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,7 @@ def _read_ps_table() -> Optional[ProcTable]:
     try:
         out = subprocess.run(
             ["ps", "-axo", "pid=,ppid=,pgid=,comm="],
-            capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL,
+            capture_output=True, **_text_kwargs(), timeout=10, stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -438,7 +439,7 @@ def pgrep_args_for_pkill(args: Sequence[str]) -> List[str]:
 def _run_pgrep(args: Sequence[str]) -> Optional[List[int]]:
     """Real ``pgrep``. None when it cannot run or errors (exit >= 2)."""
     try:
-        res = subprocess.run(["pgrep", *args], capture_output=True, text=True,
+        res = subprocess.run(["pgrep", *args], capture_output=True, **_text_kwargs(),
                              timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None

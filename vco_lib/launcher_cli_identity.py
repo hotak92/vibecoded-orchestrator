@@ -39,6 +39,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Names this CLI shipped under, newest first.
 FORMER_NAMES: tuple = ("vco", "vct")
@@ -61,7 +62,7 @@ def _run(argv: Sequence[str]) -> str:
     """stdout of ``argv``, or ``""`` when it could not run. Never raises."""
     try:
         proc = subprocess.run(
-            list(argv), capture_output=True, text=True, errors="replace",
+            list(argv), capture_output=True, **_text_kwargs(),
             stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_SECONDS, check=False,
         )
     except (OSError, subprocess.SubprocessError, ValueError):

@@ -59,6 +59,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: The deferral a refused pull records (``vco_lib/deferral_conditions.toml``).
 CID_PULL_FAILED = "service_image_pull_failed"
@@ -117,7 +118,7 @@ RunFn = Callable[..., Any]
 
 def _run(run: Optional[RunFn], argv: list[str], timeout: float) -> tuple[int, str]:
     try:
-        proc = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=timeout)
+        proc = (run or subprocess.run)(argv, capture_output=True, **_text_kwargs(), timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, f"{type(exc).__name__}: {exc}"
     err = (getattr(proc, "stderr", "") or "").strip().splitlines()
@@ -160,7 +161,7 @@ def mirror_ref(image: str) -> Optional[str]:
 
 def _capture(run: Optional[RunFn], argv: list[str], timeout: float) -> tuple[int, str]:
     try:
-        proc = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=timeout)
+        proc = (run or subprocess.run)(argv, capture_output=True, **_text_kwargs(), timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, f"{type(exc).__name__}: {exc}"
     return int(getattr(proc, "returncode", 1)), str(getattr(proc, "stdout", "") or "")

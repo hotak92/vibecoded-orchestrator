@@ -46,6 +46,7 @@ from vco_lib import gpu_verify as _gv
 from vco_lib import install_services_guard as _svc_guard
 from vco_lib.deferral_report import DeferralEntry
 from vco_lib.env_values import env_int
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = ["Step5Plan", "Step5Hooks", "compose_up_step", "OK", "NOTHING", "CONTINUE", "FAIL",
            "compose_timeout_s"]
@@ -129,7 +130,7 @@ def _info_stderr(rt: str, hooks: Step5Hooks) -> str:
     import subprocess
 
     try:
-        res = (hooks.run or subprocess.run)([rt, "info"], capture_output=True, text=True, timeout=15)
+        res = (hooks.run or subprocess.run)([rt, "info"], capture_output=True, **_text_kwargs(), timeout=15)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"`{rt} info` could not run ({exc})"
     lines = (getattr(res, "stderr", "") or "").strip().splitlines()

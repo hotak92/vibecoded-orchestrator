@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Optional
 
 from vco_lib import git_meta
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Canonical public AGPL upstream. Mirrors the launcher's
 #: ``self_update::VCO_UPSTREAM_URL`` (one URL, two languages); the launcher
@@ -237,7 +238,7 @@ def _skip_worktree(root: Path, roots: list[str], timeout: float) -> None:
             cwd=str(root),
             input="\0".join(paths) + "\0",
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=timeout,
             env={**os.environ, **_NO_PROMPT_ENV},
         )

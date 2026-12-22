@@ -80,6 +80,7 @@ from typing import Callable, Mapping, Optional, Sequence
 # The redirect check has ONE home, shared with the unregister purge.
 from vco_lib.paths import is_junction as _is_junction
 from vco_lib.paths import symlinked_component as _symlinked_component
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Scratch root, relative to the project root.
 SCRATCH_REL: tuple[str, ...] = (".claude", "state", "scratch")
@@ -244,7 +245,7 @@ def _default_acl_runner(path: Path) -> bool:
     try:
         proc = subprocess.run(
             [exe, "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, env=env, timeout=120, check=False,
+            capture_output=True, **_text_kwargs(), env=env, timeout=120, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return False

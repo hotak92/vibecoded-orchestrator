@@ -63,6 +63,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 LOCK_BASENAME = "update.lock"  # must match single_flight.rs UPDATE_LOCK_BASENAME
 
@@ -326,7 +327,7 @@ def _parent_of(pid: int) -> Optional[int]:
             return None
     try:
         out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)],
-                             capture_output=True, text=True, timeout=5)
+                             capture_output=True, **_text_kwargs(), timeout=5)
         return int(out.stdout.strip()) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None

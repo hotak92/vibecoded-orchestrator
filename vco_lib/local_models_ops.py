@@ -62,6 +62,7 @@ from vco_lib.containers import runtime_command_hint
 from vco_lib.local_model_server import health as _health
 from vco_lib.local_model_server import llamacpp as _llamacpp
 from vco_lib.watchdog_pause import PAUSE_DIR_REL
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 NOT_READY_CID = "ollama_not_ready_at_update"
 PULL_FAILED_CID = "ollama_model_pull_failed"
@@ -645,7 +646,7 @@ def inspect_container_run(runtime: str, name: str, *,
         res = (run or subprocess.run)(
             [runtime, "inspect", "--type", "container", "--format",
              "{{.State.Running}}\t{{.State.StartedAt}}", name],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, **_text_kwargs(), timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     verdict = _c.classify_container_probe(res)
@@ -746,7 +747,7 @@ def ollama_era_refusal(runtime: str, name: str, *,
     try:
         res = (run or subprocess.run)(
             [runtime, "inspect", "--type", "container", "--format", "{{.Config.Image}}", name],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, **_text_kwargs(), timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     image = (getattr(res, "stdout", "") or "").strip()
@@ -789,7 +790,7 @@ def restart_owned_local_models(install_root: Path, runtime: str, row: Any, *,
         return OLLAMA_ERA, era
     try:
         res = (run or subprocess.run)([runtime, "restart", name], capture_output=True,
-                                      text=True, timeout=RESTART_TIMEOUT_S)
+                                      **_text_kwargs(), timeout=RESTART_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return RESTART_FAILED, f"`{runtime} restart {name}` could not run ({exc})"
     if getattr(res, "returncode", 1) != 0:
@@ -1040,7 +1041,7 @@ def nvidia_driver_mismatch(*, run: Optional[Callable[..., Any]] = None) -> bool:
 
     try:
         result = (run or subprocess.run)(
-            ["nvidia-smi"], capture_output=True, text=True, timeout=5,
+            ["nvidia-smi"], capture_output=True, **_text_kwargs(), timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

@@ -63,6 +63,7 @@ from vco_lib.atomic import exclusive_file_lock
 from vco_lib.install_companions import detached_child_env
 from vco_lib.paths import vct_root_dir
 from vco_lib.windowless_spawn import no_window_popen_kwargs
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = ["VCT_CONTAINER_ENGINE_AUTOSTART", "APP_STATE_ENGINE_AUTOSTART",
            "DEFAULT_ENGINE_AUTOSTART", "autostart_enabled", "pref_enabled",
@@ -226,7 +227,7 @@ def try_start_docker_daemon(
         try:
             result = _run(
                 ["open", "-a", "Docker"],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, **_text_kwargs(), timeout=15,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
             return False, f"`open -a Docker` failed: {e}"

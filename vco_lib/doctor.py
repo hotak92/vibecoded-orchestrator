@@ -142,6 +142,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from vco_lib import remedy_shell
 from vco_lib.paths import msys_drive_path_to_windows
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Report contract version (the GUI + tests pin it).
 SCHEMA_VERSION = 1
@@ -4382,7 +4383,7 @@ def _git_bash_dir_as_windows(posix_dir: str) -> "str | None":
         return None
     try:
         proc = subprocess.run([cygpath, "-w", posix_dir], capture_output=True,
-                              text=True, timeout=10, check=False)
+                              **_text_kwargs(), timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     text = proc.stdout.strip()

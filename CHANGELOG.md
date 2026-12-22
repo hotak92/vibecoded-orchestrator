@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The command VCO prints for "KG data is split across several collections — pick the one to keep" now records the pick:
   a binding whose stored config is the JSON value `null` (the usual case for a binding with no extra settings) made the
   printed statement write nothing, so the warning returned on every update.
+- The Windows installer now skips a Microsoft Store `python3` alias (or any other candidate) that raises, exits
+  non-zero, or returns no version, and tries the next interpreter instead of aborting.
+- Install, update, and doctor subprocess output is decoded as UTF-8 with replacement for invalid bytes, so a
+  third-party tool's non-UTF-8 output can no longer raise `UnicodeDecodeError` or lose a step's output on Windows.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

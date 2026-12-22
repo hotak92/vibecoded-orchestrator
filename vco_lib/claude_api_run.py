@@ -95,6 +95,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from vco_lib import claude_api_review_guard as _guard
 from vco_lib import claude_cli_api_key as _cak
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 DEFAULT_MODEL = "claude-fable-5-2"
 DEFAULT_EFFORT = "high"
@@ -722,7 +723,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # design), and cost — the thing a runaway would burn — is capped by
         # --max-budget-usd, which the CLI enforces. Ctrl-C stops the run.
         proc = subprocess.run(  # noqa: S603 — argv list, no shell
-            argv_run, input=prompt, capture_output=True, text=True,
+            argv_run, input=prompt, capture_output=True, **_text_kwargs(),
             cwd=str(cwd), env=child_env, check=False)
     stdout = _scrub(proc.stdout or "", secret)
     stderr = _scrub(proc.stderr or "", secret)

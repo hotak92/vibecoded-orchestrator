@@ -87,6 +87,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
 
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +228,7 @@ def _run_systemctl_default(argv: Sequence[str]) -> tuple[int, str, str]:
         proc = subprocess.run(
             list(argv),
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=30,
             check=False,
         )
@@ -304,7 +305,7 @@ def _resolve_module_default(
         proc = subprocess.run(
             [python, "-c", probe, module],
             capture_output=True,
-            text=True,
+            **_text_kwargs(),
             timeout=30,
             env=env,
             cwd=cwd or None,

@@ -134,9 +134,9 @@ if str(PROJECT_ROOT) not in sys.path:
 # gets transliterated ASCII, never a crash — is vco_lib.console_text (a pure
 # stdlib leaf, importable before the venv exists). No-op on POSIX.
 # ---------------------------------------------------------------------------
-from vco_lib.console_text import harden_stdio as _harden_stdio  # noqa: E402
+from vco_lib import console_text as _ct  # noqa: E402
 
-_harden_stdio()
+_ct.harden_stdio()
 
 # The vco_lib modules install.py delegates to. Imported after the sys.path
 # insert above, hence the E402 waivers.
@@ -811,7 +811,7 @@ def _bootstrap_probe_version(
     """
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout,
+            cmd, capture_output=True, **_ct.subprocess_text_kwargs(), timeout=timeout,
         )
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
         return None
@@ -892,7 +892,7 @@ def _bootstrap_python_wheel_support(venv_python_or_self: str) -> Optional[bool]:
              "--dry-run", "--only-binary=:all:",
              "--no-cache-dir", "--quiet",
              *probe_pkgs],
-            capture_output=True, text=True, timeout=BOOTSTRAP_PROBE_TIMEOUT_S,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=BOOTSTRAP_PROBE_TIMEOUT_S,
             env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
         )
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
@@ -1008,7 +1008,7 @@ def _bootstrap_detect_podman() -> dict:
         try:
             result = subprocess.run(
                 [base["cmd"], "machine", "list", "--format", "json"],
-                capture_output=True, text=True,
+                capture_output=True, **_ct.subprocess_text_kwargs(),
                 timeout=BOOTSTRAP_PROBE_TIMEOUT_S,
             )
             if result.returncode == 0:
@@ -1557,7 +1557,7 @@ def _bootstrap_build_envelope(root: Path) -> dict:
                     break
         elif canonical_os == "macos":
             r = subprocess.run(
-                ["sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
+                ["sysctl", "-n", "hw.memsize"], capture_output=True, **_ct.subprocess_text_kwargs(),
                 timeout=5,
             )
             if r.returncode == 0:
@@ -3632,7 +3632,7 @@ def _venv_triage(install_path: Path,
         result = subprocess.run(
             [str(venv_python), "-c",
              "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         venv_pyver = (result.stdout.strip()
                       if result.returncode == 0 else "")
@@ -7559,7 +7559,7 @@ def _check_wheel_support_for_python(python_cmd: str) -> Optional[bool]:
              "--dry-run", "--only-binary=:all:",
              "--no-cache-dir", "--quiet",
              *probe_pkgs],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=30,
             env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
         )
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
@@ -7597,7 +7597,7 @@ def _check_prerequisites() -> None:
         try:
             r = subprocess.run(
                 [sys.executable, "-c", "import venv"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
             )
             if r.returncode != 0:
                 missing.append(("python3-venv", "sudo apt install python3-venv  # Debian/Ubuntu"))
@@ -7608,7 +7608,7 @@ def _check_prerequisites() -> None:
     try:
         r = subprocess.run(
             [sys.executable, "-c", "import ensurepip"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if r.returncode != 0:
             if os_name == "Linux":
@@ -7959,7 +7959,7 @@ def _detect_nvidia_gpu() -> tuple[bool, str]:
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode == 0 and result.stdout.strip():
             return True, result.stdout.strip().splitlines()[0]
@@ -7990,7 +7990,7 @@ def _probe_nvidia_versions() -> str:
                 "--query-gpu=driver_version,cuda_version",
                 "--format=csv,noheader,nounits",
             ],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode == 0:
             line = result.stdout.strip().splitlines()
@@ -8023,7 +8023,7 @@ def _detect_amd_rocm() -> tuple[bool, str]:
         # plain `--showproductname` text output is a stable fallback.
         result = subprocess.run(
             ["rocm-smi", "--showproductname"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode != 0:
             return False, ""
@@ -8040,7 +8040,7 @@ def _detect_amd_rocm() -> tuple[bool, str]:
         try:
             v = subprocess.run(
                 ["rocm-smi", "--showdriverversion"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
             )
             if v.returncode == 0:
                 for line in v.stdout.splitlines():
@@ -8210,7 +8210,7 @@ def _lspci_has_vendor(vendor_substr: str) -> bool:
         return False
     try:
         result = subprocess.run(
-            ["lspci"], capture_output=True, text=True, timeout=10,
+            ["lspci"], capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if result.returncode != 0:
             return False
@@ -8605,7 +8605,7 @@ def _ensure_nvidia_cdi_spec_for_podman() -> None:
     try:
         result = subprocess.run(
             ["systemctl", "is-enabled", "nvidia-cdi-refresh.path"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=5,
         )
         if result.returncode == 0:
             # Auto-refresh is on. Nothing more to do.
@@ -10350,7 +10350,7 @@ def _create_venv(project_root: Path) -> Path:
     # Don't use check=True with capture_output — we want to surface stderr on failure.
     result = subprocess.run(
         [_install_companions.base_python_for_venv(), "-m", "venv", str(venv_dir)],
-        capture_output=True, text=True,
+        capture_output=True, **_ct.subprocess_text_kwargs(),
     )
     if result.returncode != 0:
         print("FAIL")
@@ -10552,7 +10552,7 @@ def _run_logged_subprocess(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        **_ct.subprocess_text_kwargs(),
         env=env,
         cwd=cwd,
     )
@@ -11107,7 +11107,7 @@ def _running_container_reclaim_env(container_cmd: str, container_ref: str) -> "O
     try:
         proc = subprocess.run(
             [container_cmd, "inspect", "--format", "{{json .Config.Env}}", container_ref],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
@@ -11479,7 +11479,7 @@ def _detect_existing_volume_paths() -> dict:
             r = subprocess.run(
                 [runtime, "volume", "inspect", name],
                 capture_output=True,
-                text=True,
+                **_ct.subprocess_text_kwargs(),
                 timeout=5,
             )
         except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -11499,7 +11499,7 @@ def _detect_existing_volume_paths() -> dict:
             du = subprocess.run(
                 ["du", "-sk", mountpoint],
                 capture_output=True,
-                text=True,
+                **_ct.subprocess_text_kwargs(),
                 timeout=20,
             )
             if du.returncode == 0:
@@ -16627,7 +16627,7 @@ def _download_release_binary(
             ]
             try:
                 result = subprocess.run(
-                    cmd, capture_output=True, timeout=timeout_s, text=True
+                    cmd, capture_output=True, timeout=timeout_s, **_ct.subprocess_text_kwargs()
                 )
                 if result.returncode != 0:
                     return None
@@ -16641,7 +16641,7 @@ def _download_release_binary(
             try:
                 result = subprocess.run(
                     ["curl", "-fsSL", "-o", str(zip_path), url],
-                    capture_output=True, timeout=timeout_s, text=True,
+                    capture_output=True, timeout=timeout_s, **_ct.subprocess_text_kwargs(),
                 )
                 if result.returncode != 0:
                     return None
@@ -16733,7 +16733,7 @@ def _try_cargo_tauri_build(install_root: Path) -> Optional[Path]:
             cwd=str(launcher_dir),
             capture_output=True,
             timeout=1800,  # 30 min
-            text=True,
+            **_ct.subprocess_text_kwargs(),
         )
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"  `cargo tauri build` failed: {exc}", file=sys.stderr)
@@ -16822,7 +16822,7 @@ def _query_launcher_version(binary_path: Path) -> Optional[str]:
         proc = subprocess.run(
             [str(binary_path), "--version"],
             capture_output=True,
-            text=True,
+            **_ct.subprocess_text_kwargs(),
             timeout=5,
             check=False,
         )
@@ -18099,7 +18099,7 @@ def _try_cargo_build_vct_hub(install_root: Path) -> Optional[Path]:
             cwd=str(src_tauri),
             capture_output=True,
             timeout=600,  # 10 min cap
-            text=True,
+            **_ct.subprocess_text_kwargs(),
         )
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"  `cargo build -p vct-hub` failed: {exc}", file=sys.stderr)
@@ -18770,7 +18770,7 @@ def _register_mcps(
             result = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
+                **_ct.subprocess_text_kwargs(),
                 timeout=30,
                 env=env,
             )
@@ -20760,7 +20760,7 @@ def _check_claude_cli() -> None:
         try:
             result = subprocess.run(
                 ["claude", "--version"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_ct.subprocess_text_kwargs(), timeout=10,
             )
             version = result.stdout.strip() or "found"
             print(f"OK ({version})")
@@ -21383,7 +21383,7 @@ def _run_uninstall(args: argparse.Namespace) -> int:
                     [*stop_argv, "down"],
                     cwd=str(compose_dir),
                     capture_output=True,
-                    text=True,
+                    **_ct.subprocess_text_kwargs(),
                     timeout=120,
                 )
                 if result.returncode == 0:

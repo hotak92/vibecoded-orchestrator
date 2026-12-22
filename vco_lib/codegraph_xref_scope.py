@@ -42,6 +42,7 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger("vco_lib.codegraph_xref_scope")
 
@@ -71,7 +72,7 @@ def tracked_module_paths(repo_root: Optional[Path]) -> Optional[List[str]]:
     try:
         out = subprocess.run(
             ["git", "-C", str(repo_root), "ls-files", "-z"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, **_text_kwargs(), timeout=60,
         )
     except (OSError, subprocess.SubprocessError):
         return None

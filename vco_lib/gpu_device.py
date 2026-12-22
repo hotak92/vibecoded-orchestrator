@@ -59,6 +59,7 @@ import shutil
 import subprocess  # noqa: S404 — probing GPU CLIs is the whole point
 from dataclasses import dataclass
 from typing import Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # Per-probe subprocess timeout (seconds). Matches the existing GPU probes
 # in install.py (``_detect_nvidia_gpu`` / ``_probe_*_vram_gb`` all use 10).
@@ -126,7 +127,7 @@ def _run_probe(cmd: list[str], timeout: int = _PROBE_TIMEOUT_S) -> Optional[str]
         return None
     try:
         result = subprocess.run(  # noqa: S603 — args are literal tool invocations
-            cmd, capture_output=True, text=True, timeout=timeout,
+            cmd, capture_output=True, **_text_kwargs(), timeout=timeout,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None

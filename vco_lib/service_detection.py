@@ -51,6 +51,7 @@ from vco_lib import service_adoption as _service_adoption
 from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.service_probe_http import open_probe
 from vco_lib.weaviate_helpers import schema_class_names
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CONTAINER_PORTS",
@@ -369,7 +370,7 @@ def list_containers_or_none(runtime: Optional[str], *, run: Optional[RunFn] = No
     run = run or subprocess.run
     try:
         res = run([runtime, "ps", "-a", "--format", "{{.Names}}"],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -383,7 +384,7 @@ def list_containers_or_none(runtime: Optional[str], *, run: Optional[RunFn] = No
         return []
     try:
         res = run([runtime, "inspect", "--type", "container", *names],
-                  capture_output=True, text=True, timeout=30)
+                  capture_output=True, **_text_kwargs(), timeout=30)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:

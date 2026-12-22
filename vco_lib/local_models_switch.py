@@ -69,6 +69,7 @@ from typing import (Any, Callable, ContextManager, Iterator, Mapping, MutableMap
 from vco_lib import containers as _containers
 from vco_lib import watchdog_pause as _pause
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CID_INCOMPLETE",
@@ -220,7 +221,7 @@ class Clients:
 def _engine(run: RunFn, runtime: str, *args: str, timeout: int) -> "tuple[bool, str]":
     """``(ok, stderr tail)`` of one ``<runtime> <args…>`` call."""
     try:
-        res = run([runtime, *args], capture_output=True, text=True, timeout=timeout)
+        res = run([runtime, *args], capture_output=True, **_text_kwargs(), timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     tail = " ".join(((getattr(res, "stderr", "") or "").strip().splitlines() or [""])[-1:])
@@ -246,7 +247,7 @@ def publishers(port: int, runtime: str, *, run: RunFn) -> Optional[list[str]]:
     could not list them)."""
     try:
         res = run([runtime, "ps", "--format", "{{.Names}}\t{{.Ports}}"],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if getattr(res, "returncode", 1) != 0:
@@ -677,7 +678,7 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
     def embed(model: str) -> Sequence[float]:
         res = run([python, "-c", _EMBED_PROBE, str(root), base_url, model, SAMPLE_EMBED_TEXT,
                    str(CLIENT_TIMEOUT_S)],
-                  capture_output=True, text=True, timeout=CLIENT_TIMEOUT_S + 30, cwd=str(root),
+                  capture_output=True, **_text_kwargs(), timeout=CLIENT_TIMEOUT_S + 30, cwd=str(root),
                   env=dict(env))
         lines = (res.stdout or "").strip().splitlines()
         if res.returncode != 0 or not lines:
@@ -694,7 +695,7 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
             return False, "the orchestrator root's KG collection could not be decided"
         res = run([python, str(scripts / "search_knowledge.py"), "search", KG_QUERY,
                    "--collection", name, "--limit", "1", "--detail", "summary"],
-                  capture_output=True, text=True, timeout=CLIENT_TIMEOUT_S, cwd=str(root),
+                  capture_output=True, **_text_kwargs(), timeout=CLIENT_TIMEOUT_S, cwd=str(root),
                   env={**env, "KG_COLLECTION": name, "VCT_ORCHESTRATOR_ROOT": str(root)})
         found = re.search(r"Found (\d+) results", res.stdout or "")
         hits = int(found.group(1)) if found else 0
@@ -707,7 +708,7 @@ def production_clients(root: Path, base_url: str, *, python: str, env: Mapping[s
 
     def summary() -> "tuple[bool, str]":
         res = run([python, "-c", _SUMMARY_PROBE, str(scripts), SUMMARY_PROMPT],
-                  capture_output=True, text=True, timeout=CLIENT_TIMEOUT_S, cwd=str(root),
+                  capture_output=True, **_text_kwargs(), timeout=CLIENT_TIMEOUT_S, cwd=str(root),
                   env=dict(env))
         lines = (res.stdout or "").strip().splitlines()
         try:

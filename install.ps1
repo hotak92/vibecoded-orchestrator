@@ -298,8 +298,26 @@ function Find-Python {
     foreach ($cmd in $candidates) {
         $found = Get-Command $cmd -ErrorAction SilentlyContinue
         if ($found) {
-            $version = & $cmd -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
-            if ($version) {
+            # A candidate is judged by its exit code and its stdout only. A
+            # Microsoft Store alias or any other broken candidate is simply
+            # not a usable interpreter; try the next one. The preference is
+            # relaxed around the call because under "Stop" Windows PowerShell
+            # 5.1 turns the first native stderr line into a terminating
+            # error — and a healthy Python may print a startup note there
+            # (a .pth / sitecustomize line).
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $version = $null
+            $probeExit = -1
+            try {
+                $version = & $cmd -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
+                $probeExit = $LASTEXITCODE
+            } catch {
+                $probeExit = -1
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($probeExit -eq 0 -and $version) {
                 $parts = $version.Split(".")
                 $major = [int]$parts[0]
                 $minor = [int]$parts[1]
@@ -313,8 +331,21 @@ function Find-Python {
     $pyLauncher = Get-Command "py" -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         foreach ($ver in @("3.13", "3.12", "3.11")) {
-            $version = & py "-$ver" -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
-            if ($LASTEXITCODE -eq 0 -and $version) {
+            # Same relaxed preference as the candidate loop above, for the
+            # same reason: judged by exit code and stdout, never by stderr.
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $version = $null
+            $probeExit = -1
+            try {
+                $version = & py "-$ver" -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
+                $probeExit = $LASTEXITCODE
+            } catch {
+                $probeExit = -1
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($probeExit -eq 0 -and $version) {
                 return @{ Cmd = "py"; Args = @("-$ver") }
             }
         }

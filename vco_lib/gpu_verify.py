@@ -86,6 +86,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from vco_lib import tool_search_dirs as _tsd
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CID_COMPOSE_GPU_DEVICE_MISSING",
@@ -373,7 +374,7 @@ def probe(
         """One inspect call: the raw answer, or an ``unknown`` verdict."""
         try:
             res = _run([exe, "inspect", "--format", field_fmt, container],
-                       capture_output=True, text=True, timeout=timeout_s)
+                       capture_output=True, **_text_kwargs(), timeout=timeout_s)
         except (subprocess.TimeoutExpired, OSError) as exc:
             return GPUVerdict(GPU_UNKNOWN, f"`{runtime} inspect {container}` could not run ({exc})")
         if res.returncode != 0:
@@ -745,7 +746,7 @@ def probe_l1(
         argv = [runtime_exe, "exec", container, "/app/llama-server", "--list-devices"]
         label = f"`{runtime} exec {container} /app/llama-server --list-devices`"
     try:
-        result = _run(argv, capture_output=True, text=True, timeout=timeout_s)
+        result = _run(argv, capture_output=True, **_text_kwargs(), timeout=timeout_s)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return GPUVerdict(GPU_UNKNOWN, f"L1: {label} could not run ({exc})", layer="L1",
                           condition_id=CID_LOCAL_MODELS_GPU_UNAVAILABLE)
@@ -1005,7 +1006,7 @@ def _stop_test_load(
     if pid is not None and pid > 1:
         argv = [*container_argv, "/bin/sh", "-c", _CONTAINER_STOP, f"{_TEST_LOAD_TAG}-stop", str(pid)]
         try:
-            result = run(argv, capture_output=True, text=True, timeout=_TEST_LOAD_STOP_TIMEOUT_S)
+            result = run(argv, capture_output=True, **_text_kwargs(), timeout=_TEST_LOAD_STOP_TIMEOUT_S)
             if result.returncode != 0:
                 note = (f"the test load (pid {pid} in the container) was not confirmed stopped; "
                         "its in-container timeout ends it")
@@ -1161,7 +1162,7 @@ def container_gpu_kind(
     argv = [(which or _tsd.which)(runtime) or runtime, "inspect", "--format",
             "{{.Config.Image}}", container]
     try:
-        result = _run(argv, capture_output=True, text=True, timeout=timeout_s)
+        result = _run(argv, capture_output=True, **_text_kwargs(), timeout=timeout_s)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if result.returncode != 0:

@@ -106,6 +106,7 @@ from vco_lib.atomic import atomic_write_text
 from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.console_text import console_print as _console_print
 from vco_lib.paths import vct_root_dir
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "ADOPTION_ORDER",
@@ -428,7 +429,7 @@ def _inspect_json(ref: str, fmt: str, runtime: str, run: RunFn) -> Optional[Any]
     look is not a verdict)."""
     try:
         res = run([runtime, "inspect", "--type", "container", "--format", fmt, ref],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0 or not (res.stdout or "").strip():
@@ -1422,7 +1423,7 @@ def _collateral_warning(plans: Sequence[ServicePlan], runtime: str, run: RunFn,
         res = run(
             [runtime, "ps", "-a", "--format", "{{.Names}}",
              "--filter", f"label={_containers.COMPOSE_PROJECT_LABEL}={project}"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (subprocess.TimeoutExpired, OSError):
         return
@@ -1631,7 +1632,7 @@ def _plan_all(root: Path, runtime: str, run: RunFn, log: LogFn,
             probe.extend(["-f", str(path)])
         probe.append("config")
         try:
-            res = run(probe, capture_output=True, text=True, timeout=60,
+            res = run(probe, capture_output=True, **_text_kwargs(), timeout=60,
                       env=_compose_env.compose_process_env())
             parses = res.returncode == 0
         except (subprocess.TimeoutExpired, OSError):
@@ -1717,7 +1718,7 @@ def _rollback_under_owner(plan: ServicePlan, compose_argv: Sequence[str],
     argv = owning_up_argv(compose_argv, identity, plan.service)
     cwd = working_dir or None
     try:
-        res = _run_logged(argv, run, result, capture_output=True, text=True,
+        res = _run_logged(argv, run, result, capture_output=True, **_text_kwargs(),
                           cwd=cwd, timeout=600, env=_compose_env.compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return f"rollback under the owning project failed to run: {exc}"
@@ -2053,11 +2054,11 @@ def adopt_services(
             f"'{own_project}' → verify")
         try:
             res = _run_logged([runtime, "stop", ref], run, result,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, **_text_kwargs(), timeout=120)
             if res.returncode != 0:
                 raise RuntimeError(f"stop exited {res.returncode}")
             res = _run_logged([runtime, "rm", ref], run, result,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, **_text_kwargs(), timeout=120)
             if res.returncode != 0:
                 raise RuntimeError(f"rm exited {res.returncode}")
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
@@ -2085,7 +2086,7 @@ def adopt_services(
             # owning invocation can re-create the original.
             for step in ([runtime, "stop", ref], [runtime, "rm", ref]):
                 try:
-                    _run_logged(step, run, result, capture_output=True, text=True, timeout=120)
+                    _run_logged(step, run, result, capture_output=True, **_text_kwargs(), timeout=120)
                 except (subprocess.TimeoutExpired, OSError):
                     pass
             rollback_msg = _rollback_under_owner(plan, compose_argv, runtime, run, result)
