@@ -132,6 +132,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass, replace as _dc_replace
@@ -144,6 +145,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
 )
 
 import aiohttp
@@ -189,11 +191,13 @@ from .quota import (
     _find_reset_value,
     _reset_distance_s,
     classify_quota,
+    exhausted_error_body,
     find_reset_hint,
     is_quota_refusal,
     quota_error_body,
     quota_evidence_fields,
 )
+from .quota_retry import QuotaRetryStreaks
 from .routing import (
     Route,
     RouteError,
@@ -205,6 +209,7 @@ from .source_identity import source_sha as _package_source_sha
 from .vendor_keys import VendorKeysLoader
 from .usage_windows import (
     UsageWindows,
+    Window,
     label_suffixes,
     render_line,
     session_fetcher,
@@ -466,6 +471,16 @@ RETRYABLE_502_HEADERS = {
     **RETRYABLE_HEADERS,
     "Retry-After": str(UPSTREAM_RETRY_AFTER_S),
 }
+
+#: What the FAIL-FAST quota answer carries (owner, 2026-12-21): a refusal the
+#: gateway's own usage reading corroborates — the vendor's window is at 100 %
+#: used and resets at a known time still ahead. It is still a 429
+#: ``rate_limit_error`` (it IS a quota refusal; only the advice changes), but
+#: ``x-should-retry`` says ``false``, the value the SDKs read BEFORE the
+#: status, and there is deliberately NO ``Retry-After``: a 30-second one
+#: reproduces the very loop this answer exists to end, and a long one would
+#: park a client on a banner for hours. The reset time is in the message.
+QUOTA_FAIL_FAST_HEADERS = {"x-should-retry": "false"}
 
 #: First backoff between in-gateway retries of a transient pre-header
 #: failure, doubling per attempt up to the cap. Sub-second start so a
@@ -810,6 +825,12 @@ class Gateway:
         # outage); VENDOR_AUTH_STRIKE_LIMIT consecutive do, and any 2xx
         # resets the count.
         self._vendor_auth_strikes: dict[str, int] = {}
+        #: v0.2.112: consecutive client-visible quota retries, per (vendor
+        #: id, key NAME) — the escalation ladder of the quota ``Retry-After``
+        #: the gateway hands the client (:mod:`model_router.quota_retry`).
+        #: The same pattern as the strikes above: one dict, mutated on the
+        #: event loop in a single synchronous step.
+        self.quota_retries = QuotaRetryStreaks()
         #: Per-chat token accounting. Built here rather than in ``create_app``
         #: so a handler reaches it the same way it reaches every other piece
         #: of shared state, and so a test can swap it on the gateway object.
@@ -4176,6 +4197,21 @@ async def _proxy(
                         effort_forwarded=effort_forwarded,
                     )
             vendor = decision.vendor
+            # v0.2.112: a 2xx, or a 4xx about the request itself, proves the
+            # vendor admitted this key past its quota gate, so the key's
+            # client-visible retry streak is over
+            # (:mod:`model_router.quota_retry`). A 401/403 (key not admitted,
+            # or quota in disguise), a 5xx and a ``count_tokens`` answer prove
+            # nothing about it; a quota status is the streak's own subject,
+            # advanced only where its wait is handed on.
+            if (
+                vendor is not None
+                and 200 <= upstream.status < 500
+                and upstream.status not in QUOTA_STATUSES
+                and upstream.status not in (401, 403)
+                and not (facts is not None and facts.count_tokens)
+            ):
+                gateway.quota_retries.reset(vendor.vendor_id, key_name)
             # v0.2.111: KEY FALLBACK. When the vendor's entry lets its other
             # keys serve (``vco_lib.gateway_vendor_keys``) and the upstream
             # refuses THIS key — a quota status (429/402, the statuses the
@@ -4309,12 +4345,15 @@ async def _proxy(
                         escalate=ladder_escalate,
                         retry=_ladder_retry if allow_ladder_retry else None,
                         raw=held,
+                        key_name=key_name,
                     )
                 return await _quota_response(
                     upstream,
                     vendor,
                     stream_requested,
                     access,
+                    gateway=gateway,
+                    key_name=key_name,
                     reprobe=(
                         _quota_reprobe(
                             request,
@@ -4359,6 +4398,7 @@ async def _proxy(
                     request, gateway, vendor, upstream, access,
                     quota_route=_quota_in_disguise,
                     held=held_auth,
+                    key_name=key_name,
                 )
             if vendor is not None and 200 <= upstream.status < 300:
                 gateway.note_vendor_success(vendor.vendor_id)
@@ -4377,6 +4417,7 @@ async def _proxy(
                     stream_requested=stream_requested,
                     escalate=ladder_escalate,
                     retry=_ladder_retry if allow_ladder_retry else None,
+                    key_name=key_name,
                 )
             if vendor is not None and upstream.status in QUOTA_STATUSES:
                 return await _quota_response(
@@ -4384,6 +4425,8 @@ async def _proxy(
                     vendor,
                     stream_requested,
                     access,
+                    gateway=gateway,
+                    key_name=key_name,
                     # Only when a SECOND attempt is possible at all: the
                     # body must still be sendable (bytes, not the consumed
                     # iterator) and this attempt must not already be one.
@@ -4892,8 +4935,14 @@ async def _auth_rejection_response(
     *,
     quota_route: Optional[Callable[[bytes], Awaitable[web.StreamResponse]]] = None,
     held: Optional[tuple[bytes, bool]] = None,
+    key_name: str = "",
 ) -> web.StreamResponse:
     """Classify a vendor 401/403, then relay the vendor's own answer verbatim.
+
+    ``key_name`` (v0.2.112): the secret NAME this attempt used — a 403 that is
+    NOT quota in disguise is not a quota refusal, so it ends that key's
+    client-visible retry streak (``_proxy`` resets every other non-quota
+    status itself; this one had to wait for the classification here).
 
     ``held`` (v0.2.111): the ``(prefix, overflowed)`` the key-fallback
     branch of :func:`_proxy` already read to classify a 403 — used instead of
@@ -4983,6 +5032,27 @@ async def _auth_rejection_response(
     return web.Response(status=upstream.status, headers=relay, body=raw)
 
 
+def _exhausted_reading(
+    gateway: "Gateway", vendor: Vendor, key_name: str,
+) -> list[Window]:
+    """The vendor windows that DEFINITIVELY explain refusing this key, or
+    ``[]`` (:meth:`UsageWindows.exhausted_windows` holds the bar: 100 % USED,
+    a reset still ahead, a current reading). The clock is the resolver's wall
+    clock, as for the key cooldown. Guarded like every optional pass: a
+    defect in the reading is "no evidence" — the refusal is then relayed as
+    it always was — never a request lost."""
+    now = gateway.keys.wall_now()
+    # ``_guarded`` forwards positional arguments only, and ``now`` is
+    # keyword-only on purpose (a positional clock beside a key name would be
+    # free to transpose) — hence the lambda.
+    return _guarded(
+        lambda: gateway.usage_windows.exhausted_windows(
+            vendor.vendor_id, key_name, now=now,
+        ),
+        what="quota fail-fast reading",
+    ) or []
+
+
 def _quota_answer(
     status: int,
     raw: bytes,
@@ -4990,6 +5060,10 @@ def _quota_answer(
     vendor: Vendor,
     stream_requested: bool,
     access: Callable[..., None],
+    *,
+    retries: Optional[QuotaRetryStreaks] = None,
+    key_name: str = "",
+    exhausted: Sequence[Window] = (),
 ) -> web.Response:
     """The ONE quota answer builder, from ``(status, body, headers)``.
 
@@ -4999,7 +5073,47 @@ def _quota_answer(
     re-probe) and the quota-in-disguise route a vendor 403 can take through
     :func:`_auth_rejection_response`, so the sentence a user receives cannot
     depend on WHICH status carried the quota evidence.
+
+    Reached only once the gateway's own alternatives are spent (key fallback
+    and the ladder both run before it), which is what makes this the one
+    place for the client-facing advice (owner, 2026-12-21):
+
+    * ``exhausted`` — the gateway's usage reading says this key's window is
+      full and names when it resets: the FAIL-FAST answer
+      (:data:`QUOTA_FAIL_FAST_HEADERS`, the reset time in the sentence, no
+      wait handed on) and the key's retry streak ends with the episode.
+    * otherwise the vendor's ``Retry-After`` is handed on, ESCALATED on the
+      key's consecutive-retry streak when ``retries`` is given (2x first,
+      1.2x each next, capped — :mod:`model_router.quota_retry`), verbatim
+      without it. A wait that does not parse to a positive number of seconds
+      is always relayed verbatim: there is nothing to escalate.
     """
+    if exhausted:
+        # One order for both — by label, so ``5h`` reads before ``wk``. The
+        # sentence says the LABEL, the access line the window ID (the stable
+        # spelling a log is grepped by).
+        ordered = sorted(exhausted, key=lambda w: w.label)
+        windows = [(w.label, w.percent or 0.0, w.resets_at or 0.0) for w in ordered]
+        evidence = " ".join(
+            f"quota_fail_fast={w.id}:{(w.percent or 0.0):.0f}%" for w in ordered
+        )
+        access(
+            CLIENT_QUOTA_STATUS,
+            stream=stream_requested,
+            extra=(
+                f"note=vendor_quota upstream_status={status} "
+                f"quota_class={CLASS_EXHAUSTED} {evidence}"
+            ),
+        )
+        if retries is not None:
+            # The episode is closed by this very answer: whatever the vendor
+            # says after the reset is a new one.
+            retries.reset(vendor.vendor_id, key_name)
+        return web.json_response(
+            exhausted_error_body(vendor_display_name(vendor), windows, status=status),
+            status=CLIENT_QUOTA_STATUS,
+            headers=QUOTA_FAIL_FAST_HEADERS,
+        )
     hint = find_reset_hint(raw, headers)
     classification = classify_quota(status, raw, headers)
     body = quota_error_body(
@@ -5033,14 +5147,44 @@ def _quota_answer(
     # builder's whole job), but "when may I try again?" is machine-readable
     # advice the client acts on, and dropping it turns a 30 s rate limit into
     # a guess. ``x-should-retry`` says the same thing to an SDK that reads it
-    # rather than the header.
+    # rather than the header. ESCALATED on the key's retry streak when the
+    # gateway holds one (v0.2.112): whole seconds, rounded UP, so a client
+    # never retries before the advised wait.
     quota_headers = dict(RETRYABLE_HEADERS)
     retry_after = headers.get("Retry-After")
     if retry_after:
-        quota_headers["Retry-After"] = retry_after
+        quota_headers["Retry-After"] = _client_retry_after(
+            retry_after, retries, vendor.vendor_id, key_name,
+        )
     return web.json_response(
         body, status=CLIENT_QUOTA_STATUS, headers=quota_headers,
     )
+
+
+def _client_retry_after(
+    retry_after: str,
+    retries: Optional[QuotaRetryStreaks],
+    vendor_id: str,
+    key_name: str,
+) -> str:
+    """The ``Retry-After`` value to hand the client for one quota refusal.
+
+    The vendor's own string, verbatim, unless the gateway holds the streak
+    state AND the string parses to a positive number of seconds (a
+    delta-seconds or HTTP-date value — :func:`parse_retry_after`): then the
+    escalated wait (:meth:`QuotaRetryStreaks.advise`) as whole seconds
+    rounded up. A ``0`` ("retry immediately"), a negative, a non-numeric or
+    an absent value has nothing to escalate and is relayed as the vendor
+    wrote it — the pre-escalation behaviour, byte for byte.
+    """
+    if retries is None:
+        return retry_after
+    # Never raises by contract (:func:`parse_retry_after`): an unparseable
+    # value is ``None``, never an exception on the refusal path.
+    vendor_wait_s = parse_retry_after(retry_after)
+    if vendor_wait_s is None or vendor_wait_s <= 0:
+        return retry_after
+    return str(math.ceil(retries.advise(vendor_id, key_name, vendor_wait_s)))
 
 
 async def _quota_response(
@@ -5051,6 +5195,8 @@ async def _quota_response(
     reprobe: Optional[Callable[[str], Awaitable[web.StreamResponse]]] = None,
     *,
     raw: Optional[bytes] = None,
+    gateway: Optional["Gateway"] = None,
+    key_name: str = "",
 ) -> web.StreamResponse:
     """Replace a vendor's quota refusal with one that names the vendor.
 
@@ -5091,6 +5237,16 @@ async def _quota_response(
 
     The retried attempt writes the access line (with ``note=quota_reprobe``),
     so the caller must not also write one: one client request, one line.
+
+    ``gateway`` and ``key_name`` (v0.2.112) bring the two facts the answer
+    needs and this function did not have: whose key was refused, and the
+    usage reading and retry streak to judge it by. When the reading
+    DEFINITIVELY explains the refusal (:func:`_exhausted_reading` — a window
+    at 100 % used with its reset still ahead) the re-probe is SKIPPED: it
+    exists to repair a verdict reached from a single answer, and this one is
+    corroborated by a second, independent source, so a re-send could only
+    spend a request to be told the same thing. Without ``gateway`` (a caller
+    with no state) everything runs exactly as before.
     """
     # A PEEK via the ONE shared home (:func:`_peek_quota_body`); ``raw`` lets
     # a caller that already read the body (the fallback ladder's branch,
@@ -5107,7 +5263,8 @@ async def _quota_response(
         _log_safe(raw.decode("utf-8", "replace")),
     )
     classification = classify_quota(upstream.status, raw, upstream.headers)
-    if reprobe is not None and classification == CLASS_EXHAUSTED:
+    exhausted = _exhausted_reading(gateway, vendor, key_name) if gateway is not None else []
+    if not exhausted and reprobe is not None and classification == CLASS_EXHAUSTED:
         # No delay, deliberately. What is stale here is the VERDICT, not the
         # wait since it was issued — the evidence above is that the same
         # vendor answered the same model a second before — so waiting would
@@ -5123,6 +5280,9 @@ async def _quota_response(
         return await reprobe(quota_evidence_fields(raw, upstream.headers))
     return _quota_answer(
         upstream.status, raw, upstream.headers, vendor, stream_requested, access,
+        retries=gateway.quota_retries if gateway is not None else None,
+        key_name=key_name,
+        exhausted=exhausted,
     )
 
 
@@ -5151,8 +5311,13 @@ async def _ladder_quota_branch(
     escalate: Callable[[str], Awaitable[Optional[web.StreamResponse]]],
     retry: Optional[Callable[[str], Awaitable[web.StreamResponse]]],
     raw: Optional[bytes] = None,
+    key_name: str = "",
 ) -> web.StreamResponse:
     """Own a quota-status answer on a fallback-ladder-armed attempt (OD-9).
+
+    ``key_name`` (v0.2.112) rides on to the terminal vendor quota answer, so
+    the fail-fast reading is of the key that was refused and the escalated
+    wait is charged to its own streak.
 
     Entered only when the caller armed the ladder AND holds the body as bytes
     (a streamed body cannot be re-sent, so its refusal goes to the client,
@@ -5216,6 +5381,7 @@ async def _ladder_quota_branch(
     if decision.vendor is not None:
         return await _quota_response(
             upstream, decision.vendor, stream_requested, access, raw=raw,
+            gateway=gateway, key_name=key_name,
         )
     # First-party terminal: the original refusal, relayed as read. The peek
     # is bounded, so an error body longer than the bound truncates — logged,
