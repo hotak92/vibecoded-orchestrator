@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - For developers: `cargo test` in `launcher/src-tauri` no longer touches the real `~/.vct`. Cargo now starts every
   process with `VCT_STATE_DIR` pointing at the repo-local `launcher/src-tauri/target/vct-test-state` (an exported
-  `VCT_STATE_DIR` still wins), and a test per crate fails when that setting is removed. One side effect, by design: a
+  `VCT_STATE_DIR` still wins), and a test per crate fails when that setting is removed. The sanctioned test wrapper (`scripts/test-keychain-safe.sh` and its
+  PowerShell sibling) now starts cargo inside `launcher/src-tauri`, because cargo reads that setting from the
+  working directory only: run from the repo root, the wrapper had been going around it. One side effect, by design: a
   developer binary started with `cargo run` now defaults to that same state dir, so its state stays apart from the
   installed one; to run a `cargo run` build against the real `~/.vct`, export `VCT_STATE_DIR` (for example
   `VCT_STATE_DIR="$HOME/.vct"`). A binary launched without cargo is unaffected. The launcher's `~/.claude.json`
