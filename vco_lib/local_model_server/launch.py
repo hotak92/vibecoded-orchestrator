@@ -69,6 +69,7 @@ __all__ = [
     "pid_path",
     "runtime_root",
     "write_native_launch",
+    "write_native_preset",
 ]
 
 LAUNCH_FILENAME = "launch.json"
@@ -164,10 +165,39 @@ def native_launch_descriptor(
     )
 
 
+def write_native_preset(models_dir: Path) -> Path:
+    """Atomically write ``<models_dir>/models.ini`` — the router preset the
+    descriptor's ``--models-preset`` names — and return its path.
+
+    The SAME rendering as the container preset
+    (:func:`vco_lib.local_model_server.preset.render_preset`), with the model
+    files at their host paths (:func:`~vco_lib.local_model_server.preset.native_model_path`).
+    Rewritten before every start of the native server, because the models it
+    serves change as they are provisioned; a file that is already current is
+    rewritten with the same bytes.
+    """
+    from functools import partial
+
+    from vco_lib.atomic import atomic_write_text
+    from vco_lib.local_model_server.preset import native_model_path, render_preset
+
+    models = Path(models_dir).expanduser()
+    models.mkdir(parents=True, exist_ok=True)
+    path = models / NATIVE_PRESET_FILENAME
+    atomic_write_text(path, render_preset(path_mapper=partial(native_model_path, models_dir=models)),
+                      mode=0o644)
+    return path
+
+
 def write_native_launch(descriptor: LaunchDescriptor, models_dir: Path) -> Path:
-    """Atomically write ``<models_dir>/launch.json`` and return its path."""
+    """Atomically write ``<models_dir>/launch.json`` and return its path.
+
+    The preset the descriptor names is written beside it
+    (:func:`write_native_preset`), so a descriptor never points at a missing
+    ``models.ini``."""
     path = Path(models_dir).expanduser() / LAUNCH_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
+    write_native_preset(path.parent)
     atomic_write_json(path, descriptor.to_dict(), mode=0o644)
     return path
 
@@ -217,7 +247,12 @@ def native_paths() -> dict[str, str]:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """``python -m vco_lib.local_model_server.launch paths --json``: print
     ``{"ok": true, "launch": ..., "runtime_root": ..., "pid_file": ...,
-    "api_key": ...}`` (paths only — never the key)."""
+    "api_key": ...}`` (paths only — never the key).
+
+    ``python -m vco_lib.local_model_server.launch preset --json``: write the
+    native ``models.ini`` beside ``launch.json`` (:func:`write_native_preset`)
+    and print ``{"ok": true, "preset": ...}``; the hub runs it before every
+    start of the native server."""
     import argparse
     import json
 
@@ -225,7 +260,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     paths = sub.add_parser("paths", help="where the hub finds launch.json, the runtime and its pid file")
     paths.add_argument("--json", action="store_true")
+    preset = sub.add_parser("preset", help="write models.ini beside launch.json (before every native start)")
+    preset.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "preset":
+        try:
+            written = write_native_preset(launch_path().parent)
+        except (OSError, ValueError) as exc:
+            if args.json:
+                print(json.dumps({"ok": False, "error": str(exc)}))
+            else:
+                print(f"models.ini not written: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "preset": str(written)}) if args.json else str(written))
+        return 0
     reply = native_paths()
     if args.json:
         print(json.dumps({"ok": True, **reply}))

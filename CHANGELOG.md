@@ -21,6 +21,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Developers on Windows could not run the launcher's unit tests: the library's test executable exited `0xC0000139`
   before its first test because, unlike the release binary, it was built without the application manifest that binds
   Common-Controls 6. The test executables now carry the same manifest; the release binary's is unchanged.
+- The native local model server (Windows, macOS) starts again: the hub no longer reads a free port as taken. On
+  Windows a connect to a closed loopback port is refused only after about two seconds, past the hub's probe, and that
+  timeout counted as "occupied" ("Port 11435 answers, but its pid record is not a proven orphan"), so the server never
+  came up. A timed-out connect is now decided by a bind attempt on every address the server itself needs — loopback on
+  Linux; on Windows the wildcard address AND loopback together, because a wildcard bind there coexists with a loopback
+  listener and proves nothing about it; on macOS the wildcard address — so a listener on another interface alone on Linux,
+  a loopback listener on Windows, or, on macOS, a wildcard listener that stopped accepting, still reads as occupied and no
+  second server is started; the launcher's gateway port check uses the same probe. A socket that is bound without
+  listening — it refuses the connect exactly like a closed port — reads as occupied on every OS, since no "free"
+  verdict is given without the bind attempt.
+- The hub's model-gateway watchdog works on Windows: a stopped gateway there timed out inside the watchdog's 1.5 s
+  `/health` probe and was read as "could not tell", so it was never restarted. A failed probe is now settled by a
+  connect-level check on the gateway's own bind address — a refusal, or a timeout followed by a successful bind, is
+  the only evidence that nothing listens; a gateway that accepts but answers slowly is still left alone (one tick is
+  at most 3 s of probing plus the 60 s ensure for a gateway on one address, 6 s for `localhost`, which is two). The
+  gateway's addresses are the ones its daemon binds — the daemon now records its bind host beside its port file, and the
+  hub asks every loopback address that host names — so a gateway on `localhost` is restarted on Windows too, and one
+  bound to `::1` only is no longer mistaken for a stopped one on `127.0.0.1`. The launcher's gateway port check asks
+  the same addresses. The hub reads the native local model server's `/health` the same way, so a closed port is
+  reported as "nothing listens yet" instead of "unreadable". A damaged copy of that host record (a truncated
+  or non-loopback line no daemon could have written) is ignored instead of refusing every gateway start; and an
+  uninstall removes the record with the gateway's other three files.
+- The native local model server now gets its `models.ini`: `launch.json` named the preset, but nothing wrote it. It is
+  written beside `launch.json` whenever that is written (install, update, port move) and again by the hub before every
+  start, with the model files at their host paths. That write's budget, the budget of the two `launch paths` runs a
+  worst-case restart can sit through (one on the supervisor loop's host, one on the restart's own) and the budget of the
+  two deferral payloads its two ticks can each run are part of the launcher's restart timeout, together with the
+  bounded runner's own overhead around each of those six runs (process creation, two pipe drains, one kill-and-reap),
+  both spawn allowances, and the Windows tree-kill run (327.5 s instead of 40.5 s, the hub-stop wait 356.5 s), so a
+  slow-but-finishing write, path lookup or deferral record is no longer reported as a failed restart while the hub is
+  still working. `python install.py --update` and the uninstall no longer cut `vct-hub --stop` short of that hub-stop
+  wait (they waited 15 s and 30 s) and force-killed or reported a hub that was still legitimately stopping on Unix.
+  On Windows `vct-hub --stop` terminates the hub at once, as before: an in-flight action is interrupted there, and the
+  native server it was handling is re-adopted or replaced by the next hub's tick.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,
@@ -52,6 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Edit(./.env)` / `Edit(./.env.*)`. On update, an existing project's two `Write(...)` entries are rewritten in place
   to the `Edit(...)` ones (dropped when the `Edit(...)` one is already there); the rest of its deny list, including a
   rule it removed on purpose, is left as it is.
+- The native local model server starts again after a runtime change when VCO's runtime root is reached through a symbolic
+  link (on macOS every temporary path is; a linked home or state directory is too). A previous runtime's server left running
+  by a dead hub is recognised by its recorded location inside the runtime root, and that record is now compared with the root
+  in the same resolved form (its directory resolved, the executable itself never). Compared as written, it never matched
+  through a link: the server read as one VCO did not start, its port stayed taken and no new server came up.
 
 ### Changed
 - DeepSeek lanes, summaries and the KG-review fallback now pin `deepseek-v4.1-flash-1214` (V4.1 Flash 1214).

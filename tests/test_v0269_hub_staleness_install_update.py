@@ -156,6 +156,43 @@ class StopRunningHubForUpdate(unittest.TestCase):
                     pid_file.exists(), "lockfile must be cleaned after stop"
                 )
 
+    def test_polite_stop_is_not_cut_short_of_the_hub_stop_timeout(self) -> None:
+        # `vct-hub --stop` waits up to HUB_STOP_TIMEOUT (on Unix: an
+        # in-flight native local model server action, then the hub's final
+        # child stop) before it answers. A 15 s subprocess cut, then the
+        # 10 s poll, force-killed a hub that was still legitimately stopping.
+        import tempfile
+        from vco_lib import project_config
+        with tempfile.TemporaryDirectory() as td:
+            with _StateDir(Path(td)) as root:
+                pid_file = root / "hub.pid"
+                pid_file.write_text("4242\n", encoding="utf-8")
+                binary = root / "vct-hub"
+                binary.write_text("#!/bin/sh\n", encoding="utf-8")
+                binary.chmod(0o755)
+                alive_sequence = iter([True, False])
+                bounds: list = []
+
+                def fake_alive(pid: int) -> bool:
+                    return next(alive_sequence, False)
+
+                def fake_run(cmd, **kwargs):  # noqa: ANN001
+                    bounds.append(kwargs.get("timeout"))
+                    return mock.Mock(returncode=0)
+
+                with mock.patch.object(
+                    install, "_pid_is_alive_for_deferral", side_effect=fake_alive
+                ), mock.patch.object(install.subprocess, "run", side_effect=fake_run):
+                    result = install._stop_running_vct_hub_for_update(binary)
+
+                self.assertTrue(result)
+                self.assertEqual(
+                    bounds,
+                    [project_config.HUB_STOP_CLI_TIMEOUT_S],
+                    "the polite --stop must keep the hub's whole stop wait",
+                )
+                self.assertGreater(bounds[0], project_config.HUB_STOP_TIMEOUT_S)
+
     def test_live_pid_force_killed_when_polite_stop_does_not_take(self) -> None:
         # Polite --stop runs but the pid stays alive through the 10s poll →
         # escalate to _force_kill_pid. We mock the force-kill to succeed.

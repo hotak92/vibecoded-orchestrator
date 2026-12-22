@@ -278,7 +278,11 @@ jobs:
         run: |
           set -uo pipefail
           if python3 install.py --bootstrap --json > bootstrap-pre.json 2>bootstrap-pre.stderr; then
-            python3 -m json.tool bootstrap-pre.json | head -60
+            # `sed -n` reads to EOF. `head -60` closed the pipe early, and under
+            # `-e -o pipefail` the SIGPIPE it gave json.tool failed the step
+            # (exit 32, on ubuntu-22.04, 2026-12-21) although the probe itself
+            # had succeeded — a race, so it went green on the other runners.
+            python3 -m json.tool bootstrap-pre.json | sed -n '1,60p'
             echo "::notice::Bootstrap probe (pre-install) succeeded"
           else
             ec=$?

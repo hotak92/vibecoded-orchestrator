@@ -141,6 +141,9 @@ EVICT_FOR_FRESH_IMPORT = (
     "vco_lib.embedding_enrichment",
     "vco_lib.embedding_selection",
 )
+#: The stdlib-only leaves install.py reads in-process: each must import on a
+#: fresh clone, or what it holds moves out of reach of the install again.
+INSTALL_STDIB_LEAVES = ("vco_lib.embedding_selection", "vco_lib.native_lifecycle_timing")
 
 
 def test_the_blocker_actually_blocks():
@@ -186,6 +189,25 @@ def test_the_shared_home_is_importable_on_a_fresh_clone():
         import vco_lib.embedding_selection as sel
 
         assert sel.model_id_for_active("arctic") == "snowflake-arctic-embed2:latest"
+
+
+def test_the_lifecycle_timeout_leaf_is_importable_on_a_fresh_clone():
+    """``vco_lib.native_lifecycle_timing`` is where ``install.py`` reads the
+    ``vct-hub --stop`` bound (``_stop_running_vct_hub_for_update``, before and
+    after the venv). It was a ``vco_lib.project_config`` import until that
+    reached ``requests`` and both installer gates went red; a future import
+    added to the leaf would put the same crash back."""
+    for leaf in INSTALL_STDIB_LEAVES:
+        with _FreshClonePython(POST_VENV_PACKAGES, EVICT_FOR_FRESH_IMPORT):
+            imported = __import__(leaf, fromlist=["__doc__"])
+            assert imported.__doc__, leaf
+            if leaf.endswith("native_lifecycle_timing"):
+                assert imported.HUB_STOP_CLI_TIMEOUT_S > imported.HUB_STOP_TIMEOUT_S
+
+    # And the leaf really is stdlib-only: nothing in the venv's package set is
+    # reachable from it.
+    reached = third_party_reachable_from("native_lifecycle_timing")
+    assert not {p for p in reached if p in POST_VENV_PACKAGES}, reached
 
 
 def test_the_parent_package_attribute_is_restored_too():

@@ -363,6 +363,17 @@ _TOKEN_BASENAME = "model-gateway.token"
 _PID_BASENAME = "model-gateway.pid"
 _PORT_BASENAME = "model-gateway.port"
 
+#: The daemon's recorded bind host: the effective ``resolve_host()`` it
+#: bound, written beside the port file at the same moment and, like it,
+#: never deleted. The ONE place the daemon's effective host exists: no boot
+#: registration carries ``VCT_MODEL_GATEWAY_HOST``, and a reader that assumes
+#: its own environment equals the daemon's probes an address the gateway may
+#: not serve (``localhost`` and ``::1`` are valid hosts). Read by the Rust
+#: side — ``launcher/src-tauri/vct-launcher-core/src/services/
+#: model_gateway_port.rs`` (``HOST_BASENAME``, pinned there by its parity
+#: test), the hub's gateway watchdog and the launcher's port check.
+_HOST_BASENAME = "model-gateway.host"
+
 #: Record of the port a gateway was last STARTED on. Written on every
 #: successful bind and NEVER deleted — unlike the port file, which is the
 #: running daemon's own and answers "where is it now?". This one answers
@@ -417,6 +428,12 @@ def pid_path() -> Path:
 
 def port_path() -> Path:
     return vct_root_dir() / _PORT_BASENAME
+
+
+def host_path() -> Path:
+    """The daemon's recorded bind host. Beside the port file by design:
+    same directory, one more field of the same record."""
+    return vct_root_dir() / _HOST_BASENAME
 
 
 def export_path() -> Path:
@@ -870,6 +887,7 @@ __all__ = [
     "explicit_port",
     "export_path",
     "is_loopback",
+    "host_path",
     "last_port_path",
     "log_path",
     "pid_path",

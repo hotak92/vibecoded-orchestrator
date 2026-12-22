@@ -530,8 +530,12 @@ fn ensure_hub_running_with(find: impl FnOnce() -> Option<PathBuf>) -> SpawnOutco
             );
             // Soft-fail. `--stop` is lockfile-driven (it signals the pid in
             // hub.pid regardless of which binary issues it) and blocks up to
-            // ~10s on graceful shutdown, so the lockfile is released by the
-            // time it returns and the spawn below starts fresh. A failed stop
+            // `native_lifecycle_timing::HUB_STOP_TIMEOUT` (on Unix the hub's
+            // graceful shutdown: an in-flight native local model server
+            // action, then the final child stop; on Windows a termination at
+            // once, then the wait for the process to be gone), so the
+            // lockfile is released by the time it returns
+            // and the spawn below starts fresh. A failed stop
             // just leaves the spawn to no-op on the old hub — no worse than
             // pre-v0.2.63.
             match crate::hub_status::stop() {

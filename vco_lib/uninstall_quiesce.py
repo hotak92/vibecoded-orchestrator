@@ -104,6 +104,21 @@ def _default_runner(cmd: Sequence[str], timeout: int = 15) -> Optional[int]:
     return run_quiet(cmd, timeout=timeout)
 
 
+def _hub_stop_cli_timeout_s() -> int:
+    """Subprocess bound for one ``vct-hub --stop``.
+
+    The hub's ``--stop`` waits up to ``HUB_STOP_TIMEOUT`` before it answers
+    (on Unix an in-flight native local model server action may still hold
+    its supervisor, then the final child stop; on Windows it terminates the
+    hub at once), so the caller must wait at least that long: a literal cut
+    it at 30 s, reported a WARN and fell to the idle wait while the hub was
+    still legitimately stopping.
+    """
+    from vco_lib import project_config
+
+    return project_config.HUB_STOP_CLI_TIMEOUT_S
+
+
 def stop_hub(
     binaries: Iterable[Optional[Path]],
     *,
@@ -123,7 +138,9 @@ def stop_hub(
         return ["WARN: vct-hub is running but no vct-hub binary was found to stop it — "
                 "run `vct-hub --stop` (or end the vct-hub process), then re-run the uninstall"]
     hub = hubs[0]
-    rc = (runner or _default_runner)([str(hub), "--stop"], timeout=30)
+    rc = (runner or _default_runner)(
+        [str(hub), "--stop"], timeout=_hub_stop_cli_timeout_s()
+    )
     if rc != 0:
         why = "could not be spawned / timed out" if rc is None else f"exited {rc}"
         return [f"WARN: `{hub} --stop` {why}"]

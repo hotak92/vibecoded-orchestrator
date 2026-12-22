@@ -215,6 +215,42 @@ jobs:
             --manifest-path launcher/tools/vct-cli/Cargo.toml \
             -- --test-threads=1
 
+  # The native local model server's port / `/health` decision and the model
+  # gateway watchdog follow a per-OS rule table: what a successful bind proves
+  # differs between Linux, Windows (a wildcard bind coexists with a loopback
+  # socket; a closed loopback port is refused only after ~2 s) and macOS/BSD
+  # (`SO_REUSEADDR` relaxes wildcard-versus-specific; a timeout is occupied).
+  # The `rust` job above runs on Ubuntu only, so its green says nothing about
+  # the Windows and macOS columns of that table. This job runs ONLY the test
+  # filters that encode it — not the full suite — on both OSes, so a
+  # real-socket expectation that is wrong there fails the PR that wrote it.
+  rust-probes:
+    name: Rust probes (windows, macos)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # The same crate cache the `rust` job uses, keyed per OS.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      # `--locked`: the lockfile is not updated on a runner. The state dir is
+      # a runner temp dir so no test reads or writes the runner's own `~/.vct`.
+      # Single-threaded like the keychain-safe wrapper (the launcher's
+      # keychain-touching tests crashed gnome-keyring under parallel runs).
+      - name: cargo test (the affected filters only, not the full suite)
+        # The workspace root manifest lives in launcher/src-tauri, like the `rust` job's cwd.
+        working-directory: launcher/src-tauri
+        env:
+          VCT_STATE_DIR: ${{ runner.temp }}/vct-state
+        run: |
+          cargo test --locked --lib -p vct-launcher-core -- child_supervision native_lifecycle_timing model_gateway_port --test-threads=1
+          cargo test --locked --lib -p vct-hub -- gateway_watchdog local_models_native --test-threads=1
+
   # PR-4 (2026-05-06): regression guard for the audit class
   # "developer machine paths leak into shipped launcher binary".
   # Builds the launcher in release mode (no bundle, just the

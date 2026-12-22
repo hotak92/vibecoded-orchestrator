@@ -2158,6 +2158,8 @@ GATEWAY_STATE_FILES = (
     "model-gateway.token",
     GATEWAY_PID_BASENAME,
     GATEWAY_PORT_BASENAME,
+    # The daemon's recorded bind host (``model_router.config._HOST_BASENAME``).
+    "model-gateway.host",
     "logs/model-gateway.log",
     "model-gateway/chat_model_context.json",
     # Written ONLY when something already occupied the export path before

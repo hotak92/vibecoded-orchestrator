@@ -51,8 +51,12 @@
 //! Only the child THIS hub holds or re-adopted — its pid checked against the
 //! pid file record and its exact process start token — is ever signalled;
 //! nothing is killed by name or by port. The hub's graceful shutdown
-//! shutdown ([`shutdown`], called from `main.rs` after SIGTERM — which is what
-//! `vct-hub --stop` and uninstall's quiesce step send) stops it too.
+//! ([`shutdown`], called from `main.rs` after SIGTERM — which is what
+//! `vct-hub --stop` and uninstall's quiesce step send on Unix) stops it too.
+//! On Windows `vct-hub --stop` is `TerminateProcess` instead and runs none of
+//! this: an in-flight action is interrupted, and the child is left to the
+//! orphan design above ([`proven_dead_hub_orphan`]; `lifecycle::stop` says
+//! exactly what becomes of it).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -160,6 +164,10 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
     pub port: u16,
+    /// The descriptor's `--host`: the address the server binds (loopback on
+    /// Linux, the wildcard address on Windows and macOS), and the address
+    /// the port probe asks about before a spawn.
+    pub host: String,
 }
 
 /// Read and check `paths.launch`. `Err` carries the refusal, worded for the
@@ -203,6 +211,9 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
     for flag in ["--host", "--port"] {
         one_arg_value(&d.argv, flag, "the descriptor argv").map_err(|why| malformed(&why))?;
     }
+    let host = one_arg_value(&d.argv, "--host", "the descriptor argv")
+        .map_err(|why| malformed(&why))?
+        .to_string();
     let root = dunce::canonicalize(&paths.runtime_root).map_err(|e| {
         format!(
             "the native runtime root {} is not there ({e}); refusing {}",
@@ -275,6 +286,7 @@ pub fn load_launch(paths: &NativePaths) -> Result<Launch, String> {
         env: d.env,
         cwd,
         port: d.port,
+        host,
     })
 }
 
@@ -424,6 +436,26 @@ fn lexical_runtime_member(path: &Path, canonical_root: &Path) -> bool {
         && path.starts_with(canonical_root)
 }
 
+/// Is the exe a dead hub recorded one that lives inside VCO's runtime
+/// root? The record is compared with the root in the SAME resolved form:
+/// the root arrives canonicalised, so the record's PARENT directory is
+/// canonicalised too — never the leaf, which keeps an executable that is a
+/// symlink inside the root a member. Compared lexically against the raw
+/// record (as before v0.2.112), any root reached through a symlink
+/// (`/var` on macOS, a home or state dir that is a link) never matched:
+/// a previous runtime's orphan read as a stranger's server, the port
+/// stayed "taken" and no server was started after a runtime change.
+fn recorded_exe_inside_runtime_root(recorded: &Path, canonical_root: &Path) -> bool {
+    let resolved = recorded
+        .parent()
+        .and_then(|parent| dunce::canonicalize(parent).ok())
+        .and_then(|parent| recorded.file_name().map(|name| parent.join(name)));
+    match resolved {
+        Some(path) => lexical_runtime_member(&path, canonical_root),
+        None => lexical_runtime_member(recorded, canonical_root),
+    }
+}
+
 /// Prove a dead hub's server before adopting it. The LIVE argv must carry the
 /// same single --api-key-file/--host/--port as the validated descriptor; a
 /// wrong key is never adopted. If the token-proven process instead runs an
@@ -487,7 +519,7 @@ fn proven_dead_hub_orphan(paths: &NativePaths, launch: &Launch) -> Result<Orphan
     }
     let root = dunce::canonicalize(&paths.runtime_root)
         .map_err(|e| format!("the runtime root cannot be resolved: {e}"))?;
-    if lexical_runtime_member(&recorded_path, &root) {
+    if recorded_exe_inside_runtime_root(&recorded_path, &root) {
         return Ok(OrphanProof::Replace(held));
     }
     Err("the live/recorded executable differs and the record is not confined to the VCO runtime root".into())
@@ -540,6 +572,11 @@ pub trait NativeHost {
     /// Set or clear the shared deliberate-stop marker for a user action.
     fn set_paused(&mut self, paused: bool) -> Result<(), String>;
     fn paths(&mut self) -> Result<NativePaths, String>;
+    /// Write the router preset (`models.ini`) the descriptor's
+    /// `--models-preset` names, from the current model registry. Called before
+    /// EVERY spawn (first start and respawn): the models the server serves
+    /// change as they are provisioned, and a start without the file fails.
+    fn write_preset(&mut self) -> Result<(), String>;
     fn log_path(&self) -> PathBuf;
     /// Write the [`DEFERRAL_ID`] row.
     fn emit_unsupervised(&mut self, detected: &str) -> Result<(), String>;
@@ -830,7 +867,14 @@ impl NativeSupervisor {
                 return Tick::Refused(why);
             }
         }
-        let port_occupied = cs::port_occupied(launch.port, PROBE_TIMEOUT);
+        // Asked about the address THIS server binds (`launch.host`): on
+        // Windows and macOS that is the wildcard address. A listener on
+        // another interface alone leaves the port FREE on both (it coexists
+        // with the wildcard server there); on Linux the wildcard bind
+        // collides with it, and on Windows a LOOPBACK socket makes the
+        // loopback bind the verdict also asks fail. `BindAuthority` has the
+        // rule table.
+        let port_occupied = cs::port_occupied(launch.port, &launch.host, PROBE_TIMEOUT);
         if self.replace_gave_up {
             if port_occupied {
                 return Tick::GaveUp;
@@ -892,6 +936,16 @@ impl NativeSupervisor {
                     return Tick::PortTaken(launch.port);
                 }
             }
+        }
+        if let Err(e) = host.write_preset() {
+            self.note(&format!(
+                "not started: models.ini could not be written: {e}"
+            ));
+            self.report_unsupervised(
+                host,
+                format!("The native server's models.ini could not be written: {e}"),
+            );
+            return Tick::Refused(e);
         }
         let log = host.log_path();
         match spawn_launch(&launch, &log) {
@@ -1017,11 +1071,13 @@ impl NativeSupervisor {
                     launch.port, port
                 ));
             }
-            if cs::port_occupied(port, PROBE_TIMEOUT) {
+            if cs::port_occupied(port, &launch.host, PROBE_TIMEOUT) {
                 return Err(format!(
                     "port {port} answers for a process this hub does not hold; adopting nothing"
                 ));
             }
+            host.write_preset()
+                .map_err(|e| format!("models.ini could not be written: {e}"))?;
             let child = spawn_launch(&launch, &log)?;
             started = Some((launch, paths));
             Ok(child)
@@ -1243,6 +1299,10 @@ pub struct HubHost {
     db: LauncherDbHandle,
     paths: Option<NativePaths>,
     paths_failed: Option<(Instant, String)>,
+    /// Tests: an explicit clone and interpreter for the preset write, so the
+    /// real delegate runs against a fixture instead of the running binary's.
+    #[cfg(test)]
+    preset_cli: Option<vct_launcher_core::services::local_models_key::LaunchCli>,
 }
 
 impl HubHost {
@@ -1251,6 +1311,22 @@ impl HubHost {
             db,
             paths: None,
             paths_failed: None,
+            #[cfg(test)]
+            preset_cli: None,
+        }
+    }
+
+    /// Tests: a host whose preset write runs `cli`.
+    #[cfg(test)]
+    pub(crate) fn with_preset_cli(
+        db: LauncherDbHandle,
+        cli: vct_launcher_core::services::local_models_key::LaunchCli,
+    ) -> Self {
+        HubHost {
+            db,
+            paths: None,
+            paths_failed: None,
+            preset_cli: Some(cli),
         }
     }
 }
@@ -1321,6 +1397,14 @@ impl NativeHost for HubHost {
                 Err(e)
             }
         }
+    }
+
+    fn write_preset(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(cli) = &self.preset_cli {
+            return cli.write_native_preset();
+        }
+        vct_launcher_core::services::local_models_key::write_native_preset()
     }
 
     fn log_path(&self) -> PathBuf {

@@ -98,6 +98,11 @@ import requests.adapters
 
 from vco_lib.hub_ensure import DEFAULT_HUB_PORT as _HUB_DEFAULT_PORT
 from vco_lib.hub_ensure import resolve_hub_port
+from vco_lib.native_lifecycle_timing import (
+    HUB_STOP_CLI_TIMEOUT_S,
+    HUB_STOP_TIMEOUT_S,
+    NATIVE_ACTION_CLIENT_TIMEOUT_S,
+)
 from vco_lib.paths import vct_root_dir
 
 
@@ -134,10 +139,10 @@ HUB_DISCOVERY_TTL_SECONDS: float = 5.0
 #: while still failing fast when the launcher isn't running.
 _CONNECT_TIMEOUT_SECONDS: float = 2.0
 _READ_TIMEOUT_SECONDS: float = 5.0
-#: Python mirror of Rust `native_lifecycle_timing::ACTION_CLIENT_TIMEOUT`
-#: (40_500 ms, locked by its own computed timing test). Used only for native
-#: service actions whose legitimate stop/restart sequence exceeds 5 s.
-NATIVE_ACTION_CLIENT_TIMEOUT_S: float = 40.5
+# The native local model server's lifecycle timeouts (`NATIVE_ACTION_CLIENT_TIMEOUT_S`,
+# `HUB_STOP_TIMEOUT_S`, `HUB_STOP_CLI_TIMEOUT_S`) live in the stdlib-only leaf
+# `vco_lib.native_lifecycle_timing` — `install.py` imports that leaf in-process —
+# and are re-exported here unchanged for the readers that already use this module.
 
 #: v0.2.102 (W6-AB): READ timeout for a SECRET read (``/env`` and the
 #: ``by-path`` lookup that precedes it). The hub answers a secret read from
@@ -1960,9 +1965,12 @@ __all__ = [
     "FieldNotFound",
     "Forbidden",
     "HUB_DISCOVERY_TTL_SECONDS",
+    "HUB_STOP_CLI_TIMEOUT_S",
+    "HUB_STOP_TIMEOUT_S",
     "HubNotResponding",
     "HubNotRunning",
     "HubUnreachable",
+    "NATIVE_ACTION_CLIENT_TIMEOUT_S",
     "ProjectConfig",
     "SECRET_READ_TIMEOUT_SECONDS",
     "ProjectNotFound",

@@ -547,6 +547,7 @@ class ConfigResolutionTests(_TmpCase):
         of them together."""
         for path in (
             config.token_path(), config.pid_path(), config.port_path(),
+            config.host_path(),
             config.export_path(), config.log_path(),
         ):
             with self.subTest(path=str(path)):

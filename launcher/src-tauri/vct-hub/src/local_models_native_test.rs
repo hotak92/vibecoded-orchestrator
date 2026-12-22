@@ -5,8 +5,9 @@
 //! binary behind a copied interpreter inside the scratch runtime root, so the
 //! descriptor path is also the LIVE executable identity. Every process
 //! signalled here was spawned by the test or by the supervisor under test; no
-//! environment variable is mutated (the host is a fake), so no env lock is
-//! taken.
+//! environment variable is mutated (the host is a fake; the one test that runs
+//! the production preset delegate points it at a fixture by path), so no env
+//! lock is taken.
 
 use super::*;
 use std::io::{Read, Write};
@@ -21,9 +22,29 @@ struct FakeHost {
     log: PathBuf,
     emits: Vec<String>,
     resolves: usize,
+    /// How many times the supervisor asked for `models.ini` before a spawn.
+    preset_writes: usize,
+    /// How many times the supervisor asked for the launch paths.
+    paths_resolutions: usize,
+    /// When set, `write_preset` fails with this text.
+    preset_error: Option<String>,
+    /// When set, `write_preset` is the PRODUCTION delegate (`HubHost`'s),
+    /// writing through `cli` instead of only counting the calls.
+    production_preset: Option<HubHost>,
 }
 
 impl NativeHost for FakeHost {
+    fn write_preset(&mut self) -> Result<(), String> {
+        if let Some(e) = &self.preset_error {
+            return Err(e.clone());
+        }
+        if let Some(hub) = &mut self.production_preset {
+            self.preset_writes += 1;
+            return hub.write_preset();
+        }
+        self.preset_writes += 1;
+        Ok(())
+    }
     fn row(&self) -> Option<ServiceEndpointRow> {
         self.row.clone()
     }
@@ -38,6 +59,7 @@ impl NativeHost for FakeHost {
         Ok(())
     }
     fn paths(&mut self) -> Result<NativePaths, String> {
+        self.paths_resolutions += 1;
         Ok(self.paths.clone())
     }
     fn log_path(&self) -> PathBuf {
@@ -159,6 +181,10 @@ fn fixture() -> Option<Fixture> {
             log: root.join("logs").join(LOG_BASENAME),
             emits: Vec::new(),
             resolves: 0,
+            preset_writes: 0,
+            paths_resolutions: 0,
+            preset_error: None,
+            production_preset: None,
         },
         _dir: dir,
         root,
@@ -748,7 +774,15 @@ fn orphan_server_with_group(
     });
     std::fs::create_dir_all(f.host.paths.pid_file.parent().unwrap()).unwrap();
     std::fs::write(&f.host.paths.pid_file, body.to_string()).unwrap();
-    drop(child);
+    // A real orphan's parent is the dead hub, so init/launchd reaps it the
+    // moment it is stopped. Here the parent is THIS test process: dropping the
+    // handle would leave a stopped orphan as an unreaped zombie, which macOS
+    // does not report as gone, so a confirmed stop could never be shown there.
+    // Reap it the way the OS reaps a real orphan.
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
     PidCleanup { pid, token }
 }
 
@@ -797,8 +831,63 @@ fn a_previous_runtime_orphan_is_stopped_and_replaced_by_the_current_descriptor()
     drop(orphan);
 }
 
+/// A runtime root reached through a symlink (`/var` on macOS, a linked home
+/// or state dir): the record is spelled through the link, the root arrives
+/// canonicalised. The raw comparison never matched, so a previous runtime's
+/// orphan read as a stranger's server and the port stayed taken.
 #[cfg(unix)]
 #[test]
+fn a_recorded_exe_is_judged_against_the_root_in_the_same_resolved_form() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir_all(real.join("runtime").join("cpu")).unwrap();
+    let server = real.join("runtime").join("cpu").join("llama-server");
+    std::fs::write(&server, "x").unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::write(&outside, "x").unwrap();
+    symlink(&real, tmp.path().join("link")).unwrap();
+    let root = dunce::canonicalize(real.join("runtime")).unwrap();
+    let through_the_link = tmp
+        .path()
+        .join("link")
+        .join("runtime")
+        .join("cpu")
+        .join("llama-server");
+    assert!(
+        !lexical_runtime_member(&through_the_link, &root),
+        "the raw comparison this test replaces did not match"
+    );
+    assert!(recorded_exe_inside_runtime_root(&through_the_link, &root));
+
+    // The leaf is never resolved: an executable that is a symlink INSIDE the
+    // root stays a member (the stale-MCP rule: canonicalise the parent only).
+    let linked_leaf = real.join("runtime").join("cpu").join("linked-server");
+    symlink(&outside, &linked_leaf).unwrap();
+    assert!(recorded_exe_inside_runtime_root(&linked_leaf, &root));
+
+    assert!(!recorded_exe_inside_runtime_root(&outside, &root));
+    assert!(!recorded_exe_inside_runtime_root(
+        std::path::Path::new("runtime/cpu/llama-server"),
+        &root
+    ));
+    assert!(!recorded_exe_inside_runtime_root(
+        &real
+            .join("runtime")
+            .join("cpu")
+            .join("..")
+            .join("other")
+            .join("x"),
+        &root
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux only"
+)]
 fn a_hub_pid_reused_by_an_unrelated_process_does_not_block_re_adoption() {
     let Some(mut f) = fixture() else { return };
     let mut reused = Owned(Command::new("sleep").arg("30").spawn().unwrap());
@@ -914,6 +1003,10 @@ fn an_unconfirmed_replace_stop_is_reported_and_never_retried_in_a_loop() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "macOS framework Python re-executes itself into Python.app, so the live executable is never the fixture's llama-server path and identity-proven adoption cannot be shown with this fixture; covered on Linux only"
+)]
 fn a_dead_hubs_identity_proven_orphan_is_readopted_then_pause_stops_it() {
     let Some(mut f) = fixture() else { return };
     let mut first_hub = NativeSupervisor::with_backoff(Duration::from_millis(200));
@@ -1091,6 +1184,184 @@ fn a_child_crashing_before_an_alive_tick_has_its_log_bounded() {
     );
     assert_eq!(s.tick(&mut f.host), Tick::NotDue);
     assert!(std::fs::metadata(&f.host.log).unwrap().len() <= LOG_CAP_BYTES);
+}
+
+#[cfg(unix)]
+#[test]
+fn every_spawn_writes_the_preset_first() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert_eq!(
+        f.host.preset_writes, 1,
+        "models.ini is written before the first start"
+    );
+    assert!(wait_until(10, || healthy(f.port)));
+    crash(&s, f.port);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(matches!(s.tick(&mut f.host), Tick::Respawned(_)));
+    assert_eq!(f.host.preset_writes, 2, "and again before the respawn");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_start_resolves_the_paths_once() {
+    // `native_lifecycle_timing::PATHS_RUNS_PER_RESTART` counts one
+    // `launch paths` run for the explicit start: a user Restart asks its
+    // host for the paths exactly once, and a Start over a running server
+    // (already serving) does not resolve at all.
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert_eq!(f.host.paths_resolutions, 1, "the first start resolves once");
+    assert!(wait_until(10, || healthy(f.port)));
+    assert!(s.user_action(&mut f.host, "restart").unwrap().running);
+    assert_eq!(f.host.paths_resolutions, 2, "the restart resolves once");
+    assert!(s.user_action(&mut f.host, "start").unwrap().running);
+    assert_eq!(
+        f.host.paths_resolutions, 2,
+        "a running server is not re-resolved"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launch_carries_the_host_the_server_binds() {
+    // The port probe asks about THIS address: loopback on Linux, the
+    // wildcard address on Windows and macOS (`native_host` in the Python
+    // descriptor writer).
+    let Some(f) = fixture() else { return };
+    assert_eq!(load_launch(&f.host.paths).unwrap().host, "127.0.0.1");
+
+    let key_file = f.root.join("local-models.key");
+    write_raw_launch(
+        &f,
+        &serde_json::json!({
+            "exe": f.exe.to_string_lossy(),
+            "argv": [fake_server_script().to_string_lossy(),
+                     "--host", "0.0.0.0", "--port", f.port.to_string(),
+                     "--api-key-file", key_file.to_string_lossy()],
+            "env": {},
+            "cwd": "",
+            "port": f.port,
+        })
+        .to_string(),
+    );
+    assert_eq!(load_launch(&f.host.paths).unwrap().host, "0.0.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_production_preset_write_puts_models_ini_on_disk_before_every_spawn() {
+    use vct_launcher_core::db::Db;
+    use vct_launcher_core::services::local_models_key::LaunchCli;
+
+    let Some(mut f) = fixture() else { return };
+    // The production delegate (`HubHost::write_preset`), pointed at a
+    // stand-in for `python -m vco_lib.local_model_server.launch` that writes
+    // the real file under the fixture's clone.
+    let cli = install_fake_preset_cli(&f.root);
+    let db = Db::open_in_memory().expect("in-memory db");
+    f.host.production_preset = Some(HubHost::with_preset_cli(
+        LauncherDbHandle(Arc::new(db)),
+        LaunchCli::new(&f.root, &cli),
+    ));
+    let preset = f.root.join("local-models").join("models.ini");
+    assert!(!preset.exists());
+    let body = || std::fs::read_to_string(&preset).unwrap().trim().to_string();
+
+    let mut s = sup();
+    assert!(matches!(s.tick(&mut f.host), Tick::Started(_)));
+    assert_eq!(f.host.preset_writes, 1);
+    assert_eq!(
+        body(),
+        "models.ini write #1",
+        "the file the descriptor's --models-preset names is on disk"
+    );
+    assert!(wait_until(10, || healthy(f.port)));
+
+    crash(&s, f.port);
+    std::thread::sleep(Duration::from_millis(300));
+    // The probe file the first server wrote at startup: gone, so a preset
+    // written AFTER the respawn would be caught by the stand-in.
+    std::fs::remove_file(f.root.join("env-probe")).unwrap();
+    assert!(matches!(s.tick(&mut f.host), Tick::Respawned(_)));
+    assert_eq!(f.host.preset_writes, 2);
+    assert_eq!(
+        body(),
+        "models.ini write #2",
+        "rewritten before the respawn"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("preset-cli-calls")).unwrap(),
+        // One call per spawn, each with the argv the Python CLI takes.
+        "-m vco_lib.local_model_server.launch preset --json\n\
+         -m vco_lib.local_model_server.launch preset --json\n"
+    );
+}
+
+/// A stand-in for `python -m vco_lib.local_model_server.launch`, written as
+/// an executable script under `root` (the clone the bridge runs it in). For
+/// `preset --json` it writes `models.ini` the way the real CLI does, and it
+/// REFUSES when a server of this fixture was already spawned (the fake
+/// server's `FAKE_LLAMA_ENV_PROBE` file exists): a preset written after its
+/// spawn fails the start instead of passing the test.
+#[cfg(unix)]
+fn install_fake_preset_cli(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("fake-launch-cli");
+    std::fs::write(
+        &path,
+        "#!/bin/sh
+\
+         printf '%s\n' \"$*\" >> preset-cli-calls
+\
+         if [ \"$*\" != '-m vco_lib.local_model_server.launch preset --json' ]; then
+\
+             printf '{\"ok\":false,\"error\":\"unexpected argv: %s\"}\n' \"$*\"
+\
+             exit 2
+\
+         fi
+\
+         if [ -e env-probe ]; then
+\
+             printf '{\"ok\":false,\"error\":\"the server was spawned before its preset was written\"}\n'
+\
+             exit 1
+\
+         fi
+\
+         mkdir -p local-models
+\
+         echo \"models.ini write #$(wc -l < preset-cli-calls | tr -d ' ')\" > local-models/models.ini
+\
+         printf '{\"ok\":true,\"preset\":\"%s/local-models/models.ini\"}\n' \"$PWD\"
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preset_that_cannot_be_written_starts_nothing() {
+    let Some(mut f) = fixture() else { return };
+    f.host.preset_error = Some("disk full".to_string());
+    let mut s = sup();
+    match s.tick(&mut f.host) {
+        Tick::Refused(why) => assert!(why.contains("disk full"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(s.held_pid().is_none());
+    assert!(refused(f.port), "no server without its preset");
+    assert_eq!(f.host.emits.len(), 1, "the refusal is reported");
+    assert!(
+        f.host.emits[0].contains("models.ini"),
+        "{}",
+        f.host.emits[0]
+    );
 }
 
 #[cfg(unix)]
@@ -1280,9 +1551,20 @@ fn the_paths_reply_is_parsed_strictly() {
 #[test]
 fn the_python_paths_command_answers_the_shape_parsed_here() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let Some(python) =
-        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().or_else(python3)
-    else {
+    // The interpreter the production bridge itself spawns
+    // (`local_models_key::LaunchCli`: `resolve_python_for_vco_lib`, the venv's
+    // `Scripts\\python.exe` on Windows). NEVER a bare `python3` from PATH as
+    // a fallback: on a fresh Windows 11 that is the Microsoft Store alias
+    // stub, which prints its own message and fails the test.
+    let Some(python) = vct_launcher_core::python_resolve::resolve_python_for_vco_lib() else {
+        // [vct-print-contract] this test's own output, read by the person who
+        // runs `cargo test -- --nocapture`: the skip must say so there is no
+        // interpreter to ask, never pass as if the shape had been checked.
+        println!(
+            "SKIP: the_python_paths_command_answers_the_shape_parsed_here — no VCO interpreter \
+             resolves in this environment (no VCT_VENV, no install root venv); \
+             nothing was spawned."
+        );
         return;
     };
     let state = tempfile::tempdir().unwrap();
