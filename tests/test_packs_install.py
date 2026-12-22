@@ -136,7 +136,7 @@ class _PackCase(unittest.TestCase):
     def _spawn(self, argv: list[str]) -> subprocess.CompletedProcess:
         env = child_env()
         env["WEAVIATE_URL"] = "http://127.0.0.1:9"
-        env["OLLAMA_URL"] = "http://127.0.0.1:9"
+        env["LOCAL_MODELS_URL"] = "http://127.0.0.1:9"
         env["VCT_DISABLE_HUB_RESOLVER"] = "1"
         return subprocess.run(argv, capture_output=True, text=True, env=env,
                               timeout=300, cwd=str(self.orch))

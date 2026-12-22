@@ -460,7 +460,7 @@ def test_kg_leg_survives_a_thread_hostile_producer_import(tmp_path: Path) -> Non
         "HOME": str(tmp_path / "home"),
         "KG_COLLECTION": "ThreadChkKG",
         "WEAVIATE_URL": "http://127.0.0.1:9",   # unroutable sentinel
-        "OLLAMA_URL": "http://127.0.0.1:9",
+        "LOCAL_MODELS_URL": "http://127.0.0.1:9",
         "RL_HUB_POST_DISABLED": "1",
     })
     r = subprocess.run(

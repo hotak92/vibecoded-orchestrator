@@ -650,7 +650,7 @@ if not _ALLOW_REAL_STATE:
 # Two more resolvers a shipped reader consults were the only localhost-default
 # backends without a pin:
 #
-#   * `LOCAL_MODELS_URL` / `OLLAMA_URL` — `vco_lib/embedding_service.py` (and the KG-summary
+#   * `LOCAL_MODELS_URL` — `vco_lib/embedding_service.py` (and the KG-summary
 #     fallbacks) default to `http://localhost:11435`, the live Ollama
 #     container. Pinned to the unroutable sentinel like the other two
 #     backends (W-WEAVIATE / W-CODE-EMBED).

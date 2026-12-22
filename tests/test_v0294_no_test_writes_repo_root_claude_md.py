@@ -336,7 +336,7 @@ def test_real_post_edit_hook_reconciles_its_own_project_not_the_checkout(tmp_pat
         # Dead ports: no embedding backend is reachable, so for_project()
         # takes its FAILURE path — which reconciles the ledger just as the
         # success path does, without depending on a live Ollama in CI.
-        "OLLAMA_URL": "http://127.0.0.1:9",
+        "LOCAL_MODELS_URL": "http://127.0.0.1:9",
         "CODE_EMBED_SERVICE_URL": "http://127.0.0.1:9",
         "WEAVIATE_URL": "http://127.0.0.1:9",
         # v0.2.106: py-compile-check covers an Edit of a .py file, so the row
@@ -347,7 +347,7 @@ def test_real_post_edit_hook_reconciles_its_own_project_not_the_checkout(tmp_pat
 
     # v0.2.111 NETX: the fixture state dir is a healthy install's — it holds
     # the local model server's API key (install creates it), and its dead
-    # loopback endpoint is the recorded own origin. Shell OLLAMA_URL alone
+    # loopback endpoint is the recorded own origin. Shell LOCAL_MODELS_URL alone
     # must not authorize a key; the managed row preserves this test's
     # original connection-refused path rather than testing authorization.
     from tests.common.launcher_db_fixture import create_empty_launcher_db
