@@ -302,11 +302,11 @@ impl<'a> StartReporter<'a> {
                 START_LIVE_INTERVAL,
             )),
         };
-        reporter.emit("starting", reporter.line1.clone());
+        reporter.phase("starting", reporter.line1.clone());
         reporter
     }
 
-    fn emit(&self, phase: &str, message: String) {
+    fn phase(&self, phase: &str, message: String) {
         let _ = self.app.emit(
             EVT_LIFECYCLE_PROGRESS,
             LifecycleProgress {
@@ -334,14 +334,14 @@ impl<'a> StartReporter<'a> {
             SERVICES_START_ACTIVITY_ID,
             vct_launcher_core::activity::Progress::step(&self.line1).detail(&text),
         );
-        self.emit("output", text);
+        self.phase("output", text);
     }
 
     fn finish(&self, result: &Result<(), String>) {
         vct_launcher_core::activity::finish(SERVICES_START_ACTIVITY_ID, result);
         match result {
-            Ok(()) => self.emit("started", "Services up.".into()),
-            Err(e) => self.emit("start_failed", e.clone()),
+            Ok(()) => self.phase("started", "Services up.".into()),
+            Err(e) => self.phase("start_failed", e.clone()),
         }
     }
 }
