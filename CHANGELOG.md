@@ -165,6 +165,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before they reclaim a stopped hub's lockfile, before they treat a server as stopped, and when they sweep dead
   processes; each of them now sees such a process as gone. A process that exits with code 259 is still read as
   running while a handle to it is open.
+- A newly added project no longer gets a `schema_migration_failed_6_to_7` or `schema_migration_probe_unreachable`
+  entry: the schema-migration check now runs before the code-graph build and the KG sync are started, so it reads the
+  project's classes as absent (registered at the current schema) instead of probing them while they are being created.
+  The check still runs on every bundle update.
+- A project whose code-graph binding is healthy no longer keeps an old `codegraph_rename_split_pending` entry ("Stale
+  project-root .env …") for ever: the launcher settles it at start when the project-root `.env` carries no
+  `KG_COLLECTION` line or the project's own collection. A `.env` that still names another collection keeps the entry,
+  and so do code-graph classes that still exist under the old name.
+- A project whose knowledge graph and code graph were built from scratch no longer keeps
+  `chunker_preset_overhaul_pending`, which a chunker sentinel or bundle manifest carried over from another machine
+  had armed: a completed first full code-graph walk now records the code-graph half of that re-sync. "First" means it
+  created every code-graph class of the project: a walk that only adds a missing class, one limited to some files or
+  languages, or one that does not finish, records nothing.
+- An agent or skill the project itself owns is no longer labelled `bundled` in the launcher's Agents and Skills tabs
+  and no longer draws "bundled skill … has no `model:` … re-propagate the bundle". Only a file the bundle shipped
+  (listed in `.vco-manifest.json`) is `bundled` and warned about; the project's own files are labelled `project`,
+  and their row still disappears once the file is deleted.
 
 ### Changed
 - For developers: `cargo test` in `launcher/src-tauri` no longer touches the real `~/.vct`. Cargo now starts every

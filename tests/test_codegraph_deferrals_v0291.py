@@ -158,8 +158,19 @@ class AnalyzerWiringTests(unittest.TestCase):
         self.assertIn(
             '_deferral_op("record_successful_walk", deferral_root, '
             'args.force_recreate, bool(_stamped), '
-            'None if args.as_extra_path else repo_path)',
+            'None if args.as_extra_path else repo_path, '
+            'classes_created=getattr(analyzer, "collections_created", ()), '
+            'scoped=bool(args.only_file or args.only_files_from or args.language '
+            'or args.incremental or args.since_commit))',
             body,
+        )
+
+    def test_the_analyzer_keeps_the_classes_it_created_for_that_call(self) -> None:
+        """v0.2.112: the first-full-walk fact is the list `create_collections`
+        fills — kept on the analyzer, so the success path reads what THIS run
+        created rather than guessing from flags."""
+        self.assertIn(
+            "self.collections_created = collections_created = []", self.src,
         )
 
     def test_both_skip_paths_still_exit_zero_and_re_emit(self) -> None:
@@ -253,6 +264,143 @@ class LedgerRootSeamTests(unittest.TestCase):
             with self.subTest(site=site):
                 self.assertIn(site, src)
         self.assertNotIn("_deferral_op(\"emit_no_backend\", install_root", src)
+
+
+class FirstFullWalkTests(unittest.TestCase):
+    """v0.2.112 — a COMPLETED first full walk records the chunker re-sync's
+    code-graph half.
+
+    The fresh-install report: a project folder copied from another machine
+    carries its old chunker sentinel, so the gate arms
+    ``chunker_preset_overhaul_pending``; the KG built from scratch and the
+    first code-graph walk are all done under the CURRENT chunker, yet the
+    entry stayed because only a FORCED walk recorded the code-graph half.
+    """
+
+    REV = "v0.2.106.1"
+    CARRIED = "v0.2.92.1"
+
+    def setUp(self) -> None:
+        from vco_lib import chunker_revision
+
+        self.cr = chunker_revision
+        self._tmp = TemporaryDirectory()
+        self.folder = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _pin(self):
+        """The live revision is pinned so the test never depends on the
+        checkout's current value."""
+        return mock.patch.object(self.cr, "current_revision", return_value=self.REV)
+
+    def _armed(self) -> None:
+        """The carried sentinel names an older revision → the gate emits."""
+        with self._pin():
+            self.cr.write_last_revision(self.folder, self.CARRIED)
+        self.assertEqual(self.cr.gate(self.folder), "resync-emitted")
+        # A completed `kg-sync --all`: the KG half is recorded.
+        with self._pin():
+            self.assertTrue(self.cr.record_resync_half(self.folder, "kg"))
+
+    def _owed(self):
+        from vco_lib import deferral_probes as dp
+
+        return dp.chunker_resync_still_owed(dp.ProbeContext(folder=self.folder))
+
+    def _cids(self) -> list[str]:
+        return _cids(self.folder)
+
+    #: Every class of the graph, as `create_collections` names them.
+    ALL = [f"Demo_App_{base}" for base in (
+        "CodeModule", "CodeClass", "CodeFunction", "CodeAPI", "CodeInteraction")]
+
+    def test_the_rule_needs_born_classes_and_the_whole_repo(self) -> None:
+        self.assertTrue(cd.first_full_walk_certifies(
+            classes_created=self.ALL, scoped=False,
+        ))
+        # PARTIAL: a scoped walk over born-empty classes indexed part of the repo.
+        self.assertFalse(cd.first_full_walk_certifies(
+            classes_created=self.ALL, scoped=True,
+        ))
+        # NOT the first walk: the classes already held rows.
+        self.assertFalse(cd.first_full_walk_certifies(
+            classes_created=[], scoped=False,
+        ))
+
+    def test_a_walk_that_only_added_missing_classes_leaves_the_entry(self) -> None:
+        """LEAVE-ALONE: one or four created classes = the others already held
+        rows, which a plain walk hash-skips — the re-chunk is still owed."""
+        self._armed()
+        with self._pin():
+            for created in ([c] for c in self.ALL):
+                with self.subTest(created=created):
+                    cd.record_successful_walk(
+                        self.folder, walked_root=self.folder, classes_created=created,
+                    )
+                    self.assertIs(self._owed(), True)
+            for missing in self.ALL:
+                with self.subTest(already_present=missing):
+                    cd.record_successful_walk(
+                        self.folder, walked_root=self.folder,
+                        classes_created=[c for c in self.ALL if c != missing],
+                    )
+                    self.assertIs(self._owed(), True)
+            self.assertFalse(self.cr.heal_stuck_resync(self.folder))
+            self.assertEqual(self._cids(), [self.cr.RESYNC_CID])
+
+    def test_a_completed_first_full_walk_retires_the_entry(self) -> None:
+        self._armed()
+        with self._pin():
+            self.assertIs(self._owed(), True)
+            self.assertEqual(self._cids(), [self.cr.RESYNC_CID])
+
+            cd.record_successful_walk(
+                self.folder, walked_root=self.folder,
+                classes_created=self.ALL,
+            )
+
+            # Both halves now name the current revision: the registry's clear
+            # probe says the entry describes work that is done …
+            self.assertIs(self._owed(), False)
+            # … so the session-start writer retires the ledger row.
+            self.assertTrue(self.cr.heal_stuck_resync(self.folder))
+            self.assertEqual(self._cids(), [])
+            # The carried sentinel is still there, re-stamped by the gate.
+            self.assertEqual(
+                self.cr.read_last_revision(self.folder), self.cr.current_revision(),
+            )
+
+    def test_a_partial_walk_leaves_the_entry(self) -> None:
+        self._armed()
+        with self._pin():
+            cd.record_successful_walk(
+                self.folder, walked_root=self.folder,
+                classes_created=self.ALL, scoped=True,
+            )
+            self.assertIs(self._owed(), True)
+            self.assertFalse(self.cr.heal_stuck_resync(self.folder))
+            self.assertEqual(self._cids(), [self.cr.RESYNC_CID])
+
+    def test_a_walk_over_existing_classes_stamps_nothing_new(self) -> None:
+        """A plain (non-forced) walk of classes that already existed still
+        proves nothing about stale boundaries — unchanged since v0.2.95."""
+        self._armed()
+        with self._pin():
+            cd.record_successful_walk(self.folder, walked_root=self.folder)
+            self.assertIs(self._owed(), True)
+            self.assertEqual(self._cids(), [self.cr.RESYNC_CID])
+
+    def test_an_extra_folder_walk_records_nothing(self) -> None:
+        """`walked_root=None` (a walk of an EXTRA code folder) stays inert."""
+        self._armed()
+        with self._pin():
+            cd.record_successful_walk(
+                self.folder, walked_root=None,
+                classes_created=self.ALL,
+            )
+            self.assertIs(self._owed(), True)
 
 
 if __name__ == "__main__":  # pragma: no cover
