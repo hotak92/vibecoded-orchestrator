@@ -464,6 +464,9 @@ class TestFirstFullWalkRealOrder:
     """v0.2.112 — a COMPLETED walk that CREATED the classes (a first full
     walk) records the code-graph half; a PARTIAL one records nothing."""
 
+    ALL = [f"Acme_{base}" for base in (
+        "CodeModule", "CodeClass", "CodeFunction", "CodeAPI", "CodeInteraction")]
+
     def _armed(self, tmp_path):
         orchestrator = tmp_path / "orchestrator"
         orchestrator.mkdir()
@@ -477,7 +480,7 @@ class TestFirstFullWalkRealOrder:
         orchestrator, project = self._armed(tmp_path)
 
         proc = _forced_walk(tmp_path, project, orchestrator,
-                            created=["Acme_CodeModule", "Acme_CodeFunction"])
+                            created=self.ALL)
         assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
 
         current = cr.current_revision()
@@ -487,11 +490,22 @@ class TestFirstFullWalkRealOrder:
         assert doctor.reconcile_probe_cleared(project, log=lambda _l: None) == [CID]
         assert _cids(project) == []
 
+    @pytest.mark.parametrize("created", [ALL[-1:], ALL[1:]], ids=["one", "four"])
+    def test_a_walk_that_added_missing_classes_leaves_the_entry(self, tmp_path, created):
+        orchestrator, project = self._armed(tmp_path)
+
+        proc = _forced_walk(tmp_path, project, orchestrator, created=created)
+        assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
+
+        assert cr.read_resync_stamps(project) == {"kg": cr.current_revision()}
+        assert doctor.reconcile_probe_cleared(project, log=lambda _l: None) == []
+        assert _cids(project) == [CID]
+
     def test_a_scoped_walk_over_born_classes_leaves_the_entry(self, tmp_path):
         orchestrator, project = self._armed(tmp_path)
 
         proc = _forced_walk(tmp_path, project, orchestrator, "--only-file", "a.py",
-                            created=["Acme_CodeModule"])
+                            created=self.ALL)
         assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
 
         assert cr.read_resync_stamps(project) == {"kg": cr.current_revision()}

@@ -312,19 +312,43 @@ class FirstFullWalkTests(unittest.TestCase):
     def _cids(self) -> list[str]:
         return _cids(self.folder)
 
+    #: Every class of the graph, as `create_collections` names them.
+    ALL = [f"Demo_App_{base}" for base in (
+        "CodeModule", "CodeClass", "CodeFunction", "CodeAPI", "CodeInteraction")]
+
     def test_the_rule_needs_born_classes_and_the_whole_repo(self) -> None:
-        yes = cd.first_full_walk_certifies(
-            classes_created=["Demo_CodeModule"], scoped=False,
-        )
-        self.assertTrue(yes)
+        self.assertTrue(cd.first_full_walk_certifies(
+            classes_created=self.ALL, scoped=False,
+        ))
         # PARTIAL: a scoped walk over born-empty classes indexed part of the repo.
         self.assertFalse(cd.first_full_walk_certifies(
-            classes_created=["Demo_CodeModule"], scoped=True,
+            classes_created=self.ALL, scoped=True,
         ))
         # NOT the first walk: the classes already held rows.
         self.assertFalse(cd.first_full_walk_certifies(
             classes_created=[], scoped=False,
         ))
+
+    def test_a_walk_that_only_added_missing_classes_leaves_the_entry(self) -> None:
+        """LEAVE-ALONE: one or four created classes = the others already held
+        rows, which a plain walk hash-skips — the re-chunk is still owed."""
+        self._armed()
+        with self._pin():
+            for created in ([c] for c in self.ALL):
+                with self.subTest(created=created):
+                    cd.record_successful_walk(
+                        self.folder, walked_root=self.folder, classes_created=created,
+                    )
+                    self.assertIs(self._owed(), True)
+            for missing in self.ALL:
+                with self.subTest(already_present=missing):
+                    cd.record_successful_walk(
+                        self.folder, walked_root=self.folder,
+                        classes_created=[c for c in self.ALL if c != missing],
+                    )
+                    self.assertIs(self._owed(), True)
+            self.assertFalse(self.cr.heal_stuck_resync(self.folder))
+            self.assertEqual(self._cids(), [self.cr.RESYNC_CID])
 
     def test_a_completed_first_full_walk_retires_the_entry(self) -> None:
         self._armed()
@@ -334,7 +358,7 @@ class FirstFullWalkTests(unittest.TestCase):
 
             cd.record_successful_walk(
                 self.folder, walked_root=self.folder,
-                classes_created=["Demo_CodeModule", "Demo_CodeFunction"],
+                classes_created=self.ALL,
             )
 
             # Both halves now name the current revision: the registry's clear
@@ -353,7 +377,7 @@ class FirstFullWalkTests(unittest.TestCase):
         with self._pin():
             cd.record_successful_walk(
                 self.folder, walked_root=self.folder,
-                classes_created=["Demo_CodeModule"], scoped=True,
+                classes_created=self.ALL, scoped=True,
             )
             self.assertIs(self._owed(), True)
             self.assertFalse(self.cr.heal_stuck_resync(self.folder))
@@ -374,7 +398,7 @@ class FirstFullWalkTests(unittest.TestCase):
         with self._pin():
             cd.record_successful_walk(
                 self.folder, walked_root=None,
-                classes_created=["Demo_CodeModule"],
+                classes_created=self.ALL,
             )
             self.assertIs(self._owed(), True)
 

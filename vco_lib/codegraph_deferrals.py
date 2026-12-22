@@ -15,7 +15,7 @@ half-stamp of ``chunker_preset_overhaul_pending`` — into
 second call site to the capped monolith. Same trigger point, one line at the
 analyzer. v0.2.107: the half is recorded in the WALKED project
 (``walked_root``), not in the ledger root — see :func:`record_successful_walk`.
-v0.2.112: a COMPLETED walk that created the project's classes is a first full
+v0.2.112: a COMPLETED walk that created ALL the project's classes is a first full
 walk and records that half too — see :func:`first_full_walk_certifies`.
 
 The tenancy
@@ -126,8 +126,13 @@ def first_full_walk_certifies(*, classes_created: Sequence[str], scoped: bool) -
 
     True only when BOTH hold:
 
-    * ``classes_created`` — the run CREATED the walked project's Code* classes
-      (they did not exist when it started);
+    * ``classes_created`` names EVERY ``Code*`` class of the project
+      (``codegraph_vector_copy._CODEGRAPH_BASES``, the one class list): none
+      existed when the run started. A graph with some classes present and one
+      missing is reachable (the analyzer creates each class on its own and
+      goes on when one fails); a plain walk then creates the missing one but
+      hash-SKIPS the unchanged files behind the others, so rows planned by an
+      older chunker stay and the re-chunk is still owed;
     * not ``scoped`` — it covered the WHOLE repo: no ``--only-file`` /
       ``--only-files-from`` / ``--language`` selection, no ``--incremental`` /
       ``--since-commit`` pass over part of the history.
@@ -144,11 +149,18 @@ def first_full_walk_certifies(*, classes_created: Sequence[str], scoped: bool) -
 
     A PARTIAL run does not certify: a scoped walk over born-empty classes
     indexed part of the repo, and an interrupted one never reaches the caller
-    (the analyzer's data-loss exits return first). Anything the scoped run
-    left out is planned by the current chunker when a later walk takes it, so
-    leaving the half unrecorded costs one more walk — never a wrong stamp.
+    (the analyzer's data-loss exits return first). In both cases the classes
+    exist afterwards, so no later PLAIN walk certifies either: the entry stays
+    until a whole-repo forced walk records the half. That errs towards an
+    entry kept too long — never a wrong stamp.
     """
-    return bool(classes_created) and not scoped
+    if scoped or not classes_created:
+        return False
+    from vco_lib.codegraph_vector_copy import _CODEGRAPH_BASES
+
+    # `<prefix>_CodeModule` → `CodeModule` (a bare basename stays itself).
+    created = {name.rpartition("_")[2] for name in classes_created}
+    return created.issuperset(_CODEGRAPH_BASES)
 
 
 def record_successful_walk(
@@ -184,12 +196,13 @@ def record_successful_walk(
       bump triggers exactly this walk on update, so the code-graph half
       retires on its own instead of waiting for a destructive command.
 
-      v0.2.112: ALSO after a COMPLETED FIRST FULL WALK — one that created the
-      walked project's classes and covered the whole repo
+      v0.2.112: ALSO after a COMPLETED FIRST FULL WALK — one that created ALL
+      the walked project's classes and covered the whole repo
       (:func:`first_full_walk_certifies`; the analyzer passes
       ``classes_created`` and ``scoped``). Those classes hold nothing planned
       by an older chunker, so the entry's owed work is provably not pending.
-      A partial (scoped) or interrupted walk records nothing.
+      A partial (scoped) or interrupted walk, or one that only added a missing
+      class to an existing graph, records nothing.
 
     ``install_root`` is the ledger root the caller resolved
     (``--deferral-root``, else its default): emit-root == clear-root, the

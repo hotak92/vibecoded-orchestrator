@@ -42,8 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KG_COLLECTION` line or the project's own collection. A `.env` that still names another collection keeps the entry.
 - A project whose knowledge graph and code graph were built from scratch no longer keeps
   `chunker_preset_overhaul_pending`, which a chunker sentinel or bundle manifest carried over from another machine
-  had armed: a completed first full code-graph walk now records the code-graph half of that re-sync. A walk limited to
-  some files or languages, or one that does not finish, records nothing.
+  had armed: a completed first full code-graph walk now records the code-graph half of that re-sync. "First" means it
+  created every code-graph class of the project: a walk that only adds a missing class, one limited to some files or
+  languages, or one that does not finish, records nothing.
 - An agent or skill the project itself owns is no longer labelled `bundled` in the launcher's Agents and Skills tabs
   and no longer draws "bundled skill … has no `model:` … re-propagate the bundle". Only a file the bundle shipped
   (listed in `.vco-manifest.json`) is `bundled` and warned about; the project's own files are labelled `project`.
