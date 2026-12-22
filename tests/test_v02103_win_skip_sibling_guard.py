@@ -150,7 +150,13 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: 207 -> 209 (v0.2.111 PN-3/PN-4 review fix 09d0b6e8): tests/test_v02111_gpu_verify.py -- the
 #: doctor test load's process-group stop, exercised through a #!/bin/sh fixture and POSIX process
 #: groups; no .ps1 sibling exists for that Python primitive.
-NON_CONVENTION_BASELINE = 209
+#: 209 -> 213 (v0.2.112 stale-MCP containment, rounds F1e/F1f): tests/test_v02100_install_root_identity.py --
+#: four POSIX-only probes of the install-root containment rule with no .ps1 sibling: two where a
+#: backslash IS the host separator (``os.path`` is ``ntpath`` on Windows, so the POSIX-literal
+#: expectation cannot be built there) and two symlink probes (a dangling leaf reached through a
+#: trailing slash; a literal directory name) that need unprivileged symlinks. The Windows halves
+#: of the same rule are pinned natively by the Rust tests of ``install_root.rs``.
+NON_CONVENTION_BASELINE = 213
 
 
 # -- which conditions skip on Windows --------------------------------------

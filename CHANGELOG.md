@@ -88,6 +88,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on POSIX fixtures, on `Command` debug output, or on the host having a working container runtime were red on a real
   Windows machine while every CI run was green. The launcher crate itself joins the leg after its own Windows triage.
 
+- An update and the launcher's own stale-MCP scan no longer report another project's own MCP as a "stale" entry from a previous
+  orchestrator install: when the directory above an entry's `.venv` or `claude_mcp_servers` exists, it must be another
+  orchestrator clone. When that install no longer exists, one of VCO's own entries is still reported from an exclusive MCP name
+  (not `search` or `ollama`: a user may run their own, so those need VCO's launch shape) or from VCO launch shape. A root that
+  cannot be reached (an offline network share) counts as unknown, not as removed. The install's own entries are no longer
+  mistaken for leftovers: the directory above an entry's marker that is the install root's own directory is the current
+  install however it is spelled (a junction, a `subst` drive, an 8.3 name, a folder link), and
+  whether a path is inside the install now resolves the folder it sits in and keeps its last component as
+  written, because a virtualenv's `python` is a symlink to the system interpreter (until now an update reported its own
+  `weaviate-kg` / `mermaid` entries as stale on such layouts, and uninstall left `mermaid` behind). Ownership resolves the
+  parent even when the tail is missing, so `..` and symlink escapes stay outside; Windows-shaped paths are lexical and never
+  resolved against the host's working directory. A backslash is a separator only in Windows-shaped paths: in a POSIX-shaped
+  path it is an ordinary filename character, whichever system the launcher runs on (the launcher splits such a path at `/`
+  only; on Windows it used to take the byte for a separator, treat that sibling as the install and rewrite such an argument
+  with `/` in its place), so a sibling folder whose name contains one (`<install>\tools` beside `<install>`)
+  is not the install, and its own MCP entries are no longer removed by the update or by uninstall. A symlink whose target
+  is missing is followed through its target text, so it cannot pass for a folder inside the install (the command line and
+  the launcher now agree on it). The self-update guard separately follows the whole executable path, so an
+  in-clone symlink to an external binary is refused. The launcher's automatic
+  removal of retired MCP entries uses that same rule, on every drive letter and in either letter case. The command-line and
+  launcher GUI rewrites follow the same stale rule, so a module's repository or a plain project virtualenv is left alone and never
+  offered to either rewrite path, and the GUI rewrite now repoints the entry's command and every absolute-path argument that
+  lies under the old install, not only the first path it found. An argument that carries the old path inside a longer token
+  (`--root=/old/vco`) and every `env` value are kept as written: the report lists those fields as still naming the old
+  install instead of calling the entry fully rewritten. Each of those fields is taken relative to the old install as the ownership rule resolves it, so
+  an entry that names the old install two ways (its command through a folder link, an argument directly) moves whole instead of
+  leaving the argument behind while the entry was reported rewritten; a field is written with the separators of the install it
+  moves to (a Windows stale path lands in a Linux or macOS install as a `/` path, not as `\d\new\...`); and a field the rule
+  places inside the old install but cannot rewrite leaves the whole entry unchanged and reports it, never part of it. The GUI
+  rewrite takes the same lock as the registration writer and writes through the same backup-then-replace step, so a
+  registration in flight is not overwritten and a backup that cannot be written leaves `~/.claude.json` unchanged, reported. The report
+  names those fields without their values (it is also kept in the audit log) and stays open until it is closed. A lock file
+  left on `~/.claude.json` by a process that crashed is removed instead of failing every later registration or rewrite.
+  A path
+  written with a trailing slash names a folder, so a broken link written that way is resolved as the command line resolves it
+  and is not taken for a folder of the install by the launcher's automatic removal.
 - Add Project no longer refuses a module's own repository as "an orchestrator clone": a folder counts as a clone only
   when its `vct-module.json` is the orchestrator's (or is unreadable), not when it names another module's id.
 - A later successful bundle update now clears a project's older failed-setup banner. A failure in the indexing phase,

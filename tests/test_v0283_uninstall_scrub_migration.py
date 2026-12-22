@@ -44,7 +44,7 @@ from vco_lib.install_mcp import (  # noqa: E402
     _is_vco_shaped_playwright_entry,
     _looks_absolute_path,
     _mcp_entry_path_inside_install_root,
-    _path_is_inside_install_root,
+    _path_sits_inside_install_root,
     uninstall_scrub_mcp_names,
 )
 
@@ -97,7 +97,9 @@ class TestScrubSetSourcedFromTable(_ScrubTestBase):
         for name in ("mermaid", "excalidraw", "playwright"):
             self.assertIn(name, _UNINSTALL_SCRUB_MCP_NAMES)
 
-    def test_scrub_set_retains_vco_exclusive_ids(self) -> None:
+    def test_live_uninstall_scrubs_these_ids_by_name(self) -> None:
+        # search/ollama are not VCO-exclusive; the LIVE uninstall still scrubs
+        # these five ids by name (the pre-v0.2.83 behaviour, unchanged).
         for name in (
             "weaviate-kg", "ollama", "search",
             "code-embedding", "vct-coordination",
@@ -113,9 +115,9 @@ class TestScrubSetSourcedFromTable(_ScrubTestBase):
 
 # ── ACT: VCO-shaped entries get scrubbed ──────────────────────────────────
 class TestActScrubsVcoShapedEntries(_ScrubTestBase):
-    def test_vco_exclusive_ids_removed_by_name(self) -> None:
-        # The five VCO-exclusive ids are removed by name (no shape gate) —
-        # the pre-v0.2.83 behavior, unchanged.
+    def test_live_uninstall_by_name_ids_removed(self) -> None:
+        # The LIVE uninstall scrubs these ids by name, with no shape gate;
+        # search/ollama are not claimed to be VCO-exclusive.
         self._write({
             "weaviate-kg": {"command": self._vco_python(), "args": ["srv.py"]},
             "ollama": {"command": "/opt/legacy/ollama-mcp"},
@@ -144,6 +146,26 @@ class TestActScrubsVcoShapedEntries(_ScrubTestBase):
         removed = self._scrub()
         self.assertIn("mermaid", removed)
         self.assertIn("excalidraw", removed)
+
+    def test_venv_python_symlink_chain_entries_are_scrubbed(self) -> None:
+        outside = self.root / "system-python"
+        outside.write_text("#!/bin/sh\n", encoding="utf-8")
+        venv_bin = self.install_root / ".venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        # Skipped only on a host that cannot create a symlink (the same rule
+        # as the stale-MCP symlink cases); a Windows host that can, runs it.
+        try:
+            (venv_bin / "python3").symlink_to(outside)
+            (venv_bin / "python").symlink_to("python3")
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"this host cannot create a symlink: {exc}")
+        self._write({
+            "weaviate-kg": {"command": self._vco_python(), "args": ["serve.py"]},
+            "mermaid": self._vco_wrapper_entry(
+                "claude_mcp_servers.wrappers.mermaid_proxy"
+            ),
+        })
+        self.assertEqual(set(self._scrub()), {"weaviate-kg", "mermaid"})
 
     def test_vco_shaped_playwright_npx_fingerprint_removed(self) -> None:
         # VCO's playwright is `npx -y @playwright/mcp@latest` (no install-root
@@ -352,10 +374,10 @@ class TestM3PathPrefixCollision(_ScrubTestBase):
 
     def test_path_helper_sibling_prefix_and_nesting(self) -> None:
         root = "/home/u/vco"
-        self.assertFalse(_path_is_inside_install_root("/home/u/vco-tools/x", root))
-        self.assertFalse(_path_is_inside_install_root("/home/u/vcofoo", root))
-        self.assertTrue(_path_is_inside_install_root("/home/u/vco/.venv/py", root))
-        self.assertTrue(_path_is_inside_install_root("/home/u/vco", root))
+        self.assertFalse(_path_sits_inside_install_root(root, "/home/u/vco-tools/x"))
+        self.assertFalse(_path_sits_inside_install_root(root, "/home/u/vcofoo"))
+        self.assertTrue(_path_sits_inside_install_root(root, "/home/u/vco/.venv/py"))
+        self.assertTrue(_path_sits_inside_install_root(root, "/home/u/vco"))
 
     # Non-C drive letters now recognized as absolute -----------------------
     def test_d_drive_path_is_absolute(self) -> None:
@@ -371,11 +393,11 @@ class TestM3PathPrefixCollision(_ScrubTestBase):
         # A VCO install rooted on D:\ — a nested command must be inside-root.
         root = r"D:\vco"
         self.assertTrue(
-            _path_is_inside_install_root(r"D:\vco\.venv\Scripts\python.exe", root)
+            _path_sits_inside_install_root(root, r"D:\vco\.venv\Scripts\python.exe")
         )
         # ...and a D:\ sibling-prefix path must NOT match.
         self.assertFalse(
-            _path_is_inside_install_root(r"D:\vco-tools\serve.py", root)
+            _path_sits_inside_install_root(root, r"D:\vco-tools\serve.py")
         )
 
 

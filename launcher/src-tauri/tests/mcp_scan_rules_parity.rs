@@ -91,6 +91,14 @@ fn accessors_match_on_disk_table() {
         disk.default_mcp_entry_names.as_slice(),
     );
     assert_eq!(
+        mcp_scan_rules::uninstall_scrub_mcp_names(),
+        disk.uninstall_scrub_mcp_names.as_slice(),
+    );
+    assert_eq!(
+        mcp_scan_rules::uninstall_scrub_shape_gated_mcp_names(),
+        disk.uninstall_scrub_shape_gated_mcp_names.as_slice(),
+    );
+    assert_eq!(
         mcp_scan_rules::deprecated_default_mcps(),
         &disk.deprecated_default_mcps,
     );

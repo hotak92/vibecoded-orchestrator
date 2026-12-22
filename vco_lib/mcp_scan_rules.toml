@@ -296,9 +296,10 @@ uninstall_scrub_names = [
 # THIS install, or match VCO's exact launch fingerprint). These three names
 # are also legitimate THIRD-PARTY MCP ids — a user may run their own mermaid,
 # excalidraw, or playwright — so a bare name match is not enough to prove the
-# entry is ours. The other five scrub names are VCO-exclusive ids (a
-# `weaviate-kg` / `code-embedding` / `vct-coordination` entry is unambiguously
-# ours), so they are removed by name as before (no behavior change for them).
+# entry is ours. The other five are ids the LIVE uninstall still scrubs by
+# name (the pre-v0.2.83 behaviour, unchanged): search and ollama are not
+# VCO-exclusive — a user may run their own — so a removed-root stale scan
+# requires VCO launch shape for those two instead of trusting the bare name.
 # Every name here MUST also be in uninstall_scrub_names. Keep sorted.
 uninstall_scrub_shape_gated = [
     "excalidraw",
