@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The check still runs on every bundle update.
 - A project whose code-graph binding is healthy no longer keeps an old `codegraph_rename_split_pending` entry ("Stale
   project-root .env …") for ever: the launcher settles it at start when the project-root `.env` carries no
-  `KG_COLLECTION` line or the project's own collection. A `.env` that still names another collection keeps the entry.
+  `KG_COLLECTION` line or the project's own collection. A `.env` that still names another collection keeps the entry,
+  and so do code-graph classes that still exist under the old name.
 - A project whose knowledge graph and code graph were built from scratch no longer keeps
   `chunker_preset_overhaul_pending`, which a chunker sentinel or bundle manifest carried over from another machine
   had armed: a completed first full code-graph walk now records the code-graph half of that re-sync. "First" means it

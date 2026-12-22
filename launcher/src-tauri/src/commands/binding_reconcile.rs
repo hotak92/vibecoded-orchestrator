@@ -59,15 +59,16 @@ pub(crate) struct BindingReconcileReport {
     /// `/v1/schema` snapshot.
     pub shared_bindings_repaired: usize,
     /// Retired `codegraph_rename_split_pending` entries settled on a project
-    /// whose binding is HEALTHY: its code-graph claim is moot, and the
-    /// project-root `.env` carries no live stale `KG_COLLECTION` line.
+    /// whose binding is HEALTHY: no classes are left under the old prefix it
+    /// names, and the project-root `.env` carries no live stale
+    /// `KG_COLLECTION` line.
     pub rename_residues_settled: usize,
 }
 
-/// What the project-root `.env` says about `KG_COLLECTION` — the one claim of
-/// a residual `codegraph_rename_split_pending` entry that can still be TRUE
-/// on a HEALTHY binding. Its code-graph claim ("rebuild under the new name")
-/// is moot once the bound classes exist; its stale-`.env` note is not.
+/// What the project-root `.env` says about `KG_COLLECTION`: one of the two
+/// claims of a residual `codegraph_rename_split_pending` entry that can still
+/// be TRUE on a HEALTHY binding. The other, rows left under the old class
+/// names, is [`old_prefix_still_holds_classes`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DotenvKgLine {
     /// No `.env`, or no active `KG_COLLECTION` assignment in it.
@@ -103,6 +104,23 @@ pub(crate) fn dotenv_kg_line(
 /// nothing, so the entry stays there too.
 pub(crate) fn healthy_binding_settles_rename_residue(dotenv_kg: &DotenvKgLine) -> bool {
     matches!(dotenv_kg, DotenvKgLine::Absent | DotenvKgLine::Current)
+}
+
+/// Does the entry's code-graph claim ("the existing rows live under the
+/// `<old>_Code*` classes") still stand? True while the old prefix differs from
+/// the bound one and still has classes in the schema snapshot. A healthy
+/// binding does not disprove it: health asks only whether the bound classes
+/// EXIST, so they may be empty while the old ones hold the graph. Weaviate
+/// class names that differ only in case are one class here, as in
+/// [`prefix_has_classes`].
+pub(crate) fn old_prefix_still_holds_classes(
+    old_prefix: Option<&str>,
+    bound_prefix: &str,
+    classes_lower: &HashSet<String>,
+) -> bool {
+    old_prefix.is_some_and(|old| {
+        !old.eq_ignore_ascii_case(bound_prefix) && prefix_has_classes(old, classes_lower)
+    })
 }
 
 /// The retired condition id a pre-v0.2.89 rename could leave in a project's
@@ -470,6 +488,26 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
         match decision {
             RepairDecision::NoBinding => {}
             RepairDecision::Healthy => {
+                let bound_prefix = binding
+                    .as_ref()
+                    .map(|b| b.collection_prefix.as_str())
+                    .unwrap_or_default();
+                if old_prefix_still_holds_classes(
+                    deferral_prefix_old.as_deref(),
+                    bound_prefix,
+                    &classes_lower,
+                ) {
+                    tracing::info!(
+                        "[vct] binding-reconcile: project {:?} keeps its retired {:?} \
+                         entry — the old prefix {:?} it names still has classes \
+                         (bound prefix {:?})",
+                        project.name,
+                        RENAME_RESIDUE_ID,
+                        deferral_prefix_old,
+                        bound_prefix
+                    );
+                    continue;
+                }
                 settle_rename_residue_on_healthy_binding(
                     db,
                     project,
@@ -754,15 +792,16 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
 }
 
 /// Settle a residual `codegraph_rename_split_pending` entry on a project
-/// whose code-graph binding is HEALTHY (its own classes are populated).
+/// whose code-graph binding is HEALTHY (its own classes exist).
 ///
 /// Until v0.2.112 only the Repair arm settled that entry, so a project whose
 /// binding was never damaged carried it for ever. The pre-.89 emitter also
 /// wrote it for a `.env` with NO `KG_COLLECTION` line and for every rename
 /// whose `.env` — correctly — kept the creation-time collection, so the
 /// "Stale project-root .env …" note a user reads in the ledger is usually
-/// false. The code-graph half of the entry is provably moot here (the bound
-/// classes exist); the `.env` half is READ, not assumed: the entry is
+/// false. The code-graph half of the entry is the CALLER's gate: it calls this
+/// only when no classes are left under the old prefix the entry names
+/// ([`old_prefix_still_holds_classes`]). The `.env` half is READ: the entry is
 /// resolved only when the project-root `.env` carries no `KG_COLLECTION`
 /// line or the bound one ([`healthy_binding_settles_rename_residue`]). A
 /// line that still names another collection keeps the entry, because that
@@ -1651,6 +1690,39 @@ mod tests {
             let after = db.get_project_codegraph_binding(&pid).unwrap().unwrap();
             assert_eq!(after.collection_prefix, "Acme");
         }
+    }
+
+    /// LEAVE-ALONE (end-to-end): the bound classes exist, but the old prefix
+    /// the entry names still has classes too — they may hold the graph, and
+    /// the entry is the only pointer to them, so it stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn boot_reconcile_keeps_rename_residue_while_the_old_classes_exist() {
+        let db = Db::open_in_memory().unwrap();
+        let (_pid, td) = healthy_project_with_rename_residue(&db, None);
+
+        let (url, _server) = spawn_fake_weaviate_schema(vec![
+            "Acme_CodeModule".to_string(),
+            "OldName_CodeFunction".to_string(),
+        ]);
+        let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
+
+        assert!(!report.probe_failed);
+        assert_eq!(report.rename_residues_settled, 0);
+        assert!(ledger(&td).contains("codegraph_rename_split_pending"));
+    }
+
+    /// ACT + LEAVE-ALONE (pure): an old prefix counts only while it differs
+    /// from the bound one and still has classes.
+    #[test]
+    fn old_prefix_claim_stands_only_for_other_surviving_classes() {
+        let classes: HashSet<String> = ["acme_codemodule", "oldname_codemodule"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        assert!(old_prefix_still_holds_classes(Some("OldName"), "Acme", &classes));
+        assert!(!old_prefix_still_holds_classes(Some("Gone"), "Acme", &classes));
+        assert!(!old_prefix_still_holds_classes(Some("ACME"), "Acme", &classes));
+        assert!(!old_prefix_still_holds_classes(None, "Acme", &classes));
     }
 
     /// LEAVE-ALONE (end-to-end): the same healthy binding, but the
