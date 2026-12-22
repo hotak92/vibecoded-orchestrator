@@ -115,6 +115,22 @@ export function mergeInstallProgress(
   };
 }
 
+/**
+ * The `installProgress` map without `moduleId`'s entry. Pure. Used when an
+ * operation that reports on `module://install-progress` but ends without
+ * `module://install-complete` is over — the tile's Start button: its
+ * "Building image - step 9/28" must not stay in the store after the start.
+ */
+export function dropInstallProgress(
+  current: Record<string, ModuleInstallProgress>,
+  moduleId: string,
+): Record<string, ModuleInstallProgress> {
+  if (!(moduleId in current)) return current;
+  const next = { ...current };
+  delete next[moduleId];
+  return next;
+}
+
 interface ModulesState {
   catalog: ModuleCatalogEntry[];
   /** v0.2.33: L0 fetch outcome; populated by the catalog load path. */
@@ -538,6 +554,14 @@ function createModulesStore() {
 
     clearError() {
       update((s) => ({ ...s, error: null }));
+    },
+
+    /** Forget a module's live progress (see `dropInstallProgress`). */
+    clearInstallProgress(moduleId: string) {
+      update((s) => ({
+        ...s,
+        installProgress: dropInstallProgress(s.installProgress, moduleId),
+      }));
     },
   };
 }

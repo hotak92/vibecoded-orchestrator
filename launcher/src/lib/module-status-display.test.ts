@@ -19,6 +19,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   LAST_ERROR_TRUNCATE_BUDGET,
+  MODULE_CATALOG_ACTIVITY_ID,
+  catalogRetryLines,
   detectModuleErrorAfterAction,
   installProgressLabel,
   installProgressLines,
@@ -537,6 +539,35 @@ describe('detectModuleErrorAfterAction', () => {
     const catalog: Array<{ id: string; kind: string }> = [];
     const installed = [{ module_id: ID, last_error: 'boom', status: 'error' }];
     expect(detectModuleErrorAfterAction(ID, catalog, installed)).toBe('boom');
+  });
+});
+
+describe('catalogRetryLines', () => {
+  const job = (over: Record<string, unknown> = {}) => ({
+    id: MODULE_CATALOG_ACTIVITY_ID,
+    line1: 'Loading catalog - attempt 3/5',
+    line2: 'No answer in 10 s, retrying in 5 s',
+    ...over,
+  });
+
+  it('returns the two lines of the retrying catalog fetch', () => {
+    expect(catalogRetryLines([{ id: 'module:p:m', line1: 'Pulling image' }, job()])).toEqual({
+      line1: 'Loading catalog - attempt 3/5',
+      line2: 'No answer in 10 s, retrying in 5 s',
+    });
+  });
+
+  it('is null when no catalog fetch is retrying', () => {
+    expect(catalogRetryLines([])).toBeNull();
+    expect(catalogRetryLines([{ id: 'module:p:m', line1: 'Pulling image' }])).toBeNull();
+  });
+
+  it('is null before the first report, and drops an empty second line', () => {
+    expect(catalogRetryLines([job({ line1: null })])).toBeNull();
+    expect(catalogRetryLines([job({ line2: '  ' })])).toEqual({
+      line1: 'Loading catalog - attempt 3/5',
+      line2: null,
+    });
   });
 });
 

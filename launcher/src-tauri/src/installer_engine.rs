@@ -21,6 +21,7 @@ use tokio::process::Command;
 use crate::manifest::{CommandSpec, InstallMethod, ModuleManifest, PlaceholderCtx};
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::services::container_build::BuildProgress;
+use vct_launcher_core::services::image_pull_progress::PullProgress;
 
 // v0.2.67: the module-pull timeout helper + its default const, AND the
 // bounded+windowed+kill-on-drop `<runtime> pull` itself, now live in
@@ -78,6 +79,11 @@ pub enum InstallStage {
     /// built from the orchestrator checkout (the build downloads the
     /// variant's PyTorch wheel, so it is the slow phase of that install).
     Building,
+    /// The module is being started: the automatic start after an install,
+    /// or the tile's Start button (`commands::module_start_progress`).
+    /// Its reports arrive on the same event as the install's, so the tile
+    /// shows where the start is instead of the last install step.
+    Starting,
     Done,
     /// v0.2.31 (#27): emitted via `report_error` before an error return.
     /// Pre-v0.2.31 errors propagated as `Result::Err` but the progress
@@ -352,11 +358,8 @@ async fn run_install_inner(
 
             // v0.2.67: tell the GUI we're about to pull (the slow + most
             // failure-prone phase). Without this the tile showed a static
-            // spinner across the entire pull. Coarse percent (45) — the
-            // pull itself doesn't stream byte-level progress to the store
-            // (output is drained, not parsed), but the stage transition is
-            // enough for the user to see "Pulling image…" instead of a
-            // frozen "Installing…".
+            // spinner across the entire pull. This is the first report of
+            // the stage; the pull then reports its layers (below).
             emit_progress(
                 app,
                 project_id,
@@ -366,6 +369,9 @@ async fn run_install_inner(
                 total_steps,
                 "Pulling image",
             );
+            // The pull reports its layers (count on line 1, the engine's
+            // latest layer line on line 2) as the same step.
+            let pull_step = step_index;
             let actual_tag = container_pull(
                 container,
                 &tag,
@@ -373,6 +379,16 @@ async fn run_install_inner(
                 &manifest.id,
                 l0_pull_token_endpoint,
                 Some(db),
+                &|progress: &PullProgress| {
+                    emit_image_progress(
+                        app,
+                        project_id,
+                        &manifest.id,
+                        pull_step,
+                        total_steps,
+                        ImageProgress::Pull(progress),
+                    );
+                },
             )
             .await?;
 
@@ -465,13 +481,13 @@ async fn run_install_inner(
             // moving instead of a static "Building image" for a quarter of
             // an hour.
             let report = |progress: &BuildProgress| {
-                emit_build_progress(
+                emit_image_progress(
                     app,
                     project_id,
                     &manifest.id,
                     step_index,
                     total_steps,
-                    progress,
+                    ImageProgress::Build(progress),
                 );
             };
             crate::commands::bundled_modules::build_and_materialize(
@@ -492,7 +508,7 @@ async fn run_install_inner(
             i + 1,
             manifest.install.post_install.len()
         );
-        emit_progress(
+        run_step_command(
             app,
             project_id,
             &manifest.id,
@@ -500,9 +516,11 @@ async fn run_install_inner(
             step_index,
             total_steps,
             &message,
-        );
+            cmd_spec,
+            &ctx_with_dir,
+        )
+        .await?;
         step_index += 1;
-        run_post_install_command(cmd_spec, &ctx_with_dir).await?;
     }
 
     // ─── v0.2.31: module-shipped DB migrations ───────────────────────────
@@ -650,6 +668,9 @@ async fn container_pull(
     // disables audit emission; a failing `db.audit` call eprintlns and
     // continues. The install MUST NOT be blocked by audit failures.
     db: Option<&crate::db::Db>,
+    // Receives the pull's layer reports while it runs (`&|_| {}` when
+    // nobody is listening).
+    on_progress: &(dyn Fn(&PullProgress) + Send + Sync),
 ) -> Result<String, String> {
     // ─── Step 0 (v0.2.46 V46-E C3): resolve endpoint + emit pre-request
     // audit BEFORE the gateway POST. Resolves endpoint + license-key
@@ -1029,12 +1050,14 @@ async fn container_pull(
     // The probe + variant-decision above stay here (install-only concern).
     // `authfile_guard` still drops at end-of-scope, taking the temp file
     // with it — no global auth.json mutation to undo.
-    let pull_outcome = vct_launcher_core::services::container_runtime::bounded_authed_pull(
-        &runtime,
-        &image_ref,
-        authfile_guard.as_ref(),
-    )
-    .await?;
+    let pull_outcome =
+        vct_launcher_core::services::container_runtime::bounded_authed_pull_reporting(
+            &runtime,
+            &image_ref,
+            authfile_guard.as_ref(),
+            on_progress,
+        )
+        .await?;
 
     if !pull_outcome.success {
         return Err(format_pull_failure(
@@ -2020,7 +2043,67 @@ pub(crate) fn command_argv(raw: &str, ctx: &PlaceholderCtx) -> Result<Vec<String
     Ok(tokens.iter().map(|t| ctx.resolve(t)).collect())
 }
 
-async fn run_post_install_command(spec: &CommandSpec, ctx: &PlaceholderCtx) -> Result<(), String> {
+/// Announce one setup step (line 1: `message`) and run its command, showing
+/// under it what the command is printing right now (line 2: its latest
+/// meaningful output line, at most one report every two seconds). The ONE
+/// way install and update run a manifest command, so a ten-minute
+/// `pip install` is visibly moving wherever it runs.
+#[allow(clippy::too_many_arguments)]
+async fn run_step_command(
+    app: &AppHandle,
+    project_id: &str,
+    module_id: &str,
+    stage: InstallStage,
+    step_index: u32,
+    step_total: u32,
+    message: &str,
+    spec: &CommandSpec,
+    ctx: &PlaceholderCtx,
+) -> Result<(), String> {
+    emit_progress(
+        app,
+        project_id,
+        module_id,
+        stage.clone(),
+        step_index,
+        step_total,
+        message,
+    );
+    run_post_install_command(spec, ctx, &|line: &str| {
+        emit_progress_lines(
+            app,
+            project_id,
+            module_id,
+            stage.clone(),
+            step_index,
+            step_total,
+            ProgressLines {
+                message,
+                detail: Some(line),
+                ..ProgressLines::default()
+            },
+        );
+    })
+    .await
+}
+
+/// How much of a failed command's stderr its error quotes (characters,
+/// from the start — unchanged since before the output was streamed).
+const COMMAND_STDERR_CHARS: usize = 500;
+
+/// Run one manifest command (scrubbed env, the spec's timeout). `on_line`
+/// receives what the command prints while it runs: its latest meaningful
+/// output line (stdout or stderr), at most one every
+/// `container_build::LIVE_DETAIL_INTERVAL`.
+async fn run_post_install_command(
+    spec: &CommandSpec,
+    ctx: &PlaceholderCtx,
+    on_line: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), String> {
+    use vct_launcher_core::services::container_build::{
+        drain_lines, live_output_line, LiveThrottle,
+    };
+
     let raw = pick_platform_cmd(spec);
     // For messages only; the argv comes from `command_argv`.
     let resolved = ctx.resolve(&raw);
@@ -2046,18 +2129,51 @@ async fn run_post_install_command(spec: &CommandSpec, ctx: &PlaceholderCtx) -> R
     let mut cmd = post_install_command(program, args, &cwd);
 
     let timeout = Duration::from_secs(spec.timeout_s);
-    let output = tokio::time::timeout(timeout, cmd.output())
+    // Both pipes are read to their end while the child runs (as `.output()`
+    // did), now line by line so the latest line can be shown.
+    let throttle = std::sync::Mutex::new(LiveThrottle::new());
+    let report = |line: &str| {
+        let Some(text) = live_output_line(line) else {
+            return;
+        };
+        let due = match throttle.lock() {
+            Ok(mut t) if t.due() => {
+                t.mark();
+                true
+            }
+            _ => false,
+        };
+        if due {
+            on_line(&text);
+        }
+    };
+    let run = async {
+        let mut child = cmd.spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        // A character is at most 4 bytes: this many bytes always hold the
+        // characters the error quotes.
+        let (_, stderr_head) = tokio::join!(
+            drain_lines(stdout, &report, 0),
+            drain_lines(stderr, &report, 4 * COMMAND_STDERR_CHARS),
+        );
+        let status = child.wait().await?;
+        let stderr_head: String = String::from_utf8_lossy(&stderr_head)
+            .chars()
+            .take(COMMAND_STDERR_CHARS)
+            .collect();
+        Ok::<_, std::io::Error>((status, stderr_head))
+    };
+    let (status, stderr_head) = tokio::time::timeout(timeout, run)
         .await
         .map_err(|_| format!("command timed out after {}s: {}", spec.timeout_s, resolved))?
         .map_err(|e| format!("spawn {}: {}", program, e))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !status.success() {
         return Err(format!(
             "command failed (exit {}): {}\nstderr: {}",
-            output.status.code().unwrap_or(-1),
+            status.code().unwrap_or(-1),
             resolved,
-            stderr.chars().take(500).collect::<String>()
+            stderr_head
         ));
     }
 
@@ -2081,11 +2197,11 @@ fn pick_platform_cmd(spec: &CommandSpec) -> String {
 /// The text of one progress report: `message` is the step, the rest is
 /// the optional second line and bar (see [`InstallProgress`]).
 #[derive(Debug, Clone, Copy, Default)]
-struct ProgressLines<'a> {
-    message: &'a str,
-    detail: Option<&'a str>,
-    done: Option<u64>,
-    total: Option<u64>,
+pub(crate) struct ProgressLines<'a> {
+    pub(crate) message: &'a str,
+    pub(crate) detail: Option<&'a str>,
+    pub(crate) done: Option<u64>,
+    pub(crate) total: Option<u64>,
 }
 
 /// The `module://install-progress` payload for one report. Pure.
@@ -2125,8 +2241,9 @@ fn install_progress_payload(
 
 /// The ONE exit of module install / update progress: the same report goes
 /// to the activity registry (tray icon + panel) and to the
-/// `module://install-progress` event (module tile).
-fn emit_progress_lines(
+/// `module://install-progress` event (module tile). A module START reports
+/// through it too (`commands::module_start_progress`).
+pub(crate) fn emit_progress_lines(
     app: &AppHandle,
     project_id: &str,
     module_id: &str,
@@ -2183,29 +2300,55 @@ fn emit_progress(
     );
 }
 
-/// One image-build report (install and update share it): the step on
-/// line 1, what the step is doing on line 2, the step count as the bar.
-fn emit_build_progress(
+/// A report from the work that brings a module's image onto the machine:
+/// a local build (`container_build` modules) or a pull from the registry.
+/// Both arrive already in the two-line shape.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ImageProgress<'a> {
+    Build(&'a BuildProgress),
+    Pull(&'a PullProgress),
+}
+
+impl<'a> ImageProgress<'a> {
+    /// The stage the report is sent with, and its lines.
+    pub(crate) fn stage_and_lines(self) -> (InstallStage, ProgressLines<'a>) {
+        match self {
+            ImageProgress::Build(p) => (
+                InstallStage::Building,
+                ProgressLines {
+                    message: &p.line1,
+                    detail: p.line2.as_deref(),
+                    done: p.done,
+                    total: p.total,
+                },
+            ),
+            ImageProgress::Pull(p) => (
+                InstallStage::Pulling,
+                ProgressLines {
+                    message: &p.line1,
+                    detail: p.line2.as_deref(),
+                    done: p.done,
+                    total: p.total,
+                },
+            ),
+        }
+    }
+}
+
+/// One image report (install, update and start share it): the step on
+/// line 1 (`Building image - step 18/34`, `Pulling image - 7/12 layers`),
+/// what it is doing on line 2, its count as the bar when it has a total.
+pub(crate) fn emit_image_progress(
     app: &AppHandle,
     project_id: &str,
     module_id: &str,
     step_index: u32,
     step_total: u32,
-    progress: &BuildProgress,
+    progress: ImageProgress<'_>,
 ) {
+    let (stage, lines) = progress.stage_and_lines();
     emit_progress_lines(
-        app,
-        project_id,
-        module_id,
-        InstallStage::Building,
-        step_index,
-        step_total,
-        ProgressLines {
-            message: &progress.line1,
-            detail: progress.line2.as_deref(),
-            done: progress.done,
-            total: progress.total,
-        },
+        app, project_id, module_id, stage, step_index, step_total, lines,
     );
 }
 
@@ -2418,8 +2561,8 @@ async fn run_upgrade_inner(
                 gpu_mode,
                 l0_pull_token_endpoint,
                 Some(db),
-                &|progress: &BuildProgress| {
-                    emit_build_progress(app, project_id, &manifest.id, 0, 1, progress);
+                &|progress: ImageProgress<'_>| {
+                    emit_image_progress(app, project_id, &manifest.id, 0, 1, progress);
                 },
             )
             .await?;
@@ -2481,7 +2624,7 @@ async fn run_upgrade_inner(
             i + 1,
             upgrade_block.pre_upgrade.len(),
         );
-        emit_progress(
+        run_step_command(
             app,
             project_id,
             &manifest.id,
@@ -2489,9 +2632,11 @@ async fn run_upgrade_inner(
             step_index,
             total_steps,
             &msg,
-        );
+            spec,
+            &ctx_with_dir,
+        )
+        .await?;
         step_index += 1;
-        run_post_install_command(spec, &ctx_with_dir).await?;
     }
 
     // ─── re-fetch artifact ───────────────────────────────────────────────
@@ -2514,8 +2659,8 @@ async fn run_upgrade_inner(
         gpu_mode,
         l0_pull_token_endpoint,
         Some(db),
-        &|progress: &BuildProgress| {
-            emit_build_progress(
+        &|progress: ImageProgress<'_>| {
+            emit_image_progress(
                 app,
                 project_id,
                 &manifest.id,
@@ -2553,7 +2698,7 @@ async fn run_upgrade_inner(
             i + 1,
             upgrade_block.post_upgrade.len(),
         );
-        emit_progress(
+        run_step_command(
             app,
             project_id,
             &manifest.id,
@@ -2561,23 +2706,15 @@ async fn run_upgrade_inner(
             step_index,
             total_steps,
             &msg,
-        );
+            spec,
+            &ctx_with_dir,
+        )
+        .await?;
         step_index += 1;
-        run_post_install_command(spec, &ctx_with_dir).await?;
     }
 
     // ─── migration_script (optional, one-shot) ───────────────────────────
     if let Some(script_raw) = upgrade_block.migration_script.as_ref() {
-        emit_progress(
-            app,
-            project_id,
-            &manifest.id,
-            InstallStage::Migrate,
-            step_index,
-            total_steps,
-            "Running migration script",
-        );
-        step_index += 1;
         // Mirror CommandSpec's shape so the same scrubbed-env executor runs it.
         let spec = CommandSpec {
             cmd: script_raw.clone(),
@@ -2586,7 +2723,19 @@ async fn run_upgrade_inner(
             platform_cmd: std::collections::HashMap::new(),
             note: None,
         };
-        run_post_install_command(&spec, &ctx_with_dir).await?;
+        run_step_command(
+            app,
+            project_id,
+            &manifest.id,
+            InstallStage::Migrate,
+            step_index,
+            total_steps,
+            "Running migration script",
+            &spec,
+            &ctx_with_dir,
+        )
+        .await?;
+        step_index += 1;
     }
 
     // ─── v0.2.31: module-shipped DB migrations (upgrade path) ────────────
@@ -2716,11 +2865,12 @@ async fn refetch_artifact(
     // a `None` caller still works (e.g. the unit tests further down don't
     // touch the audit log).
     db: Option<&crate::db::Db>,
-    // Receives the image build's reports (`ContainerBuild` only; the other
-    // methods never call it). `run_upgrade` passes the same reporter the
-    // install path uses, so an update that rebuilds an image shows its
-    // steps instead of a static "Fetching updated source".
-    on_build_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
+    // Receives the image's reports: the build's steps (`ContainerBuild`)
+    // or the pull's layers (`ContainerPull`); the git methods never call
+    // it. `run_upgrade` passes the same emitter the install path uses, so
+    // an update that rebuilds or re-pulls an image shows where it is
+    // instead of a static "Fetching updated source".
+    on_image_progress: &(dyn Fn(ImageProgress<'_>) + Send + Sync),
 ) -> Result<Option<String>, String> {
     match manifest.install.method {
         InstallMethod::GitClone => {
@@ -2817,6 +2967,7 @@ async fn refetch_artifact(
                 &manifest.id,
                 l0_pull_token_endpoint,
                 db,
+                &|progress: &PullProgress| on_image_progress(ImageProgress::Pull(progress)),
             )
             .await?;
             return Ok(Some(actual_tag));
@@ -2826,7 +2977,7 @@ async fn refetch_artifact(
                 manifest,
                 install_dir,
                 gpu_mode,
-                on_build_progress,
+                &|progress: &BuildProgress| on_image_progress(ImageProgress::Build(progress)),
             )
             .await?;
             return Ok(Some(built_tag));
@@ -2983,6 +3134,86 @@ mod tests {
             ],
         );
         assert!(command_argv("python \"unterminated", &ctx).is_err());
+    }
+
+    // ─── image progress: one emitter for a build and a pull ──────────────
+
+    #[test]
+    fn image_progress_keeps_its_lines_and_names_its_stage() {
+        let pull = PullProgress {
+            line1: "Pulling image - 7/12 layers".to_string(),
+            line2: Some("9e77a0c15f02: Pull complete".to_string()),
+            done: Some(7),
+            total: Some(12),
+        };
+        let (stage, lines) = ImageProgress::Pull(&pull).stage_and_lines();
+        assert!(matches!(stage, InstallStage::Pulling));
+        assert_eq!(lines.message, "Pulling image - 7/12 layers");
+        assert_eq!(lines.detail, Some("9e77a0c15f02: Pull complete"));
+        assert_eq!((lines.done, lines.total), (Some(7), Some(12)));
+
+        let build = BuildProgress {
+            line1: "Building image - step 9/28".to_string(),
+            line2: None,
+            done: Some(9),
+            total: Some(28),
+        };
+        let (stage, lines) = ImageProgress::Build(&build).stage_and_lines();
+        assert!(matches!(stage, InstallStage::Building));
+        assert_eq!(lines.message, "Building image - step 9/28");
+        assert_eq!(lines.detail, None);
+        assert_eq!((lines.done, lines.total), (Some(9), Some(28)));
+    }
+
+    // ─── setup commands: output streamed line by line ────────────────────
+
+    #[cfg(unix)]
+    fn shell_spec(script: &str, timeout_s: u64) -> CommandSpec {
+        CommandSpec {
+            cmd: format!("sh -c '{script}'"),
+            cwd: None,
+            timeout_s,
+            platform_cmd: std::collections::HashMap::new(),
+            note: None,
+        }
+    }
+
+    /// The live line reaches the listener while the failure message is the
+    /// one it always was: exit code, command, the start of stderr.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_command_streams_its_output_and_keeps_the_failure_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = PlaceholderCtx::new("m").with_install_dir(dir.path().to_path_buf());
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let err = run_post_install_command(
+            &shell_spec("echo Collecting torch; echo boom >&2; exit 3", 30),
+            &ctx,
+            &|line: &str| seen.lock().unwrap().push(line.to_string()),
+        )
+        .await
+        .expect_err("exit 3 is a failure");
+        assert!(err.contains("command failed (exit 3)"), "{err}");
+        assert!(err.contains("stderr: boom"), "{err}");
+        // One report: the first meaningful line of either pipe; the other
+        // arrives inside the two-second interval and is dropped.
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(
+            seen[0] == "Collecting torch" || seen[0] == "boom",
+            "{seen:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_command_still_times_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = PlaceholderCtx::new("m").with_install_dir(dir.path().to_path_buf());
+        let err = run_post_install_command(&shell_spec("sleep 30", 1), &ctx, &|_: &str| {})
+            .await
+            .expect_err("a command past its timeout is a failure");
+        assert!(err.contains("command timed out after 1s"), "{err}");
     }
 
     /// R12-bis N4 wiring test (run_post_install_command call-site): the

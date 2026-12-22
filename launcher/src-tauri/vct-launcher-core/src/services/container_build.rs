@@ -277,12 +277,20 @@ pub fn build_progress_detail(line: &str) -> Option<String> {
     if !is_clock {
         return None;
     }
-    let text = shorten(text, STEP_TEXT_CHARS);
-    // A line of punctuation (a pip progress bar, a rule) says nothing.
-    if !text.chars().any(|c| c.is_alphanumeric()) {
-        return None;
-    }
-    Some(text)
+    live_output_line(text)
+}
+
+/// One line of a child process's output as line 2 of the two-line progress
+/// display: whitespace collapsed, cut to a readable length. `None` for a
+/// line that says nothing — empty, or only punctuation (a pip progress bar,
+/// a rule). A carriage return redraws the line in place, so the last
+/// redraw is the text. Pure; the ONE filter for every command whose output
+/// is shown live (an image build's step, a module's setup command).
+pub fn live_output_line(text: &str) -> Option<String> {
+    let text = text
+        .rsplit('\r')
+        .find(|part| part.chars().any(|c| c.is_alphanumeric()))?;
+    Some(shorten(text, STEP_TEXT_CHARS))
 }
 
 /// One build progress report in the launcher's two-line shape: `line1` is
@@ -332,10 +340,80 @@ pub fn build_progress_message(step: Option<&BuildStep>, live: Option<&str>) -> B
     }
 }
 
+/// Read a child's pipe to its end, line by line: every line goes to
+/// `on_line` (lossily decoded, line ending included) and the first
+/// `keep_bytes` bytes are returned (`usize::MAX` keeps everything, `0`
+/// nothing). Reading to the end is what keeps the child from blocking on a
+/// full pipe; a read error ends the reading like the end of the stream.
+/// The ONE line reader for commands whose output is shown live while it is
+/// also kept for the error message (an image pull, a module's setup
+/// command).
+pub async fn drain_lines<R>(
+    pipe: Option<R>,
+    on_line: &(dyn Fn(&str) + Send + Sync),
+    keep_bytes: usize,
+) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncBufReadExt as _;
+    let mut kept = Vec::new();
+    let Some(pipe) = pipe else {
+        return kept;
+    };
+    let mut reader = tokio::io::BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let room = keep_bytes.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..buf.len().min(room)]);
+        on_line(&String::from_utf8_lossy(&buf));
+    }
+    kept
+}
+
 /// How often a step's own output may refresh `line2`. A `pip install`
 /// prints hundreds of lines a second; one report every two seconds reads
 /// as live without flooding the caller.
-const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+pub const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Lets one live-output report through every [`LIVE_DETAIL_INTERVAL`]: ask
+/// [`due`](Self::due) before building a report, [`mark`](Self::mark) when
+/// one was sent, [`reset`](Self::reset) when the step changes (its first
+/// line is shown at once). Lines in between are dropped — the next report
+/// carries whatever the command prints then.
+#[derive(Debug, Default)]
+pub struct LiveThrottle {
+    last: Option<std::time::Instant>,
+}
+
+impl LiveThrottle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True when a report may go out now (none sent yet, or the last one
+    /// is at least `interval` old).
+    pub fn due_after(&self, interval: std::time::Duration) -> bool {
+        self.last.map(|at| at.elapsed() >= interval).unwrap_or(true)
+    }
+
+    pub fn due(&self) -> bool {
+        self.due_after(LIVE_DETAIL_INTERVAL)
+    }
+
+    pub fn mark(&mut self) {
+        self.last = Some(std::time::Instant::now());
+    }
+
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+}
 
 /// [`container_build`] that also tells `on_progress` where the build is:
 /// a [`BuildProgress`] each time the step changes and, while the running
@@ -391,7 +469,7 @@ pub async fn container_build_reporting(
     // build prints tens of thousands of lines.
     let mut window = String::new();
     let mut step: Option<BuildStep> = None;
-    let mut last_live_report: Option<std::time::Instant> = None;
+    let mut live = LiveThrottle::new();
     if let Some(stderr) = child.stderr.take() {
         let mut reader = tokio::io::BufReader::new(stderr);
         let mut buf = Vec::new();
@@ -428,18 +506,15 @@ pub async fn container_build_reporting(
                             .unwrap_or_default()
                     );
                     step = Some(new_step);
-                    last_live_report = None;
+                    live.reset();
                     on_progress(&report);
                 }
             } else if matches!(step, Some(BuildStep::Step { .. })) {
                 // Lines between two reports are dropped: the next report
                 // carries whatever the step prints then.
-                let due = last_live_report
-                    .map(|at| at.elapsed() >= LIVE_DETAIL_INTERVAL)
-                    .unwrap_or(true);
-                if due {
+                if live.due() {
                     if let Some(detail) = build_progress_detail(&line) {
-                        last_live_report = Some(std::time::Instant::now());
+                        live.mark();
                         on_progress(&build_progress_message(step.as_ref(), Some(&detail)));
                     }
                 }
@@ -524,10 +599,30 @@ pub enum EnsureImageOutcome {
 /// Callers surface the outcome themselves (log line + audit row); an `Err`
 /// propagates to the start's existing failure surface (the module tile's
 /// `last_error`, the HTTP error envelope).
+///
+/// This form has nobody listening to the rebuild. It is what the hub's
+/// start paths call: the hub is a separate process with no channel to the
+/// launcher's window or to its activity registry, so a rebuild it runs is
+/// visible in the hub log only — `container_build_reporting` logs every
+/// step change (`[container_build] Building image - step n/m: …`) whoever
+/// listens. A start from the launcher uses
+/// [`ensure_bundled_image_reporting`].
 pub async fn ensure_bundled_image(
     manifest: &ModuleManifest,
     gpu_mode: Option<GpuMode>,
     runtime: &str,
+) -> Result<(String, EnsureImageOutcome), String> {
+    ensure_bundled_image_reporting(manifest, gpu_mode, runtime, &|_| {}).await
+}
+
+/// [`ensure_bundled_image`] that tells `on_progress` where the rebuild is
+/// (the same reports as an install's build; nothing is reported when the
+/// image is present — there is no build).
+pub async fn ensure_bundled_image_reporting(
+    manifest: &ModuleManifest,
+    gpu_mode: Option<GpuMode>,
+    runtime: &str,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(String, EnsureImageOutcome), String> {
     if manifest.install.method != InstallMethod::ContainerBuild {
         return Ok((String::new(), EnsureImageOutcome::Present));
@@ -540,7 +635,7 @@ pub async fn ensure_bundled_image(
             )
         })?
         .path;
-    ensure_bundled_image_in(&root, manifest, gpu_mode, runtime).await
+    ensure_bundled_image_in_reporting(&root, manifest, gpu_mode, runtime, on_progress).await
 }
 
 /// [`ensure_bundled_image`] against an explicit checkout root (what the
@@ -550,6 +645,18 @@ pub async fn ensure_bundled_image_in(
     manifest: &ModuleManifest,
     gpu_mode: Option<GpuMode>,
     runtime: &str,
+) -> Result<(String, EnsureImageOutcome), String> {
+    ensure_bundled_image_in_reporting(root, manifest, gpu_mode, runtime, &|_| {}).await
+}
+
+/// [`ensure_bundled_image_in`] with a listener for the rebuild: the ONE
+/// body of the start-path guard.
+pub async fn ensure_bundled_image_in_reporting(
+    root: &Path,
+    manifest: &ModuleManifest,
+    gpu_mode: Option<GpuMode>,
+    runtime: &str,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(String, EnsureImageOutcome), String> {
     if manifest.install.method != InstallMethod::ContainerBuild {
         return Ok((String::new(), EnsureImageOutcome::Present));
@@ -577,13 +684,81 @@ pub async fn ensure_bundled_image_in(
         Some(g) => variant_build_arg(g),
         None => "cpu",
     };
-    container_build(runtime, &image_ref, variant, &inputs).await?;
+    container_build_reporting(runtime, &image_ref, variant, &inputs, on_progress).await?;
     Ok((image_ref, EnsureImageOutcome::Rebuilt))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── live output: which lines are worth showing ─────────────────────
+
+    #[test]
+    fn live_output_line_keeps_real_pip_lines_and_drops_noise() {
+        assert_eq!(
+            live_output_line("Collecting torch==2.11.0\n").as_deref(),
+            Some("Collecting torch==2.11.0")
+        );
+        assert_eq!(
+            live_output_line("  Downloading torch-2.11.0-cp312-cp312-win_amd64.whl (2.4 GB)\r\n")
+                .as_deref(),
+            Some("Downloading torch-2.11.0-cp312-cp312-win_amd64.whl (2.4 GB)")
+        );
+        // Empty, whitespace, a rule, a progress bar: nothing to show.
+        assert_eq!(live_output_line(""), None);
+        assert_eq!(live_output_line("   \n"), None);
+        assert_eq!(live_output_line("-----------------\n"), None);
+        assert_eq!(live_output_line("   ━━━━━━━━━━━━━━━━━━━━\n"), None);
+    }
+
+    #[test]
+    fn live_output_line_takes_the_last_redraw_and_cuts_long_lines() {
+        // A carriage return redraws the line; the last redraw with text wins.
+        assert_eq!(
+            live_output_line("Downloading 10%\rDownloading 55%\r").as_deref(),
+            Some("Downloading 55%")
+        );
+        let long = format!("Installing collected packages: {}", "pkg, ".repeat(40));
+        let got = live_output_line(&long).expect("a line");
+        assert_eq!(got.chars().count(), STEP_TEXT_CHARS + 1);
+        assert!(got.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn drain_lines_reports_every_line_and_keeps_the_first_bytes() {
+        let data: &[u8] = b"line one\nline two\nlast, no newline";
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let push = |line: &str| seen.lock().unwrap().push(line.trim_end().to_string());
+        let kept = drain_lines(Some(data), &push, 12).await;
+        assert_eq!(kept, b"line one\nlin", "the first 12 bytes, no more");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["line one", "line two", "last, no newline"]
+        );
+        // Keeping everything, and keeping nothing (still read to the end).
+        assert_eq!(drain_lines(Some(data), &|_| {}, usize::MAX).await, data);
+        let count = std::sync::Mutex::new(0usize);
+        let kept = drain_lines(Some(data), &|_| *count.lock().unwrap() += 1, 0).await;
+        assert!(kept.is_empty());
+        assert_eq!(*count.lock().unwrap(), 3);
+        // A child without that pipe: nothing to read.
+        assert!(drain_lines(None::<&[u8]>, &|_| {}, 12).await.is_empty());
+    }
+
+    #[test]
+    fn live_throttle_lets_the_first_report_through_then_waits() {
+        let mut t = LiveThrottle::new();
+        assert!(t.due(), "nothing sent yet");
+        t.mark();
+        assert!(!t.due(), "a report just went out");
+        assert!(
+            t.due_after(std::time::Duration::ZERO),
+            "the interval is what holds it back"
+        );
+        t.reset();
+        assert!(t.due(), "a new step shows its first line at once");
+    }
 
     // ─── build progress: what a line of engine output says ──────────────
 
@@ -895,6 +1070,48 @@ mod tests {
         // shape): the recorded `--tag <ref>` pair names the variant ref.
         let state = std::fs::read_to_string(root.path().join("state.txt")).unwrap();
         assert_eq!(state.trim(), "--tag localhost/vco-rl-reranker:0.3.0-cuda");
+    }
+
+    /// The start-path guard tells its listener about a rebuild and stays
+    /// silent when there is none. Unix-only (the fake engine is a shell
+    /// script), like the two tests above it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rebuild_for_start_is_reported_and_a_present_image_is_not() {
+        let reports = std::sync::Mutex::new(Vec::<BuildProgress>::new());
+        let listen = |p: &BuildProgress| reports.lock().unwrap().push(p.clone());
+
+        let root = checkout_with();
+        let bin = fake_runtime(root.path(), true);
+        ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+            &listen,
+        )
+        .await
+        .unwrap();
+        assert!(reports.lock().unwrap().is_empty(), "no build, no report");
+
+        let root = checkout_with();
+        let bin = fake_runtime(root.path(), false);
+        let (_, outcome) = ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+            &listen,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, EnsureImageOutcome::Rebuilt);
+        let reports = reports.lock().unwrap();
+        assert_eq!(
+            reports.first().map(|p| p.line1.as_str()),
+            Some("Building image"),
+            "the rebuild announces itself before its first step"
+        );
     }
 
     #[tokio::test]

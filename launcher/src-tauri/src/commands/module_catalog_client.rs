@@ -125,6 +125,10 @@ const L0_RETRY_DELAYS_MS: [u64; 4] = [1, 5, 30, 120];
 /// loop back off rather than blocking the UI.
 const L0_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How a transient error begins when the attempt got no answer within
+/// [`L0_HTTP_TIMEOUT`] (written by `single_attempt`, read by `retry_cause`).
+const TIMED_OUT_ERROR_PREFIX: &str = "network: timed out";
+
 /// Default production endpoint. Override via env `VCT_MODULE_CATALOG_URL`.
 const L0_DEFAULT_URL: &str = "https://ovpdtijpdchzlxbojhsg.supabase.co/functions/v1/module-catalog";
 
@@ -296,12 +300,119 @@ pub async fn fetch_module_catalog() -> Result<L0CatalogResponse, String> {
         .build()
         .map_err(|e| format!("reqwest client build: {}", e))?;
     let url_clone = url.clone();
-    fetch_with_retry_async(move || {
-        let url = url_clone.clone();
-        let client = client.clone();
-        async move { single_attempt(&client, &url).await }
-    })
-    .await
+    // A fetch that answers at the first attempt is not an activity (it takes
+    // a moment and happens on every catalog read). One that has to retry
+    // becomes one at its first failed attempt, so the Modules page and the
+    // tray can say which attempt is running and when the next one starts.
+    let retrying = std::sync::atomic::AtomicBool::new(false);
+    let result = fetch_with_retry_reporting(
+        move || {
+            let url = url_clone.clone();
+            let client = client.clone();
+            async move { single_attempt(&client, &url).await }
+        },
+        &|event: &RetryEvent| {
+            retrying.store(true, std::sync::atomic::Ordering::Relaxed);
+            report_retry_to_activity(event);
+        },
+    )
+    .await;
+    if retrying.load(std::sync::atomic::Ordering::Relaxed) {
+        vct_launcher_core::activity::finish(CATALOG_ACTIVITY_ID, &result);
+    }
+    result
+}
+
+/// The activity a retrying catalog fetch runs under. The Modules page looks
+/// it up by this id — must match `MODULE_CATALOG_ACTIVITY_ID` in
+/// `launcher/src/lib/module-status-display.ts`.
+pub(crate) const CATALOG_ACTIVITY_ID: &str = "module_catalog";
+
+/// What the retry loop tells a listener (attempt numbers are 1-based).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RetryEvent {
+    /// Attempt `failed` of `total` failed with `error`; the next attempt
+    /// starts in `delay_ms`.
+    Waiting {
+        failed: usize,
+        total: usize,
+        error: String,
+        delay_ms: u64,
+    },
+    /// The wait is over: attempt `attempt` of `total` is running.
+    Attempting { attempt: usize, total: usize },
+}
+
+/// A wait in words: `5 s`, `2 min`; below a second, the milliseconds.
+fn delay_label(delay_ms: u64) -> String {
+    if delay_ms < 1_000 {
+        format!("{delay_ms} ms")
+    } else if delay_ms < 60_000 {
+        format!("{} s", delay_ms / 1_000)
+    } else {
+        format!("{} min", delay_ms / 60_000)
+    }
+}
+
+/// Why an attempt failed, in a few words, from the error [`single_attempt`]
+/// produced. Pure.
+fn retry_cause(error: &str) -> String {
+    if error.starts_with(TIMED_OUT_ERROR_PREFIX) {
+        return format!("No answer in {} s", L0_HTTP_TIMEOUT.as_secs());
+    }
+    if let Some(rest) = error.strip_prefix("HTTP ") {
+        let status = rest.split(':').next().unwrap_or("").trim();
+        if !status.is_empty() {
+            return format!("The server answered HTTP {status}");
+        }
+    }
+    if error.starts_with("network:") {
+        return "The catalog server could not be reached".to_string();
+    }
+    if error.starts_with("body read:") {
+        return "The answer was cut off".to_string();
+    }
+    "The request failed".to_string()
+}
+
+/// The two lines of one retry event: line 1 says which attempt of how many
+/// is next or running, line 2 why the previous one failed and when the next
+/// starts — or, once it runs, that the server is being contacted. Pure.
+pub(crate) fn retry_event_lines(event: &RetryEvent) -> (String, String) {
+    match event {
+        RetryEvent::Waiting {
+            failed,
+            total,
+            error,
+            delay_ms,
+        } => (
+            format!("Loading catalog - attempt {}/{}", failed + 1, total),
+            format!(
+                "{}, retrying in {}",
+                retry_cause(error),
+                delay_label(*delay_ms)
+            ),
+        ),
+        RetryEvent::Attempting { attempt, total } => (
+            format!("Loading catalog - attempt {attempt}/{total}"),
+            "Contacting the catalog server".to_string(),
+        ),
+    }
+}
+
+/// Show a retry event as the `module_catalog` activity (started at the
+/// first event; `fetch_module_catalog` ends it). No bar: an attempt count
+/// is not progress towards the catalog.
+fn report_retry_to_activity(event: &RetryEvent) {
+    use vct_launcher_core::activity::{self, ActivitySpec, Progress};
+    activity::start(ActivitySpec::new(
+        CATALOG_ACTIVITY_ID,
+        "catalog_fetch",
+        "",
+        "Module catalog",
+    ));
+    let (line1, line2) = retry_event_lines(event);
+    activity::progress(CATALOG_ACTIVITY_ID, Progress::step(line1).detail(line2));
 }
 
 /// Read the catalog through the DB-backed 15-min TTL cache.
@@ -367,6 +478,11 @@ pub async fn refresh_module_catalog(db: tauri::State<'_, Db>) -> Result<L0Catalo
 async fn single_attempt(client: &reqwest::Client, url: &str) -> AttemptOutcome {
     let resp = match client.get(url).send().await {
         Ok(r) => r,
+        // A timeout is marked as one: reqwest's own text does not say it,
+        // and the retry display tells "no answer" from "unreachable".
+        Err(e) if e.is_timeout() => {
+            return AttemptOutcome::Transient(format!("{} - {}", TIMED_OUT_ERROR_PREFIX, e))
+        }
         Err(e) => return AttemptOutcome::Transient(format!("network: {}", e)),
     };
     let status = resp.status();
@@ -424,16 +540,42 @@ pub(crate) fn parse_response_text(text: &str) -> Result<L0CatalogResponse, Strin
 /// On exhaustion: returns the last Transient error string. If every attempt
 /// returned an empty error string (unlikely but possible), returns a
 /// non-empty sentinel so the UI never renders a blank toast.
-async fn fetch_with_retry_async<F, Fut>(mut attempt_fn: F) -> Result<L0CatalogResponse, String>
+#[cfg(test)]
+async fn fetch_with_retry_async<F, Fut>(attempt_fn: F) -> Result<L0CatalogResponse, String>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = AttemptOutcome>,
 {
+    fetch_with_retry_reporting(attempt_fn, &|_| {}).await
+}
+
+/// [`fetch_with_retry_async`]'s loop, telling `on_event` about every wait
+/// and every attempt after the first ([`RetryEvent`]). A fetch that
+/// succeeds or fails for good at its first attempt reports nothing.
+async fn fetch_with_retry_reporting<F, Fut>(
+    mut attempt_fn: F,
+    on_event: &(dyn Fn(&RetryEvent) + Send + Sync),
+) -> Result<L0CatalogResponse, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = AttemptOutcome>,
+{
+    let total = L0_RETRY_DELAYS_MS.len() + 1;
     let mut last_err: Option<String> = None;
     for attempt in 0..=L0_RETRY_DELAYS_MS.len() {
         if attempt > 0 {
-            let delay = Duration::from_millis(L0_RETRY_DELAYS_MS[attempt - 1]);
-            tokio::time::sleep(delay).await;
+            let delay_ms = L0_RETRY_DELAYS_MS[attempt - 1];
+            on_event(&RetryEvent::Waiting {
+                failed: attempt,
+                total,
+                error: last_err.clone().unwrap_or_default(),
+                delay_ms,
+            });
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            on_event(&RetryEvent::Attempting {
+                attempt: attempt + 1,
+                total,
+            });
         }
         match attempt_fn().await {
             AttemptOutcome::Ok(envelope) => {
@@ -840,6 +982,115 @@ mod tests {
     }
 
     // ─── 2. fetch_with_retry_async — closure-driven mocks ────────────────
+
+    // ─── retry display ──────────────────────────────────────────────────
+
+    #[test]
+    fn retry_lines_name_the_next_attempt_the_cause_and_the_wait() {
+        // Attempt 2 of 5 got no answer; the third starts in 5 s.
+        let waiting = RetryEvent::Waiting {
+            failed: 2,
+            total: 5,
+            error: format!("{} - error sending request", TIMED_OUT_ERROR_PREFIX),
+            delay_ms: 5_000,
+        };
+        assert_eq!(
+            retry_event_lines(&waiting),
+            (
+                "Loading catalog - attempt 3/5".to_string(),
+                "No answer in 10 s, retrying in 5 s".to_string()
+            )
+        );
+        let attempting = RetryEvent::Attempting {
+            attempt: 3,
+            total: 5,
+        };
+        assert_eq!(
+            retry_event_lines(&attempting),
+            (
+                "Loading catalog - attempt 3/5".to_string(),
+                "Contacting the catalog server".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn retry_cause_tells_the_failures_apart() {
+        assert_eq!(
+            retry_cause("HTTP 503 Service Unavailable: <html>"),
+            "The server answered HTTP 503 Service Unavailable"
+        );
+        assert_eq!(
+            retry_cause("network: error sending request for url"),
+            "The catalog server could not be reached"
+        );
+        assert_eq!(retry_cause("body read: eof"), "The answer was cut off");
+        assert_eq!(retry_cause(""), "The request failed");
+    }
+
+    #[test]
+    fn delay_label_uses_the_unit_that_reads_best() {
+        assert_eq!(delay_label(120), "120 ms");
+        assert_eq!(delay_label(1_000), "1 s");
+        assert_eq!(delay_label(30_000), "30 s");
+        assert_eq!(delay_label(120_000), "2 min");
+    }
+
+    #[tokio::test]
+    async fn l0_retry_reports_each_wait_and_each_later_attempt() {
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<RetryEvent>::new()));
+        let seen = events.clone();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls_in = calls.clone();
+        let result = fetch_with_retry_reporting(
+            move || {
+                let n = calls_in.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n < 2 {
+                        AttemptOutcome::Transient(format!("HTTP 503: try {n}"))
+                    } else {
+                        AttemptOutcome::Ok(parse_response_text(minimal_fixture()).unwrap())
+                    }
+                }
+            },
+            &move |e: &RetryEvent| seen.lock().unwrap().push(e.clone()),
+        )
+        .await;
+        assert!(result.is_ok());
+        let total = L0_RETRY_DELAYS_MS.len() + 1;
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                RetryEvent::Waiting {
+                    failed: 1,
+                    total,
+                    error: "HTTP 503: try 0".to_string(),
+                    delay_ms: L0_RETRY_DELAYS_MS[0],
+                },
+                RetryEvent::Attempting { attempt: 2, total },
+                RetryEvent::Waiting {
+                    failed: 2,
+                    total,
+                    error: "HTTP 503: try 1".to_string(),
+                    delay_ms: L0_RETRY_DELAYS_MS[1],
+                },
+                RetryEvent::Attempting { attempt: 3, total },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn l0_fetch_that_answers_at_once_reports_nothing() {
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<RetryEvent>::new()));
+        let seen = events.clone();
+        let result = fetch_with_retry_reporting(
+            || async { AttemptOutcome::Ok(parse_response_text(minimal_fixture()).unwrap()) },
+            &move |e: &RetryEvent| seen.lock().unwrap().push(e.clone()),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert!(events.lock().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn l0_retry_succeeds_on_third_attempt() {
