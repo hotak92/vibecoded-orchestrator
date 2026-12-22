@@ -51,12 +51,12 @@
 //! Only the child THIS hub holds or re-adopted — its pid checked against the
 //! pid file record and its exact process start token — is ever signalled;
 //! nothing is killed by name or by port. The hub's graceful shutdown
-//! ([`shutdown`], called from `main.rs` after SIGTERM — which is what
-//! `vct-hub --stop` and uninstall's quiesce step send on Unix) stops it too.
-//! On Windows `vct-hub --stop` is `TerminateProcess` instead and runs none of
-//! this: an in-flight action is interrupted, and the child is left to the
-//! orphan design above ([`proven_dead_hub_orphan`]; `lifecycle::stop` says
-//! exactly what becomes of it).
+//! ([`shutdown`], called from `main.rs` once the shutdown trigger is set —
+//! by SIGTERM on Unix, which is what `vct-hub --stop` and uninstall's
+//! quiesce step send there, or by `POST /api/v1/internal/shutdown`, which
+//! `vct-hub --stop` sends on Windows) stops it too, on every OS. Once the
+//! trigger is set no Start or Restart begins any more
+//! ([`run_user_action`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -599,6 +599,20 @@ pub struct UserActionOutcome {
     pub action: String,
     pub running: bool,
     pub pid: Option<u32>,
+}
+
+/// Why the hub's native Services lifecycle route ran no action
+/// ([`service_action`]). The route maps [`Self::ShuttingDown`] to 503 and
+/// every other variant to the failure it always reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceActionError {
+    /// The supervisor is not installed in this hub process.
+    NotSupervised,
+    /// The hub's shutdown trigger is set ([`crate::shutdown`]): no Start or
+    /// Restart begins any more. A Stop is still served.
+    ShuttingDown,
+    /// The action refused or failed; the text is the supervisor's.
+    Failed(String),
 }
 
 pub struct NativeSupervisor {
@@ -1434,14 +1448,38 @@ pub fn supervisor_available() -> bool {
 /// The existing `/services/local_models/{action}` route's production entry.
 /// Synchronous because process identity checks and child waits are blocking;
 /// the HTTP handler runs it on Tokio's blocking pool.
-pub fn service_action(db: LauncherDbHandle, action: &str) -> Result<UserActionOutcome, String> {
+pub fn service_action(
+    db: LauncherDbHandle,
+    action: &str,
+) -> Result<UserActionOutcome, ServiceActionError> {
     let supervisor = SUPERVISOR
         .get()
-        .ok_or("the native local model server supervisor is not running in this hub")?
+        .ok_or(ServiceActionError::NotSupervised)?
         .clone();
     let mut supervisor = supervisor.lock().unwrap_or_else(|p| p.into_inner());
     let mut host = HubHost::new(db);
-    supervisor.user_action(&mut host, action)
+    run_user_action(&mut supervisor, &mut host, action, &crate::shutdown::is_requested)
+}
+
+/// Run an explicit Services-page Start / Stop / Restart on `supervisor`,
+/// with the shutdown gate [`user_action`] itself cannot hold: once the hub's
+/// trigger is set, a Start or a Restart is refused HERE, under the
+/// supervisor lock, so an action that was only queued behind an in-flight
+/// one when the trigger arrived never begins afterwards. An action counts
+/// as begun at this check; one that passed it finishes inside the budget
+/// the hub's shutdown waits out. A Stop starts nothing and is still served.
+pub(crate) fn run_user_action(
+    supervisor: &mut NativeSupervisor,
+    host: &mut dyn NativeHost,
+    action: &str,
+    shutting_down: &dyn Fn() -> bool,
+) -> Result<UserActionOutcome, ServiceActionError> {
+    if matches!(action, "start" | "restart") && shutting_down() {
+        return Err(ServiceActionError::ShuttingDown);
+    }
+    supervisor
+        .user_action(host, action)
+        .map_err(ServiceActionError::Failed)
 }
 
 /// Spawn the supervisor loop. Called once from `server::start_hub_server`.
@@ -1471,6 +1509,13 @@ pub fn spawn_local_models_native(db: LauncherDbHandle) {
             let supervisor = supervisor.clone();
             let host = host.clone();
             let ticked = tokio::task::spawn_blocking(move || {
+                // The shutdown trigger is set: this loop starts nothing any
+                // more. An action already in flight finishes inside its own
+                // budget, and `shutdown` (waiting on the same lock) then
+                // stops the child.
+                if crate::shutdown::is_requested() {
+                    return Tick::Closed;
+                }
                 let mut s = supervisor.lock().unwrap_or_else(|p| p.into_inner());
                 let mut h = host.lock().unwrap_or_else(|p| p.into_inner());
                 s.tick(&mut *h)

@@ -559,6 +559,60 @@ fn user_actions_stop_start_and_restart_only_the_held_child() {
     assert!(wait_until(10, || healthy(f.port)));
 }
 
+/// v0.2.112 (fix wave C): once the hub's shutdown trigger is set, an
+/// explicit Start or Restart is refused through the route's own gate
+/// (`run_user_action`) and the held child is left exactly as it is — the
+/// refusal neither stops nor starts anything. A Stop is still served, and
+/// the shutdown sequence (`close`) still stops the held child.
+#[cfg(unix)]
+#[test]
+fn after_the_shutdown_trigger_no_native_action_starts_and_close_stops_the_child() {
+    let Some(mut f) = fixture() else { return };
+    let mut s = sup();
+    let first = match s.tick(&mut f.host) {
+        Tick::Started(pid) => pid,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert!(wait_until(10, || healthy(f.port)));
+
+    // Before the trigger the same gate lets a Restart through.
+    assert!(run_user_action(&mut s, &mut f.host, "restart", &|| false).is_ok());
+    let held = s.held_pid().expect("a child is held after the restart");
+    assert_ne!(held, first);
+    assert!(wait_until(10, || healthy(f.port)));
+
+    let shutting_down = || true;
+    for action in ["start", "restart"] {
+        assert_eq!(
+            run_user_action(&mut s, &mut f.host, action, &shutting_down),
+            Err(ServiceActionError::ShuttingDown),
+            "{action} is refused once the trigger is set"
+        );
+    }
+    assert_eq!(s.held_pid(), Some(held), "the refusal touched nothing");
+    assert!(pid_is_alive(held));
+    assert_eq!(f.host.preset_writes, 2, "nothing was written for a new start");
+
+    // A Stop starts nothing: still served.
+    let stopped = run_user_action(&mut s, &mut f.host, "stop", &shutting_down)
+        .expect("a Stop is still served while shutting down");
+    assert!(!stopped.running);
+    assert!(wait_until(10, || refused(f.port)));
+
+    // The shutdown sequence: a child the hub holds is stopped by `close`.
+    let started = run_user_action(&mut s, &mut f.host, "start", &|| false).expect("start again");
+    let held = started.pid.expect("a child is held again");
+    assert!(wait_until(10, || healthy(f.port)));
+    assert_eq!(s.close(), Some(held), "shutdown stops the held child");
+    assert!(wait_until(10, || refused(f.port)));
+    assert!(!pid_is_alive(held));
+    assert_eq!(s.tick(&mut f.host), Tick::Closed, "nothing starts any more");
+    assert_eq!(
+        run_user_action(&mut s, &mut f.host, "start", &|| false).unwrap_err(),
+        ServiceActionError::Failed("the native local model server supervisor is shut down".into())
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn user_stop_and_start_leave_a_foreign_listener_alone() {
