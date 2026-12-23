@@ -1096,7 +1096,17 @@ class VendorKeyResolver:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
-    def _resolve_uncached(self, vendor: Vendor) -> KeyResult:
+    async def aresolve_named(self, vendor: Vendor, name: str) -> KeyResult:
+        """Read the ONE key ``name``, past the cache and the names in force.
+
+        For a request that must use another key than the vendor's current one
+        without moving every other request to it: a key whose plan lacks one
+        MODEL still serves the rest, so it is not cooled."""
+        return await asyncio.to_thread(self._resolve_uncached, vendor, (name,))
+
+    def _resolve_uncached(
+        self, vendor: Vendor, only: Optional[tuple[str, ...]] = None,
+    ) -> KeyResult:
         getter = self._getter
         if getter is None:
             try:
@@ -1132,7 +1142,7 @@ class VendorKeyResolver:
         revive_asked = False
         # v0.2.111: the names IN FORCE — the user's choice for this vendor
         # when there is one, else its declared `secret_keys` (unchanged).
-        names = self.candidate_names(vendor)
+        names = only or self.candidate_names(vendor)
         for key_name in names:
             try:
                 value = getter(key_name, project=scope_arg)

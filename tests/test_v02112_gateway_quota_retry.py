@@ -519,13 +519,15 @@ class QuotaAnswerUnitTests(unittest.TestCase):
         for response in (first, second):
             self.assertEqual(response.headers["x-should-retry"], "true")
             # The sentence is the shipped one for this body (a 1310 code is
-            # EXHAUSTED): only the wait changed.
+            # EXHAUSTED), whatever the wait: the pause the vendor asked for is
+            # never called a reset (v0.2.113).
             self.assertEqual(
                 body_of(response)["error"]["message"],
-                quota.quota_error_body(VENDOR, "in 30s", status=429,
+                quota.quota_error_body(VENDOR, None, status=429, wait_hint="30s",
                                        classification=quota.CLASS_EXHAUSTED,
                                        )["error"]["message"],
             )
+            self.assertNotIn("resets in", body_of(response)["error"]["message"])
         self.assertIn("quota_class=exhausted", lines[0])
         self.assertNotIn("quota_fail_fast", lines[0])
 
@@ -894,7 +896,11 @@ class FailFastRelayTests(RetryAfterBase):
         resp = await self.ask()
         self.assertEqual(resp.headers["x-should-retry"], "true")
         self.assertEqual(resp.headers["Retry-After"], "60")
-        self.assertIn("retry shortly", await message_of(resp))
+        # v0.2.113: too old to refuse a retry on, but its reset is the honest
+        # answer to "when?" — not "retry shortly".
+        message = await message_of(resp)
+        self.assertIn(f"5h 100% used, resets {iso(reset)}", message)
+        self.assertNotIn("retry shortly", message)
 
     async def test_a_reading_below_full_never_fails_fast(self) -> None:
         for percent in (0.0, 50.5, 99.9):

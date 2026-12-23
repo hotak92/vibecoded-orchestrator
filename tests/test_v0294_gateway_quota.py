@@ -252,10 +252,24 @@ class ClassificationTests(unittest.TestCase):
             quota.CLASS_EXHAUSTED,
         )
 
-    def test_a_retry_after_header_wins_and_renders_as_seconds(self) -> None:
+    def test_a_short_retry_after_is_a_pause_not_a_reset(self) -> None:
+        """v0.2.113: Kimi sends ``Retry-After: 30`` for a window that is hours
+        from resetting; "resets in 30s" was invented from it."""
+        self.assertIsNone(quota.find_reset_hint(b"{}", {"Retry-After": "120"}))
+        self.assertEqual(quota.find_wait_hint(b"{}", {"Retry-After": "120"}), "120s")
+
+    def test_a_long_retry_after_can_only_be_the_window(self) -> None:
         self.assertEqual(
-            quota.find_reset_hint(b"{}", {"Retry-After": "120"}), "in 120s",
+            quota.find_reset_hint(b"{}", {"Retry-After": "1458"}), "in 1458s",
         )
+        self.assertIsNone(quota.find_wait_hint(b"{}", {"Retry-After": "1458"}))
+
+    def test_a_stated_reset_beats_the_pause_beside_it(self) -> None:
+        body = b'{"error":{"reset_at":"2026-09-15T00:00:00Z"}}'
+        self.assertEqual(
+            quota.find_reset_hint(body, {"Retry-After": "30"}), "2026-09-15T00:00:00Z",
+        )
+        self.assertIsNone(quota.find_wait_hint(body, {"Retry-After": "30"}))
 
     def test_a_reset_key_is_found_anywhere_in_the_body(self) -> None:
         body = json.dumps(
@@ -277,8 +291,9 @@ class ClassificationTests(unittest.TestCase):
 
     def test_a_small_number_is_still_a_delay(self) -> None:
         self.assertEqual(
-            quota.find_reset_hint(b'{"retry_after":90}', {}), "in 90s",
+            quota.find_reset_hint(b'{"reset":90}', {}), "in 90s",
         )
+        self.assertEqual(quota.find_wait_hint(b'{"retry_after":90}', {}), "90s")
 
     def test_a_numeric_string_epoch_is_also_a_time(self) -> None:
         hint = quota.find_reset_hint(b"{}", {"Retry-After": "1757300000"})

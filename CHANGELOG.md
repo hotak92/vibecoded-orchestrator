@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+- **A provider plan that has ended is no longer reported as a bad key.** QwenCloud answers HTTP 403
+  (`AccessDenied.Unpurchased`) for a model the plan does not cover, and for every model once the plan has ended. The chat
+  now reads "Your QwenCloud plan has ended or does not include …; your key is fine", and the key is not marked as
+  rejected. The refused model leaves the picker, agents pinned to it are not launched, and the provider's next key or
+  the fallback model takes over where you allowed one. The gateway asks again after 10 minutes, so a renewed plan comes
+  back by itself. One refused model holds back only that model; the usage card says "plan ended" only when several
+  models were refused and none answered in between.
+- **A provider's "wait 30 seconds" is no longer shown as "resets in 30s".** Kimi sends that pause even when its 5-hour or
+  weekly window is used up for hours. The message now gives the reset time of the full window the gateway last read for
+  that key; with no such reading it says that the provider did not say when the limit resets.
 
 ### Removed
 
