@@ -20,7 +20,21 @@ const backend = vi.hoisted(() => ({
   listFails: false,
   /** Resolvers of held `list_user_secret_keys_v2` calls; null = answer now. */
   held: null as null | (() => void)[],
+  /** Same, for `list_grants_for_project` and for pausing a grant. */
+  grantsHeld: null as null | (() => void)[],
+  grantsFailFor: '',
+  pauseHeld: null as null | (() => void)[],
 }));
+
+/** my-shop shares a key with travel-app and may read one of notes-api's. */
+function grantsOf(id: string) {
+  const g = (owner: string, key: string, grantee: string) => ({
+    id: key, owner_project_id: owner, module_id: 'user', key, grantee_project_id: grantee, note: null, created_at: 0,
+  });
+  return id === 'p1'
+    ? { issued: [g('p1', 'SHOP_ISSUED', 'p2')], received: [g('p9', 'SHOP_RECEIVED', 'p1')] }
+    : { issued: [], received: [] };
+}
 
 function keyRow(scope: string, project_id: string, key: string) {
   return {
@@ -53,7 +67,12 @@ async function answer(cmd: string, args: Record<string, unknown> = {}): Promise<
       backend.saved.push(args);
       return null;
     case 'list_grants_for_project':
-      return { issued: [], received: [] };
+      if (backend.grantsHeld) await new Promise<void>((done) => backend.grantsHeld!.push(done));
+      if (backend.grantsFailFor === args.projectId) throw new Error('grants unreadable');
+      return grantsOf(String(args.projectId));
+    case 'pause_secret_for_project':
+      if (backend.pauseHeld) await new Promise<void>((done) => backend.pauseHeld!.push(done));
+      throw new Error('pause refused');
     default:
       return [];
   }
@@ -70,7 +89,9 @@ vi.mock('./SecretsImportPanel.svelte', () => import('$lib/test-stubs/Empty.svelt
 vi.mock('./ModelGuidanceStatus.svelte', () => import('$lib/test-stubs/Empty.svelte'));
 
 import SecretsPanel from './SecretsPanel.svelte';
+import { get } from 'svelte/store';
 import { projects } from '$lib/stores/projects';
+import { secrets } from '$lib/stores/secrets';
 
 let app: ReturnType<typeof mount> | null = null;
 
@@ -109,6 +130,19 @@ async function type(selector: string, value: string) {
   await flush();
 }
 const switchTo = (s: string) => click(document.querySelector<HTMLElement>(`[data-scope="${s}"]`)!);
+const section = (id: string) => click(document.querySelector<HTMLElement>(`[data-section="${id}"]`)!);
+const title = () => document.querySelector('h1')!.textContent;
+async function select(id: string) {
+  projects.select(id);
+  await flush();
+}
+/** Answer every held call, the newest first, until none is left. */
+async function releaseAll(held: (() => void)[]) {
+  while (held.length) {
+    held.pop()!();
+    await flush();
+  }
+}
 const KEY = 'input[placeholder^="KEY (e.g."]';
 const VALUE = 'input[placeholder="value"]';
 
@@ -119,6 +153,9 @@ beforeEach(() => {
   backend.saved = [];
   backend.listFails = false;
   backend.held = null;
+  backend.grantsHeld = null;
+  backend.grantsFailFor = '';
+  backend.pauseHeld = null;
 });
 afterEach(() => {
   if (app) unmount(app);
@@ -179,6 +216,49 @@ describe('what is on screen', () => {
     await flush();
     expect(keys()).toEqual(['ONLY_SHOP', 'STRIPE_KEY']);
     expect(text()).toContain('my-shop also uses 2 keys');
+  });
+
+  it('"All projects" does not come back after visiting another project', async () => {
+    await open('p1');
+    await switchTo('all');
+    await select('p2');
+    await select('p1');
+    expect(title()).toBe('Secrets of my-shop');
+  });
+
+  it('the refresh after a save does not land on top of the next project', async () => {
+    await open('p1');
+    await click(button('+ Add secret for my-shop'));
+    await type(KEY, 'NEW_KEY');
+    await type(VALUE, 'typed');
+    const held: (() => void)[] = (backend.held = []);
+    await click(button('Add'));
+    expect(held).toHaveLength(1);
+    await select('p2');
+    await releaseAll(held);
+    expect(get(secrets).requesterProjectId).toBe('p2');
+  });
+
+  it('the error of a failed read goes away with the next good one', async () => {
+    await open('p1');
+    backend.listFails = true;
+    await select('p2');
+    expect(text()).toContain('db locked');
+    backend.listFails = false;
+    await select('p1');
+    expect(text()).not.toContain('db locked');
+  });
+});
+
+describe('importing', () => {
+  it('says the keys go to every project, and does not name one', async () => {
+    await open('p1');
+    await section('import');
+    expect(title()).toBe('Secrets');
+    expect(document.querySelector('[data-scope]')).toBeNull();
+    expect(text()).toContain('Imported keys are saved as Shared: every project can use them.');
+    await section('keys');
+    expect(title()).toBe('Secrets of my-shop');
   });
 });
 
@@ -259,6 +339,37 @@ describe('where a new key goes', () => {
     expect(backend.saved).toEqual([]);
   });
 
+  it('closing the form forgets what was typed', async () => {
+    await open('p1');
+    await click(button('+ Add secret for my-shop'));
+    await type(KEY, 'NEW_KEY');
+    await type(VALUE, 'half');
+    await click(document.querySelector<HTMLElement>('[aria-label="Close the form"]')!);
+    await select('p2');
+    // Nothing was open, so nothing was "closed".
+    expect(document.querySelector('[data-testid="secret-form-dropped"]')).toBeNull();
+    await select('p1');
+    await click(button('+ Add secret for my-shop'));
+    expect(document.querySelector<HTMLInputElement>(VALUE)!.value).toBe('');
+    expect(document.querySelector<HTMLInputElement>(KEY)!.value).toBe('');
+  });
+
+  it('a form opened again while the first one is saving keeps its text', async () => {
+    await open('p1');
+    await click(button('+ Add secret for my-shop'));
+    await type(KEY, 'FIRST_KEY');
+    await type(VALUE, 'one');
+    const held: (() => void)[] = (backend.held = []);
+    await click(button('Add'));
+    await click(document.querySelector<HTMLElement>('[aria-label="Close the form"]')!);
+    await click(button('+ Add secret for my-shop'));
+    await type(KEY, 'SECOND_KEY');
+    await type(VALUE, 'two');
+    await releaseAll(held);
+    expect(document.querySelector<HTMLInputElement>(KEY)?.value).toBe('SECOND_KEY');
+    expect(document.querySelector<HTMLInputElement>(VALUE)?.value).toBe('two');
+  });
+
   it('"Add another key" opens the Shared form with the name filled in', async () => {
     await open('p1', { prefillKey: 'glm_api_key_3' });
     expect(document.querySelector('h1')!.textContent).toBe('Secrets of all projects');
@@ -275,6 +386,41 @@ describe('cross-project access', () => {
     await switchTo('all');
     await click(document.querySelector<HTMLElement>('[data-section="cross"]')!);
     await click(button('Show my-shop'));
+    expect(text()).toContain('SHOP_ISSUED');
+  });
+
+  it("while the next project's grants load, those of the last one are gone", async () => {
+    await open('p1');
+    await section('cross');
+    expect(text()).toContain('SHOP_ISSUED');
+    expect(text()).toContain('SHOP_RECEIVED');
+    const held: (() => void)[] = (backend.grantsHeld = []);
+    await select('p2');
+    expect(text()).not.toContain('SHOP_ISSUED');
+    expect(text()).not.toContain('SHOP_RECEIVED');
+    await releaseAll(held);
     expect(text()).toContain('No secrets granted to other projects yet.');
+  });
+
+  it('a failed read lists nothing, and does not claim there are none', async () => {
+    await open('p1');
+    await section('cross');
+    backend.grantsFailFor = 'p2';
+    await select('p2');
+    expect(text()).toContain('grants unreadable');
+    expect(text()).not.toContain('SHOP_ISSUED');
+    expect(text()).not.toContain('SHOP_RECEIVED');
+    expect(text()).not.toContain('No secrets granted to other projects yet.');
+  });
+
+  it('a pause that ends after a switch says nothing about the new project', async () => {
+    await open('p1');
+    await section('cross');
+    const held: (() => void)[] = (backend.pauseHeld = []);
+    await click(button('Pause'));
+    expect(held).toHaveLength(1);
+    await select('p2');
+    await releaseAll(held);
+    expect(text()).not.toContain('pause refused');
   });
 });

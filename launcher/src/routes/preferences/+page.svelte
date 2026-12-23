@@ -3149,20 +3149,16 @@
           </div>
         </section>
         {:else if id === 'retrieval'}
-        <!-- v0.2.22 Item #13 (2026-05-20): global retrieval tuning. Five
-             env-tunable thresholds (codegraph injection floor + four KG
-             tier cutoffs). Stored in <vct_root_dir>/retrieval-tuning.toml
-             and read by the hub's /config resolver so headless consumers
-             (hooks, MCPs, scripts) see the same values shown here. -->
+        <!-- v0.2.22 Item #13 (2026-05-20): five saved thresholds that no
+             search or hook reads today (the panel says so), then the code
+             graph search floors, which do work. -->
         <section class="pr-section">
           <!-- The panel brings its own title and description. -->
           <RetrievalTuningPanel />
           <CodeGraphFloors />
           <p class="pr-hint">
-            Score-driven retrieval tiers used by the pre-edit context hook and the
-            <code>hybrid_search</code> / <code>semantic_graph_search</code> MCPs.
-            Defaults are calibrated: change them only if you have evidence the
-            floor is too tight or too loose for your corpus.
+            Defaults are calibrated: change the code graph search floors only if
+            you have evidence they are too tight or too loose for your code.
           </p>
         </section>
         {:else if id === 'kg-summaries'}

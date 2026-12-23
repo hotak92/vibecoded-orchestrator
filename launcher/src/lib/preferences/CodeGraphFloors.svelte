@@ -8,8 +8,8 @@
   // NOT the "Codegraph score floor" of `RetrievalTuningPanel` above it: that
   // is `code_graph_score_floor` in retrieval-tuning.toml, written for the
   // code added before an edit. The hook that cut by that score was replaced
-  // by exact callers (v0.2.101), so nothing reads it today; the text below
-  // says so. Change the text when a reader exists again.
+  // by exact callers (v0.2.101). Nothing reads that file for the four KG
+  // tiers either; the text below says so. Change it when a reader exists.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
@@ -85,8 +85,8 @@
     </button>
   {/if}
   <p class="hint">
-    The “Codegraph score floor” in the list above is a different number: it was the cut for code added
-    automatically before an edit, which no longer uses a score, so changing it has no effect today.
+    These two floors do work. None of the five sliders in the list above has an effect today, and its
+    “Codegraph score floor” is a different number from these two.
   </p>
 </section>
 

@@ -54,7 +54,7 @@
       into embeddings: lists of numbers that let VCO find related things by
       meaning. These settings choose the model that makes them (embedding
       profile, default models for new projects, code graph embeddings), how
-      sure search must be before it shows something to Claude (retrieval
+      good a match must be before a code search returns it (retrieval
       tuning), what writes the short summaries of notes and code (KG
       summaries) and the review after each commit (KG commit reviewer).
     </p>

@@ -3,17 +3,21 @@
    * RetrievalTuningPanel.svelte — global thresholds for KG retrieval
    * tiering + codegraph injection floor.
    *
-   * v0.2.22 Item #13 (2026-05-20). Surfaces five env-tunable knobs the
-   * orchestrator's retrieval pipelines already honour:
-   *   - VCO_CODE_GRAPH_SCORE_FLOOR — pre-edit codegraph injection cutoff
-   *   - KG_TIER_MIN / SINGLE_CHUNK / THREE_CHUNKS / FULL — score-driven
-   *     verbosity tiers from knowledge/concepts/score-driven-retrieval-tiers.md
+   * v0.2.22 Item #13 (2026-05-20). Five saved numbers:
+   *   - code_graph_score_floor — was the pre-edit codegraph injection cutoff
+   *   - kg_tier_* — score-driven verbosity tiers from
+   *     knowledge/concepts/score-driven-retrieval-tiers.md
+   *
+   * NONE of them has a reader today: search takes its KG tiers from the env
+   * (KG_TIER_*, or KG_TIER_*_ARCTIC with the arctic model; see
+   * weaviate_mcp/kg_query_core.py) and nothing copies this file there. The
+   * text below says so; change it, and RetrievalTuningPanel.test.ts, when a
+   * reader exists.
    *
    * Persistence: <vct_root_dir>/retrieval-tuning.toml via the Tauri
    * commands `retrieval_tuning_get` / `retrieval_tuning_set` /
-   * `retrieval_tuning_reset`. The hub's /config resolver reads the
-   * same file so headless clients (Python / bash) see what's shown
-   * here.
+   * `retrieval_tuning_reset`. The hub's /config resolver returns the same
+   * values, but no search or hook uses that part of its answer.
    *
    * Invariant: kg_tier_min < kg_tier_single_chunk < kg_tier_three_chunks
    *            < kg_tier_full  (strict).
@@ -72,45 +76,45 @@
       key: 'code_graph_score_floor',
       label: 'Codegraph score floor',
       description:
-        'Minimum cosine score for codegraph hits to be injected into the pre-edit context.',
+        'No effect today. It was the minimum score for code added automatically before an edit, which no longer uses a score.',
       tooltip:
-        'Pre-edit hook discards codegraph search results scoring below this value. Higher = fewer but tighter hits. Independent of KG tier thresholds.',
+        'No effect today. For code searches use “Code graph search floors” below.',
       docAnchor: 'VCO_CODE_GRAPH_SCORE_FLOOR',
     },
     {
       key: 'kg_tier_min',
       label: 'KG: discard floor',
       description:
-        'KG search results scoring below this value are dropped entirely (treated as noise).',
+        'No effect today. Meant as the score below which a KG result is dropped as noise.',
       tooltip:
-        'Below this score → discard. Above → render at the summary tier. Must be < kg_tier_single_chunk.',
+        'No effect today. Meaning: below this score → discard. Above → render at the summary tier. Must be < kg_tier_single_chunk.',
       docAnchor: 'KG_TIER_MIN',
     },
     {
       key: 'kg_tier_single_chunk',
       label: 'KG: single-chunk threshold',
       description:
-        'Above this score, render the matched chunk (~2000 chars) instead of just the summary.',
+        'No effect today. Meant as the score above which the matched chunk (~2000 chars) is shown instead of just the summary.',
       tooltip:
-        'Above this → render the matched chunk only. Must sit between kg_tier_min and kg_tier_three_chunks.',
+        'No effect today. Meaning: above this → render the matched chunk only. Must sit between kg_tier_min and kg_tier_three_chunks.',
       docAnchor: 'KG_TIER_SINGLE_CHUNK',
     },
     {
       key: 'kg_tier_three_chunks',
       label: 'KG: three-chunks threshold',
       description:
-        'Above this score, render the matched chunk plus its two neighbours.',
+        'No effect today. Meant as the score above which the matched chunk is shown with its two neighbours.',
       tooltip:
-        'Above this → render 3 chunks (matched + 2 neighbours). Must sit between kg_tier_single_chunk and kg_tier_full.',
+        'No effect today. Meaning: above this → render 3 chunks (matched + 2 neighbours). Must sit between kg_tier_single_chunk and kg_tier_full.',
       docAnchor: 'KG_TIER_THREE_CHUNKS',
     },
     {
       key: 'kg_tier_full',
       label: 'KG: full-node threshold',
       description:
-        'Above this score, render the whole KG node (up to 7 nearest chunks).',
+        'No effect today. Meant as the score above which the whole KG node is shown (up to 7 nearest chunks).',
       tooltip:
-        'Above this → render the whole node (capped at 7 chunks). Must be > kg_tier_three_chunks.',
+        'No effect today. Meaning: above this → render the whole node (capped at 7 chunks). Must be > kg_tier_three_chunks.',
       docAnchor: 'KG_TIER_FULL',
     },
   ];
@@ -196,8 +200,8 @@
   async function resetAll() {
     if (!confirm(
       'Reset all retrieval thresholds to their calibrated defaults?\n\n' +
-        'This overwrites <vct_root_dir>/retrieval-tuning.toml. Headless ' +
-        'consumers (hooks, MCPs) will see the new values on their next call.',
+        'This overwrites <vct_root_dir>/retrieval-tuning.toml. Search does ' +
+        'not change: nothing reads these values today.',
     )) {
       return;
     }
@@ -243,12 +247,11 @@
   <header class="rt-header">
     <h2 id="rt-title" class="rt-title">Retrieval tuning</h2>
     <p class="rt-hint">
-      Global thresholds for score-driven KG verbosity (4 tiers) and
-      codegraph injection floor (1 cutoff). Stored at
-      <code>&lt;vct_root_dir&gt;/retrieval-tuning.toml</code>; the
-      hub's <code>/api/v1/projects/&lt;id&gt;/config</code> resolver
-      reads the same file so hooks and headless MCPs see the same
-      values shown here.
+      <strong>These five sliders have no effect today.</strong> Their values
+      are saved in <code>&lt;vct_root_dir&gt;/retrieval-tuning.toml</code>, but
+      no search and no hook reads them. The four KG thresholds do work when set
+      by hand, as the environment variable named under each one (with the
+      arctic embedding model, the same name ending in <code>_ARCTIC</code>).
     </p>
     <p class="rt-hint">
       Reference:
