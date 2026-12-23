@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `launcher/dist/macos-x64/`, because git carries the Apple Silicon ones only. A new CI job installs the Python
   requirements and runs the platform tests on an Intel Mac. What works and what does not is in
   `docs/macos-install.md`, "Intel Macs".
-- The Python test suite also runs on Windows in CI, in six parallel parts that must all pass.
+- The Python test suite also runs on Windows in CI, in eight parallel parts that must all pass.
 - `scripts/trainability_check.py --export DIR` judges a training export without reading any database.
 
 ### Changed
@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Git Bash all accept.
 - **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
   with `\` to the same name with `/`.
+- Windows: with PowerShell 7 from the Microsoft Store, VCO's scripts that restart themselves (the container start, Remote
+  Control) use the Store's own way to start it, because its program file may not be started directly.
 - Windows: the entry about a Claude Code that is too old keeps the date it was first seen, instead of changing at each update.
 - Windows: a hook run that was killed is recorded once; two hooks that looked at the same moment could both record it.
 - The session-start container hook waits for a running update also when the state folder's name has a quote or a

@@ -573,7 +573,7 @@ function Invoke-ComposeUpServices {
         if ($script:UpCleared.Count -eq 0) { return 0 }
         if (-not $env:VCT_STACK_WORKING_DIR) { $env:VCT_STACK_WORKING_DIR = $ComposeDir }
         $env:VCT_STACK_BUILD = if ($Build) { '1' } else { '' }
-        $wrapperHost = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $wrapperHost = Get-VcoPowerShellHost  # _lib/powershell-host.ps1, through session-lock.ps1
         & $wrapperHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $WrapperScript up @($script:UpCleared) | ForEach-Object { [Console]::Out.WriteLine($_) }
         $wrapperRc = $LASTEXITCODE
         Remove-Item Env:VCT_STACK_BUILD -ErrorAction SilentlyContinue

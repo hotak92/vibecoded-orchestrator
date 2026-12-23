@@ -37,6 +37,7 @@ KNOWN_MISSING: frozenset[str] = frozenset()
 #: mechanism with nothing to mirror).
 PS1_ONLY_LIB: frozenset[str] = frozenset({
     "resolve-powershell.ps1",
+    "powershell-host.ps1",
     # v0.2.97 R7a F10: the session-start container lock as a PowerShell
     # FileStream; the bash hooks take the same lock by re-running under
     # `python -m vco_lib.service_lifecycle with-session-lock`.

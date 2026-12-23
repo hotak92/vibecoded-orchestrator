@@ -57,7 +57,8 @@ if ($UnsetSettings.Count -gt 0) {
     if (Test-Path $resolver) {
         # A child process: the resolver writes its answer with
         # [Console]::Out.Write, which an in-process `&` call cannot capture.
-        $pwshExe = (Get-Process -Id $PID).Path
+        . "$PSScriptRoot/_lib/powershell-host.ps1"
+        $pwshExe = Get-VcoPowerShellHost
         $priorBudget = $env:VCT_RESOLVE_MAX_TIME
         $env:VCT_RESOLVE_MAX_TIME = "1"
         try {

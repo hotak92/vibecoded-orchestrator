@@ -22,6 +22,8 @@
 # its own synchronous work; the foreground only relays its output for the
 # hook's budget (`service_lifecycle.SESSION_HOOK_RELAY_BUDGET_S`).
 
+. (Join-Path $PSScriptRoot "powershell-host.ps1")
+
 function Invoke-VcoSessionHookDetached {
     <#
     .SYNOPSIS
@@ -32,7 +34,7 @@ function Invoke-VcoSessionHookDetached {
     #>
     param([Parameter(Mandatory)][string]$RunPy, [Parameter(Mandatory)][string]$Hook,
           [Parameter(Mandatory)][string]$ScriptPath)
-    $shell = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $shell = Get-VcoPowerShellHost
     & $RunPy -m vco_lib.service_lifecycle run-detached --hook $Hook -- `
         $shell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath
 }
