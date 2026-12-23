@@ -459,18 +459,23 @@ _LOCAL_TOKEN_EXEMPT_RULES: frozenset[str] = frozenset({
     "secret_var_expansion",
 })
 
-# v0.2.76 (R6a): point at paths that EXIST in a deployed project. The prior
-# hint referenced `tools/vct-secrets/vct` and `templates/scripts/vct_secrets_resolve.sh`
-# — both live in the ORCHESTRATOR clone only, NOT in a project the orchestrator
-# was installed into (where this scanner actually runs). The resolver script is
-# bundled to `.claude/scripts/vct_secrets_resolve.sh` (present in both the
-# orchestrator root and every deployed project), and `vco_lib.agent_secrets.get`
-# is importable under the install venv.
-_REMEDIATION_HINT = """\
-REMEDIATION: resolve secrets via the vct-secrets primitive instead of scraping the environment.
-  Launcher/keychain secrets (github_pat, openai_api_key, per-project keys):
-    .claude/scripts/vct_secrets_resolve.sh <project_folder> <KEY>
-    or, from Python:  from vco_lib.agent_secrets import get; get("KEY")
+# v0.2.113 (A-019): injection first — the value goes to the program that needs
+# it and never through the chat. The bare resolver this hint used to print is
+# itself a command that prints the value (and is now refused). v0.2.76 (R6a):
+# only paths that EXIST in a deployed project: the resolver is bundled to
+# `.claude/scripts/`, and `python` is the interpreter running this scanner
+# (the VCO venv, where `vco_lib` imports). Every command here must pass this
+# scanner (tests/test_v02113_secret_read_guard.py runs them).
+_REMEDIATION_HINT = f"""\
+REMEDIATION: give the secret to the program that needs it; never print it into the chat.
+  Any key (launcher keychain or file store), into one program's environment:
+    "{sys.executable or 'python'}" -c 'from vco_lib.agent_secrets import exec_with_secrets as run; run(["gh", "api", "user"], secrets={{"<KEY>": "GH_TOKEN"}}, project="<project_folder>")'
+  A file-store key, with the vct CLI:
+    vct exec --secret <KEY>=ENV_VAR -- program args
+  Captured in a shell variable or piped into a program, never echoed (PowerShell: the .ps1 sibling):
+    VALUE=$(.claude/scripts/vct_secrets_resolve.sh <project_folder> <KEY>)
+  Is a key there at all:
+    vct can-read --key <KEY>
   Full docs: docs/VCT_SECRETS_PRIMITIVE.md"""
 
 
@@ -1440,6 +1445,44 @@ def _ps_rm_guard_scan(cmd: str, confirms: list) -> tuple[bool, str]:
     return True, ""
 
 
+#: The reads the secret-read guard would have had to judge; used only when
+#: vco_lib cannot be imported (a broken install).
+_SECRET_READ_CALL = re.compile(
+    r"vct_secrets_resolve\.(?:sh|ps1)|\bvct[\"']?\s+get\b"
+    r"|\.vct-secrets[\\/]+(?:shared|projects)[\\/]", re.IGNORECASE)
+
+
+def _secret_read_check(cmd: str, shell: str) -> tuple[bool, str]:
+    """Would the command print a stored secret, or search a dump of the
+    environment for one (``vco_lib.secret_read_guard``, v0.2.113)? Run once,
+    on the whole command: whether a value is printed depends on what is around
+    the read (``X=$(bash -c 'vct get …')`` captures it), so an inner payload
+    must not be judged alone. A broken install (no vco_lib) refuses a secret
+    read with the cause named."""
+    try:
+        from vco_lib.secret_read_guard import scan
+    except ImportError as exc:
+        if not _SECRET_READ_CALL.search(cmd):
+            return True, ""
+        return False, (
+            "[secret_read_guard] Refused: the secret-read guard could not load "
+            f"(import vco_lib.secret_read_guard failed: {exc}). This is a "
+            "broken VCO install: re-run the orchestrator's install / update so "
+            "the hook runs with the VCO venv, then retry."
+        )
+    try:
+        found = scan(cmd, shell)
+    except Exception as exc:  # noqa: BLE001 — a parser crash must not open the gate silently
+        if not _SECRET_READ_CALL.search(cmd):
+            return True, ""
+        return False, ("[secret_read_guard] Refused: this command reads a stored secret and "
+                       f"could not be parsed ({type(exc).__name__}); run the read as its own "
+                       f"short command.\n{_REMEDIATION_HINT}")
+    if found is None:
+        return True, ""
+    return False, f"[{found.rule}] {found.message}\n{_REMEDIATION_HINT}"
+
+
 def _rm_confirm_decision(cmd: str, confirms: list) -> tuple[bool, str]:
     """ONE confirm-once decision per hook call (never per recursion level,
     so a payload scanned twice cannot consume two confirmations)."""
@@ -1466,6 +1509,8 @@ def check_command(cmd: str, _depth: int = 0, shell: str = "bash") -> tuple[bool,
     """
     confirms: list = []
     safe, reason = _check_command(cmd, _depth, shell, confirms)
+    if safe:
+        safe, reason = _secret_read_check(cmd, shell)
     if safe and confirms:
         safe, reason = _rm_confirm_decision(cmd, confirms)
     if safe:

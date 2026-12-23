@@ -98,7 +98,8 @@ class TestOneHome:
 
     def test_the_guide_carries_the_machine_paths_it_was_given(self):
         guide = _guide()
-        assert "/opt/vco/templates/scripts/vct_secrets_resolve.sh <project-folder> <KEY>" in guide
+        assert ("VALUE=$(/opt/vco/templates/scripts/vct_secrets_resolve.sh "
+                "<project-folder> <KEY>)") in guide
         assert "/opt/vco/tools/vct-secrets/vct" in guide
         assert "`/opt/vco/.venv/bin/python`" in guide
 
@@ -134,8 +135,8 @@ class TestProjectTemplate:
         """A printed command is shipped code: resolve what the render printed
         against the real tree."""
         section = _secrets_section(_render_project(tmp_path))
-        resolver = re.findall(r"`([^`\n]*templates/scripts/vct_secrets_resolve\.sh)"
-                              r" <project-folder> <KEY>`", section)
+        resolver = re.findall(r"`VALUE=\$\(([^`\n]*templates/scripts/vct_secrets_resolve\.sh)"
+                              r" <project-folder> <KEY>\)`", section)
         assert len(resolver) == 1, section
         sh = Path(resolver[0])
         assert sh == RESOLVER_SH, sh
@@ -273,11 +274,17 @@ class TestPrintedCommandsPassTheHook:
     def test_the_resolver_and_vct_commands_are_allowed(self):
         check = _scanner().check_command
         for cmd in (
-            "/opt/vco/templates/scripts/vct_secrets_resolve.sh /home/u/proj MYPROJECT_API_TOKEN",
+            "VALUE=$(/opt/vco/templates/scripts/vct_secrets_resolve.sh /home/u/proj MYPROJECT_API_TOKEN)",
             'vct exec --project myproj --secret MYPROJECT_API_TOKEN=API_TOKEN -- gh api user',
             "vct list --project myproj",
         ):
             assert check(cmd)[0] is True, (cmd, check(cmd))
+
+    def test_the_bare_resolver_is_refused(self):
+        """v0.2.113 (A-019): it prints the value; the guide shows a capture."""
+        bare = "/opt/vco/templates/scripts/vct_secrets_resolve.sh /home/u/proj K"
+        assert _scanner().check_command(bare)[0] is False
+        assert "never run the resolver bare" in _guide()
 
     def test_the_python_injection_command_is_allowed(self):
         py = ("/opt/vco/.venv/bin/python -c 'from vco_lib.agent_secrets import "
@@ -286,9 +293,9 @@ class TestPrintedCommandsPassTheHook:
         assert _scanner().check_command(py)[0] is True, _scanner().check_command(py)
 
     def test_the_powershell_resolver_call_is_allowed(self):
-        ps = ("& 'C:\\vco\\templates\\scripts\\vct_secrets_resolve.ps1' "
+        ps = ("$value = & 'C:\\vco\\templates\\scripts\\vct_secrets_resolve.ps1' "
               "'C:\\proj' MYPROJECT_API_TOKEN")
-        assert _scanner().check_powershell(ps)[0] is True, _scanner().check_powershell(ps)
+        assert _scanner().check_command(ps, shell="powershell") == (True, "")
 
 
 # ---------------------------------------------------------------------------

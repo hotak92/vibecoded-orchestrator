@@ -123,12 +123,12 @@ Before modifying an existing file, the hook copies its current content to `.clau
 {
   "permissions": {
     "allow": ["Bash(git *)", "Bash(pytest *)", "mcp__weaviate-kg__*", "..."],
-    "deny": ["Read(./.env)", "Read(./secrets/**)", "Bash(rm -rf /)", "Bash(mkfs*)", "..."]
+    "deny": ["Read(./.env)", "Read(./secrets/**)", "Read(~/.vct-secrets/**)", "Bash(rm -rf /)", "Bash(mkfs*)", "..."]
   }
 }
 ```
 
-The shipped default (`templates/settings.json.*.template`) denies reading or writing `.env` files, reading `secrets/`, root- and home-wide `rm -rf`, `dd` to a device, `mkfs`, `shred`, and a `curl` / `wget` fetch piped to a shell.
+The shipped default (`templates/settings.json.*.template`) denies reading or writing `.env` files, reading `secrets/`, reading the secret file store `~/.vct-secrets/` (a bundle update adds this rule to existing projects once; delete it and it stays deleted), root- and home-wide `rm -rf`, `dd` to a device, `mkfs`, `shred`, and a `curl` / `wget` fetch piped to a shell.
 
 ## Integration Points
 

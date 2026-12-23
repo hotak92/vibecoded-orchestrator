@@ -623,10 +623,16 @@ class TestLocalServiceTokenAllowShape:
         cmd = (
             "TOKEN=$(cat ~/.vct/hub.token.3); "
             'curl -H "Authorization: Bearer $TOKEN" '
-            "http://127.0.0.1:7700/api/v1/projects/3/env"
+            "http://127.0.0.1:7700/api/v1/projects/3/config"
         )
         ok, reason = _check(cmd)
         assert ok, reason
+        # The token shape is fine on `/env` too, but that answer IS the
+        # secrets: printed, it is refused for that reason (v0.2.113).
+        env = cmd.replace("/config", "/env")
+        ok, reason = _check(env)
+        assert not ok and "secret_value_to_stdout" in reason
+        assert _check(env + " -o /dev/null")[0]
 
     def test_home_variable_spelling_allowed(self):
         cmd = (

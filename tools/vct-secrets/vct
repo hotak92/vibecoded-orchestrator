@@ -42,7 +42,8 @@ VERSION="0.1.0-phase1"
 #   name-shape       — credential-shaped KEY/PROJECT name refusal
 #   shared-scope     — `set --shared` writes the real shared namespace
 #   symlink-self     — resolves its own symlink before locating lib/
-VCT_GUARDS="value-shape name-shape shared-scope symlink-self"
+#   agent-get        — `get` without --trusted refuses inside Claude Code
+VCT_GUARDS="value-shape name-shape shared-scope symlink-self agent-get"
 
 # ---------- Shared secret-shape predicate (bash mirror of the Python SSOT) ----------
 # tools/vct-secrets/lib/secret_shape.sh defines _is_single_line_secret() and
@@ -259,8 +260,8 @@ _hub_stale_env_fallback_token() {
 #      active for PROJECT (not declared, not granted, or not present in the
 #      keychain). An access decision, NOT a confirmed absence — `vct set`
 #      would route around the owner's matrix (see die_miss).
-#   6  answered ABSENT (v0.2.111) — a 200 whose body carries NO value for the
-#      key (empty / `{}` / `null`): the hub answered and positively holds no
+#   6  answered ABSENT (v0.2.111) — a 200 that says there is NO value for the
+#      key (`"present":false`; from an older hub: empty / `{}` / `null`): the hub answered and positively holds no
 #      value. The ONLY case where `vct set` is suggested, and only for a
 #      file-store-only workflow (see die_miss).
 #   1  UNANSWERED — no curl / no hub (connection refused) / no token / a
@@ -360,7 +361,11 @@ hub_has_key() {
     port=$(_hub_port)
     token=$(_hub_token "$project")
     [ -n "$token" ] || return 1
-    local url="http://127.0.0.1:${port}/api/v1/projects/${project}/env?key=${key}"
+    # v0.2.113: the NAME-level route — the hub answers whether it holds a
+    # value, so this probe never receives one. A hub older than the route
+    # (still running during an update) is asked the /env way instead; see
+    # _hub_has_key_once.
+    local url="http://127.0.0.1:${port}/api/v1/projects/${project}/env/presence?key=${key}"
     # v0.2.102 fix round: code 4 (the hub is RUNNING but could not answer --
     # timeout, 5xx, or a temporarily unavailable keychain) gets ONE retry,
     # after the hub's Retry-After when it sent one. MUST MATCH
@@ -423,6 +428,20 @@ _hub_has_key_once() {
             fi
             ;;
     esac
+    # v0.2.113: a hub older than /env/presence answers it a 404 WITHOUT the
+    # error envelope. Ask /env?key= as before; the value in a 200 body is
+    # dropped unread. Twin of `agent_secrets._presence_route_missing` (which
+    # also reads a 401/403 that way, because it presents the per-project
+    # token an older hub refuses there; here a refusal stays "UNKNOWN").
+    case "$status:$url" in
+        404:*/env/presence\?*)
+            case "$body" in
+                *'"code":'*) ;;
+                *)
+                    _hub_has_key_once "${url/\/env\/presence\?//env?}" "$token"
+                    return $? ;;
+            esac ;;
+    esac
     # v0.2.77 Part 8 Task 4b (option iv): a 403/401 means the hub is up but
     # this probe's credential was refused — the key state is UNKNOWN, NOT a
     # confirmed absence. Signal that distinctly so die_miss withholds the
@@ -469,8 +488,16 @@ _hub_has_key_once() {
     case "$body" in
         ""|"{}"|"null") return 6 ;;
     esac
-    # The value is present in the body — the hub has it. We do NOT parse or
-    # print the value (this CLI never resolves keychain values).
+    # The name-level answer: a stored-but-blank value is "no value".
+    case "$url" in
+        */env/presence\?*)
+            case "$body" in
+                *'"present":true'*) return 0 ;;
+                *) return 6 ;;
+            esac ;;
+    esac
+    # An older hub's /env body: the value is there. We do NOT parse or print
+    # it (this CLI never resolves keychain values).
     return 0
 }
 
@@ -530,7 +557,7 @@ EXPOSED and rotate it."
     local probe=$?
     if [ "$probe" -eq 0 ]; then
         die_code "$code" "$verb: not in the file store, but the launcher keychain HAS project=$project key=$key. \
-Resolve it via '.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')). \
+Resolve it via 'VALUE=\$(.claude/scripts/vct_secrets_resolve.sh <project_folder> $key)' (or vco_lib.agent_secrets.exec_with_secrets). \
 Do NOT 'vct set' it — that creates a second, divergent copy on disk."
     fi
     if [ "$probe" -eq 2 ]; then
@@ -538,7 +565,7 @@ Do NOT 'vct set' it — that creates a second, divergent copy on disk."
 launcher keychain (403/401 — the per-project token file hub.token.<project_id> is keyed by the launcher PROJECT ID, \
 not the name '$project', so the probe fell back to the global hub.token which the /env route no longer accepts). \
 The keychain MAY already hold project=$project key=$key — resolve it via \
-'.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')). \
+'VALUE=\$(.claude/scripts/vct_secrets_resolve.sh <project_folder> $key)' (or vco_lib.agent_secrets.exec_with_secrets). \
 Do NOT 'vct set' it blindly — that risks a second, divergent copy on disk."
     fi
     if [ "$probe" -eq 3 ]; then
@@ -550,7 +577,7 @@ Do NOT 'vct set' it: a file-store copy would shadow the deliberate pause and ser
         die_code "$code" "$verb: not in the file store, and the hub could not check the launcher keychain right now \
 (secret store busy: its OS keychain is temporarily unavailable or the hub did not answer in time). The keychain MAY hold \
 project=$project key=$key — retry in a few seconds, or resolve it via \
-'.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')). \
+'VALUE=\$(.claude/scripts/vct_secrets_resolve.sh <project_folder> $key)' (or vco_lib.agent_secrets.exec_with_secrets). \
 Do NOT 'vct set' it blindly — that risks a second, divergent copy on disk."
     fi
     if [ "$probe" -eq 5 ]; then
@@ -563,7 +590,7 @@ around the owner's access decision."
         die_code "$code" "$verb: not in the file store, and the hub confirmed the launcher keychain \
 does NOT hold project=$project key=$key. File-store-only workflow? Fix: vct set --project $project --key $key \
 — but a key added in the launcher's Secrets panel lives in the keychain instead: resolve that via \
-'.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')), \
+'VALUE=\$(.claude/scripts/vct_secrets_resolve.sh <project_folder> $key)' (or vco_lib.agent_secrets.exec_with_secrets), \
 never by storing a copy."
     fi
     # UNANSWERED (probe 1, v0.2.111 H3): the keychain could not be checked, so
@@ -573,7 +600,7 @@ never by storing a copy."
     die_code "$code" "$verb: not in the file store, and the launcher keychain could not be checked \
 (no hub running, no token, connection refused, or a shared-scope name is not probed). The keychain MAY \
 already hold project=$project key=$key — resolve it via \
-'.claude/scripts/vct_secrets_resolve.sh <project_folder> $key' (or vco_lib.agent_secrets.get('$key')). \
+'VALUE=\$(.claude/scripts/vct_secrets_resolve.sh <project_folder> $key)' (or vco_lib.agent_secrets.exec_with_secrets). \
 Do NOT 'vct set' it blindly — that risks a second, divergent copy on disk."
 }
 
@@ -1077,7 +1104,8 @@ SUBCOMMANDS:
 
   get --key KEY [--project NAME] [--trusted]
         Print a secret value to stdout. Requires --trusted when stdout is a TTY
-        (tripwire against shell-history capture). Prefer 'exec' instead.
+        (tripwire against shell-history capture) and inside Claude Code, where
+        stdout is the chat. Prefer 'exec' instead.
         Without --project, resolves from the shared scope.
 
   exec [--project NAME] [--secret KEY[=VAR_NAME]]... [--preserve-env] -- CMD [ARGS...]
@@ -1086,6 +1114,10 @@ SUBCOMMANDS:
         Without --preserve-env, only a safe minimal env is carried through.
         Without --project, resolves from the shared scope (symmetric with
         'get' and 'list').
+
+  readme
+        Print the doc that says what each key on this machine is for
+        (shared/_README.md). Holds no values.
 
   can-read --key KEY [--project NAME]
         Exit 0 if KEY is resolvable (project scope first, then shared),
@@ -1200,6 +1232,14 @@ cmd_list() {
     done | sort
 }
 
+# The key-purpose doc. A verb of its own because VCO's settings deny the Read
+# tool the whole store, and this one file in it is meant to be read by agents.
+cmd_readme() {
+    local doc="$VCT_SECRETS_DIR/shared/_README.md"
+    [ -f "$doc" ] || die_code 2 "readme: $doc does not exist (install.py writes it on the next install/update)"
+    cat -- "$doc"
+}
+
 cmd_set() {
     local project="" key="" confirm_tty=0 allow_multiline=0 shared=0
     while [ $# -gt 0 ]; do
@@ -1302,6 +1342,17 @@ cmd_get() {
 
     if [ -t 1 ] && [ $trusted -eq 0 ]; then
         die "get: stdout is a TTY — refusing to print secret. Pass --trusted if you really mean it."
+    fi
+    # Inside Claude Code (it sets CLAUDECODE for every command an agent runs)
+    # stdout is a pipe into the chat, not a terminal, so the check above never
+    # fires there. The hint names injection first; --trusted is for a value
+    # that is captured or piped, which only the caller can know.
+    if [ -n "${CLAUDECODE:-}" ] && [ $trusted -eq 0 ]; then
+        die "get: refusing to print a secret to an agent — the output would land in the chat. \
+Run the program that needs it with the value injected: \
+'vct exec --project $project --secret $(redact_name "$key")=ENV_VAR -- program args'. \
+If the value is captured or piped and never printed, pass --trusted: \
+VALUE=\$(vct get --project $project --key $(redact_name "$key") --trusted). To check that it is there: vct can-read."
     fi
 
     local path
@@ -2333,6 +2384,7 @@ main() {
         get)               cmd_get "$@" ;;
         exec)              cmd_exec "$@" ;;
         can-read)          cmd_can_read "$@" ;;
+        readme)            cmd_readme ;;
         resolve)           cmd_resolve "$@" ;;
         revoke)            cmd_revoke "$@" ;;
         copy)              cmd_copy "$@" ;;

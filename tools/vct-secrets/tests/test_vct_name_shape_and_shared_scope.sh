@@ -49,7 +49,7 @@ export VCT_SECRETS_DIR="$TMP/store"
 # miss-path probe soft-fails identically on every machine.
 export VCT_STATE_DIR="$TMP/empty-state"
 mkdir -p "$VCT_STATE_DIR"
-unset VCT_HUB_TOKEN VCT_HUB_PORT VCT_HUB_TOKEN_STRICT 2>/dev/null || true
+unset VCT_HUB_TOKEN VCT_HUB_PORT VCT_HUB_TOKEN_STRICT CLAUDECODE 2>/dev/null || true
 
 PASS=0
 FAIL=0

@@ -35,10 +35,10 @@ it. If a project needs a different `github_pat`, drop it under
 ```bash
 mkdir -p ~/.vct-secrets/{shared,projects}
 chmod 700 ~/.vct-secrets
-cp tools/vct-secrets/vct                 ~/.vct-secrets/vct
-cp tools/vct-secrets/git-credential-vct  ~/.vct-secrets/git-credential-vct
-chmod 755 ~/.vct-secrets/vct ~/.vct-secrets/git-credential-vct
-export PATH="$HOME/.vct-secrets:$PATH"   # add to your shell rc
+# Link the CLI, do not copy it: a copy is never refreshed by an update.
+mkdir -p ~/.local/bin
+ln -sfn "$PWD/tools/vct-secrets/vct" ~/.local/bin/vct
+export PATH="$HOME/.local/bin:$PATH"     # add to your shell rc
 ```
 
 ## Step 2 — Migrate one `.env` at a time
@@ -91,12 +91,14 @@ For `git push`/`fetch` to GitHub, register the credential helper (manual
 step — the launcher does not register it):
 
 ```bash
-git config --global credential.https://github.com.helper "!$HOME/.vct-secrets/git-credential-vct"
+# from the VCO checkout
+git config --global credential.https://github.com.helper "!'$PWD/tools/vct-secrets/git-credential-vct'"
 ```
 
 It reads `projects/<name>/github_pat` (project detected via a
 `.vct-project` marker file, or `$VCT_PROJECT_ROOT_PATTERN` — default
-`$HOME/dev`) and falls back to `shared/github_pat`, handing it to git.
+`$HOME/dev`), then `shared/github_pat`, then the token saved in the launcher,
+and hands it to git.
 No `~/.git-credentials` file required.
 
 ## Step 4 — Verify and clean up
@@ -122,8 +124,8 @@ rm /path/to/your/project/.env.migrated
   fixes file modes. If it still warns, check the parent directory mode is
   700.
 - **Wrapper scripts can't find the secret**: confirm with
-  `vct get --project my-project --key <name> --trusted`. If that prints
-  nothing, the secret is at a different project name or got migrated to
+  `vct can-read --project my-project --key <name> && echo found`. If that
+  prints nothing, the secret is at a different project name or got migrated to
   `shared/`. Check `vct list`.
 
 ## Optional: legacy flat-file layout

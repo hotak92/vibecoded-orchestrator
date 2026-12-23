@@ -396,6 +396,7 @@ The launcher reads these from its own environment at start, so set them in the e
 |---|---|---|
 | `GET /api/v1/health` | Liveness probe | No auth required. (The bare `/health` path does NOT exist — it hits the auth layer and returns 401, not a liveness answer.) |
 | `GET /api/v1/projects/{id-or-slug}/config` | Resolver: KG collection, codegraph prefix, embedding selections, access-matrix lists, service URLs | Accepts UUID or slug as the `{id}` path arg (try-UUID-then-slug fallback). Replaces per-process `os.getenv("KG_COLLECTION")` etc. drift. Returns 503 when primary KG binding is missing (caller-actionable). |
+| `GET /api/v1/projects/{id}/env/presence?key=<slot>` | "Is this secret set?" | `{"key", "present"}` and never the value; same project-scoped token, permissions and error codes as `/env?key=`. Used by `vco_lib.agent_secrets.is_present` and every presence check. |
 | `GET /api/v1/projects/{id}/env?key=<slot>` | Secrets resolver | Resolves via per-project keychain row first; falls back to SENTINEL_SHARED + `module_id=user` for shared slots declared in `vct-module.json::bundled_secrets[]`. |
 | `GET /api/v1/services/status` | Services snapshot | Returns a degraded skeleton (`degraded: true`, no per-service runtime). The `/services/{start,stop,restart}` routes return `501 not_implemented`. |
 | `GET /api/v1/projects/by-path?path=<abs-path>` | Path → project UUID | Used by resolver clients before fetching `/config`. Returns 404 with `project_not_found` when the path isn't registered. |

@@ -95,7 +95,7 @@ def test_an_unprovable_probe_makes_no_claim(monkeypatch: pytest.MonkeyPatch) -> 
     def _explode(*_a, **_k):
         raise agent_secrets.AccessDenied("key_not_active (test)")
 
-    monkeypatch.setattr(agent_secrets, "get", _explode)
+    monkeypatch.setattr(agent_secrets, "check_present", _explode)
     assert openai_key.env_var_no_longer_read() == ""
 
 

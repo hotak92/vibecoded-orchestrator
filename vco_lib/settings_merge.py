@@ -85,7 +85,7 @@ from vco_lib.parked_hooks import (
     live_hook_registrations,
 )
 
-__all__ = ["SUPERSEDED_PERMISSION_RULES", "merge_hooks_block", "smart_merge_settings",
+__all__ = ["ADDED_DENY_RULES", "SUPERSEDED_PERMISSION_RULES", "merge_hooks_block", "smart_merge_settings",
            "strip_shipped_hooks"]
 
 #: Permission rules VCO once shipped in the settings templates and has
@@ -114,6 +114,43 @@ SUPERSEDED_PERMISSION_RULES: dict[str, str] = {
     "Write(./.env)": "Edit(./.env)",
     "Write(./.env.*)": "Edit(./.env.*)",
 }
+
+
+#: ``permissions.deny`` rules a release ADDED to the templates that existing
+#: projects must get too. The bundle merge is user-wins on a list, so a rule
+#: listed only in the template reaches new projects alone. Appended when
+#: absent, whatever else the user's list holds, ONCE per project: the bundle
+#: manifest records the delivery (``settings_provenance.delivered_deny_rules``),
+#: so a user who then deletes the rule does not get it back. A rule the user
+#: already names in ``allow`` / ``ask`` is their decision and is not added.
+#:
+#: ``Read(~/.vct-secrets/**)`` (v0.2.113): the file store holds secret values
+#: and the Read tool would put one in the chat. ``~`` is the home directory on
+#: every OS in Claude Code's rule syntax.
+ADDED_DENY_RULES: tuple[str, ...] = ("Read(~/.vct-secrets/**)",)
+
+
+def _add_deny_rules(user: dict, template: dict, delivered: tuple[str, ...]) -> dict:
+    """``user`` with the :data:`ADDED_DENY_RULES` this ``template`` ships
+    appended to its ``permissions.deny`` list, except those already
+    ``delivered`` to this project by an earlier update. A user file without the list
+    gets the template's whole one from the ordinary merge. Returns ``user``
+    itself when nothing is missing."""
+    perms, shipped = user.get("permissions"), template.get("permissions")
+    if not isinstance(perms, dict) or not isinstance(shipped, dict):
+        return user
+    deny, template_deny = perms.get("deny"), shipped.get("deny")
+    if not isinstance(deny, list) or not isinstance(template_deny, list):
+        return user
+    decided = [*deny]
+    for key in ("allow", "ask"):
+        if isinstance(perms.get(key), list):
+            decided += perms[key]
+    missing = [r for r in ADDED_DENY_RULES
+               if r in template_deny and r not in decided and r not in delivered]
+    if not missing:
+        return user
+    return {**user, "permissions": {**perms, "deny": [*deny, *missing]}}
 
 
 def _supersede_permission_rules(user: dict, superseded: dict[str, str]) -> dict:
@@ -200,6 +237,7 @@ def smart_merge_settings(
     user: dict, template: dict, *, retired_removed: Optional[list] = None,
     parked: Optional[ParkedHooksState] = None, kept_out: Optional[list] = None,
     retired_allow: tuple[str, ...] = (), duplicate_groups: Optional[list] = None,
+    delivered_deny: tuple[str, ...] = (),
 ) -> dict:
     """Recursive dict merge with a hooks-block special-case.
 
@@ -233,7 +271,9 @@ def smart_merge_settings(
     spelling before the merge (:func:`_supersede_permission_rules`). Without
     this a project updated from an older release would keep the dead rule
     for good — the list is the user's, so the template cannot deliver the
-    corrected one.
+    corrected one. :data:`ADDED_DENY_RULES` delivers a NEW deny rule the
+    same way (:func:`_add_deny_rules`): appended, never replacing anything,
+    and not again once ``delivered_deny`` says this project had it.
 
     ``duplicate_groups`` (v0.2.105): accumulator the hooks merge appends one
     record to per duplicate-group decision it took — folded, redundant, or
@@ -247,6 +287,7 @@ def smart_merge_settings(
             if len(kept) != len(perms["allow"]):
                 user = {**user, "permissions": {**perms, "allow": kept}}
     user = _supersede_permission_rules(user, SUPERSEDED_PERMISSION_RULES)
+    user = _add_deny_rules(user, template, delivered_deny)
     out = dict(user)
     for key, tval in template.items():
         if key not in out:

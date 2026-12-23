@@ -33,6 +33,7 @@ from vco_lib.hooks_settings import render_settings_hooks_as_shell_form
 from vco_lib.mcp_scan_rules import retired_settings_allow_patterns
 from vco_lib.parked_hooks import ParkedHooksState
 from vco_lib.settings_merge import smart_merge_settings
+from vco_lib.settings_provenance import delivered_deny_rules
 
 __all__ = ["CID_CLAUDE_CODE_BELOW_MIN", "REFUSAL_SURFACE", "STATUS_EDIT_REFUSED",
            "STATUS_UNPARSEABLE", "fresh_settings_from_template",
@@ -280,6 +281,7 @@ def merge_settings_template(
         # create path starts from the template, which no longer ships the
         # retired pattern.
         retired_allow=retired_settings_allow_patterns(),
+        delivered_deny=delivered_deny_rules(root),
     )
     if merged == existing:
         if not dry_run:  # nothing is owed any more: a recorded refusal is over

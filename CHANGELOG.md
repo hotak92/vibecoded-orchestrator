@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshot of the whole project until you commit your code.
 - **No Pro tier in the launcher or the docs.** Every page and command of VCO works without a license; only an optional paid
   module asks for one. Coordination and transcription say "coming soon" until their module is present.
+- `vct get` inside Claude Code needs `--trusted`, also when its output is not a terminal.
 
 ### Fixed
 
@@ -157,6 +158,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile is now counted on its own, and is adequate from 300 paired and 50 citing searches (the serving gate's own
   minimums); the largest share is printed as information. The check no longer reads the live `launcher.db` unless
   `--allow-live-db` is given.
+- **An agent can no longer print a stored secret by accident.** The command hook refuses, in Bash and in PowerShell, a
+  command whose output would be a secret value: the resolver script on its own, `vct get`, a file under
+  `~/.vct-secrets` given to `cat`, `head`, `grep` or `Get-Content`, a dump of the hub's `/env`, or an `echo` of a variable
+  that captured one. The message shows what to run instead (`exec_with_secrets`, `vct exec`). Capturing a value in a
+  variable, or piping it into the program that needs it, works as before. Searching the environment for a token is now
+  also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell.
+- **Claude Code's Read tool is denied the secret store.** New and existing projects get the rule `Read(~/.vct-secrets/**)`;
+  your own permission rules are not touched, and if you delete the rule it stays deleted. `vct readme` prints the one
+  document in there that is meant to be read.
+- The hub answers "is this secret set?" by name (`GET /api/v1/projects/{id}/env/presence?key=…`), and
+  `vco_lib.agent_secrets.is_present()` asks it. The model table, the providers card and the key picker no longer fetch
+  a key's value to learn that it exists.
+- **A failed "Migrate from .env" says what went wrong.** The launcher's Secrets tab hid the error and named an
+  `install.py` command that migrates no secret. It now shows the real cause and what to do in the launcher.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
@@ -220,6 +235,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Settings of a module installed outside the launcher are visible.** A module that is present and registered with Claude
   Code (for example team coordination and its "Receive team notifications") now shows its settings, marked "Present
   module", and the hub delivers them to it.
+- **`git push` finds the GitHub token you saved in the launcher.** The `git-credential-vct` helper read only the files
+  under `~/.vct-secrets`; it now asks the launcher when no file holds the token, works with the bash 3.2 that macOS
+  ships, and says on stderr which store answered (never the token). Register the script inside the VCO checkout: a
+  copy made earlier is not refreshed by updates.
 
 ### Removed
 
