@@ -111,6 +111,7 @@ impl Watch {
             surface,
             before_tip,
             created.map(str::to_string),
+            false,
             entry,
         )
         .await
@@ -183,24 +184,68 @@ pub(crate) async fn pending_autostash(repo: &Path) -> Option<String> {
     .find(|s| !s.is_empty())
 }
 
+/// The user's changes the operation IN PROGRESS has set aside: what git still
+/// holds, else what the resume record named when it stopped. Git 2.56 can
+/// forget them: `git merge --abort` drops `MERGE_AUTOSTASH` before it finds the
+/// index held by another command, and stops there.
+pub(crate) async fn set_aside(repo: &Path) -> Option<String> {
+    crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(repo)?;
+    match pending_autostash(repo).await {
+        Some(sha) => Some(sha),
+        None => {
+            read_update_resume_sentinel(repo)
+                .filter(|s| s.operation != "autostash-pop")?
+                .autostash
+        }
+    }
+}
+
+/// After an abort git refused: make sure something still holds `sha`, so the
+/// next abort (here or in a terminal) puts the changes back. `false`: nothing
+/// does, and the user must be given the commit id.
+pub(crate) async fn hold_again(repo: &Path, sha: &str) -> bool {
+    if pending_autostash(repo).await.as_deref() == Some(sha) {
+        return true;
+    }
+    // Git's own place first: then git itself re-applies them. Else VCO's ref,
+    // which the doctor reports.
+    let own = format!("{VCO_REFS}{sha}");
+    for name in ["MERGE_AUTOSTASH", own.as_str()] {
+        let done = run_git_raw_env(repo, &["update-ref", name, sha], &[("LC_ALL", "C")]).await;
+        if done.is_ok_and(|out| out.status.success()) {
+            tracing::warn!(
+                "[vct] the refused abort dropped the set-aside changes {}; held again as {}",
+                sha,
+                name
+            );
+            return true;
+        }
+    }
+    false
+}
+
+/// VCO's own refs to set-aside commits. Must match `PIN_REFS` in
+/// `vco_lib/update_autostash.py`, which reports, restores and removes them.
+const VCO_REFS: &str = "refs/vco/autostash/";
+
 /// Settle one autostash known by its full commit id, right after VCO concluded
 /// or aborted the operation that held it.
 pub(crate) async fn settle_recorded(repo: &Path, surface: &str, sha: Option<&str>) -> Settled {
     match sha {
-        Some(sha) => run_settle(repo, surface, None, Some(sha.to_string()), sha).await,
+        Some(sha) => run_settle(repo, surface, None, Some(sha.to_string()), false, sha).await,
         None => Settled::Nothing,
     }
 }
 
 /// [`settle_recorded`] some time after the operation was concluded, possibly
-/// by the user in a terminal: only an entry the stash still lists. Edits
-/// missing from the files NOW may be the user's own later choice.
-async fn settle_if_listed(repo: &Path, surface: &str, sha: Option<&str>) -> Settled {
-    let listed = match (sha, stash_shas(repo).await) {
-        (Some(sha), Some(now)) => now.iter().any(|s| s == sha),
-        _ => false,
-    };
-    settle_recorded(repo, surface, sha.filter(|_| listed)).await
+/// by the user in a terminal. An entry the stash lists is put back. One it does
+/// not list, whose edits are not in the files, is kept and reported but not
+/// applied: leaving them out may have been the user's own choice.
+async fn settle_late(repo: &Path, surface: &str, sha: Option<&str>) -> Settled {
+    match sha {
+        Some(sha) => run_settle(repo, surface, None, Some(sha.to_string()), true, sha).await,
+        None => Settled::Nothing,
+    }
 }
 
 /// One `vco_lib.update_autostash` call, off the async runtime.
@@ -220,10 +265,16 @@ async fn run_settle(
     surface: &str,
     before_tip: Option<String>,
     created: Option<String>,
+    late: bool,
     entry: &str,
 ) -> Settled {
     let reply = python(repo, move |repo| {
-        vco_lib_bridge::update_autostash_settle(repo, before_tip.as_deref(), created.as_deref())
+        vco_lib_bridge::update_autostash_settle(
+            repo,
+            before_tip.as_deref(),
+            created.as_deref(),
+            late,
+        )
     })
     .await;
     settled_from(repo, surface, reply, entry)
@@ -340,7 +391,7 @@ pub(crate) async fn settle_resume(
     else {
         return Ok(None);
     };
-    match settle_if_listed(repo, surface, record.autostash.as_deref()).await {
+    match settle_late(repo, surface, record.autostash.as_deref()).await {
         Settled::Conflict { sha, files } => Err(stopped_on_pop_conflict(
             repo,
             surface,
@@ -495,13 +546,25 @@ pub(crate) mod tests {
 
     /// One-shot hook: when git reaches `hook`, `body` runs once.
     fn hook_once(repo: &Path, hook: &str, body: &str) {
+        hook_once_when(repo, hook, ":", body);
+    }
+
+    /// When `git merge --abort` has reset the tree and moved HEAD, and is about
+    /// to re-apply the autostash. (Git 2.56 drops `MERGE_AUTOSTASH` BEFORE the
+    /// reset, 2.43 after it, so the first ref change is not the same moment.)
+    fn hook_after_abort_reset(repo: &Path, body: &str) {
+        let head_moved = "[ \"$1\" = committed ] && grep -q 'HEAD$'";
+        hook_once_when(repo, "reference-transaction", head_moved, body);
+    }
+
+    fn hook_once_when(repo: &Path, hook: &str, when: &str, body: &str) {
         let dir = repo.join(".git").join("hooks");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(repo.join(".git").join("vco-once"), "").unwrap();
         let path = dir.join(hook);
         std::fs::write(
             &path,
-            format!("#!/bin/sh\n[ -f .git/vco-once ] || exit 0\nrm .git/vco-once\n{body}\n"),
+            format!("#!/bin/sh\n[ -f .git/vco-once ] || exit 0\n{when} || exit 0\nrm .git/vco-once\n{body}\n"),
         )
         .unwrap();
         #[cfg(unix)]
@@ -657,12 +720,45 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn aborting_a_stalled_merge_restores_the_users_changes() {
         let (_tmp, local) = stalled_merge_with_wip().await;
-        hook_once(&local, "reference-transaction", TAKE_LOCK);
+        hook_after_abort_reset(&local, TAKE_LOCK);
         crate::commands::installer::abort_merge_or_rebase_unclaimed(&local)
             .await
             .expect("aborted");
         assert!(local.join(".git/index.lock").exists(), "the hook ran");
         assert_wip_is_back_and_copied(&local);
+    }
+
+    /// An abort that git refuses (another command holds the index) must not cost
+    /// the set-aside changes: git 2.56 has already dropped `MERGE_AUTOSTASH`
+    /// when it finds the lock, and neither applies nor stores the commit.
+    #[tokio::test]
+    async fn a_refused_abort_keeps_the_users_changes_for_the_next_one() {
+        let (_tmp, local) = stalled_merge_with_wip().await;
+        let set_aside = super::pending_autostash(&local).await;
+        let lock = local.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let refused = crate::commands::installer::abort_merge_or_rebase_unclaimed(&local).await;
+        assert!(refused.is_err(), "the index is held");
+        assert!(local.join(".git/MERGE_HEAD").exists());
+        assert_eq!(super::pending_autostash(&local).await, set_aside);
+        std::fs::remove_file(&lock).unwrap();
+        crate::commands::installer::abort_merge_or_rebase_unclaimed(&local)
+            .await
+            .expect("aborted");
+        assert_wip_is_back(&local);
+    }
+
+    /// The same refusal in the user's terminal: VCO's resume record still names
+    /// the commit, so the launcher's next step brings the changes back.
+    #[tokio::test]
+    async fn an_abort_refused_in_a_terminal_does_not_cost_the_changes() {
+        let (_tmp, local) = stalled_merge_with_wip().await;
+        // What git 2.56 leaves behind; done by hand so every git tests it.
+        run_git(&local, &["update-ref", "-d", "MERGE_AUTOSTASH"]);
+        crate::commands::installer::abort_merge_or_rebase_unclaimed(&local)
+            .await
+            .expect("aborted");
+        assert_wip_is_back(&local);
     }
 
     /// `ResetHard` over a stalled merge: the backup is taken before the abort,
@@ -849,7 +945,9 @@ pub(crate) mod tests {
         std::fs::write(bin.join("git"), script).unwrap();
         std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut dirs = vec![bin];
-        dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        dirs.extend(std::env::split_paths(
+            &vct_launcher_core::paths::lookup_path().unwrap(),
+        ));
         let path = std::env::join_paths(dirs).unwrap();
         vct_launcher_core::paths::with_lookup_path(Some(&path), || {
             tokio::runtime::Builder::new_current_thread()
@@ -934,7 +1032,7 @@ pub(crate) mod tests {
             assert_wip_is_back_and_copied(&local);
         }
         let (_tmp, local) = stalled_merge_with_wip().await;
-        hook_once(&local, "reference-transaction", TAKE_BOTH);
+        hook_after_abort_reset(&local, TAKE_BOTH);
         crate::commands::installer::abort_merge_or_rebase_unclaimed(&local)
             .await
             .expect("aborted");
@@ -1028,5 +1126,37 @@ pub(crate) mod tests {
                 .expect("aborted");
             assert_wip_is_back(&local);
         });
+    }
+
+    /// Refused in a terminal, then concluded there: git never re-applies the
+    /// changes. The resume does not decide for the user, but says so.
+    #[tokio::test]
+    async fn a_resume_reports_changes_no_one_put_back() {
+        let (_tmp, local) = stalled_merge_with_wip().await;
+        run_git(&local, &["update-ref", "-d", "MERGE_AUTOSTASH"]);
+        run_git(&local, &["checkout", "--ours", "--", "README.md"]);
+        run_git(&local, &["add", "README.md"]);
+        run_git(&local, &["commit", "-q", "--no-edit"]);
+        let Ok(note) = super::settle_resume(&local, "test_autostash", "main").await else {
+            panic!("the resume goes on");
+        };
+        let note = note.expect("the user is told");
+        let kept = stashes(&local);
+        assert_eq!(kept.len(), 1, "kept as an ordinary entry");
+        assert!(note.contains(EDITED) && note.contains(&kept[0]), "{note}");
+        assert_ne!(
+            read(&local, EDITED),
+            MINE,
+            "not applied behind the user's back"
+        );
+    }
+
+    #[test]
+    fn vcos_own_refs_are_the_ones_python_reads() {
+        let python = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vco_lib/update_autostash.py"),
+        )
+        .unwrap();
+        assert!(python.contains(&format!("PIN_REFS = \"{}\"", super::VCO_REFS)));
     }
 }

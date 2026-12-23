@@ -334,6 +334,17 @@ def restore_files(folder: Path, sha: str) -> tuple[list[str], list[str]]:
     return restored, remaining
 
 
+def _left_out(folder: Path, sha: str) -> list[str]:
+    """Of :func:`missing_files`, those that are exactly as committed: nobody has
+    worked on them since, so the edit is plainly absent, not built upon."""
+    out = []
+    for path in missing_files(folder, sha):
+        now = _on_disk(folder / path)
+        if now is not None and now.same_as(_head_side(folder, path)):
+            out.append(path)
+    return out
+
+
 def _head_side(folder: Path, path: str) -> _Side:
     row = _out(folder, "ls-tree", "-z", "HEAD", "--", f":(literal){path}").split("\0")[0]
     if not row:
@@ -548,15 +559,30 @@ def _own_entry(folder: Path, rows: list[tuple[str, str]], before_tip: Optional[s
 
 
 def settle(folder: Path, *, before_tip: Optional[str] = None, created: Optional[str] = None,
-           delays: Sequence[float] = RETRY_DELAYS_S,
+           late: bool = False, delays: Sequence[float] = RETRY_DELAYS_S,
            sleep: Callable[[float], None] = time.sleep) -> SettleResult:
     """Put the changes this update's git operation kept back in the working
-    tree. See the module docstring; ``kept`` also writes the ledger entry."""
+    tree. See the module docstring; ``kept`` also writes the ledger entry.
+
+    *late*: the operation was concluded earlier, perhaps by the user. A commit
+    the stash does not list is then stored and reported, never applied."""
     folder = Path(folder)
     sha = _own_entry(folder, _stash_list(folder), before_tip, created)
     listed = sha is not None
     if sha is None and created:
         sha = _unstored(folder, created)
+        if late and sha is not None:
+            left_out = _left_out(folder, sha)
+            if not left_out:
+                return SettleResult("none")
+            listed = _store(folder, sha, delays, sleep)
+            _emit(folder)
+            return SettleResult(
+                "kept", sha, left_out,
+                f"Local changes set aside before the merge are not in your files: "
+                f"{_names(left_out)}. VCO did not put them back, because leaving them out may "
+                f"have been your choice. They are kept {'in the git stash as ' if listed else 'as '}"
+                f"commit {sha}. To put them back: {_restore_command(folder, sha)}")
         listed = sha is not None and _store(folder, sha, delays, sleep)
     if sha is None:
         return SettleResult("none")
@@ -850,6 +876,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p = verb("settle", "put back what THIS update's git operation kept (used by the launcher)")
     p.add_argument("--before-tip", help="stash tip before the operation, or `none`")
     p.add_argument("--created", help="the autostash commit git reported")
+    p.add_argument("--late", action="store_true",
+                   help="time has passed: report, do not apply, what the stash does not list")
     p = verb("restore", "put the changes of one stash entry back, then remove the entry")
     p.add_argument("--sha", required=True)
     p = verb("drop", "remove exactly one stash entry, by commit id (used by the launcher)")
@@ -862,7 +890,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     code = 0
     try:
         if args.verb == "settle":
-            reply = settle(folder, before_tip=args.before_tip, created=args.created).to_dict()
+            reply = settle(folder, before_tip=args.before_tip, created=args.created,
+                           late=args.late).to_dict()
         elif args.verb == "restore":
             result = restore(folder, args.sha)
             reply, code = result.to_dict(), 0 if result.status == "restored" else 1
