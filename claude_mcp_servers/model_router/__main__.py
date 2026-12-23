@@ -450,15 +450,17 @@ def _gateway_answers(host: str, port: int, timeout_s: float) -> bool:
     :data:`model_router.config.SERVICE_NAME`, which is the same constant
     ``/health`` writes.
 
-    Proxy handlers are stripped from the opener deliberately: with
+    The opener is the one that uses no proxy for this machine: with
     ``http_proxy`` set in the environment, ``urlopen`` would send a probe for
     a loopback address to a proxy and get somebody else's answer.
     """
     import urllib.request
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    from vco_lib.service_probe_http import open_no_redirect
+
     try:
-        with opener.open(_health_url(host, port), timeout=timeout_s) as response:
+        request = urllib.request.Request(_health_url(host, port))
+        with open_no_redirect(request, timeout_s) as response:
             if getattr(response, "status", None) != 200:
                 return False
             payload = json.loads(response.read(_HEALTH_BODY_LIMIT_BYTES))

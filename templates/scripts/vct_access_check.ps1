@@ -350,8 +350,12 @@ function Invoke-AccessRequest {
 $response = $null
 $statusCode = 0
 $responseBody = ''
+# This machine is never asked through a proxy. An empty WebProxy means "direct";
+# it works in Windows PowerShell 5.1, which has no -NoProxy.
+$DirectSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }
 try {
     $response = Invoke-WebRequest `
+        -WebSession $DirectSession `
         -Uri $Url `
         -Method GET `
         -Headers @{ 'Authorization' = "Bearer $Token" } `

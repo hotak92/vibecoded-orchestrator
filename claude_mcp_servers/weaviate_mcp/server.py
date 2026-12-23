@@ -41,9 +41,9 @@ Shared KG access (symmetric since v0.2.46, asymmetric-by-default):
   gate (SHARED_KG_READ_DISABLED is canonical from v0.2.46 onward).
 
 Connection:
-- HTTP: localhost:8081 (configurable via WEAVIATE_URL)
-- gRPC: localhost:50052 (configurable via GRPC_PORT)
-- Local model server: localhost:11435 (configurable via LOCAL_MODELS_URL)
+- HTTP: 127.0.0.1:8081 (configurable via WEAVIATE_URL)
+- gRPC: 127.0.0.1:50052 (configurable via GRPC_PORT)
+- Local model server: 127.0.0.1:11435 (configurable via LOCAL_MODELS_URL)
 """
 
 import os

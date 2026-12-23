@@ -603,9 +603,12 @@ function Invoke-HubWithToken {
     param([string]$PathAndQuery, [int]$Port, [string]$Token)
     $url = "http://127.0.0.1:${Port}/api/v1/${PathAndQuery}"
     $headers = @{ Authorization = "Bearer $Token" }
+    # This machine is never asked through a proxy. An empty WebProxy means "direct";
+    # it works in Windows PowerShell 5.1, which has no -NoProxy.
+    $DirectSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }
     try {
         $resp = Invoke-WebRequest -Uri $url -Method Get -UseBasicParsing `
-            -Headers $headers -TimeoutSec 5 `
+            -Headers $headers -TimeoutSec 5 -WebSession $DirectSession `
             -ErrorAction Stop
         return @{ Status = [int]$resp.StatusCode; Body = $resp.Content }
     } catch [System.Net.WebException] {

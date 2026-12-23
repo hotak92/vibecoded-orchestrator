@@ -259,10 +259,14 @@ function Get-VcoWatchList {
 
 $verbose = ($env:VCT_PORT_WATCHDOG_VERBOSE -eq "1")
 
+# This machine is never asked through a proxy. An empty WebProxy means "direct";
+# it works in Windows PowerShell 5.1, which has no -NoProxy.
+$DirectSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }
+
 function Test-PortHttp {
     param([int]$Port, [string]$Endpoint)
     try {
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -WebSession $DirectSession -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
         return $false
@@ -285,7 +289,7 @@ function Test-PortHttpKey {
     if (-not $LmKeyFile) { return $false }
     try {
         $key = (Get-Content -LiteralPath $LmKeyFile -Raw -ErrorAction Stop).Trim()
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing `
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -WebSession $DirectSession `
             -Headers @{ Authorization = "Bearer $key" } -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {

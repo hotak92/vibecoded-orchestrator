@@ -1032,6 +1032,10 @@ class RLClient:
             return self._client
         if httpx is None:  # pragma: no cover
             raise RLClientError("httpx not installed; cannot make RL server requests")
+        from vco_lib import loopback_proxy  # noqa: PLC0415
+
+        loopback_proxy.install()  # an RL server on this machine: no proxy
+
         self._client = httpx.AsyncClient(timeout=self._timeout)
         return self._client
 

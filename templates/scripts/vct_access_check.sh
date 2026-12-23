@@ -287,7 +287,7 @@ do_request() {
     # Returns non-zero only when curl itself fails (conn refused, DNS,
     # timeout) — the caller maps that to the fail-open path.
     local token="$1"
-    curl --silent --show-error --max-time 5 \
+    curl --silent --show-error --noproxy '*' --max-time 5 \
         --output "$tmpfile" --write-out "%{http_code}" \
         --header "Authorization: Bearer $token" \
         "$url" 2>/dev/null

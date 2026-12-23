@@ -37,7 +37,17 @@ set -uo pipefail
 
 WEAVIATE_URL="${WEAVIATE_URL:-http://127.0.0.1:${WEAVIATE_PORT:-8081}}"
 
-if ! command -v curl >/dev/null 2>&1; then
+# Weaviate on this machine is never asked through a proxy; one the user runs
+# elsewhere keeps the environment's (vco_lib/loopback_proxy.py has the rule).
+curl() {
+    if [[ "$WEAVIATE_URL" =~ ^https?://(localhost|127(\.[0-9]+){3}|\[::1\])([:/]|$) ]]; then
+        command curl --noproxy '*' "$@"
+    else
+        command curl "$@"
+    fi
+}
+
+if ! type -P curl >/dev/null 2>&1; then
     echo "[migrate-dev-props] curl not found on PATH; skipping migration." >&2
     exit 0
 fi
