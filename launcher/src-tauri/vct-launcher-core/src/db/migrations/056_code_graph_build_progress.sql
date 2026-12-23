@@ -16,5 +16,14 @@
 --
 -- Plain additive ALTER TABLE: idempotent via the runner version check, not
 -- self-transactional.
+--
+-- NUMBER TO CONFIRM BEFORE MERGE: 056 was taken on a feature branch. The
+-- runner applies a migration only when its number is above the database's
+-- MAX(version), so a launcher.db this build has opened is stamped 56 and
+-- would SKIP a different migration that upstream ships under 056. Confirm
+-- the number with the maintainer (and renumber here, in migrations.rs and in
+-- vco_lib/schema_versions.* if 056 is taken) before this is merged. Until
+-- then, run a build of this branch only against a throwaway state directory
+-- (VCT_STATE_DIR), not against a real ~/.vct/launcher.db.
 
 ALTER TABLE code_graph_builds ADD COLUMN progress_json TEXT;

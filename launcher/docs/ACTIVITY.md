@@ -270,6 +270,21 @@ To show an operation's two lines on a page:
 has its own event (the module tile uses `module://install-progress`) passes
 the same five values from there.
 
+## Database migration 056: number to confirm before merge
+
+The progress of a detached code-graph walk is stored in
+`code_graph_builds.progress_json`, added by migration
+`056_code_graph_build_progress.sql`. The number 056 was taken on this
+feature branch and **must be confirmed with the maintainer before the
+branch is merged**. The migration runner applies a migration only when its
+number is above the database's `MAX(version)`: a `launcher.db` opened by a
+build of this branch is stamped 56, and would silently skip a different
+migration upstream ships under the same number. If 056 is taken upstream,
+renumber the file, its entry in `db/migrations.rs` and
+`vco_lib/schema_versions.*` together. Until the number is agreed, run a
+build of this branch against a throwaway state directory (`VCT_STATE_DIR`),
+not against a real `~/.vct/launcher.db`.
+
 ## Tray behaviour
 
 - **Dot** (bottom-right of the icon): red = a failure not looked at yet
