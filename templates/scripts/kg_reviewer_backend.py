@@ -19,7 +19,15 @@ diff, the citing-node scan run over all of their changed files. A queued
 commit leaves the queue only once a pass covering it succeeded, or by a
 LOGGED drop (a reviewer commit, an unreadable sha, repeated failures, the
 queue bound). A commit no model could review (every rung unavailable) joins
-the same queue: the next commit's run covers it once a model is available.
+the same queue, and so does one whose review ended on a quota refusal: the
+next commit's run covers it once a model is available.
+
+Commits of a repository INSIDE the project folder are reviewed too: the hook
+asks ``commits`` which commit was made and where (:mod:`vco_lib.
+kg_reviewer_commit`), and ``run --repo`` reads it there. The nodes stay the
+project's: they are edited in its ``knowledge/`` and committed in its own
+repository. A coalesced pass covers commits of ONE repository.
+
 Bounded per process (:data:`MAX_PASSES_PER_RUN`, then one detached
 successor).
 
@@ -59,7 +67,8 @@ argv, never a log line).
 Usage (from the hook, both OS siblings)::
 
     kg_reviewer_backend.py select                 # JSON decision on stdout
-    kg_reviewer_backend.py run --project-root R --commit C --log L [--max-turns N]
+    kg_reviewer_backend.py commits --project-root R --log L < payload.json
+    kg_reviewer_backend.py run --project-root R --commit C --log L [--repo P] [--max-turns N]
     kg_reviewer_backend.py record --model M --exit N --text-file T
 
 The turn budget is ONE knob (W6-N F-4): :data:`DEFAULT_MAX_TURNS`,
@@ -104,6 +113,7 @@ import summary_backends as _sb  # noqa: E402 — sibling in .claude/scripts/
 try:
     from vco_lib import kg_reviewer_guard as _guard  # noqa: E402
     from vco_lib import kg_reviewer_archive as _archive  # noqa: E402
+    from vco_lib import kg_reviewer_commit as _commit  # noqa: E402
     from vco_lib import kg_reviewer_model as _model  # noqa: E402
     from vco_lib import kg_reviewer_pending as _pending  # noqa: E402
     from vco_lib import kg_reviewer_prompt as _prompt  # noqa: E402
@@ -465,12 +475,13 @@ def run_failure_evidence(stdout: str, stderr: str) -> "tuple[bool, str]":
 
 def _record_outcome(model: str, exit_code: "Optional[int]", text: str,
                     log: Callable[[str], None], *,
-                    served: bool = False) -> None:
+                    served: bool = False) -> str:
     """Classify the finished run and latch/clear its tier (one home:
     summary_backends' breaker — the same real-signal machinery the summary
     ladder uses). ``served`` (see :func:`run_failure_evidence`) marks a run
     the backend answered in full that ended on the client's turn budget: it
-    clears the tier like a success instead of striking it."""
+    clears the tier like a success instead of striking it. Returns the
+    failure's reason (``""`` when the backend served the run)."""
     tier = _tier_for(model)
     if exit_code == 0 or served:
         _sb.clear_backend_trip(tier)
@@ -478,12 +489,13 @@ def _record_outcome(model: str, exit_code: "Optional[int]", text: str,
             log(f"run on {model} hit its turn budget (exit={exit_code}) — "
                 f"not a backend failure; raise {MAX_TURNS_ENV} if this "
                 f"recurs")
-        return
+        return ""
     reason, signal = _sb.classify_backend_failure(text=text)
     tripped = _sb.trip_backend(tier, reason, signal=signal)
     log(f"run on {model} failed (exit={exit_code}, reason={reason}"
         f"{'/' + signal if signal else ''})"
         + (" — tier latched; the next commit falls back" if tripped else ""))
+    return reason
 
 
 def _cmd_select() -> int:
@@ -723,21 +735,28 @@ def run_with_quota_fallback(
 #: and nothing failed, so the pass's commits stay owed. Never a process exit
 #: code (a real run's code is >= 0, or a negative signal number above this).
 NO_RUNG = -1000
+#: Its answer when the review started and the model then refused on QUOTA:
+#: nothing is wrong with the commit, so it stays owed like :data:`NO_RUNG`.
+QUOTA_REFUSED = -1001
+#: Why a pass's commits stay owed, for the log.
+OWED = {NO_RUNG: "no reviewer rung available",
+        QUOTA_REFUSED: "the model refused on quota"}
 
 
 def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
                  root: Path, rev: str,
-                 also: "tuple[Any, ...]" = ()) -> int:
+                 also: "tuple[Any, ...]" = (), repo: str = "") -> int:
     """One guarded review of ONE commit (the pre-v0.2.105 ``_cmd_run``
     body). ``also`` (v0.2.105) is the further unreviewed commits
     (:class:`vco_lib.kg_reviewer_prompt.CommitInfo`) coalesced into this
     pass: each is given with its stat and diff, the citing scan covers
     their changed paths, and their diffs count as read for the guard's
-    evidence rule. Returns the run's exit code, or :data:`NO_RUNG`."""
+    evidence rule. ``repo`` is the repository all of them were made in.
+    Returns the run's exit code, or a key of :data:`OWED`."""
     try:
-        commit = _prompt.collect_commit(root, rev)
+        commit = _prompt.collect_commit(root, rev, repo)
     except Exception as exc:  # noqa: BLE001 — nothing to review, said so
-        log(f"cannot read commit {rev} in {root}: {exc}")
+        log(f"cannot read commit {rev} in {root / repo}: {exc}")
         return 1
     if _guard.is_reviewer_commit_subject(commit.subject):
         # Recursion guard: the reviewer never reviews its own kg-sync commit.
@@ -755,7 +774,8 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     # so the reviewer is never told one list while the guard judges by
     # another (review V02105-KGREV2 M4).
     scan = _prompt.citing_nodes(root, commit.sha,
-                                also=tuple(c.sha for c in also_commits))
+                                also=tuple(c.sha for c in also_commits),
+                                repo=repo)
     foldable = (_prompt.foldable_sections(root, scan.entries, "HEAD")
                 if scan.entries else {})
     prompt = _prompt.build_prompt(commit, root, also=also_commits,
@@ -772,12 +792,12 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
             exit_code, tail = 0, answer
         except Exception as exc:  # noqa: BLE001
             exit_code, tail = 1, str(exc)
-        _record_outcome("openai", exit_code, tail, log)
+        reason = _record_outcome("openai", exit_code, tail, log)
         with open(args.log, "a", encoding="utf-8") as fh:
             fh.write(f"\n[openai rung {started:.0f}] exit={exit_code}\n")
             if exit_code == 0:
                 fh.write(tail + "\n")
-        return exit_code
+        return QUOTA_REFUSED if reason == _sb.REASON_QUOTA else exit_code
 
     env = dict(os.environ)
     if decision["base_url"]:
@@ -802,6 +822,7 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     # The run's wall-clock budget ends here; the commit's git-op retry waits
     # only for what is left of it (brief: "within the existing budget").
     budget_end = time.monotonic() + float(args.timeout_s)
+    reason = ""
     try:
         try:
             run = run_with_quota_fallback(
@@ -810,7 +831,8 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
             stdout, stderr, exit_code = run.stdout, run.stderr, run.exit_code
             rec_out, rec_err, rec_exit = run.record
             served, evidence = run_failure_evidence(rec_out, rec_err)
-            _record_outcome(model, rec_exit, evidence, log, served=served)
+            reason = _record_outcome(model, rec_exit, evidence, log,
+                                     served=served)
             with open(args.log, "ab") as fh:
                 fh.write(_run_log_text(model, exit_code, stdout, started)
                          .encode("utf-8", errors="replace"))
@@ -851,7 +873,8 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
             _guard.commit_reviewer_changes(
                 snap, result.kept, reviewer_bytes=result.reviewer_bytes,
                 short=commit.short, subject=commit.subject, model=model,
-                attributed=True, log=log, retry_deadline=budget_end)
+                attributed=True, log=log, retry_deadline=budget_end,
+                repo=repo)
         else:
             log("commit skipped: the run's writes could not be attributed "
                 "to the reviewer")
@@ -871,7 +894,7 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
             log(f"pending-files notice not reported: {exc}")
     finally:
         snap.cleanup()
-    return exit_code
+    return QUOTA_REFUSED if reason == _sb.REASON_QUOTA else exit_code
 
 
 def archive_superseded(root: Path, snap: Any, stdout: str, commit: Any,
@@ -920,8 +943,8 @@ MAX_PASSES_PER_RUN = 4
 
 
 def _spawn_successor(args: argparse.Namespace, log: Callable[[str], None],
-                     root: Path, sha: str) -> bool:
-    """Detached successor run for ``sha`` (used when the queue is still
+                     root: Path, sha: str, repo: str = "") -> bool:
+    """Detached successor run for ``sha`` of ``repo`` (used when the queue is still
     non-empty at the end of this process's pass budget). Its own stdout /
     stderr are discarded — the successor logs into ``args.log`` itself,
     like any hook-spawned run."""
@@ -931,7 +954,8 @@ def _spawn_successor(args: argparse.Namespace, log: Callable[[str], None],
         subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "run",
              "--project-root", str(root), "--commit", sha,
-             "--log", str(args.log), *session_args],
+             "--log", str(args.log), *(["--repo", repo] if repo else []),
+             *session_args],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:  # noqa: BLE001 — the queue keeps the commit
@@ -941,20 +965,21 @@ def _spawn_successor(args: argparse.Namespace, log: Callable[[str], None],
     return True
 
 
-def _resolve_sha(root: Path, rev: str) -> str:
+def _resolve_sha(root: Path, rev: str, repo: str = "") -> str:
     """``rev`` as a full commit sha (``rev`` itself when git cannot)."""
     try:
-        return _prompt._git(root, "rev-parse", "--verify",
+        return _prompt._git(_prompt.repo_dir(root, repo), "rev-parse", "--verify",
                             f"{rev}^{{commit}}").strip() or rev
     except Exception:  # noqa: BLE001 — the caller logs what it cannot read
         return rev
 
 
-def _is_reviewer_sha(root: Path, sha: str) -> "Optional[bool]":
+def _is_reviewer_sha(root: Path, sha: str, repo: str = "") -> "Optional[bool]":
     """True for a ``kg-sync:`` commit, False for any other, ``None`` when
     the commit cannot be read."""
     try:
-        subject = _prompt._git(root, "log", "-1", "--format=%s", sha).strip()
+        subject = _prompt._git(_prompt.repo_dir(root, repo), "log", "-1",
+                               "--format=%s", sha).strip()
     except Exception:  # noqa: BLE001
         return None
     return _guard.is_reviewer_commit_subject(subject)
@@ -962,7 +987,8 @@ def _is_reviewer_sha(root: Path, sha: str) -> "Optional[bool]":
 
 def _next_batch(root: Path, log: Callable[[str], None],
                 reviewed: "set[str]") -> "Optional[list[Any]]":
-    """The next coalesced batch, oldest first, at most ``[prompt]
+    """The next coalesced batch — commits of ONE repository, that of the
+    oldest queued one — oldest first, at most ``[prompt]
     coalesced_max`` readable, non-reviewer commits (review V02105-KGREV2
     M2 / L2 / L3): queued commits this process already reviewed
     successfully are acknowledged, reviewer commits and shas git cannot
@@ -972,43 +998,47 @@ def _next_batch(root: Path, log: Callable[[str], None],
     items = _queue.peek(root, log)
     if items is None:
         return None
-    done = [i.sha for i in items if i.sha in reviewed]
+    done = [i.key for i in items if i.key in reviewed]
     if done:
         _queue.ack(root, done, log)
     batch: "list[Any]" = []
     cap = _prompt.coalesced_max()
     for item in items:
-        if item.sha in reviewed:
+        if item.key in reviewed:
             continue
         if len(batch) >= cap:
             break
-        kind = _is_reviewer_sha(root, item.sha)
+        if batch and item.repo != batch[0].repo:
+            continue
+        kind = _is_reviewer_sha(root, item.sha, item.repo)
         if kind is None:
-            _queue.ack(root, [item.sha], log,
+            _queue.ack(root, [item.key], log,
                        why="git cannot read this commit any more (rewritten "
                            "or garbage-collected) - it cannot be reviewed")
             continue
         if kind:
-            _queue.ack(root, [item.sha], log,
+            _queue.ack(root, [item.key], log,
                        why="a reviewer (kg-sync:) commit is never reviewed")
             continue
         try:
-            batch.append(_prompt.collect_commit(root, item.sha))
+            batch.append(_prompt.collect_commit(root, item.sha, item.repo))
         except Exception as exc:  # noqa: BLE001 — dropped, said so
-            _queue.ack(root, [item.sha], log,
+            _queue.ack(root, [item.key], log,
                        why=f"its commit cannot be read ({exc})")
     return batch
 
 
-def _keep_owed(root: Path, sha: str, log: Callable[[str], None]) -> int:
-    """Queue ``sha``, which no model could review now, for the next commit's
-    run; the process's exit code (0: nothing failed). It is only a queue
-    entry: no timer, no waiting run, no lock."""
-    if _queue.enqueue(root, sha, log=log):
-        log(f"{sha[:12]} not reviewed: no reviewer rung available - it stays "
+def _keep_owed(root: Path, sha: str, repo: str, code: int,
+               log: Callable[[str], None]) -> int:
+    """Queue ``sha``, which no model could review now (``code``: a key of
+    :data:`OWED`), for the next commit's run; the process's exit code (0:
+    nothing failed). It is only a queue entry: no timer, no waiting run, no
+    lock."""
+    if _queue.enqueue(root, sha, log=log, repo=repo):
+        log(f"{sha[:12]} not reviewed: {OWED[code]} - it stays "
             f"queued for the next commit's review run")
     else:
-        log(f"{sha[:12]} not reviewed: no reviewer rung available, and it "
+        log(f"{sha[:12]} not reviewed: {OWED[code]}, and it "
             f"could not be queued - it will not be reviewed")
     return 0
 
@@ -1016,8 +1046,9 @@ def _keep_owed(root: Path, sha: str, log: Callable[[str], None]) -> int:
 def _review_unlocked(args: argparse.Namespace, log: Callable[[str], None],
                      root: Path, own: str) -> int:
     """Review ``own`` without the lock (it cannot be used)."""
-    code = _review_pass(args, log, root, own)
-    return _keep_owed(root, own, log) if code == NO_RUNG else code
+    code = _review_pass(args, log, root, own, repo=args.repo)
+    return (_keep_owed(root, own, args.repo, code, log) if code in OWED
+            else code)
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -1039,19 +1070,21 @@ def _cmd_run(args: argparse.Namespace) -> int:
       commits (the newest of a batch reviewed, the older ones given with
       their diffs). A batch leaves the queue only when its pass SUCCEEDED;
       a failed pass counts a failure and stops this process's loop.
-      A pass no model could run (:data:`NO_RUNG`) counts none: its commits
-      stay queued, this process stops, and the next commit's run tries.
+      A pass no model could run or finish (:data:`OWED`) counts none: its
+      commits stay queued, this process stops, and the next commit's run tries.
       Bounded (:data:`MAX_PASSES_PER_RUN` passes, then one detached
       successor for what is still queued)."""
     log = _file_logger(args.log)
     root = _project_root(args.project_root)
-    own = _resolve_sha(root, args.commit or "HEAD")
-    if _is_reviewer_sha(root, own):
+    repo = args.repo
+    own = _resolve_sha(root, args.commit or "HEAD", repo)
+    own_key = _queue.commit_key(repo, own)
+    if _is_reviewer_sha(root, own, repo):
         log(f"{own[:12]} is a reviewer commit - not reviewed")
         return 0
     res = _queue.acquire(root, log=log)
     if res.status == _queue.BUSY:
-        if _queue.enqueue(root, own, log=log):
+        if _queue.enqueue(root, own, log=log, repo=repo):
             log(f"another KG review is already running for this project "
                 f"({res.detail}) - {own[:12]} joins its queue; a later pass "
                 f"of that review covers it")
@@ -1068,19 +1101,19 @@ def _cmd_run(args: argparse.Namespace) -> int:
     reviewed: "set[str]" = set()
     failed = False
     try:
-        exit_code = _review_pass(args, log, root, own)
+        exit_code = _review_pass(args, log, root, own, repo=repo)
         if exit_code == 0:
-            reviewed.add(own)
-        elif exit_code == NO_RUNG:
+            reviewed.add(own_key)
+        elif exit_code in OWED:
             failed = True
-            exit_code = _keep_owed(root, own, log)
+            exit_code = _keep_owed(root, own, repo, exit_code, log)
         else:
             # The backend just failed; the queue waits for the next run
             # rather than being run against a failing backend now. The own
             # commit is normally not queued at all, so record_failure counts
             # nothing for it; a queued copy keeps its failed-pass count.
             failed = True
-            _queue.record_failure(root, [own], log)
+            _queue.record_failure(root, [own_key], log)
         for _ in range(MAX_PASSES_PER_RUN - 1):
             if lock.lost or failed:
                 break
@@ -1091,14 +1124,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
             log(f"coalescing {len(batch)} queued commit(s) into one pass - "
                 f"newest {newest.short}")
             exit_code = _review_pass(args, log, root, newest.sha,
-                                     also=tuple(batch[:-1]))
-            shas = [c.sha for c in batch]
+                                     also=tuple(batch[:-1]),
+                                     repo=newest.repo)
+            shas = [_queue.commit_key(c.repo, c.sha) for c in batch]
             if exit_code == 0:
                 reviewed.update(shas)
                 _queue.ack(root, shas, log)
-            elif exit_code == NO_RUNG:
-                log(f"no reviewer rung available any more - {len(shas)} "
-                    f"commit(s) stay queued")
+            elif exit_code in OWED:
+                log(f"{OWED[exit_code]} - {len(shas)} commit(s) stay queued")
                 exit_code = 0
                 failed = True
                 break
@@ -1109,25 +1142,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 failed = True
                 break
     finally:
-        if own in reviewed:
+        if own_key in reviewed:
             # A retried hook can have queued the run's OWN commit earlier.
             # The loop breaks on `lock.lost` before `_next_batch` (whose
             # done-ack would remove it), so ack it here: otherwise the
             # successor reviews the same commit a second time (review
             # V02105-DS N4). Not queued = a no-op (ack is a filter).
-            _queue.ack(root, [own], log)
+            _queue.ack(root, [own_key], log)
         lock.release()
     # Commits still queued after this process's pass budget (or a failed
     # pass): one detached successor takes them; they STAY in the queue, so
     # a successor that loses the lock race (or never starts) loses nothing.
     rest = _queue.peek(root, log) or []
-    rest = [i for i in rest if i.sha not in reviewed]
+    rest = [i for i in rest if i.key not in reviewed]
     if rest and (failed or lock.lost):
         log(f"{len(rest)} commit(s) stay queued for the next commit's "
             f"review run")
     elif rest:
         newest_sha = rest[-1].sha
-        if _spawn_successor(args, log, root, newest_sha):
+        if _spawn_successor(args, log, root, newest_sha, rest[-1].repo):
             log(f"{len(rest)} commit(s) still queued - spawned a successor "
                 f"review starting at {newest_sha[:12]}")
     return exit_code
@@ -1151,6 +1184,22 @@ def _run_log_text(model: str, exit_code: int, stdout: str,
             f"subtype={result.get('subtype', '?')}\n")
 
 
+#: Separates the fields of the ``commits`` answer (US: in no git path or
+#: subject a shell would split on).
+FIELD_SEP = "\x1f"
+
+
+def _cmd_commits(args: argparse.Namespace) -> int:
+    """``commits``: the hook's stdin payload in, the one commit to review
+    out (``repo SEP sha SEP short SEP subject``), or nothing."""
+    payload = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
+    found = _commit.take(_project_root(args.project_root), payload,
+                         cwd=args.cwd, log=_file_logger(args.log))
+    if found is not None:
+        line = FIELD_SEP.join((found.repo, found.sha, found.short, found.subject))
+        sys.stdout.buffer.write((line + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+    return 0
 
 
 def main(argv: "Optional[list[str]]" = None) -> int:
@@ -1159,6 +1208,12 @@ def main(argv: "Optional[list[str]]" = None) -> int:
         description="Post-commit KG reviewer: backend chain, guarded run")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("select", help="print the chain decision as JSON")
+    p_com = sub.add_parser("commits", help="which commit did this tool call "
+                                           "make (hook payload on stdin)")
+    p_com.add_argument("--project-root", default=None)
+    p_com.add_argument("--log", required=True)
+    p_com.add_argument("--cwd", default="",
+                       help="the session's directory, when the payload has none")
     p_run = sub.add_parser("run", help="review one commit: select, run, "
                                        "validate, commit the KG nodes")
     p_run.add_argument("--project-root", default=None,
@@ -1166,6 +1221,10 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                             "the working directory)")
     p_run.add_argument("--commit", default=None,
                        help="the commit to review (default: HEAD)")
+    p_run.add_argument("--repo", default="",
+                       help="the repository inside the project the commit was "
+                            "made in, project-relative (default: the "
+                            "project's own)")
     p_run.add_argument("--log", required=True)
     p_run.add_argument("--max-turns", type=int, default=None,
                        help=f"turn budget (default: ${MAX_TURNS_ENV}, "
@@ -1184,6 +1243,8 @@ def main(argv: "Optional[list[str]]" = None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "select":
         return _cmd_select()
+    if args.cmd == "commits":
+        return _cmd_commits(args)
     if args.cmd == "record":
         return _cmd_record(args)
     return _cmd_run(args)

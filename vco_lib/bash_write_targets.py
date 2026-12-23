@@ -345,21 +345,20 @@ def _looks_like_path(tok: str) -> bool:
     return True
 
 
-class _WriteTargetCollector:
-    """Stateful per-segment collector handed to ``walk_command``.
+class ShellCwd:
+    """The directory a chain has ``cd``-ed into, as far as its text says.
 
-    Stateful because ``cd`` matters: in ``cd /tmp && cat > knowledge/x.md``
-    the redirect target is ``/tmp/knowledge/x.md``, NOT a project KG node.
-    Segments arrive in source order, so a running prefix is enough.
-    ``cd`` with no argument / ``cd -`` / ``cd "$D"`` makes the prefix
-    UNKNOWN and every later RELATIVE target is dropped — doing nothing
-    beats guessing.
+    The ONE home of the ``cd`` rule for collectors handed to
+    ``walk_command`` (this module's write targets, and
+    :func:`vco_lib.git_commit_gate.command_commit_dirs`). Segments arrive in
+    source order, so a running prefix is enough. ``cd`` with no argument /
+    ``cd -`` / ``cd "$D"`` makes the prefix UNKNOWN (``None``) — doing
+    nothing beats guessing.
     """
 
     def __init__(self) -> None:
-        self.cwd: Optional[str] = ""  # "" = the hook's project root; None = unknown
+        self.cwd: Optional[str] = ""  # "" = where the shell started; None = unknown
 
-    # -- helpers --
     def _resolve(self, tok: str) -> Optional[str]:
         if not _looks_like_path(tok):
             return None
@@ -382,6 +381,25 @@ class _WriteTargetCollector:
             return
         else:
             self.cwd = posixpath.normpath(posixpath.join(self.cwd, target))
+
+    def follow(self, verb: str, tokens: List[str]) -> bool:
+        """Apply a directory-changing segment; ``False`` for any other."""
+        if verb == "cd":
+            self._track_cd(tokens)
+            return True
+        if verb in ("pushd", "popd"):
+            self.cwd = None
+            return True
+        return False
+
+
+class _WriteTargetCollector(ShellCwd):
+    """Stateful per-segment collector handed to ``walk_command``.
+
+    Stateful because ``cd`` matters: in ``cd /tmp && cat > knowledge/x.md``
+    the redirect target is ``/tmp/knowledge/x.md``, NOT a project KG node.
+    With an unknown prefix every later RELATIVE target is dropped.
+    """
 
     # -- the collector --
     def __call__(self, tokens: List[str]) -> List[str]:
@@ -429,11 +447,7 @@ class _WriteTargetCollector:
         verb = os.path.basename(tokens[0]).lower()
         rest = [t for idx, t in enumerate(tokens) if idx not in redirect_idx][1:]
 
-        if verb == "cd":
-            self._track_cd(tokens)
-            return found
-        if verb in ("pushd", "popd"):
-            self.cwd = None
+        if self.follow(verb, tokens):
             return found
 
         if verb in _TEE_VERBS:

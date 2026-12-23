@@ -8,8 +8,9 @@
 //! When a project's workspace ROOT is not inside any git repo, agents that
 //! declare `isolation: worktree` get no isolated worktree: VCO's WorktreeCreate
 //! hook (`worktree-guard`, since v0.2.102 W6-Q) returns the folder itself and
-//! the agent runs in place with isolation OFF. (A repo with no commits yet is
-//! fine — the hook detaches the worktree at a snapshot commit.) The levers
+//! the agent runs in place with isolation OFF. (A repo with no commits yet, or
+//! only VCO's notes commit, is fine — the hook detaches the worktree at a snapshot
+//! commit.) The levers
 //! are: detect/use an enclosing repo, `git init` a local-only repo (automatic
 //! at add / bundle update since v0.2.103 when nothing pre-exists), connect an
 //! existing repo, or opt out. The subagent-git modal surfaces the choices
@@ -142,6 +143,15 @@ pub async fn set_worktree_repo_mode(
     source: Option<String>,
     db: State<'_, Db>,
 ) -> Result<(), String> {
+    store_mode(&db, project_id, mode, source).await
+}
+
+async fn store_mode(
+    db: &Db,
+    project_id: String,
+    mode: String,
+    source: Option<String>,
+) -> Result<(), String> {
     if project_id.is_empty() {
         return Err("set_worktree_repo_mode: project_id required".into());
     }
@@ -149,8 +159,9 @@ pub async fn set_worktree_repo_mode(
     let trimmed_source = source
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let created_by_vco = mode == "local_init";
     db.set_setting(&project_id, MODULE_ID, SETTING_KEY, &Value::String(mode))?;
-    match trimmed_source {
+    let stored = match trimmed_source {
         Some(src) => db.set_setting(
             &project_id,
             MODULE_ID,
@@ -158,6 +169,30 @@ pub async fn set_worktree_repo_mode(
             &Value::String(src),
         ),
         None => db.delete_setting(&project_id, MODULE_ID, SOURCE_SETTING_KEY),
+    };
+    if created_by_vco && stored.is_ok() {
+        make_first_commit(db, &project_id).await;
+    }
+    stored
+}
+
+/// The modal's path to VCO's first commit (`vco_lib.local_repo_first_commit`,
+/// which checks everything itself). The add and update paths get it from the
+/// bundle install, which also retries a failure here: only logged.
+async fn make_first_commit(db: &Db, project_id: &str) {
+    let folder = match db.get_project(project_id) {
+        Ok(Some(row)) => std::path::PathBuf::from(row.folder_path),
+        _ => return,
+    };
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
+    let done = tokio::task::spawn_blocking(move || {
+        crate::services::vco_lib_bridge::make_local_repo_first_commit(root.as_deref(), &folder)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match done {
+        Ok(state) => tracing::info!("[worktree_repo_mode] {project_id}: first commit: {state}"),
+        Err(e) => tracing::warn!("[worktree_repo_mode] {project_id}: no first commit: {e}"),
     }
 }
 
@@ -237,8 +272,9 @@ pub async fn detect_project_git_repo(project_root: String) -> Result<GitRepoDete
 ///      swallow NESTED repos (e.g. the `Code/python/<app>/` shape): every
 ///      nested git repo found under the root (bounded-depth descendant walk,
 ///      not just immediate children) is ignored, plus the VCO runtime paths.
-///      We do NOT auto-commit — the repo starts empty so the user controls what
-///      (if anything) they track.
+///      No commit here: `vco_lib.local_repo_first_commit` makes the one VCO
+///      commit (knowledge notes + this .gitignore, nothing else) once the mode
+///      is recorded; everything else is the user's to track.
 /// Cross-OS: pure `git` invocation via the shared `.silent()` wrapper.
 #[command]
 pub async fn create_local_project_repo(project_root: String) -> Result<(), String> {
@@ -734,7 +770,8 @@ pub(crate) enum AutoLocalRepoOutcome {
     ExistingRepo { toplevel: String },
     /// Repo-less folder holding nested repos: the modal asks. Nothing done.
     NeedsChoice { nested: Vec<String> },
-    /// A local-only repo was created (main branch, no remote, no commit).
+    /// A local-only repo was created (main branch, no remote; the bundle
+    /// install that follows makes VCO's notes-only first commit).
     /// `record_error` is set when persisting `local_init` failed — the repo
     /// still stands (and the next probe records `use_existing` for it).
     Created { record_error: Option<String> },
@@ -748,8 +785,8 @@ pub(crate) enum AutoLocalRepoOutcome {
 /// The user-facing notice text for a created repo. Pinned by tests and the
 /// GUI wiring test, so the wording the owner asked for cannot drift.
 pub(crate) const CREATED_LOCAL_REPO_NOTICE: &str =
-    "Created a local git repository (no remote, nothing committed). \
-     Subagents now work in isolated worktrees (snapshots of your files until your first commit).";
+    "Created a local git repository (no remote; VCO commits only your knowledge notes and .gitignore). \
+     Subagents now work in isolated worktrees (snapshots of your files until you commit your code).";
 
 impl AutoLocalRepoOutcome {
     /// Informational notice for the GUI (success/info toast), if any.
@@ -1629,7 +1666,7 @@ mod tests {
         assert!(out.warning().is_none());
         assert!(
             CREATED_LOCAL_REPO_NOTICE
-                == "Created a local git repository (no remote, nothing committed). Subagents now work in isolated worktrees (snapshots of your files until your first commit).",
+                == "Created a local git repository (no remote; VCO commits only your knowledge notes and .gitignore). Subagents now work in isolated worktrees (snapshots of your files until you commit your code).",
             "owner-facing wording pinned"
         );
 
@@ -1893,9 +1930,12 @@ mod tests {
         let out = with_git_path(bin.path(), ensure_project_local_repo(&db, &id, tmp.path()));
         assert_eq!(out, AutoLocalRepoOutcome::Created { record_error: None });
         let notice = out.notice().unwrap();
-        assert!(notice.contains("nothing committed"), "{notice}");
         assert!(
-            notice.contains("snapshots of your files until your first commit"),
+            notice.contains("commits only your knowledge notes"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("snapshots of your files until you commit your code"),
             "{notice}"
         );
         assert!(tmp.path().join(".git").is_dir());
@@ -1930,6 +1970,47 @@ mod tests {
         let (mut n2, mut w2) = (Vec::new(), Vec::new());
         collect_local_repo_outcome(&db2, &id2, repo.path(), &mut n2, &mut w2).await;
         assert!(n2.is_empty() && w2.is_empty(), "existing repo: silent");
+    }
+
+    /// The modal's order: create the repo, then record the choice. Recording
+    /// `local_init` runs the real `vco_lib.local_repo_first_commit` against
+    /// the real launcher.db; any other mode commits nothing.
+    #[tokio::test]
+    async fn recording_local_init_makes_the_notes_only_first_commit() {
+        if !git_available() {
+            return;
+        }
+        let _state = vct_launcher_core::test_env::state_dir_guard();
+        let db = Db::open().expect("launcher.db in the scratch state dir");
+        for (mode, files) in [
+            ("no_repo", ""),
+            ("local_init", ".gitignore\nknowledge/a.md\n"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            std::fs::create_dir(root.join("knowledge")).unwrap();
+            std::fs::write(root.join("knowledge").join("a.md"), "# A\n").unwrap();
+            std::fs::write(root.join("main.py"), "x = 1\n").unwrap();
+            create_local_project_repo(root.to_string_lossy().to_string())
+                .await
+                .unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            db.insert_project(
+                &id,
+                &format!("First Commit {mode}"),
+                &root.to_string_lossy(),
+                crate::db::models::ProjectHost::Base,
+                &format!("first-commit-{}", &id[..8]),
+            )
+            .expect("insert project");
+
+            store_mode(&db, id, mode.into(), None).await.unwrap();
+
+            let tree = git_out(&root, &["ls-tree", "-r", "--name-only", "HEAD"]);
+            assert_eq!(String::from_utf8_lossy(&tree.stdout), files, "{mode}");
+            let staged = git_out(&root, &["diff", "--cached", "--name-only"]);
+            assert!(staged.stdout.is_empty(), "{mode}: nothing else staged");
+        }
     }
 
     #[test]

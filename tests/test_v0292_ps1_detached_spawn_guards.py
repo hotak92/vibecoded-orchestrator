@@ -811,7 +811,10 @@ def test_commit_review_prompt_rides_on_stdin_not_the_command_line(tmp_path):
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
         proc = subprocess.run(
             [exe, *PWSH_BASE_FLAGS, "-File", str(COMMIT_HOOK_PS1)],
-            input=b"",
+            input=json.dumps({
+                "tool_name": "Bash", "cwd": str(project),
+                "tool_input": {"command": "git commit -q -m second"},
+                "tool_response": {"stdout": "", "stderr": ""}}).encode(),
             stdout=out,
             stderr=err,
             cwd=project,

@@ -34,14 +34,16 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
+import re
 import sys
 from typing import List, Optional
 
-from vco_lib.bash_command_walk import walk_command
-from vco_lib.bash_write_targets import strip_heredocs
+from vco_lib.bash_command_walk import command_words, walk_command
+from vco_lib.bash_write_targets import ShellCwd, strip_heredocs
 from vco_lib.powershell_command import BASH_TOOL, POWERSHELL_TOOL, command_for_bash_readers
 
-__all__ = ["command_has_git_commit"]
+__all__ = ["command_has_git_commit", "command_commit_dirs"]
 
 #: git GLOBAL options that take a separate value token
 #: (``git -C <dir>``, ``git -c k=v``, ...).
@@ -54,17 +56,23 @@ _GIT_VALUE_PREFIXES = tuple(f + "=" for f in
                              "--exec-path"))
 
 
-def _segment_is_git_commit(segment: List[str]) -> List[str]:
-    """``walk_command`` collector: ``["commit"]`` when the peeled segment IS
-    a ``git commit`` invocation, else ``[]``."""
+def _git_commit_globals(segment: List[str]) -> Optional[List[str]]:
+    """``None`` when the peeled segment is not a ``git commit`` invocation;
+    else the ``-C`` directories it passes, in order (``[""]`` appended for a
+    ``--git-dir`` / ``--work-tree``: a repository the text does not locate)."""
     if len(segment) < 2:
-        return []
+        return None
     if os.path.basename(segment[0]).lower() != "git":
-        return []
+        return None
+    dirs: List[str] = []
     i = 1
     while i < len(segment):
         tok = segment[i]
+        if tok.split("=", 1)[0] in ("--git-dir", "--work-tree"):
+            dirs.append("")
         if tok in _GIT_VALUE_FLAGS:
+            if tok == "-C" and i + 1 < len(segment):
+                dirs.append(segment[i + 1])
             i += 2
             continue
         if tok.startswith(_GIT_VALUE_PREFIXES):
@@ -75,8 +83,71 @@ def _segment_is_git_commit(segment: List[str]) -> List[str]:
             continue
         break
     if i < len(segment) and segment[i] == "commit":
-        return ["commit"]
-    return []
+        return dirs
+    return None
+
+
+def _segment_is_git_commit(segment: List[str]) -> List[str]:
+    """``walk_command`` collector: ``["commit"]`` when the peeled segment IS
+    a ``git commit`` invocation, else ``[]``."""
+    return [] if _git_commit_globals(segment) is None else ["commit"]
+
+
+class _CommitDirs(ShellCwd):
+    """``walk_command`` collector: where each ``git commit`` segment runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dirs: List[Optional[str]] = []
+        self._subshells: List[Optional[str]] = []
+
+    def _resolve(self, tok: str) -> Optional[str]:
+        if tok == "~" or tok.startswith("~/"):
+            tok = os.path.expanduser(tok)
+        if re.match(r"^[A-Za-z]:[\\/]", tok):  # a Windows drive path
+            return tok
+        if tok in (".", ".."):
+            return None if self.cwd is None else posixpath.normpath(
+                posixpath.join(self.cwd, tok))
+        return super()._resolve(tok)
+
+    def _track_cd(self, tokens: List[str]) -> None:
+        args = [t for t in tokens[1:] if not t.startswith("-")]
+        self.cwd = self._resolve(args[0]) if len(args) == 1 else None
+
+    def __call__(self, segment: List[str]) -> List[str]:
+        if not segment:
+            return []
+        if segment[0].startswith("("):  # a subshell's `cd` ends with it
+            self._subshells.append(self.cwd)
+        words = command_words(segment)
+        globals_ = _git_commit_globals(words)
+        if globals_ is not None:
+            saved = self.cwd
+            for arg in globals_:
+                self.cwd = self._resolve(arg)
+            self.dirs.append(self.cwd)
+            self.cwd = saved
+        elif words:
+            self.follow(os.path.basename(words[0]).lower(), words)
+        if self._subshells and segment[-1].endswith(")"):
+            self.cwd = self._subshells.pop()
+        return []
+
+
+def command_commit_dirs(command: str, tool_name: str = BASH_TOOL
+                        ) -> List[Optional[str]]:
+    """The directory of each ``git commit`` the command runs, in source
+    order: absolute, or relative to where the shell started (``""`` = there),
+    from the chain's ``cd`` and git's own ``-C``. ``None`` = the text does
+    not say (``cd "$D"``, ``--git-dir``). Never raises."""
+    cmd = command_for_bash_readers(tool_name, command or "")
+    if not cmd.strip():
+        return []
+    cmd, _bodies = strip_heredocs(cmd)
+    collector = _CommitDirs()
+    walk_command(cmd, collector)
+    return ["" if d == "." else d for d in collector.dirs]
 
 
 def command_has_git_commit(command: str, tool_name: str = BASH_TOOL) -> bool:

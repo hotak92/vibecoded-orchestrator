@@ -349,7 +349,7 @@ def chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     spawned: List[str] = []
     mod.spawned = spawned  # type: ignore[attr-defined]
     monkeypatch.setattr(mod, "_spawn_successor",
-                        lambda args, log, root, sha: spawned.append(sha) or True)
+                        lambda args, log, root, sha, repo="": spawned.append(sha) or True)
     return mod
 
 

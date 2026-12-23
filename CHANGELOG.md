@@ -22,9 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   below 600 characters gets no model call: search shows the note itself, and it is not reported as missing. Existing
   summaries that are as long as their note are rewritten once by the next sync; all others stay. Code summaries follow
   the same rules, and a function split into several chunks is summarized from all of them, not from the first.
+- **The local git repository VCO creates for a project without one gets a first commit**, holding only
+  `knowledge/**/*.md` and the `.gitignore` VCO wrote; until now it stayed empty, so the notes had no history and the KG
+  commit reviewer had nowhere to commit. Existing empty ones get it on the next bundle update. Only a repository VCO
+  recorded as its own creation, with no commit, remote or staged file, is touched. Isolated agents still start from a
+  snapshot of the whole project until you commit your code.
 
 ### Fixed
 
+- **The KG commit reviewer covers projects whose code lives in repositories inside the project folder.** It read the
+  project folder's own HEAD, never the repository the commit was made in; with an empty project repository it recorded
+  "unknown" once and skipped every later commit. It now reviews the commit that was made, with project-relative paths,
+  and commits the notes in the project's repository. A command that makes several commits has all of them reviewed.
+- A review that starts and then ends on a quota refusal keeps its commit queued, like one no model could start.
+- The reviewer's guard no longer takes a file for "did not exist before" where git cannot tell (a project in no git
+  repository, a file of an inner repository); reverting a write to such a file would have deleted it.
 - **Commits made while no model is available are reviewed later.** The KG commit reviewer dropped them ("not reviewed:
   no reviewer rung available - acknowledged"). They now stay queued, and the next commit's review covers them.
 - **The KG commit reviewer no longer throws away its text on a note whose YAML header was already broken** (`tags:
