@@ -1308,19 +1308,19 @@
                 <li>
                   {services.weaviate_url ? '✓' : '·'} Weaviate
                   <code class="ow-mono">
-                    {services.weaviate_url ?? 'http://localhost:8081 (not running)'}
+                    {services.weaviate_url ?? 'http://127.0.0.1:8081 (not running)'}
                   </code>
                 </li>
                 <li>
                   {services.ollama_url ? '✓' : '·'} Local models
                   <code class="ow-mono">
-                    {services.ollama_url ?? 'http://localhost:11435 (not running)'}
+                    {services.ollama_url ?? 'http://127.0.0.1:11435 (not running)'}
                   </code>
                 </li>
                 <li>
                   {services.code_embed_url ? '✓' : '·'} code_embed
                   <code class="ow-mono">
-                    {services.code_embed_url ?? 'http://localhost:11440 (not running)'}
+                    {services.code_embed_url ?? 'http://127.0.0.1:11440 (not running)'}
                   </code>
                 </li>
               </ul>

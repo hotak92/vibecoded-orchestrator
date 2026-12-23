@@ -2207,7 +2207,7 @@ mod env_template_tests {
         // PR-3: a launcher-resolved non-default port reaches the file.
         assert_eq!(
             assignments(&text, "WEAVIATE_URL"),
-            ["http://localhost:18081"]
+            ["http://127.0.0.1:18081"]
         );
         // Bug 33 scaffold: optional keys are commented placeholders only.
         assert!(text.contains("# OPENAI_API_KEY=\n") && text.contains("# GITHUB_TOKEN=\n"));
@@ -2246,7 +2246,7 @@ mod env_template_tests {
         assert_eq!(assignments(&first, "OPENAI_API_KEY"), ["sk-user"]);
         assert_eq!(
             assignments(&first, "CODE_EMBED_URL"),
-            ["http://localhost:11440"]
+            ["http://127.0.0.1:11440"]
         );
         assert!(first.contains("# GITHUB_TOKEN=\n") && !first.contains("<project>\n"));
         assert_eq!(

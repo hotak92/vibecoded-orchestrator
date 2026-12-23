@@ -37,8 +37,10 @@ pub fn answered(status: reqwest::StatusCode) -> bool {
 /// (pinned by tests/test_v02111_netx_exposure.py).
 pub const KEY_GATED_PROBE_PATHS: [&str; 2] = ["/v1/models", "/models"];
 
-/// Is `url` exactly this row's own managed loopback origin? Shared by every
-/// keyed Rust client; the probe helper below adds only its listing-path rule.
+/// Is `url` exactly this row's own managed loopback origin — the host it names
+/// or the address it is rendered at (`service_endpoints::render_host`)? No
+/// other loopback spelling counts. Shared by every keyed Rust client; the
+/// probe helper below adds only its listing-path rule.
 pub fn local_models_key_origin_for_row(
     url: &str,
     row: &crate::db::service_endpoints::ServiceEndpointRow,
@@ -63,7 +65,8 @@ pub fn local_models_key_origin_for_row(
     row.service == "local_models"
         && row.mode == EndpointMode::VcoManaged
         && u.scheme().eq_ignore_ascii_case(&row.scheme)
-        && url_host.eq_ignore_ascii_case(row_host)
+        && (url_host.eq_ignore_ascii_case(row_host)
+            || url_host == super::service_endpoints::render_host(row))
         && port == row.port
         && super::service_endpoints::is_loopback_host(row_host)
         && super::service_endpoints::is_loopback_host(url_host)

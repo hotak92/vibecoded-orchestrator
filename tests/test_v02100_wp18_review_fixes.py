@@ -387,14 +387,14 @@ class TestEndpointMoveRerendersRoot:
         db = make_launcher_db(tmp_path / "launcher.db")
         with contextlib.redirect_stderr(io.StringIO()):
             rrf.render_all(root, db_path=db)  # the install's render: default port
-        assert "http://localhost:8081" in (root / "CLAUDE.md").read_text(encoding="utf-8")
+        assert "http://127.0.0.1:8081" in (root / "CLAUDE.md").read_text(encoding="utf-8")
         (root / "CLAUDE.md").write_text(
             "mine\n" + (root / "CLAUDE.md").read_text(encoding="utf-8"), encoding="utf-8")
         with contextlib.redirect_stderr(io.StringIO()):
             report = self._move(root, db)
         assert report.steps["root_files"] == "ok", report.errors
         text = (root / "CLAUDE.md").read_text(encoding="utf-8")
-        assert "http://localhost:18081" in text and "http://localhost:8081/" not in text
+        assert "http://127.0.0.1:18081" in text and "http://127.0.0.1:8081/" not in text
         assert text.startswith("mine\n")
 
     def test_a_file_no_install_rendered_is_never_created_or_rewritten(self, tmp_path):

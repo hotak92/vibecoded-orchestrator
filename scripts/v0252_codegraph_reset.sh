@@ -27,7 +27,7 @@
 #                         see knowledge/tools/weaviate-grpc-port-50052-gotcha.md)
 #
 # Prereqs:
-#   - Weaviate running at http://localhost:8081 (default port).
+#   - Weaviate running at http://127.0.0.1:8081 (default port).
 #   - .claude/scripts/code-graph-analyze available + executable.
 
 set -euo pipefail

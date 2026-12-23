@@ -198,7 +198,7 @@ class TestExistingFile(_InstallRoot):
         line of the user's file."""
         legacy = (
             "# VibeCoded Tools — Orchestrator Configuration\n"
-            "WEAVIATE_URL=http://localhost:8081\n"
+            "WEAVIATE_URL=http://127.0.0.1:8081\n"
             "WEAVIATE_PORT=8081\n"
             "KG_COLLECTION=Mine_KnowledgeGraph\n"
             "EMBEDDING_MODEL=user-choice\n"
@@ -335,7 +335,7 @@ class TestBuilder(unittest.TestCase):
             default_ollama_port=11435,
             default_code_embed_port=11440,
         )
-        self.assertEqual(keys["WEAVIATE_URL"], "http://localhost:9999")
+        self.assertEqual(keys["WEAVIATE_URL"], "http://127.0.0.1:9999")
         self.assertEqual(keys["KG_COLLECTION"], "KnowledgeGraph")
         self.assertEqual(keys["ACTIVE_EMBEDDING"], "qwen3")
         self.assertNotIn("PROJECT_NAME", keys)

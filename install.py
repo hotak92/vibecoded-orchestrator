@@ -1596,13 +1596,13 @@ def _bootstrap_build_envelope(root: Path) -> dict:
     # llama-server, router mode) on the same port; it lists models at
     # /v1/models and answers liveness at /health (it has no pull endpoint).
     ollama_endpoints = {
-        "base": "http://localhost:11435",
-        "models": "http://localhost:11435/v1/models",
-        "health": "http://localhost:11435/health",
+        "base": "http://127.0.0.1:11435",
+        "models": "http://127.0.0.1:11435/v1/models",
+        "health": "http://127.0.0.1:11435/health",
     }
     code_embed_endpoints = {
-        "base": "http://localhost:11440",
-        "health": "http://localhost:11440/health",
+        "base": "http://127.0.0.1:11440",
+        "health": "http://127.0.0.1:11440/health",
     }
     # R7b F7: DESCRIBE the running hub — `hub.port` first (the hub walks past a
     # taken port and writes the one it bound), then `$VCT_HUB_PORT`, then 7700;
@@ -10978,14 +10978,14 @@ def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,
     code_embed."""
     return {
         "weaviate_url": _probe_http(
-            f"http://localhost:{weaviate_port}/v1/.well-known/ready"
+            f"http://127.0.0.1:{weaviate_port}/v1/.well-known/ready"
         ),
         # v0.2.111: the local model server's listing (an Ollama answers it too).
         "ollama_url": _probe_http(
-            f"http://localhost:{ollama_port}/v1/models"
+            f"http://127.0.0.1:{ollama_port}/v1/models"
         ),
         "code_embed_url": _probe_http(
-            f"http://localhost:{code_embed_port}/health"
+            f"http://127.0.0.1:{code_embed_port}/health"
         ),
     }
 
@@ -11852,7 +11852,7 @@ def _probe_dual_ollama_instances(
     def _port_responds(port: int) -> bool:
         try:
             req = urllib.request.Request(
-                f"http://localhost:{port}/api/tags",
+                f"http://127.0.0.1:{port}/api/tags",
                 method="GET",
             )
             with urllib.request.urlopen(req, timeout=timeout_s) as resp:
@@ -11941,8 +11941,8 @@ def _emit_dual_ollama_deferral(
             f"(:{alt} + :{canon})"
         ),
         detected=(
-            f"Both `http://localhost:{alt}` (default Ollama "
-            f"port) and `http://localhost:{canon}` "
+            f"Both `http://127.0.0.1:{alt}` (default Ollama "
+            f"port) and `http://127.0.0.1:{canon}` "
             f"(launcher-managed Ollama container) responded to "
             f"`/api/tags`.  These are two independent daemons "
             f"with separate model caches — a model pulled into "

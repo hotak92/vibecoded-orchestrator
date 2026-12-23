@@ -140,7 +140,7 @@ describe('mount budget', () => {
       localModelsListing = new Error('HTTP 401');
       await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 401');
       expect(fetched).toEqual([]);
-      expect(LOCAL_MODELS_URL).toBe('http://localhost:11435');
+      expect(LOCAL_MODELS_URL).toBe('http://127.0.0.1:11435');
     } finally {
       globalThis.fetch = real;
       localModelsListing = null;

@@ -34,6 +34,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use vct_launcher_core::services::service_endpoints::CONNECT_LOOPBACK;
+
 // The lock / read / atomic-write primitives below used to live in this file.
 // They moved to `crate::json_file` when a second user-owned-JSON call-site
 // appeared (`commands::artifact_tool`, which edits `~/.claude/settings.json`);
@@ -309,7 +311,7 @@ pub const DEFAULT_CODE_EMBED_PORT: u16 = 11440;
 
 /// Where the registered MCPs reach the core services. Built by
 /// [`machine_service_ports`] from the launcher.db `service_endpoints` rows;
-/// the default is the compiled defaults on localhost.
+/// the default is the compiled defaults on this machine.
 ///
 /// v0.2.97: carries the rendered URLs too — the row's HOST, not only its
 /// port. Before, the entries were `http://localhost:<port>`, so an adopted
@@ -332,9 +334,9 @@ impl Default for ServicePorts {
             ollama_port: DEFAULT_OLLAMA_PORT,
             grpc_port: DEFAULT_GRPC_PORT,
             code_embed_port: DEFAULT_CODE_EMBED_PORT,
-            weaviate_url: format!("http://localhost:{}", DEFAULT_WEAVIATE_PORT),
-            ollama_url: format!("http://localhost:{}", DEFAULT_OLLAMA_PORT),
-            code_embed_url: format!("http://localhost:{}", DEFAULT_CODE_EMBED_PORT),
+            weaviate_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_WEAVIATE_PORT}"),
+            ollama_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_OLLAMA_PORT}"),
+            code_embed_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_CODE_EMBED_PORT}"),
         }
     }
 }
@@ -1464,7 +1466,7 @@ mod tests {
                     .unwrap()
                     .ends_with("weaviate_mcp\\server.py")
         );
-        assert_eq!(weaviate["env"]["WEAVIATE_URL"], "http://localhost:8081");
+        assert_eq!(weaviate["env"]["WEAVIATE_URL"], "http://127.0.0.1:8081");
         assert_eq!(weaviate["env"]["GRPC_PORT"], "50052");
         assert!(
             weaviate["env"].get("KG_COLLECTION").is_none(),

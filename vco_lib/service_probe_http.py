@@ -114,6 +114,9 @@ def key_origin_required(url: str, row: Optional[Any]) -> bool:
 
     Python SSOT for every keyed client as well as probes. The Rust mirror and
     both path-sensitive/path-independent decisions execute the shared fixture.
+    The row's origin is the host it names or the address it is rendered at
+    (``service_endpoints.render_host``: a ``localhost`` row is reached at
+    127.0.0.1); no other loopback spelling counts.
     """
     if row is None or row.service != "local_models" or row.mode != "vco_managed":
         return False
@@ -127,11 +130,13 @@ def key_origin_required(url: str, row: Optional[Any]) -> bool:
         return False
     if not host or port is None:
         return False
+    from vco_lib.service_endpoints import render_host  # noqa: PLC0415
+
     row_host = str(row.host).strip().lstrip("[").rstrip("]")
     url_host = host.strip().lstrip("[").rstrip("]")
     return (
         parsed.scheme.lower() == str(row.scheme).lower()
-        and url_host.casefold() == row_host.casefold()
+        and url_host.casefold() in (row_host.casefold(), render_host(row))
         and port == row.port
         and is_loopback_host(row_host)
         and is_loopback_host(url_host)

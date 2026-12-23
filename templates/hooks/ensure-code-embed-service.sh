@@ -50,7 +50,7 @@ _port_open() {
     if [ -z "${PY:-}" ]; then
         # Last resort — try /dev/tcp anyway. Bash on every supported OS
         # has it; only relevant if Python is genuinely missing.
-        timeout "$timeout_s" bash -c "echo > /dev/tcp/localhost/${port}" 2>/dev/null
+        timeout "$timeout_s" bash -c "echo > /dev/tcp/127.0.0.1/${port}" 2>/dev/null
         return $?
     fi
     "$PY" -c "import socket,sys

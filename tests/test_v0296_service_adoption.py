@@ -904,10 +904,10 @@ class AdoptionFlowTests(_TempCase):
         world = self.make_world()
         result, _ = world.adopt()
         self.assertEqual(len(result.adopted), 3)
-        self.assertIn("http://localhost:8081/v1/.well-known/ready",
+        self.assertIn("http://127.0.0.1:8081/v1/.well-known/ready",
                       world.fetched)
-        self.assertIn("http://localhost:11435/v1/models", world.fetched)
-        self.assertIn("http://localhost:11440/health", world.fetched)
+        self.assertIn("http://127.0.0.1:11435/v1/models", world.fetched)
+        self.assertIn("http://127.0.0.1:11440/health", world.fetched)
 
     def test_collateral_containers_are_named_in_the_warning(self):
         world = self.make_world()

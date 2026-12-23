@@ -1063,7 +1063,7 @@ async fn project_config(
     //
     // v0.2.97: resolved through the ONE machine resolver the launcher's
     // project env projection (`populate`) also calls — the launcher.db
-    // `service_endpoints` row, else `http://localhost:8081`. No env var is
+    // `service_endpoints` row, else `http://127.0.0.1:8081`. No env var is
     // read: a hub started from one project's hook inherits that project's
     // projected `WEAVIATE_URL`.
     let probe_weaviate_url =
@@ -5127,7 +5127,7 @@ kg_tier_full = 0.8
     /// SE-4 harness guard, hub side: a `/config` harness that seeds NO row
     /// still never names a real local port — the resolver's guard answers
     /// the sentinel for an in-memory DB. Red with the guard removed (the
-    /// served URLs become `http://localhost:8081` / `:11435` / `:11440`).
+    /// served URLs become `http://127.0.0.1:8081` / `:11435` / `:11440`).
     #[tokio::test]
     async fn an_unseeded_config_harness_serves_only_the_sentinel() {
         let _guard = vct_launcher_core::test_env::state_dir_guard();

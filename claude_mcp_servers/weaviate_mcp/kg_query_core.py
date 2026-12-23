@@ -481,7 +481,7 @@ def _config_field(
 # Empty / whitespace-only values are treated as UNSET at both levels.
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
+WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}"
 # The local model server: the ONE reader (``LOCAL_MODELS_URL`` →
 # localhost:11435). The module
 # constant keeps its old identifier for the importers (``server.OLLAMA_URL``).

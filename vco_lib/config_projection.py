@@ -1860,7 +1860,7 @@ def project_env_from_db(
         weaviate_url_override: Pin the WEAVIATE_URL value. Unpinned, it is
             this machine's Weaviate as
             :func:`vco_lib.service_endpoints.machine_weaviate_url` resolves
-            it — the ``service_endpoints`` row, else ``localhost:8081`` — the
+            it — the ``service_endpoints`` row, else ``127.0.0.1:8081`` — the
             same answer the hub's ``/config`` serves. The launcher pins it
             with its own Rust resolution of the same row.
         ollama_url_override: Same shape, for LOCAL_MODELS_URL.
@@ -3829,15 +3829,19 @@ def strip_env_keys_holding(
 ) -> tuple[list[str], list[str]]:
     """The evidence-rule strip (v0.2.97 review R6): of ``keys``, remove from
     one JSON surface's env block only those whose value EQUALS ``expected``
-    (what VCO projects for this project); a key holding anything else is the
+    (what VCO projects for this project; ``localhost`` and 127.0.0.1 are one
+    address there); a key holding anything else is the
     user's and stays. Returns ``(removed, left)`` — sorted key names; ``left``
     are the ``keys`` present with a different value (or none expected).
     Same file discipline and refusals as :func:`strip_env_keys`.
     """
+    from vco_lib.loopback_address import same_service_address  # noqa: PLC0415
+
     wanted = set(keys)
     return _strip_json_env(
         project_folder, surface,
-        lambda key, value: key in wanted and key in expected and value == expected[key],
+        lambda key, value: (key in wanted and key in expected
+                            and same_service_address(value, expected[key])),
         report=wanted,
     )
 

@@ -9,7 +9,7 @@
 //! `service_endpoints` row in launcher.db (migration 047, read by
 //! [`crate::db::service_endpoints`]); when there is no row — first boot
 //! before install finished, or a broken install — the compiled default
-//! (`http://localhost:8081` + gRPC 50052, `:11435`, `:11440`), with ONE
+//! (`http://127.0.0.1:8081` + gRPC 50052, `:11435`, `:11440`), with ONE
 //! warning per process per service. Never an error.
 //!
 //! Nothing else is a leg. These inputs were legs before v0.2.97 and are read
@@ -37,7 +37,9 @@
 //!
 //!   URL  = `scheme://host:port`, the `:port` omitted when it is the
 //!          scheme's default (80 / 443). `host` is used verbatim, so an
-//!          IPv6 literal is stored and rendered with its brackets.
+//!          IPv6 literal is stored and rendered with its brackets — except
+//!          that VCO's OWN service is rendered at [`CONNECT_LOOPBACK`] where
+//!          its row says `localhost`.
 //!   port = row port.  gRPC = row `grpc_port` (Weaviate).
 //!
 //! Why the render is mirrored rather than shared: the hub answers `/config`
@@ -74,6 +76,12 @@ pub const DEFAULT_OLLAMA_PORT: u16 = 11435;
 pub const DEFAULT_CODE_EMBED_PORT: u16 = 11440;
 pub const DEFAULT_SCHEME: &str = "http";
 pub const DEFAULT_HOST: &str = "localhost";
+
+/// The loopback address VCO connects to (v0.2.113). `localhost` resolves to
+/// `::1` first, where VCO's services do not listen; on Windows that miss cost
+/// every new connection 2 seconds. MUST MATCH
+/// `vco_lib/loopback_address.py::CONNECT_LOOPBACK`, which holds the reasons.
+pub const CONNECT_LOOPBACK: &str = "127.0.0.1";
 
 /// One of the three core services.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,16 +190,30 @@ pub fn render_url(service: CoreService, row: Option<&ServiceEndpointRow>) -> Str
         None => format!(
             "{}://{}:{}",
             DEFAULT_SCHEME,
-            DEFAULT_HOST,
+            CONNECT_LOOPBACK,
             service.default_port()
         ),
         Some(r) => {
+            let host = render_host(r);
             if scheme_default_port(&r.scheme) == Some(r.port) {
-                format!("{}://{}", r.scheme, r.host)
+                format!("{}://{}", r.scheme, host)
             } else {
-                format!("{}://{}:{}", r.scheme, r.host, r.port)
+                format!("{}://{}:{}", r.scheme, host, r.port)
             }
         }
+    }
+}
+
+/// The host clients connect to for `row`: VCO's own service is reached at
+/// [`CONNECT_LOOPBACK`] where the row says `localhost`; an adopted service
+/// keeps the host the user knows it by. Pure. MUST MATCH
+/// `vco_lib.service_endpoints.render_host`.
+pub fn render_host(row: &ServiceEndpointRow) -> &str {
+    let name = row.host.trim().trim_end_matches('.');
+    if row.mode == EndpointMode::VcoManaged && name.eq_ignore_ascii_case("localhost") {
+        CONNECT_LOOPBACK
+    } else {
+        &row.host
     }
 }
 
@@ -1167,7 +1189,7 @@ mod tests {
         );
         assert_eq!(
             machine_url_from_disk(CoreService::Weaviate),
-            "http://localhost:8081"
+            "http://127.0.0.1:8081"
         );
         assert_eq!(machine_grpc_port_from_disk(), DEFAULT_WEAVIATE_GRPC_PORT);
     }
@@ -1337,7 +1359,7 @@ mod tests {
         assert_eq!(machine_weaviate_url(&db), "http://weaviate.lan:8090");
         // The opt-in restores the production answer on this thread only.
         let _allow = allow_compiled_default_on_this_thread();
-        assert_eq!(machine_local_models_url(&db), "http://localhost:11435");
+        assert_eq!(machine_local_models_url(&db), "http://127.0.0.1:11435");
     }
 
     /// A launcher.db under a temp state dir is a harness's too — including

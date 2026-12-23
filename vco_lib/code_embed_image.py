@@ -187,7 +187,7 @@ def service_base_url(explicit: Optional[str] = None) -> str:
     """Base URL of the code-embed service.
 
     Order: explicit arg → ``CODE_EMBED_SERVICE_URL`` → ``CODE_EMBED_URL``
-    (the v0.2.97 client alias) → ``http://localhost:<CODE_EMBED_PORT|11440>``.
+    (the v0.2.97 client alias) → ``http://127.0.0.1:<CODE_EMBED_PORT|11440>``.
 
     THE one home for this order (v0.2.92 R2).  It was previously inlined in
     ``vco_lib/embedding_service.py`` (two sites, via
@@ -213,7 +213,7 @@ def service_base_url(explicit: Optional[str] = None) -> str:
     if from_alias:
         return _strip_health_suffix(from_alias.rstrip("/"))
     port = os.environ.get("CODE_EMBED_PORT", "").strip() or str(DEFAULT_PORT)
-    return f"http://localhost:{port}"
+    return f"http://127.0.0.1:{port}"
 
 
 _HEALTH_SUFFIX = "/health"
@@ -223,7 +223,7 @@ def _strip_health_suffix(base: str) -> str:
     """A URL that already names ``/health`` is still a base URL here.
 
     install.py's service detector hands over the exact URL it probed
-    (``http://localhost:11440/health``); before v0.2.93 ``probe_health``
+    (``http://127.0.0.1:11440/health``); before v0.2.93 ``probe_health``
     appended the path again, GET ``/health/health`` 404'd, and the verdict
     read "service is not answering /health" for a service that was answering
     fine (field 2026-09-07). The rebuild happened to fire anyway, for the

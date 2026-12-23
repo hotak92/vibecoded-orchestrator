@@ -1372,7 +1372,7 @@ def host_port_for(service: str, plans: Sequence[ServicePlan],
 def wait_healthy(service: str, host_port: str, fetch: FetchFn,
                  timeout_s: float = 90.0, interval_s: float = 2.0) -> bool:
     """Poll the service's canonical health endpoint until it answers 200."""
-    url = f"http://localhost:{host_port}{HEALTH_PATHS[service]}"
+    url = f"http://127.0.0.1:{host_port}{HEALTH_PATHS[service]}"
     deadline = time.monotonic() + timeout_s
     while True:
         if fetch(url, 2.0) == 200:

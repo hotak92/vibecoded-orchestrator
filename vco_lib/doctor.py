@@ -4980,6 +4980,7 @@ def probe_retired_endpoint_env(folder: Path, res: DoctorResolvers, ctx: dict) ->
     process carries it legitimately. Read-only: env + one read-only DB read.
     """
     from vco_lib import service_endpoints as se  # noqa: PLC0415
+    from vco_lib.loopback_address import same_service_address  # noqa: PLC0415
 
     env = res.environ() if res.environ is not None else os.environ
     found = {k: str(env.get(k, "")).strip() for k in se.RETIRED_MACHINE_ENV
@@ -5000,7 +5001,7 @@ def probe_retired_endpoint_env(folder: Path, res: DoctorResolvers, ctx: dict) ->
     lines = [f"unset {' '.join(sorted(found))}   # and drop them from your shell profile"]
     for name, service in (("VCT_WEAVIATE_URL", "weaviate"), ("VCT_OLLAMA_URL", "local_models")):
         value = found.get(name)
-        if value and value.rstrip("/") != in_force[name]:
+        if value and not same_service_address(value.rstrip("/"), in_force[name]):
             lines.append(f"# only if {value} really is your {service}:")
             lines.append(f"python -m vco_lib.service_endpoints adopt --service {service} --url {value}")
     return [Finding(

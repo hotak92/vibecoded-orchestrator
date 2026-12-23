@@ -124,7 +124,7 @@ def test_build_defaults_service_urls_follow_the_machine_chain(
     monkeypatch.delenv("WEAVIATE_PORT", raising=False)
 
     defaults = install_py._build_vco_settings_defaults(embed_config)
-    assert defaults["env"]["WEAVIATE_URL"] == "http://localhost:8081"
+    assert defaults["env"]["WEAVIATE_URL"] == "http://127.0.0.1:8081"
 
     from tests.common.launcher_db_fixture import make_launcher_db
     from vco_lib import service_endpoints as se
@@ -135,7 +135,7 @@ def test_build_defaults_service_urls_follow_the_machine_chain(
          "external_url": "http://retired.invalid:8090/v1/meta"},
     ]})
     defaults = install_py._build_vco_settings_defaults(embed_config)
-    assert defaults["env"]["WEAVIATE_URL"] == "http://localhost:8081"
+    assert defaults["env"]["WEAVIATE_URL"] == "http://127.0.0.1:8081"
 
     db = make_launcher_db(state / "launcher.db")
     se.write_rows([
@@ -150,7 +150,7 @@ def test_build_defaults_service_urls_follow_the_machine_chain(
     defaults = install_py._build_vco_settings_defaults(embed_config)
     assert defaults["env"]["WEAVIATE_URL"] == "http://weaviate.lan:8090"
     assert defaults["env"]["GRPC_PORT"] == "50051"
-    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:21435"
+    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://127.0.0.1:21435"
     assert defaults["env"]["CODE_EMBED_SERVICE_URL"] == "http://127.0.0.1:21440"
 
 
@@ -207,7 +207,7 @@ def test_existing_with_sentinel_refreshes_managed_keys(
         "_vco_managed_keys": ["env", "hooks"],
         # Stale env values that VCO should refresh.
         "env": {
-            "WEAVIATE_URL": "http://localhost:9999",
+            "WEAVIATE_URL": "http://127.0.0.1:9999",
             "EMBEDDING_MODEL": "OLD_MODEL",
         },
         # User extensions that VCO must preserve.

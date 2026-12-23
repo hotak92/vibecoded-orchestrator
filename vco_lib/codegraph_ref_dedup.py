@@ -1255,8 +1255,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="actually write (default: dry run)")
     parser.add_argument("--weaviate-url", default=None,
                         help="default: $WEAVIATE_URL, else "
-                             "http://localhost:$WEAVIATE_PORT, else "
-                             "http://localhost:8081")
+                             "http://127.0.0.1:$WEAVIATE_PORT, else "
+                             "http://127.0.0.1:8081")
     parser.add_argument("--props", default=None,
                         help="comma-separated reference properties to consider "
                              "(default: every reference property the "

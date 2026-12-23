@@ -31,7 +31,7 @@ Backend ladder (in order; one home: templates/scripts/summary_backends.py):
                                  QwenCloud); each only when the vendor key resolves
                                  through the gateway registry (subscription — no
                                  consent gate).
-  3. Local model server       → http://localhost:11435; skipped when the model is not
+  3. Local model server       → http://127.0.0.1:11435; skipped when the model is not
                                  pulled (never pulled at runtime); deferred while a
                                  code-graph walk runs or free VRAM is below the floor
                                  sized from the model (not applied when already loaded).
@@ -55,7 +55,7 @@ Env overrides:
                               free-VRAM floor the card meets — qwen3.5:9b,
                               else qwen3.5:4b; gemma4:e4b on a capable CPU
                               with no GPU; qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://127.0.0.1:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini — cheapest
                               summary-capable model as of 2026-05-21)
   KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180; 600 for the
@@ -636,7 +636,7 @@ def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int,
         # home on every case, so the two cannot drift.
         _weaviate_url_env = (os.getenv("WEAVIATE_URL") or "").strip()
         _weaviate_port_env = (os.getenv("WEAVIATE_PORT") or "").strip()
-        WEAVIATE_URL = _weaviate_url_env or f"http://localhost:{_weaviate_port_env or 8081}"
+        WEAVIATE_URL = _weaviate_url_env or f"http://127.0.0.1:{_weaviate_port_env or 8081}"
         weaviate_url = urlparse(WEAVIATE_URL)
         weaviate_host = weaviate_url.hostname or "localhost"
         weaviate_port = weaviate_url.port or 8081
@@ -647,6 +647,11 @@ def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int,
             from vco_lib.weaviate_helpers import disable_weaviate_client_pypi_check
             disable_weaviate_client_pypi_check()
         except Exception:
+            pass
+        try:
+            from vco_lib.loopback_address import connect_host
+            weaviate_host = connect_host(weaviate_host, weaviate_port)
+        except ImportError:
             pass
         client = weaviate.connect_to_local(host=weaviate_host, port=weaviate_port, grpc_port=weaviate_grpc)
         coll = client.collections.get(kg_collection)

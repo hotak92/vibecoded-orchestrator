@@ -142,8 +142,8 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 | `CODE_GRAPH_PROJECT` | `""` | Project name prefix for code collections |
 | `ACTIVE_EMBEDDING` | `qwen3` | Which embedding model drives search vectors |
 | `RL_SERVER_URL` | unset | Optional pin of the RL reranker endpoint (default: the port vct-hub reports, the global container on 11450) |
-| `WEAVIATE_URL` | `http://localhost:8081` | Weaviate HTTP endpoint |
-| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111) |
+| `WEAVIATE_URL` | `http://127.0.0.1:8081` | Weaviate HTTP endpoint |
+| `LOCAL_MODELS_URL` | `http://127.0.0.1:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111) |
 
 ---
 
@@ -151,7 +151,7 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 
 The local model server runs as infrastructure, not as an MCP server: it serves `qwen3-embedding:0.6b` for Weaviate text embeddings and acts as a fallback backend for the code-embedding service. KG-summary generation (`generate-kg-summary.py`) can target the local model server directly when the Claude CLI is unavailable. There are no local-model chat/document/image MCP tools — Claude's own reasoning covers analysis and rewriting, the native `Read` tool with `offset`/`limit` covers large-file extraction, and Claude's built-in vision (pass an image path to `Read`) covers image analysis.
 
-If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), the local model server runs at `http://localhost:11435` — interact with it via its HTTP API or a custom MCP adapter outside of VCO's default stack.
+If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), the local model server runs at `http://127.0.0.1:11435` — interact with it via its HTTP API or a custom MCP adapter outside of VCO's default stack.
 
 ---
 

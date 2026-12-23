@@ -35,7 +35,7 @@ from weaviate.classes.query import Filter
 # cannot drift.
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
+WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}"
 # v0.2.18: EMBEDDING_MODEL / the local model server URL are resolved by
 # EmbeddingService at search time (see `_get_or_create_embedding_service`
 # below). v0.2.102 W6-B2: this script's own model-server URL fed only the

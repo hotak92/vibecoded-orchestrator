@@ -87,7 +87,7 @@ from weaviate.classes.query import Filter, MetadataQuery  # noqa: E402 - must fo
 # cannot drift.
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
+WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}"
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 DEFAULT_SIMILARITY_THRESHOLD = 0.95
 PROJECT_ROOT = Path(__file__).parent.parent.parent
