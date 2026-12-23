@@ -498,6 +498,7 @@ def prune_ignored_rows_report(
     project_name: str,
     *,
     client=None,
+    repo_root: "Optional[str]" = None,
     index_dot_claude: bool = True,
     weaviate_url: Optional[str] = None,
     grpc_port: Optional[int] = None,
@@ -514,6 +515,8 @@ def prune_ignored_rows_report(
     ignored directory (``lib/my_vendor_tools/x.py`` next to ``vendor/``) is
     never touched. Before .102 the purge collected UUIDs the same way but
     deleted them through ``delete_many``, and its failures were invisible.
+
+    ``repo_root``: the project folder, for rows that name no source.
 
     ``complete`` is False when the prefix, client or any collection could not
     be read. ``failures`` counts per-row delete failures, plus one per
@@ -534,8 +537,12 @@ def prune_ignored_rows_report(
             return report
         complete = True
 
-        def _ignored(raw_path, _props):
-            return _path_is_ignored(raw_path, index_dot_claude=index_dot_claude)
+        def _ignored(raw_path, props):
+            # Each row under the rules of the folder it came from; what its
+            # .vcoignore brings back is not "ignored".
+            return _path_is_ignored(
+                raw_path, index_dot_claude=index_dot_claude,
+                root=str(props.get("project_source") or "") or repo_root)
 
         for base in _CODEGRAPH_BASES:
             coll_name = f"{prefix}_{base}"
@@ -548,7 +555,7 @@ def prune_ignored_rows_report(
             try:
                 deleted, failures = delete_file_rows_exact(
                     coll, _PRUNE_PATH_PROP.get(base, "file_path"), _ignored,
-                    log_prefix="ignore-set purge",
+                    extra_props=["project_source"], log_prefix="ignore-set purge",
                 )
             except Exception as exc:  # noqa: BLE001 — per-collection soft-fail
                 logger.warning("codegraph prune: %s failed: %s", coll_name, exc)
@@ -5696,6 +5703,7 @@ def spawn_background_resync(
         prune_argv = [
             py, "-m", "vco_lib.codegraph_resync",
             "--prune-ignored", "--project", project_name,
+            "--repo-root", str(repo_root),
         ]
         if index_dot_claude:
             prune_argv.append("--index-dot-claude")
@@ -5895,7 +5903,7 @@ def _main(argv: Optional[list] = None) -> int:
     parser.add_argument("--project", required=True, help="project name")
     parser.add_argument("--index-dot-claude", action="store_true",
                         help="the project indexes .claude/ — do NOT prune it")
-    parser.add_argument("--repo-root", help="repository root (--run-resync)")
+    parser.add_argument("--repo-root", help="repository root (--run-resync, --prune-ignored)")
     parser.add_argument("--analyzer", help="analyzer script path (--run-resync)")
     parser.add_argument("--prune-stale", action="store_true",
                         help="forward --prune-stale to the analyzer "
@@ -5913,7 +5921,7 @@ def _main(argv: Optional[list] = None) -> int:
     if args.prune_ignored:
         configure_logging()
         report = prune_ignored_rows_report(
-            args.project, index_dot_claude=args.index_dot_claude,
+            args.project, index_dot_claude=args.index_dot_claude, repo_root=args.repo_root,
         )
         counts = report["counts"]
         total = sum(counts.values()) if counts else 0

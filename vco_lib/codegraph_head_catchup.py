@@ -20,7 +20,11 @@ The catch-up closes that gap WITHOUT installing git hooks into user repos:
 
 1. read this project's recorded ``last_analyzed_commit`` (hub ``/config``,
    ``code_graph_last_analyzed_commit``) and the main checkout's HEAD;
-2. equal → nothing to do (the leave-alone case);
+2. equal → nothing to do (the leave-alone case), unless the project's
+   ``.vcoignore`` is not the one the graph was built with
+   (:func:`vco_lib.codegraph_ignore_file.change_pending`): then one incremental
+   walk removes the rows of the files it now leaves out and adds the files it
+   no longer does;
 3. behind, and the recorded commit is an ANCESTOR of HEAD → the files in
    ``git diff --name-only <recorded>..HEAD`` are filtered (code extension, no
    transient ``.claude/state`` scratch, existing files only) and analyzed in
@@ -93,6 +97,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from vco_lib import codegraph_ignore_file as _ignore_file
 from vco_lib import codegraph_root_lock as _root_lock
 from vco_lib.codegraph_extras_refresh import (
     AnalyzerResult,
@@ -603,7 +608,12 @@ def catchup(
         if not head:
             log(f"skip project={root}: no git HEAD (not a repo, no commits, or git missing)")
             return "no_git_head"
-        if recorded and recorded == head:
+        rules = _ignore_file.rules_for(root)
+        if rules.problem:
+            log(f"{_ignore_file.IGNORE_FILE} of project={root} is not used: {rules.problem}; "
+                "the rules the graph was last built with stay in force")
+        rules_changed = _ignore_file.change_pending(root, prefix)
+        if recorded and recorded == head and not rules_changed:
             # Nothing to converge, so any earlier failure chain is over: drop the
             # backoff state (review LOW) so the NEXT real difference starts fresh.
             _clear_backoff(state_dir, project_id)
@@ -705,7 +715,7 @@ def catchup(
         # analyzer's ``--incremental --since-commit`` walk does that (its
         # deleted-file pass). Same route as a huge diff: one incremental walk
         # instead of a scoped batch that cannot express a deletion.
-        if not files and vanished == 0:
+        if not files and vanished == 0 and not rules_changed:
             ok, why = deps.record(project_id, head)
             log(
                 f"{'recorded' if ok else 'NOT RECORDED'} project={project_id} "
@@ -713,8 +723,9 @@ def catchup(
             )
             return _result(ok, "empty_diff")
 
-        if vanished > 0 or len(files) > max_files:
-            label = "deleted_files" if vanished > 0 else "huge_diff"
+        if vanished > 0 or len(files) > max_files or rules_changed:
+            label = ("ignore_file" if rules_changed
+                     else "deleted_files" if vanished > 0 else "huge_diff")
             res = _run_walk(
                 root, prefix, head, recorded, full=False, lock_root=lock_root,
                 analyzer=analyzer, python=python, state_dir=state_dir, log=log,
@@ -736,6 +747,10 @@ def catchup(
                 f"deleted_files={res.deleted_files} removed_entities={res.deleted_entities} "
                 f"ms={res.duration_ms} {res.tally}: {why}",
             )
+            if ok and _ignore_file.change_pending(root, prefix):
+                # The walk could not finish applying the rules (a partial
+                # cleanup): asked again, with the backoff of a failed run.
+                return _failed("recorded", label)
             return _result(ok, label)
 
         key = path_key(lock_root)

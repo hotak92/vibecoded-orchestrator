@@ -44,8 +44,8 @@ REAL path of R's git toplevel, so a folder inside a repository names that
 repository, and a symlink, a ``..`` or a ``core.worktree`` that leads out of
 the allowed folders is refused. An inner submodule, linked worktree or
 repository whose ``.git`` lives elsewhere is refused too
-(``vco_lib.inner_repos.why_not_own_repo``) until the user adds that folder
-itself as a code folder. When the hub
+(``vco_lib.inner_repos.why_not_own_repo``), unless that folder itself is one
+of the allowed ones. When the hub
 cannot answer, reservations are REFUSED, at reserve time and again at consume
 time; plain isolation (no reservation) never asks the hub and is unaffected.
 

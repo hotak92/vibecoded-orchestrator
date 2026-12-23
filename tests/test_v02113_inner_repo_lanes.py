@@ -120,7 +120,7 @@ def test_submodule_is_refused_with_the_reason(project: Path, tmp_path: Path, hub
     _git(project, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(src), "mod")
     with pytest.raises(lr.ReservationError, match="submodule"):
         lr.reserve(project, project / "mod", "HEAD", "b")
-    # The user's own choice still opens it.
+    # A folder that is itself an allowed one stays allowed, as before.
     hub.extras = [{"path": str(project / "mod"), "enabled": True}]
     assert lr.reserve(project, project / "mod", "HEAD", "b")["repo_toplevel"] == lr.norm(project / "mod")
 

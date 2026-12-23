@@ -14,9 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repository. It can now be reserved like any other; the worktree is made outside the project, never indexed by the code
   graph, and removed as before. A launch without a reservation tells the agent and the coordinator which repositories
   the worktree lacks, with the exact command.
+- **`.vcoignore`: choose what the code graph leaves out.** A file in the project folder (or in an added code folder),
+  in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
+  code graph update applies a change without embedding the rest again. A file that cannot be used changes nothing and
+  says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
 
 ### Changed
 
+- **The code graph leaves out more third-party code by default**: `third_party`, `third-party`, `thirdparty`,
+  `ThirdParty`, `3rdparty`, `3rd_party`, `vendored`, `bower_components`, `jspm_packages`, `Pods`, `Carthage`, `vcpkg`,
+  `vcpkg_installed`, `_deps`, `.yarn`, `.pnpm-store`, `.eggs`, `.nox`. The update removes their entries; a `!` line in
+  `.vcoignore` brings a folder back.
 - **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
   K3.1 Pro, then GLM-5.4, then DeepSeek V4.1 Flash (before: GLM-5.3-Flash, then DeepSeek), then the local model, OpenAI
   and the Anthropic API as before. Both read one table, `vco_lib/kg_reviewer_config.toml`. `KG_SUMMARY_BACKEND` and the

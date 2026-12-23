@@ -7,16 +7,16 @@ Two questions, one home:
 * :func:`why_not_own_repo` - is this toplevel a repository of its own, whose
   git data is its own ``.git`` folder? A submodule, a linked worktree and a
   ``.git`` that points elsewhere are not: ``vco_lib.lane_reservation`` accepts
-  an inner repository only when they are not (such a folder can still be
-  reserved after the user adds it as a code folder).
+  an inner repository only when they are not.
 * :func:`launch_notice` - what ``worktree-guard`` says when an isolated agent
   is launched WITHOUT a reservation in a project that holds such repositories:
   its worktree carries the project's own repository only, so their code is not
   in it. The text goes to the agent (the guard's notice file) and to the
   coordinator (:func:`vco_lib.agent_alerts.append_alert`).
 
-The walk stays out of what the code graph leaves out by default (dependency,
-build and VCO runtime folders): a repository vendored there is nobody's lane.
+The walk stays out of what the code graph leaves out (dependency, build and VCO
+runtime folders, the project's ``.vcoignore``): a repository vendored there is
+nobody's lane.
 The launcher has its own walk (``find_nested_git_repos`` in
 worktree_repo_mode.rs) for another question, "which folders must the local
 repository's .gitignore name", which must skip nothing.
@@ -64,13 +64,17 @@ def why_not_own_repo(top: "str | Path") -> Optional[str]:
     if "/worktrees/" in target:
         return "it is a linked worktree of another checkout"
     if "/modules/" in target:
-        return "it is a git submodule"
+        return ("it is a git submodule: launch an isolated agent of the repository that holds it and "
+                "let it run `git submodule update --init` in its worktree")
     return f"its git data lives elsewhere ({target or 'unreadable .git file'})"
 
 
 def _walk(root: Path, deadline: float) -> "Iterator[Path]":
-    from vco_lib.codegraph_row_classify import CODEGRAPH_IGNORE_PARTS
+    from vco_lib.codegraph_ignore_file import rules_for
+    from vco_lib.codegraph_row_classify import ignore_dirs
+    from vco_lib.codegraph_source_filter import exclusion_reason
 
+    defaults, rules = ignore_dirs(index_dot_claude=False), rules_for(root)
     level = [root]
     for _depth in range(MAX_DEPTH):
         below: List[Path] = []
@@ -83,9 +87,11 @@ def _walk(root: Path, deadline: float) -> "Iterator[Path]":
             except OSError:
                 continue
             for name in names:
-                if name in CODEGRAPH_IGNORE_PARTS or name == ".claude":
-                    continue
                 child = folder / name
+                parts = child.relative_to(root).parts
+                if exclusion_reason(parts, defaults, rules) is not None \
+                        and not rules.may_hold_brought_back(parts):
+                    continue
                 if os.path.lexists(child / ".git"):
                     yield child
                 else:

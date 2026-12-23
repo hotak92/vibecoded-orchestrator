@@ -112,9 +112,9 @@ pub fn cli_args(sub: &str, parsers: &[String], projects: &[String]) -> Vec<Strin
     out
 }
 
-fn module_command(python: &Path, sandboxed: bool) -> Command {
+fn module_command(python: &Path, module: &str, sandboxed: bool) -> Command {
     let mut cmd = Command::new(python).silent();
-    cmd.arg("-m").arg(MODULE);
+    cmd.arg("-m").arg(module);
     if sandboxed {
         crate::services::vco_lib_bridge::reinject_minimal_env(&mut cmd);
     }
@@ -124,20 +124,22 @@ fn module_command(python: &Path, sandboxed: bool) -> Command {
     cmd
 }
 
-fn run_json(
+/// Run `python -m <module> <args>` and parse its one-JSON-object stdout.
+pub(crate) fn run_json(
+    module: &str,
     args: &[String],
     sandboxed: bool,
     timeout: Duration,
 ) -> Result<serde_json::Value, String> {
     let python = python_or_err()?;
-    let mut cmd = module_command(&python, sandboxed);
+    let mut cmd = module_command(&python, module, sandboxed);
     cmd.args(args);
-    let (code, stdout, stderr) = run_to_completion_within(cmd, MODULE, timeout)?;
+    let (code, stdout, stderr) = run_to_completion_within(cmd, module, timeout)?;
     let last = stdout.trim().lines().last().unwrap_or("").to_string();
     serde_json::from_str::<serde_json::Value>(&last).map_err(|e| {
         format!(
             "{} exited {} and did not return JSON ({}): {}",
-            MODULE,
+            module,
             code,
             e,
             stderr.trim()
@@ -155,7 +157,7 @@ pub async fn codegraph_parser_offers(
         return Ok(ParserOfferReport::default());
     }
     let args = cli_args("offer", &[], &project_paths);
-    let value = tauri::async_runtime::spawn_blocking(move || run_json(&args, true, OFFER_TIMEOUT))
+    let value = tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, true, OFFER_TIMEOUT))
         .await
         .map_err(|e| format!("parser offer task failed: {}", e))??;
     serde_json::from_value::<ParserOfferReport>(value)
@@ -172,7 +174,7 @@ pub async fn codegraph_parsers_decline(
         return Ok(());
     }
     let args = cli_args("decline", &parsers, &project_paths);
-    tauri::async_runtime::spawn_blocking(move || run_json(&args, true, DECLINE_TIMEOUT))
+    tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, true, DECLINE_TIMEOUT))
         .await
         .map_err(|e| format!("parser decline task failed: {}", e))??;
     Ok(())
@@ -196,7 +198,7 @@ pub async fn codegraph_parsers_install(
     };
     let args = cli_args("install", &ids, &[]);
     let value =
-        tauri::async_runtime::spawn_blocking(move || run_json(&args, false, INSTALL_TIMEOUT))
+        tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, false, INSTALL_TIMEOUT))
             .await
             .map_err(|e| format!("parser install task failed: {}", e))??;
     let report = serde_json::from_value::<ParserInstallReport>(value)

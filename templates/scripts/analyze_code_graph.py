@@ -371,6 +371,7 @@ try:
         CODEGRAPH_SKIP_SUFFIXES as _VCO_CODEGRAPH_SKIP_SUFFIXES,
         TRANSIENT_STATE_MARKER as _VCO_TRANSIENT_STATE_MARKER,
         classify_row,
+        ignore_dirs as _default_ignore_dirs,
         is_deleted_primary_row,
         path_is_ignored,  # noqa: F401 — re-exported (parity test asserts identity)
         path_reachable_on_disk,
@@ -485,6 +486,7 @@ try:
         keep_source_file as _keep_source_file,
         path_is_excluded as _path_is_excluded,
     )
+    from vco_lib import codegraph_ignore_file as _ign  # v0.2.113: the project's .vcoignore
     from vco_lib import codegraph_walk_diagnosis as _walk_diag  # v0.2.105: empty-walk verdict
     # v0.2.91 dogfood fix: the orchestrator-root heuristic behind the
     # `--index-dot-claude` default has TWO callers now (here and the deferral
@@ -558,126 +560,15 @@ def _collection_name(base: str, project_name: str) -> str:
     return f"{prefix}_{base}"
 
 
-# ---------------------------------------------------------------------------
-# File-walk ignore directories (v0.2.16 — addendum D)
-# ---------------------------------------------------------------------------
-# Centralised set of directory names that the file-walk should always
-# skip. Previously each `_find_*_files` method had its own near-duplicate
-# inline set; new entries (notably ``"worktrees"``) had to be added in
-# 11 places. Factoring to a module-level frozenset means there's one
-# place to add a new entry. Language-specific extras are still
-# permitted via `_ignore_dirs_for(language)` below.
-#
-# The ``"worktrees"`` entry is the v0.2.16 reason for this refactor:
-# `.claude/worktrees/agent-<hex>/` directories are git worktree clones
-# of the main repo and are exact byte copies of main-repo source. The
-# analyzer would walk them, attempt to re-analyze the same symbols,
-# and trip the (now-fixed by replace()) 422 collision storm — even
-# with replace(), walking worktrees is wasted work and produces
-# duplicate-effort metrics. Skipping them upfront is the cleanest fix.
-_COMMON_IGNORE_DIRS: frozenset = frozenset({
-    # Version-control internals
-    '.git', '.svn', '.hg',
-    # Python virtualenv variants
-    '.venv', 'venv', 'env', '.env',
-    'virtualenv', '.tox', 'site-packages',
-    # Python build / cache artefacts
-    '__pycache__', '.pytest_cache',
-    # Generic build outputs
-    'build', 'dist',
-    'out',                  # generic build output (alongside 'build', 'dist')
-    # JS/TS dependency cache
-    'node_modules',
-    # v0.2.16 — git-worktree clones under .claude/worktrees/agent-*/
-    'worktrees',
-    # v0.2.72 (P5) — top-level `.wt/` git-worktree container. The
-    # release process creates per-track worktrees under `<repo>/.wt/
-    # v0272-<track>/` (see knowledge/concepts/parallel-pr-coordination-
-    # gotchas). These are exact byte copies of the main-repo source;
-    # walking them re-analyzes the same symbols (wasted work + duplicate
-    # -effort metrics) and, worse, injects the worktree copy's functions
-    # as retrieval "context" noise. `.wt` complements the existing
-    # `worktrees` entry (which only covered `.claude/worktrees/`).
-    '.wt',
-    # v0.2.52 (V52-O.1) — JS/TS framework codegen + cache dirs. SvelteKit
-    # in particular produces a `.svelte-kit/output/` tree full of Rollup
-    # chunks that look like JS source to the analyzer; in real-world
-    # measurements 93% of CodeFunction rows on a SvelteKit project came
-    # from chunk-*.js files. Adding the framework codegen + cache dirs
-    # here prevents this entire pollution class.
-    '.svelte-kit',          # SvelteKit codegen (output/, generated/)
-    '.next',                # Next.js
-    '.nuxt',                # Nuxt
-    '.cache',               # generic framework cache
-    '.parcel-cache',        # Parcel
-    '.turbo',               # Turborepo
-    '.angular',             # Angular cache
-})
-
-
-# Language-specific extensions of `_COMMON_IGNORE_DIRS`. Anything in the
-# language extras is merged with the common set when `_find_*_files`
-# calls `_ignore_dirs_for(language)`. Keep entries minimal and
-# justify each one (most languages just inherit the common set).
-_LANGUAGE_IGNORE_DIRS_EXTRAS: Dict[str, frozenset] = {
-    # Go modules vendored into ./vendor/
-    'go':     frozenset({'vendor'}),
-    # Rust build output
-    'rust':   frozenset({'target'}),
-    # Gradle + Maven outputs
-    'java':   frozenset({'.gradle', 'target'}),
-    # Ruby vendored gems + bundler cache
-    'ruby':   frozenset({'vendor', '.bundle'}),
-    # .NET / VS workspace artefacts
-    'csharp': frozenset({'obj', 'bin', '.vs'}),
-    # JS / TS test-coverage reports + vendored third-party deps.
-    # v0.2.72 (P5): `vendor` — some JS/TS projects vendor third-party
-    # libraries into `<pkg>/vendor/` (the live example, a vendored diagram
-    # editor, left in v0.2.102; the class of noise stays). Those
-    # are minified/third-party sources, not first-party code; indexing
-    # them injects thousands of vendor functions as retrieval noise.
-    # (Go/Ruby already skip `vendor` via their own extras above.)
-    'js':     frozenset({'coverage', 'vendor'}),
-    'ts':     frozenset({'coverage', 'vendor'}),
-    # Languages with no extras (placeholder — explicit is better than
-    # implicit when the analyzer learns a new language family later)
-    'shell':  frozenset(),
-    'lua':    frozenset(),
-    'cpp':    frozenset(),
-    'python': frozenset(),
-    'proto':  frozenset(),
-}
-
-
-# v0.2.75 (P1b-2): the ONE derived ignore-set — the union of the common set
-# and EVERY language's extras. Applied by the walk (below), mirrored by the
-# resync prune/probe (vco_lib/codegraph_row_classify.py::
-# CODEGRAPH_IGNORE_PARTS — value-compared by
-# tests/test_codegraph_row_classify_parity.py) and sibling to the Rust
-# language-detection list (codegraph.rs::ignored_dirs(); documented delta in
-# the same parity test).
-#
-# WHY the union replaced per-language application: the extras being
-# per-language made the WALK and the prune/probe disagree per row class —
-# a `.py` under `coverage/` was walked (python's set lacked `coverage`)
-# while the resync prune deleted its rows (delete/recreate churn), and a
-# stale row under `target/` was counted owed forever because no walk ever
-# descends there (immortal convergence loop). Deliberate trade-off: dirs
-# like `bin/` / `vendor/` are now excluded for EVERY language — first-party
-# scripts in a top-level `bin/` stop being indexed, accepted against the
-# immortal-row class this kills. `_LANGUAGE_IGNORE_DIRS_EXTRAS` stays as the
-# documented DEFINITION of which ecosystem contributed each entry.
-_ALL_IGNORE_PARTS: frozenset = _COMMON_IGNORE_DIRS | frozenset().union(
-    *_LANGUAGE_IGNORE_DIRS_EXTRAS.values()
-)
+# Folder names left out by default: ONE set for every language, in
+# vco_lib.codegraph_row_classify (v0.2.113; the tables that had to match it are gone).
+_COMMON_IGNORE_DIRS = _ALL_IGNORE_PARTS = _VCO_CODEGRAPH_IGNORE_PARTS
 
 
 def _ignore_dirs_for(language: str, index_dot_claude: bool = False) -> frozenset:
     """Return the directory-skip set (v0.2.75: language-independent).
 
-    Returns :data:`_ALL_IGNORE_PARTS` — the union of the common set and
-    every language's extras — for EVERY language (see the union constant's
-    comment for why per-language application was retired). The ``language``
+    Returns :data:`_ALL_IGNORE_PARTS` for EVERY language. The ``language``
     parameter is kept for call-site compatibility and future re-scoping.
 
     ``index_dot_claude`` (v0.2.72, P5) gates the ``.claude`` directory:
@@ -699,10 +590,7 @@ def _ignore_dirs_for(language: str, index_dot_claude: bool = False) -> frozenset
     default in ``_resolve_index_dot_claude``).
     """
     del language  # v0.2.75: one union set for every language (see above)
-    dirs = _ALL_IGNORE_PARTS
-    if not index_dot_claude:
-        dirs = dirs | frozenset({'.claude'})
-    return dirs
+    return _default_ignore_dirs(index_dot_claude=index_dot_claude)
 
 
 
@@ -895,13 +783,8 @@ _TS_SKIP_SUFFIXES: tuple = (
 
 # ---------------------------------------------------------------------------
 # v0.2.75 (P1b) / X-1 v0.2.76: the classifier constants are now the SAME
-# objects as the imported ``vco_lib.codegraph_row_classify`` module's — the
-# classifier functions (imported at module top) read the vco_lib copies, so we
-# re-export those here for any other consumer in this file and lock the WALK's
-# own derived ignore-set against them. The walk's ``_ALL_IGNORE_PARTS`` (built
-# from this file's per-language tables) MUST equal the shared classifier set;
-# a divergent walk-table edit fails LOUDLY here rather than silently letting
-# the walk and the classifier disagree about which dirs are ignored.
+# objects as the imported ``vco_lib.codegraph_row_classify`` module's,
+# re-exported here for any other consumer in this file.
 # ---------------------------------------------------------------------------
 CODEGRAPH_IGNORE_PARTS: frozenset = _VCO_CODEGRAPH_IGNORE_PARTS
 CODEGRAPH_SKIP_SUFFIXES: tuple = tuple(_VCO_CODEGRAPH_SKIP_SUFFIXES)
@@ -909,16 +792,6 @@ CODEGRAPH_SKIP_SUFFIXES: tuple = tuple(_VCO_CODEGRAPH_SKIP_SUFFIXES)
 #: and vco_lib/codegraph_row_classify.py::TRANSIENT_STATE_MARKER.
 TRANSIENT_STATE_MARKER: str = _VCO_TRANSIENT_STATE_MARKER
 
-# Loud lock: the walk's own derived ignore-set must equal the shared
-# classifier set (they used to be pinned byte-for-byte via the deleted mirror
-# + the parity test's value-compare; now the values ARE shared and this
-# assertion guards the walk-table derivation instead).
-assert _ALL_IGNORE_PARTS == CODEGRAPH_IGNORE_PARTS, (
-    "analyze_code_graph walk ignore-set (_ALL_IGNORE_PARTS) diverged from "
-    "vco_lib.codegraph_row_classify.CODEGRAPH_IGNORE_PARTS — the walk and the "
-    "classifier would disagree. Reconcile the per-language ignore tables with "
-    "the shared set."
-)
 assert tuple(_JS_SKIP_SUFFIXES + _TS_SKIP_SUFFIXES) == CODEGRAPH_SKIP_SUFFIXES, (
     "analyze_code_graph skip-suffixes diverged from "
     "vco_lib.codegraph_row_classify.CODEGRAPH_SKIP_SUFFIXES."
@@ -979,7 +852,7 @@ _FINDER_SPECS: Dict[str, Tuple[str, Tuple[str, ...], Optional[Tuple[str, ...]]]]
 _DISPATCH_OF_SPEC: Dict[str, str] = {"js": "javascript", "ts": "typescript"}
 
 
-def _dispatch_name_for_file(file_path: Path) -> str:
+def _dispatch_name_for_file(file_path: Path, *, brought_back: bool = False) -> str:
     """Return the `lang_dispatch` name for ``file_path``'s extension.
 
     Parity contract: the values returned here MUST equal the first
@@ -1002,11 +875,8 @@ def _dispatch_name_for_file(file_path: Path) -> str:
     # files have a code extension but are deliberately excluded from the
     # directory walk; single-file mode must agree so an edit to one is a
     # no-op rather than an inconsistent index.
-    if any(name.endswith(s) for s in _JS_SKIP_SUFFIXES):
-        return ""
-    if any(name.endswith(s) for s in _TS_SKIP_SUFFIXES):
-        return ""
-    if name.startswith("vite.config") or name.endswith(CONFIG_NAME_SKIP_SUFFIXES):
+    if not brought_back and (name.startswith("vite.config") or name.endswith(
+            _JS_SKIP_SUFFIXES + _TS_SKIP_SUFFIXES + CONFIG_NAME_SKIP_SUFFIXES)):
         return ""
     return _EXT_TO_DISPATCH_NAME.get(file_path.suffix.lower(), "")
 
@@ -3651,6 +3521,9 @@ class CodeGraphAnalyzer:
                             files = self._union_stale_into_changed(
                                 source_root, all_files, files, self._root_stamp(source_root, is_extra_root),
                             )
+                            files = _ign.with_unignored(  # files a changed .vcoignore no longer leaves out
+                                self.project_name, source_root, all_files, files,
+                                _ignore_dirs_for(lang_name, self.index_dot_claude))
                             files = _cfg_refs.requeue_on_config_change(  # a config edit relinks code
                                 self, source_root, lang_name, all_files, files, since_commit)
                             stats['incremental_unchanged_files'] += len(all_files) - len(files)
@@ -3873,6 +3746,7 @@ class CodeGraphAnalyzer:
 
         # v0.2.111: every unscoped walk ends with the path-set orphan reconcile.
         stats.update(_path_rec.reconcile_walked_roots(self, source_roots, current_paths_by_root, lang))
+        _ign.record_walk(self.project_name, source_roots, stats, lang)
 
         # v0.2.16 (1.4 / addendum H): --prune-stale pass.
         # Walk every per-project code-graph collection and delete any
@@ -4167,7 +4041,10 @@ class CodeGraphAnalyzer:
             )
             return []
 
-        dispatch_name = _dispatch_name_for_file(resolved)
+        rel_parts = resolved.relative_to(repo_root).parts
+        rules = _ign.rules_for(repo_root)
+        dispatch_name = _dispatch_name_for_file(  # a `!` line may name a bundled file
+            resolved, brought_back=rules.decide(rel_parts)[1] == len(rel_parts))
         if not dispatch_name:
             # Unrecognised / deliberately-skipped extension. The directory
             # walk would not have indexed it either → silent no-op.
@@ -4198,8 +4075,7 @@ class CodeGraphAnalyzer:
             ignore_lang, getattr(self, "index_dot_claude", False),
         )
         ignore_dirs = ignore_dirs | frozenset({'.wt', 'vendor'})
-        rel_parts = resolved.relative_to(repo_root).parts
-        if _path_is_excluded(rel_parts, ignore_dirs):
+        if _path_is_excluded(rel_parts, ignore_dirs, rules):
             print(
                 f"ℹ️  Single-file analyze: {resolved} is under an ignored "
                 "directory or .claude/state/ — skipping (the directory walk "
@@ -4216,7 +4092,7 @@ class CodeGraphAnalyzer:
             if lang_name == dispatch_name:
                 # RESOLVED root (relativize against the gated operand); + Rust module dependents (W6-G).
                 return [(lang_name, analyze_fn, _single_file_scope(resolved, repo_root, lambda p: _path_is_excluded(
-                    p.relative_to(repo_root).parts, ignore_dirs)), repo_root)]
+                    p.relative_to(repo_root).parts, ignore_dirs, rules)), repo_root)]
 
         # dispatch_name not present in lang_dispatch (shouldn't happen —
         # the map is kept in lock-step). Defensive no-op.

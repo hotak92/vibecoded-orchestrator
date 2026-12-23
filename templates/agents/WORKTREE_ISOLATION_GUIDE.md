@@ -98,9 +98,9 @@ python -m vco_lib.lane_reservation reserve --project <project> --repo <project>/
 The worktree is made outside the project (`<project>.vco-lanes/code__api/<branch>-<id>`) and cleaned up like any other.
 If the agent is launched without a reservation, `worktree-guard` tells it and the coordinator which repositories are
 missing and prints this command filled in. So no agent needs a variant that works in place: every
-`isolation: worktree` agent, the gateway ones included, can work on an inner repository. A **submodule**, a linked
-worktree or a repository with its git data elsewhere is accepted only after you add that folder as a code folder
-(launcher: Identity tab → **Add code folder**).
+`isolation: worktree` agent, the gateway ones included, can work on an inner repository. A **submodule** is
+refused, as are a linked worktree and a repository with its git data elsewhere: for a submodule, launch an ordinary
+isolated agent and have it run `git submodule update --init <path>` in its worktree of the project.
 
 ### Cleanup when the agent finishes
 

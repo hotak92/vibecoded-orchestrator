@@ -62,8 +62,8 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
 - The "N code files edited this turn" reminder also lists files that were only read.
 
 ### Agents and lanes
-- Isolated lanes reach **nested repositories** through a lane reservation (v0.2.113). Code in a **submodule** still
-  needs the user to add the submodule as a code folder first; offer that in the launcher.
+- Isolated lanes reach **nested repositories** through a lane reservation (v0.2.113). Code in a **submodule**
+  cannot be reserved: the agent has to run `git submodule update --init` in its worktree of the project.
 - A subagent worktree was created **inside** another lane's worktree when the coordinator's working directory was in
   it, so the new branch started from that lane's unfinished work. Always base lane worktrees on the main checkout.
 - An `Agent` call without `subagent_type` silently runs the general-purpose agent: add a guard or a clear doc line.
