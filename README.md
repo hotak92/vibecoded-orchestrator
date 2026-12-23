@@ -302,7 +302,7 @@ Claude Code starts every session with a fresh context window. Its built-in `CLAU
 Yes. The whole repository is AGPL-3.0-or-later with no feature gating in the open source code. Companies that cannot comply with the AGPL can get a commercial license (see [Licensing](#licensing)).
 
 **Does my code leave my machine?**
-VCO runs entirely on your machine. Telemetry is opt-in and off unless you enable it; see [Telemetry](#telemetry) for exactly what is and is not collected.
+Partly, as with any use of Claude Code. The knowledge graph, the code graph and their search indexes are stored on your machine, and by default the embeddings are computed there too. The parts a model has to read do leave it: your prompts, with the note and code excerpts VCO adds to them, go to the model that answers (Claude, unless you chose another vendor). VCO's background jobs also send notes, code and commit diffs to a model, to write summaries and keep the notes up to date. The [Privacy notice](docs/PRIVACY-NOTICE.md) lists which vendors can receive what and how to limit it. Telemetry is separate, opt-in and off unless you enable it; see [Telemetry](#telemetry).
 
 **Which operating systems are supported?**
 Validated end-to-end on Linux and Windows. macOS is Tier-2: install scripts are ready, but there is no signed binary yet.

@@ -1,6 +1,6 @@
 # VibeCoded Orchestrator
 
-> A local knowledge graph and code graph for Claude Code, plus automation hooks, MCP servers and a launcher GUI, so Claude stops forgetting your project between sessions. Open source (AGPL-3.0-or-later), runs entirely on your machine. Status: alpha.
+> A local knowledge graph and code graph for Claude Code, plus automation hooks, MCP servers and a launcher GUI, so Claude stops forgetting your project between sessions. Open source (AGPL-3.0-or-later). The graphs and their indexes are stored on your machine; prompts and the excerpts added to them go to the AI model you use. Status: alpha.
 
 ## Start here
 
