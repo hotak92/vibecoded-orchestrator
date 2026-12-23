@@ -18,8 +18,10 @@ to ``[prompt] coalesced_max`` queued commits, each given with its stat and
 diff, the citing-node scan run over all of their changed files. A queued
 commit leaves the queue only once a pass covering it succeeded, or by a
 LOGGED drop (a reviewer commit, an unreadable sha, repeated failures, the
-queue bound). Bounded per process (:data:`MAX_PASSES_PER_RUN`, then one
-detached successor).
+queue bound). A commit no model could review (every rung unavailable) joins
+the same queue: the next commit's run covers it once a model is available.
+Bounded per process (:data:`MAX_PASSES_PER_RUN`, then one detached
+successor).
 
 Model chain (owner rulings 2026-10-11, revised 2026-10-15):
 
@@ -44,7 +46,8 @@ Model chain (owner rulings 2026-10-11, revised 2026-10-15):
    ``kg_summary_openai_consent`` gate from :mod:`summary_backends`); this
    rung is DEGRADED: an API call reviews the diff and proposes node edits
    into the log, but cannot write anything;
-4. otherwise the review is SKIPPED with a log line.
+4. otherwise nothing runs now: the commit stays queued (:data:`NO_RUNG`)
+   for the next commit's run, with a log line.
 
 The failure classification, the strike-gated breaker file and the OpenAI
 consent/key resolution come from ``templates/scripts/summary_backends.py``.
@@ -373,7 +376,7 @@ def select_reviewer_backend(
                 "reason": "no claude/gateway rung available; OpenAI "
                           "summaries consent granted (degraded: review "
                           "only, no KG writes)"}
-    log("every rung unavailable — commit not reviewed this time (no "
+    log("every rung unavailable — no review can run now (no "
         "comparable-model fallback)")
     return {"mode": "skip", "model": "", "base_url": None,
             "reason": "no rung available"}
@@ -716,6 +719,12 @@ def run_with_quota_fallback(
     return ReviewRun(stdout, stderr, exit_code, first)
 
 
+#: :func:`_review_pass`'s answer when no rung could run: nothing was reviewed
+#: and nothing failed, so the pass's commits stay owed. Never a process exit
+#: code (a real run's code is >= 0, or a negative signal number above this).
+NO_RUNG = -1000
+
+
 def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
                  root: Path, rev: str,
                  also: "tuple[Any, ...]" = ()) -> int:
@@ -724,7 +733,7 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     (:class:`vco_lib.kg_reviewer_prompt.CommitInfo`) coalesced into this
     pass: each is given with its stat and diff, the citing scan covers
     their changed paths, and their diffs count as read for the guard's
-    evidence rule. Returns the run's exit code."""
+    evidence rule. Returns the run's exit code, or :data:`NO_RUNG`."""
     try:
         commit = _prompt.collect_commit(root, rev)
     except Exception as exc:  # noqa: BLE001 — nothing to review, said so
@@ -740,14 +749,7 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     model = decision["model"]
     started = time.time()
     if decision["mode"] == "skip":
-        # No rung can run (review V02105-DS N3): the caller treats exit 0 as
-        # "covered" and ACKS this pass's commits, so each one leaves a
-        # per-commit line - the queue must not swallow them silently.
-        for c in (commit,) + also_commits:
-            log(f"{c.short} not reviewed: no reviewer rung available - "
-                f"acknowledged (a later run does not sit in the queue "
-                f"waiting for it)")
-        return 0
+        return NO_RUNG
     # The citing scan and the proven foldable sections are computed ONCE
     # (at this moment's HEAD) and handed to BOTH the prompt and the guard,
     # so the reviewer is never told one list while the guard judges by
@@ -998,6 +1000,26 @@ def _next_batch(root: Path, log: Callable[[str], None],
     return batch
 
 
+def _keep_owed(root: Path, sha: str, log: Callable[[str], None]) -> int:
+    """Queue ``sha``, which no model could review now, for the next commit's
+    run; the process's exit code (0: nothing failed). It is only a queue
+    entry: no timer, no waiting run, no lock."""
+    if _queue.enqueue(root, sha, log=log):
+        log(f"{sha[:12]} not reviewed: no reviewer rung available - it stays "
+            f"queued for the next commit's review run")
+    else:
+        log(f"{sha[:12]} not reviewed: no reviewer rung available, and it "
+            f"could not be queued - it will not be reviewed")
+    return 0
+
+
+def _review_unlocked(args: argparse.Namespace, log: Callable[[str], None],
+                     root: Path, own: str) -> int:
+    """Review ``own`` without the lock (it cannot be used)."""
+    code = _review_pass(args, log, root, own)
+    return _keep_owed(root, own, log) if code == NO_RUNG else code
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     """Run the review for this commit, coalescing the burst around it.
 
@@ -1017,6 +1039,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
       commits (the newest of a batch reviewed, the older ones given with
       their diffs). A batch leaves the queue only when its pass SUCCEEDED;
       a failed pass counts a failure and stops this process's loop.
+      A pass no model could run (:data:`NO_RUNG`) counts none: its commits
+      stay queued, this process stops, and the next commit's run tries.
       Bounded (:data:`MAX_PASSES_PER_RUN` passes, then one detached
       successor for what is still queued)."""
     log = _file_logger(args.log)
@@ -1034,11 +1058,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 0
         _queue.report_error(root, getattr(args, "session_id", ""),
                             f"could not queue {own[:12]}", log)
-        return _review_pass(args, log, root, own)
+        return _review_unlocked(args, log, root, own)
     if res.status == _queue.ERROR or res.lock is None:
         _queue.report_error(root, getattr(args, "session_id", ""),
                             res.detail, log)
-        return _review_pass(args, log, root, own)
+        return _review_unlocked(args, log, root, own)
     lock = res.lock
     lock.start_heartbeat()
     reviewed: "set[str]" = set()
@@ -1047,6 +1071,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         exit_code = _review_pass(args, log, root, own)
         if exit_code == 0:
             reviewed.add(own)
+        elif exit_code == NO_RUNG:
+            failed = True
+            exit_code = _keep_owed(root, own, log)
         else:
             # The backend just failed; the queue waits for the next run
             # rather than being run against a failing backend now. The own
@@ -1069,6 +1096,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
             if exit_code == 0:
                 reviewed.update(shas)
                 _queue.ack(root, shas, log)
+            elif exit_code == NO_RUNG:
+                log(f"no reviewer rung available any more - {len(shas)} "
+                    f"commit(s) stay queued")
+                exit_code = 0
+                failed = True
+                break
             else:
                 log(f"the coalesced pass exited {exit_code} - its "
                     f"{len(shas)} commit(s) stay queued for a later run")

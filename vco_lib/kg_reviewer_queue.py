@@ -38,9 +38,10 @@ a short window, one reviewer pass should cover them"):
   commit leaves it only when a pass that covered it SUCCEEDED (:func:`ack`)
   — a crash or a failed pass leaves it queued (M2) — or by a LOGGED drop:
   a reviewer commit (never reviewed), a sha git can no longer read, a
-  commit whose passes failed :data:`MAX_ATTEMPTS` times, the oldest
-  entries past :data:`MAX_QUEUE`, or a pass skipped because no reviewer
-  rung was available (each covered commit gets its own line). Every
+  commit whose passes failed :data:`MAX_ATTEMPTS` times, or the oldest
+  entries past :data:`MAX_QUEUE`. A commit no model could review (every
+  reviewer rung unavailable, e.g. during a quota window) is queued too, and
+  counts no failed pass: a later commit's run covers it. Every
   read-modify-write runs under its own short kernel lock.
 
 The run-side loop that uses this state lives in

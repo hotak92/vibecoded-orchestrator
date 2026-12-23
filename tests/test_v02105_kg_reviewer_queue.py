@@ -501,24 +501,72 @@ def test_busy_with_an_unwritable_queue_reviews_unlocked(
     held.lock.release()
 
 
-def test_a_skip_mode_pass_logs_every_commit_it_acknowledges(
+def _rungs(chain, monkeypatch, *answers: bool) -> None:
+    """Whether a model is available, per selection (the last one repeats)."""
+    left = list(answers)
+
+    def _select(log=None, model=None):
+        up = left.pop(0) if len(left) > 1 else left[0]
+        return {"mode": "claude" if up else "skip",
+                "model": "sonnet" if up else "", "base_url": None,
+                "reason": "test"}
+
+    monkeypatch.setattr(chain, "select_reviewer_backend", _select)
+
+
+def test_commits_no_model_could_review_are_covered_by_a_later_run(
         chain, repo, tmp_path, monkeypatch):
-    """N3: no reviewer rung can run, so the pass exits 0 and the caller
-    ACKS its commits. Each one gets its own log line — the queue must never
-    swallow a commit silently."""
+    """Field: ~40 commits in two weeks were acknowledged unreviewed during
+    quota windows. They stay owed, count no failed pass, start nothing by
+    themselves, and one later run covers them together."""
+    owed = [_commit(repo, n) for n in range(1, q.MAX_ATTEMPTS + 3)]
+    _rungs(chain, monkeypatch, False)
+    for sha in owed:
+        assert _run(chain, repo, tmp_path, sha[:12]) == 0
+        assert not q.lock_path(repo).exists(), "no lock left behind"
+    assert chain.prompts == [] and chain.spawned == []
+    assert [(i.sha, i.attempts) for i in q.peek(repo) or []] == [
+        (sha, 0) for sha in owed]
+    log = (tmp_path / "r.log").read_text()
+    for sha in owed:
+        assert f"{sha[:12]} not reviewed: no reviewer rung available - it stays" in log
+
+    _rungs(chain, monkeypatch, True)
+    newest = _commit(repo, 90)
+    assert _run(chain, repo, tmp_path, newest[:12]) == 0
+    assert len(chain.prompts) == 2, "the new commit, then ONE pass for the owed"
+    assert _queued(repo) == [] and chain.spawned == []
+
+
+def test_a_model_lost_mid_run_leaves_the_batch_owed(
+        chain, repo, tmp_path, monkeypatch):
     c1, c2 = _commit(repo, 1), _commit(repo, 2)
     q.enqueue(repo, c1)
-    monkeypatch.setattr(
-        chain, "select_reviewer_backend",
-        lambda log=None, model=None: {"mode": "skip", "model": "",
-                                      "base_url": None, "reason": "no rung"})
+    _rungs(chain, monkeypatch, True, False)
     assert _run(chain, repo, tmp_path, c2[:12]) == 0
-    assert chain.prompts == []
-    assert _queued(repo) == []
-    log = (tmp_path / "r.log").read_text()
-    for c in (c1, c2):
-        short = _git(repo, "rev-parse", "--short", c).strip()
-        assert f"{short} not reviewed: no reviewer rung available" in log
+    assert len(chain.prompts) == 1
+    assert [(i.sha, i.attempts) for i in q.peek(repo) or []] == [(c1, 0)]
+    assert chain.spawned == [], "no successor while no model is available"
+
+
+def test_an_owed_commit_is_kept_when_the_lock_cannot_be_used(
+        chain, repo, tmp_path, monkeypatch):
+    c1 = _commit(repo, 1)
+    _rungs(chain, monkeypatch, False)
+    monkeypatch.setattr(q, "acquire",
+                        lambda *a, **k: q.AcquireResult(q.ERROR, detail="x"))
+    assert _run(chain, repo, tmp_path, c1[:12]) == 0
+    assert _queued(repo) == [c1]
+
+
+def test_an_owed_commit_that_cannot_be_queued_says_so(
+        chain, repo, tmp_path, monkeypatch):
+    c1 = _commit(repo, 1)
+    _rungs(chain, monkeypatch, False)
+    monkeypatch.setattr(q, "enqueue", lambda *a, **k: False)
+    assert _run(chain, repo, tmp_path, c1[:12]) == 0
+    assert "could not be queued - it will not be reviewed" in (
+        tmp_path / "r.log").read_text()
 
 
 def test_a_queued_copy_of_the_runs_own_commit_is_acked_on_lock_loss(
