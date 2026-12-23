@@ -98,7 +98,7 @@ def _reader(limit: float) -> "subprocess.Popen[bytes]":
     code = ("import sys\nfrom vco_lib import console_text as c\n"
             f"sys.stdout.write(ascii(c.read_stdin_utf8({limit})))")
     return subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, cwd=REPO_ROOT,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env())
 
 
 def test_a_reader_whose_input_never_ends_leaves_by_itself():
@@ -148,7 +148,8 @@ def test_every_hook_helper_reads_through_the_bounded_reader(args):
             "c.read_stdin_utf8 = lambda *_a: real(0.5)\n"
             f"sys.argv = {args!r}\nrunpy.run_module({args[0]!r}, run_name='__main__')")
     child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
-                             cwd=REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                             cwd=REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                             env=child_env())
     assert child.stdin is not None and child.stderr is not None
     try:
         child.wait(timeout=60)
