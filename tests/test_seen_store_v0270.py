@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -201,7 +202,7 @@ def test_pretooluse_writes_repo_relative_to_unified_reads(tmp_path: Path) -> Non
     # Minimal _lib shims the hook sources unconditionally.
     (proot / "templates" / "hooks" / "_lib" / "stderr-cap.sh").write_text("# noop\n", encoding="utf-8")
     (proot / "templates" / "hooks" / "_lib" / "find-python.sh").write_text(
-        'PY="$(command -v python3)"\n', encoding="utf-8"
+        f'PY="{Path(sys.executable).as_posix()}"\n', encoding="utf-8"
     )
     (proot / "templates" / "hooks" / "_lib" / "emit-context.sh").write_text(
         "emit_additional_context() { :; }\n", encoding="utf-8"

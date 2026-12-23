@@ -506,9 +506,9 @@ class TestParseHelpers:
 
 
 def _stripped_env() -> dict:
-    return {k: v for k, v in os.environ.items() if k not in (
-        "VCT_VENV", "VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT",
-        "VIRTUAL_ENV")}
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT", "VIRTUAL_ENV")}
+    return {**env, "VCT_VENV": ""}  # named: the Windows harness fills a missing one
 
 
 @pytest.mark.skipif(

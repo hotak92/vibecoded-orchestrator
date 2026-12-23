@@ -35,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import dist_binary_repair  # noqa: E402
+from tests.common.unreadable import unwritable  # noqa: E402
 from vco_lib.dist_binary_repair import (  # noqa: E402
     RepairOutcome,
     dist_dirty_paths,
@@ -250,16 +251,10 @@ class DistBinaryRepairTests(unittest.TestCase):
         Skipped when running as root (root ignores the permission bits, so the
         checkout succeeds and there is nothing to assert).
         """
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            self.skipTest("running as root: permission bits do not block writes")
         (self.repo / BIN_REL).write_bytes(b"STALE-LAUNCHER")
         dist_dir = self.repo / DIST_REL
-        mode = dist_dir.stat().st_mode
-        os.chmod(dist_dir, 0o500)  # r-x: no create/replace inside
-        try:
+        with unwritable(dist_dir):  # no create/replace inside
             outcome = repair_dist_binaries(self.repo, DIST_REL)
-        finally:
-            os.chmod(dist_dir, mode)
         # Neither leg can write in a read-only dir; the module must report the
         # failure rather than claim success.
         self.assertEqual(outcome.dirty, (BIN_REL,))

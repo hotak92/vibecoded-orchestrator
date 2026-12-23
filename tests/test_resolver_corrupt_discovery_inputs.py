@@ -44,6 +44,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.unreadable import unreadable
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -219,31 +220,21 @@ class BashCorruptDiscoveryTest(unittest.TestCase):
                 self.assertIn(KIND_PORT_INVALID, r.stderr, r.stderr)
 
     def test_bash_unreadable_port_warns_and_defaults(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("running as root: perm bits don't gate reads")
         state = _fresh_state_dir()
         pf = Path(state) / "hub.port"
         pf.write_text(VALID_PORT, encoding="utf-8")
-        pf.chmod(0o000)
-        try:
+        with unreadable(pf):
             r = _run_bash_fn("hub_port", env_extra={}, state_dir=state)
-        finally:
-            pf.chmod(0o600)
         self.assertEqual(r.returncode, 0, f"stderr={r.stderr!r}")
         self.assertEqual(r.stdout.strip(), DEFAULT_PORT, r.stdout)
         self.assertIn(KIND_PORT_UNREADABLE, r.stderr, r.stderr)
 
     def test_bash_unreadable_token_warns_and_empty(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("running as root: perm bits don't gate reads")
         state = _fresh_state_dir()
         tf = Path(state) / "hub.token"
         tf.write_text("some-token", encoding="utf-8")
-        tf.chmod(0o000)
-        try:
+        with unreadable(tf):
             r = _run_bash_fn("hub_token", env_extra={}, state_dir=state)
-        finally:
-            tf.chmod(0o600)
         self.assertEqual(r.returncode, 0, f"stderr={r.stderr!r}")
         self.assertEqual(r.stdout.strip(), "",
                          f"unreadable token must be empty; stdout={r.stdout!r}")
@@ -353,20 +344,11 @@ class PowerShellCorruptDiscoveryTest(unittest.TestCase):
                 self.assertIn(KIND_PORT_INVALID, r.stderr, r.stderr)
 
     def test_ps1_unreadable_token_warns_no_throw(self) -> None:
-        if os.name != "nt" and os.geteuid() == 0:
-            self.skipTest("running as root: perm bits don't gate reads")
         state = _fresh_state_dir()
         tf = Path(state) / "hub.token"
         tf.write_text("some-token", encoding="utf-8")
-        # chmod 000 only bites on POSIX; on Windows this is best-effort.
-        try:
-            tf.chmod(0o000)
-        except OSError:
-            self.skipTest("cannot chmod on this platform")
-        try:
+        with unreadable(tf):
             r = self._run_ps1_fn("Get-HubToken", env_extra={}, state_dir=state)
-        finally:
-            tf.chmod(0o600)
         self.assertEqual(r.returncode, 0,
                          f"ps1 must not throw on unreadable token; "
                          f"stderr={r.stderr!r}")
@@ -469,31 +451,21 @@ class PythonCorruptDiscoveryTest(unittest.TestCase):
                 self.assertIn(KIND_PORT_INVALID, stderr, stderr)
 
     def test_py_unreadable_port_warns_and_defaults(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("running as root: perm bits don't gate reads")
         pf = Path(self.state) / "hub.port"
         pf.write_text(VALID_PORT, encoding="utf-8")
         (Path(self.state) / "hub.token").write_text("t", encoding="utf-8")
-        pf.chmod(0o000)
-        try:
+        with unreadable(pf):
             port, exc, stderr = self._capture_discover()
-        finally:
-            pf.chmod(0o600)
         self.assertIsNone(exc, f"unreadable port must NOT raise; got {exc!r}")
         self.assertEqual(port, int(DEFAULT_PORT), port)
         self.assertIn(KIND_PORT_UNREADABLE, stderr, stderr)
 
     def test_py_unreadable_token_warns_and_hubunreachable(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("running as root: perm bits don't gate reads")
         (Path(self.state) / "hub.port").write_text(VALID_PORT, encoding="utf-8")
         tf = Path(self.state) / "hub.token"
         tf.write_text("some-token", encoding="utf-8")
-        tf.chmod(0o000)
-        try:
+        with unreadable(tf):
             port, exc, stderr = self._capture_discover()
-        finally:
-            tf.chmod(0o600)
         # Token has no default → HubUnreachable (the caller's env-fallback
         # path), NOT a raw OSError, and the warning kind matches sh/ps1.
         self.assertIsNone(port, f"expected raise, got port={port!r}")

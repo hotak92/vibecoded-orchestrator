@@ -48,6 +48,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -148,6 +149,7 @@ class ClassificationGatePreBash(unittest.TestCase):
         return self.rig.run(
             "pre-bash-context-inject",
             _bash_payload(command, session=session, cwd=str(self.rig.proj)),
+            shell="ps1" if sys.platform == "win32" else "sh",
         )
 
     def test_mechanical_command_does_not_create_state_file(self) -> None:

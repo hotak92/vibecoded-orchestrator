@@ -22,8 +22,10 @@ if (Test-Path $VctUpdateLockfile) {
         $LockData = Get-Content $VctUpdateLockfile -Raw | ConvertFrom-Json
         $DeadlineStr = $LockData.expected_completion_by
         if ($DeadlineStr) {
-            # PowerShell parses ISO-8601 with `Z` suffix natively.
-            $Deadline = [datetime]::Parse($DeadlineStr).ToUniversalTime()
+            # PowerShell 7 hands a UTC date over already; as text again it would
+            # lose its `Z` and a fresh lock would look old east of Greenwich.
+            $Deadline = if ($DeadlineStr -is [datetime]) { $DeadlineStr.ToUniversalTime() }
+                        else { [datetime]::Parse($DeadlineStr).ToUniversalTime() }
             $NowUtc = [datetime]::UtcNow
             if ($NowUtc -lt $Deadline) {
                 [Console]::Error.WriteLine("[ensure-containers] orchestrator update in progress; skipping container startup until update completes")

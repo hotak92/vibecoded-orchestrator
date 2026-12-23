@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -273,6 +274,17 @@ class _Shells:
             out.append("pwsh")
         return out
 
+    def left_alone(self, rows, states, run, never=("rm", "start", "restart", "stop")):
+        """Off Linux the engine runs in a VM: a dead PID says nothing there
+        (ContainerPidRuleTests), so a "zombie" is not touched at all."""
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                m = self.machine(rows, states)
+                proc = run(m, shell)
+                self.assertFalse([c for c in m.runtime_calls() if c[0] in never], proc.stdout)
+                self.assertEqual(m.compose_calls(), [], proc.stdout)
+                self.assertNotIn("zombie", proc.stdout)
+
 
 class _TmpCase(unittest.TestCase):
     def setUp(self):
@@ -368,6 +380,9 @@ class PowerShellHookGpuWrapperTests(_TmpCase):
 
 class HookZombieGateTests(_TmpCase, _Shells):
     def test_a_zombie_adopted_container_is_started_never_removed(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {
+                "vco_weaviate": "zombie", "vco_local_models": "running", "vco_code_embed": "running"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie", "vco_local_models": "running",
@@ -380,6 +395,9 @@ class HookZombieGateTests(_TmpCase, _Shells):
                 self.assertIn("delete --force id-vco_weaviate", "\n".join(m.lines(m.runc_log)))
 
     def test_a_zombie_managed_container_is_removed_and_recomposed_alone(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {
+                "vco_weaviate": "running", "vco_local_models": "running", "vco_code_embed": "zombie"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
@@ -413,7 +431,8 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 first_inspect = next(i for i, c in enumerate(rt) if c[0] == "inspect")
                 self.assertLess(rt.index(["RECONCILE"]), first_inspect, rt)
                 self.assertFalse([c for c in rt if c[0] == "rm"], f"{rt}\n{proc.stdout}")
-                self.assertIn(["start", "vco_weaviate"], rt)
+                if not IS_WINDOWS:  # a dead PID says nothing about a container in a VM
+                    self.assertIn(["start", "vco_weaviate"], rt)
                 self.assertEqual(m.compose_calls(), [])
 
     def test_an_unreachable_entry_reaches_the_session(self):
@@ -449,7 +468,13 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 elapsed = time.monotonic() - started
                 # 8 s bound + interpreter start-up; well inside the hook's 15 s.
                 self.assertLess(elapsed, 14, proc.stdout)
-                self.assertIn("did not finish within 8 s", proc.stdout, proc.stderr)
+                said = proc.stdout
+                late = re.search(r"output continues in (.+?\.log)", said)
+                until = time.monotonic() + (60 if late else 0)
+                while late and "did not finish within 8 s" not in said and time.monotonic() < until:
+                    time.sleep(0.2)
+                    said = proc.stdout + Path(late[1]).read_text(encoding="utf-8", errors="replace")
+                self.assertIn("did not finish within 8 s", said, proc.stderr)
                 # On a slow interpreter (CI's pwsh) the 8 s bound plus start-up
                 # can outlast the hook's foreground budget; the hook then says
                 # "still working in the background" and the lifecycle finishes
@@ -689,6 +714,8 @@ class VerifyContainerPortsZombieGateTests(_TmpCase, _Shells):
     are on the unroutable port 9 besides)."""
 
     def test_an_adopted_zombie_is_never_removed(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie"})
@@ -699,6 +726,8 @@ class VerifyContainerPortsZombieGateTests(_TmpCase, _Shells):
                 self.assertIn("vco_weaviate is not VCO-managed", proc.stdout)
 
     def test_a_managed_zombie_is_recreated_alone_with_no_deps(self):
+        if IS_WINDOWS:
+            return self.left_alone(SENTINEL_MANAGED, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
@@ -739,6 +768,9 @@ class NoRowZombieTests(_TmpCase, _Shells):
     volume. Both zombie-recovery hooks start it by name, never remove it."""
 
     def test_ensure_containers_starts_a_rowless_zombie_and_never_removes_it(self):
+        if IS_WINDOWS:
+            return self.left_alone(None, {
+                "vco_weaviate": "running", "vco_local_models": "zombie", "vco_code_embed": "running"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(None, {"vco_weaviate": "running", "vco_local_models": "zombie",
@@ -750,6 +782,8 @@ class NoRowZombieTests(_TmpCase, _Shells):
                 self.assertEqual(m.compose_calls(), [], proc.stdout)
 
     def test_verify_container_ports_never_removes_a_rowless_zombie(self):
+        if IS_WINDOWS:
+            return self.left_alone(None, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(None, {"vco_weaviate": "zombie"})
@@ -805,6 +839,8 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 self.assertNotIn("recovery", rec)
 
     def test_a_recovery_logs_the_zombie_and_what_was_done(self):
+        if IS_WINDOWS:
+            return self.left_alone(SENTINEL_MANAGED, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
@@ -827,6 +863,8 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 self.assertEqual([r["action"] for r in lines], ["waiting_for_session_lock", "recovered"])
 
     def test_an_adopted_zombie_is_logged_as_left_as_is(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie"})

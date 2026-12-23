@@ -206,12 +206,13 @@ def test_install_runs_pip_with_exactly_the_pinned_specs_then_verifies(tmp_path) 
     assert result.ok, result
     assert result.installed == ["powershell", "proto"]
     pip_argv, _t = pip.calls[0]
-    assert pip_argv[:4] == [str(Path("/venv/bin/python")), "-m", "pip", "install"]
+    assert Path(pip_argv[0]) == Path("/venv/bin/python")
+    assert pip_argv[1:4] == ["-m", "pip", "install"]
     specs = [a for a in pip_argv if "==" in a]
     assert specs == ["tree-sitter == 0.26.0", "tree-sitter-powershell == 0.26.4",
                      "tree-sitter-language-pack == 1.21.3"]
     verify_argv, _t = pip.calls[1]
-    assert verify_argv == ["/venv/bin/python", "-m", "vco_lib.codegraph_parsers", "verify",
+    assert [Path(verify_argv[0]).as_posix(), *verify_argv[1:]] == ["/venv/bin/python", "-m", "vco_lib.codegraph_parsers", "verify",
                            "--parsers", "powershell,proto"]
     assert "pip exit 0" in log.read_text()
 

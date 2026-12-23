@@ -33,6 +33,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import textwrap
 import time
 from dataclasses import dataclass
@@ -485,12 +486,16 @@ def _drain_env(root: Path, fx: dict, **extra: str) -> dict:
 
 
 @_BASH_REQUIRED
-def test_sh_drain_evil_project_root_runs_no_command_substitution(tmp_path: Path) -> None:
+def test_sh_drain_evil_project_root_runs_no_command_substitution(
+        tmp_path: Path, monkeypatch) -> None:
     """RED pre-fix: the extras-refresh spawn interpolated \"$PROJECT_ROOT\"
     into the double-quoted sh -c string — `$(touch …)` in the path executed.
     """
     pwned = tmp_path / "PWNED"
     evil = tmp_path / f'x $(touch {pwned}) "y"'
+    if sys.platform == "win32":  # no quote and no drive in a folder's name there
+        monkeypatch.chdir(tmp_path)
+        evil = tmp_path / "x $(touch PWNED) y"
     # suppress_check=False: the commit-stamp extras spawn (the NB-H5 surface)
     # must actually fire.
     fx = _drain_fixture(tmp_path, evil, suppress_check=False)

@@ -162,7 +162,7 @@ trap 'rm -f "$_KGN_INPUT_FILE"; command -v vco_hook_timing_end >/dev/null 2>&1 &
 # session whose cwd is another checkout used to import nothing and silently
 # count 0; research report 2026-10-10 item 9, cause 2).
 _KGN_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-KG_NUDGE_INPUT_FILE="$_KGN_INPUT_FILE" _KGN_HOOK_DIR="$_KGN_HOOK_DIR" "$PY" <<PYTHON_EOF
+KG_NUDGE_INPUT_FILE="$_KGN_INPUT_FILE" _KGN_HOOK_DIR="$_KGN_HOOK_DIR" _KGN_METRICS_FILE="$METRICS_FILE" "$PY" <<PYTHON_EOF
 import json
 import os
 import sys
@@ -183,7 +183,7 @@ if _kgn_in:
         INPUT = ""
 FIRST_THRESHOLD = $FIRST_THRESHOLD
 INTERVAL = $INTERVAL
-METRICS_FILE = "$METRICS_FILE"
+METRICS_FILE = os.environ["_KGN_METRICS_FILE"]
 METRIC_VERSION = "$METRIC_VERSION"
 # HK-4 / D-7 (v0.2.73): the whole read-modify-write of the shared
 # multi-session JSONL is guarded by a flock on a STABLE sidecar lockfile

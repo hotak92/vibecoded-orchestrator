@@ -260,7 +260,7 @@ class ProcessNodeCallSiteTest(unittest.TestCase):
                 "fixture must make canonical and legacy hashes diverge",
             )
 
-            rel = str(node.relative_to(td))
+            rel = node.relative_to(td).as_posix()
             # The description/summary must be PLAUSIBLE summaries, not
             # one-character placeholders: ``stored_entry_is_usable`` rejects
             # a stored NON-ANSWER (empty, sub-8-character, or refusal-shaped)

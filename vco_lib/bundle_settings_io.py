@@ -159,7 +159,8 @@ def _preflight_exec_form_template(
         return template_data
     if not dry_run and root is not None:
         try:
-            deferral_emit.emit(root, _exec_form_preflight_entry(version_text, root))
+            deferral_emit.emit(root, _exec_form_preflight_entry(version_text, root),
+                                keep_first_detected=True)
         except Exception:  # noqa: BLE001 — never block settings merge on ledger I/O
             pass
     return render_settings_hooks_as_shell_form(template_data)

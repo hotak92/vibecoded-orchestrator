@@ -49,6 +49,22 @@ def test_a_sandboxed_child_env_stays_a_windows_env(monkeypatch):
     assert ws.windows_env({"systemroot": "kept"}).get("SystemRoot") is None
 
 
+def test_a_test_home_replaces_the_copied_user_profile(monkeypatch):
+    monkeypatch.setenv("HOME", "/real")
+    monkeypatch.setenv("USERPROFILE", "/real")
+    assert ws.windows_env({**os.environ, "HOME": "/mine"})["USERPROFILE"] == "/mine"
+    assert ws.windows_env(dict(os.environ))["USERPROFILE"] == "/real"
+    assert ws.windows_env({"HOME": "/mine", "USERPROFILE": "/other"})["USERPROFILE"] == "/other"
+
+
+def test_a_ps1_hook_gets_this_python_unless_the_test_names_an_install(tmp_path):
+    here = str(Path(__file__).resolve().parents[1])
+    hook = ["pwsh", "-File", "x.ps1"]
+    assert ws._with_vco_python(hook, {"VCT_INSTALL_ROOT": here})["VCT_VENV"] == sys.executable
+    assert "VCT_VENV" not in ws._with_vco_python(hook, {"VCT_INSTALL_ROOT": str(tmp_path)})
+    assert "VCT_VENV" not in ws._with_vco_python(["bash", "x.sh"], {})
+
+
 def test_only_a_call_written_in_tests_is_changed(tmp_path):
     """A product call must meet the real Windows, or its bare `bash` would pass."""
     assert ws.called_from_a_test()

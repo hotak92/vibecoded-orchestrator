@@ -534,7 +534,7 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         for payload in payloads:
             compile(payload, "<emitted>", "exec")  # syntax-valid Python
             self.assertIn("_legacy_kg_drop_revalidated(n, f)", payload)
-            self.assertIn(str(self.proj), payload)
+            self.assertIn(self.proj.as_posix(), payload.replace("\\", "/"))
 
     def test_codegraph_command_payload_is_valid_python_and_passes_the_folder(self):
         cmd = project_init._format_legacy_codegraph_command(
@@ -544,7 +544,7 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         for payload in payloads:
             compile(payload, "<emitted>", "exec")
             self.assertIn("_legacy_codegraph_drop_revalidated(n, f)", payload)
-            self.assertIn(str(self.proj), payload)
+            self.assertIn(self.proj.as_posix(), payload.replace("\\", "/"))
 
     def test_running_the_emitted_payload_refuses_a_settings_pinned_class(self):
         """END-TO-END: execute the payload VCO tells the user to paste.
@@ -1333,7 +1333,7 @@ class BootstrapCollectionsArgvShapeTests(_Case):
         ns = _assert_project_init_argv_parses(self, cmd)
         self.assertEqual(ns.subcommand, "bootstrap-collections")
         self.assertEqual(ns.name, REG_NAME)
-        self.assertEqual(ns.project_folder, str(self.proj))
+        self.assertEqual(Path(ns.project_folder), self.proj)
 
     def test_emitted_bootstrap_line_parses_without_a_folder(self):
         ns = _assert_project_init_argv_parses(

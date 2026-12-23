@@ -23,7 +23,7 @@ if [ -f "$__vct_update_lockfile" ]; then
     __still_fresh=$(python3 -c "
 import json, datetime, sys
 try:
-    with open('$__vct_update_lockfile') as f:
+    with open(sys.argv[1], encoding='utf-8') as f:
         d = json.load(f)
     deadline = d.get('expected_completion_by', '')
     if deadline.endswith('Z'):
@@ -33,7 +33,7 @@ try:
     print('1' if now < dt else '0')
 except Exception:
     print('0')
-" 2>/dev/null)
+" "$__vct_update_lockfile" 2>/dev/null)
     if [ "$__still_fresh" = "1" ]; then
         echo "[ensure-containers] orchestrator update in progress; skipping container startup until update completes" >&2
         exit 0

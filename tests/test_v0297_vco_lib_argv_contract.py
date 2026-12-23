@@ -275,7 +275,7 @@ def _rust_sites() -> list[Site]:
     out: list[Site] = []
     for path in _walk(RS_ROOT, ".rs"):
         text = _strip_rust_comments(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(REPO)
+        rel = path.relative_to(REPO).as_posix()
 
         # 1. Literal arrays / vecs: ["-m", "vco_lib.x", ...] and vec!["-m".into(), ...]
         #    (plus any .arg/.args chained after an `.args([...])` array).

@@ -64,6 +64,7 @@ from pathlib import Path
 
 import pytest
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import startable
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
@@ -360,7 +361,7 @@ def test_passthru_returns_a_waitable_process(tmp_path):
     child = _stage_child_script(tmp_path, "slow.sh", "sleep 0.3\n")
     script = f"""
 . '{PS_LIB}'
-$p = Start-VcoDetachedProcess -FilePath '{child}' -PassThru
+$p = Start-VcoDetachedProcess -FilePath '{startable(child)}' -PassThru
 if (-not $p) {{ Write-Output "no_process"; exit 0 }}
 Write-Output ("has_id=" + ($p.Id -gt 0))
 Write-Output ("exited=" + $p.WaitForExit(15000))

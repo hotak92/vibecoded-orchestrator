@@ -54,7 +54,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Optional, Sequence
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
@@ -593,7 +593,7 @@ def _raw_line_match(raw: str, cand: Sequence[str]) -> bool:
         if raw == script or raw.startswith(script + " "):
             return True  # argv[0] (== the executable on a shebang run)
         # The install's own venv python sits beside its console script.
-        interps = [str(Path(script).parent / n) for n in ("python", "python3")]
+        interps = [str(PurePosixPath(script).parent / n) for n in ("python", "python3")]
         for m in re.finditer(re.escape(script) + r"(?=\s|$)", raw):
             if (m.start() > 0 and raw[m.start() - 1].isspace()
                     and _python_invocation_prefix(raw[: m.start()], interps)):

@@ -67,7 +67,7 @@ class PruneRunsOnPartialSyncTest(unittest.TestCase):
         )
         _gate.start()
         self.addCleanup(_gate.stop)
-        self._tmpdir = tempfile.TemporaryDirectory()
+        self._tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = Path(self._tmpdir.name)
         # Stage env so the diff-gate's "context unchanged" check passes —
         # restored EXACTLY after the test (a tearDown that popped the keys
@@ -170,7 +170,7 @@ class PathResolvesOnDiskTest(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self._tmpdir = tempfile.TemporaryDirectory()
+        self._tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = Path(self._tmpdir.name)
         # Materialise a tiny knowledge/ tree we can probe.
         (self.tmp / "knowledge" / "concepts").mkdir(parents=True, exist_ok=True)

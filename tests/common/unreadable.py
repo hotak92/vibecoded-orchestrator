@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+"""A file or folder this user may not read or write, on every OS (v0.2.113).
+
+``chmod 000`` has no effect on Windows, so tests that used it were skipped or
+failed there. The same state on Windows is an access rule that denies reading.
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import subprocess
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+#: "Everyone", by id: the name is translated on a non-English Windows.
+_EVERYONE = "*S-1-1-0"
+
+
+def _icacls(path: Path, *args: str) -> None:
+    subprocess.run(["icacls", str(path), *args], check=True, capture_output=True, timeout=60)
+
+
+@contextlib.contextmanager
+def _refused(path: Path, rights: str, bits: int) -> Iterator[None]:
+    if os.name == "nt":
+        inherit = "(OI)(CI)" if path.is_dir() else ""
+        _icacls(path, "/deny", f"{_EVERYONE}:{inherit}({rights})")
+        try:
+            yield
+        finally:
+            _icacls(path, "/remove:d", _EVERYONE)
+        return
+    if os.geteuid() == 0:
+        pytest.skip("running as root: permission bits stop nothing")
+    mode = path.stat().st_mode & 0o777
+    path.chmod(bits)
+    try:
+        yield
+    finally:
+        path.chmod(mode)
+
+
+def unreadable(path: Path) -> contextlib.AbstractContextManager[None]:
+    """``path`` cannot be read (a folder: not listed) inside the block."""
+    return _refused(path, "RD", 0)
+
+
+def unwritable(folder: Path) -> contextlib.AbstractContextManager[None]:
+    """Nothing in ``folder`` can be created, replaced or removed inside the block."""
+    return _refused(folder, "WD,AD,DC,DE", 0o500)

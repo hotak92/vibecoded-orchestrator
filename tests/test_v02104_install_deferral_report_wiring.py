@@ -121,6 +121,8 @@ def _drive_main_to_7b(monkeypatch, tmp_path):
     monkeypatch.setattr(install, "_detect_system",
                         lambda a, r: _types.SimpleNamespace(container_cmd="podman"))
     monkeypatch.setattr(install, "_print_system_info", lambda s: None)
+    # ... nor may this machine's own podman / compose decide the run.
+    monkeypatch.setattr(install._compose_prereq, "install_preflight", lambda *a, **k: True)
     monkeypatch.setattr(install, "_detect_optional_companions", lambda a: None)
     monkeypatch.setattr(install, "_choose_embedding_config",
                         lambda s, a: {"description": "x"})

@@ -38,6 +38,7 @@ choice and this module does not override it.
 
 from __future__ import annotations
 
+import re
 import shlex
 import sys
 from pathlib import Path, PurePath
@@ -46,6 +47,9 @@ from typing import Optional, Sequence, Union
 #: Characters that force quoting on Windows. cmd.exe splits on space and tab;
 #: the rest are redirection / grouping metacharacters PowerShell also honours.
 _WIN_NEEDS_QUOTES = set(' \t&()[]{}^=;!\'+,`~|<>"')
+
+
+_DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
 
 
 def is_windows() -> bool:
@@ -138,9 +142,15 @@ def command_line(argv: "Sequence[Union[str, Path]]") -> str:
 
     The ONE join for "show the user the argv we would spawn": POSIX gets the
     ``shlex`` form, Windows the double-quoted form ``cmd.exe`` reads (a
-    ``shlex``-quoted ``'C:\\…\\python.exe'`` names a file nobody has).
+    ``shlex``-quoted ``'C:\\…\\python.exe'`` names a file nobody has). A Windows
+    path is printed with ``/``: ``cmd.exe`` and PowerShell take it, and Git Bash
+    drops the backslashes of an unquoted ``C:\\…`` (v0.2.113). The programs shown
+    this way are Python and git, which take both forms.
     """
-    return " ".join(quote(part) for part in argv)
+    parts = [str(part) for part in argv]
+    if is_windows():
+        parts = [p.replace("\\", "/") if _DRIVE_PATH.match(p) else p for p in parts]
+    return " ".join(quote(part) for part in parts)
 
 
 def powershell_line(argv: "Sequence[Union[str, Path]]") -> str:

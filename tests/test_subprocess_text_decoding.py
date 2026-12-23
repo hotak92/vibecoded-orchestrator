@@ -68,9 +68,8 @@ def test_shared_kwargs_replace_a_non_utf8_third_party_byte() -> None:
 def test_bare_text_mode_still_demonstrates_the_cp1252_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
     with pytest.raises(UnicodeDecodeError):
-        _run_with_payload("✓ → ⚠ Ѝ".encode("utf-8"), text=True)
+        _run_with_payload("✓ → ⚠ Ѝ".encode("utf-8"), text=True, encoding="cp1252")
 
 
 def _function_names(function: ast.expr) -> set[str]:

@@ -132,7 +132,7 @@ def test_no_commit_repo_gets_a_snapshot_worktree(flavour: str, tmp_path: Path) -
     assert wt.parent == (repo / ".claude" / "worktrees").resolve()
     # A registered, separate worktree whose HEAD is the snapshot of the tree.
     listed = _git(repo, "worktree", "list", "--porcelain").stdout
-    assert f"worktree {wt}" in listed
+    assert f"worktree {wt.as_posix()}" in listed
     assert (wt / "app.py").read_text(encoding="utf-8") == "print('v1')\n"
     assert (wt / "staged.txt").is_file()
     assert not (wt / "secret.env").exists(), ".gitignore must be honoured"

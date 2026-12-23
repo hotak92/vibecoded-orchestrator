@@ -61,6 +61,16 @@ def _real(tmp_path: Path, name: str = "python3") -> Path:
     return link
 
 
+def _starts(path: Path) -> Path:
+    """``path`` as a program that runs this Python. A link to a venv's
+    ``python.exe`` does not start on Windows (it looks beside itself for
+    ``pyvenv.cfg``), so there it is a script."""
+    if sys.platform != "win32":
+        return path
+    path.unlink()
+    return _exe(path, f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n')
+
+
 def _base_path(tmp_path: Path) -> str:
     """A PATH with the shell tools the libs need but NO python of its own."""
     tools = tmp_path / "tools"
@@ -119,6 +129,8 @@ def test_a_real_store_python_under_windowsapps_is_kept(impl, tmp_path):
     d.mkdir(parents=True)
     name = "python3" if impl == "sh" else "python"
     (d / name).symlink_to(sys.executable)
+    if impl == "sh":
+        _starts(d / name)
     res = _resolve(impl, os.pathsep.join([str(d), _base_path(tmp_path)]), tmp_path)
     assert _py(res) == str(d / name), (res.stdout, res.stderr)
 
@@ -164,7 +176,7 @@ def test_a_workflow_wrapper_never_starts_the_store_stub(impl, name, tmp_path):
     stubs, tools = _stubs(tmp_path), _base_path(tmp_path)
     res = _wrapper(impl, name, os.pathsep.join([str(stubs), tools]), tmp_path)
     assert res.returncode == 1 and "without arguments" not in res.stdout, (res.stdout, res.stderr)
-    real = _real(tmp_path, "python3" if impl == "sh" else "python")
+    real = _starts(_real(tmp_path, "python3" if impl == "sh" else "python"))
     res = _wrapper(impl, name, os.pathsep.join([str(stubs), str(real.parent), tools]), tmp_path)
     assert res.returncode == 0 and "usage" in res.stdout, (res.stdout, res.stderr)
 

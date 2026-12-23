@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import time
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,9 @@ REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
 HAVE_PWSH = shutil.which("pwsh") is not None
 PWSH = shutil.which("pwsh") or "pwsh"
-_SHELLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(
+_SHELLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(
     not HAVE_PWSH, reason="pwsh not installed"))]
 SID = "sessPTU1"
 WARN = "[VCO safety check incomplete]"
@@ -433,6 +436,10 @@ def _sh_pid_live(pid: int, stamp: int) -> bool:
     return r.returncode == 0
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02104_pre_tool_use_incomplete_warning.py::test_ps1_pid_live_rules")
 def test_sh_pid_live_rules():
     now = int(time.time())
     assert _sh_pid_live(os.getpid(), now) is True
@@ -441,6 +448,10 @@ def test_sh_pid_live_rules():
     assert _sh_pid_live(os.getpid(), now - 10 * 86_400) is False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02104_pre_tool_use_incomplete_warning.py::test_ps1_pid_live_rules")
 def test_debounce_keeps_its_name_as_a_wrapper():
     r = subprocess.run(["bash", "-c",
                         f'. "{HOOKS}/_lib/kg-sync-debounce.sh"; '

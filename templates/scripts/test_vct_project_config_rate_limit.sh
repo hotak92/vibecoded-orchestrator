@@ -71,6 +71,7 @@ DRIVER_EOF
 # The script ends with `main "$@"` as the last non-comment line.
 LIB="$TMP/lib.sh"
 sed -e '/^main "$@"$/d' "$TARGET" > "$LIB"
+cp "$SCRIPT_DIR/vct_windows_tools.sh" "$TMP/"  # sourced from beside it under Git Bash
 
 run_double_emit() {
     bash -c '

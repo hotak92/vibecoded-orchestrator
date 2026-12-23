@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -437,6 +438,31 @@ class TestNudgeAgentEarlyExit:
             "counter (F4: it resets the main chat's baseline and contends "
             "the lock)")
 
+    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh required")
+    def test_ps1_user_prompt_still_counts(self, tmp_path: Path) -> None:
+        """The .ps1 leg of the test below: a user prompt writes its row."""
+        state = tmp_path / "vctstate"
+        payload = json.dumps({
+            "session_id": "sessI", "prompt_id": "p1",
+            "prompt": "please continue the work",
+        })
+        r = subprocess.run(
+            ["pwsh", *PWSH_BASE_FLAGS, "-File", str(HOOKS / "kg-update-nudge.ps1")],
+            input=payload, capture_output=True, text=True, timeout=120, cwd=str(tmp_path),
+            env=child_env(VCT_STATE_DIR=str(state), CLAUDE_PROJECT_DIR=str(tmp_path),
+                          HOME=str(tmp_path), USERPROFILE=str(tmp_path)))
+        assert r.returncode == 0, r.stderr
+        metrics = state / "metrics" / "kg_update_tokens.jsonl"
+        assert metrics.exists(), r.stderr
+        rows = [json.loads(ln) for ln in
+                metrics.read_text(encoding="utf-8-sig").splitlines() if ln.strip()]
+        assert any(row.get("session_id") == "sessI" for row in rows)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="bash .sh leg; Windows runs the .ps1 sibling: "
+               "tests/test_v02102_w6c1_agent_keyed_hook_state.py::TestNudgeAgentEarlyExit::"
+               "test_ps1_user_prompt_still_counts")
     @pytest.mark.skipif(not _has_bash(), reason="bash required")
     def test_user_prompt_still_counts(self, tmp_path: Path) -> None:
         """The UserPromptSubmit counting path (no agent_id, no tool_name)

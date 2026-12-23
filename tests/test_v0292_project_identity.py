@@ -58,6 +58,7 @@ from tests.common.launcher_db_fixture import (  # noqa: E402
     seed_launcher_db,
 )
 from vco_lib import project_identity, project_init  # noqa: E402
+from vco_lib import remedy_shell  # noqa: E402
 
 URL = "http://localhost:8081"
 
@@ -418,7 +419,7 @@ class DropGuardTests(_PinnedDbCase):
                   "suffix": "_KnowledgeGraph", "case_only": False}]
         cmd = project_init._format_legacy_kg_command(
             REG_NAME, URL, cands, project_folder=self.proj)
-        self.assertIn(f"bootstrap-collections --name '{REG_NAME}'", cmd)
+        self.assertIn(f"bootstrap-collections --name {remedy_shell.quoted(REG_NAME)}", cmd)
         self.assertNotIn(f"--name '{KG_PRIMARY}'", cmd)
         self.assertIn(f"--project-folder '{self.proj}'", cmd)
         # The double-derived garbage class must never be named anywhere.
@@ -433,7 +434,7 @@ class DropGuardTests(_PinnedDbCase):
             REG_NAME, URL, cands, project_folder=self.proj)
         self.assertIn("case-REBIND", cmd)
         self.assertNotIn("_delete_class", cmd)
-        self.assertIn(f"bootstrap-collections --name '{REG_NAME}'", cmd)
+        self.assertIn(f"bootstrap-collections --name {remedy_shell.quoted(REG_NAME)}", cmd)
 
     def test_emitted_codegraph_command_has_no_unguarded_delete(self):
         cands = [{"class_name": CODE_FUNCTION, "canonical_name": CODE_FUNCTION,

@@ -60,6 +60,8 @@ from typing import (
     Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple,
 )
 
+from vco_lib.paths import to_posix_rel
+
 __all__ = [
     "ESCAPES",
     "PLACEHOLDER_RE",
@@ -806,6 +808,9 @@ class FindingsSink:
     ``record`` may be called many times for the same file (the bundle engine
     renders for the hash and again for the write): the LAST result wins and a
     warning is printed only when the findings change.
+
+    A label is compared with ``/``: on Windows the bundle engine names the
+    same file ``.claude\\agents\\x.md``.
     """
 
     def __init__(self, *, rerender_command: str = "", surface: str = "") -> None:
@@ -815,6 +820,7 @@ class FindingsSink:
         self.retired: set = set()
 
     def record(self, label: str, result: RenderResult) -> None:
+        label = to_posix_rel(label)
         if label in self.retired:
             return
         prior = self.results.get(label)
@@ -826,6 +832,7 @@ class FindingsSink:
         """``label`` was rendered (e.g. to hash it) but is NOT written this run
         — an agent the user disabled (review R18-09). Its findings describe no
         file on disk, so they create no row, and a row it had is resolved."""
+        label = to_posix_rel(label)
         self.results.pop(label, None)
         self.retired.add(label)
 
@@ -1083,7 +1090,7 @@ def settle_deferrals(
     """
     summary: Dict[str, List[str]] = {"emitted": [], "resolved": [], "error": []}
     retired = frozenset(retired)
-    shipped_set = None if shipped is None else frozenset(shipped)
+    shipped_set = None if shipped is None else frozenset(map(to_posix_rel, shipped))
     if not results and not retired and shipped_set is None:
         return summary
     folder = Path(folder)
@@ -1120,7 +1127,7 @@ def settle_deferrals(
                     fields = entry.dismiss_fields or {}
                     if (cid.startswith((UNRENDERED_PREFIX, PATH_MISSING_PREFIX))
                             and fields.get("surface") == surface
-                            and fields.get("file") not in keep):
+                            and to_posix_rel(fields.get("file") or "") not in keep):
                         to_clear.append(cid)
             for cid in to_clear:
                 if report.has_condition(cid):

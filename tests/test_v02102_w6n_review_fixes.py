@@ -189,7 +189,9 @@ def test_high1_success_clears_the_tier(chain, monkeypatch, tmp_path):
 # ── MEDIUM-3 ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+@pytest.mark.parametrize("sibling", [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), "ps1"])
 def test_medium3_large_commit_still_spawns_the_reviewer(tmp_path, sibling):
     """RED on the .sh before the fix: ``git diff | head -300`` on a diff far
     bigger than the 64 KiB pipe buffer died of SIGPIPE, pipefail made the

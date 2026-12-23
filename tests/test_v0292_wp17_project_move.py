@@ -183,11 +183,11 @@ class TestCheckPathOverlap(unittest.TestCase):
         self.assertEqual(hits[0].project_id, "p1")
 
     def test_inside_another_project_act(self):
-        hits = pm.check_path_overlap("/w/two/deep", self.ROWS, platform="linux")
+        hits = pm.check_path_overlap("/w/two/deep", self.ROWS)
         self.assertIn("inside", [h.relation for h in hits])
 
     def test_contains_another_project_act(self):
-        hits = pm.check_path_overlap("/w", self.ROWS, platform="linux")
+        hits = pm.check_path_overlap("/w", self.ROWS)
         self.assertTrue(all(h.relation == "contains" for h in hits))
         self.assertEqual(len(hits), 3)
 
@@ -916,7 +916,7 @@ class TestHarnessState(unittest.TestCase):
 
         self.assertEqual(
             pm.harness_slug("/home/x/VCO_dev"),
-            claude_session_dir_for(Path("/home/x/VCO_dev")).name,
+            claude_session_dir_for(Path("/home/x/VCO_dev").resolve()).name,
             "re-deriving the slug here would be a second home for a rule that "
             "has already drifted once",
         )

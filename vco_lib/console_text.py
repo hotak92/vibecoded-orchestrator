@@ -228,5 +228,22 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
             continue
 
 
+def never_fail_on_a_character(streams: Iterable[str] = ("stdout", "stderr")) -> None:
+    """Keep each stream's encoding, but print the ASCII stand-in of a character
+    that encoding lacks instead of ending the program. ``vco_lib`` calls it for
+    every ``python -m vco_lib.<module>`` on Windows; a CLI that prints for
+    people calls :func:`harden_stdio` as well, which picks the encoding."""
+    _register_handler()
+    for name in streams:
+        stream = getattr(sys, name, None)
+        if getattr(stream, "errors", None) != "strict":
+            continue  # stderr escapes already; a chosen handler stays
+        try:
+            stream.reconfigure(errors=ASCII_ERROR_HANDLER)  # type: ignore[union-attr]
+        except (AttributeError, OSError, ValueError, LookupError):
+            continue
+
+
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
+           "never_fail_on_a_character",
            "STDIN_LIMIT_S", "UTF8_PYTHON_FLAGS", "read_stdin_utf8", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

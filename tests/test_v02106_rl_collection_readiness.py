@@ -27,6 +27,7 @@ training." Four collection-side behaviours are pinned here:
 from __future__ import annotations
 
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -205,6 +206,12 @@ class _RecordingServer:
                 try:
                     conn.settimeout(2.0)
                     data = conn.recv(65536)
+                    # The whole request: a close with unread bytes is a RESET,
+                    # and Windows then drops the answer.
+                    head, _, body = data.partition(b"\r\n\r\n")
+                    want = re.search(rb"(?i)content-length: *(\d+)", head)
+                    while want and len(body) < int(want[1]) and (more := conn.recv(65536)):
+                        data, body = data + more, body + more
                     with self._lock:
                         self.requests.append(data)
                     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")

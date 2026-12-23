@@ -281,6 +281,9 @@ _hub_stale_env_fallback_token() {
 # (no hub) still fails at once: only the connect phase can refuse.
 _VCT_HUB_PROBE_READ_TIMEOUT_S=30
 _VCT_HUB_PROBE_CONNECT_TIMEOUT_S=2
+# Windows tries a closed port again for about 2 s before it says "refused": cut
+# off earlier, a hub that is not running read as one that is busy.
+case "${OSTYPE:-}" in msys*|cygwin*) _VCT_HUB_PROBE_CONNECT_TIMEOUT_S=6 ;; esac
 
 # Wait before the ONE probe retry after a 503 keychain_unavailable: the hub's
 # own Retry-After when the header is numeric, clamped to [0, cap]; the hub
@@ -782,7 +785,8 @@ _resolve_vco_python() {
         cur=$(dirname "$cur")
     done
     # 5. PATH fallback.
-    if command -v python3 >/dev/null 2>&1; then
+    # Run it: on Windows `python3` is usually the Microsoft Store placeholder.
+    if python3 -c 'pass' >/dev/null 2>&1; then
         printf 'python3'; return 0
     fi
     printf ''

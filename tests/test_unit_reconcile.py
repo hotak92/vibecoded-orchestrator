@@ -74,6 +74,11 @@ from vco_lib.unit_reconcile import (  # noqa: E402
 )
 
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="systemd user units: off Linux the pass does nothing, and unit files hold POSIX paths")
+
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------

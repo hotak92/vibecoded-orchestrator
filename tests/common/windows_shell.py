@@ -16,6 +16,7 @@ that starts a bare ``bash`` still fails its test there, as it fails its user.
 * ``<venv>/bin/python``, written or linked, is also ``<venv>/Scripts/python.exe``.
 * A program the test put first on ``PATH`` is first in Git Bash too, whose
   starter puts its own ``curl``, ``git``, ``python`` ... in front.
+* The temp folder has its long name (``C:\\Users\\RUNNER~1`` on a CI machine).
 * Text is UTF-8 with ``\\n``: read from a child, sent to it, written as a fixture.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -118,13 +120,16 @@ def windows_argv(args: Any) -> Any:
 
 def windows_env(env: Mapping[str, str]) -> "dict[str, str]":
     """``env`` plus the variables every Windows process has. A sandboxed
-    ``HOME`` is the sandboxed ``USERPROFILE`` too."""
+    ``HOME`` is the sandboxed ``USERPROFILE`` too, also where the test copied
+    the real one along with the rest of ``os.environ``."""
     have = {k.upper() for k in env}
     out = dict(env)
     for name in _WINDOWS_ENV:
         if name.upper() not in have and name in os.environ:
             out[name] = os.environ[name]
-    if "HOME" in have and "USERPROFILE" not in have:
+    inherited = env.get("USERPROFILE") == os.environ.get("USERPROFILE") \
+        and env.get("HOME") != os.environ.get("HOME")
+    if "HOME" in have and ("USERPROFILE" not in have or inherited):
         out["USERPROFILE"] = out["HOME"]
     return out
 
@@ -132,9 +137,12 @@ def windows_env(env: Mapping[str, str]) -> "dict[str, str]":
 def _with_vco_python(argv: Any, env: Mapping[str, str]) -> "dict[str, str]":
     """``env`` for a ``.ps1`` hook: this interpreter is the VCO venv unless the
     test says otherwise. On Windows a hook starts every background program
-    through that Python and refuses loudly without one."""
+    through that Python and refuses loudly without one. Conftest names this
+    checkout as the install root; on a CI machine it has no ``.venv``."""
     have = {k.upper() for k in env}
-    if have & {"VCT_VENV", "VCT_INSTALL_ROOT", "VCO_FIND_PYTHON_PATH_ONLY"} \
+    root = env.get("VCT_INSTALL_ROOT")
+    other_root = root and os.path.normcase(os.path.abspath(root)) != os.path.dirname(_TESTS.rstrip(os.sep))
+    if have & {"VCT_VENV", "VCO_FIND_PYTHON_PATH_ONLY"} or other_root \
             or not any(str(a).endswith(".ps1") for a in argv):
         return dict(env)
     return {**env, "VCT_VENV": sys.executable}
@@ -148,6 +156,20 @@ def native_path(text: str) -> str:
     from vco_lib.paths import msys_drive_path_to_windows  # noqa: PLC0415
 
     return msys_drive_path_to_windows(text) or text.replace("/", "\\")
+
+
+def git_bash_path(path: "str | os.PathLike[str]") -> str:
+    """``path`` as a shell script writes an absolute path: ``/c/Users/u`` on
+    Windows, unchanged elsewhere. For text a test puts INTO a script."""
+    text = os.fspath(path)
+    if not WINDOWS or text[1:2] != ":":
+        return text
+    return f"/{text[0].lower()}{text[2:]}".replace("\\", "/")
+
+
+def startable(script: Path) -> Path:
+    """What a program other than a shell starts for the ``#!`` file ``script``."""
+    return add_windows_twin(script) if WINDOWS else script
 
 
 def _keep_path_order(env: Mapping[str, str], inherited: "frozenset[str]") -> "dict[str, str]":
@@ -166,6 +188,7 @@ def install() -> None:
         return
     real_init, real_which, real_write, real_symlink, real_read = (
         subprocess.Popen.__init__, shutil.which, Path.write_text, os.symlink, Path.read_text)
+    tempfile.tempdir = os.environ["TEMP"] = os.environ["TMP"] = os.path.realpath(tempfile.gettempdir())
     inherited = frozenset(d.lower() for d in os.environ.get("PATH", "").split(os.pathsep))
 
     @functools.wraps(real_init)
@@ -279,7 +302,13 @@ def _write_relay(exe: Path, *command: str) -> Path:
         # stars of its arguments ({{.State.Pid}} arrived as .State.Pid).
         archive.writestr("__main__.py", "import os, subprocess, sys\n"
                          "os.environ['MSYS'] = (os.environ.get('MSYS', '') + ' noglob').strip()\n"
-                         f"sys.exit(subprocess.call([*{command!r}, *sys.argv[1:]]))\n")
+                         f"command = {command!r}\n"
+                         # The one program a fake interpreter does not stand in
+                         # for: it starts a hook's background programs, and the
+                         # fake must see THOSE.
+                         "if sys.argv[1:2] == ['-I'] and 'windowless_spawn.py' in sys.argv[2]:\n"
+                         f"    command = ({sys.executable!r},)\n"
+                         "sys.exit(subprocess.call([*command, *sys.argv[1:]]))\n")
     exe.write_bytes(_console_launcher() + f'#!"{sys.executable}"\n'.encode("utf-8")
                     + packed.getvalue())
     return exe

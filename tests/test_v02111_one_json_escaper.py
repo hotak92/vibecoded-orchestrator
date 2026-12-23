@@ -198,7 +198,7 @@ def test_post_git_commit_review_row_round_trips_a_nasty_subject(tmp_path, siblin
     # One commit, one row: a raw newline in the message split it in two.
     assert len(lines) == 1, lines
     row = json.loads(lines[0])
-    assert row["message"] == NASTY, row
+    assert row["message"].replace("\r\n", "\n") == NASTY, row
     # Same keys, same order as before the shared builder.
     assert list(row) == ["timestamp", "commit", "message", "pid", "broken_install"], row
     assert row["pid"] is None and "kg_reviewer_backend.py is missing" in row["broken_install"]

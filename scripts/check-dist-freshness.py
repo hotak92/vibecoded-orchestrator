@@ -95,7 +95,6 @@ def compute_live_hash(repo_root: Path) -> str | None:
             ["git", "ls-tree", "HEAD", *LAUNCHER_SUBTREE_PATHS],
             cwd=repo_root,
             capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
             timeout=30,
         )
         if ls_tree.returncode != 0:
@@ -103,14 +102,13 @@ def compute_live_hash(repo_root: Path) -> str | None:
         hashed = subprocess.run(
             ["git", "hash-object", "--stdin"],
             cwd=repo_root,
-            input=ls_tree.stdout,
+            input=ls_tree.stdout,  # bytes: text mode writes CR LF on Windows, another hash
             capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
             timeout=30,
         )
         if hashed.returncode != 0:
             return None
-        return hashed.stdout.strip() or None
+        return hashed.stdout.decode("ascii").strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -198,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     stale: list[str] = []
     seen_hashes: dict[str, list[str]] = {}
     for sc in sidecars:
-        rel = sc.relative_to(dist_dir) if sc.is_relative_to(dist_dir) else sc
+        rel = (sc.relative_to(dist_dir) if sc.is_relative_to(dist_dir) else sc).as_posix()
         try:
             meta = json.loads(sc.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:

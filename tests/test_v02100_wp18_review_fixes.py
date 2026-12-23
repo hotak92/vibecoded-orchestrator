@@ -348,6 +348,23 @@ class TestOrphanedBundleRows:
         assert cid not in _cids(project)
         assert cid not in (res.get("materialize_deferrals") or {}).get("emitted", [])
 
+    def test_a_windows_label_is_the_same_file(self, tmp_path):
+        """The bundle engine hands ``.claude\\agents\\x.md`` over on Windows,
+        the renderer ``.claude/agents/x.md``: a disabled agent kept its row,
+        and the sweep took a shipped file for a removed one."""
+        bad = _render("{{NOT_A_KEY}}", tmp_path)
+        sink = materialize.FindingsSink(surface="bundle")
+        for name in ("x", "kept"):
+            sink.record(f".claude/agents/{name}.md", bad)
+        sink.settle(tmp_path, shipped=())
+        later = materialize.FindingsSink(surface="bundle")
+        later.record(".claude/agents/x.md", bad)
+        later.retire(".claude\\agents\\x.md")
+        later.settle(tmp_path, shipped={".claude\\agents\\x.md", ".claude\\agents\\kept.md"})
+        rows = _cids(tmp_path)
+        assert materialize.unrendered_condition_id(".claude/agents/x.md") not in rows
+        assert materialize.unrendered_condition_id(".claude/agents/kept.md") in rows
+
     def test_the_sweep_leaves_other_surfaces_rows_alone(self, tmp_path):
         """The root ledger is shared by the bundle, the root table and the
         boot units: the bundle's sweep resolves ONLY bundle rows."""

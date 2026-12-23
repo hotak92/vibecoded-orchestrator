@@ -444,6 +444,10 @@ class GpuPortMoveTests(_Base):
         (self.models / "blobs").mkdir(parents=True)
         (self.models / "blobs" / "sha256-x").write_text("m", encoding="utf-8")
         self.host_calls: list[int] = []
+        # These containers have /dev/kfd; the machine running the test may not.
+        patch = mock.patch("vco_lib.compose_provider.amd_gpu_backend", lambda *a: "rocm")
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def world(self, devices, *, overlays=OVERLAYS, version=None) -> ServiceWorld:
         w = ServiceWorld(self.tmp, "local_models", mount={"kind": "bind", "source": str(self.models)})

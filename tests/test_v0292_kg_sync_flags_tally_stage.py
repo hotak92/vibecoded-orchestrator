@@ -933,7 +933,7 @@ def _write_forwarding_shim(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "#!/usr/bin/env bash\n"
-        f"exec {sys.executable} \"$@\"\n",
+        f"exec '{Path(sys.executable).as_posix()}' \"$@\"\n",
         encoding="utf-8",
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

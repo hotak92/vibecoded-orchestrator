@@ -564,7 +564,8 @@ def test_venv_directory_symlinked_out_of_the_clone_never_costs_an_entry(tmp_path
         def on_disk() -> list[str]:
             return list(json.loads(target.read_text(encoding="utf-8"))["mcpServers"])
 
-        if install_root == root:
+        # Windows compares the text of a path only: the link is not seen there.
+        if install_root == root and os.name != "nt":
             assert not _install_mcp._mcp_entry_path_inside_install_root(
                 servers["mermaid"], install_root
             )

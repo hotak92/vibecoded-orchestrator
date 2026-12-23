@@ -450,7 +450,8 @@ _ROCM_DEVICES = [{"PathOnHost": "/dev/kfd", "PathInContainer": "/dev/kfd"},
                  {"PathOnHost": "/dev/dri", "PathInContainer": "/dev/dri"}]
 
 
-def test_a_rocm_container_is_handed_over_under_the_rocm_overlay_and_image(tmp_path):
+def test_a_rocm_container_is_handed_over_under_the_rocm_overlay_and_image(tmp_path, monkeypatch):
+    monkeypatch.setattr("vco_lib.compose_provider.amd_gpu_backend", lambda *a: "rocm")
     world, run = _gpu_own_world(tmp_path, _ROCM_DEVICES,
                                 "docker-compose.yml,docker-compose.rocm.yml")
     result, files = _hand_over_ollama(world, run)
