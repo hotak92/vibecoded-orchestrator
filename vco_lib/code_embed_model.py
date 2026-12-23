@@ -612,7 +612,14 @@ def record_from_live(
     """Read what an existing code graph holds off one stored object per
     collection. The pick wins when its slot is populated at its dim;
     otherwise the first unambiguous populated slot. None when nothing is
-    stored, nothing is unambiguous, or Weaviate is unreachable."""
+    stored, nothing is unambiguous, or Weaviate is unreachable.
+
+    v0.2.113: the fill marker below is unreadable whenever launcher.db is, and
+    20 filled rows of one collection prove nothing about the rest. So where
+    another slot could still serve, the pick has to hold every collection, and
+    each of them to its end; otherwise it is taken to be filling."""
+    from vco_lib.embed_slot_fill import slot_filled_to_the_end
+
     prefix = canonical_prefix(codegraph_prefix)
     pick_slot, pick_dim = code_model_slot(pick)
     # Review F4: a fill toward the pick is in progress → its slot is partial
@@ -621,16 +628,22 @@ def record_from_live(
     fill = fill_from_binding(read_binding_row(prefix)) or {}
     pick_filling = bool(fill.get("target")) and same_code_model(str(fill["target"]), pick)
     try:
-        for name in _collections(prefix):
-            populated = _sample_vectors(name, weaviate_url)
-            if not populated:
-                continue
+        sampled = [(name, slots) for name in _collections(prefix)
+                   if (slots := _sample_vectors(name, weaviate_url))]
+        if any(slots.get(pick_slot) == pick_dim for _name, slots in sampled):
+            pick_filling = pick_filling or not all(
+                slots.get(pick_slot) == pick_dim and (
+                    len(slots) == 1
+                    or slot_filled_to_the_end(name, weaviate_url, pick_slot, _LIVE_SAMPLE))
+                for name, slots in sampled)
+        for _name, populated in sampled:
             if not pick_filling and populated.get(pick_slot) == pick_dim:
                 return CodeModelRecord(pick, pick_dim, pick_slot)
             for slot, model in _SLOT_MODEL.items():
                 if slot in populated and not (pick_filling and slot == pick_slot):
                     return CodeModelRecord(model, populated[slot], slot)
-            if "openai_code_embed" in populated:
+            if "openai_code_embed" in populated and not (
+                    pick_filling and pick_slot == "openai_code_embed"):
                 dim = populated["openai_code_embed"]
                 model = "text-embedding-3-large" if dim == 3072 else "text-embedding-3-small"
                 return CodeModelRecord(model, dim, "openai_code_embed")

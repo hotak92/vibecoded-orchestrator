@@ -48,8 +48,8 @@ def declared_slots(name: str, weaviate_url: Optional[str]) -> Optional[set]:
 
 #: Where :func:`slot_filled_to_the_end` starts reading: ids are spread evenly,
 #: so the last sixteenth of a class starts at ``f``. A small class may have no
-#: object there; the next cursor is then earlier.
-_TAIL_CURSORS = tuple(f"{c}0000000-0000-0000-0000-000000000000" for c in "fc8")
+#: object there; the next cursor is then earlier, the last one the start.
+_TAIL_CURSORS = tuple(f"{c}0000000-0000-0000-0000-000000000000" for c in "fc80")
 
 
 def slot_filled_to_the_end(name: str, weaviate_url: Optional[str], slot: str,
