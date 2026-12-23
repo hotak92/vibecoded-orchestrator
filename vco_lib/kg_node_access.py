@@ -207,6 +207,16 @@ def filter_objects(
     return out
 
 
+def access_ask(collection: Any) -> "list[str]":
+    """What a read of another project's *collection* must add to its
+    ``return_properties`` for :func:`filter_objects` to judge the rows:
+    ``[ACCESS_PROPERTY]``, or ``[]`` when the class has no such property (naming
+    it would be an error). Raises when the schema cannot be read: the caller
+    then shows nothing rather than rows it cannot judge."""
+    declared = {p.name for p in collection.config.get().properties}
+    return [ACCESS_PROPERTY] if ACCESS_PROPERTY in declared else []
+
+
 def requester_from_config(cfg: Any) -> str:
     """This project's launcher id from a resolved ``ProjectConfig`` (or None).
 

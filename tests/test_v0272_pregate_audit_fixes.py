@@ -16,7 +16,7 @@ retrieval code:
     F4  — GUI post-rerank floor override was inert in auto mode
           (make_code_tier_fn(min_gate=...) derives the tier `min` at call time).
     F5  — peer-project hits assembled the WRONG project's chunks
-          (_self_project_chunk_fetcher gates the fetcher to self rows).
+          (_row_project_fetcher binds the fetcher to the row's project).
     F6  — callers/type_users/composed_by returned one row per chunk
           (_dedup_objects_by_full_name).
     F7  — chunked functions lost call_names/call edges
@@ -274,31 +274,17 @@ def test_tier_env_override_names_kept():
 
 
 # ---------------------------------------------------------------------------
-# F5 — peer rows must not assemble self-project chunks.
+# F5 — a row's chunks and siblings are fetched from the row's own project.
 # ---------------------------------------------------------------------------
 
 
-def test_f5_peer_row_gets_no_chunk_fetcher():
-    fetcher = object()
-    assert srv._self_project_chunk_fetcher(
-        {"_src": "PeerProj"}, "SelfProj", fetcher) is None
-
-
-def test_f5_self_and_bare_rows_keep_the_fetcher():
-    fetcher = object()
-    assert srv._self_project_chunk_fetcher({"_src": "SelfProj"}, "SelfProj", fetcher) is fetcher
-    assert srv._self_project_chunk_fetcher({"_src": ""}, "SelfProj", fetcher) is fetcher
-    assert srv._self_project_chunk_fetcher({}, "SelfProj", fetcher) is fetcher
-    # No effective project (cross-tenant search) → no gating.
-    assert srv._self_project_chunk_fetcher({"_src": "X"}, None, fetcher) is fetcher
-
-
-def test_f5_both_surfaces_use_the_shared_gate():
-    for src_path in (_SERVER_PATH, _CLI_PATH):
-        src = src_path.read_text(encoding="utf-8")
-        assert "_self_project_chunk_fetcher(" in src, (
-            f"{src_path.name} must gate the chunk fetcher via the shared helper"
-        )
+@pytest.mark.parametrize("row, project", [
+    ({"_src": "PeerProj"}, "PeerProj"), ({"_src": "SelfProj"}, "SelfProj"),
+    ({"_src": ""}, "SelfProj"), ({}, "SelfProj"),
+])
+def test_f5_the_fetcher_is_bound_to_the_rows_project(row, project):
+    fetch = srv._row_project_fetcher(row, "SelfProj", lambda name, *, project: (name, project))
+    assert fetch("m.f") == ("m.f", project)
 
 
 # ---------------------------------------------------------------------------

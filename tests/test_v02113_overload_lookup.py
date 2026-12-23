@@ -260,9 +260,8 @@ def test_the_answer_says_which_project_the_follow_up_reads_use():
     assert cga.own_project_missing("A", peers[:1], first_only="Callers") == ""
 
 
-@pytest.mark.parametrize("command, says", [
-    ("search", "Siblings"), ("structure", "This command reads")])
-def test_the_cli_says_it_too(cli, monkeypatch, capsys, command, says):
+@pytest.mark.parametrize("command", ["search", "structure"])
+def test_the_cli_says_it_too(cli, monkeypatch, capsys, command):
     mod = importlib.import_module("query_code_graph")
     for key in ("CODE_GRAPH_PROJECT", "PROJECT_NAME"):
         monkeypatch.delenv(key, raising=False)
@@ -271,23 +270,159 @@ def test_the_cli_says_it_too(cli, monkeypatch, capsys, command, says):
                         lambda *_a, **_k: "")
     assert mod._readable_scope(None, command) == ("A", ["B"])
     err = capsys.readouterr().err
-    assert says in err and "the first one only ('A')" in err
+    assert "NOT searched" in err
+    # A search reads every granted project, neighbours included.
+    assert ("This command reads the first one only ('A')" in err) == (command == "structure")
 
 
-def test_mcp_search_says_it_too(client, monkeypatch):
-    import asyncio
+# ─── neighbours of a result come from its own project ─────────────────────
 
+
+class _Declared(_Coll):
+    """A class that says which properties it has, as Weaviate does."""
+
+    def __init__(self, name, rows, props):
+        super().__init__(name, rows)
+        self.config = SimpleNamespace(get=lambda **_k: SimpleNamespace(
+            properties=[SimpleNamespace(name=p) for p in props]))
+
+    def near_vector(self, limit=10, filters=None, **_kw):
+        hits = [r for r in self.rows if r.properties.get("_hit")]
+        return SimpleNamespace(objects=[SimpleNamespace(
+            uuid=r.uuid, properties=r.properties, references=None, vector={},
+            metadata=SimpleNamespace(distance=0.1, score=None)) for r in hits[:limit]])
+
+
+class _TwoProjects:
+    """Mine and Peer hold a file of the same path, and same-named functions."""
+
+    def __init__(self, access=True):
+        self.collections, self.classes = self, {}
+        for who, hit in (("Mine", False), ("Peer", True)):
+            def fn(name, *, who=who, **kw):
+                row = _row(name, "src/main.py", **kw)
+                row.uuid = f"{who}:{row.uuid}"
+                row.properties.update(project=who, function_body=f"body {who} {name}")
+                return row
+
+            helper = fn(f"main.{who.lower()}_helper", line=2)
+            secret = fn("main.secret", line=3, cross_project_access=[])
+            rows = [fn("main.run", line=1, refs={"calls": [helper, secret]}, _hit=hit,
+                       total_chunks=3),
+                    *[fn("main.run", chunk=n, total_chunks=3) for n in (1, 2)],
+                    helper, secret]
+            for r in rows[1:3]:
+                r.properties["function_body"] = f"tail {who}"
+            self.classes[f"{who}_CodeFunction"] = rows
+            self.classes[f"{who}_CodeInteraction"] = [SimpleNamespace(
+                uuid=f"{who}-ix", references=None, properties={
+                    "interaction_type": "http_call", "endpoint": f"/{who}",
+                    "_src": rows[0].uuid, "project": who})]
+        self.props = ["full_name"] + (["cross_project_access"] if access else [])
+
+    def get(self, name):
+        return _Declared(name, self.classes.get(name, []), self.props)
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def two(monkeypatch, client):
     async def _embed(_q):
         return [0.0] * 4
 
+    graph = _TwoProjects()
+    monkeypatch.setattr(srv, "get_weaviate_client", lambda: graph)
     monkeypatch.setattr(srv, "get_code_query_embedding", _embed)
     monkeypatch.setattr(srv, "_active_code_query_slot", lambda: "codesage_embed")
     monkeypatch.setattr(srv, "_get_embedding_service", lambda: None)
     monkeypatch.setattr(srv, "_emit_code_retrieval_telemetry", lambda **_k: None)
-    monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", "")
-    monkeypatch.setenv(cga.ACCESS_LIST_ENV, "A,B")
+    monkeypatch.setenv(cga.ACCESS_LIST_ENV, "Peer")
+    return graph
+
+
+def _search(**kw):
+    import asyncio
+
     search = getattr(srv.search_code_graph, "fn", srv.search_code_graph)
-    answer = json.loads(asyncio.run(search("run it")))
-    assert "the first one only ('A')" in answer["own_project_missing"]
-    # A structure query reads each granted project in full.
-    assert "first one" not in _ask("callers", "svc.Svc.valueOf")["own_project_missing"]
+    return json.loads(asyncio.run(search("run it", scope="code", **kw)))["results"]
+
+
+def test_mcp_neighbours_of_a_peers_result_are_the_peers(two):
+    text = json.dumps(_search(expand_hops=1))
+    assert "body Peer main.run" in text and "tail Peer" in text
+    assert "main.peer_helper" in text and "/Peer" in text
+    assert "mine_helper" not in text and "tail Mine" not in text and "/Mine" not in text
+    # What the peer keeps to itself is no neighbour either.
+    assert "main.secret" not in text
+
+
+def test_mcp_siblings_of_a_peers_result_are_the_peers(two, monkeypatch):
+    rank = srv._format_code_result_by_rank
+    monkeypatch.setattr(srv, "_format_code_result_by_rank",
+                        lambda *a, **k: rank(*a, **{**k, "detail": "auto"}))
+    names = [s["full_name"] for s in _search(detail="titles")[0]["siblings"]]
+    assert "main.peer_helper" in names
+    assert "main.mine_helper" not in names and "main.secret" not in names
+
+
+def test_a_class_that_cannot_say_its_properties_gives_no_neighbours(two, monkeypatch):
+    def broken(**_k):
+        raise RuntimeError("schema unreadable")
+
+    get = two.get
+
+    def get_broken(name):
+        coll = get(name)
+        coll.config = SimpleNamespace(get=broken)
+        return coll
+
+    monkeypatch.setattr(two, "get", get_broken)
+    text = json.dumps(_search(expand_hops=1))
+    assert "body Peer main.run" in text and "helper" not in text
+
+
+def test_neighbours_need_no_access_property(two):
+    two.props = ["full_name"]
+    assert "main.peer_helper" in json.dumps(_search(expand_hops=1))
+
+
+@pytest.mark.parametrize("detail", ["auto", "titles"])
+def test_cli_neighbours_of_a_peers_result_are_the_peers(two, cli, monkeypatch, capsys, detail):
+    mod = importlib.import_module("query_code_graph")
+    for name, value in (("generate_code_embedding", lambda _t: [0.0] * 4),
+                        ("_active_code_vector_slot", lambda: "codesage_embed"),
+                        ("_get_or_create_embedding_service", lambda: None)):
+        monkeypatch.setattr(mod, name, value)
+    if detail == "titles":
+        rank = mod._format_code_result_by_rank
+        monkeypatch.setattr(mod, "_format_code_result_by_rank",
+                            lambda *a, **k: rank(*a, **{**k, "detail": "auto"}))
+    cli.client, cli.peers = two, ["Peer"]
+    seen = []
+    monkeypatch.setattr(cli, "_print_code_result", lambda r, **_k: seen.append(r))
+    cli.search_by_concept("run it", "CodeFunction", 5, detail)
+    text = json.dumps(seen)
+    assert ("tail Peer" if detail == "auto" else "main.peer_helper") in text
+    assert "Mine" not in text and "mine_helper" not in text and "main.secret" not in text
+
+
+# ─── the hook's cap is said ───────────────────────────────────────────────
+
+
+def test_the_hook_says_how_many_overloads_it_leaves_out(cli, client):
+    client.classes["CodeFunction"] = [
+        _row("svc.Svc.of" + (f"#{n}" if n > 1 else ""), line=n) for n in range(1, 9)]
+    rows = cli.hook_callers(["Svc.of"], source_file=f"{APP}/src/svc.ts")["Svc.of"].splitlines()
+    assert len(rows) == 5
+    assert "| +3 more of this name | src=" in rows[-1]
+    assert not any("more of this name" in r for r in rows[:-1])
+
+
+def test_a_capped_class_block_says_it_too(cli, client, capsys):
+    client.classes["CodeClass"] = [
+        _row("m.P" + (f"#{n}" if n > 1 else ""), "m.cs", methods=["a"]) for n in range(1, 8)]
+    cli.query_structure("methods", "m.P", hook_format=True)
+    rows = capsys.readouterr().out.splitlines()
+    assert len(rows) == 5 and "+2 more of this name" in rows[-1]
