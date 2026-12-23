@@ -104,6 +104,7 @@ modularity — so the deferral emitter (``vco_lib.deferral_emit``) and
 from __future__ import annotations
 
 import atexit
+import collections
 import contextlib
 import errno
 import functools
@@ -715,8 +716,8 @@ def rotate_tail_lines(
         if not path.is_file() or path.stat().st_size <= max_bytes:
             return False
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-        tail = "".join(lines[-keep_lines:] if len(lines) > keep_lines else lines)
+            # Only the kept lines are ever in memory: the log may be large.
+            tail = "".join(collections.deque(fh, maxlen=keep_lines))
         if in_place:
             with path.open("r+", encoding="utf-8", errors="replace") as fh:
                 fh.seek(0)

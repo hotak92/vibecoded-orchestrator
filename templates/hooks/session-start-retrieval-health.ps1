@@ -289,6 +289,7 @@ if (-not (Get-Command Get-VcoRequiredHookLibs -ErrorAction SilentlyContinue)) {
 $kgFailCode = @'
 import json
 import os
+import time
 
 jsonl = os.environ.get("KG_FAIL_JSONL", "")
 root = os.environ.get("KG_FAIL_ROOT", "")
@@ -305,8 +306,17 @@ try:
         seen = int((fh.read() or "0").strip() or 0)
 except (OSError, ValueError):
     seen = 0
+seen_until = ""
 if seen < 0 or seen > size:
-    seen = 0            # log rotated / truncated → re-read from the start
+    # The log sweep trimmed the file (vco_lib/log_sweep.py): read it all and
+    # tell the rows already announced by their time. The marker was written at
+    # the last read.
+    seen = 0
+    try:
+        seen_until = time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(marker)))
+    except OSError:
+        pass
 if size == seen:
     raise SystemExit(0)
 
@@ -328,6 +338,8 @@ try:
                 continue
             # Only THIS project's rows: the stream is machine-wide.
             if root and row.get("project_root") and row["project_root"] != root:
+                continue
+            if seen_until and str(row.get("ts", "")) < seen_until:
                 continue
             rows.append(row)
 except OSError:

@@ -5274,7 +5274,7 @@ PROBES: dict = {
     # three file reads, but one of them goes through
     # :func:`last_successful_install`, which scans the WHOLE append-only
     # `install.jsonl` — 34 ms on the 4.4 MB log of a two-year-old install
-    # root, and the file has no rotation, so that number only grows. Boot
+    # root (vco_lib.log_sweep trims the file past 8 MB). Boot
     # latency is user-visible; the question is about a COMPLETED install, and
     # its readers are install.py's end-of-run report and `vco doctor`.
     # Promoting it to `boot` is a real option and a scope decision, not a

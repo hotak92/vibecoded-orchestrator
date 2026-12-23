@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
+- **VCO now cleans up its own logs.** Every knowledge-graph sync, code-graph run and background retry left one file in
+  `~/.vct/logs` and nothing ever removed one: one machine had 20 653. Files older than 14 days are now deleted in the
+  background after a session starts, only those VCO wrote itself and never one still in use. The same run shortens the
+  ledgers that only grew (among them `query_enrichment.jsonl`, `model-gateway.log` and `install.jsonl`), and removes
+  leftover temporary files and the wait-guard state of finished chats. `VCO_LOG_TTL_HOURS` sets the age; `0` keeps the
+  logs.
+
 ### Removed
 
 - **The usage card no longer shows the "Who answered" list.** Home and Preferences → Subscription usage show only the
