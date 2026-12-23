@@ -402,7 +402,8 @@ def _forced_walk(tmp_path: Path, repo: Path, orchestrator_root: Path, *argv: str
         # root, NOT the walked project. PYTHONPATH (child_env) still resolves
         # vco_lib from this checkout.
         env=child_env(VCT_ORCHESTRATOR_ROOT=str(orchestrator_root),
-                      VCT_JOERN_AVAILABLE="0"),
+                      # The real entry point hardens stdout before main().
+                      VCT_JOERN_AVAILABLE="0", PYTHONIOENCODING="utf-8"),
     )
 
 

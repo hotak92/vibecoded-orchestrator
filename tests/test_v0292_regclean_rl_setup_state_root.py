@@ -91,11 +91,6 @@ def _child_env(fake_home: Path, state: "Path | None") -> dict:
     return env
 
 
-#: Without VCT_STATE_DIR PowerShell takes the profile folder from Windows itself,
-#: so a sandboxed USERPROFILE has no effect: that case runs on the other systems.
-PS_CASES = [True] if sys.platform == "win32" else [False, True]
-
-
 def _run_sh(project: Path, fake_home: Path, state: "Path | None") -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(_SH)],
@@ -231,7 +226,7 @@ def test_bash_matches_the_python_ssot(tmp_path, use_state_env):
 
 
 @needs_ps
-@pytest.mark.parametrize("use_state_env", PS_CASES)
+@pytest.mark.parametrize("use_state_env", [False, True])
 def test_powershell_matches_the_python_ssot(tmp_path, use_state_env):
     project, fake_home, state = _sandbox(tmp_path, f"psssot{int(use_state_env)}")
     chosen = state if use_state_env else None
@@ -247,7 +242,7 @@ def test_powershell_matches_the_python_ssot(tmp_path, use_state_env):
 
 
 @needs_ps
-@pytest.mark.parametrize("use_state_env", PS_CASES)
+@pytest.mark.parametrize("use_state_env", [False, True])
 def test_the_two_shell_flavours_agree(tmp_path, use_state_env):
     """Lockstep, stated directly rather than by transitivity.
 

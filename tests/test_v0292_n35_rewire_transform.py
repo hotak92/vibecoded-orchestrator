@@ -504,7 +504,8 @@ class TestDeliveryThroughTheBundleEngine:
         _fake_orch(orch)
         project_init.install_project_bundle(
             orch, orchestrator_root=orch, update_mode=False)
-        assert f'_VCO_BAKED_ORCHESTRATOR_ROOT = "{orch}"' in _installed(
+        baked = str(orch).replace("\\", "\\\\")  # a Python string literal
+        assert f'_VCO_BAKED_ORCHESTRATOR_ROOT = "{baked}"' in _installed(
             orch, "get_node_info.py").read_text(encoding="utf-8")
 
 

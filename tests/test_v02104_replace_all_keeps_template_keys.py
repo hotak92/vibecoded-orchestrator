@@ -35,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import bundle_settings_io, parked_hooks  # noqa: E402
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
 
 #: On Windows a bundle run asks the CLI its version (the hooks' exec form needs
 #: 2.1.139 or newer).
@@ -72,7 +73,7 @@ def _write(path: Path, data: bytes) -> None:
 
 
 def _commands(hooks: dict) -> list[str]:
-    return [item.get("command", "") for groups in hooks.values() for g in groups
+    return [hook_command_text(item) for groups in hooks.values() for g in groups
             for item in g.get("hooks", [])]
 
 
@@ -139,7 +140,7 @@ def test_replace_all_equals_what_a_fresh_install_lands(root):
 def test_replace_all_keeps_a_launcher_parked_hook_out(root, monkeypatch):
     tmpl = _template(root)
     group = tmpl["hooks"]["Stop"][0]
-    command = group["hooks"][0]["command"]
+    command = hook_command_text(group["hooks"][0])
     state = parked_hooks.ParkedHooksState(
         readable=True, source="launcher_db",
         hooks=(parked_hooks.ParkedHook(event="Stop", matcher=group.get("matcher", ""),

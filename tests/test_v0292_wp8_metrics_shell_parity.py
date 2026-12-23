@@ -270,13 +270,13 @@ def test_reader_prefers_the_new_home_then_falls_back_to_the_archive(tmp_path):
         tmp_path, "read", rows=True, sentinel=False, archive_dir=True
     )
     # Only the archive has it.
-    assert _read_file_sh(claude, state, "failures.jsonl") == str(
+    assert native_path(_read_file_sh(claude, state, "failures.jsonl")) == str(
         claude / "metrics" / "failures.jsonl"
     )
     # Once the new home has it too, the new home wins.
     (state / "metrics").mkdir(parents=True, exist_ok=True)
     (state / "metrics" / "failures.jsonl").write_text('{"n":1}\n', encoding="utf-8")
-    assert _read_file_sh(claude, state, "failures.jsonl") == str(
+    assert native_path(_read_file_sh(claude, state, "failures.jsonl")) == str(
         state / "metrics" / "failures.jsonl"
     )
     # Neither has this one.
