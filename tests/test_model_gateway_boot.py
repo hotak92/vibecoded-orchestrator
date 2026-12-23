@@ -826,7 +826,8 @@ def test_the_cli_holds_no_second_copy_of_the_registration_logic():
     )
     for forbidden in ("systemctl", "launchctl", "schtasks", "LaunchAgents",
                       ".service", ".plist"):
-        assert forbidden not in code, (
+        # Whole words: `vco_lib.service_probe_http` is a module, no unit file.
+        assert re.search(re.escape(forbidden) + r"(?!\w)", code) is None, (
             f"{forbidden!r} in model_router/__main__.py — boot logic belongs "
             "in vco_lib/boot_service.py"
         )
