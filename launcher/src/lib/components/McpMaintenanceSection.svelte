@@ -1,7 +1,7 @@
 <script lang="ts">
   // PR-37 (v0.2.12 / 2026-05-16): MCP-page maintenance section.
   //
-  // Mounts on /mcp under the Add/list area. Two status badges + two
+  // Mounts on /mcp, in the "All projects" view. Two status badges + two
   // action buttons:
   //
   //   1. Registration status — green/yellow/red badge based on
@@ -16,23 +16,20 @@
   // SchemaMigrationModal and the legacy-collections cleanup.
 
   import { onMount } from 'svelte';
-  import { invoke, safeInvoke } from '$lib/tauri';
+  import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import StaleMcpModal from '$lib/components/StaleMcpModal.svelte';
-  // v0.2.91 WP-I: two cross-links onto this page, because this is where a user
-  // looks when MCP rows seem wrong — the convergence engine's own deferral, and
-  // the durable retirement badge the engine writes onto retired rows.
-  import { selectedProject } from '$lib/stores/projects';
+  // v0.2.91 WP-I: a cross-link to the convergence engine's own deferral,
+  // because this is where a user looks when MCP rows seem wrong. The retired
+  // rows of a project show their badge in that project's list
+  // (McpServerList), not here: this section is about the whole computer.
   import { deferrals } from '$lib/stores/deferrals';
   import { CID_CONVERGENCE_PENDING, findEntry } from '$lib/deferral-ledger';
   // The page's decisions live in a plain .ts so they are unit-testable without
   // jsdom (same split as codegraph-build-banner-logic.ts).
   import {
-    isUserReEnabledAfterRetirement,
     npxState,
     removedDeprecatedNotices,
-    retiredBadgeText,
-    retiredRows,
     showsCannotSpawnTag,
   } from '$lib/components/mcp-maintenance-logic';
 
@@ -62,18 +59,6 @@
     npx_path: string;
     /** One-line remediation for the yellow-badge case (empty when green). */
     remediation: string;
-  }
-  // Mirrors `vct_launcher_core::db::project_mcp_servers::ProjectMcpServer`.
-  // The subset the logic module needs is typed there (`ProjectMcpServerView`);
-  // this is the full row as the Tauri command returns it.
-  interface ProjectMcpServer {
-    project_id: string;
-    mcp_name: string;
-    is_user_added: boolean;
-    source: string;
-    enabled: boolean;
-    command: string | null;
-    config: Record<string, unknown> | null;
   }
   interface RegistrationReport {
     claude_json_path: string;
@@ -108,30 +93,10 @@
   // PR-42: in-flight flag for the "Reload MCPs" button.
   let reloading = $state(false);
 
-  // v0.2.91 WP-I: retired MCP rows for the CURRENTLY SELECTED project. Scoped
-  // and labelled — a retirement lives on one project's row, so showing it
-  // without naming the project would be exactly the ambiguity decision #6's
-  // rider forbids. No project selected ⇒ the card does not render.
-  let retired = $state<ProjectMcpServer[]>([]);
-
   const rootLedger = $derived($deferrals);
   const convergenceEntry = $derived(
     findEntry(rootLedger.view, CID_CONVERGENCE_PENDING),
   );
-
-  async function refreshRetired() {
-    const projectId = $selectedProject?.id;
-    if (!projectId) {
-      retired = [];
-      return;
-    }
-    // Soft read: a project whose rows cannot be listed is not an MCP problem
-    // worth a toast on this page.
-    const rows = await safeInvoke<ProjectMcpServer[]>('list_project_mcp_servers', {
-      projectId,
-    });
-    retired = retiredRows(rows ?? []);
-  }
 
   async function refreshRegistration() {
     regLoading = true;
@@ -234,19 +199,11 @@
     await Promise.all([
       refreshRegistration(),
       refreshStale(),
-      refreshRetired(),
       // The convergence cross-link reads the ORCHESTRATOR-ROOT ledger through
       // the shared store, so this page and the MenuBar badge can never show a
       // different answer for the same file.
       deferrals.refreshRoot(),
     ]);
-  });
-
-  // Re-read retired rows whenever the selected project changes — the card is
-  // per-project and must never keep showing the previous project's rows.
-  $effect(() => {
-    void $selectedProject?.id;
-    void refreshRetired();
   });
 
   // Stale badge: green when zero, yellow when any exist. Stale entries
@@ -380,7 +337,7 @@
        holds the entry — a converged install shows nothing here, which is the
        point of the tiering (a standing "migration pending" FYI is the silt
        this release removes). Scope is named: this is an INSTALL-wide
-       condition, not a fact about the selected project. -->
+       condition, not a fact about one project. -->
   {#if convergenceEntry}
     <article class="mm-card">
       <header class="mm-card-h">
@@ -391,40 +348,6 @@
       <p class="mm-meta">
         Full entry + Dismiss: Preferences → Updates → Pending actions.
       </p>
-    </article>
-  {/if}
-
-  <!-- v0.2.91 WP-E/WP-I: retired MCP rows for the SELECTED project. A
-       retirement is `enabled = 0` plus a durable badge — never a deletion — so
-       a user who deliberately re-enables one keeps it. The card exists so a
-       disabled row is explainable instead of mysterious. -->
-  {#if $selectedProject && retired.length > 0}
-    <article class="mm-card">
-      <header class="mm-card-h">
-        <span class="mm-badge mm-badge-gray">{retired.length} retired</span>
-        <strong>Retired MCPs — project “{$selectedProject.name}”</strong>
-      </header>
-      <p class="mm-meta">
-        These rows were retired by the convergence pass: disabled and badged,
-        never deleted. Re-enabling one from the project's MCP toggles sticks —
-        the pass will not retire it again.
-      </p>
-      <ul class="mm-entry-list">
-        {#each retired as r (r.mcp_name)}
-          <li class="mm-entry">
-            <code class="mm-entry-name">{r.mcp_name}</code>
-            <span class="mm-tag mm-tag-warn">{retiredBadgeText(r)}</span>
-            {#if isUserReEnabledAfterRetirement(r)}
-              <span
-                class="mm-tag mm-tag-ok"
-                title="You re-enabled this after it was retired — the convergence pass leaves it alone."
-              >
-                re-enabled by you
-              </span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
     </article>
   {/if}
 
@@ -506,6 +429,7 @@
   }
   .mm-card-h {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     margin-bottom: 6px;

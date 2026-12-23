@@ -1,15 +1,24 @@
 <script lang="ts">
-  // Custom MCP servers (approved GUI mockup, 2026-12-04): one row per
-  // server with its status, and a slide-in drawer (DetailsDrawer) for the
-  // selected server's details and actions, or for the "Add custom MCP
-  // server" form. Env VALUES are never rendered (they can be credentials);
-  // the drawer lists the variable names only. Rules: `$lib/mcp/mcp-view.ts`.
+  // Custom MCP servers, with the "This project | All projects" switch
+  // (approved GUI mockup, 2026-12-23). "This project" is McpServerList, the
+  // same list the project page shows. "All projects" is the configuration of
+  // this computer (approved GUI mockup, 2026-12-04): one row per server with
+  // its status, and a slide-in drawer (DetailsDrawer) for the selected
+  // server's details and actions, or for the "Add custom MCP server" form. Env
+  // VALUES are never rendered (they can be credentials); the drawer lists the
+  // variable names only. Rules: `$lib/mcp/mcp-view.ts`.
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
   import Term from '$lib/components/Term.svelte';
+  import ScopeSwitch from '$lib/layout/ScopeSwitch.svelte';
+  import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
+  import { chooseScope, resolveScope, scopeSubject, type ScopeChoice } from '$lib/scope';
+  import { projects, selectedProject, getSelectedProjectId } from '$lib/stores/projects';
+  import McpServerList from '$lib/mcp/McpServerList.svelte';
+  import { loadOffInProjects, type OffInProjects } from '$lib/mcp/project-mcp';
   import DetailsDrawer from '$lib/components/DetailsDrawer.svelte';
   // PR-37 (v0.2.12 / 2026-05-16): MCP-page maintenance section.
   // Surfaces re-register + stale-entry rewrite. Backed by
@@ -24,6 +33,15 @@
     type McpFilter,
     type McpServer,
   } from '$lib/mcp/mcp-view';
+
+  // `?view=all` is the link from a project's own MCP list to the computer's.
+  let choice = $state<ScopeChoice | null>(
+    typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('view') === 'all'
+      ? chooseScope('all', getSelectedProjectId())
+      : null,
+  );
+  const scope = $derived(resolveScope(choice, $selectedProject?.id));
 
   let servers = $state<McpServer[]>([]);
   let loading = $state(true);
@@ -48,6 +66,26 @@
   let addError = $state<string | null>(null);
 
   const inTauri = isTauriRuntime();
+
+  // Which projects turned a server off for themselves. Read each time "All
+  // projects" opens: "This project" may just have changed it.
+  let offIn = $state<OffInProjects>({ byServer: {}, unread: [] });
+  let offInRequest = 0;
+  const serverIds = $derived(servers.map((s) => s.id).join('\n'));
+  $effect(() => {
+    if (!inTauri || scope !== 'all' || !serverIds) return;
+    const ids = serverIds.split('\n');
+    const list = $projects.projects;
+    const mine = ++offInRequest;
+    void loadOffInProjects(list, ids).then((next) => {
+      if (mine === offInRequest) offIn = next;
+    });
+  });
+
+  function showScope(next: 'project' | 'all') {
+    closeDrawer();
+    choice = chooseScope(next, $selectedProject?.id);
+  }
 
   async function load() {
     loading = true;
@@ -142,17 +180,54 @@
 <div class="mcp-page">
   <header class="mcp-header">
     <button class="mcp-back" onclick={() => goto('/')}>← Back</button>
-    <h1><Term key="mcp-server">MCP Servers</Term></h1>
-    <button class="mcp-btn-primary" onclick={openAdd} disabled={!inTauri} title={inTauri ? '' : 'Needs the desktop app'}>
-      + Add custom MCP server
-    </button>
+    <ScopeTitle page="MCP servers" subject={scopeSubject(scope, $selectedProject?.name)} />
   </header>
+  <div class="mcp-scope">
+    <ScopeSwitch
+      project={$selectedProject}
+      total={$projects.projects.length}
+      value={scope}
+      onchange={showScope}
+    />
+  </div>
 
   {#if !inTauri}
     <p class="mcp-placeholder">
       Custom MCP servers require the desktop app. Run
       <code>npm run tauri:dev</code> from <code>launcher/</code> to add,
       remove, or toggle servers.
+    </p>
+  {/if}
+
+  {#if scope === 'project' && $selectedProject}
+    <div class="mcp-lead">
+      <p>
+        Which <Term key="mcp-server">MCP servers</Term> Claude can use when it works in
+        {$selectedProject.name}.
+      </p>
+    </div>
+    {#if inTauri}
+      <div class="mcp-project">
+        <McpServerList
+          projectId={$selectedProject.id}
+          projectName={$selectedProject.name}
+          onShowAll={() => showScope('all')}
+        />
+      </div>
+    {/if}
+  {:else}
+  <div class="mcp-lead">
+    <p>
+      <Term key="mcp-server">MCP servers</Term> registered on this computer. Off here means off
+      in every project.
+    </p>
+    <button class="mcp-btn-primary" onclick={openAdd} disabled={!inTauri} title={inTauri ? '' : 'Needs the desktop app'}>
+      + Add custom MCP server
+    </button>
+  </div>
+  {#if offIn.unread.length > 0}
+    <p class="mcp-unread" role="status">
+      Could not read which servers are off in: {offIn.unread.join(', ')}.
     </p>
   {/if}
 
@@ -190,6 +265,9 @@
               <strong>{s.name}</strong>
               <code class="mcp-id">{s.id}</code>
               {#if s.description}<small>{s.description}</small>{/if}
+              {#if s.enabled && offIn.byServer[s.id]}
+                <small class="mcp-off-in">off in {offIn.byServer[s.id].join(', ')}</small>
+              {/if}
             </button>
             <span class="pill" class:ok={s.enabled}>{s.enabled ? 'enabled' : 'disabled'}</span>
             <span class="mcp-tier mcp-tier-{s.min_tier}">{s.min_tier}</span>
@@ -272,6 +350,7 @@
       {/if}
     </DetailsDrawer>
   </div>
+  {/if}
 </div>
 
 <Toast />
@@ -279,7 +358,12 @@
 <style>
   .mcp-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); }
   .mcp-header { display: flex; align-items: center; gap: 12px; padding: 14px 24px 10px; }
-  .mcp-header h1 { font-size: 22px; margin: 0; flex: 1; }
+  .mcp-scope { display: flex; padding: 0 24px 12px; }
+  .mcp-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 0 24px; }
+  .mcp-lead p { margin: 0; font-size: 13px; color: var(--color-mid); overflow-wrap: anywhere; }
+  .mcp-unread { margin: 8px 24px 0; font-size: 12px; color: #ffb066; overflow-wrap: anywhere; }
+  .mcp-project { margin: 12px 24px 24px; }
+  .mcp-back { flex-shrink: 0; white-space: nowrap; }
   .mcp-back, .mcp-btn-primary, .mcp-btn {
     padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 500;
     border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit;
@@ -330,6 +414,7 @@
   }
   .mcp-row-main strong { font-size: 13.5px; }
   .mcp-row-main small { flex-basis: 100%; color: var(--color-mid); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mcp-row-main small.mcp-off-in { white-space: normal; overflow-wrap: anywhere; color: #ffb066; }
   .mcp-id { font-family: ui-monospace, monospace; font-size: 11px; color: #888; }
   .pill { font-size: 10.5px; padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,0.07); color: #c8cfe6; white-space: nowrap; }
   .pill.ok { background: rgba(0,191,166,0.15); color: #0fc; }
