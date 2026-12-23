@@ -49,6 +49,28 @@ pub struct KgCollectionAccess {
     /// "knowledge" | "docs" | "diagrams" | "shared" | "other"
     /// ("other" = an archive binding, or a class no record places).
     pub kind: &'static str,
+    /// The access level stored for each project (a project without a row is
+    /// not listed): what the "Access…" dialog starts from.
+    pub grants: Vec<KgGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KgGrant {
+    pub project_id: String,
+    pub level: String, // "read" | "write" | "none"
+}
+
+/// The level `rows` (one project's `kg_list_access`) give for a collection.
+/// Weaviate capitalises the class of a bound name, so a row may differ from
+/// the class only in case; an exact row decides first. `None` = no row.
+fn access_level_of<'a>(rows: &'a [(String, String)], collection: &str) -> Option<&'a str> {
+    rows.iter()
+        .find(|(name, _)| name == collection)
+        .or_else(|| {
+            rows.iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(collection))
+        })
+        .map(|(_, level)| level.as_str())
 }
 
 /// Who a KG collection belongs to and what it holds.
@@ -164,8 +186,7 @@ fn is_codegraph_class(name: &str) -> bool {
 ///
 /// A collection appears in the result if Weaviate has it AND the project
 /// has an explicit access row OR the collection is the declared shared
-/// cross-project one (`sharedVCT` by convention, matches the
-/// `SHARED_KG_COLLECTION` setting).
+/// cross-project one (`Db::get_orchestrator_root_kg_collection`).
 ///
 /// Filters OUT codegraph entity classes (`<Prefix>_CodeFunction` etc.) —
 /// those live in the dedicated /codegraph dashboard. Mixing them into
@@ -305,6 +326,11 @@ pub async fn kg_list_collections_inner(
         .map(|id| kg_own_collections(db, id, &canonical_root))
         .unwrap_or_default();
     let owners = kg_collection_owners(db, &canonical_root)?;
+    let access_rows = db
+        .list_projects()?
+        .into_iter()
+        .map(|p| Ok((db.kg_list_access(&p.id)?, p.id)))
+        .collect::<Result<Vec<_>, String>>()?;
 
     let mut names = Vec::with_capacity(classes.len());
     for cls in classes {
@@ -329,8 +355,20 @@ pub async fn kg_list_collections_inner(
     // never counted). One home for the policy: weaviate_counts.
     // Without an acting project nothing is counted live, the shared one
     // included.
-    let live_scope = match project_id {
-        Some(_) => kg_live_count_scope(&grants, &canonical_root, &own),
+    let live_scope: std::collections::HashSet<String> = match project_id {
+        Some(_) => {
+            // The records may differ from the class names in case.
+            let scope: std::collections::HashSet<String> =
+                kg_live_count_scope(&grants, &canonical_root, &own)
+                    .iter()
+                    .map(|n| n.to_ascii_lowercase())
+                    .collect();
+            names
+                .iter()
+                .filter(|n| scope.contains(&n.to_ascii_lowercase()))
+                .cloned()
+                .collect()
+        }
         None => std::collections::HashSet::new(),
     };
     let counts =
@@ -339,11 +377,21 @@ pub async fn kg_list_collections_inner(
 
     let mut out = Vec::with_capacity(names.len());
     for (name, count) in names.into_iter().zip(counts.into_iter()) {
+        let grants: Vec<KgGrant> = access_rows
+            .iter()
+            .filter_map(|(rows, id)| {
+                access_level_of(rows, &name).map(|level| KgGrant {
+                    project_id: id.clone(),
+                    level: level.to_string(),
+                })
+            })
+            .collect();
         let access = grants
-            .get(&name)
-            .cloned()
+            .iter()
+            .find(|g| Some(g.project_id.as_str()) == project_id)
+            .map(|g| g.level.clone())
             .unwrap_or_else(|| "none".to_string());
-        let is_shared = !canonical_root.is_empty() && name == canonical_root;
+        let is_shared = !canonical_root.is_empty() && name.eq_ignore_ascii_case(&canonical_root);
         let (owner_project_id, kind) = match owners.get(&name.to_ascii_lowercase()) {
             Some(o) => (o.project_id.clone(), o.kind),
             None => (None, "other"),
@@ -356,6 +404,7 @@ pub async fn kg_list_collections_inner(
             is_shared,
             owner_project_id,
             kind,
+            grants,
         });
     }
     // Alphabetical, shared collections first.
@@ -597,9 +646,9 @@ pub async fn codegraph_list_projects_inner(
     // v0.2.16 (W4 / 0.11): build the set of currently-tracked prefixes
     // when filtering is requested. Includes the canonical_class_prefix
     // for every tracked project — that's the prefix the analyzer writes
-    // to. Anything not in this set is "untracked" and only surfaces when
-    // include_untracked_projects=true. Note: this filter is keyed on
-    // EXACT prefix match. Renamed projects keep their old data under
+    // to. Anything not in this set, and without an owner by
+    // `codegraph_owner_of`, is "untracked" and only surfaces when
+    // include_untracked_projects=true. Renamed projects keep their old data under
     // the old prefix as untracked (matches plan 0.10 edge case — no
     // automatic rename, user re-analyses to migrate).
     let tracked_prefixes: std::collections::HashSet<String> = if include_untracked {
@@ -625,7 +674,11 @@ pub async fn codegraph_list_projects_inner(
         std::collections::HashMap::new();
     for prefix in by_prefix.keys() {
         // v0.2.16 (W4 / 0.11): filter out untracked-project prefixes.
-        if !include_untracked && !tracked_prefixes.contains(prefix) {
+        // A prefix with an owner is tracked whatever its case.
+        if !include_untracked
+            && !tracked_prefixes.contains(prefix)
+            && codegraph_owner_of(&owners, prefix).is_none()
+        {
             continue;
         }
         let access = match (codegraph_owner_of(&owners, prefix), project_id) {
@@ -1020,8 +1073,8 @@ pub struct KgGraph {
 }
 
 fn require_kg_read(db: &Db, project_id: &str, collection: &str) -> Result<(), String> {
-    let level = db.kg_get_access(project_id, collection)?;
-    match level.as_deref() {
+    let rows = db.kg_list_access(project_id)?;
+    match access_level_of(&rows, collection) {
         Some("read") | Some("write") => Ok(()),
         // R9 (v0.2.76): an ABSENT row (`None`) is a DENY BY DESIGN — the read
         // gate is deny-by-default, so a project with no kg_collection_access
@@ -1255,6 +1308,12 @@ pub async fn kg_search(
     Ok(out)
 }
 
+/// A note's access rule as stored: `None` (absent or null) = never
+/// restricted, which is not the same as `[]` = private.
+fn node_access_rule(v: Option<&serde_json::Value>) -> Option<Vec<String>> {
+    v.filter(|v| !v.is_null()).map(|v| str_array(Some(v)))
+}
+
 // ─── Node detail + promote ──────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -1267,6 +1326,8 @@ pub struct KgNodeFull {
     pub content: String,
     pub file_path: Option<String>,
     pub outgoing_links: Vec<KgEdge>,
+    /// As stored: `None` = no rule on this note, `[]` = private.
+    pub cross_project_access: Option<Vec<String>>,
 }
 
 #[command]
@@ -1324,6 +1385,7 @@ pub async fn kg_get_node(
             .and_then(|v| v.as_str())
             .map(str::to_string),
         outgoing_links: vec![], // caller can fetch neighbors via kg_load_graph
+        cross_project_access: node_access_rule(props.get("cross_project_access")),
     })
 }
 
@@ -1332,15 +1394,27 @@ pub struct PromoteReq {
     pub project_id: String,
     pub source_collection: String,
     pub node_id: String,
-    pub shared_collection: Option<String>, // defaults to "sharedVCT"
+    /// Defaults to the orchestrator root's shared collection.
+    pub shared_collection: Option<String>,
+}
+
+/// The collection a note is promoted into: the one asked for, else the
+/// canonical shared one. An error when neither is known.
+fn promote_target(db: &Db, requested: Option<String>) -> Result<String, String> {
+    let target = match requested {
+        Some(name) => name,
+        None => db.get_orchestrator_root_kg_collection()?,
+    };
+    if target.trim().is_empty() {
+        return Err("no shared knowledge graph collection is set on this machine".to_string());
+    }
+    Ok(target)
 }
 
 #[command]
 pub async fn kg_promote_to_shared(req: PromoteReq, db: State<'_, Db>) -> Result<(), String> {
     require_kg_read(&db, &req.project_id, &req.source_collection)?;
-    let shared = req
-        .shared_collection
-        .unwrap_or_else(|| "sharedVCT".to_string());
+    let shared = promote_target(&db, req.shared_collection)?;
 
     let base = weaviate_url(&db);
     let client = weaviate_client(&base)?;
@@ -1427,14 +1501,66 @@ pub async fn kg_promote_to_shared(req: PromoteReq, db: State<'_, Db>) -> Result<
 // where `is_user_configured()` returns true are NOT touched. This
 // preserves user-chosen peer-level downgrades against subsequent
 // owner-side mode changes.
+//
+//   changes:  exactly the levels in `changes`, one per project, and no other
+//             row. What the KG page's "Access…" dialog sends: each one is an
+//             explicit choice, so the F-2c filter does not apply to it.
 
 #[derive(Debug, Deserialize)]
 pub struct CollectionAccessModeReq {
     pub owner_project_id: String,
     pub collection: String,
-    pub mode: String, // shared | projects | private | none
+    pub mode: String, // shared | projects | private | none | changes
     #[serde(default)]
     pub project_ids: Vec<String>,
+    #[serde(default)]
+    pub changes: Vec<KgGrant>,
+}
+
+/// Write the levels chosen in the "Access…" dialog and leave every other row
+/// alone. Everything is checked before the first write. The project that owns
+/// the collection always keeps `write`; the others get `read` or `none`.
+fn apply_access_changes(db: &Db, collection: &str, changes: &[KgGrant]) -> Result<(), String> {
+    let root = db.get_orchestrator_root_kg_collection()?;
+    let owner = kg_collection_owners(db, &root)?
+        .get(&collection.to_ascii_lowercase())
+        .and_then(|o| o.project_id.clone());
+    let mut writes = Vec::with_capacity(changes.len());
+    for c in changes {
+        if db.get_project(&c.project_id)?.is_none() {
+            return Err(format!("unknown project {}", c.project_id));
+        }
+        let is_owner = owner.as_deref() == Some(c.project_id.as_str());
+        let valid = match c.level.as_str() {
+            "write" => is_owner,
+            "read" | "none" => !is_owner,
+            _ => false,
+        };
+        if !valid {
+            return Err(format!(
+                "invalid access level '{}' for project {} on collection {}",
+                c.level, c.project_id, collection
+            ));
+        }
+        // Every row that names this collection, whatever its case: one left
+        // behind would keep the access that was just taken away.
+        let mut names: Vec<String> = db
+            .kg_list_access(&c.project_id)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.eq_ignore_ascii_case(collection))
+            .collect();
+        if names.is_empty() {
+            names.push(collection.to_string());
+        }
+        writes.push((c, names));
+    }
+    for (c, names) in writes {
+        for name in names {
+            db.kg_set_access(&c.project_id, &name, &c.level)?;
+        }
+    }
+    Ok(())
 }
 
 #[command]
@@ -1443,6 +1569,20 @@ pub async fn kg_set_collection_access_mode(
     app: tauri::AppHandle,
     db: State<'_, Db>,
 ) -> Result<(), String> {
+    if req.mode == "changes" {
+        apply_access_changes(&db, &req.collection, &req.changes)?;
+        db.audit(
+            "kg_collection_access_mode_set",
+            Some(&req.owner_project_id),
+            None,
+            &serde_json::json!({
+                "collection": req.collection, "mode": req.mode,
+                "changes": req.changes,
+            }),
+        )?;
+        refresh_env_after_access_change(app).await;
+        return Ok(());
+    }
     if !matches!(
         req.mode.as_str(),
         "shared" | "projects" | "private" | "none"
@@ -1543,6 +1683,11 @@ pub async fn kg_set_collection_access_mode(
             "project_count": req.project_ids.len(),
         }),
     )?;
+    refresh_env_after_access_change(app).await;
+    Ok(())
+}
+
+async fn refresh_env_after_access_change(app: tauri::AppHandle) {
     // P1-D (2026-05-08): refresh env files for every affected project so
     // running sessions pick up the new VCT_KG_ACCESS_LIST without a
     // restart. The mode setter modifies every other project's row, so
@@ -1578,7 +1723,6 @@ pub async fn kg_set_collection_access_mode(
             e
         );
     }
-    Ok(())
 }
 
 // ─── Per-node access (cross-project scoping) ────────────────────────────
@@ -2242,6 +2386,218 @@ mod tests {
         // second one even looks like my-shop's, whose binding says otherwise.
         assert_eq!(got("Leftover_KnowledgeGraph"), (None, "other"));
         assert_eq!(got("MyShop_KnowledgeGraph"), (None, "other"));
+    }
+
+    // Regression: records in another case than the class were not found, so
+    // my-shop "had no permission to read" its own notes.
+    #[tokio::test]
+    async fn kg_access_rows_are_found_ignoring_case() {
+        let fake = FakeWeaviate::start(
+            strings(&KG_CLASSES),
+            vec![("Shop_notes_KnowledgeGraph".to_string(), 12)],
+        )
+        .await;
+        let db = db_for(&fake);
+        seed_owners(&db);
+        db.kg_set_access("p1", "shop_notes_KnowledgeGraph", "write")
+            .unwrap();
+        db.kg_set_access("p2", "shop_notes_KnowledgeGraph", "none")
+            .unwrap();
+        let out = super::kg_list_collections_inner(Some("p1"), &db)
+            .await
+            .expect("command");
+        let notes = out
+            .iter()
+            .find(|c| c.name == "Shop_notes_KnowledgeGraph")
+            .unwrap();
+        assert_eq!(notes.access, "write");
+        assert_eq!(notes.node_count, Some(12), "own notes are counted live");
+        let mut grants = notes.grants.clone();
+        grants.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+        assert_eq!(
+            grants,
+            [grant("p1", "write"), grant("p2", "none")],
+            "the stored levels, one per project with a row"
+        );
+
+        let read = |id: &str, name: &str| super::require_kg_read(&db, id, name);
+        read("p1", "Shop_notes_KnowledgeGraph").expect("own notes");
+        // Still deny by default: a `none` row, no row, another collection.
+        assert!(read("p2", "Shop_notes_KnowledgeGraph").is_err());
+        assert!(read("root", "Shop_notes_KnowledgeGraph").is_err());
+        assert!(read("p1", "Shop_notes_Development").is_err());
+        // The exact row decides over one in another case.
+        db.kg_set_access("p2", "Shop_notes_KnowledgeGraph", "read")
+            .unwrap();
+        read("p2", "Shop_notes_KnowledgeGraph").expect("exact row");
+        assert!(read("p2", "shop_notes_KnowledgeGraph").is_err());
+    }
+
+    fn grant(project_id: &str, level: &str) -> super::KgGrant {
+        super::KgGrant {
+            project_id: project_id.to_string(),
+            level: level.to_string(),
+        }
+    }
+
+    /// Stored levels per project for one collection name.
+    fn levels(db: &Db, collection: &str, ids: &[&str]) -> Vec<Option<String>> {
+        ids.iter()
+            .map(|id| db.kg_get_access(id, collection).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn access_changes_are_always_applied_and_touch_nothing_else() {
+        let db = Db::open_in_memory().unwrap();
+        seed_owners(&db);
+        for id in ["p3", "p4", "p5"] {
+            seed_base_project(&db, id);
+        }
+        let c = "Shop_notes_KnowledgeGraph";
+        db.kg_seed_access("p1", c, "write").unwrap();
+        db.kg_seed_access("p2", c, "read").unwrap();
+        // Both changed once already: `mode` skips such rows.
+        for (id, first, now) in [("p3", "read", "none"), ("p4", "none", "read")] {
+            db.kg_seed_access(id, c, first).unwrap();
+            db.kg_set_access(id, c, now).unwrap();
+            db.lock()
+                .execute(
+                    "UPDATE kg_collection_access SET updated_at = created_at + 1 \
+                     WHERE project_id = ?1",
+                    [id],
+                )
+                .unwrap();
+        }
+        let changes = [
+            grant("p3", "read"),
+            grant("p4", "none"),
+            grant("p5", "read"),
+        ];
+        super::apply_access_changes(&db, c, &changes).unwrap();
+        let some = |l: &str| Some(l.to_string());
+        assert_eq!(
+            levels(&db, c, &["p1", "p2", "p3", "p4", "p5", "root"]),
+            [
+                some("write"),
+                some("read"),
+                some("read"),
+                some("none"),
+                some("read"),
+                None
+            ],
+        );
+    }
+
+    #[test]
+    fn access_changes_reach_rows_in_another_case() {
+        let db = Db::open_in_memory().unwrap();
+        seed_owners(&db);
+        db.kg_seed_access("p2", "shop_notes_KnowledgeGraph", "read")
+            .unwrap();
+        let c = "Shop_notes_KnowledgeGraph";
+        super::apply_access_changes(&db, c, &[grant("p2", "none")]).unwrap();
+        assert_eq!(
+            db.kg_list_access("p2").unwrap(),
+            [("shop_notes_KnowledgeGraph".to_string(), "none".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_refused_access_change_writes_nothing() {
+        let db = Db::open_in_memory().unwrap();
+        seed_owners(&db);
+        let c = "Shop_notes_KnowledgeGraph";
+        for bad in [
+            grant("p1", "none"),    // the owner keeps its notes
+            grant("root", "write"), // only the owner writes
+            grant("root", "admin"),
+            grant("gone", "read"),
+        ] {
+            let changes = [grant("p2", "read"), bad.clone()];
+            assert!(
+                super::apply_access_changes(&db, c, &changes).is_err(),
+                "{bad:?}"
+            );
+            assert_eq!(levels(&db, c, &["p1", "p2", "root"]), [None, None, None]);
+        }
+        // The owner can get back what was taken from it.
+        super::apply_access_changes(&db, c, &[grant("p1", "write")]).unwrap();
+        assert_eq!(levels(&db, c, &["p1"]), [Some("write".to_string())]);
+    }
+
+    #[test]
+    fn promote_goes_to_the_shared_collection_of_this_machine() {
+        let db = Db::open_in_memory().unwrap();
+        db.set_orchestrator_root_kg_collection("Shared_KnowledgeGraph")
+            .unwrap();
+        assert_eq!(
+            super::promote_target(&db, None).unwrap(),
+            "Shared_KnowledgeGraph"
+        );
+        assert_eq!(
+            super::promote_target(&db, Some("Team_KnowledgeGraph".into())).unwrap(),
+            "Team_KnowledgeGraph"
+        );
+        db.app_state_set("orchestrator_root_kg_collection", "")
+            .unwrap();
+        assert!(super::promote_target(&db, None).is_err());
+    }
+
+    #[test]
+    fn a_note_without_a_rule_is_not_a_private_note() {
+        let rule = |v: serde_json::Value| super::node_access_rule(v.get("cross_project_access"));
+        assert_eq!(rule(serde_json::json!({})), None);
+        assert_eq!(
+            rule(serde_json::json!({"cross_project_access": null})),
+            None
+        );
+        assert_eq!(
+            rule(serde_json::json!({"cross_project_access": []})),
+            Some(vec![])
+        );
+        assert_eq!(
+            rule(serde_json::json!({"cross_project_access": ["p1"]})),
+            Some(vec!["p1".to_string()])
+        );
+    }
+
+    // Regression: bound to `shop` while Weaviate stores `Shop_CodeModule`,
+    // the default view left the code graph out ("not built yet").
+    #[tokio::test]
+    async fn codegraph_bound_in_another_case_is_listed() {
+        let fake = FakeWeaviate::start(
+            strings(&["Shop_CodeModule", "Leftover_CodeModule"]),
+            vec![("Shop_CodeModule".to_string(), 4)],
+        )
+        .await;
+        let db = db_for(&fake);
+        db.insert_project(
+            "p1",
+            "my-shop",
+            "/tmp/my-shop",
+            ProjectHost::Base,
+            "my-shop",
+        )
+        .unwrap();
+        db.set_project_codegraph_binding(
+            "p1",
+            "shop",
+            None,
+            None,
+            None,
+            None,
+            true,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        let out = super::codegraph_list_projects_inner(Some("p1"), false, &db)
+            .await
+            .expect("command");
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].owner_project_id.as_deref(), Some("p1"));
+        assert_eq!(out[0].access, "write");
+        assert_eq!(out[0].module_count, Some(4));
     }
 
     #[test]

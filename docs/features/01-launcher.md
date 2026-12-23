@@ -427,8 +427,8 @@ The GUI's "Refresh counts" button (KG collections view and `/codegraph` page): l
 ### `kg_set_collection_access(project_id, collection, access)`
 Sets the per-(project, collection) access level. Writes a row to `kg_collection_access` and audits the change.
 
-### `kg_set_collection_access_mode(project_id, collection, mode)`
-Switches a collection between `default-allow-with-deny-list` and `default-deny-with-allow-list` per-node access modes (v1.1 fine-grained access).
+### `kg_set_collection_access_mode(owner_project_id, collection, mode, project_ids, changes)`
+Writes `kg_collection_access` rows for one collection. `mode: changes` is what the "Access…" dialog of the `/kg` page sends: exactly the levels listed in `changes`, one per project whose box changed, and no other row. The dialog first reads the stored levels (`grants` in the `kg_list_collections` answer), and Save stays disabled until it has them. `shared` / `projects` / `private` / `none` set the owner's row and every other project's at once, skipping the rows that were changed by hand before; the project page's access section uses them.
 
 ### `kg_load_graph(project_id, collection, limit)`
 Returns nodes + edges for the SigmaGraph viz: title, type, tags, typed_links resolved into edge records.
@@ -439,8 +439,8 @@ Hybrid keyword + semantic search proxied to Weaviate, scoped to one collection. 
 ### `kg_get_node(project_id, collection, file_path)`
 Fetches a single KG node's full content + metadata for the side-panel detail view.
 
-### `kg_promote_to_shared(project_id, file_path, target_collection)`
-Copies a node from a project-local collection to the shared collection so other projects can read it. Audits the promotion.
+### `kg_promote_to_shared(project_id, source_collection, node_id, shared_collection)`
+Copies a node from a project-local collection to the shared collection so other projects can read it. Without `shared_collection` the target is the orchestrator root's shared collection (`Db::get_orchestrator_root_kg_collection`), an error when none is set. Audits the promotion.
 
 ### `kg_set_node_access(project_id, collection, file_path, access)`
 Per-node access override (v1.1) — finer-grained than collection-level access.
