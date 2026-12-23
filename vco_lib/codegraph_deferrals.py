@@ -168,6 +168,7 @@ def record_successful_walk(
     whole_repo_rewalk: bool = False,
     walked_root: object = _LEDGER_ROOT,
     *, classes_created: Sequence[str] = (), scoped: bool = False,
+    files_failed: int = 0,
 ) -> int:
     """Everything a COMPLETED analyzer walk owes the ledger, in one call.
 
@@ -222,6 +223,9 @@ def record_successful_walk(
     project's own repo) records nothing. Omitted, the half goes to
     ``install_root`` as before.
 
+    ``files_failed`` (v0.2.113): files the walk could not analyze. With one of
+    them the walk is not recorded as holding every file of the folder.
+
     Returns what :func:`clear_backend_deferrals` returned. Never raises on the
     stamp leg — :func:`vco_lib.chunker_revision.record_resync_half` is
     soft-fail by contract and the analyzer's exit code must not depend on
@@ -236,9 +240,10 @@ def record_successful_walk(
         from vco_lib.chunker_revision import record_resync_half
 
         record_resync_half(Path(str(stamp_root)), "codegraph")
-    if not scoped and walked_root is not _LEDGER_ROOT and walked_root is not None:
-        # v0.2.113: the graph now holds every file of this folder. A moved
-        # project's old rows are deleted only after this.
+    if (not scoped and not files_failed
+            and walked_root is not _LEDGER_ROOT and walked_root is not None):
+        # v0.2.113: the graph now holds every file of this folder, because none
+        # failed. A moved project's old rows are deleted only after this.
         from vco_lib.codegraph_source_purge import record_full_walk
 
         record_full_walk(Path(str(walked_root)))

@@ -124,6 +124,17 @@ def test_post_flip_failure_is_a_visible_ledger_entry(moved_project, tmp_path):
     assert "--folder" not in apply_line.split("# then:", 1)[0], apply_line
 
 
+def test_post_flip_moves_the_left_out_folders_note(moved_project, tmp_path, monkeypatch):
+    from vco_lib import codegraph_left_out
+
+    plan, _dst, db_path = moved_project
+    calls = []
+    monkeypatch.setattr(codegraph_left_out, "moved", lambda *a: calls.append(a))
+    pm.execute_post_flip(plan, run_kg_sync=False, db_path=db_path, home=tmp_path / "home",
+                         runner=_real_runner)
+    assert calls == [("Proj", Path(plan.src), Path(plan.dst))]
+
+
 def test_rename_reprojection_uses_the_same_accepted_argv(moved_project):
     plan, dst, _db_path = moved_project
     # Only the two fields the re-projection reads; the rest of a RenamePlan is

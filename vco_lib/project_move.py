@@ -1614,6 +1614,13 @@ def execute_post_flip(
         except Exception as exc:  # noqa: BLE001
             result.warnings.append(f"kg-sync parity pass did not complete: {exc}")
 
+    # The one-time note on folders left out of the code graph names paths.
+    from vco_lib.codegraph_left_out import moved
+    from vco_lib.codegraph_project_prefix import resolve_for_project_id
+
+    moved(resolve_for_project_id(plan.project_id, fallback=plan.project_name or plan.project_id,
+                                 db_path=db_path), src, dst)
+
     # VERIFY scans.
     result.stale_file_hits = list(scan_files_for_path(dst, plan.src))
     result.stale_db_hits = [

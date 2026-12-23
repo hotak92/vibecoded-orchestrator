@@ -28,7 +28,7 @@ from vco_lib.codegraph_ignore_file import IGNORE_FILE, applied_rules, rules_for
 from vco_lib.codegraph_row_classify import ADDED_PARTS, CODEGRAPH_IGNORE_PARTS
 from vco_lib.codegraph_source_filter import exclusion_reason
 
-__all__ = ["CONDITION_ID", "note", "tell", "still_current", "bring_back_line"]
+__all__ = ["CONDITION_ID", "note", "tell", "moved", "still_current", "bring_back_line"]
 
 CONDITION_ID = "codegraph_folders_left_out_by_default"
 SHOWN_FOR_S = 14 * 24 * 3600.0
@@ -146,6 +146,30 @@ def tell(project_root: "str | Path", graph: str) -> bool:
     except Exception as exc:  # noqa: BLE001 — a notice never fails its caller
         print(f"⚠️  code graph: could not tell about folders left out by default ({exc})", file=sys.stderr)
         return False
+
+
+def moved(graph: str, old_root: "str | Path", new_root: "str | Path") -> None:
+    """The project moved: what is noted for its old folder is about the new
+    one, and an entry its ledger carries names the new paths. Never raises."""
+    from vco_lib.atomic import atomic_write_json, exclusive_file_lock
+    from vco_lib.deferral_emit import emit
+    from vco_lib.deferral_report import DeferralReport
+
+    old, new = Path(old_root).as_posix(), Path(new_root).as_posix()
+    try:
+        if not _path(graph).exists():
+            return
+        with exclusive_file_lock(_path(graph).with_name(_path(graph).name + ".lock")):
+            state = _load(graph)
+            for folders in (state["pending"], state["told"]):
+                if old in folders:
+                    folders[new] = {**folders.pop(old), **folders.get(new, {})}
+            atomic_write_json(_path(graph), state)
+        if DeferralReport.read(Path(new_root)).has_condition(CONDITION_ID):
+            emit(Path(new_root), _entry(str(new_root), graph, state["told"]))
+    except Exception as exc:  # noqa: BLE001 — a notice never fails its caller
+        print(f"⚠️  code graph: could not update the note on folders left out by default ({exc})",
+              file=sys.stderr)
 
 
 def _entry(project: str, graph: str, folders: _Folders):

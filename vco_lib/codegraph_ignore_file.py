@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 __all__ = ["IGNORE_FILE", "IgnoreRules", "parse", "rules_for", "applied_rules",
-           "change_pending", "hold", "last_note", "with_unignored", "record_walk", "status"]
+           "change_pending", "forget", "hold", "last_note", "with_unignored", "record_walk", "status"]
 
 IGNORE_FILE = ".vcoignore"
 MAX_BYTES = 256 * 1024
@@ -311,6 +311,27 @@ def _record(root: "str | Path", project: str, rules: str, **more: Any) -> None:
             atomic_write_json(path, {"root": _key(root), "applied": applied})
     except Exception as exc:  # noqa: BLE001 — the next walk asks again
         print(f"⚠️  {IGNORE_FILE}: the applied rules could not be recorded ({exc})",
+              file=sys.stderr)
+
+
+def forget(root: "str | Path", project: str) -> None:
+    """Drop the record of a folder whose rows were deleted from ``project``'s
+    graph (a code folder removed, a project moved away). Best effort."""
+    from vco_lib.atomic import atomic_write_json, exclusive_file_lock
+
+    if not _entry(root, project):
+        return
+    path = _record_path(_key(root))
+    try:
+        with exclusive_file_lock(path.with_name(path.name + ".lock")):
+            applied = _applied(root)
+            applied.pop(_graph(project), None)
+            if applied:
+                atomic_write_json(path, {"root": _key(root), "applied": applied})
+            else:
+                path.unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 — a leftover record is read by nobody
+        print(f"⚠️  {IGNORE_FILE}: the record of {root} could not be removed ({exc})",
               file=sys.stderr)
 
 

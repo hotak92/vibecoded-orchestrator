@@ -161,7 +161,8 @@ class AnalyzerWiringTests(unittest.TestCase):
             'None if args.as_extra_path else repo_path, '
             'classes_created=getattr(analyzer, "collections_created", ()), '
             'scoped=bool(args.only_file or args.only_files_from or args.language '
-            'or args.incremental or args.since_commit))',
+            'or args.incremental or args.since_commit), '
+            'files_failed=stats.get("files_skipped", 0))',
             body,
         )
 

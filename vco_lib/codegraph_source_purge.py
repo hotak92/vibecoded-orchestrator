@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from vco_lib import codegraph_ignore_file as _ignore_file
 from vco_lib import codegraph_path_reconcile as _reconcile
 from vco_lib import codegraph_resync as _cr
 from vco_lib.codegraph_cursor import iter_class as _iter_class
@@ -454,6 +455,8 @@ def record_full_walk(root: Path) -> None:
     the graph. Called by ``codegraph_deferrals.record_successful_walk``, the
     analyzer's one point past its data-loss exits.
 
+    Not called for a walk that left a file out with an error (v0.2.113).
+
     The record names the root it is about, because ``.claude/state`` travels
     with the folder when a project is moved: the copy that arrives at the new
     folder still names the old one and proves nothing there. Soft-fail: a
@@ -587,7 +590,7 @@ def purge_gone_extra_paths(
                           and _destination_has_rows(prefix, primary, count_rows)):
             log(
                 "purge-gone: moved-from deferred — no full code-graph walk of "
-                f"the current project folder has completed yet, so the rows of "
+                f"the current project folder has completed without a failed file yet, so the rows of "
                 f"{len(moved)} old folder(s) are kept until the rebuild lands "
                 "(a move must never empty a graph that has not been rebuilt)"
             )
@@ -622,6 +625,8 @@ def purge_gone_extra_paths(
         failures = int(report.get("failures", 0) or 0)
         if failures:
             complete = False
+        else:
+            _ignore_file.forget(src, prefix)
         total = sum((report.get("counts") or {}).values())
         log(
             f"purge-gone: source={src} prefix={prefix} "

@@ -5,6 +5,7 @@ list took out of its code graph (:mod:`vco_lib.codegraph_left_out`)."""
 
 from __future__ import annotations
 
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,6 +119,28 @@ def test_a_folder_the_users_own_file_leaves_out_is_not_news(root: Path) -> None:
     (root / ".vcoignore").write_text("vendored/\n", encoding="utf-8")
     lo.note("Acme_CodeModule", [(root.as_posix(), "vendored/b.py")])
     assert not lo.tell(root, "Acme") and _entry(root) is None
+
+
+def test_a_moved_project_is_told_its_new_paths(root: Path, tmp_path: Path, monkeypatch) -> None:
+    _purge(root, monkeypatch)
+    lo.note("Acme_CodeModule", [(root.as_posix(), "vendored/b.py")])
+    new = tmp_path / "moved"
+    shutil.copytree(root, new)  # a move copies; the old folder stays
+    lo.moved("Acme", root, new)
+    entry = _entry(new)
+    assert entry is not None and "`!/lib/third_party/`" in entry.detected
+    assert str(new) in entry.detected and str(root) not in entry.detected
+    assert lo.still_current(new, "Acme") and lo.tell(new, "Acme")  # the one still to be told
+    entry = _entry(new)
+    assert entry is not None and "!/vendored/" in entry.detected and str(root) not in entry.detected
+
+
+def test_a_dismissed_note_is_not_brought_back_by_a_move(root: Path, tmp_path: Path, monkeypatch) -> None:
+    _purge(root, monkeypatch)
+    new = tmp_path / "moved"
+    new.mkdir()  # its ledger does not carry the note
+    lo.moved("Acme", root, new)
+    assert _entry(new) is None
 
 
 def test_it_ends_by_itself(root: Path, monkeypatch) -> None:

@@ -609,6 +609,27 @@ def test_a_completed_walk_releases_the_old_folder(moved_project):
     assert moved_project.sweep(37) == [("P", "/old")]
 
 
+def test_a_walk_that_left_a_file_out_with_an_error_does_not_release_it(moved_project):
+    _finish_walk(moved_project.root, files_failed=1)
+    assert moved_project.sweep(37) == []
+    _finish_walk(moved_project.root)
+    assert moved_project.sweep(37) == [("P", "/old")]
+
+
+def test_the_ignore_rules_recorded_for_a_purged_folder_go_with_its_rows(moved_project, monkeypatch, tmp_path):
+    from vco_lib import codegraph_ignore_file as ign
+
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+    ign._record("/old", "P", "gen/")
+    ign._record("/old", "Other", "gen/")  # another project's graph of that folder
+    assert moved_project.sweep(37) == [] and ign.applied_rules("/old", "P").rules
+    _finish_walk(moved_project.root)
+    moved_project.sweep(37)
+    assert not ign.applied_rules("/old", "P").rules and ign.applied_rules("/old", "Other").rules
+    ign.forget("/old", "Other")
+    assert not ign._record_path(ign._key("/old")).exists()
+
+
 def test_the_old_folders_own_record_proves_nothing_after_the_move(moved_project, tmp_path):
     """``.claude/state`` moves with the folder."""
     old = tmp_path / "old"
