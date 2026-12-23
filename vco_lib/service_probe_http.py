@@ -254,14 +254,17 @@ def probe_headers(url: str) -> dict[str, str]:
     return auth_headers_for(url)
 
 
-def open_no_redirect(request: urllib.request.Request, timeout: float) -> Any:
+def open_no_redirect(request: urllib.request.Request, timeout: float, *,
+                     this_machine: bool = False) -> Any:
     """Open a prebuilt GET/POST request without EVER following a redirect.
 
     This is the one urllib transport rule for keyed requests as well as
     probes: a 3xx raises ``HTTPError`` at the original endpoint, so urllib
-    cannot copy Authorization to another origin. Loopback bypasses proxies.
+    cannot copy Authorization to another origin. Loopback bypasses proxies,
+    and so does ``this_machine``: a host NAME the caller found to be loopback.
     """
-    opener = _LOOPBACK_OPENER if is_loopback_url(request.full_url) else _OPENER
+    direct = this_machine or is_loopback_url(request.full_url)
+    opener = _LOOPBACK_OPENER if direct else _OPENER
     return opener.open(request, timeout=timeout)  # noqa: S310 - scheme checked by callers
 
 

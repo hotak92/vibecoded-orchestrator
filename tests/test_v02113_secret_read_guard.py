@@ -419,6 +419,16 @@ DUMPED_ENV = [
     "bash -c env", "bash -lc 'env | sort'", "(env)", "{ env; } | sort", "echo \"$(env)\"", "E=$(env); echo \"$E\"",
     "python -c 'import os; print(os.environ)'", "python3 -c 'import os, json; print(json.dumps(dict(os.environ)))'",
     "python3 - <<'EOF'\nimport os\nprint(*os.environ.items(), sep=\"\\n\")\nEOF",
+    # handed to something that prints it, or read another way
+    "env | xargs -n1 echo", "env | sort | xargs", "env | while read -r l; do echo \"$l\"; done",
+    "env | while IFS='=' read -r k v; do echo \"$k $v\"; done", "env -u FOO", "env -C /tmp",
+    "strings /proc/self/environ", "tr '\\0' '\\n' < /proc/self/environ", "head -c 900 /proc/$$/environ",
+    "env | grep -e PATH -e .", "env | grep 'PATH\\|'", "env | grep -f words.txt",
+    "node -e 'console.log(process.env)'", "node -p process.env", "perl -e 'print %ENV'",
+    "perl -e 'print \"$_=$ENV{$_}\\n\" for sort keys %ENV'", "ruby -e 'puts ENV.to_h'", "php -r 'print_r(getenv());'",
+    "python -c 'import os; print({**os.environ})'", "python -c 'import os; e = os.environ; print(e)'",
+    "python -c 'import os\nfor k, v in os.environ.items(): print(k, v)'",
+    "python -c 'import os\nfor k in sorted(os.environ): print(k, os.environ[k])'",
     # a stored value that is not, or no longer, in it
     "X=$(vct get --key K --trusted); env", "X=$(vct get --key K --trusted) gh api user; env",
     "cat ~/.vct-secrets/shared/K > /dev/null; env", "export X=$(vct list | wc -l); env",
@@ -427,7 +437,7 @@ DUMPED_ENV = [
 DUMPED_ENV_PS = [
     "gci env:", "Get-ChildItem env: | Sort-Object Name", "dir env: | Format-List", "gci env: | % { $_.Value }",
     "gci env: | Select-Object Name, Value", "cmd /c set", "[Environment]::GetEnvironmentVariables()",
-    f"$x = & {R1} . k; gci env:", f"$env:X = & {R1} . k; Remove-Item env:X; gci env:",
+    "gci env: | ConvertTo-Csv", f"$x = & {R1} . k; gci env:", f"$env:X = & {R1} . k; Remove-Item env:X; gci env:",
     f"$env:X = & {R1} . k; $env:X = $null; gci env:",
 ]
 #: Its names, a part of it, or a dump the chat does not see.
@@ -437,6 +447,16 @@ NOT_DUMPED_ENV = [
     "printenv HOME", "env | grep PATH", "env | sort | grep -i proxy", "env | awk '/PATH/'", "env | sed -n '/PATH/p'",
     "env | grep PATH | sed \"s/$(whoami)/me/\"", "bash -c env | grep PATH", "bash -c env | cut -d= -f1",
     "E=$(env); echo \"$E\" | grep PATH", "env > /dev/null", "env > a; make; env > b; diff a b",
+    "env | while read -r l; do echo \"${l%%=*}\"; done", "env | while IFS='=' read -r k v; do echo \"$k\"; done",
+    "env | while read -r l; do export \"$l\"; done", "env | xargs -n1 true", "env | cut -d= -f1 | xargs echo",
+    "env | grep -A 3 PATH", "env | grep -E 'PATH|HOME'", "env | grep -i \"$USER\"", "env | python3 tool.py",
+    "wc -c /proc/self/environ", "tr '\\0' '\\n' < /proc/self/environ | grep PATH",
+    "node -e 'console.log(process.env.HOME)'", "node -p process.env.PATH", "node -e 'run({env: process.env})'",
+    "perl -e 'print join(\",\", sort keys %ENV)'", "perl -e 'print $ENV{HOME}'", "ruby -e 'puts ENV[\"HOME\"]'",
+    "php -r 'echo getenv(\"HOME\");'",
+    "python -c 'import os\nfor k in os.environ: print(k)'",
+    "python -c 'import os\nfor k, v in os.environ.items():\n    if k.startswith(\"CI\"): print(k, v)'",
+    "python -c 'import os, subprocess; e = dict(os.environ); e[\"A\"] = \"1\"; subprocess.run([\"x\"], env=e)'",
     "env -i bash --norc", "env -i", "env --help", "env A=1 make", "env -u A make", "sudo -E make",
     "command -v env", "which env", "type printenv", "man env", "#!/usr/bin/env bash\necho x",
     "set -euo pipefail", "set -- a b", "set +e", "export A=1", "declare -A m", "git config set a.b c",

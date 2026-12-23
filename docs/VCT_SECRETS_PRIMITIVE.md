@@ -714,8 +714,11 @@ Windows and macOS keychain access is unchanged.
    sending it to a file or `/dev/null` passes; echoing the captured
    variable does not, nor does printing the environment (`env`,
    `export -p`, `gci env:`, `/proc/self/environ`) once the same command
-   exported it. Printing the whole environment is refused in any case
-   (rule `env_dump`): it holds the keys the user's shell exported. The
+   exported it. Printing the whole environment is refused too (rule
+   `env_dump`: `env`, `set`, `gci env:`, `/proc/self/environ`,
+   `print(os.environ)`, `console.log(process.env)` and the like): it
+   holds the keys the user's shell exported. This stops the ordinary
+   ways, by accident; it is no sandbox. The
    message names what to use: the names alone (`env | cut -d= -f1`,
    `(gci env:).Name`), one variable (`printenv NAME`), or the key given
    to the program that needs it. `env | grep PATH` passes. The

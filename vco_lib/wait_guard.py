@@ -2162,10 +2162,12 @@ def forget_file_checks(session_id: str, agent_id: str, file_path: str, *,
 
     with portable_exclusive_lock(path.with_name(path.name + ".lock")):
         state = _load_state(path, time.time(), _prune_window(dict(os.environ)), SLASH_TTL_S)
+        # A shell command may spell the path another way (relative, `/c/…`), so
+        # the file's name is what counts there.
+        name = re.compile(r"(?:^|[\s/\\:])%s(?:\s|$)" % re.escape(re.split(r"[\\/]", file_path)[-1]))
         kept = {k: v for k, v in state["checks"].items()
                 if not (k.startswith("read:%s@" % file_path)
-                        or k.startswith(("bash:", "powershell:"))
-                        and file_path in k.split(":", 1)[1].split(" "))}
+                        or k.startswith(("bash:", "powershell:")) and name.search(k))}
         if len(kept) != len(state["checks"]):
             _save_state(path, {**state, "checks": kept})
 

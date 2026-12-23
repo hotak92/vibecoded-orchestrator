@@ -418,6 +418,21 @@ class TestRepeatDetector:
         assert self._check(tmp_path, shell, now=now + 8) is None
         assert self._check(tmp_path, other, tool="Read", now=now + 8), "another file still counts"
 
+    @pytest.mark.parametrize("command,forgotten", [
+        ("cat src/a.py", True), ("cat ./a.py", True), ("tail -n 5 /c/p/src/a.py", True),
+        ("cat src/aa.py", False), ("cat a.py.bak", False)])
+    def test_an_edit_forgets_a_shell_check_that_spells_the_path_another_way(
+            self, tmp_path, command, forgotten):
+        import time
+
+        from vco_lib import wait_guard as wg
+
+        now, cmd = time.time(), {"command": command}
+        for i in range(3):
+            assert self._check(tmp_path, cmd, now=now + 2 * i) is None
+        wg.forget_file_checks("sess-1", "", "C:\\p\\src\\a.py", state_root=tmp_path)
+        assert (self._check(tmp_path, cmd, now=now + 7) is None) is forgotten
+
     def test_the_edit_hook_forgets_the_files_checks(self, tmp_path, monkeypatch):
         import time
 

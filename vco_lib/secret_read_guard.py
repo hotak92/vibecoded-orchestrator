@@ -100,11 +100,24 @@ _ENV_WORD = re.compile(
 #: A command that could print the whole environment. ``set`` & co. do only
 #: without a name (``set -e`` and ``export A=1``, in most scripts, do not).
 _MAY_DUMP_ENV = re.compile(
-    r"\b(?:env|printenv|environ)\b|environmentvariables"
+    r"\b(?:env|printenv|environ)\b|environmentvariables|\bgetenv\(\s*\)|\$_(?:ENV|SERVER)\b"
     r"|\b(?:set|export|declare|typeset)\b[ \t]*(?:$|[\r\n;&|)<>}\"'`]|\d?>|-[A-Za-z]*[px])",
     re.IGNORECASE)
 #: ``env`` with one of these prints no variable of the caller's.
 _NOT_THE_ENV = frozenset({"-", "-i", "--ignore-environment", "--help", "--version"})
+#: Options of ``env`` whose value is the next word.
+_ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir"})
+_PROC_ENVIRON = re.compile(r"/proc/[^/\s]+/environ")
+#: One-liners of other interpreters that print the whole environment; a single
+#: variable (``process.env.HOME``, ``ENV["HOME"]``) or the names pass.
+_ONE_LINERS = {
+    "node": re.compile(r"(?:console\.\w+|stdout\.write)\(\s*(?:JSON\.stringify\(\s*)?process\.env\s*[,)]"),
+    "ruby": re.compile(r"\b(?:puts|pp?|print)[\s(]\s*ENV(?:\.(?:to_h|to_a|inspect|to_s))?\s*(?:$|[;)\n])"),
+    "perl": re.compile(r"\bprint\b(?:(?!\bkeys\b)[^;]){0,200}%ENV\b|\$ENV\{\$_\}"),
+    "php": re.compile(r"\b(?:print_r|var_dump|var_export|json_encode)\s*\(\s*(?:getenv\(\s*\)|\$_ENV|\$_SERVER)\s*[,)]"),
+}
+_ONE_LINERS["bun"] = _ONE_LINERS["deno"] = _ONE_LINERS["node"]
+_NODE_PRINTS = re.compile(r"\s*(?:JSON\.stringify\(\s*)?process\.env\s*(?:$|[,)])")
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
 #: What a ``grep -v`` over the environment must leave out to count as hiding.
 _MUST_LEAVE_OUT = frozenset({"KEY", "TOKEN", "SECRET", "PASS"})
@@ -465,7 +478,7 @@ class _Bash:
             if m is None:
                 return
             hashed, name, rest = m.groups()
-            if not hashed and not rest.startswith((":+", "+")):
+            if not hashed and not rest.startswith((":+", "+", "%%=")):  # `${line%%=*}`: the name
                 w.vars.append(name)
             w.add("$" + name if not rest or rest[0] in ":-=" else "${" + inner + "}")
             return
@@ -567,7 +580,7 @@ _FILTERS = _PATTERN_FIRST | {
     "get-content", "gc", "type", "out-string", "out-default", "select-object",
     "select", "where-object", "where", "?", "tee-object", "sort-object",
     "format-list", "fl", "format-table", "ft", "convertfrom-json",
-    "convertto-json",
+    "convertto-json", "convertto-csv", "convertto-xml", "format-custom",
 }
 _HTTP = frozenset({"curl", "wget", "http", "https", "xh", "invoke-restmethod", "irm",
                    "invoke-webrequest", "iwr"})
@@ -602,9 +615,9 @@ _DOTNET_WRITE = re.compile(r"console\]::(?:out\.|error\.)?write(?:line)?$", re.I
 _NOWHERE = frozenset({"/dev/null", "$null", "nul"})
 _GIT_CREDENTIAL = "git's credential helper"
 _ENVIRONMENT = "the environment"
-#: The whole environment, one variable per line / as python prints it.
+#: The whole environment, one variable per line / as a program prints it.
 _DUMP = "the whole environment"
-_PY_DUMP = "python code that prints the whole environment"
+_PY_DUMP = "code that prints the whole environment"
 _CAPTURED = "a variable this command filled from the store"
 _INJECTED = "`vct exec` running a command that prints its environment"
 _TTY = frozenset({"/dev/stderr", "/dev/tty", "/dev/fd/2", "/proc/self/fd/2", "con"})
@@ -831,6 +844,8 @@ class _Walk:
                 paths = paths or (op == "<" and self.lists[id(script)])
         if st.group is not None:
             outer = self.stdin
+            if env and not (self.narrowed or self.searching) and self.left_in is None:
+                self.source, carry = _DUMP, True  # `env | while read l; do echo "$l"; done`
             self.stdin = (carry or self.reads_secret_stdin(st)
                           or any([self.carries(w) for w in st.stdin_text]),
                           paths or any(self.names(w) for w in st.stdin_text))
@@ -874,6 +889,9 @@ class _Walk:
         if any(op == "<" and self.is_secret_file(t) for _fd, op, t in st.redirs):
             self.source = "a file that holds a stored secret"
             return True
+        if any(op == "<" and _PROC_ENVIRON.fullmatch(self.text(t)) for _fd, op, t in st.redirs):
+            self.source = _DUMP
+            return True
         return False
 
     def sink(self, st: _Stage, secret: bool) -> bool:
@@ -900,14 +918,18 @@ class _Walk:
     def command(self, words: List[_Word], st: _Stage, carry: bool, paths: bool,
                 env: bool) -> Tuple[bool, bool, bool]:
         first = _verb(words[0])
-        if first in ("env", "printenv", "set") and not any(
-                not w.text.startswith("-") for w in words[1:]) and (
+        if first in ("env", "printenv", "set") and _no_operand(first, words[1:]) and (
                 first != "set" or len(words) == 1):
             self.dumps_all = first == "set" and not self.powershell
             # PowerShell's `set` is Set-Variable.
             return False, False, not (first == "set" and self.powershell or any(
                 w.text in _NOT_THE_ENV for w in words[1:]))
         xargs = any(_verb(w) == "xargs" for w in words[:4])
+        if env and first == "xargs":
+            self.dumps_all = False
+            peeled = bcw.peel_to_command([w.text or _SUB for w in words])
+            if peeled is None or bcw.command_basename(peeled[0][0]) in _ECHO:
+                return False, False, True  # `env | xargs -n1 echo`
         if first == "for" and len(words) > 3:
             self.loop_variable(words[1].text, words[3:])
             return False, False, False
@@ -958,9 +980,13 @@ class _Walk:
             secret = (carry or self.reads_secret_stdin(st)
                       or any(self.carries(w) for w in st.stdin_text))
             paths = paths or any(self.names(w) for w in st.stdin_text)
+            named = [w for w in args if not w.text.startswith("-")]
+            # `IFS='=' read -r name value`: only the last one holds the value.
+            clean = 1 if len(named) > 1 and self.source == _DUMP and "=" in self.values.get("IFS", "") else 0
+            for i, w in enumerate(named):
+                if secret:
+                    self.assign(w.text, i >= clean)
             for w in args:
-                if secret and not w.text.startswith("-"):
-                    self.assign(w.text, True)
                 if paths and not w.text.startswith("-"):
                     self.values[w.text] = _STORE_FILE
             return False, False, False
@@ -1094,6 +1120,14 @@ class _Walk:
         if verb in _RUNNERS and args and args[0].text == "run":
             at = next((i for i, a in enumerate(args) if _PYTHON.fullmatch(_verb(a))), None)
             return None if at is None else self.rerun(args[at:], st)
+        if verb in _ONE_LINERS:
+            for a, code in zip(args, args[1:]):
+                if re.fullmatch(r"-(?:e|p|r|pe|ne|we|-eval|-print)", a.text) and (
+                        _ONE_LINERS[verb].search(code.text)
+                        or "p" in a.text and verb == "node" and _NODE_PRINTS.match(code.text)):
+                    self.source = _PY_DUMP
+                    return True
+            return None
         if _PYTHON.fullmatch(verb):
             for i, a in enumerate(args):
                 if a.text in ("-X", "-W") or i and args[i - 1].text in ("-X", "-W"):
@@ -1245,6 +1279,10 @@ class _Walk:
         recursive = verb in ("rg", "ag", "ack") or (
             verb in _GREPS and (re.search("[rR]", _short_flags(args)) is not None
                                 or any(a.text.startswith("--recursive") for a in args)))
+        if not (self.leaking or self.injected) and any(
+                _PROC_ENVIRON.fullmatch(self.text(a)) for a in files):
+            self.source = _DUMP
+            return not self.hides_value(verb, args)
         if any(self.is_secret_file(a, recursive=recursive) for a in files) \
                 and not self.hides_value(verb, args):
             self.source = "a file that holds a stored secret"
@@ -1327,6 +1365,14 @@ def _narrows(verb: str, args: List[_Word]) -> bool:
     """Whether the filter keeps only the lines with some word in them: ``grep
     PATH``, ``sed -n '/PATH/p'``, ``awk '/PATH/'``. ``grep .`` keeps them all."""
     texts = [t for w in args for t in _all_text(w) if len(t) <= 500]
+    if verb in _GREPS - _WINDOWS_GREPS:
+        plain = [a.text for a in args if not a.text.startswith("-") and not a.text.isdigit()]
+        given = [b.text for a, b in zip(args, args[1:]) if a.text in ("-e", "--regexp")]
+        if any(re.fullmatch(r"-\w*f|--file.*", a.text) for a in args):
+            return False  # patterns this guard does not see
+        # Every alternative must ask for a word: `PATH|` matches every line.
+        wanted = [w for p in given or plain[:1] for w in re.split(r"\\?\|", p)]
+        return bool(wanted) and all(re.search(r"\w{2,}|\$", w) for w in wanted)
     if verb in _GREPS or verb in ("where-object", "where", "?"):
         return any(re.search(r"\w{2,}", t) for t in texts if not t.startswith("-"))
     if verb == "sed":
@@ -1336,9 +1382,17 @@ def _narrows(verb: str, args: List[_Word]) -> bool:
         re.match(r"(?!\s*!)[^{]*(?:(?<!!)~\s*|^\s*)/[^/]*\w{2,}[^/]*/|[^{]*==\s*\"\w", t) for t in texts)
 
 
+def _no_operand(verb: str, args: List[_Word]) -> bool:
+    """No word but options (and, for ``env``, their values: ``env -u X``)."""
+    left = [a.text for i, a in enumerate(args)
+            if not a.text.startswith("-") and not (
+                verb == "env" and i and args[i - 1].text in _ENV_VALUE_OPTS)]
+    return not left
+
+
 def _bare_env(words: List[_Word]) -> bool:
-    """``sudo env``, ``env A=1``, ``env -u X``: an ``env`` left without a
-    command to run prints the environment. ``command -v env`` looks it up."""
+    """``sudo env``, ``env A=1``: an ``env`` left without a command to run
+    prints the environment. ``command -v env`` looks it up."""
     at = next((i for i, w in enumerate(words) if _verb(w) == "env"), None)
     return at is not None and not any(w.text in ("-v", "-V") for w in words[:at]) \
         and not any(w.text in _NOT_THE_ENV for w in words[at + 1:])
@@ -1427,7 +1481,7 @@ def _py_name(e: Optional[ast.expr]) -> str:
 
 def _py_writes(node: ast.Call) -> bool:
     """Whether the call writes its arguments to the terminal."""
-    writes = _py_name(node.func) in ("print", "pprint") and not any(
+    writes = _py_name(node.func) in ("print", "pprint", "pp") and not any(
         k.arg == "file" and _py_name(k.value) not in ("stdout", "stderr") for k in node.keywords)
     if isinstance(node.func, ast.Attribute):
         to = _py_name(node.func.value)
@@ -1579,17 +1633,43 @@ def _python_prints_environment(code: str) -> bool:
             if name in ("copy", "items", "values") and isinstance(e.func, ast.Attribute):
                 return whole(e.func.value)
             # Over the mapping itself these give the names.
-            return any(whole(a) for a in e.args if isinstance(a, ast.Call) or name not in (
-                "list", "sorted", "tuple", "set")) and name in _PY_WHOLE_FUNCS
+            return name in _PY_WHOLE_FUNCS and (
+                any(whole(a) for a in e.args if isinstance(a, ast.Call) or name not in (
+                    "list", "sorted", "tuple", "set"))
+                or any(k.arg is None and whole(k.value) for k in e.keywords))
+        if isinstance(e, ast.Dict):  # `{**os.environ}`
+            return any(k is None and whole(v) for k, v in zip(e.keys, e.values))
         if isinstance(e, ast.JoinedStr):
             return any(whole(v.value) for v in e.values if isinstance(v, ast.FormattedValue))
         if isinstance(e, ast.Starred):
             return isinstance(e.value, ast.Call) and whole(e.value)
-        return _py_name(e) == "environ"
+        return _py_name(e) in ("environ", "environb") or isinstance(e, ast.Name) and e.id in copies
 
-    return tree is not None and any(
-        _py_writes(node) and any(whole(a) for a in node.args)
-        for node in ast.walk(tree) if isinstance(node, ast.Call))
+    def shows(node: ast.AST, value: str, key: str) -> bool:
+        """Does it use the loop's value, or look one up by the loop's key?"""
+        return any(isinstance(n, ast.Name) and n.id == value and value != key
+                   or isinstance(n, ast.Subscript) and whole(n.value)
+                   and isinstance(n.slice, ast.Name) and n.slice.id == key
+                   for n in ast.walk(node))
+
+    copies: set = set()
+    if tree is None:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and whole(node.value):
+            copies.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _py_writes(node) and any(whole(a) for a in node.args):
+            return True
+        if isinstance(node, ast.For) and (whole(node.iter) or isinstance(node.iter, ast.Call)
+                                          and any(whole(a) for a in node.iter.args)):
+            names = [n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)]
+            # Directly in the body: under an `if`, it prints some of them.
+            if names and any(isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                             and _py_writes(s.value) and shows(s.value, names[-1], names[0])
+                             for s in node.body):
+                return True
+    return False
 
 
 # ═══════════════════════════════════════════════════════════════════════

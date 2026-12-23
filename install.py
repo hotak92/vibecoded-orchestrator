@@ -2289,8 +2289,14 @@ def update_merge_notification_block(
     try:
         existing = context_state_path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
+        if sys.platform != "win32":
+            print(f"  WARNING: {context_state_path} is not UTF-8; left as it is, "
+                  "without the note about preserved files.", file=sys.stderr)
+            return False
         # Before v0.2.113 this function wrote the block in the Windows code
-        # page, which left a file nothing else could read: repaired here.
+        # page, which left a file nothing else could read: repaired here,
+        # beside a copy of the original bytes.
+        shutil.copyfile(context_state_path, context_state_path.with_name(context_state_path.name + ".bak"))
         existing = context_state_path.read_text(encoding="cp1252", errors="replace")
     updated = _replace_or_append_block(existing, block)
     if updated == existing:

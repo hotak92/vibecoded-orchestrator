@@ -53,7 +53,9 @@ SENT_SUFFIX = ".rl_sent"
 
 SENT = "sent"
 #: Outcomes that would repeat for every further citation of one drain run.
-_STOP = frozenset({"off", "no_container", "not_ready", "failed"})
+_STOP = frozenset({"off", "no_container", "not_ready"})
+#: One request that timed out is not a container that is down; two are.
+_MAX_FAILED = 2
 
 
 def _shown(node: Any) -> bool:
@@ -169,7 +171,7 @@ async def send_citation(
             cross_encoder_cited=None,
             task_type=ctx.get("task_type") or "mcp_interactive",
         )
-        if resp.ok:
+        if resp.ok and not resp.skipped:
             return SENT
         logger.debug("learner_feed: %s not taken (%s)", task_id[:8], resp.error or resp.skipped)
         return "failed"
@@ -182,8 +184,8 @@ class DrainFeed:
     """The sends of ONE drain run (synchronous caller).
 
     The switches and the client are looked up once, for the first citation
-    that qualifies. The first "off" or the first container that does not
-    answer ends the sending for the run, so a container that is down costs
+    that qualifies. An "off", a container that does not answer its health
+    probe or a second failed request ends the sending for the run, so a container that is down costs
     one short health probe however many citations the run scores."""
 
     def __init__(self, project_root: "str | Path | None" = None) -> None:
@@ -191,6 +193,7 @@ class DrainFeed:
         self._client: Any = None
         self.stopped: Optional[str] = None
         self.sent = 0
+        self._failed = 0
 
     def send(self, task_id: str, ctx: Any, citation: Any) -> str:
         """:func:`send_citation` for a drain. Never raises."""
@@ -212,7 +215,9 @@ class DrainFeed:
             status = "failed"
         if status == SENT:
             self.sent += 1
-        elif status in _STOP:
+            return status
+        self._failed += status == "failed"
+        if status in _STOP or self._failed >= _MAX_FAILED:
             self.stopped = status
             logger.warning(
                 "the reranker did not take a citation (%s); the rest of this run is "

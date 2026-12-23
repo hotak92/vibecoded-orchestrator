@@ -240,8 +240,8 @@ fi
 # vct_secrets_resolve.ps1 (pinned by tests/test_secret_read_timeout_parity.py).
 _SECRET_READ_TIMEOUT_S=30
 _HUB_CONNECT_TIMEOUT_S=2
-# Windows tries a closed port again for about 2 s before it says "refused": cut
-# off earlier, a hub that is not running read as one that is busy.
+# Windows needs about 2 s to say that nothing listens on a port. With the 2 s
+# above curl gave up first, and a hub that is not running read as a busy one.
 case "${OSTYPE:-}" in msys*|cygwin*) _HUB_CONNECT_TIMEOUT_S=6 ;; esac
 # Wait before the ONE retry after a 503 keychain_unavailable: the hub's own
 # Retry-After (`KEYCHAIN_UNAVAILABLE_RETRY_AFTER_SECS` in modules_api.rs)
@@ -500,7 +500,7 @@ _hub_curl() {
     local url="$1" token="$2"
     local body status max_time crc=0
     max_time=$(_hub_request_max_time) || return 1
-    local curl_args=(--silent --show-error --max-time "$max_time" \
+    local curl_args=(--silent --show-error --noproxy '*' --max-time "$max_time" \
                      --connect-timeout "$(_hub_connect_timeout "$max_time")")
     if [[ -n "${_HUB_HEADER_FILE:-}" ]]; then
         # Truncate first so a FAILED request never leaves the PREVIOUS

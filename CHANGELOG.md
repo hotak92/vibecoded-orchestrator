@@ -272,8 +272,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints every other variable, tokens included. It passes when the search leaves out the names with KEY, TOKEN, SECRET
   and PASS, or when only names are shown (`env | cut -d= -f1`). Printing the environment after the same command exported
   a stored secret (`export X=$(vct get …); env`) is refused as well. So is
-  printing the whole environment at any time (`env`, `set`, `gci env:`, python's `print(os.environ)`), because it can
-  hold keys; the message names what to run instead. Names only (`env | cut -d= -f1`), `printenv HOME` and
+  printing the whole environment in the usual ways (`env`, `set`, `gci env:`, python's `print(os.environ)`), because it
+  can hold keys; the message names what to run instead. Names only (`env | cut -d= -f1`), `printenv HOME` and
   `env | grep PATH` pass, and `git push` is not affected.
 - **Reading a file again after changing it is no longer taken for polling.** The wait guard refuses the fourth identical
   read of a file within ten minutes. It now forgets the earlier reads once the same chat edits the file. A refused read

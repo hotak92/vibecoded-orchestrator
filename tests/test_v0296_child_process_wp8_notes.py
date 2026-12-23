@@ -199,6 +199,35 @@ def test_the_relay_thread_delivers_every_line_in_order_before_the_run_returns(
     assert cap.getvalue() == "".join(f"[VCO-EVENT] step ok {i}\n" for i in range(200))
 
 
+def test_the_relay_thread_prints_nothing_after_it_gave_up(monkeypatch):
+    """A reader that stopped reading: the lines left over must not come out
+    between what the caller prints next."""
+    import threading
+
+    monkeypatch.setattr(child_process, "_RELAY_FINISH_S", 0.2)
+    reads, written = threading.Event(), []
+
+    class _Stuck:
+        def write(self, text):
+            reads.wait(10)
+            written.append(text)
+
+        def flush(self):
+            return None
+
+        def fileno(self):
+            raise OSError
+
+    relay = child_process._RelayThread(_Stuck())
+    for i in range(3):
+        relay.write(f"line {i}\n")
+    relay.finish()
+    reads.set()
+    relay._thread.join(10)
+    assert not relay._thread.is_alive()
+    assert written == ["line 0\n"]
+
+
 # ─── NOTE-3 + NOTE-1 pins (documented-as-accepted) ───────────────────────
 
 

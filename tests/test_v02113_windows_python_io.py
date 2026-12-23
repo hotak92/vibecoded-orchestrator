@@ -182,6 +182,7 @@ _MERGE_BLOCK = """
 import sys, pathlib
 import install
 target = pathlib.Path(sys.argv[1])
+sys.platform = sys.argv[2] if len(sys.argv) > 2 else sys.platform
 install.update_merge_notification_block(target, ["CLAUDE.md"])
 """
 
@@ -214,9 +215,19 @@ def test_the_merge_note_leaves_the_users_file_readable(tmp_path):
 
 def test_a_file_left_unreadable_by_an_earlier_update_is_repaired(tmp_path):
     target = tmp_path / "CONTEXT_STATE.md"
-    target.write_bytes("# perché\n## Pending merge — read this\n".encode("cp1252"))
-    _ansi_python(_MERGE_BLOCK, str(target))
+    before = "# perché\n## Pending merge — read this\n".encode("cp1252")
+    target.write_bytes(before)
+    _ansi_python(_MERGE_BLOCK, str(target), "win32")
     assert "# perché\n## Pending merge — read this" in target.read_text(encoding="utf-8")
+    assert (tmp_path / "CONTEXT_STATE.md.bak").read_bytes() == before
+
+
+def test_a_file_in_another_encoding_is_left_alone_elsewhere(tmp_path):
+    """Only Windows wrote its code page: on Linux and macOS it is the user's."""
+    target = tmp_path / "CONTEXT_STATE.md"
+    target.write_bytes("# привет\n".encode("koi8-r"))
+    _ansi_python(_MERGE_BLOCK, str(target), "linux")
+    assert target.read_bytes() == "# привет\n".encode("koi8-r")
 
 
 def test_a_character_the_code_page_lacks_never_ends_a_vco_lib_command():

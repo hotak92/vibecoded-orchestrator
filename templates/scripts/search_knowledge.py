@@ -511,14 +511,16 @@ def get_weaviate_client():
     the weaviate-client PyPI version lookup (a GET to pypi.org on every
     connect this script otherwise made). The hand-rolled call below is the
     documented standalone fallback for a vco_lib-less half-install and MUST
-    match the factory's parameters (scheme-derived http_secure, GRPC_PORT).
+    match the factory's parameters (scheme-derived http_secure, GRPC_PORT;
+    not its proxy rule for gRPC, which needs vco_lib).
     """
     try:
         from vco_lib.weaviate_helpers import connect_v4
 
-        return connect_v4(WEAVIATE_URL, grpc_port=GRPC_PORT, http_secure=False)
-    except Exception:
+    except ImportError:
         pass
+    else:
+        return connect_v4(WEAVIATE_URL, grpc_port=GRPC_PORT, http_secure=False)
     http_host = WEAVIATE_URL.replace("http://", "").replace("https://", "").split(":")[0]
     http_port = int(WEAVIATE_URL.split(":")[-1]) if ":" in WEAVIATE_URL else 8081
 

@@ -44,6 +44,7 @@ class _Container:
         self.requests = 0
         self.down = False
         self.update_status = 200
+        self.reply = {"ok": True, "scheduled": 1}
 
     def http_client(self, **_kw):
         box = self
@@ -62,7 +63,7 @@ class _Container:
                     raise httpx.ConnectError("refused")
                 assert url.endswith("/rl_update")
                 box.updates.append((headers.get("X-VCT-Project-ID"), json))
-                return httpx.Response(box.update_status, json={"ok": True, "scheduled": 1})
+                return httpx.Response(box.update_status, json=box.reply)
 
             async def aclose(self):
                 pass
@@ -287,12 +288,18 @@ def test_a_container_that_is_down_changes_nothing_and_is_asked_once(container, t
     assert container.requests == 1, "one probe for the whole run, no retry"
 
 
-def test_a_refused_update_ends_the_sending_for_the_run(container, tmp_path):
+def test_two_refused_updates_end_the_sending_for_the_run(container, tmp_path):
     container.update_status = 500
     for i in range(3):
         _stage(tmp_path, f"t{i}")
     assert _drain(tmp_path)["computed"] == 3
-    assert len(container.updates) == 1
+    assert len(container.updates) == 2, "one may be a slow answer, two are a container in trouble"
+
+
+def test_an_update_the_container_skipped_is_not_counted_as_sent(container, tmp_path):
+    container.reply = {"ok": True, "skipped": "project_model_unavailable"}
+    _stage(tmp_path, "t1")
+    assert _drain(tmp_path)["sent_to_reranker"] == 0 and len(container.updates) == 1
 
 
 def test_a_client_that_raises_does_not_fail_the_drain(container, tmp_path, monkeypatch):

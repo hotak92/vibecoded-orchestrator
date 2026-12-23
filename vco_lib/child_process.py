@@ -282,11 +282,12 @@ class _RelayThread:
     def __init__(self, stream: IO[str]) -> None:
         self._lines: "queue.Queue[Optional[str]]" = queue.Queue(maxsize=_RELAY_BACKLOG)
         self._stream = stream
+        self._given_up = False
         self._thread = threading.Thread(target=self._run, name="vco-relay", daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
-        while (line := self._lines.get()) is not None:
+        while (line := self._lines.get()) is not None and not self._given_up:
             _safe_parent_write(self._stream, line)
 
     def write(self, line: str) -> None:
@@ -301,8 +302,11 @@ class _RelayThread:
         try:
             self._lines.put(None, timeout=_RELAY_FINISH_S)
         except queue.Full:
-            return
-        self._thread.join(timeout=_RELAY_FINISH_S)
+            pass
+        else:
+            self._thread.join(timeout=_RELAY_FINISH_S)
+        # What is left would come out between the caller's own next lines.
+        self._given_up = True
 
 
 def _drain_child(

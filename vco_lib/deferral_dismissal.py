@@ -281,8 +281,13 @@ def dismissal_suppresses(
         recorded = stored_key(folder, condition_id, path=path)
         if recorded is None:
             return False
-        current = compute_key(condition_id, current_fields or {}, path=path)
-        return recorded == current
+        fields = dict(current_fields or {})
+        if recorded == compute_key(condition_id, fields, path=path):
+            return True
+        # Before v0.2.113 a Windows install recorded the file with "\\".
+        name = fields.get("file")
+        return isinstance(name, str) and "/" in name and recorded == compute_key(
+            condition_id, {**fields, "file": name.replace("/", "\\")}, path=path)
     except Exception:  # noqa: BLE001 — suppression is best-effort
         return False
 

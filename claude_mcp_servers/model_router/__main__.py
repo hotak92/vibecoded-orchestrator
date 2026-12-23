@@ -460,7 +460,8 @@ def _gateway_answers(host: str, port: int, timeout_s: float) -> bool:
 
     try:
         request = urllib.request.Request(_health_url(host, port))
-        with open_no_redirect(request, timeout_s) as response:
+        # `resolve_host` refuses a host that is not loopback; it may be a name.
+        with open_no_redirect(request, timeout_s, this_machine=True) as response:
             if getattr(response, "status", None) != 200:
                 return False
             payload = json.loads(response.read(_HEALTH_BODY_LIMIT_BYTES))

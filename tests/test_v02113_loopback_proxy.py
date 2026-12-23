@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import http.server
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -238,7 +239,7 @@ def _hub(tmp_path: Path, port: int) -> "dict[str, str]":
 
 
 @pytest.mark.parametrize("flavour", ["sh", "ps1"])
-@pytest.mark.parametrize("script", ["vct_access_check", "vct_project_config"])
+@pytest.mark.parametrize("script", ["vct_access_check", "vct_project_config", "vct_secrets_resolve"])
 def test_the_hub_scripts_go_direct(servers, tmp_path: Path, script: str, flavour: str) -> None:
     service, proxy = servers
     shell = shutil.which("bash" if flavour == "sh" else "pwsh")
@@ -247,11 +248,56 @@ def test_the_hub_scripts_go_direct(servers, tmp_path: Path, script: str, flavour
     path = str(ROOT / "templates" / "scripts" / f"{script}.{flavour}")
     argv = [shell, path] if flavour == "sh" else [shell, *PWSH_BASE_FLAGS, "-File", path]
     args = (["synthetic-project", "Synthetic_KnowledgeGraph"] if script == "vct_access_check"
+            else ["synthetic-project", "SYNTHETIC_NAME"] if script == "vct_secrets_resolve"
             else ["resolve-project" if flavour == "sh" else "-ResolveProject", str(tmp_path)])
     subprocess.run([*argv, *args],
                    env=_env(proxy, **_hub(tmp_path, service.port)),
                    capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
     assert service.seen and proxy.seen == []
+
+
+def test_the_vct_cli_asks_the_hub_directly(servers, tmp_path: Path) -> None:
+    service, proxy = servers
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash here")
+    subprocess.run([bash, str(ROOT / "tools" / "vct-secrets" / "vct"), "get", "--project",
+                    "synthetic-project", "--key", "SYNTHETIC_NAME", "--trusted"],
+                   env=_env(proxy, VCT_SECRETS_DIR=str(tmp_path / "store"), **_hub(tmp_path, service.port)),
+                   capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
+    assert service.seen and proxy.seen == []
+
+
+#: Shell files whose curl only ever asks the internet.
+CURL_TO_THE_INTERNET = {"scripts/post-install-launcher.sh"}
+
+
+def test_every_curl_of_a_shell_script_says_how_it_treats_the_proxy() -> None:
+    files = subprocess.run(["git", "ls-files", "*.sh", "tools/vct-secrets"], cwd=str(ROOT),
+                           capture_output=True, text=True, check=True).stdout.split()
+    call = re.compile(r"(?:^|[=(!|;]|\$\(|&&|\|\||\bif|\bcommand)\s*curl\s+[-\"$]")
+    wrong = []
+    for path in files:
+        if "/tests/" in f"/{path}" or path in CURL_TO_THE_INTERNET or path.endswith((".md", ".ps1")):
+            continue
+        text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+        if any(call.search(line) for line in text.splitlines()
+               if not line.lstrip().startswith(("#", "echo"))) and "--noproxy" not in text:
+            wrong.append(path)
+    assert wrong == []
+
+
+def test_a_name_the_gateway_found_to_be_loopback_goes_direct(servers) -> None:
+    from claude_mcp_servers.model_router import __main__ as gateway
+
+    service, proxy = servers
+    env = _env(proxy)
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"):
+            patch.setenv(name, env[name])
+        # `localhost.` is loopback, but not one of the spellings of a loopback URL.
+        gateway._gateway_answers("localhost.", service.port, 5.0)
+    assert proxy.seen == []
 
 
 @pytest.mark.parametrize("flavour", ["sh", "ps1"])
