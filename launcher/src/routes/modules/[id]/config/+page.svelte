@@ -83,6 +83,14 @@
   );
 
   let configTab = $state<ConfigTab | null>(null);
+  // The settings below are the selected project's, so the title names it
+  // ("RL Reranker of my-shop"). ModuleConfigTab renders the page's one h1
+  // from `title`, hence the name goes in there.
+  const titledTab = $derived(
+    configTab && $selectedProject
+      ? { ...configTab, title: `${configTab.title} of ${$selectedProject.name}` }
+      : configTab,
+  );
   let loadError = $state<string | null>(null);
   let loading = $state<boolean>(true);
 
@@ -227,7 +235,7 @@
         {/if}
       </div>
     {/if}
-    <ModuleConfigTab configTab={configTab} {moduleId} />
+    <ModuleConfigTab configTab={titledTab} {moduleId} />
   {/if}
 </div>
 

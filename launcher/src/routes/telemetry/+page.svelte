@@ -2,13 +2,12 @@
   // Telemetry & Privacy in the Hub style of the approved mockup
   // (2026-12-04): headline numbers, then Consent / Queue / Recent events
   // side by side. Same data and actions as before: five consent flags (the
-  // first locked), the queue with Clear queue, the last 50 events.
+  // first locked), the queue with Clear queue, the last 50 events. All of it
+  // is per computer: the commands take no project, so the page asks for none.
   import { onMount } from 'svelte';
   import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
-  import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
-  import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
   import StatRow from '$lib/layout/StatRow.svelte';
   import BoardColumns from '$lib/layout/BoardColumns.svelte';
   import BoardColumn from '$lib/layout/BoardColumn.svelte';
@@ -21,8 +20,6 @@
     turnedOffByEnvironment,
   } from '$lib/telemetry-master';
   import type { TelemetryStatus, TelemetryEventView, ConsentFlags } from '$lib/types/project-state';
-
-  const project = $derived($selectedProject);
 
   let status = $state<TelemetryStatus | null>(null);
   let events = $state<TelemetryEventView[]>([]);
@@ -112,7 +109,7 @@
 <div class="dash">
   <header class="dash-head">
     <h1>Telemetry &amp; Privacy</h1>
-    <p class="sub">What this launcher may send, and what is waiting to be sent.</p>
+    <p class="sub">What this launcher may send, and what is waiting to be sent. Applies to all projects.</p>
   </header>
 
   {#if !inTauri}
@@ -121,8 +118,6 @@
       <code>npm run tauri:dev</code> from <code>launcher/</code> to view
       consent flags and queued events.
     </p>
-  {:else if !project}
-    <NoProjectBanner section="Telemetry consent" />
   {:else if loading && !status}
     <p class="loading">Loading…</p>
   {/if}
@@ -150,7 +145,7 @@
   <BoardColumns columns={3}>
     <BoardColumn
       title="Consent"
-      empty={status ? null : { icon: '◔', title: 'Consent not loaded.', hint: 'Open this page in the desktop app with a project selected.' }}
+      empty={status ? null : { icon: '◔', title: 'Consent not loaded.', hint: 'Open this page in the desktop app.' }}
     >
       <p class="hint">
         The <em>always-on</em> channel is locked: it carries license validation pings + opaque error

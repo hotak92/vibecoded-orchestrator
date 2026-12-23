@@ -85,6 +85,11 @@
 // the v0.2.49 paid-module access-matrix integration ack.
 
 import type { ModuleCatalogEntry, ModuleInstallRow } from '$lib/types/launcher';
+import {
+  enableMechanismFor,
+  moduleLockReason,
+  type ModuleEnableState,
+} from '$lib/module-enable';
 
 /**
  * Per-project status badge variants. The renderer maps each variant
@@ -284,4 +289,152 @@ export function perProjectBadgeClass(kind: PerProjectBadgeKind): string {
     case 'not-installed':
       return 'pp-badge-none';
   }
+}
+
+// ─── "All projects": in which projects a module is on ───────────────────
+//
+// The Modules page's second view (approved GUI mockup, 2026-12-23): one row
+// per module that NAMES the projects, where the badge above can only say
+// "Installed elsewhere". Which backend answers "is it on here" follows the
+// module's scope, exactly as in `$lib/module-enable`: the project's install
+// row for per-project modules, the enable cascade for global ones.
+
+/** What was read for ONE project. `null` / a missing key = the read failed:
+ *  shown as "could not be checked", never as "not installed" or "off". */
+export interface ProjectModuleReads {
+  rows: ModuleInstallRow[] | null;
+  /** Enable cascade by module id, for the global-scope modules. */
+  enable: Record<string, ModuleEnableState>;
+}
+
+export type ModuleUseState = 'on' | 'off' | 'installing' | 'broken' | 'unknown';
+
+export interface ModuleUseGroup {
+  state: ModuleUseState;
+  /** "On in", "Off in", ... followed by the project names. */
+  label: string;
+  projects: { id: string; name: string }[];
+}
+
+export interface ModuleUsage {
+  /** One sentence: how the module is installed on this computer. */
+  summary: string;
+  /** Only the groups that have projects, "on" first. */
+  groups: ModuleUseGroup[];
+  /** Said instead of a missing "On in" group: it is installed, but on in no
+   *  project (that was read). */
+  onNowhere: boolean;
+  /** Why the module is forced off everywhere, when it is. */
+  lockReason: string | null;
+}
+
+const USE_LABELS: Record<ModuleUseState, string> = {
+  on: 'On in',
+  off: 'Off in',
+  installing: 'Installing in',
+  broken: 'Needs repair in',
+  unknown: 'Could not check',
+};
+const USE_ORDER: ModuleUseState[] = ['on', 'off', 'installing', 'broken', 'unknown'];
+
+/** Catalog kinds that mean "no install on this computer". */
+const NOT_INSTALLED_KINDS = new Set<string>(['available', 'coming_soon']);
+
+function isGlobalInstall(entry: ModuleCatalogEntry): boolean {
+  return (
+    enableMechanismFor(entry.install_scope) === 'project_setting' &&
+    !NOT_INSTALLED_KINDS.has(entry.kind)
+  );
+}
+
+/** The modules whose per-project state is the enable cascade: one
+ *  `module_enable_state` read per project each. */
+export function moduleIdsNeedingEnableState(catalog: ModuleCatalogEntry[]): string[] {
+  return catalog.filter((m) => !isShippedPart(m) && isGlobalInstall(m)).map((m) => m.id);
+}
+
+function isShippedPart(entry: ModuleCatalogEntry): boolean {
+  return entry.kind === 'bundled' || entry.kind === 'subcomponent';
+}
+
+/** Installed somewhere on this computer: what the "Installed" filter means
+ *  under "All projects". */
+export function installedOnComputer(entry: ModuleCatalogEntry): boolean {
+  return !NOT_INSTALLED_KINDS.has(entry.kind);
+}
+
+function stateFromRow(row: ModuleInstallRow): ModuleUseState {
+  if (row.status === 'installing') return 'installing';
+  if (row.status === 'error' || row.status === 'broken') return 'broken';
+  return row.enabled ? 'on' : 'off';
+}
+
+/** In which projects `entry` is installed / on. */
+export function resolveModuleUsage(
+  entry: ModuleCatalogEntry,
+  projects: { id: string; name: string }[],
+  reads: Record<string, ProjectModuleReads>,
+): ModuleUsage {
+  const plain = (summary: string): ModuleUsage => ({
+    summary,
+    groups: [],
+    onNowhere: false,
+    lockReason: null,
+  });
+  if (entry.kind === 'bundled') return plain('Part of the orchestrator, available in every project.');
+  if (entry.kind === 'subcomponent') {
+    return plain('Ships with another module, available in every project.');
+  }
+  if (entry.kind === 'coming_soon') return plain('Announced, not released yet.');
+
+  const global = enableMechanismFor(entry.install_scope) === 'project_setting';
+  // `kind` is the backend's install status when it is not a steady state, so
+  // it can also be 'installing' or 'error' (`lookup_install_state`).
+  const kind: string = entry.kind;
+  if (global) {
+    if (!isGlobalInstall(entry)) return plain('Not installed on this computer.');
+    if (kind === 'installing') return plain('Being installed once for this computer.');
+    if (kind === 'broken' || kind === 'error') {
+      return plain(
+        'Installed once for this computer, but the install needs repair. Open a project to install it again.',
+      );
+    }
+  }
+
+  let lockReason: string | null = null;
+  const byState = new Map<ModuleUseState, { id: string; name: string }[]>();
+  for (const p of projects) {
+    const read = reads[p.id];
+    let state: ModuleUseState | null;
+    if (global) {
+      const enable = read?.enable[entry.id];
+      if (!enable) {
+        state = 'unknown';
+      } else {
+        const lock = moduleLockReason(enable);
+        if (lock !== null) lockReason = lock;
+        state = lock === null && enable.effective ? 'on' : 'off';
+      }
+    } else if (!read?.rows) {
+      state = 'unknown';
+    } else {
+      const row = read.rows.find((r) => r.module_id === entry.id);
+      state = row ? stateFromRow(row) : null; // null = not installed there
+    }
+    if (state === null) continue;
+    byState.set(state, [...(byState.get(state) ?? []), { id: p.id, name: p.name }]);
+  }
+
+  const groups = USE_ORDER.filter((s) => byState.has(s)).map((s) => ({
+    state: s,
+    label: USE_LABELS[s],
+    projects: byState.get(s)!,
+  }));
+  const installed = global || groups.some((g) => g.state !== 'unknown');
+  let summary: string;
+  if (global) summary = 'Installed once for this computer.';
+  else if (installed) summary = 'Installed project by project.';
+  else if (groups.length > 0) summary = 'Not installed in the projects that could be checked.';
+  else summary = 'Not installed in any project.';
+  return { summary, groups, onNowhere: installed && !byState.has('on'), lockReason };
 }

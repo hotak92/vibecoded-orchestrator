@@ -7,6 +7,9 @@
   //   "Installed" / "Enabled toggle" / "Uninstall".
   // - Tier-required modules with `is_licensed=false` show "Upgrade to Pro".
   // - Filter pills: All / Free / Pro / Installed. Search by name+description.
+  // - "This project | All projects" (`$lib/scope`): the tiles below are the
+  //   selected project's; "All projects" lists where each module is on
+  //   (`ModuleAllProjects.svelte`) and installs or changes nothing.
   // - Install flow: clicking Install runs `install_module_for_project`. The
   //   Rust backend emits a single `module://install-complete` event; we
   //   currently render a busy spinner while waiting.
@@ -16,7 +19,7 @@
   import { pollWhileActive } from '$lib/window-activity';
   import { invoke } from '@tauri-apps/api/core';
   import { goto } from '$app/navigation';
-  import { modules, installedIds } from '$lib/stores/modules';
+  import { modules, installedIds, loadProjectModuleReads } from '$lib/stores/modules';
   import { selectedProject, projects } from '$lib/stores/projects';
   import { license } from '$lib/stores/license';
   import { toast } from '$lib/stores/toast';
@@ -31,6 +34,11 @@
   import { startModuleInstall, type InstallOutcome, type RuntimeAvailability } from '$lib/module-install-flow';
   import { storeInstallDeps } from '$lib/module-install-deps';
   import DeprecationBanner from '$lib/components/DeprecationBanner.svelte';
+  import ModuleAllProjects from '$lib/components/ModuleAllProjects.svelte';
+  import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
+  import ScopeSwitch from '$lib/layout/ScopeSwitch.svelte';
+  import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
+  import { chooseScope, resolveScope, scopeSubject, type ScopeChoice } from '$lib/scope';
   // The launcher's two-line progress display (step / live detail / bar).
   import ProgressLines from '$lib/components/ProgressLines.svelte';
   // The activity registry: a catalog fetch that has to retry reports there.
@@ -76,6 +84,9 @@
   import {
     resolvePerProjectBadge,
     perProjectBadgeClass,
+    installedOnComputer,
+    moduleIdsNeedingEnableState,
+    type ProjectModuleReads,
   } from '$lib/module-per-project-display';
   // v0.2.91 decision #23 (F-3): the per-project enable control must drive
   // the mechanism that matches the module's install SCOPE. For a
@@ -144,6 +155,43 @@
   const projectsState = $derived($projects);
   const mState = $derived($modules);
   const installed = $derived($installedIds);
+
+  // ─── "This project | All projects" ────────────────────────────────────
+  let scopeChoice = $state<ScopeChoice | null>(null);
+  const scope = $derived(resolveScope(scopeChoice, project?.id));
+  const allProjects = $derived(projectsState.projects);
+  const catalogEntries = $derived(mState.catalog);
+
+  // What each project has, read only while "All projects" is on screen.
+  // Null = not read yet.
+  let projectReads = $state<Record<string, ProjectModuleReads> | null>(null);
+  let readsSeq = 0;
+  async function loadProjectReads() {
+    const seq = ++readsSeq;
+    if (scope !== 'all') {
+      // Things change in the project view: read again on the way back.
+      projectReads = null;
+      return;
+    }
+    const reads = await loadProjectModuleReads(
+      invoke,
+      allProjects.map((p) => p.id),
+      moduleIdsNeedingEnableState(catalogEntries),
+    );
+    if (seq === readsSeq) projectReads = reads;
+  }
+  $effect(() => {
+    // `installed` changes when an install started here finishes.
+    void installed;
+    void loadProjectReads();
+  });
+
+  /** "Open <name>": the project in the top bar, and this page on it (also
+   *  when it is the one already selected). */
+  function openProject(id: string) {
+    scopeChoice = null;
+    projects.select(id);
+  }
 
   // Long descriptions are clamped to a few lines so one verbose module does
   // not stretch its whole row; "Show more" opens that module alone in a
@@ -258,6 +306,7 @@
       'module:enabled-for-project-changed',
       () => {
         void loadEnableStates();
+        void loadProjectReads();
       },
     ).then((un) => {
       unlistenEnable = un;
@@ -457,9 +506,10 @@
   }
 
   function matchesFilter(m: ModuleCatalogEntry): boolean {
-    const isInstalled =
-      installed.has(m.id) || m.kind === 'bundled' || m.kind === 'installed' ||
-      m.kind === 'subcomponent';
+    const isInstalled = scope === 'all'
+      ? installedOnComputer(m)
+      : installed.has(m.id) || m.kind === 'bundled' || m.kind === 'installed' ||
+        m.kind === 'subcomponent';
     if (filter === 'installed') return isInstalled;
     if (filter === 'free') return !m.license_required;
     if (filter === 'pro') return m.license_required;
@@ -478,6 +528,14 @@
 
   const visible = $derived(
     mState.catalog.filter((m) => matchesVisibility(m) && matchesFilter(m) && matchesSearch(m))
+  );
+
+  // The number on the "Installed" pill: this project's install rows, or under
+  // "All projects" the entries that filter shows.
+  const installedCount = $derived(
+    scope === 'all'
+      ? mState.catalog.filter((m) => matchesVisibility(m) && installedOnComputer(m)).length
+      : installed.size,
   );
 
   // v0.2.31 Layer 1: surface a top-of-catalog banner for any INSTALLED
@@ -840,14 +898,14 @@
 <div class="catalog">
   <div class="catalog-header">
     <div>
-      <h1 class="catalog-title">Modules</h1>
+      <ScopeTitle page="Modules" subject={scopeSubject(scope, project?.name)} />
       <p class="catalog-subtitle">
-        {#if project}
+        {#if scope === 'project' && project}
           Installing into <span class="proj-name">{project.name}</span> ({project.host})
-        {:else if projectsState.projects.length === 0}
+        {:else if allProjects.length === 0}
           Create a project first to install modules
         {:else}
-          Select a project from the menu bar
+          Where each module is on. Open a project to install a module or turn it on or off.
         {/if}
       </p>
     </div>
@@ -858,6 +916,18 @@
       bind:value={search}
     />
   </div>
+
+  <div class="scope-row">
+    <ScopeSwitch
+      {project}
+      total={allProjects.length}
+      value={scope}
+      onchange={(next) => (scopeChoice = chooseScope(next, project?.id))}
+    />
+  </div>
+  {#if !project && allProjects.length > 0}
+    <NoProjectBanner section="only its modules, and to install new ones" />
+  {/if}
 
   <!-- v0.2.35 (a11y, Agent O): the filter pills are toggle buttons whose
        "active" state was previously color-only. Adding aria-pressed makes
@@ -875,7 +945,7 @@
       >
         {f.charAt(0).toUpperCase() + f.slice(1)}
         {#if f === 'installed'}
-          <span class="filter-count">{installed.size}</span>
+          <span class="filter-count">{installedCount}</span>
         {/if}
       </button>
     {/each}
@@ -941,22 +1011,15 @@
     {:else}
       <div class="catalog-empty">Loading catalog…</div>
     {/if}
-  {:else if !project}
-    <!-- v0.2.32 V2 (2026-05-23): when no project is selected the subtitle
-         above already says "Create a project first" or "Select a project
-         from the menu bar". Showing "No modules in catalog yet" in
-         parallel is misleading (the catalog has plenty — it's the install
-         target that's missing). Suppress the catalog body entirely until
-         the user picks a project. -->
+  {:else if allProjects.length === 0}
+    <!-- v0.2.32 V2 (2026-05-23): with no project at all the subtitle above
+         already says "Create a project first". Showing "No modules in
+         catalog yet" in parallel is misleading (the catalog has plenty —
+         it's the install target that's missing), so the body says what to
+         do. With projects but none selected, "All projects" is shown. -->
     <div class="catalog-empty">
       <p>Modules install into a specific project.</p>
-      <p class="hint">
-        {#if projectsState.projects.length === 0}
-          Create a project first using the menu bar above.
-        {:else}
-          Select a project from the menu bar above to browse and install modules.
-        {/if}
-      </p>
+      <p class="hint">Create a project first using the menu bar above.</p>
     </div>
   {:else if visible.length === 0}
     <div class="catalog-empty">
@@ -970,6 +1033,13 @@
         <p>No modules match the current filter.</p>
       {/if}
     </div>
+  {:else if scope === 'all'}
+    <ModuleAllProjects
+      modules={visible}
+      projects={allProjects}
+      reads={projectReads}
+      onopen={openProject}
+    />
   {:else}
     <div class="card-grid">
       {#each visible as m (m.id)}
@@ -1436,15 +1506,14 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 20px;
-    margin-bottom: 18px;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    margin-bottom: 14px;
   }
 
-  .catalog-title {
-    font-size: 22px;
-    font-weight: 800;
-    color: var(--color-text);
-    letter-spacing: -0.5px;
+  .scope-row {
+    display: flex;
+    margin-bottom: 14px;
   }
 
   .catalog-subtitle {
@@ -1460,6 +1529,7 @@
 
   .search-input {
     width: 240px;
+    max-width: 100%;
     padding: 8px 14px;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1474,6 +1544,7 @@
 
   .filters {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 16px;
     align-items: center;

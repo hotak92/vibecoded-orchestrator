@@ -11,6 +11,7 @@
   import Toast from '$lib/components/Toast.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
   import StatRow from '$lib/layout/StatRow.svelte';
+  import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
   import BoardColumns from '$lib/layout/BoardColumns.svelte';
   import BoardColumn from '$lib/layout/BoardColumn.svelte';
   import { coordinationStats } from '$lib/dashboard-stats';
@@ -39,12 +40,32 @@
   const project = $derived($selectedProject);
   const inTauri = isTauriRuntime();
 
+  // The title names the project, so nothing of the previous one may stay on
+  // screen (or in a key field that Save would write) after a switch.
+  let shownFor: string | null = null;
+  function clearShown() {
+    config = null;
+    test = null;
+    team = null;
+    confirmingSchema = false;
+    supabaseUrl = '';
+    supabaseKey = '';
+    telegramToken = '';
+    username = '';
+    aliasesRaw = '';
+    telegramGroup = '';
+  }
+  /** False for an answer that arrives after another project was selected. */
+  const stillOn = (id: string) => project?.id === id;
+
   async function load() {
     if (!project) return;
+    const id = project.id;
     loading = true;
     try {
       // Soft read so browser preview doesn't toast-spam.
-      const result = await safeInvoke<CoordinationConfig>('coordination_get_config', { projectId: project.id });
+      const result = await safeInvoke<CoordinationConfig>('coordination_get_config', { projectId: id });
+      if (!stillOn(id)) return;
       config = result;
       if (result) {
         supabaseUrl = result.supabase_url ?? '';
@@ -55,7 +76,7 @@
     } catch (e) {
       toast.error(e);
     } finally {
-      loading = false;
+      if (stillOn(id)) loading = false;
     }
   }
 
@@ -84,10 +105,12 @@
 
   async function runTest() {
     if (!project) return;
+    const id = project.id;
     testing = true;
     test = null;
     try {
-      test = await invoke<ConnectionTestResult>('coordination_test_connection', { projectId: project.id });
+      const result = await invoke<ConnectionTestResult>('coordination_test_connection', { projectId: id });
+      if (stillOn(id)) test = result;
     } catch (e) {
       toast.error(e);
     } finally {
@@ -109,9 +132,11 @@
 
   async function refreshTeam() {
     if (!project) return;
+    const id = project.id;
     refreshingTeam = true;
     try {
-      team = await invoke<TeamStatus>('coordination_team_status', { projectId: project.id });
+      const result = await invoke<TeamStatus>('coordination_team_status', { projectId: id });
+      if (stillOn(id)) team = result;
     } catch (e) {
       toast.error(e);
     } finally {
@@ -123,7 +148,14 @@
   const ready = $derived(inTauri && !!project && !loading);
 
   onMount(load);
-  $effect(() => { if (project) void load(); });
+  $effect(() => {
+    const id = project?.id ?? null;
+    if (id !== shownFor) {
+      shownFor = id;
+      clearShown();
+    }
+    if (project) void load();
+  });
 </script>
 
 <svelte:head>
@@ -133,7 +165,7 @@
 <div class="dash">
   <header class="dash-head">
     <div>
-      <h1>Coordination</h1>
+      <ScopeTitle page="Coordination" subject={project?.name} />
       <p class="sub">Your team channel: who is on the team and online, the Supabase backend it runs on, and an optional Telegram bridge.</p>
     </div>
     <div class="head-actions">
@@ -259,8 +291,7 @@
 <style>
   .dash { padding: 24px 28px 60px; max-width: 1500px; margin: 0 auto; }
   .dash-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-  h1 { font-size: 22px; font-weight: 800; margin: 0 0 4px; }
-  .sub { margin: 0; font-size: 13px; color: var(--color-mid); max-width: 720px; }
+  .sub { margin: 4px 0 0; font-size: 13px; color: var(--color-mid); max-width: 720px; }
   .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .warn-btn { color: #fc6 !important; border-color: rgba(255,170,68,0.45) !important; }
   .placeholder {

@@ -16,6 +16,8 @@ import { writable, derived, get } from 'svelte/store';
 import { invoke, listen, tauriAvailable } from '$lib/tauri';
 import { toast } from '$lib/stores/toast';
 import { EVENT_UPDATES_AVAILABLE, type ModuleUpdateAvailable } from '$lib/api/module_updates';
+import type { ModuleEnableState } from '$lib/module-enable';
+import type { ProjectModuleReads } from '$lib/module-per-project-display';
 import type {
   CatalogResponse,
   DevAffordanceHint,
@@ -208,6 +210,44 @@ export function withoutUpdated(
   return list.filter(
     (u) => !(u.module_id === moduleId && (u.project_id === projectId || u.project_id === '')),
   );
+}
+
+/**
+ * What the "All projects" view of the Modules page needs: for every project
+ * its install rows, and the enable cascade of `enableStateIds` (the
+ * global-scope modules, which have no install row per project).
+ *
+ * One call per project plus one per project and global-scope module, all
+ * small SQLite reads (the RL default behind one of them is read once and
+ * cached by the backend), so no batched command. A failed read is left out:
+ * the view says "could not check" for that project alone.
+ */
+export async function loadProjectModuleReads(
+  call: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+  projectIds: string[],
+  enableStateIds: string[],
+): Promise<Record<string, ProjectModuleReads>> {
+  const one = async (projectId: string): Promise<[string, ProjectModuleReads]> => {
+    const enable: Record<string, ModuleEnableState> = {};
+    const [rows] = await Promise.all([
+      call<ModuleInstallRow[]>('list_installed_modules', { projectId }).catch((e) => {
+        console.warn(`[modules] list_installed_modules(${projectId}) failed:`, e);
+        return null;
+      }),
+      ...enableStateIds.map(async (moduleId) => {
+        try {
+          enable[moduleId] = await call<ModuleEnableState>('module_enable_state', {
+            projectId,
+            moduleId,
+          });
+        } catch (e) {
+          console.warn(`[modules] module_enable_state(${projectId}, ${moduleId}) failed:`, e);
+        }
+      }),
+    ]);
+    return [projectId, { rows, enable }];
+  };
+  return Object.fromEntries(await Promise.all(projectIds.map(one)));
 }
 
 function createModulesStore() {
