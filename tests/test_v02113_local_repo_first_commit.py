@@ -237,6 +237,41 @@ def test_a_run_killed_between_its_two_writes(tmp_path, monkeypatch, step, staged
     assert not (p / ".git" / fc._RUN_MARKER).exists()
 
 
+# (update-ref, unedited) is no case: the run already staged that very content.
+@pytest.mark.parametrize("step,edited", [
+    ("update-ref", True), ("--index-info", True), ("--index-info", False)])
+def test_a_note_staged_after_a_killed_run_stays_staged(tmp_path, monkeypatch, step, edited):
+    """A note the user stages looks like one of the run's own; only the exact
+    index the run wrote is taken back."""
+    p = _project(tmp_path)
+    db = _db(tmp_path, p)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        _killed_at(m, step)
+        fc.make_first_commit(p, db_path=db)
+    if edited:
+        (p / "knowledge" / "top.md").write_text("# T, mine\n", encoding="utf-8")
+    _git(p, "add", "knowledge/top.md")
+    before = _git(p, "ls-files", "-s")
+    state, why = fc.make_first_commit(p, db_path=db)
+    assert (state, "staged" in why) == ("skipped", True)
+    assert _git(p, "ls-files", "-s") == before
+    assert not (p / ".git" / fc._RUN_MARKER).exists()
+
+
+def test_the_users_own_first_commit_ends_a_killed_run(tmp_path, monkeypatch):
+    p = _project(tmp_path)
+    db = _db(tmp_path, p)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        _killed_at(m, "update-ref")
+        fc.make_first_commit(p, db_path=db)
+    _git(p, "-c", "user.name=U", "-c", "user.email=u@example.invalid",
+         "commit", "-q", "-m", "mine")
+    head = _git(p, "rev-parse", "HEAD")
+    assert fc.make_first_commit(p, db_path=db) == (fc.NOT_APPLICABLE, "")
+    assert not (p / ".git" / fc._RUN_MARKER).exists()
+    assert _git(p, "rev-parse", "HEAD") == head
+
+
 def test_notes_the_user_staged_are_not_taken_for_a_killed_run(tmp_path):
     p = _project(tmp_path)
     _git(p, "add", "knowledge/top.md")

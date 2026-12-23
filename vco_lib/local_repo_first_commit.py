@@ -25,7 +25,7 @@ is still unborn at that instant (``git update-ref`` with "must not exist"), so
 a commit or a staged file of the user is never overwritten. The repository's
 index gets the files BEFORE that instant: a run killed in between leaves them
 staged as new, never as deleted, and the next run takes them out of the index
-(:data:`_RUN_MARKER` proves they are its own) and starts over. No git hook runs
+(:data:`_RUN_MARKER` holds exactly what it staged) and starts over. No git hook runs
 and nothing is signed. The user's identity is used; when none is configured,
 one is passed for this commit only (never written to a config).
 
@@ -58,7 +58,8 @@ COMMIT_SUBJECT = "VCO: knowledge notes and .gitignore"
 _IDENTITY = ("VCO", "vco@vco.invalid")
 _IN_PROGRESS = ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                 "rebase-merge", "rebase-apply")
-#: Exists in ``.git`` from before the index is written until HEAD is.
+#: Exists in ``.git`` from before the index is written until HEAD is. Holds
+#: the index entries the run writes (``git ls-files --stage -z``).
 _RUN_MARKER = "vco-first-commit-running"
 #: Hashing every note of a large project on a slow disk takes a while.
 _TIMEOUT_S = 600
@@ -120,14 +121,13 @@ def _why_not(folder: Path) -> Optional[str]:
 
 
 def _clear_killed_run(folder: Path) -> None:
-    """Empty the index a killed run of :func:`_commit` filled. Not when it
-    holds anything else: that was staged by the user."""
+    """Empty the index a killed run of :func:`_commit` filled. Only when it is
+    exactly what that run wrote: any difference is the user's staging."""
     marker = folder / ".git" / _RUN_MARKER
     if not marker.is_file():
         return
-    staged = [p for p in _ok(folder, ["ls-files", "-z"]).split(b"\0") if p]
-    if staged and all(p == b".gitignore" or (
-            p.startswith(b"knowledge/") and p.endswith(b".md")) for p in staged):
+    written = marker.read_bytes()
+    if written and _ok(folder, ["ls-files", "--stage", "-z"]) == written:
         _ok(folder, ["read-tree", "--empty"])
     marker.unlink()
 
@@ -169,7 +169,7 @@ def _commit(folder: Path) -> str:
                        "-m", COMMIT_SUBJECT],
               env=_identity_env(folder)).decode().strip()
     marker = folder / ".git" / _RUN_MARKER
-    marker.touch()
+    marker.write_bytes(entries)
     # Additive: a file staged meanwhile stays staged.
     _ok(folder, ["update-index", "-z", "--index-info"], stdin=entries)
     try:
@@ -203,6 +203,8 @@ def make_first_commit(folder: "str | Path", *, log: Optional[Log] = None,
             why: Optional[str] = "the recorded git choice could not be read"
         else:
             if _run(folder, ["rev-parse", "--verify", "--quiet", "HEAD"])[0] == 0:
+                # The user committed first: a killed run has nothing left to do.
+                (folder / ".git" / _RUN_MARKER).unlink(missing_ok=True)
                 return NOT_APPLICABLE, ""
             _clear_killed_run(folder)
             why = _why_not(folder)
