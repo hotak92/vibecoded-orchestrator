@@ -221,7 +221,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An agent that stops on a quota, a provider error or its turn limit is no longer forgotten.** VCO now records it as stopped and
   unfinished: agent type and id, task, reason, worktree and time. The chat is told at its next step, and again after a
   compaction, after `/clear` and in a new session, until the agent answers again or you run the command printed with the
-  list. At most 50 such agents are kept, for 7 days. An agent that is only waiting, or that you stopped, is not listed.
+  list (on Windows, one line for the Bash tool and one for PowerShell). At most 50 such agents are kept, for 7 days. An agent that is only waiting, or that you stopped, is not listed.
   The `StopFailure` hook's timeout goes from 5 to 60 seconds, also in installed projects that never changed it.
 - **An install now sees values the launcher has just saved.** `read_app_state_key` opened `launcher.db` in a mode that
   skips the database's write-ahead log, so it could return the previous value of a key; it now reads what is committed.
