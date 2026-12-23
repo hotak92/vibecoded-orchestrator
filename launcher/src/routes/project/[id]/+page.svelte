@@ -411,7 +411,7 @@
             <button class="retry-btn" onclick={() => reset()}>Try again</button>
           </div>
         {/snippet}
-      <SectionLayout {groups} label="Project sections" searchPlaceholder="Search this project">
+      <SectionLayout {groups} label="Project sections" searchPlaceholder="Search this project" advancedOpenByDefault>
         {#snippet section(id)}
           {#if id === 'identity'}
             <IdentityTab projectId={pid} />

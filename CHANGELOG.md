@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
   the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
   where the tray icon reports no clicks, the menu is the way to both).
+- Project page: with "Advanced settings" on, the purple "Advanced" group of the left menu starts open instead of
+  closed. If you close it, it stays closed until you quit the launcher. The Advanced groups of Preferences still
+  start closed, so that menu stays short.
 - Two outcomes that are not failures are no longer shown as failures: a module catalog that could not be refreshed
   after its retries (the saved catalog is still shown) and a started module whose default weights were not
   downloaded now finish with a warning (amber) instead of a red failure.

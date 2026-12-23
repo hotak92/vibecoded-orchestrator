@@ -148,20 +148,54 @@ export function sectionToRestore(
   return allSectionIds(groups).includes(requested) ? requested : null;
 }
 
+export interface GroupOpenOptions {
+  /** Purple (`advanced`) groups start open. Off by default: on a page with
+   *  several such groups (Preferences) that would bring the long menu back.
+   *  The project page turns it on for its one "Advanced" group. */
+  advancedOpenByDefault?: boolean;
+  /** Groups the user closed by hand: a group that starts open stays closed. */
+  closed?: ReadonlySet<string>;
+}
+
 /** Whether a menu group shows its entries. The group holding the section on
  *  screen is always open, and every group is open while searching (a match
- *  must never hide in a closed group); otherwise only the groups the user
- *  opened. Keeps a long menu short (owner feedback 2026-12-04: "it looks
+ *  must never hide in a closed group); otherwise the groups the user opened,
+ *  and - with `advancedOpenByDefault` - the purple groups the user did not
+ *  close. Keeps a long menu short (owner feedback 2026-12-04: "it looks
  *  like an endless scrolling list"). */
 export function groupIsOpen(
   group: SectionGroup,
   current: string | null,
   query: string,
   opened: ReadonlySet<string>,
+  options: GroupOpenOptions = {},
 ): boolean {
   if (query.trim() !== '') return true;
   if (current !== null && group.items.some((i) => i.id === current)) return true;
-  return opened.has(group.label);
+  if (opened.has(group.label)) return true;
+  if (options.closed?.has(group.label)) return false;
+  return options.advancedOpenByDefault === true && group.advanced === true;
+}
+
+/** The by-hand sets after a click on the heading of group `label`, which
+ *  was showing as `isOpen`: the click closes an open group and opens a
+ *  closed one, and the newer choice replaces the older. */
+export function toggleGroupChoice(
+  label: string,
+  isOpen: boolean,
+  opened: ReadonlySet<string>,
+  closed: ReadonlySet<string>,
+): { opened: Set<string>; closed: Set<string> } {
+  const nextOpened = new Set(opened);
+  const nextClosed = new Set(closed);
+  if (isOpen) {
+    nextOpened.delete(label);
+    nextClosed.add(label);
+  } else {
+    nextClosed.delete(label);
+    nextOpened.add(label);
+  }
+  return { opened: nextOpened, closed: nextClosed };
 }
 
 /** The dot a closed group shows: its most urgent entry (error > warn), so a
