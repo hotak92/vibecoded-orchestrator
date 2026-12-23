@@ -130,20 +130,6 @@ export interface PackInfo {
   installed: boolean;
 }
 
-// ─── Access scoping (UI-side aggregate, mapped to backend kg/codegraph access) ──
-
-export interface AccessMode {
-  /**
-   * UI-level access mode.
-   * - shared: visible to every project (kg: 'write' for all + sharedVCT marker)
-   * - projects: only listed project IDs (kg: 'read' rows for each)
-   * - private: only owner project (kg: no rows except owner's 'write')
-   */
-  mode: 'shared' | 'projects' | 'private';
-  project_ids: string[];
-  owner_project_id: string | null;
-}
-
 // ─── KG dashboard ────────────────────────────────────────────────────────
 
 export interface KgCollectionAccess {
