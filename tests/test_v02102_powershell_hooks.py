@@ -673,7 +673,7 @@ def test_vercel_guard_covers_powershell(impl, tool, cmd, rc):
                          env=child_env(), timeout=120)
     assert res.returncode == rc, res.stderr
     if rc == 2 and tool == "PowerShell":
-        assert "Get-Content" in res.stderr, "a PowerShell caller gets the PowerShell remedy"
+        assert "vct_secrets_resolve.ps1" in res.stderr, "a PowerShell caller gets the PowerShell remedy"
 
 
 @pytest.mark.parametrize("impl", _IMPLS)
