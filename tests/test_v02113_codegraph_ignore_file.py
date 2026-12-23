@@ -34,6 +34,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct-state"))
     ign._CACHE.clear()
     ign._SAID.clear()
+    ign._HELD.clear()
     monkeypatch.setattr(ign, "_RECHECK_S", 0.0)
 
 
@@ -119,10 +120,55 @@ def test_a_default_file_name_is_brought_back_only_by_its_own_line() -> None:
     assert why("!dist/a.min.js\n") is None
 
 
-@pytest.mark.parametrize("folder", ["third_party", "vendor", "node_modules", "bower_components", "Pods",
+@pytest.mark.parametrize("folder", ["third_party", "vendor", "node_modules", "bower_components", "vendored",
                                     "vcpkg_installed", "ThirdParty"])
 def test_vendored_code_is_left_out_by_default(folder: str) -> None:
     assert _kept("", f"src/{folder}/a.py") == []
+
+
+@pytest.mark.parametrize("folder, manifest", [
+    ("Pods", "ios/Podfile"), ("Pods", "ios/Pods/Manifest.lock"), ("vcpkg", "ios/vcpkg/.vcpkg-root"),
+    ("_deps", "ios/CMakeCache.txt")])
+def test_a_name_that_can_be_ones_own_needs_a_manifest(amod, folder, manifest, tmp_path: Path) -> None:  # noqa: F811
+    own, theirs = tmp_path / "own", tmp_path / "theirs"
+    for root in (own, theirs):
+        _write(root, f"ios/{folder}/a.py", "ios/b.py")
+    _write(theirs, manifest, body="x")
+    rel = f"ios/{folder}/a.py"
+    assert not path_is_ignored(rel, root=own) and path_is_ignored(rel, root=theirs)
+    assert not path_is_ignored(rel), "nothing to look at: kept"
+
+    def listed(root: Path) -> set:
+        return {p.relative_to(root).as_posix() for p in amod.list_files_for_reconcile(root, index_dot_claude=False)}
+
+    assert rel in listed(own) and rel not in listed(theirs)
+    assert codegraph_parsers.scan_project(own)[0] == {"python"}
+
+
+@pytest.mark.parametrize("line", ["!**/keep/", "!vendor/*/keep/", "!keep/", "!vendor/x*/keep/", "!/vendor/**/keep/"])
+def test_every_walk_looks_where_a_wildcard_line_points(line: str, amod, tmp_path: Path) -> None:  # noqa: F811
+    root = tmp_path / "p"
+    _write(root, "vendor/x/keep/a.rs", "vendor/x/other/b.go", "src/a.py")
+    (root / ".vcoignore").write_text(line + "\n", encoding="utf-8")
+    listed = {p.relative_to(root).as_posix() for p in amod.list_files_for_reconcile(root, index_dot_claude=False)}
+    assert listed == {"vendor/x/keep/a.rs", "src/a.py"}
+    assert codegraph_parsers.scan_project(root)[0] == {"python", "rust"}
+    assert ign.status(root)["brought_back_files"] == 1
+    for repo in ("vendor/x/keep/r", "vendor/theirs"):
+        (root / repo).mkdir(parents=True)
+        _git(root / repo, "init", "-q")
+        _git(root / repo, "commit", "-q", "--allow-empty", "-m", "x")
+    assert [p.name for p in inner_repos.find_inner_repos(root)] == ["r"]
+
+
+def test_a_walk_does_not_open_what_no_line_can_reach() -> None:
+    rules = ign.IgnoreRules(ign.parse("!vendor/ours/deep/\n!**/keep/\n"))
+    anchored = ign.IgnoreRules(ign.parse("!vendor/ours/deep/\n"))
+    assert [anchored.may_hold_brought_back(tuple(p.split("/"))) for p in (
+        "vendor", "vendor/ours", "vendor/theirs", "node_modules", "vendor/ours/deep/node_modules")] == [
+        True, True, False, False, False]
+    assert not any(rules.may_hold_brought_back(tuple(p.split("/"))) for p in (
+        ".git", ".claude/state", ".claude/worktrees", "a/x.vco-lanes"))
 
 
 # ── a file that cannot be used ──────────────────────────────────────────────
@@ -262,6 +308,97 @@ def test_the_next_walk_applies_a_changed_file_and_leaves_the_rest(
     assert _files(c) == {"src/a.py", "gen/b.py"}
 
 
+def _fails_on(a, monkeypatch, amod_, *rels: str) -> list:
+    """Every analysis of ``rels`` ends in an insert error; returns the tries."""
+    tried: list = []
+    real = a._analyze_python_file
+
+    def analyze(f: Path, root: Path):
+        rel = f.relative_to(root).as_posix()
+        tried.append(rel)
+        if rel in rels:
+            raise amod_._DedupInsertError(RuntimeError("rejected"), "W6Proj_CodeFunction", "u")
+        return real(f, root)
+
+    a._analyze_python_file = analyze
+    return tried
+
+
+def test_one_insert_error_keeps_only_that_file_pending(
+        amod, no_embed, tmp_path: Path, monkeypatch, capsys) -> None:  # noqa: F811
+    root = (tmp_path / "p").resolve()
+    _write(root, "src/a.py", "vendor/ours/bad.py", "vendor/ours/good.py")
+    _git(tmp_path, "init", "-q", str(root))
+    _git(root, "add", "-A", "-f")
+    _git(root, "commit", "-q", "-m", "x")
+    head = _git(root, "rev-parse", "HEAD")
+    a = _analyzer(amod)
+    a.analyze_repository(root)
+    (root / ".vcoignore").write_text("!vendor/ours/\n", encoding="utf-8")
+    walks = []
+    for _ in range(ign.MAX_FILE_TRIES + 1):
+        a = _again(amod, a)
+        tried = _fails_on(a, monkeypatch, amod, "vendor/ours/bad.py")
+        a.analyze_repository(root, incremental=True, since_commit=head)
+        walks.append(sorted(tried))
+        assert ign.applied_rules(root, "W6Proj").text == "!vendor/ours/", "recorded at the first walk"
+    bad = "vendor/ours/bad.py"
+    assert walks == [[bad, "vendor/ours/good.py"], [bad], [bad], []]
+    assert not ign.change_pending(root, "W6Proj")
+    assert bad in ign.last_note(root, "W6Proj") and bad in capsys.readouterr().err
+
+
+def test_a_pending_file_that_is_stored_is_no_longer_pending(
+        amod, no_embed, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+    root = (tmp_path / "p").resolve()
+    _write(root, "src/a.py", "vendor/ours/bad.py")
+    a = _analyzer(amod)
+    a.analyze_repository(root)
+    (root / ".vcoignore").write_text("!vendor/ours/\n", encoding="utf-8")
+    b = _again(amod, a)
+    _fails_on(b, monkeypatch, amod, "vendor/ours/bad.py")
+    b.analyze_repository(root)
+    assert ign.change_pending(root, "W6Proj")
+    c = _again(amod, b)
+    c.analyze_repository(root)
+    assert "vendor/ours/bad.py" in _files(c) and not ign.change_pending(root, "W6Proj")
+
+
+def test_a_file_saved_during_the_walk_is_owed_to_the_next_one(
+        amod, no_embed, tmp_path: Path) -> None:  # noqa: F811
+    root = (tmp_path / "p").resolve()
+    _write(root, "src/a.py", "gen/b.py", "vendor/ours/c.py")
+    ignore = root / ".vcoignore"
+    ignore.write_text("gen/\n", encoding="utf-8")
+    a = _analyzer(amod)
+    real = a._analyze_python_file
+
+    def analyze(f: Path, r: Path):
+        ignore.write_text("!vendor/ours/\n", encoding="utf-8")
+        return real(f, r)
+
+    a._analyze_python_file = analyze
+    a.analyze_repository(root)
+    assert _files(a) == {"src/a.py"}
+    assert ign.applied_rules(root, "W6Proj").text == "gen/" and ign.change_pending(root, "W6Proj")
+    b = _again(amod, a)
+    b.analyze_repository(root)
+    assert _files(b) == {"src/a.py", "gen/b.py", "vendor/ours/c.py"}
+
+
+@pytest.mark.parametrize("outcome", ["git_unknown", "listing_unreadable", "partial"])
+def test_a_clean_up_that_never_ends_stops_asking_for_walks(outcome: str, tmp_path: Path, capsys) -> None:
+    (tmp_path / ".vcoignore").write_text("gen/\n", encoding="utf-8")
+    stats = {"path_reconcile_outcomes": {tmp_path.as_posix(): outcome}}
+    ign.record_walk("Proj", [tmp_path], stats, None)
+    assert ign.change_pending(tmp_path, "Proj"), "the first time the walk is repeated"
+    ign.record_walk("Proj", [tmp_path], stats, None)
+    assert not ign.change_pending(tmp_path, "Proj")
+    assert outcome in ign.last_note(tmp_path, "Proj") and outcome in capsys.readouterr().err
+    (tmp_path / ".vcoignore").write_text("other/\n", encoding="utf-8")
+    assert ign.change_pending(tmp_path, "Proj"), "another change is asked for again"
+
+
 def test_a_file_that_breaks_changes_nothing(amod, no_embed, tmp_path: Path) -> None:  # noqa: F811
     root = (tmp_path / "p").resolve()
     _write(root, "src/a.py", "gen/b.py")
@@ -328,6 +465,22 @@ def test_catchup_walks_when_only_the_ignore_file_changed(tmp_path: Path) -> None
     # Applied: back to nothing to do.
     ign._record(root, "Acme", "gen/")
     assert _drive(tmp_path, rec)[0] == "up_to_date"
+
+
+def test_catchup_logs_what_the_walk_could_not_finish(tmp_path: Path) -> None:
+    rec = _Recorder(A, [], recorded=A)
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / ".vcoignore").write_text("gen/\n", encoding="utf-8")
+    real = rec.run_analyzer
+
+    def run(*a, **kw):
+        ign._record(root, "Acme", "gen/", note="ended with 'git_unknown'")
+        return real(*a, **kw)
+
+    rec.run_analyzer = run  # type: ignore[method-assign]
+    _out, lines, _ = _drive(tmp_path, rec)
+    assert any(".vcoignore" in ln and "git_unknown" in ln for ln in lines)
 
 
 def test_catchup_says_a_broken_file_is_not_used(tmp_path: Path) -> None:

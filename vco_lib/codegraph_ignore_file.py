@@ -28,6 +28,9 @@ in force and the reason is printed. Those rules are kept per code graph and
 root in ``<state>/codegraph_ignore/``, written when an unscoped walk has
 applied them; that record also tells a run that the file changed
 (:func:`change_pending`), and which files to add (:func:`with_unignored`).
+A brought-back file that could not be stored is kept there by name and tried
+again, :data:`MAX_FILE_TRIES` times in all; the rest counts as done. One walk
+reads the file once (:func:`hold`): what it records is what it applied.
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 __all__ = ["IGNORE_FILE", "IgnoreRules", "parse", "rules_for", "applied_rules",
-           "change_pending", "with_unignored", "record_walk", "status"]
+           "change_pending", "hold", "last_note", "with_unignored", "record_walk", "status"]
 
 IGNORE_FILE = ".vcoignore"
 MAX_BYTES = 256 * 1024
@@ -51,6 +54,11 @@ MAX_RULES = 2000
 #: A cached answer is trusted this long before the file is looked at again
 #: (one walk asks for every file it sees).
 _RECHECK_S = 1.0
+#: Walks that try to store one brought-back file before it is given up.
+MAX_FILE_TRIES = 3
+#: Walks whose clean-up did not finish after which the rules count as applied.
+#: Every later walk and the daily check remove what is still left out anyway.
+MAX_UNFINISHED_WALKS = 2
 #: File systems whose names do not distinguish case, as git treats them.
 _RE_FLAGS = re.IGNORECASE if os.name == "nt" or sys.platform == "darwin" else 0
 
@@ -61,6 +69,23 @@ class _Rule:
     bring_back: bool
     dirs_only: bool
     regex: "re.Pattern[str]"
+    #: one regex per path part of a pattern tied to the root (``None`` = a
+    #: ``**`` part); ``None`` for a pattern that can match at any depth.
+    segments: "Optional[Tuple[Optional[re.Pattern[str]], ...]]" = None
+
+    def reaches_below(self, parts: "Tuple[str, ...]") -> bool:
+        """Can the pattern match something below the folder ``parts``?"""
+        if self.segments is None:
+            return True
+        for i, part in enumerate(parts):
+            if i >= len(self.segments):
+                return False
+            segment = self.segments[i]
+            if segment is None:
+                return True
+            if not segment.match(part):
+                return False
+        return len(self.segments) > len(parts)
 
 
 def _translate(pattern: str) -> str:
@@ -127,11 +152,20 @@ def _parse_line(line: str) -> Optional[_Rule]:
     pattern = pattern.rstrip("/")
     if not pattern:
         return None
+
+    def compiled(piece: str) -> "re.Pattern[str]":
+        return re.compile(_translate(piece) + r"\Z", _RE_FLAGS | re.DOTALL)
+
+    segments = None
     try:
-        regex = re.compile(_translate(pattern) + r"\Z", _RE_FLAGS | re.DOTALL)
+        regex = compiled(pattern)
+        # A "/" inside [...] cannot be split on: such a pattern may match anywhere.
+        if "/" in pattern and not re.search(r"\[[^\]]*/", pattern):
+            segments = tuple(None if piece == "**" else compiled(piece)
+                             for piece in pattern.lstrip("/").split("/"))
     except re.error:
         return None  # a pattern that means nothing matches nothing, as in git
-    return _Rule(text, bring_back, dirs_only, regex)
+    return _Rule(text, bring_back, dirs_only, regex, segments)
 
 
 @dataclass
@@ -143,6 +177,10 @@ class IgnoreRules:
     problem: str = ""
     #: a ``.vcoignore`` exists.
     present: bool = False
+    #: the folder the rules are for ("" = unknown).
+    root: str = ""
+    #: answers of ``codegraph_source_filter`` about folders that need a manifest.
+    manifests: "Dict[Tuple[str, ...], bool]" = field(default_factory=dict, repr=False)
     _dirs: "Dict[Tuple[str, ...], Tuple[int, int]]" = field(default_factory=dict, repr=False)
 
     @property
@@ -185,11 +223,13 @@ class IgnoreRules:
     def may_hold_brought_back(self, parts: Sequence[str]) -> bool:
         """Can a ``!`` rule name something in this folder? (A pruning walk
         must then look inside a folder that is left out by default.)"""
-        if self.decide(parts, is_dir=True)[1] == len(parts) > 0:
-            return True
-        prefix = "/".join(parts) + "/"
-        return any(r.bring_back and r.text[1:].lstrip("/").startswith(prefix)
-                   for r in self.rules)
+        from vco_lib.codegraph_source_filter import never_indexed
+
+        folder = tuple(parts)
+        if not folder or not self.rules or never_indexed(folder) is not None:
+            return False
+        return self.decide(folder, is_dir=True)[1] == len(folder) or any(
+            r.bring_back and r.reaches_below(folder) for r in self.rules)
 
 
 def parse(text: str) -> "Tuple[_Rule, ...]":
@@ -240,10 +280,25 @@ def _applied(root: "str | Path") -> "Dict[str, Dict[str, Any]]":
 
 def applied_rules(root: "str | Path", project: str) -> IgnoreRules:
     """The rules ``project``'s graph of ``root`` was last built with."""
-    return IgnoreRules(parse(_applied(root).get(_graph(project), {}).get("rules", "")))
+    return IgnoreRules(parse(_entry(root, project).get("rules", "")), root=str(root))
 
 
-def _record(root: "str | Path", project: str, rules: str) -> None:
+def _entry(root: "str | Path", project: str) -> "Dict[str, Any]":
+    return _applied(root).get(_graph(project), {})
+
+
+def _retry(entry: "Dict[str, Any]") -> "Dict[str, int]":
+    """``{file: walks that failed to store it}`` of one record."""
+    raw = entry.get("retry")
+    return {k: v for k, v in raw.items() if isinstance(v, int)} if isinstance(raw, dict) else {}
+
+
+def last_note(root: "str | Path", project: str) -> str:
+    """What the last walk that applied the rules could not finish, or ""."""
+    return str(_entry(root, project).get("note") or "")
+
+
+def _record(root: "str | Path", project: str, rules: str, **more: Any) -> None:
     from vco_lib.atomic import atomic_write_json, exclusive_file_lock
 
     path = _record_path(_key(root))
@@ -251,7 +306,8 @@ def _record(root: "str | Path", project: str, rules: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive_file_lock(path.with_name(path.name + ".lock")):
             applied = _applied(root)
-            applied[_graph(project)] = {"rules": rules, "at": time.time()}
+            applied[_graph(project)] = {
+                "rules": rules, "at": time.time(), **{k: v for k, v in more.items() if v}}
             atomic_write_json(path, {"root": _key(root), "applied": applied})
     except Exception as exc:  # noqa: BLE001 — the next walk asks again
         print(f"⚠️  {IGNORE_FILE}: the applied rules could not be recorded ({exc})",
@@ -262,6 +318,22 @@ def _record(root: "str | Path", project: str, rules: str) -> None:
 
 _CACHE: "Dict[str, Tuple[float, object, IgnoreRules]]" = {}
 _SAID: "set[Tuple[str, str]]" = set()
+#: The rules one running walk works with, under every spelling of its roots.
+_HELD: "Dict[str, IgnoreRules]" = {}
+
+
+def hold(roots: Sequence[Path]) -> "List[Path]":
+    """Read the file of each root now and answer :func:`rules_for` with that
+    until :func:`record_walk`, whatever is saved meanwhile. Returns ``roots``."""
+    _HELD.clear()
+    read = {}
+    for root in roots:
+        _CACHE.pop(str(root), None)
+        real = Path(os.path.realpath(root))
+        read.update(dict.fromkeys(
+            (str(root), Path(root).as_posix(), str(real), real.as_posix()), rules_for(root)))
+    _HELD.update(read)
+    return list(roots)
 
 
 def _read(path: Path) -> "Tuple[Optional[Tuple[_Rule, ...]], str]":
@@ -294,6 +366,8 @@ def rules_for(root: "str | Path | None") -> IgnoreRules:
     if not root:
         return IgnoreRules()
     raw = str(root)
+    if raw in _HELD:
+        return _HELD[raw]
     now = time.monotonic()
     hit = _CACHE.get(raw)
     if hit is not None and now - hit[0] < _RECHECK_S:
@@ -310,14 +384,15 @@ def rules_for(root: "str | Path | None") -> IgnoreRules:
         _CACHE[raw] = (now, stamp, hit[2])
         return hit[2]
     if stamp is None:
-        found = IgnoreRules()
+        found = IgnoreRules(root=raw)
     else:
         parsed, why = _read(path)
         if parsed is not None:
-            found = IgnoreRules(parsed, present=True)
+            found = IgnoreRules(parsed, present=True, root=raw)
         else:
             last = max(_applied(raw).values(), key=lambda v: v.get("at") or 0, default={})
-            found = IgnoreRules(parse(str(last.get("rules", ""))), problem=why, present=True)
+            found = IgnoreRules(parse(str(last.get("rules", ""))), problem=why, present=True,
+                                root=raw)
             if (raw, why) not in _SAID:
                 _SAID.add((raw, why))
                 print(f"⚠️  {path} is not used: {why}. "
@@ -329,28 +404,36 @@ def rules_for(root: "str | Path | None") -> IgnoreRules:
 
 
 def change_pending(root: "str | Path", project: str) -> bool:
-    """The rules in force are not the ones ``project``'s graph was built with."""
-    rules = rules_for(root)
-    return not rules.problem and rules.text != applied_rules(root, project).text
+    """The rules in force are not the ones ``project``'s graph was built with,
+    or a file they brought back is still to be stored."""
+    rules, entry = rules_for(root), _entry(root, project)
+    return not rules.problem and bool(
+        rules.text != applied_rules(root, project).text or _retry(entry))
 
 
-# ── the analyzer's two calls ────────────────────────────────────────────────
+# ── the analyzer's calls ────────────────────────────────────────────────────
 
 
 def with_unignored(project: str, root: Path, all_files: Sequence[Path],
                    files: "List[Path]", ignore_dirs: frozenset) -> "List[Path]":
     """``files`` (what an incremental walk would analyze) plus the files the
-    last applied rules left out and the current ones keep."""
+    last applied rules left out and the current ones keep, plus those an
+    earlier walk brought back and could not store."""
+    from vco_lib.codegraph_row_classify import CODEGRAPH_SKIP_SUFFIXES
     from vco_lib.codegraph_source_filter import exclusion_reason, walk_rel_parts
 
     if not change_pending(root, project):
         return files
-    old = applied_rules(root, project)
+    old, retry = applied_rules(root, project), _retry(_entry(root, project))
+    changed = rules_for(root).text != old.text
     chosen = set(files)
-    from vco_lib.codegraph_row_classify import CODEGRAPH_SKIP_SUFFIXES
 
-    return files + [f for f in all_files if f not in chosen and exclusion_reason(
-        walk_rel_parts(f, root), ignore_dirs, old, CODEGRAPH_SKIP_SUFFIXES) is not None]
+    def owed(path: Path) -> bool:
+        parts = walk_rel_parts(path, root)
+        return "/".join(parts) in retry or (changed and exclusion_reason(
+            parts, ignore_dirs, old, CODEGRAPH_SKIP_SUFFIXES) is not None)
+
+    return files + [f for f in all_files if f not in chosen and owed(f)]
 
 
 #: Reconcile outcomes after which the rules count as applied: the sweep ran,
@@ -360,14 +443,48 @@ _APPLIED_OUTCOMES = ("ok", "zero_listing", "all_paths_missing")
 
 def record_walk(project: str, roots: Iterable[Path], stats: "Dict[str, Any]",
                 language: Optional[str]) -> None:
-    """End of an unscoped walk: remember the rules it applied, per root."""
-    if language is not None or stats.get("insert_errors"):
-        return
-    outcomes = stats.get("path_reconcile_outcomes") or {}
-    for root in roots:
-        if outcomes.get(Path(root).as_posix()) in _APPLIED_OUTCOMES \
-                and change_pending(root, project):
-            _record(root, project, rules_for(root).text)
+    """End of an unscoped walk: remember the rules it applied, per root, and
+    the brought-back files it could not store. Ends :func:`hold`."""
+    try:
+        outcomes = stats.get("path_reconcile_outcomes") or {}
+        failed = {str(row.get("file") or "") for row in stats.get("insert_error_rows") or []}
+        for root in roots if language is None else ():
+            outcome = outcomes.get(Path(root).as_posix())
+            if outcome is not None and change_pending(root, project):
+                _settle(root, project, str(outcome), failed)
+    finally:
+        _HELD.clear()
+
+
+def _settle(root: Path, project: str, outcome: str, failed: "set[str]") -> None:
+    from vco_lib.codegraph_row_classify import CODEGRAPH_SKIP_SUFFIXES, ignore_dirs
+    from vco_lib.codegraph_source_filter import exclusion_reason
+
+    entry, now, old = _entry(root, project), rules_for(root).text, applied_rules(root, project)
+    before, notes = _retry(entry), []
+    again: "Dict[str, int]" = {}
+    for rel in sorted(failed):
+        if rel not in before and (now == old.text or exclusion_reason(
+                tuple(rel.split("/")), ignore_dirs(index_dot_claude=False), old,
+                CODEGRAPH_SKIP_SUFFIXES) is None):
+            continue  # not brought back by these rules: the ordinary walk owes it
+        again[rel] = before.get(rel, 0) + 1
+        if again[rel] >= MAX_FILE_TRIES:
+            del again[rel]
+            notes.append(f"{rel} could not be stored in {MAX_FILE_TRIES} walks and is no longer tried")
+    if now != old.text and outcome not in _APPLIED_OUTCOMES:
+        last = entry.get("unfinished")
+        walks = 1 + (int(last.get("walks") or 0) if isinstance(last, dict)
+                     and last.get("rules") == now else 0)
+        if walks < MAX_UNFINISHED_WALKS:
+            _record(root, project, old.text, retry=again, unfinished={"rules": now, "walks": walks})
+            return
+        notes.append(f"removing the files it leaves out ended with '{outcome}' in {walks} walks; "
+                     "no further walk is started for it, the daily check removes them")
+    note = "; ".join(notes)
+    if note:
+        print(f"⚠️  {IGNORE_FILE} of {root}: {note}", file=sys.stderr)
+    _record(root, project, now, retry=again, note=note)
 
 
 # ── what the launcher shows ─────────────────────────────────────────────────
@@ -393,19 +510,20 @@ def status(root: "str | Path", *, budget_s: float = 60.0) -> "Dict[str, Any]":
     dirs = ignore_dirs(index_dot_claude=looks_like_orchestrator_root(base))
     skip = tuple(CODEGRAPH_SKIP_SUFFIXES) + CONFIG_NAME_SKIP_SUFFIXES
     deadline = time.monotonic() + budget_s
+    defaults = IgnoreRules(root=str(base))
     for current, dirnames, filenames in os.walk(base):
         if time.monotonic() > deadline:
             out["complete"] = False
             break
         rel = Path(current).relative_to(base).parts
         dirnames[:] = [d for d in dirnames
-                       if exclusion_reason((*rel, d), dirs) is None
+                       if exclusion_reason((*rel, d), dirs, defaults) is None
                        or rules.may_hold_brought_back((*rel, d))]
         for name in filenames:
             if not (language_for_path(name) or config_format(name)):
                 continue
             parts = (*rel, name)
-            default = exclusion_reason(parts, dirs, None, skip) is not None
+            default = exclusion_reason(parts, dirs, defaults, skip) is not None
             now = exclusion_reason(parts, dirs, rules, skip) is not None
             out["excluded_files"] += int(now and not default)
             out["brought_back_files"] += int(default and not now)

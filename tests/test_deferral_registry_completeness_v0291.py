@@ -831,6 +831,9 @@ class TestRegistryCompleteness(unittest.TestCase):
             # v0.2.111: vco_lib.rl_legacy.doctor_entry attaches the stale pin
             # set (pinned by tests/test_v02111_rl_legacy_doctor.py).
             "rl_server_env_pin_stale",
+            # v0.2.113: vco_lib.codegraph_left_out attaches the graph and the
+            # folders (the probe reads them: tests/test_v02113_codegraph_left_out.py).
+            "codegraph_folders_left_out_by_default",
         }
         for spec in self.dr.all_specs():
             if not spec.dismiss_key:

@@ -733,6 +733,9 @@ def catchup(
             )
             if res.reason == "busy":
                 return "busy"
+            note = _ignore_file.last_note(root, prefix) if rules_changed else ""
+            if note:
+                log(f"{_ignore_file.IGNORE_FILE} of project={root}: {note}")
             if not res.ok:
                 log(
                     f"{label}: FAILED project={project_id} {recorded[:12]}..{head[:12]}: "
@@ -809,6 +812,10 @@ def catchup(
                 reconcile_if_due(root, prefix, state_dir, log, analyzer=analyzer, python=python)
         except Exception as exc:  # noqa: BLE001 — the reconcile never fails the catch-up
             log(f"path-reconcile: ERROR unexpected: {exc!r}")
+        from vco_lib.codegraph_left_out import CONDITION_ID, tell
+
+        if tell(root, prefix):
+            log(f"told the project which folders left the code graph by default ({CONDITION_ID})")
     return outcome
 
 

@@ -172,6 +172,7 @@ _PYTHON_ONLY = {
     ".svelte-kit", ".cache", ".parcel-cache", ".turbo", ".angular",  # codegen/caches
     "vendor", ".bundle", "obj", "bin", ".vs",  # language-extras union (P1b-2)
     ".yarn", ".pnpm-store", ".eggs", ".nox",   # hidden: the Rust walk skips those anyway
+    "Pods", "vcpkg", "_deps",                  # only with a manifest beside them (NEEDS_MANIFEST)
 }
 
 
