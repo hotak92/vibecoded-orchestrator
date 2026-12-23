@@ -15,7 +15,9 @@ What it does:
   for the TTL are deleted. Only a name one of VCO's own writers produces
   matches: a log a user or an agent parked in the same directory is never
   touched. A file some process still holds open, one whose name carries a
-  LIVE pid, and one a live record names (:func:`recorded_log_names`) are kept.
+  LIVE pid, and one a live record names (:func:`recorded_log_names`: the
+  machine's state files, the pending actions of every registered project) are
+  kept.
 * **Append-only ledgers** (the ``*_LEDGERS`` tables) nothing else trims are
   cut to their last lines by :func:`vco_lib.atomic.rotate_tail_lines`.
 * **Orphan temp files** of killed atomic writers, a day old
@@ -232,6 +234,18 @@ def recorded_log_names(vct_root: Path, folders: Iterable[Path]) -> set[str]:
     return names
 
 
+def registered_folders(vct_root: Path) -> Optional[set[Path]]:
+    """The folder of every project the launcher knows; empty without a
+    launcher database, ``None`` when there is one that cannot be read."""
+    from vco_lib.project_move import registered_projects_or_none  # noqa: PLC0415
+
+    db = vct_root / "launcher.db"
+    if not db.exists():
+        return set()
+    rows = registered_projects_or_none(db)
+    return None if rows is None else {Path(r["folder_path"]) for r in rows if r["folder_path"]}
+
+
 def _expired(directory: Path, shapes: list[re.Pattern[str]],
              cutoff: float) -> list[tuple[str, Optional[int]]]:
     """``(path, writer pid)`` of the regular files of these shapes last
@@ -346,9 +360,14 @@ def session_sweep(project: Path, *, vct_root: Optional[Path] = None,
     if ttl > 0:
         trim_ledgers(vct_root, MACHINE_LEDGERS, result)
         trim_ledgers(root / "state" / "logs", ROOT_LEDGERS, result)
-        prune_run_logs(vct_root, root, cutoff=stamp - ttl * 3600.0,
-                       keep_names=recorded_log_names(vct_root, {Path(project), root}),
-                       result=result)
+        folders = registered_folders(vct_root)
+        if folders is None:
+            result.errors[str(vct_root / "launcher.db")] = (
+                "cannot tell which logs the projects' pending actions name - none deleted")
+        else:
+            prune_run_logs(vct_root, root, cutoff=stamp - ttl * 3600.0,
+                           keep_names=recorded_log_names(vct_root, {Path(project), root, *folders}),
+                           result=result)
     if result.partial:
         try:
             claim.unlink()
