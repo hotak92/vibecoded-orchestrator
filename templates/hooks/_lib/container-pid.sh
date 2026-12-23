@@ -20,8 +20,8 @@
 #   - the engine is on this very host (vco_engine_is_this_host; asked last, so
 #     a healthy container costs no extra engine call).
 
-# vco_container_pid_alive RUNTIME PID :: 1 = proven dead, 0 = alive or not
-# judgeable from here.
+# vco_container_pid_alive RUNTIME PID CONTAINER :: 1 = proven dead, 0 = alive
+# or not judgeable from here.
 vco_container_pid_alive() {
     local runtime="${1:-}" pid="${2:-}"
     [ "$runtime" = "podman" ] || return 0
@@ -29,21 +29,28 @@ vco_container_pid_alive() {
     [ "$(uname -s 2>/dev/null)" = "Linux" ] && [ -d /proc/self ] || return 0
     case "$pid" in ''|*[!0-9]*) return 0 ;; esac
     [ "$pid" != "0" ] && [ -d "/proc/$pid" ] && return 0
-    vco_engine_is_this_host "$runtime" || return 0
+    vco_engine_is_this_host "$runtime" "$pid" "${3:-}" || return 0
     return 1
 }
 
-# vco_engine_is_this_host PODMAN :: 0 = its containers are processes of this
-# very host. "false" from podman settles it. An old podman does not know the
+# vco_engine_is_this_host PODMAN PID CONTAINER :: 0 = its containers are
+# processes of this very host. "false" from podman settles it. An old podman does not know the
 # field, and a client that goes through the engine's socket (socket activation,
 # CONTAINER_HOST) says "true" for the engine next door too; then the engine
 # must name this host's own hostname AND kernel. Not under WSL: all its
-# distributions share both, and a podman machine there is one of them.
+# distributions share both, and a podman machine there is one of them. Two
+# hosts cloned from one image share both as well, so the engine's own record of
+# the container must be on this host too: `pidfile`, beside the conmon.pid the
+# engine names (a tmpfs directory of its own), holding this very PID. Podman
+# removes it when it cleans up, which is what a dead container never got.
 vco_engine_is_this_host() {
-    local runtime="$1" kernel here
+    local runtime="$1" pid="$2" container="$3" kernel here record
     [ "$("$runtime" info --format '{{.Host.ServiceIsRemote}}' 2>/dev/null)" = "false" ] && return 0
     kernel="$(uname -r 2>/dev/null)"
     here="$(uname -n 2>/dev/null) $kernel"
     case "$kernel" in ''|*[Mm]icrosoft*) return 1 ;; esac
-    [ "$("$runtime" info --format '{{.Host.Hostname}} {{.Host.Kernel}}' 2>/dev/null)" = "$here" ]
+    [ "$("$runtime" info --format '{{.Host.Hostname}} {{.Host.Kernel}}' 2>/dev/null)" = "$here" ] || return 1
+    record="$("$runtime" inspect "$container" --format '{{.ConmonPidFile}}' 2>/dev/null)"
+    case "$record" in /*) ;; *) return 1 ;; esac
+    [ "$(cat "${record%/*}/pidfile" 2>/dev/null)" = "$pid" ]
 }

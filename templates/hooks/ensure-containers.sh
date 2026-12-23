@@ -314,7 +314,7 @@ eval "$__vco_lc_out"
 unset __vco_lc_err __vco_lc_out __vco_lc_rc
 
 # May this host call a "running" container dead? ONE home, shared with
-# verify-container-ports: `vco_container_pid_alive RUNTIME PID`.
+# verify-container-ports: `vco_container_pid_alive RUNTIME PID CONTAINER`.
 # shellcheck source=_lib/container-pid.sh disable=SC1091
 . "$SCRIPT_DIR/_lib/container-pid.sh"
 
@@ -535,7 +535,7 @@ for i in "${!VCO_LC_CONTAINER[@]}"; do
         # conmon-killed). A live `stopping` container is left to finish, and
         # so is any container whose PID this host cannot judge.
         pid=$($RUNTIME inspect "$container" --format '{{.State.Pid}}' 2>/dev/null)
-        if vco_container_pid_alive "$RUNTIME" "$pid"; then
+        if vco_container_pid_alive "$RUNTIME" "$pid" "$container"; then
             continue
         fi
         log_recovery "$container" "detected" "$status status with dead pid=$pid"

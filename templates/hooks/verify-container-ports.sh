@@ -327,7 +327,7 @@ container_running() {
 . "$SCRIPT_DIR/_lib/container-pid.sh"
 container_pid_alive() {
     vco_container_pid_alive "$RUNTIME" \
-        "$("$RUNTIME" inspect "$1" --format '{{.State.Pid}}' 2>/dev/null)"
+        "$("$RUNTIME" inspect "$1" --format '{{.State.Pid}}' 2>/dev/null)" "$1"
 }
 
 zombies=()
