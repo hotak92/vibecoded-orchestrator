@@ -22,6 +22,7 @@
       "Read(./.env)",
       "Read(./.env.*)",
       "Read(./secrets/**)",
+      "Read(~/.vct-secrets/**)",
       "Edit(./.env)",
       "Edit(./.env.*)",
       "Bash(rm -rf /)",

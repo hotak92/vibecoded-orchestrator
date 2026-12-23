@@ -298,13 +298,17 @@ vct set (--project NAME | --shared) --key KEY  (reads value from stdin)
 
 vct get --key KEY [--project NAME] [--trusted]
     Print a secret to stdout. Requires --trusted in a TTY (tripwire
-    against accidental shell-history capture). Use sparingly; prefer exec.
+    against accidental shell-history capture) and inside Claude Code
+    (CLAUDECODE set), where stdout is the chat. Use sparingly; prefer exec.
     Omit --project to resolve from the shared scope (v0.2.54).
 
 vct exec [--project NAME] [--secret KEY[=VAR]]... [--preserve-env] -- <cmd>
     Inject + exec. Primary workflow. Never taints parent shell.
     Without --preserve-env, runs with a minimal scrubbed env.
     Omit --project to resolve from the shared scope (v0.2.54).
+
+vct readme                                                    (v0.2.113)
+    Print shared/_README.md, the doc that says what each key is for.
 
 vct can-read --key KEY [--project NAME]                       (v0.2.54)
     Exit 0 if KEY resolves (project scope first, then shared), 1 if
@@ -689,9 +693,21 @@ Windows and macOS keychain access is unchanged.
 2. **Cross-project copy requires confirmation.** `vct copy`
    prompts unless `--yes`. Prevents accidental token leaks.
 3. **`vct get --trusted` is required in a TTY** (interactive
-   shell, where scrollback / history capture are the risk). In scripts
-   the choice is already explicit.
-4. **Audit log is unbounded.** Hundreds of bytes per call, years before
+   shell, where scrollback / history capture are the risk) and whenever
+   `CLAUDECODE` is set, where the output would land in the chat. In
+   other scripts the choice is already explicit.
+4. **An agent's command may not print a stored secret.** The
+   `pre-tool-use` hook (`bash_security.py`, rule
+   `secret_value_to_stdout`, decided by `vco_lib/secret_read_guard.py`)
+   refuses the bare resolver, `vct get`, a file of the store given to
+   `cat` / `head` / `grep` / `Get-Content` / …, a dump of the hub's
+   `/env`, and python that prints `agent_secrets.get(…)`, in Bash and
+   PowerShell. It follows the value: capturing it in a variable, piping
+   it into a program that does not echo it, or sending it to a file or
+   `/dev/null` passes; echoing the captured variable does not. The
+   settings templates also deny the Read tool `~/.vct-secrets/**`; print
+   the key-purpose doc with `vct readme`.
+5. **Audit log is unbounded.** Hundreds of bytes per call, years before
    rotation matters.
 
 The on-disk layout (`~/.vct-secrets/`) and CLI contract are stable, so

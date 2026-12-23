@@ -76,7 +76,7 @@ BLOCKED: ``vercel --token=...`` echoes the token back in stdout (in the
 view. Use the env var instead, which the CLI reads transparently and never
 prints:
 
-    export VERCEL_TOKEN=`$(cat ~/.vct-secrets/shared/vercel_token) && \
+    export VERCEL_TOKEN=`$(.claude/scripts/vct_secrets_resolve.sh "`$PWD" vercel_token) && \
       ./node_modules/.bin/vercel deploy --prod --yes
 
 If you really need --token (e.g. machine that has no env access), pipe the
@@ -94,7 +94,7 @@ BLOCKED: ``vercel --token=...`` echoes the token back in stdout (in the
 view. Use the env var instead, which the CLI reads transparently and never
 prints:
 
-    `$env:VERCEL_TOKEN = (Get-Content ~/.vct-secrets/shared/vercel_token); ``
+    `$env:VERCEL_TOKEN = (.claude/scripts/vct_secrets_resolve.ps1 `$PWD vercel_token); ``
       .\node_modules\.bin\vercel deploy --prod --yes
 
 If you really need --token (e.g. machine that has no env access), pipe the

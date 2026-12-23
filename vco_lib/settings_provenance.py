@@ -42,6 +42,10 @@ Lifecycle (the bundle carries it, :func:`next_record`):
 
 A record is a claim, never a guess from the file's shape: an older root whose
 user-edited file happens to carry the template keys has no record.
+
+A second additive key, :data:`DENY_RULES_KEY` (v0.2.113), records which of
+``settings_merge.ADDED_DENY_RULES`` a bundle run has put into this project, so
+a rule the user deletes afterwards stays deleted.
 """
 from __future__ import annotations
 
@@ -55,6 +59,13 @@ from vco_lib.manifest_paths import manifest_path
 #: The additive manifest key (schema_version unchanged — same precedent as
 #: ``packs`` / ``dismissals``).
 MANIFEST_KEY = "settings_created_by_vco"
+
+#: The deny rules already delivered to this project (a list of strings).
+DENY_RULES_KEY = "settings_deny_rules_delivered"
+
+#: The settings-step answers after which the file holds the shipped rules (or
+#: the user's own decision about them).
+_SETTLED_ACTIONS = frozenset({"created", "merged", "unchanged"})
 
 #: The top-level key the canonical env writers own; left out of the fingerprint.
 _ENV_KEY = "env"
@@ -127,6 +138,28 @@ def carry_record(payload: dict, prior_manifest: Any, project_root: Path,
                          fingerprint_after=file_fingerprint(_settings_path(project_root)))
     if record is not None:
         payload[MANIFEST_KEY] = record
+    delivered = set(_recorded_deny_rules(prior_manifest))
+    if settings_action in _SETTLED_ACTIONS:
+        from vco_lib.settings_merge import ADDED_DENY_RULES
+
+        delivered.update(ADDED_DENY_RULES)
+    if delivered:
+        payload[DENY_RULES_KEY] = sorted(delivered)
+
+
+def _recorded_deny_rules(manifest: Any) -> tuple[str, ...]:
+    rules = manifest.get(DENY_RULES_KEY) if isinstance(manifest, dict) else None
+    return tuple(r for r in rules if isinstance(r, str)) if isinstance(rules, list) else ()
+
+
+def delivered_deny_rules(project_root: Path) -> tuple[str, ...]:
+    """The deny rules an earlier bundle run already put into this project's
+    settings (:data:`DENY_RULES_KEY`). No readable manifest → none."""
+    try:
+        manifest = json.loads(manifest_path(Path(project_root)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    return _recorded_deny_rules(manifest)
 
 
 def created_by_vco_and_unchanged(project_root: Path) -> bool:

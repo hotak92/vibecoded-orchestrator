@@ -19,7 +19,8 @@ If you are a Claude agent that needs a credential (GitHub PAT, API key, …):
    `vct exec --secret KEY=ENV_VAR -- cmd args` runs `cmd` with the value in
    `$ENV_VAR` only — never on argv, never in shell history.
 5. **Key purposes** are documented in `~/.vct-secrets/shared/_README.md`
-   (materialized by `install.py`). Read it before guessing which GitHub
+   (materialized by `install.py`); print it with `vct readme` — the shipped
+   settings deny the Read tool the store. Read it before guessing which GitHub
    token shape a tool needs.
 6. **Launcher-installed projects** also have an OS-keychain-backed store
    resolved through `vct-hub` — see "Two stores, one mental model" below.
@@ -41,8 +42,8 @@ secrets you manage yourself outside the GUI.
 
 > **`vct get` reads ONLY the file store.** Secrets saved in the launcher GUI
 > live in the OS keychain and are served by vct-hub — resolve those via
-> `.claude/scripts/vct_secrets_resolve.sh <project_folder> <KEY>` (or
-> `vco_lib.agent_secrets.get`), NOT via `vct set` (which would create a second,
+> `VALUE=$(.claude/scripts/vct_secrets_resolve.sh <project_folder> <KEY>)` (or
+> `vco_lib.agent_secrets.exec_with_secrets`), NOT via `vct set` (which would create a second,
 > divergent copy on disk). On a miss, `vct` probes the hub and, if the keychain
 > has the key, its error points you at the resolver instead of `vct set`.
 
@@ -66,7 +67,9 @@ All secret files are mode 600. Directories are mode 700.
 
 ```
 vct list [--project P]                — list secret keys (names only, no values)
-vct get   --key K [--project P]       — print the value (requires --trusted in TTY);
+vct readme                            — print the per-key purpose doc (shared/_README.md)
+vct get   --key K [--project P]       — print the value (requires --trusted in a TTY and
+                                        inside Claude Code);
                                         no --project → shared scope
 vct set   --project P --key K         — read value from stdin, write atomically
                                         (--project required: writes are deliberate)
@@ -103,8 +106,12 @@ The secret is never:
 - echoed by `set -x` (the literal value isn't on the command line)
 - captured by shell history (no `$(cat ...)` substitution in the parent)
 
-`get` is provided for explicit script use but requires `--trusted` in TTY to
-discourage accidental leaks via terminal scrollback / clipboard.
+`get` is provided for explicit script use but requires `--trusted` in a TTY, to
+discourage accidental leaks via terminal scrollback / clipboard, and whenever
+`CLAUDECODE` is set (Claude Code sets it for the commands an agent runs), where
+the output would land in the chat. VCO's `pre-tool-use` hook also refuses a
+command that would print the value: capture it (`V=$(vct get --key K --trusted)`)
+or pipe it into the program that needs it.
 
 ## Installation (manual — the launcher does NOT do this for you)
 

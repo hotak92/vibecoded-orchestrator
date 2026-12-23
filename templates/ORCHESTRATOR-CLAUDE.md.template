@@ -680,10 +680,12 @@ VCO never writes a secret value into the project tree: the resolvers READ at nee
   vct list                          # key names only — never values
   vct can-read --key KEY            # exit 0/1 probe, prints nothing
   vct resolve  --key KEY            # which file would be read (project > shared)
-  vct get --key KEY --trusted       # print value (--trusted required on a TTY)
+  vct exec --secret KEY=ENV -- cmd  # inject into one program (preferred)
+  V=$(vct get --key KEY --trusted)  # capture; run bare it prints, and the hook refuses it
+  vct readme                        # what each key on this machine is for
   ```
 
-- **GitHub tokens are not interchangeable.** Classic `ghp_*` (40 chars) serves `git push` + `gh`; fine-grained `github_pat_*` (~93 chars) serves scoped `gh` REST calls; App-installation `ghs_*` tokens do NOT work with `gh` (`HTTP 401: Bad credentials`). Per-key purposes for THIS machine: `~/.vct-secrets/shared/_README.md`. `vct doctor` shape-checks `github_pat*` keys. Strip whitespace before use if you read a token by hand: `printf %s "$T" | tr -d '\r\n '`.
+- **GitHub tokens are not interchangeable.** Classic `ghp_*` (40 chars) serves `git push` + `gh`; fine-grained `github_pat_*` (~93 chars) serves scoped `gh` REST calls; App-installation `ghs_*` tokens do NOT work with `gh` (`HTTP 401: Bad credentials`). Per-key purposes for THIS machine: `vct readme` (it prints `~/.vct-secrets/shared/_README.md`; the Read tool is denied the whole store). `vct doctor` shape-checks `github_pat*` keys. Strip whitespace before use if you read a token by hand: `printf %s "$T" | tr -d '\r\n '`.
 
 - **`git push` setup**: register the helper once — `git config --global credential.https://github.com.helper "!'{{ORCHESTRATOR_ROOT}}/tools/vct-secrets/git-credential-vct'"` (the launcher does not register it for you). It serves `github_pat` from the file store, else the token saved in the launcher, and names the store on stderr. For acquiring a PAT, point the user at the launcher GUI flow (OnboardingWizard inlines the github.com walkthrough) rather than improvising file drops.
 

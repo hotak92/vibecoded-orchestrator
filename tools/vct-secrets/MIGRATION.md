@@ -124,8 +124,8 @@ rm /path/to/your/project/.env.migrated
   fixes file modes. If it still warns, check the parent directory mode is
   700.
 - **Wrapper scripts can't find the secret**: confirm with
-  `vct get --project my-project --key <name> --trusted`. If that prints
-  nothing, the secret is at a different project name or got migrated to
+  `vct can-read --project my-project --key <name> && echo found`. If that
+  prints nothing, the secret is at a different project name or got migrated to
   `shared/`. Check `vct list`.
 
 ## Optional: legacy flat-file layout

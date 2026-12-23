@@ -168,3 +168,62 @@ def test_bundle_update_of_a_project_on_the_old_template(tmp_path, template):
     status_again, _ = bundle_settings_io.merge_settings_template(
         template, target, dry_run=False, write=_write, project_root=project)
     assert status_again == "unchanged"
+
+
+# ── v0.2.113 (A-019): the Read rule for the secret file store ────────────
+
+STORE_RULE = "Read(~/.vct-secrets/**)"
+
+
+@pytest.mark.parametrize("template", TEMPLATES, ids=[p.name for p in TEMPLATES])
+def test_the_file_store_is_denied_to_the_read_tool(template):
+    assert _deny(template).count(STORE_RULE) == 1
+    assert STORE_RULE in settings_merge.ADDED_DENY_RULES
+
+
+def test_every_added_rule_is_shipped_by_every_template():
+    for template in TEMPLATES:
+        assert set(settings_merge.ADDED_DENY_RULES) <= set(_deny(template)), template.name
+
+
+def _run_bundle_step(template: Path, project: Path) -> tuple[str, dict]:
+    """The settings step plus the manifest write that follows it."""
+    from vco_lib import settings_provenance
+    from vco_lib.manifest_paths import manifest_path
+
+    target = project / ".claude" / "settings.json"
+    status, _ = bundle_settings_io.merge_settings_template(
+        template, target, dry_run=False, project_root=project,
+        write=lambda path, data: path.write_bytes(data) and None)
+    manifest = manifest_path(project)
+    prior = json.loads(manifest.read_text()) if manifest.is_file() else None
+    payload: dict = {}
+    settings_provenance.carry_record(payload, prior, project, status, None)
+    manifest.write_text(json.dumps(payload))
+    return status, json.loads(target.read_text(encoding="utf-8"))["permissions"]
+
+
+@pytest.mark.parametrize("template", TEMPLATES, ids=[p.name for p in TEMPLATES])
+def test_an_existing_project_gets_the_rule_once_and_keeps_its_own(tmp_path, template):
+    project = tmp_path / "project"
+    target = project / ".claude" / "settings.json"
+    target.parent.mkdir(parents=True)
+    mine = {"allow": ["Bash(make *)"], "ask": ["Read(./x)"], "deny": ["Read(./private/**)"]}
+    target.write_text(json.dumps({"permissions": mine}), encoding="utf-8")
+
+    status, perms = _run_bundle_step(template, project)
+    assert status == "merged"
+    assert perms == {**mine, "deny": ["Read(./private/**)", STORE_RULE]}
+    assert _run_bundle_step(template, project)[0] == "unchanged"
+
+    # The user deletes it: the list is theirs, it does not come back.
+    data = json.loads(target.read_text(encoding="utf-8"))
+    data["permissions"]["deny"] = ["Read(./private/**)"]
+    target.write_text(json.dumps(data), encoding="utf-8")
+    assert _run_bundle_step(template, project) == ("unchanged", mine)
+
+
+def test_a_rule_the_user_allows_is_not_denied_over_them():
+    existing = {"permissions": {"allow": [STORE_RULE], "deny": []}}
+    template = {"permissions": {"deny": [STORE_RULE]}}
+    assert settings_merge.smart_merge_settings(existing, template) == existing

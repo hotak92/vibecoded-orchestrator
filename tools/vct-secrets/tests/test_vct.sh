@@ -18,6 +18,7 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export VCT_SECRETS_DIR="$TMP/store"
+unset CLAUDECODE  # set when an agent runs this suite; `get` reads it
 
 PASS=0
 FAIL=0
@@ -252,6 +253,31 @@ t_copy() {
     [ "$(cat "$VCT_SECRETS_DIR/projects/dst_p/CKEY")" = "copyval" ] || return 1
 }
 
+# --- Test (v0.2.113): inside Claude Code, get needs --trusted even off a TTY ---
+t_get_refuses_an_agent_without_trusted() {
+    printf 'agentval' | "$VCT" set --project ap --key K 2>/dev/null
+    local out err
+    if out=$(CLAUDECODE=1 "$VCT" get --project ap --key K 2>"$TMP/agent.err"); then
+        echo "    get printed for an agent"; return 1
+    fi
+    err=$(cat "$TMP/agent.err")
+    [ -z "$out" ] || { echo "    stdout not empty"; return 1; }
+    case "$err" in *agentval*) echo "    the value is in the message"; return 1 ;; esac
+    case "$err" in *"vct exec"*--trusted*) : ;; *) echo "    no remedy: $err"; return 1 ;; esac
+    out=$(CLAUDECODE=1 "$VCT" get --project ap --key K --trusted 2>/dev/null)
+    [ "$out" = "agentval" ] || { echo "    --trusted did not serve: $out"; return 1; }
+    # exec is the sanctioned route and is untouched.
+    out=$(CLAUDECODE=1 "$VCT" exec --project ap --secret K=V -- sh -c 'printf %s "$V"')
+    [ "$out" = "agentval" ]
+}
+
+t_readme_prints_the_key_doc() {
+    "$VCT" readme >/dev/null 2>&1 && { echo "    no doc, yet exit 0"; return 1; }
+    mkdir -p "$VCT_SECRETS_DIR/shared"
+    printf 'what each key is for\n' > "$VCT_SECRETS_DIR/shared/_README.md"
+    [ "$("$VCT" readme)" = "what each key is for" ]
+}
+
 # --- Test (v0.2.54 S-2): get/exec default to shared scope without --project ---
 t_shared_default_get_exec() {
     mkdir -p "$VCT_SECRETS_DIR/shared"
@@ -336,7 +362,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if body:
             payload = body
         else:
-            payload = b'{"error":{"code":"forbidden"}}' if status != 200 else b'{"K":"v"}'
+            payload = b'{"error":{"code":"forbidden"}}' if status != 200 else (
+                b'{"key":"K","present":true}' if "/env/presence" in self.path else b'{"K":"v"}')
         self.send_response(status)
         self.send_header("Content-Type","application/json")
         self.send_header("Content-Length",str(len(payload)))
@@ -392,7 +419,7 @@ class H(http.server.BaseHTTPRequestHandler):
             payload = b'{"error":{"code":"keychain_unavailable","message":"timed out"}}'
             status = 503
         else:
-            payload = b'{"K":"v"}'
+            payload = b'{"key":"K","present":true}'  # /env/presence, name-level
             status = 200
         self.send_response(status)
         self.send_header("Content-Type","application/json")
@@ -858,6 +885,8 @@ run_test "doctor fixes chmod"          t_doctor
 run_test "detect-project walks up"     t_detect_project
 run_test "get works in non-TTY"        t_get_non_tty
 run_test "copy between projects"       t_copy
+run_test "get refuses an agent without --trusted" t_get_refuses_an_agent_without_trusted
+run_test "readme prints the key doc" t_readme_prints_the_key_doc
 run_test "get/exec default to shared (S-2)" t_shared_default_get_exec
 run_test "can-read exit codes (S-5)"   t_can_read
 run_test "resolve prints source path (S-5)" t_resolve_path
