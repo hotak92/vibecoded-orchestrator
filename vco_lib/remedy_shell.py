@@ -99,6 +99,8 @@ def quoted(value: Union[str, Path]) -> str:
     if not is_windows():
         return repr(str(value))
     text = value.as_posix() if isinstance(value, PurePath) else str(value)
+    if re.match(r"[A-Za-z]:\\|\\\\", text):  # a folder that was handed over as text
+        text = text.replace("\\", "/")
     return '"' + text.replace('"', '""') + '"'
 
 

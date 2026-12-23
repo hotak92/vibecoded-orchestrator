@@ -73,7 +73,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vco_lib import git_meta
-from vco_lib.atomic import atomic_copy_file, atomic_write_bytes
+from vco_lib.atomic import atomic_copy_file, atomic_write_bytes, move_file
 from typing import Callable, Iterable, Optional
 
 __all__ = [
@@ -217,7 +217,7 @@ def _restore_one(install_root: Path, rel: str, log: LogFn) -> tuple[Optional[int
         return rc, err
     try:
         if rc != 0 and not (target.is_file() and filecmp.cmp(kept, target, shallow=False)):
-            os.replace(kept, target)
+            move_file(kept, target)
         else:
             _unlink_copy(kept)
     except OSError as exc:

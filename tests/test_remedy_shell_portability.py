@@ -48,6 +48,9 @@ def test_a_quoted_path_reads_the_same_in_every_windows_shell(on_windows):
     r"""v0.2.113: ``'C:\\\\VCO'`` kept its quotes in cmd.exe."""
     assert remedy_shell.quoted(PureWindowsPath(r"C:\VCO\my proj")) == '"C:/VCO/my proj"'
     assert remedy_shell.quoted("My Project") == '"My Project"'
+    # A folder that arrives as text, not as a Path (the root row of the launcher DB).
+    assert remedy_shell.quoted(r"C:\VCO\my proj") == '"C:/VCO/my proj"'
+    assert remedy_shell.quoted(r"\\srv\share\x") == '"//srv/share/x"'
 
 
 def test_the_printed_migration_command_is_a_windows_one_on_windows(on_windows):
