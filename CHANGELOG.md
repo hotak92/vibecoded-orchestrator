@@ -35,9 +35,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress of the whole run at the top of its dialog: "Updating projects - 2 / 5" with a bar, and the project and
   step in progress, above the per-project rows. The run is also listed in the activity panel and on the tray icon;
   it ends with a warning when some projects failed and others were updated.
+- "This project | All projects": Knowledge Graph, Code Graph, Audit log, Modules, MCP servers and Secrets now open on
+  the project selected in the top bar and say its name in the title. A switch at the top shows all projects instead;
+  selecting another project goes back to that project's view.
+  - Knowledge Graph: "All projects" has one row per project, plus the shared notes.
+  - Code Graph: this project's state, last build, counts and who can read it; "All projects" lists them all, including
+    the ones never built, which can be built from there.
+  - Audit log: "All projects" shows every change and can show only the shared or the global ones.
+  - Modules: "All projects" names the projects each module is on in, with a button to open each.
+  - MCP servers: "This project" turns each server on or off for the project; "All projects" is the configuration of the
+    computer and names the projects that turned a server off.
+  - Secrets: "All projects" holds the shared and the global keys. Changing project closes a half-typed form, so its
+    value is never saved to another project.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Changed
+- Home, Coordination, the module settings and the per-project settings in Preferences name the project they are about;
+  Telemetry and Hub, which apply to every project, no longer ask for one.
+- The code graph search floors moved from the project page to Preferences > Retrieval tuning.
 - "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
   background" button hides the dialog (Escape and a click outside it do the same while the operation runs); the
   operation keeps going, stays listed in the tray's activity panel and as a chip at the bottom right of the launcher
@@ -66,6 +81,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that recovered by itself, a schema migration already applied). Amber is kept for something you should look at.
 
 ### Fixed
+- Code Graph: "Assign access..." did not show the access already given and removed it on Save, and it did not find
+  projects with a dash or a space in their name.
+- Knowledge Graph: changing the access to a collection from a project that only reads it no longer takes it away from
+  its owner. The page could also open on a project's docs, or on the shared notes, instead of the project's own notes.
+- The Permissions and the MCP servers sections of a project could show different states for the same server. There is
+  now one list, read from the setting Claude Code uses.
+- Secrets: an open edit could move to a key of the same name in another project. A failed read no longer looks like
+  "no keys".
+- Coordination no longer keeps the previous project's data or typed keys after switching project.
 - Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
   the update reports the build's steps the same way the install does.
 - An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as

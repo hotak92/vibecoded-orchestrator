@@ -12,19 +12,15 @@
   import PacksTab from '$lib/project-state/PacksTab.svelte';
   import HooksTab from '$lib/project-state/HooksTab.svelte';
   import PermissionsTab from '$lib/project-state/PermissionsTab.svelte';
-  // v0.2.102 (W5-B C4): the per-project MCP REGISTRY tab — the rows the
-  // populate step mirrors from the project's .claude/settings.json and
-  // .mcp.json, with the registry toggle (mirrored into ~/.claude.json's
-  // disabledMcpServers by the backend through the one existing writer)
-  // and the user-added Unregister action. Sits after Permissions, which
-  // hosts the complementary per-project gate over the orchestrator's
-  // configured servers.
+  // The project's one MCP server list, the same one /mcp shows under "This
+  // project": on/off read from ~/.claude.json's disabledMcpServers, the list
+  // Claude Code honours, plus the user-added Unregister action.
   import McpTab from '$lib/project-state/McpTab.svelte';
   import SecretsTab from '$lib/project-state/SecretsTab.svelte';
   import KgCodegraphTab from '$lib/project-state/KgCodegraphTab.svelte';
   // PR-8 (v0.2.11 / 2026-05-15): per-project Identity tab + cross-project
   // access matrix tab. The existing PermissionsTab handles in-project
-  // permissions (write scopes, tool allowlists, MCP toggles); these two
+  // permissions (write scopes, tool allowlists); these two
   // new tabs surface the cross-project access model (KG collections this
   // project can read, code-graph grants to/from other projects) and the
   // collection-identity fields (KG_COLLECTION / CODE_GRAPH_PROJECT) that

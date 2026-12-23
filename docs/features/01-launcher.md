@@ -201,10 +201,10 @@ For `auto_retryable` conditions the panel reads `<folder>/.claude/logs/deferral-
 `lib.rs::setup()` spawns one `tauri::async_runtime::spawn` beside the binary-freshness probe that runs `python -m vco_lib.doctor --folder <root> --scope boot --json` and then fires `python -m vco_lib.deferral_retry --folder <root>` detached. Three deliberate properties: exit 0 and exit 1 are both valid outcomes (exit 1 means a probe found a problem — the doctor working); the launcher emits **nothing** of its own (the doctor writes its findings into the ledger and the panel renders them, so there is one channel for these facts, not two); and the retry dispatch fires unconditionally because `deferral_retry` self-gates on positive backend evidence plus a per-folder pidfile. Nothing here blocks the `[vct] setup complete` marker.
 
 ### MCP maintenance cross-links
-The `/mcp` page's maintenance section carries three v0.2.91 additions, because that is where a user looks when MCP rows seem wrong:
+The `/mcp` page's maintenance section carries these v0.2.91 additions, because that is where a user looks when MCP rows seem wrong:
 - **npx presence is tri-state** — `present` / `missing` / `unknown`. "The probe could not run" is rendered as its own sentence and never as "npx is missing"; only the latter is actionable. The one-line `remediation` from `mcp_registration_status` renders under it.
 - **"cannot spawn"** tags a registered entry whose bare command provably does not resolve (`command_resolvable === false`). `null` — not applicable, or the probe could not run — tags nothing, matching the badge's positive-evidence-only rule.
-- **`convergence_pending`** (from the orchestrator-root ledger) and **retired MCP rows** (`$._vct_retired` in `config_json`, read via `list_project_mcp_servers` for the selected project) both surface here with their scope named. A retired row is disabled and badged, never deleted; one the user has re-enabled is labelled as such, because the convergence engine's idempotence leaves it alone.
+- **`convergence_pending`** (from the orchestrator-root ledger) surfaces here with its scope named. **Retired MCP rows** (`$._vct_retired` in `config_json`, read via `list_project_mcp_servers`) are a note on the server's row in the project's own list ("This project" on `/mcp`, and the project's MCP servers section). A retired row is disabled and badged, never deleted; one the user has re-enabled is labelled as such, because the convergence engine's idempotence leaves it alone.
 
 Decision logic lives in `$lib/deferral-ledger.ts` and `$lib/components/mcp-maintenance-logic.ts` (unit-tested with vitest); the Rust half is unit-tested on fixtures in `deferral_ledger.rs`, and `tests/test_v0291_deferral_ledger_parity.py` pins the cross-language mirrors (sidecar schema version, retry cap, retry status vocabulary, the actionable partition, and the badge's narrower `action_required`-only count on both sides).
 
@@ -286,7 +286,9 @@ The launcher edits `~/.claude.json` and the project's `.claude/settings.json` to
 ### MCP Deregistration
 `deregister_mcp` drops only the named `mcpServers.<id>` key; sibling servers are untouched.
 
-### MCP Dashboard (`/mcp`)
+### MCP servers (`/mcp`)
+The page opens on the project selected in the top bar. **This project** (`McpServerList.svelte`, also the project's own MCP servers section) has one switch per server, read from `~/.claude.json` `projects[<path>].disabledMcpServers`, the list Claude Code honours. **All projects** is the computer's configuration, and names the projects that turned a server off for themselves.
+
 `McpDashboard.svelte` lists all registered MCP servers (built-in + custom), shows enabled/disabled toggle. Built-in servers cannot be removed — only toggled. "Built-in" is every name in `vco_lib/mcp_scan_rules.toml` `[bundled].all_names`; the two that a current install registers are `weaviate-kg` and `playwright` (`[entries].default_names`) — the other names (`ollama`, `search`, `code-embedding`, `mermaid`, `excalidraw`, `vct-coordination`) are retired or module-provided entries the launcher still recognises as VCO's.
 
 ### Custom MCP Server Addition
@@ -792,7 +794,7 @@ A basic section of the project page (`BASIC_PROJECT_TABS` in `launcher/src/lib/p
 `KgCodegraphTab.svelte` renders it in two parts:
 
 - **For everyone** (`ProjectMemoryStatus.svelte`, wording in `memory-status.ts`): the knowledge graph's state (synced / syncing / failed / never synced), the notes stored in the project's primary collection and when the last sync finished; the code graph's state, the files and the functions and classes indexed, and when the last build finished; and the two actions **Re-sync KG** and **Re-build code graph**. The actions are the project page's own (`retry_kg_sync`, `rebuild_code_graph`), the same ones as the header buttons; running progress is drawn by the banners at the top of the page. A number that was never counted shows as "—", and a status the launcher could not read is not shown as "never run".
-- **With Advanced settings on**: the KG collection bindings (role, collection, Weaviate URL, remove), the duplicate scan, the code graph's collection prefix, embedding model, on/off switch and `.claude/` indexing, the last-analyzed commit, **Re-analyze code graph**, the machine-global retrieval floors and the snapshot counts. The switch only hides these controls; nothing is removed.
+- **With Advanced settings on**: the KG collection bindings (role, collection, Weaviate URL, remove), the duplicate scan, the code graph's collection prefix, embedding model, on/off switch and `.claude/` indexing, the last-analyzed commit, **Re-analyze code graph**, a link to the machine-global retrieval floors (Preferences > Retrieval tuning) and the snapshot counts. The switch only hides these controls; nothing is removed.
 
 ### Project State Snapshot
 `get_project_state_snapshot` returns a complete snapshot of all project state tables in one call for the dashboard initial load.

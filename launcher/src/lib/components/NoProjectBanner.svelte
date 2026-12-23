@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Inline banner shown on routes that need a selected project (hub,
-  // coordination, telemetry, etc.). Renders a one-line explanation +
+  // Inline banner shown on routes that need a selected project
+  // (Coordination, for one). Renders a one-line explanation +
   // a button that takes the user to the project picker. Replaces the
   // older "silently auto-redirect to /project" behavior the joint
   // Round 3 verdict flagged as confusing for multi-tenant users.
