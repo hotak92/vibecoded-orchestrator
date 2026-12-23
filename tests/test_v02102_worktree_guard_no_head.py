@@ -58,11 +58,10 @@ _PS = shutil.which("pwsh") or shutil.which("powershell")
 _LEAK_ENV_KEYS = ("CLAUDE_PROJECT_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                   "CLAUDE_CONFIG_DIR")
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="bash flavour is POSIX-only; the pwsh arm runs where pwsh exists")
-
 FLAVOURS = [
-    pytest.param("sh", id="sh"),
+    pytest.param("sh", id="sh", marks=pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
     pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(_PS is None, reason="no pwsh on PATH")),
 ]
 

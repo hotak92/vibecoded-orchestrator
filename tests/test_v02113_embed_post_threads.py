@@ -52,6 +52,9 @@ class _Backend:
                 if b" /ok " in head.split(b"\r\n", 1)[0]:
                     self.ok_requests += 1
                     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    conn.shutdown(socket.SHUT_WR)
+                    while conn.recv(65536):  # closed with unread bytes, Windows resets it
+                        pass
                     return
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
                 while not self.closed.wait(0.05):

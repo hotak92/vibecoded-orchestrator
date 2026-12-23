@@ -326,7 +326,8 @@ def _project(tmp_path: Path) -> Path:
     hooks = root / ".claude" / "hooks"
     hooks.mkdir(parents=True)
     shutil.copytree(LIB_SRC, hooks / "_lib")
-    shutil.copy(HOOK_SH, hooks / "post-bash-file-sync.sh")
+    for name in ("post-bash-file-sync.sh", "post-bash-file-sync.ps1"):
+        shutil.copy(HOOKS / name, hooks / name)
     (root / "knowledge").mkdir()
     (root / "docs").mkdir()
     (root / "vco_lib").mkdir()
@@ -342,11 +343,13 @@ def _stub_kg_sync(project: Path, marker: Path) -> None:
         encoding="utf-8",
     )
     kg_sync.chmod(0o755)
+    kg_sync.with_suffix(".ps1").write_text(
+        f"Add-Content -LiteralPath '{marker}' -Value \"KG-SYNC-RAN: $args\"\n", encoding="utf-8")
 
 
 def _run_hook(project: Path, command: str, session: str = "s-1",
-              extra_env: dict | None = None,
-              tool_name: str = "Bash") -> subprocess.CompletedProcess:
+              extra_env: dict | None = None, tool_name: str = "Bash",
+              flavour: str = "sh") -> subprocess.CompletedProcess:
     bash = shutil.which("bash")
     assert bash is not None
     # `child_env()` — the ONE home for a child process's environment — and NOT
@@ -378,8 +381,9 @@ def _run_hook(project: Path, command: str, session: str = "s-1",
         "session_id": session,
         "tool_input": {"command": command},
     }
+    hook = str(project / ".claude" / "hooks" / f"post-bash-file-sync.{flavour}")
     return subprocess.run(
-        [bash, str(project / ".claude" / "hooks" / "post-bash-file-sync.sh")],
+        [bash, hook] if flavour == "sh" else ["pwsh", *PWSH_BASE_FLAGS, "-File", hook],
         input=json.dumps(payload),
         cwd=str(project),
         capture_output=True,

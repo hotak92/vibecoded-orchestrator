@@ -189,7 +189,7 @@ def test_a_healthy_entry_with_a_matching_hash_is_still_skipped(gks, tmp_path):
     _title, full, _body = gks.read_node(node)
     c_hash = gks.content_hash(full)
     db = {
-        str(node): {
+        gks._sidecar_key(node): {
             "description": GOOD_DESC, "summary": GOOD_SUMMARY,
             "content_hash": c_hash,
         }

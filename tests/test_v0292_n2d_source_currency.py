@@ -52,7 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from vco_lib import doctor  # noqa: E402
+from vco_lib import doctor, gateway_ensure  # noqa: E402
 
 GIT = shutil.which("git")
 
@@ -855,6 +855,10 @@ class ProbeRegistrationTests(unittest.TestCase):
             # v0.2.111 PN-4: the local model server GPU check execs/inspects
             # the container and reads its logs — injected like the others.
             local_models_gpu=lambda: None,
+            # Windows asks schtasks for both.
+            gateway_state=lambda: gateway_ensure.GatewayEnsureResult(
+                state=gateway_ensure.GatewayState.NOT_REGISTERED, reason=""),
+            rl_units=lambda: [],
         )
         with TemporaryDirectory() as td:
             root = Path(td)

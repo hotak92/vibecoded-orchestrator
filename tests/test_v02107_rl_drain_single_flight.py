@@ -95,7 +95,7 @@ def _random_transcript(rnd: random.Random, n: int, start: int = 0) -> list:
 
 
 def _write(path: Path, messages: list, *, mode: str = "w", junk: bool = True) -> None:
-    with open(path, mode, encoding="utf-8") as fh:
+    with open(path, mode, encoding="utf-8", newline="\n") as fh:
         for m in messages:
             fh.write(json.dumps(m) + "\n")
             if junk:

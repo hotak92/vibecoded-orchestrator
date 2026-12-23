@@ -429,14 +429,14 @@ class TestDeliveryThroughTheBundleEngine:
         project.mkdir()
         project_init.install_project_bundle(
             project, orchestrator_root=old, update_mode=False)
-        assert str(old) in _installed(project, "get_node_info.py").read_text(
+        assert _baked(old) in _installed(project, "get_node_info.py").read_text(
             encoding="utf-8")
         res = project_init.install_project_bundle(
             project, orchestrator_root=new, update_mode=True)
         rel = (Path(".claude") / "scripts" / "get_node_info.py").as_posix()
         assert rel in res["actions"]["overwrite"]
         healed = _installed(project, "get_node_info.py").read_text(encoding="utf-8")
-        assert str(new) in healed and str(old) not in healed
+        assert _baked(new) in healed and _baked(old) not in healed
 
     def test_a_user_edit_inside_the_region_is_still_seen(self, tmp_path):
         """LEAVE-ALONE, and the WP-15/WP-16 split enforced: strip-at-compare

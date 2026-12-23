@@ -428,8 +428,7 @@ def test_the_session_reconcile_never_settles_a_parked_weaviate(tmp_path):
 
 
 def test_a_busy_session_lock_runs_nothing(tmp_path, monkeypatch, capsys):
-    import fcntl
-
+    fcntl = pytest.importorskip("fcntl", reason="without it the hook runs unlocked, by design")
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
     lock = sl.session_lock_path()
     ran: list[Any] = []

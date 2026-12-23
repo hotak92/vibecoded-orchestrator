@@ -101,7 +101,7 @@ def test_dotdot_after_a_symlink_is_judged_where_git_goes(project: Path, tmp_path
     (outside / "sub").mkdir()
     _symlink(project / "link", outside / "sub")
     typed = str(project / "link") + os.sep + ".."
-    if os.path.realpath(typed) == lr.norm(project):
+    if os.path.normcase(os.path.realpath(typed)) == lr.norm(project):
         pytest.skip("this OS resolves the text first, so git does too")
     with pytest.raises(lr.ReservationError, match="not allowed"):
         lr.reserve(project, typed, "HEAD", "b")

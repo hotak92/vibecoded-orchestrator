@@ -85,7 +85,7 @@ def _rows(project: Path, hook: str) -> list[dict]:
 
 
 def _registered(repo: Path, wt: Path) -> bool:
-    return f"worktree {wt}" in _git(repo, "worktree", "list", "--porcelain").stdout
+    return f"worktree {wt.as_posix()}\n" in _git(repo, "worktree", "list", "--porcelain").stdout
 
 
 # ── SubagentStop: mark, never remove ────────────────────────────────────────

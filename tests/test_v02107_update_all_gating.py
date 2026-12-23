@@ -34,6 +34,10 @@ import pytest
 from vco_lib import bundle_kg_change as bkc
 from vco_lib import codegraph_extractor_generation as ceg
 
+#: On Windows a bundle run asks the CLI its version (the hooks' exec form needs
+#: 2.1.139 or newer).
+pytestmark = pytest.mark.usefixtures("fake_claude_cli")
+
 _REPO = Path(__file__).resolve().parent.parent
 _RUST = _REPO / "launcher" / "src-tauri" / "src" / "commands"
 

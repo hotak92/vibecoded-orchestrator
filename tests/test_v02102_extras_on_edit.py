@@ -116,9 +116,12 @@ _BASH_REQUIRED = pytest.mark.skipif(
     not (shutil.which("bash") and shutil.which("python3")), reason="bash required"
 )
 
-_PS1_REQUIRED = pytest.mark.skipif(
-    not shutil.which("pwsh") or os.name == "nt", reason="pwsh (POSIX) required"
-)
+_SH_LEG = pytest.mark.skipif(
+    os.name == "nt",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02102_extras_on_edit.py::test_ps1_route_extra_edit_is_listed_and_queues_nothing")
+
+_PS1_REQUIRED = pytest.mark.skipif(not shutil.which("pwsh"), reason="pwsh required")
 
 
 def _route_env(tmp_path: Path, **extra: str) -> dict:
@@ -169,6 +172,7 @@ def _reminder(state: Path, session: str = "sess1") -> str:
 
 
 @_BASH_REQUIRED
+@_SH_LEG
 def test_sh_route_extra_edit_is_listed_and_queues_nothing(tmp_path: Path) -> None:
     """RED before CG-3: the edit landed in codegraph_drain_extra_<md5>_<sid>.txt."""
     proj, extra, _ = _sh_route_project(tmp_path)
@@ -182,6 +186,7 @@ def test_sh_route_extra_edit_is_listed_and_queues_nothing(tmp_path: Path) -> Non
 
 
 @_BASH_REQUIRED
+@_SH_LEG
 def test_sh_route_primary_edit_is_listed_and_queues_nothing(tmp_path: Path) -> None:
     """RED before CG-3: the edit landed in codegraph_drain_<sid>.txt."""
     proj, _extra, _ = _sh_route_project(tmp_path)
@@ -195,6 +200,7 @@ def test_sh_route_primary_edit_is_listed_and_queues_nothing(tmp_path: Path) -> N
 
 
 @_BASH_REQUIRED
+@_SH_LEG
 def test_sh_route_path_under_disabled_extra_is_not_listed(tmp_path: Path) -> None:
     """LEAVE-ALONE twin: a DISABLED extra row never reaches the cache, so a
     path under it (outside the project root) is not this project's work."""
@@ -210,8 +216,7 @@ def test_sh_route_path_under_disabled_extra_is_not_listed(tmp_path: Path) -> Non
     assert str(touched) not in _reminder(state)
 
 
-@_BASH_REQUIRED
-def test_sh_route_stale_cache_refreshes_through_the_lister(tmp_path: Path) -> None:
+def _check_stale_cache_refresh(tmp_path: Path, run_route) -> None:
     """TTL=0 forces a refresh; the venv shim (VCT_VENV tier 1) answers the
     --list-enabled-extra-paths CLI with the extra path, and the edit is then
     listed as an extra-folder edit."""
@@ -236,13 +241,24 @@ def test_sh_route_stale_cache_refreshes_through_the_lister(tmp_path: Path) -> No
     touched = extra / "src" / "foo.py"
     touched.write_text("x = 1\n")
     env = _route_env(tmp_path, VCT_VENV=str(venv), VCO_CODEGRAPH_EXTRAS_LIST_TTL_SECONDS="0")
-    r = _run_route_sh(proj, touched, "sess1", env)
+    r = run_route(proj, touched, "sess1", env)
     assert r.returncode == 0, r.stderr
     state = proj / ".claude" / "state"
     cache = state / "codegraph_extra_paths_cache.txt"
     assert cache.exists() and cache.read_text().splitlines() == [str(extra)]
     assert str(touched) in _reminder(state)
     _no_codegraph_queue(state)
+
+
+@_BASH_REQUIRED
+@_SH_LEG
+def test_sh_route_stale_cache_refreshes_through_the_lister(tmp_path: Path) -> None:
+    _check_stale_cache_refresh(tmp_path, _run_route_sh)
+
+
+@_PS1_REQUIRED
+def test_ps1_route_stale_cache_refreshes_through_the_lister(tmp_path: Path) -> None:
+    _check_stale_cache_refresh(tmp_path, _run_route_ps1)
 
 
 # ── L-A2 symlinks, L-A3 trailing slash (bash + pwsh) ──────────────────────
@@ -276,6 +292,7 @@ def _run_route_ps1(project_root: Path, touched: Path, session: str, env: dict) -
 
 
 @_BASH_REQUIRED
+@_SH_LEG
 def test_sh_route_symlinked_edit_path_is_listed(tmp_path: Path) -> None:
     """L-A2: an edit THROUGH a symlinked directory still matches the
     canonical extra."""
@@ -293,6 +310,7 @@ def test_sh_route_symlinked_edit_path_is_listed(tmp_path: Path) -> None:
 
 
 @_BASH_REQUIRED
+@_SH_LEG
 def test_sh_route_trailing_slash_cache_line_matches(tmp_path: Path) -> None:
     """L-A3: a cache line with a trailing separator matches on both siblings."""
     extra = tmp_path / "extra-repo"

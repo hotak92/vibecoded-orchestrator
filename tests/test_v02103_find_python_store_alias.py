@@ -24,6 +24,7 @@ import pytest
 
 from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import native_path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "templates" / "hooks" / "_lib"
@@ -88,7 +89,7 @@ def _resolve(impl: str, path: str, tmp_path: Path) -> subprocess.CompletedProces
 def _py(res: subprocess.CompletedProcess) -> str:
     for line in res.stdout.splitlines():
         if line.startswith("PY="):
-            return line[3:].strip()
+            return native_path(line[3:].strip())
     raise AssertionError((res.stdout, res.stderr))
 
 

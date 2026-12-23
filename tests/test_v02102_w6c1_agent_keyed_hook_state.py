@@ -17,6 +17,7 @@ was shared by the main chat and every subagent.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -72,6 +73,10 @@ KEY_FIXTURES = [
 ]
 
 
+#: On Windows a machine's Python is where PATH says, never in /usr/bin.
+_MINIMAL_PATH = os.environ["PATH"] if os.name == "nt" else "/usr/bin:/bin"
+
+
 class TestAgentKeyParity:
     def test_python_leg(self) -> None:
         for sid, ag, want in KEY_FIXTURES:
@@ -92,7 +97,7 @@ class TestAgentKeyParity:
         r = subprocess.run(["bash", "-c", "\n".join(lines)],
                            capture_output=True, text=True, timeout=60,
                            cwd=str(tmp_path),
-                           env={"PATH": "/usr/bin:/bin", "PY": py})
+                           env={"PATH": _MINIMAL_PATH, "PY": py})
         assert r.returncode == 0, r.stderr
         got = [ln.strip() for ln in r.stdout.split("|")[:-1]]
         assert got == [want for _, _, want in KEY_FIXTURES]
@@ -133,7 +138,7 @@ class TestAgentKeyParity:
         r = subprocess.run(["bash", "-c", "\n".join(lines)],
                            capture_output=True, text=True, timeout=60,
                            cwd=str(tmp_path),
-                           env={"PATH": "/usr/bin:/bin", "PY": py})
+                           env={"PATH": _MINIMAL_PATH, "PY": py})
         assert r.returncode == 0, r.stderr
         got = [ln.strip() for ln in r.stdout.split("|")[:-1]]
         want = []
@@ -413,7 +418,7 @@ class TestNudgeAgentEarlyExit:
                                                           tmp_path: Path) -> None:
         state = tmp_path / "vctstate"
         hook = HOOKS / "kg-update-nudge.sh"
-        env = {"PATH": "/usr/bin:/bin",
+        env = {"PATH": _MINIMAL_PATH,
                "VCT_STATE_DIR": str(state),
                "VCT_FIND_PYTHON_PATH_ONLY": "1",
                "CLAUDE_PROJECT_DIR": str(tmp_path)}
@@ -438,7 +443,7 @@ class TestNudgeAgentEarlyExit:
         is unchanged: the counter row IS written."""
         state = tmp_path / "vctstate"
         hook = HOOKS / "kg-update-nudge.sh"
-        env = {"PATH": "/usr/bin:/bin",
+        env = {"PATH": _MINIMAL_PATH,
                "VCT_STATE_DIR": str(state),
                "VCT_FIND_PYTHON_PATH_ONLY": "1",
                "CLAUDE_PROJECT_DIR": str(tmp_path)}
@@ -464,7 +469,7 @@ class TestBuildAnchorPerAgent:
     @pytest.mark.skipif(not _has_bash(), reason="bash required")
     def test_read_ledger_keyed_per_agent(self, tmp_path: Path) -> None:
         hook = HOOKS / "pre-tool-use.sh"
-        env = {"PATH": "/usr/bin:/bin",
+        env = {"PATH": _MINIMAL_PATH,
                "VCT_FIND_PYTHON_PATH_ONLY": "1",
                "CLAUDE_PROJECT_DIR": str(tmp_path)}
         target = tmp_path / "mod.py"

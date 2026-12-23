@@ -14,7 +14,9 @@ that starts a bare ``bash`` still fails its test there, as it fails its user.
 * A hand-made child ``env`` still carries the variables Windows gives every
   process. Without ``SystemRoot`` a child has no sockets and no .NET.
 * ``<venv>/bin/python``, written or linked, is also ``<venv>/Scripts/python.exe``.
-* Text is UTF-8 with ``\\n``, both read from a child and written as a fixture.
+* A program the test put first on ``PATH`` is first in Git Bash too, whose
+  starter puts its own ``curl``, ``git``, ``python`` ... in front.
+* Text is UTF-8 with ``\\n``: read from a child, sent to it, written as a fixture.
 """
 from __future__ import annotations
 
@@ -125,12 +127,33 @@ def windows_env(env: Mapping[str, str]) -> "dict[str, str]":
     return out
 
 
+def native_path(text: str) -> str:
+    """A path a script printed, in this OS's own form. Git Bash says
+    ``/c/Users/u`` or ``C:\\Users\\u/bin/python`` for ``C:\\Users\\u\\bin\\python``."""
+    if not WINDOWS:
+        return text
+    from vco_lib.paths import msys_drive_path_to_windows  # noqa: PLC0415
+
+    return msys_drive_path_to_windows(text) or text.replace("/", "\\")
+
+
+def _keep_path_order(env: Mapping[str, str], inherited: "frozenset[str]") -> "dict[str, str]":
+    """``env`` in which Git Bash finds first what the test put first on ``PATH``."""
+    path = next((v for k, v in env.items() if k.upper() == "PATH"), "")
+    added = [d for d in path.split(os.pathsep) if d[1:3] == ":\\" and d.lower() not in inherited]
+    if not added or "BASH_ENV" in env:
+        return dict(env)
+    front = ":".join(f"/{d[0].lower()}{d[2:]}".replace("\\", "/") for d in added)
+    return {**env, "VCO_TEST_PATH_FIRST": front, "BASH_ENV": Path(_HERE).with_name("git_bash_path.sh").as_posix()}
+
+
 def install() -> None:
     """Apply the module's rules in this process. Windows only, once."""
     if not WINDOWS or getattr(subprocess.Popen.__init__, "_vco_windows_shell", False):
         return
-    real_init, real_which, real_write, real_symlink = (
-        subprocess.Popen.__init__, shutil.which, Path.write_text, os.symlink)
+    real_init, real_which, real_write, real_symlink, real_read = (
+        subprocess.Popen.__init__, shutil.which, Path.write_text, os.symlink, Path.read_text)
+    inherited = frozenset(d.lower() for d in os.environ.get("PATH", "").split(os.pathsep))
 
     @functools.wraps(real_init)
     def popen_init(self: Any, args: Any, *rest: Any, **kwargs: Any) -> None:
@@ -139,11 +162,15 @@ def install() -> None:
                 args = windows_argv(args)
             if kwargs.get("env") is not None:
                 kwargs["env"] = windows_env(kwargs["env"])
+            if isinstance(args, list) and Path(str(args[0])).name.lower() in ("bash.exe", "sh.exe"):
+                kwargs["env"] = _keep_path_order(kwargs.get("env") or os.environ, inherited)
             if (kwargs.get("text") or kwargs.get("universal_newlines")) \
                     and not kwargs.get("encoding"):
                 kwargs["encoding"] = "utf-8"
                 kwargs["errors"] = kwargs.get("errors") or "backslashreplace"
         real_init(self, args, *rest, **kwargs)
+        if isinstance(self.stdin, io.TextIOWrapper) and called_from_a_test():
+            self.stdin.reconfigure(newline="\n")
 
     @functools.wraps(real_which)
     def which(cmd: Any, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
@@ -165,6 +192,12 @@ def install() -> None:
             return written
         return real_write(self, data, encoding=encoding, errors=errors, newline=newline)
 
+    @functools.wraps(real_read)
+    def read_text(self: Path, encoding: Any = None, *rest: Any, **kwargs: Any) -> str:
+        if encoding is None and called_from_a_test():
+            encoding = "utf-8"
+        return real_read(self, encoding, *rest, **kwargs)
+
     @functools.wraps(real_symlink)
     def symlink(src: Any, dst: Any, *rest: Any, **kwargs: Any) -> None:
         real_symlink(src, dst, *rest, **kwargs)
@@ -174,11 +207,24 @@ def install() -> None:
         if stub is not None and link.is_file():
             _write_relay(stub, os.path.join(link.parent, os.fspath(src)))
 
+    from vco_lib import console_text  # noqa: PLC0415
+
+    real_harden = console_text.harden_stdio
+
+    @functools.wraps(real_harden)
+    def harden_stdio(*args: Any, **kwargs: Any) -> None:
+        # A CLI's main() called in this process must not turn pytest's own
+        # capture into ASCII.
+        if args or kwargs or not type(sys.stdout).__module__.startswith("_pytest"):
+            real_harden(*args, **kwargs)
+
+    setattr(console_text, "harden_stdio", harden_stdio)
     setattr(popen_init, "_vco_windows_shell", True)
     setattr(subprocess.Popen, "__init__", popen_init)
     setattr(shutil, "which", which)
     setattr(os, "symlink", symlink)
     setattr(Path, "write_text", write_text)
+    setattr(Path, "read_text", read_text)
 
 
 def add_windows_twin(script: Path) -> Path:

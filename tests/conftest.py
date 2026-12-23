@@ -939,7 +939,7 @@ import json, os, sys
 with open(os.environ["VCO_FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:] == ["--version"]:
-    print("2.0.0 (Claude Code)")
+    print("2.1.312 (Claude Code)")
     sys.exit(0)
 sys.stderr.write("fake claude (VCO conftest fake_claude_cli): only --version "
                  "is faked; give this test its own fake for %r\\n" % sys.argv[1:])
