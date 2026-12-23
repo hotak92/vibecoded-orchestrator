@@ -113,6 +113,10 @@
   const projectId = $derived(project?.id ?? null);
   const projectName = $derived(project?.name ?? '');
   let scopeChoice = $state<ScopeChoice | null>(null);
+  // Dropped when the top bar changes: coming back to a project starts on it.
+  $effect.pre(() => {
+    if (scopeChoice && scopeChoice.projectId !== projectId) scopeChoice = null;
+  });
   const pageScope = $derived<Scope>(resolveScope(scopeChoice, projectId));
   const view = $derived<SecretsView>({ scope: pageScope, projectId });
   // Which of the two places a key for all projects goes to.
@@ -211,12 +215,18 @@
     editingKey = null;
     newError = null;
     formDropped = null;
-    formView = view;
+    // A copy: `handleAdd` tells two openings on the same keys apart by it.
+    formView = { ...view };
     adding = true;
   }
 
+  // Closing forgets what was typed: a hidden value must not wait in the form.
   function closeDrawer() {
     adding = false;
+    newKey = '';
+    newValue = '';
+    newSensitive = true;
+    newError = null;
     editingKey = null;
     editValue = '';
     editShowValue = false;
@@ -233,10 +243,6 @@
     const typed = newKey !== '' || newValue !== '' || editValue !== '';
     closeDrawer();
     formView = null;
-    newKey = '';
-    newValue = '';
-    newSensitive = true;
-    newError = null;
     removeConfirm = null;
     grantKey = '';
     grantGranteeId = null;
@@ -362,6 +368,7 @@
 
   async function readKeys(seq: number) {
     if (seq !== loadSeq) return;
+    secrets.clearError();
     const own = projectId;
     const reader = readerId;
     if (reader) {
@@ -440,11 +447,14 @@
   // update on EVERY affected row when a collision changes — adding a
   // per-project value flips an existing shared row from un-shadowed to
   // shadowed (and vice versa). Skipped when no project is selected: the
-  // badge is then not relative to any project.
-  async function refreshShadowState() {
-    if (projectId) {
-      await secrets.loadFromBackend(projectId);
-    }
+  // badge is then not relative to any project. In the same queue as
+  // `readKeys`, and skipped once another project is on screen.
+  function refreshShadowState(): Promise<void> {
+    const reader = projectId;
+    loadQueue = loadQueue.then(async () => {
+      if (reader && reader === projectId) await secrets.loadFromBackend(reader);
+    });
+    return loadQueue;
   }
 
   async function handleAdd() {
@@ -558,6 +568,9 @@
   // Backed by the shared secret-grants client (one home for the invoke
   // shapes). Only meaningful for one project ("This project").
   let grants = $state<ProjectGrants>({ issued: [], received: [] });
+  // The project `grants` belongs to, and whether they were read.
+  let grantsProjectId: string | null = null;
+  let grantsLoaded = $state(false);
   let grantsLoading = $state(false);
   let grantsError = $state<string | null>(null);
   // Grant form state.
@@ -581,12 +594,17 @@
     return `${key}::${granteeId}`;
   }
 
+  function clearGrants() {
+    grants = { issued: [], received: [] };
+    grantPaused = {};
+    grantsLoaded = false;
+  }
+
   async function loadGrants() {
-    if (!projectId) {
-      grants = { issued: [], received: [] };
-      grantPaused = {};
-      return;
-    }
+    // Rows of the project just left must not wait here, with their buttons.
+    if (grantsProjectId !== projectId) clearGrants();
+    grantsProjectId = projectId;
+    if (!projectId) return;
     const mySeq = ++grantsLoadSeq;
     grantsLoading = true;
     grantsError = null;
@@ -596,6 +614,7 @@
       // discard our results so we don't overwrite the newer project's grants.
       if (mySeq !== grantsLoadSeq) return;
       grants = loaded;
+      grantsLoaded = true;
       // Fetch the paused state for each issued AND received grant so
       // Pause/Resume (issued side) and the paused badge (received side,
       // P2-M3) both render correctly on load. The pause row is keyed by
@@ -631,6 +650,7 @@
       grantPaused = paused;
     } catch (e) {
       if (mySeq !== grantsLoadSeq) return;
+      clearGrants();
       grantsError = e instanceof Error ? e.message : String(e);
     } finally {
       // Only the newest in-flight load owns the loading flag.
@@ -639,6 +659,7 @@
   }
 
   async function handleTogglePause(g: SecretGrant) {
+    const shownFor = projectId;
     grantsError = null;
     grantBusy = true;
     const k = grantPauseKey(g.key, g.grantee_project_id);
@@ -659,9 +680,9 @@
           moduleId: g.module_id,
         });
       }
-      grantPaused = { ...grantPaused, [k]: !currentlyPaused };
+      if (projectId === shownFor) grantPaused = { ...grantPaused, [k]: !currentlyPaused };
     } catch (e) {
-      grantsError = e instanceof Error ? e.message : String(e);
+      if (projectId === shownFor) grantsError = e instanceof Error ? e.message : String(e);
     } finally {
       grantBusy = false;
     }
@@ -736,7 +757,7 @@
     secretSectionGroups({
       keys: loadState === 'loaded' ? visibleEntries.length : null,
       grants:
-        projectId && pageScope === 'project' && !grantsLoading && !grantsError
+        projectId && pageScope === 'project' && !grantsLoading && grantsLoaded
           ? grants.issued.length + grants.received.length
           : null,
       keysAttention: visibleEntries.some(
@@ -756,12 +777,17 @@
 
 <div class="secrets-panel" class:wide>
   <header class="sp-head">
-    <ScopeTitle page="Secrets" subject={scopeSubject(pageScope, projectName)} />
-    <ScopeSwitch
-      project={project ? { id: project.id, name: project.name } : null}
-      value={pageScope}
-      onchange={showScope}
-    />
+    {#if step === 'import'}
+      <!-- Importing always saves as Shared, whichever project is selected. -->
+      <ScopeTitle page="Secrets" />
+    {:else}
+      <ScopeTitle page="Secrets" subject={scopeSubject(pageScope, projectName)} />
+      <ScopeSwitch
+        project={project ? { id: project.id, name: project.name } : null}
+        value={pageScope}
+        onchange={showScope}
+      />
+    {/if}
   </header>
   {#if formDropped}
     <p class="msg msg-warning sp-dropped" role="status" data-testid="secret-form-dropped">{formDropped}</p>
@@ -1352,6 +1378,8 @@
         <!-- Grants this project issued (as owner). -->
         {#if grantsLoading}
           <p class="grants-hint">Loading grants…</p>
+        {:else if !grantsLoaded}
+          <!-- The error above says it; "none granted" would be a guess. -->
         {:else if grants.issued.length === 0}
           <p class="grants-hint">No secrets granted to other projects yet.</p>
         {:else}
@@ -1491,6 +1519,10 @@
         and source paths are shown. Imports happen entirely in the backend.
       </p>
     </details>
+    <p class="section-desc">
+      <strong>Imported keys are saved as Shared: every project can use them.</strong>
+      To keep a key for one project only, add it by hand under Keys.
+    </p>
     <SecretsImportPanel />
   {/if}
   {/snippet}

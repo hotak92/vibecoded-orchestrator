@@ -86,8 +86,12 @@
 
   // The project per-project settings are edited for: the top bar's, unless
   // the user picked another here while that one was selected (`picked.while`).
+  // Changing the top bar drops the pick, so coming back does not revive it.
   let picked = $state<{ id: string; while: string | null } | null>(null);
   const topBarId = $derived($selectedProject?.id ?? null);
+  $effect.pre(() => {
+    if (picked && picked.while !== topBarId) picked = null;
+  });
   const projectId = $derived((picked && picked.while === topBarId ? picked.id : topBarId) ?? '');
   const projectName = $derived(
     $projects.projects.find((p) => p.id === projectId)?.name ?? 'the picked project',
