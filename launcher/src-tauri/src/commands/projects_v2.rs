@@ -8151,7 +8151,10 @@ mod tests {
             .unwrap();
         let respelled = Path::new(&folder).join("..").join("game");
         for name in ["Game", "Another"] {
-            for path in [format!("{folder}/"), respelled.to_string_lossy().to_string()] {
+            for path in [
+                format!("{folder}/"),
+                respelled.to_string_lossy().to_string(),
+            ] {
                 let err = refuse_taken_name(&db, name, &path).unwrap_err();
                 assert!(
                     err.contains("already a project") && err.contains("\"Game\""),
