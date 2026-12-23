@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 import requests
 
+from tests.common.child_env import child_env
 from vco_lib.embedding_providers._http import bounded_post
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -89,7 +90,7 @@ def test_a_request_that_never_finishes_does_not_keep_the_process_alive(backend: 
             print("timed out")
     """)
     done = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True,
-                          encoding="utf-8", timeout=60)
+                          encoding="utf-8", timeout=60, env=child_env())
     assert done.stdout.strip() == "timed out", done.stderr
     assert done.returncode == 0
 

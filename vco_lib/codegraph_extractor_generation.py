@@ -210,9 +210,31 @@ logger = logging.getLogger(__name__)
 #:          must re-embed once. This re-walk is what visits those rows; every
 #:          row whose text provably fits every model is only stamped
 #:          (``codegraph_guards.may_have_been_refused``).
+#: 0.2.113 — SELECTIVE (:data:`SELECTIVE_REWALK_BUMPS`). Same-named symbols of
+#:          one file get their own ``full_name`` (it was the uuid only, so
+#:          every reader still showed one), and Python functions nested in
+#:          functions or under ``if`` / ``try`` / ``with`` get rows. Both show
+#:          in a file's extraction, so the walk extracts every file (CPU only)
+#:          and writes only the files that gain something; the others keep
+#:          their unchanged-file skip. The other fixes of the release need no
+#:          rung: a file whose text is now decoded properly has a new
+#:          ``file_hash``, and one never re-walked (a non-ASCII path, a
+#:          ``.ps1`` / ``.svelte`` the catch-up dropped) has an old or no
+#:          module row, so the ordinary gate of this same walk re-extracts
+#:          them. Measured on this repository (3 356 files, 58 344 entities
+#:          before): 792 files written, 3 089 embeddings requested. Chunking,
+#:          embed text and ``CODEGRAPH_EMBED_REVISION`` are unchanged.
 EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
-    "0.2.92", "0.2.93", "0.2.94", "0.2.102", "0.2.105", "0.2.106",
+    "0.2.92", "0.2.93", "0.2.94", "0.2.102", "0.2.105", "0.2.106", "0.2.113",
 )
+
+#: Rungs whose change :func:`extraction_gains` can see in ONE file's
+#: extraction. A graph that owes only such rungs gets a SELECTIVE forced walk:
+#: a file with a current module row is extracted but written only when it gains
+#: something (a full forced walk point-reads every stored row of the project —
+#: hours on a large one). A rung that changes how existing rows are chunked,
+#: hashed or embedded must NOT be listed.
+SELECTIVE_REWALK_BUMPS: "frozenset[str]" = frozenset({"0.2.113"})
 
 #: Releases DELIBERATELY not added to the ladder, each with the evidence that
 #: decided it. A release must appear in EXACTLY ONE of these two structures —
@@ -477,6 +499,11 @@ EXTRACTOR_GENERATION_RUNG_REASONS: dict[str, str] = {
         "re-chunked code entities to fit the embedding model's window on "
         "dense code, and stores a chunk the model refuses as more rows "
         "(no entity's tail is dropped or averaged any more)"
+    ),
+    "0.2.113": (
+        "gave same-named symbols of one file their own names and indexed "
+        "Python functions nested in other functions (only the files that "
+        "contain one are written again)"
     ),
 }
 
@@ -786,6 +813,32 @@ def resolve_force_rewalk(cli_value: bool, env: "Optional[dict]" = None) -> bool:
         "yes",
         "on",
     }
+
+
+def selective_rewalk(
+    folder: Path, bumps: Sequence[str] = EXTRACTOR_GENERATION_BUMPS
+) -> bool:
+    """May a forced walk of ``folder`` be SELECTIVE? True only when its stamp
+    names a known generation and every rung newer than it is one of
+    :data:`SELECTIVE_REWALK_BUMPS`. A current stamp means the user asked for
+    the forced walk, and an unknown one that nothing is proven: both walk in
+    full."""
+    have = parse_semver(read_stamp_generation(folder) or "")
+    if have is None:
+        return False
+    owed = [b for b in bumps if (parse_semver(b) or (0, 0, 0)) > have]
+    return bool(owed) and all(b in SELECTIVE_REWALK_BUMPS for b in owed)
+
+
+def extraction_gains(fx: object) -> bool:
+    """Does this file's extraction (``codegraph_entities.FileExtraction``) hold
+    something the :data:`SELECTIVE_REWALK_BUMPS` rungs added? The analyzer asks
+    it for a file whose stored module row is current."""
+    from vco_lib.codegraph_guards import file_entity_identities
+
+    return bool(getattr(fx, "nested_functions", 0)) or any(
+        name is not None for name in file_entity_identities(getattr(fx, "entities", ()))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1654,7 +1707,10 @@ __all__ = [
     "parse_semver",
     "plan",
     "read_stamp_generation",
+    "SELECTIVE_REWALK_BUMPS",
+    "extraction_gains",
     "resolve_force_rewalk",
+    "selective_rewalk",
     "stamp_after_walk",
     "stamp_path",
     "walk_certifies_generation",

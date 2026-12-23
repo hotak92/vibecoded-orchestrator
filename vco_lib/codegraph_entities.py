@@ -304,6 +304,10 @@ class FileExtraction:
     interactions: List[InteractionGroup] = field(default_factory=list)
     imports: List[str] = field(default_factory=list)
     stats: Dict[str, int] = field(default_factory=dict)
+    #: v0.2.113: how many Python functions of the file are nested or
+    #: conditional — rows a graph built before that release lacks
+    #: (``codegraph_extractor_generation.extraction_gains``).
+    nested_functions: int = 0
     #: v0.2.105: the walked source root and the file's text, stamped by the
     #: shared shim (``_shared.run_pure_extractor``) for the writer's config
     #: links (:func:`vco_lib.codegraph_config_refs.link_groups`) — the root

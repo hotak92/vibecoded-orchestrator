@@ -238,7 +238,7 @@ class CodeGraphHalfTests(unittest.TestCase):
         self.assertIn("0.2.106", gen.EXTRACTOR_GENERATION_BUMPS)
         self.assertNotIn("0.2.106", gen.EXTRACTOR_GENERATION_NON_BUMPS)
         self.assertIn("0.2.106", gen.EXTRACTOR_GENERATION_RUNG_REASONS)
-        self.assertEqual(gen.CURRENT_EXTRACTOR_GENERATION, "0.2.106")
+        self.assertNotIn("0.2.106", gen.SELECTIVE_REWALK_BUMPS)  # every row re-chunks
         # A graph built by 0.2.105 owes the re-walk that re-chunks it.
         self.assertFalse(gen.generation_is_current("0.2.105"))
 

@@ -56,6 +56,7 @@ from typing import (
 )
 
 from vco_lib.codegraph_defs import regex_fallback_hash_salt
+from vco_lib.codegraph_extractor_generation import extraction_gains
 from vco_lib.codegraph_source_text import note_problem, read_source
 from vco_lib.codegraph_entities import CodeEntity, KIND_API
 
@@ -220,11 +221,16 @@ def run_pure_extractor(
         if link_salt:
             file_hash = hashlib.sha256((file_hash + link_salt).encode()).hexdigest()
     relative_path = file_path.relative_to(repo_root).as_posix()
-    if ctx._get_existing_module(relative_path, file_hash):
+    # A SELECTIVE forced walk (v0.2.113) looks into an unchanged file too, and
+    # writes it only when this release extracts more from it than was stored.
+    unchanged = ctx._get_existing_module(relative_path, file_hash)
+    fx = None
+    if not unchanged or getattr(ctx, "rewalk_selective", False):
+        fx = extract(content, file_path, repo_root, ExtractorHelpers(ctx))
+    if fx is None or (unchanged and not extraction_gains(fx)):
         print(f"⏭️  Skipping {relative_path} (unchanged)")
         return dict(empty_stats)
 
-    fx = extract(content, file_path, repo_root, ExtractorHelpers(ctx))
     if fx.module is not None:
         fx.module.file_hash = file_hash
     fx.source_root, fx.source_text = repo_root, content

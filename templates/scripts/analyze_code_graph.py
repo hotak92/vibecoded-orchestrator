@@ -1412,6 +1412,7 @@ class CodeGraphAnalyzer:
         # intact. Set by main() from `--force-rewalk` / its env transport.
         # Full rationale: `vco_lib/codegraph_extractor_generation.py`.
         self.force_rewalk: bool = False
+        self.rewalk_selective: bool = False  # v0.2.113: write only the files that gain rows
 
     def connect(self):
         """Connect through the SAME resolver every other writer uses (v0.2.94).
@@ -4976,7 +4977,7 @@ class CodeGraphAnalyzer:
         the only copy. Outside a walk (direct callers: no root is known) any
         row counts, as before. Every owned match must be current to skip.
         """
-        if getattr(self, "force_rewalk", False):
+        if getattr(self, "force_rewalk", False) and not getattr(self, "rewalk_selective", False):
             return None
         try:
             stale_files = self._get_stale_file_set()
@@ -6571,7 +6572,11 @@ def main():
     # v0.2.92: CLI flag OR its env transport (ONE resolver, in vco_lib).
     analyzer.force_rewalk = _extractor_gen.resolve_force_rewalk(args.force_rewalk) or _cem_plan.rewalk or args.revision_heal  # a fill visits every row
     analyzer.revision_heal = bool(args.revision_heal)  # the listed files all own owed rows
-    if analyzer.force_rewalk:
+    analyzer.rewalk_selective = bool(analyzer.force_rewalk and not (_cem_plan.rewalk or args.revision_heal)
+                                     and _extractor_gen.selective_rewalk(repo_path))
+    if analyzer.rewalk_selective:
+        print("🔁 Selective re-walk: every file is extracted, only files that gain symbols are written.")
+    elif analyzer.force_rewalk:
         print("🔁 Force re-walk: re-extracting every file in scope (per-entity "
               "content-hash gating unchanged — unchanged rows do NOT re-embed).")
 

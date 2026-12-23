@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An embedding server that never finishes its answers no longer stops a sync.** After four such requests every later
   one waited in a queue and timed out without being sent, and the process could not end. Each request now has its own
   thread. No timeout changed.
+- **Existing code graphs get the missing entries with the ordinary update.** The update runs one background walk that reads
+  every file but writes only the files that gain something, and embeds only what is new. It is not the full forced walk
+  earlier releases needed. Nothing has to be run by hand.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

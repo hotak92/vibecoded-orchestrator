@@ -652,7 +652,8 @@ def extract_python_file(
                 stats['functions'] += 1
                 emitted_full_names[id(node)] = f"{file_path.stem}.{node.name}"
 
-    for node, scope in _nested_functions(tree, set(emitted_full_names)):
+    nested = _nested_functions(tree, set(emitted_full_names))
+    for node, scope in nested:
         entity = build_python_function_entity(
             node, file_path, repo_root, source_lines, helpers, parent_class=scope,
         )
@@ -678,7 +679,7 @@ def extract_python_file(
 
     return FileExtraction(
         module=module, entities=entities, interactions=interactions,
-        imports=imports, stats=stats,
+        imports=imports, stats=stats, nested_functions=len(nested),
     )
 
 
