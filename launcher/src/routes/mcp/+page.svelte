@@ -41,6 +41,10 @@
       ? chooseScope('all', getSelectedProjectId())
       : null,
   );
+  // A choice ends with the selection it was made for (rule in `$lib/scope`).
+  $effect.pre(() => {
+    if (choice && choice.projectId !== $selectedProject?.id) choice = null;
+  });
   const scope = $derived(resolveScope(choice, $selectedProject?.id));
 
   let servers = $state<McpServer[]>([]);

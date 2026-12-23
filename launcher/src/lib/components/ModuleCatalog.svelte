@@ -109,7 +109,7 @@
     type ModuleEnableState,
     type ModuleTriChoice,
   } from '$lib/module-enable';
-  import { listen as tauriListen } from '$lib/tauri';
+  import { listen as tauriListen, tauriAvailable } from '$lib/tauri';
   // v0.2.106: what turning the RL reranker on does (opt-in, owner 2026-11-12).
   import { rlOptInExplainer } from '$lib/rl-scoring-default';
   // v0.2.97 (lane V): the hub polls each module's `runtime.health_check`;
@@ -154,10 +154,20 @@
   const project = $derived($selectedProject);
   const projectsState = $derived($projects);
   const mState = $derived($modules);
-  const installed = $derived($installedIds);
+  // The store holds the rows of the project it read last. Until those are the
+  // selected project's they say nothing about it: showing them would put
+  // another project's modules, and its Uninstall, under this title.
+  const installedKnown = $derived(
+    !project || !tauriAvailable() || mState.installedProjectId === project.id,
+  );
+  const NONE_INSTALLED: ReadonlySet<string> = new Set();
+  const installed = $derived<ReadonlySet<string>>(installedKnown ? $installedIds : NONE_INSTALLED);
 
   // ─── "This project | All projects" ────────────────────────────────────
   let scopeChoice = $state<ScopeChoice | null>(null);
+  $effect.pre(() => {
+    if (scopeChoice && scopeChoice.projectId !== project?.id) scopeChoice = null;
+  });
   const scope = $derived(resolveScope(scopeChoice, project?.id));
   const allProjects = $derived(projectsState.projects);
   const catalogEntries = $derived(mState.catalog);
@@ -210,6 +220,9 @@
   let enableStates = $state<Record<string, ModuleEnableState>>({});
   let enableBusy = $state<string | null>(null);
   let unlistenEnable: (() => void) | undefined;
+  /** The project `enableStates` belongs to, and the newest read of it. */
+  let enableStatesFor: string | null = null;
+  let enableSeq = 0;
 
   /**
    * The global-scope modules whose control needs cascade state.
@@ -242,17 +255,20 @@
    * `RlRerankerStatusPanel`'s independent reads).
    */
   async function loadEnableStates() {
-    if (!project) {
+    const seq = ++enableSeq;
+    const id = project?.id ?? null;
+    if (enableStatesFor !== id) {
+      enableStatesFor = id;
       enableStates = {};
-      return;
     }
+    if (!id) return;
     const ids = globalScopeInstalledIds();
     const next: Record<string, ModuleEnableState> = {};
     await Promise.all(
       ids.map(async (moduleId) => {
         try {
           next[moduleId] = await invoke<ModuleEnableState>('module_enable_state', {
-            projectId: project.id,
+            projectId: id,
             moduleId,
           });
         } catch (e) {
@@ -260,7 +276,7 @@
         }
       }),
     );
-    enableStates = next;
+    if (seq === enableSeq) enableStates = next;
   }
 
   /**
@@ -270,17 +286,18 @@
    */
   async function chooseEnable(moduleId: string, choice: ModuleTriChoice) {
     if (!project) return;
+    const id = project.id;
     enableBusy = moduleId;
     try {
       const state = await invoke<ModuleEnableState>(
         'module_set_enabled_for_project_v2',
         {
-          projectId: project.id,
+          projectId: id,
           moduleId,
           value: moduleTriChoiceToValue(choice),
         },
       );
-      enableStates = { ...enableStates, [moduleId]: state };
+      if (enableStatesFor === id) enableStates = { ...enableStates, [moduleId]: state };
     } catch (e) {
       toast.error(
         `Failed to change enable state: ${e instanceof Error ? e.message : String(e)}`,
@@ -322,6 +339,14 @@
     if (project) {
       modules.loadInstalled(project.id);
     }
+  });
+
+  $effect(() => {
+    // An install or update started in another project ends by reading THAT
+    // project's rows: read the ones on screen again. Not after a failure,
+    // which offers "Try again" instead.
+    if (!project || installedKnown || mState.installedLoading || mState.installedLoadError) return;
+    void modules.loadInstalled(project.id);
   });
 
   $effect(() => {
@@ -631,12 +656,13 @@
       return;
     }
     const toastKey = `module:${m.id}:update`;
+    const id = project.id;
     try {
-      await modules.update(project.id, m.id);
+      await modules.update(id, m.id);
       // Same caveat as the install flow: re-read catalog + installed and inspect
       // the recomputed kind — the resolved row can be misleadingly clean.
       await modules.loadCatalog();
-      await modules.loadInstalled(project.id);
+      await modules.loadInstalled(id);
       const errMsg = detectModuleErrorAfterAction(m.id, $modules.catalog, $modules.installed);
       if (errMsg) {
         toast.error(`${m.name}: ${errMsg}`, { key: toastKey });
@@ -696,13 +722,14 @@
       alert('Select a project from the menu bar first.');
       return;
     }
+    const id = project.id;
     startingModuleId = m.id;
     try {
       await invoke('start_module_container', {
-        projectId: project.id,
+        projectId: id,
         moduleId: m.id,
       });
-      await modules.loadInstalled(project.id);
+      await modules.loadInstalled(id);
     } catch (e) {
       alert(`Start failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -735,14 +762,15 @@
         'anything it is doing right now (e.g. an in-flight training run) is dropped.',
     );
     if (!sure) return;
+    const id = project.id;
     restartingModuleId = m.id;
     try {
       await invoke('restart_module_container', {
-        projectId: project.id,
+        projectId: id,
         moduleId: m.id,
       });
       toast.success(`${m.name} container restarted`);
-      await modules.loadInstalled(project.id);
+      await modules.loadInstalled(id);
     } catch (e) {
       alert(`Restart failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -751,7 +779,7 @@
   }
 
   function getInstalledRow(m: ModuleCatalogEntry) {
-    return mState.installed.find((r) => r.module_id === m.id) ?? null;
+    return installedKnown ? (mState.installed.find((r) => r.module_id === m.id) ?? null) : null;
   }
 
   // v0.2.31 — module-deprecation surface (Layer 1, GUI).
@@ -1031,6 +1059,15 @@
         </p>
       {:else}
         <p>No modules match the current filter.</p>
+      {/if}
+    </div>
+  {:else if scope === 'project' && project && !installedKnown}
+    <div class="catalog-empty" data-testid="installed-unknown" role="status">
+      {#if mState.installedLoadError}
+        Could not read which modules {project.name} has: {mState.installedLoadError}
+        <button type="button" class="refresh-btn" onclick={() => modules.loadInstalled(project.id)}>Try again</button>
+      {:else}
+        Reading the modules of {project.name}…
       {/if}
     </div>
   {:else if scope === 'all'}

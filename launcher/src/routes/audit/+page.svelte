@@ -6,7 +6,7 @@
   // this is it.
 
   import { untrack } from 'svelte';
-  import { safeInvoke, isTauriRuntime } from '$lib/tauri';
+  import { invoke, isTauriRuntime } from '$lib/tauri';
   import { selectedProject, projects } from '$lib/stores/projects';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
@@ -14,6 +14,7 @@
   import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
   import { chooseScope, resolveScope, scopeSubject, type Scope, type ScopeChoice } from '$lib/scope';
   import {
+    AUDIT_MAX_ROWS,
     AUDIT_ALL_FILTERS,
     SENTINEL_GLOBAL,
     SENTINEL_SHARED,
@@ -78,6 +79,9 @@
   // filter, shown under "All projects".
   let scopeChoice = $state<ScopeChoice | null>(null);
   let allFilter = $state<AuditAllFilter>('all');
+  $effect.pre(() => {
+    if (scopeChoice && scopeChoice.projectId !== $selectedProject?.id) scopeChoice = null;
+  });
   const scope = $derived(resolveScope(scopeChoice, $selectedProject?.id));
   const filterProject = $derived(auditProjectFilter(scope, $selectedProject?.id, allFilter));
 
@@ -98,17 +102,23 @@
       const [from, to] = rangeBounds(filterRange);
       const actor = filterActor.trim() || undefined;
       const search = filterText.trim() || undefined;
-      const result = await safeInvoke<AuditEvent[]>('list_audit_events', {
+      // `invoke`, not the soft read: a failed read must not look like an
+      // empty log. In a browser preview there is nothing to read.
+      if (!inTauri) return;
+      const result = await invoke<AuditEvent[]>('list_audit_events', {
         projectId: filterProject,
         actor,
         sinceMs: from ?? undefined,
         untilMs: to ?? undefined,
         search,
-        limit: 5000,
+        limit: AUDIT_MAX_ROWS,
       });
       if (seq === loadSeq) events = result ?? [];
     } catch (e) {
-      if (seq === loadSeq) error = e instanceof Error ? e.message : String(e);
+      if (seq === loadSeq) {
+        events = [];
+        error = `The audit log could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      }
     } finally {
       if (seq === loadSeq) loading = false;
     }
@@ -438,11 +448,16 @@
   {/if}
 
   {#if error}
-    <p class="error">{error}</p>
+    <p class="error" role="alert">{error}</p>
+  {:else if events.length >= AUDIT_MAX_ROWS}
+    <p class="scope-note" role="status">
+      Only the newest {AUDIT_MAX_ROWS.toLocaleString()} changes are listed, counted and exported. Choose a shorter time
+      range to see older ones.
+    </p>
   {/if}
 
   {#if view === 'timeline'}
-    {#if !loading && filtered.length === 0}
+    {#if !loading && !error && filtered.length === 0}
       <p class="tl-empty">No audit events match the current filter.</p>
     {:else}
       <div class="tl">
@@ -499,7 +514,7 @@
             <td class="col-detail" title={e.detail}>{detailSummary(e.detail)}</td>
           </tr>
         {/each}
-        {#if !loading && filtered.length === 0}
+        {#if !loading && !error && filtered.length === 0}
           <tr>
             <td colspan={showModuleCol ? 6 : 5} class="empty">No audit events match the current filter.</td>
           </tr>

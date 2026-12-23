@@ -74,3 +74,20 @@ it('names the project and carries nothing over to the next one', async () => {
   expect(values).not.toContain('typed-for-my-shop');
   expect(document.querySelector('.test')).toBeNull();
 });
+
+it('cannot save an empty form over settings it could not read', async () => {
+  invokeMock.mockImplementation(async (cmd: string) => {
+    if (cmd === 'list_projects_v2') return [{ id: 'a', name: 'my-shop' }];
+    if (cmd === 'coordination_get_config') throw new Error('database is locked');
+    return null;
+  });
+  await projects.load();
+  projects.select('a');
+  app = mount(CoordinationPage, { target: document.body });
+  await settle();
+  const save = [...document.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Save')!;
+  expect(save.disabled).toBe(true);
+  save.click();
+  await settle();
+  expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain('coordination_set_config');
+});

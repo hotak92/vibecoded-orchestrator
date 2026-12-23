@@ -23,6 +23,7 @@ vi.mock('$lib/window-activity', () => ({ pollWhileActive: vi.fn(() => () => {}) 
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 
 import ModuleCatalog from './ModuleCatalog.svelte';
+import { modules } from '$lib/stores/modules';
 import { projects } from '$lib/stores/projects';
 
 const PROJECTS = [
@@ -112,6 +113,40 @@ describe('Modules scope', () => {
     document.querySelector<HTMLButtonElement>('button.open')!.click();
     await settle();
     expect(title()).toBe('Modules of travel-app');
+  });
+
+  it('does not reopen on "All" when the project it was chosen for comes back', async () => {
+    await open('a');
+    document.querySelector<HTMLButtonElement>('[data-scope="all"]')!.click();
+    await settle();
+    projects.select('b');
+    await settle();
+    projects.select('a');
+    await settle();
+    expect(title()).toBe('Modules of my-shop');
+  });
+
+  it('never shows one project the modules of another', async () => {
+    await open('a');
+    // An install started in travel-app ends by reading travel-app's rows.
+    await modules.loadInstalled('b');
+    await settle();
+    expect(title()).toBe('Modules of my-shop');
+    expect(document.querySelector('[data-testid="btn-uninstall"]')).toBeNull();
+    expect(document.querySelector('[data-testid="btn-install"]')).not.toBeNull();
+  });
+
+  it('says it could not read a project instead of showing the previous one', async () => {
+    await open('b');
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: { projectId?: string }) => {
+      if (cmd === 'list_installed_modules') throw new Error('database is locked');
+      return answer(cmd, args);
+    });
+    projects.select('a');
+    await settle();
+    expect(document.querySelector('[data-testid="installed-unknown"]')!.textContent).toContain('database is locked');
+    expect(document.querySelector('[data-testid="btn-uninstall"]')).toBeNull();
   });
 
   it('lists the modules when no project is selected', async () => {

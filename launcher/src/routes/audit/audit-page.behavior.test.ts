@@ -18,6 +18,12 @@ vi.mock('$lib/tauri', () => ({
   isTauriRuntime: () => true,
 }));
 
+// A limit small enough to reach without drawing thousands of rows.
+vi.mock('$lib/audit-scope', async (original) => ({
+  ...(await original<typeof import('$lib/audit-scope')>()),
+  AUDIT_MAX_ROWS: 3,
+}));
+
 import AuditPage from './+page.svelte';
 import { projects } from '$lib/stores/projects';
 
@@ -96,6 +102,26 @@ describe('Audit log scope', () => {
     projects.select('b');
     await settle();
     expect(asked()).toEqual(['a', undefined, 'b']);
+
+    // Back to the first project: its own changes, not "All projects" again.
+    projects.select('a');
+    await settle();
+    expect(asked()).toEqual(['a', undefined, 'b', 'a']);
+  });
+
+  it('says a read failed instead of showing an empty log', async () => {
+    answer = async () => {
+      throw new Error('database is locked');
+    };
+    await open('a');
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain('database is locked');
+    expect(document.body.textContent).not.toContain('No audit events match');
+  });
+
+  it('says so when older changes are left out', async () => {
+    answer = async () => [1, 2, 3].map((i) => row(i, 'secret_set', 'a'));
+    await open('a');
+    expect(document.body.textContent).toContain('Only the newest 3 changes');
   });
 
   it('can still show only the shared entries', async () => {

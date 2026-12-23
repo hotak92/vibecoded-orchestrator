@@ -11,8 +11,10 @@
 //
 // A page keeps `let choice = $state<ScopeChoice | null>(null)`, derives its
 // scope with `resolveScope(choice, $selectedProject?.id)` and stores
-// `chooseScope(...)` when the switch changes. No $effect is needed: a choice
-// made for another project simply stops applying.
+// `chooseScope(...)` when the switch changes. A choice made for another project
+// does not apply, and the page also drops it when the selection changes, or it
+// would come back with that project:
+//   $effect.pre(() => { if (choice && choice.projectId !== id) choice = null; });
 
 export type Scope = 'project' | 'all';
 

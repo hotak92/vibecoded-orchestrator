@@ -434,13 +434,13 @@
             projectId: pid,
             key,
           });
-          runtimeValues[key] = v ?? '';
+          if (projectId === pid) runtimeValues[key] = v ?? '';
         } catch (e) {
           console.warn(
             `[ModuleConfigTab] module_get_runtime_value failed for ${key}:`,
             e,
           );
-          runtimeValues[key] = '';
+          if (projectId === pid) runtimeValues[key] = '';
         }
       }),
     );
@@ -503,12 +503,16 @@
 
     if (!pid) return;
 
+    // The project may change again during any of these reads; the reload for
+    // that one is then already running, and this one must not write over it.
     await ensureEmbeddingSourceCached(pid);
+    if (projectId !== pid) return;
     await probeDefaultWeightsBucket(pid);
     for (let i = 0; i < configTab.sections.length; i++) {
       // `!== undefined`, not truthiness: `effectiveProjectId` reads the
       // pick with `??`, so an explicit "none" pick ('') is still an
       // override and must survive the global switch.
+      if (projectId !== pid) return;
       if (pickedProjectIdBySection[i] !== undefined) continue;
       if (sectionHasEffectiveProject(i)) {
         await loadSectionState(i);
@@ -534,10 +538,14 @@
     if (!tauriAvailable()) return;
     const pid = effectiveProjectId(sectionIdx);
     if (!pid) return;
+    /** An answer that arrives after the section moved to another project
+     *  must not be shown, or saved, as that project's. */
+    const moved = () => effectiveProjectId(sectionIdx) !== pid;
 
     // Make sure the embedding-source cache is warm for the section's
     // effective project before any dispatchAction call below.
     await ensureEmbeddingSourceCached(pid);
+    if (moved()) return;
 
     // Fetch persisted value for every control whose kind supports
     // state. Buttons + info + info_dynamic + link are stateless
@@ -563,6 +571,7 @@
           controlId: control.id,
           projectId: pid,
         });
+        if (moved()) return;
         if (v !== null && v !== undefined) {
           values[ckey(sectionIdx, control.id)] = v;
         }
@@ -588,8 +597,10 @@
           {},
           pid,
         );
+        if (moved()) return;
         optionsByControl[k] = opts ?? [];
       } catch (e) {
+        if (moved()) return;
         errors[k] = `Failed to load options: ${e instanceof Error ? e.message : String(e)}`;
       }
     }

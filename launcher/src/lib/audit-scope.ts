@@ -12,6 +12,9 @@ import type { Scope } from '$lib/scope';
 export const SENTINEL_GLOBAL = '_global_';
 export const SENTINEL_SHARED = '_user_shared_';
 
+/** The newest entries one read returns; the page says so when it is reached. */
+export const AUDIT_MAX_ROWS = 5000;
+
 /** What "All projects" shows: every entry, or only one kind of
  *  project-less entry. */
 export type AuditAllFilter = 'all' | typeof SENTINEL_SHARED | typeof SENTINEL_GLOBAL;

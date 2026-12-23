@@ -84,6 +84,16 @@ describe('/mcp', () => {
     expect(document.querySelector<HTMLElement>('[data-mcp="playwright"]')!.dataset.state).toBe('off');
   });
 
+  it('does not reopen on "All" when the project it was chosen for comes back', async () => {
+    await open();
+    await pick('all');
+    projects.select('p2');
+    await settle();
+    projects.select('p1');
+    await settle();
+    expect(title()).toBe('MCP servers of my-shop');
+  });
+
   it('"All projects" is the computer list, with who turned a server off', async () => {
     await open();
     await pick('all');

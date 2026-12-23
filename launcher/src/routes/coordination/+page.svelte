@@ -5,7 +5,7 @@
   // Apply schema with its confirmation dialog, Refresh team status).
   import { keyPlaceholder, keyHint } from '$lib/secret-presence-copy';
   import { onMount } from 'svelte';
-  import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
+  import { invoke, isTauriRuntime } from '$lib/tauri';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
@@ -63,8 +63,8 @@
     const id = project.id;
     loading = true;
     try {
-      // Soft read so browser preview doesn't toast-spam.
-      const result = await safeInvoke<CoordinationConfig>('coordination_get_config', { projectId: id });
+      if (!inTauri) return; // browser preview: nothing to read
+      const result = await invoke<CoordinationConfig>('coordination_get_config', { projectId: id });
       if (!stillOn(id)) return;
       config = result;
       if (result) {
@@ -146,6 +146,9 @@
 
   const stats = $derived(coordinationStats(team, test));
   const ready = $derived(inTauri && !!project && !loading);
+  // Save writes every field, so it waits for the stored ones: after a failed
+  // read the empty form would erase them.
+  const canSave = $derived(ready && config !== null);
 
   onMount(load);
   $effect(() => {
@@ -169,7 +172,7 @@
       <p class="sub">Your team channel: who is on the team and online, the Supabase backend it runs on, and an optional Telegram bridge.</p>
     </div>
     <div class="head-actions">
-      <button class="btn-3d btn-3d-primary btn-3d-sm" onclick={save} disabled={!ready}>Save</button>
+      <button class="btn-3d btn-3d-primary btn-3d-sm" onclick={save} disabled={!canSave}>Save</button>
       <button class="btn-3d btn-3d-ghost btn-3d-sm" onclick={runTest} disabled={!ready || testing}>
         {testing ? 'Testing…' : 'Test connection'}
       </button>
@@ -235,18 +238,18 @@
     <BoardColumn title="Identity and Supabase">
       <div class="form">
         <label><span>Supabase URL</span>
-          <input bind:value={supabaseUrl} placeholder="https://xyz.supabase.co" disabled={!ready} />
+          <input bind:value={supabaseUrl} placeholder="https://xyz.supabase.co" disabled={!canSave} />
         </label>
         <label><span>Supabase service key</span>
-          <input type="password" bind:value={supabaseKey} disabled={!ready}
+          <input type="password" bind:value={supabaseKey} disabled={!canSave}
             placeholder={keyPlaceholder(config?.supabase_key_presence, 'paste service key')} />
           <small>{keyHint(config?.supabase_key_presence, 'Required.')}</small>
         </label>
         <label><span>Team username</span>
-          <input bind:value={username} placeholder="your-github-handle" disabled={!ready} />
+          <input bind:value={username} placeholder="your-github-handle" disabled={!canSave} />
         </label>
         <label><span>User aliases (comma)</span>
-          <input bind:value={aliasesRaw} placeholder="alice, a" disabled={!ready} />
+          <input bind:value={aliasesRaw} placeholder="alice, a" disabled={!canSave} />
         </label>
       </div>
     </BoardColumn>
@@ -254,11 +257,11 @@
     <BoardColumn title="Telegram (optional)">
       <div class="form">
         <label><span>Bot token</span>
-          <input type="password" bind:value={telegramToken} disabled={!ready}
+          <input type="password" bind:value={telegramToken} disabled={!canSave}
             placeholder={keyPlaceholder(config?.telegram_bot_token_presence, 'optional')} />
         </label>
         <label><span>Group chat ID</span>
-          <input bind:value={telegramGroup} placeholder="-100…" disabled={!ready} />
+          <input bind:value={telegramGroup} placeholder="-100…" disabled={!canSave} />
         </label>
         <p class="hint">Leave both empty to keep the team channel inside the launcher only. Save applies every field on this page.</p>
       </div>
