@@ -860,7 +860,8 @@ class PriorShippedShape:
             return False
         if hook_command_key(hook) != self.command_key:
             return False
-        rest = {k: v for k, v in hook.items() if k != "command"}
+        # ``args`` (exec form) is part of the command the key above compared.
+        rest = {k: v for k, v in hook.items() if k not in ("command", "args")}
         return rest == dict(self.fields)
 
 
@@ -1164,13 +1165,37 @@ def _v02110_reshape_rows() -> Tuple[PriorShippedShape, ...]:
     return tuple(rows)
 
 
+def _v02113_reshape_rows() -> Tuple[PriorShippedShape, ...]:
+    """stop-failure-notify's timeout, 5 s -> 60 s: it now also files the record
+    of a subagent that died on a provider error, and a cold interpreter on a
+    loaded machine does not start twice in 5 s. The hook is async."""
+    return tuple(
+        PriorShippedShape(
+            event="StopFailure", matcher="", target=f"stop-failure-notify.{ext}",
+            command_key=hook_command_key(command),
+            fields=(("async", True), ("timeout", 5), ("type", "command")),
+            shipped="through v0.2.112",
+            retired_in="v0.2.113",
+            reason="killed at 5 s, the record of a stopped subagent is lost",
+            replacement=f"the current template's stop-failure-notify.{ext} "
+                        "registration (raised timeout)",
+        )
+        for ext, command in (
+            ("sh", 'bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/stop-failure-notify.sh"'),
+            ("ps1", 'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                    '"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-failure-notify.ps1"'),
+        )
+    )
+
+
 #: The table. One row per (event, matcher, script) shape VCO shipped and
 #: has since reshaped. ``tests/test_v02101_settings_reshape.py`` pins every
 #: row to BOTH settings templates: the template must still ship the script
 #: under the row's matcher (else the row is dead), and its shape must differ
 #: from the row (else there is nothing to reshape).
 PRIOR_SHIPPED_SHAPES: Tuple[PriorShippedShape, ...] = (
-    _v02101_reshape_rows() + _v02102_reshape_rows() + _v02110_reshape_rows())
+    _v02101_reshape_rows() + _v02102_reshape_rows() + _v02110_reshape_rows()
+    + _v02113_reshape_rows())
 
 
 # ── MIGRATED matchers (v0.2.102 W5-D) ──────────────────────────────────────

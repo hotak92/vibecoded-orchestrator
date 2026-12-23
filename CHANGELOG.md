@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A provider's "wait 30 seconds" is no longer shown as "resets in 30s".** Kimi sends that pause even when its 5-hour or
   weekly window is used up for hours. The message now gives the reset time of the full window the gateway last read for
   that key; with no such reading it says that the provider did not say when the limit resets.
+- **An agent that dies on a quota or a provider error is no longer forgotten.** VCO now records it as stopped and
+  unfinished: agent type and id, task, reason, worktree and time. The chat is told at its next step, and again after a
+  compaction, after `/clear` and in a new session, until the agent answers again or you run the command printed with the
+  list. At most 50 such agents are kept, for 7 days. An agent that is only waiting, or that you stopped, is not listed.
+  The `StopFailure` hook's timeout goes from 5 to 60 seconds, also in installed projects that never changed it.
 
 ### Removed
 
