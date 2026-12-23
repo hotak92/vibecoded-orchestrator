@@ -35,6 +35,7 @@ from vco_lib import install_mcp, mcp_scan_rules  # noqa: E402
 # promise, or named the deleted search MCP.
 ORCHESTRATOR_TEMPLATE = REPO_ROOT / "templates" / "ORCHESTRATOR-CLAUDE.md.template"
 PERMISSIONS_TAB = REPO_ROOT / "launcher" / "src" / "lib" / "project-state" / "PermissionsTab.svelte"
+MCP_TAB = REPO_ROOT / "launcher" / "src" / "lib" / "project-state" / "McpTab.svelte"
 
 
 def _builder_names(root: Path) -> list[str]:
@@ -375,15 +376,18 @@ class FalsePromiseTextTests(unittest.TestCase):
         )
         self.assertNotIn("export interface McpToolGrant", types)
 
-    def test_permissions_tab_names_the_real_channel(self) -> None:
-        text = PERMISSIONS_TAB.read_text(encoding="utf-8")
-        self.assertNotIn(
-            "disabledMcpjsonServers", text,
-            "the per-project toggle must not claim the settings-file "
-            "disabledMcpjsonServers key (governs .mcp.json servers only)",
-        )
+    def test_the_mcp_switch_names_the_real_channel(self) -> None:
+        """The per-project switch moved from the Permissions tab to the MCP
+        servers tab; neither may claim the settings-file key."""
+        mcp = MCP_TAB.read_text(encoding="utf-8")
+        for text in (mcp, PERMISSIONS_TAB.read_text(encoding="utf-8")):
+            self.assertNotIn(
+                "disabledMcpjsonServers", text,
+                "the per-project toggle must not claim the settings-file "
+                "disabledMcpjsonServers key (governs .mcp.json servers only)",
+            )
         self.assertIn(
-            "disabledMcpServers", text,
+            "disabledMcpServers", mcp,
             "the per-project toggle must name the real ~/.claude.json channel",
         )
 

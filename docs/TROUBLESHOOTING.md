@@ -596,7 +596,7 @@ claude mcp list
 # playwright appears only when npx resolves on PATH; see "npx is not on
 # PATH" below. (v0.2.101 deleted the search MCP; v0.2.102 deleted the
 # mermaid/excalidraw diagram wrapper MCPs — a legacy entry is scrubbed
-# automatically by the ordinary install/update. The launcher's Permissions
+# automatically by the ordinary install/update. The launcher's MCP servers
 # tab disables a server per project via
 # ~/.claude.json projects[<project>].disabledMcpServers.)
 # (lean-ctx or Pro-tier MCPs may also appear if installed.)
