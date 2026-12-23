@@ -104,7 +104,7 @@ cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"
 # ─── FastAPI (code embedding service HTTP server) ───
 # FastAPI (MIT) + uvicorn (BSD-3-Clause)
 fastapi>=0.136.1
-uvicorn>=0.46.0
+uvicorn>=0.47.0
 
 # ─── Telemetry (optional runtime) ───
 # psutil (BSD-3-Clause) — used by VCThelpers.telemetry for opt-in hardware
