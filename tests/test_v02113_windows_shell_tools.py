@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from vco_lib.windows_bash import find_bash
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,3 +144,29 @@ def test_git_gets_the_token_where_files_have_no_modes(windows_path, tmp_path):
         [str(BASH), (ROOT / "tools/vct-secrets/git-credential-vct").as_posix(), "get"], env=env,
         input=b"protocol=https\nhost=github.com\n\n", capture_output=True, timeout=60, cwd=tmp_path)
     assert b"password=synthetic-token\n" in done.stdout, done.stderr.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("system, seconds", [("msys", "6"), ("linux-gnu", "2")])
+@pytest.mark.parametrize("script", ["resolver", "vct"])
+def test_a_hub_that_is_down_is_not_called_busy_on_windows(tmp_path, script, system, seconds):
+    """Windows tries a closed port again for about 2 s before it refuses. A
+    2 s limit ended first, and "start the launcher" became "it is busy, try
+    again"."""
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "hub.port").write_text("9", encoding="utf-8")
+    (state / "hub.token").write_text("synthetic", encoding="utf-8")
+    seen = tmp_path / "curl-args"
+    _tool(tmp_path / "bin", "curl", f"#!/bin/bash\necho \"$*\" >> '{seen.as_posix()}'\nexit 7\n")
+    args = {"resolver": [(SCRIPTS / "vct_secrets_resolve.sh").as_posix(), "p1", "NO_SUCH_KEY"],
+            "vct": [(ROOT / "tools" / "vct-secrets" / "vct").as_posix(), "get", "--project", "p1",
+                    "--key", "NO_SUCH_KEY", "--trusted"]}[script]
+    env = child_env(OSTYPE=system, VCT_STATE_DIR=str(state), VCT_SECRETS_DIR=str(tmp_path / "store"),
+                    PATH=os.pathsep.join([str(tmp_path / "bin"), os.environ["PATH"]]))
+    env.pop("VCT_HUB_PORT", None)
+    env.pop("VCT_HUB_TOKEN", None)
+    done = subprocess.run([str(BASH), *args], env=env, capture_output=True, text=True, timeout=60,
+                          check=False)
+    assert done.returncode != 0
+    assert f"--connect-timeout {seconds}" in seen.read_text(encoding="utf-8"), done.stderr
+    assert "busy" not in done.stderr

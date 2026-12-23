@@ -236,6 +236,9 @@ fi
 # vct_secrets_resolve.ps1 (pinned by tests/test_secret_read_timeout_parity.py).
 _SECRET_READ_TIMEOUT_S=30
 _HUB_CONNECT_TIMEOUT_S=2
+# Windows tries a closed port again for about 2 s before it says "refused": cut
+# off earlier, a hub that is not running read as one that is busy.
+case "${OSTYPE:-}" in msys*|cygwin*) _HUB_CONNECT_TIMEOUT_S=6 ;; esac
 # Wait before the ONE retry after a 503 keychain_unavailable: the hub's own
 # Retry-After (`KEYCHAIN_UNAVAILABLE_RETRY_AFTER_SECS` in modules_api.rs)
 # when the header is numeric, clamped to [0, cap]; the hub default below when
@@ -298,7 +301,7 @@ _hub_request_max_time() {
     fi
 }
 
-# The --connect-timeout for a request whose --max-time is $1: the 2 s
+# The --connect-timeout for a request whose --max-time is $1: the
 # connect cap, or $1 when that is smaller (a nearly-spent budget).
 _hub_connect_timeout() {
     local whole="${1%%.*}"

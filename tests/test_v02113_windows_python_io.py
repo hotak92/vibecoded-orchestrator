@@ -216,3 +216,35 @@ def test_a_file_left_unreadable_by_an_earlier_update_is_repaired(tmp_path):
     target.write_bytes("# perché\n## Pending merge — read this\n".encode("cp1252"))
     _ansi_python(_MERGE_BLOCK, str(target))
     assert "# perché\n## Pending merge — read this" in target.read_text(encoding="utf-8")
+
+
+def test_a_character_the_code_page_lacks_never_ends_a_vco_lib_command():
+    """``python -m vco_lib.<module>`` on Windows with its output in a pipe: an
+    arrow in a --help text ended the command. Imported any other way, vco_lib
+    leaves the streams alone."""
+    code = ("import sys\nsys.platform = 'win32'\nsys.argv = [{argv!r}]\nimport vco_lib\n"
+            "print('caf\\u00e9 \\u2192 done')\n")
+    env = child_env(PYTHONIOENCODING="cp1252:strict")
+    run = subprocess.run([sys.executable, "-c", code.format(argv="-m")], env=env,
+                         capture_output=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.decode("cp1252").strip() == "caf\u00e9 -> done"
+    other = subprocess.run([sys.executable, "-c", code.format(argv="host.py")], env=env,
+                           capture_output=True, timeout=60, check=False)
+    assert b"UnicodeEncodeError" in other.stderr
+
+
+def test_a_folder_reads_as_no_file_where_windows_says_permission_denied(tmp_path, monkeypatch):
+    """The commit reviewer's snapshot meets a repository inside the project
+    that git does not ignore: one untracked entry that is a folder."""
+    from vco_lib import kg_reviewer_guard as guard
+
+    def denied(_self):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    assert guard._read_bytes(tmp_path) is None
+    locked = tmp_path / "locked.md"
+    locked.write_text("mine", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        guard._read_bytes(locked)

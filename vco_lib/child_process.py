@@ -55,9 +55,10 @@ WP-1 review NOTEs — dispositions (v0.2.96 WP-8; do not silently re-litigate):
   blocking flush) — FIXED: ``_safe_parent_write`` flushes with the fd
   temporarily non-blocking on POSIX and drops the line on EAGAIN. The
   pre-fix equivalence with inherited stdio is thereby removed on POSIX;
-  on Windows (where ``os.set_blocking`` does not apply to pipes) the
-  flush stays blocking — bounded there by the launcher's own concurrent
-  drain (v0.2.95+), which never leaves the pipe unread for long.
+  on Windows (v0.2.113) a separate thread writes the lines, because a pipe
+  there cannot be switched to non-blocking while it still holds unread
+  data: the switch itself failed, and that ended the child
+  (:class:`_RelayThread`).
 * NOTE-3 (>8 KB lines split by ``readline``; UTF-8 multibyte split across
   chunks) — NOT REPRODUCIBLE, documented: ``BufferedReader.readline`` on
   a pipe returns COMPLETE lines (verified empirically: a single 100 KB
@@ -74,10 +75,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import re
 import shlex
 import subprocess
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -216,8 +219,7 @@ def _safe_parent_write(stream: IO[str], text: str) -> None:
     launcher reads install.py's stdout line-oriented, and a relayed final
     line without ``\\n`` would sit in the pipe's buffer forever.
     """
-    if not text.endswith("\n"):
-        text += "\n"
+    text = text.rstrip("\r\n") + "\n"  # a Windows child ends lines in \r\n
     try:
         stream.write(text)
     except Exception:  # noqa: BLE001 — a slow/broken parent must not wedge us
@@ -231,16 +233,18 @@ def _safe_parent_write(stream: IO[str], text: str) -> None:
     # BlockingIOError and the line is DROPPED: one lost progress line
     # beats a dead update. The write above only buffers, so only the
     # flush needs the treatment. Streams without a real Python fd (test
-    # fakes with no fileno) and Windows (os.set_blocking does not apply
-    # to pipes) fall back to the plain blocking flush — bounded there by
-    # the launcher's own concurrent drain (v0.2.95+).
+    # fakes with no fileno) fall back to the plain blocking flush; on
+    # Windows this function runs on :class:`_RelayThread`, where a blocking
+    # flush holds up nobody.
     fd: int | None = None
     was_blocking: bool | None = None
-    try:
-        fd = stream.fileno()
-        was_blocking = os.get_blocking(fd)
-    except (AttributeError, OSError, ValueError):
-        fd = None
+    if not _RELAY_ON_A_THREAD:
+        try:
+            fd = stream.fileno()
+            was_blocking = os.get_blocking(fd)
+            os.set_blocking(fd, False)
+        except (AttributeError, OSError, ValueError):
+            fd = None
     if fd is None:
         try:
             stream.flush()
@@ -248,7 +252,6 @@ def _safe_parent_write(stream: IO[str], text: str) -> None:
             pass
         return
     try:
-        os.set_blocking(fd, False)
         try:
             stream.flush()
         except BlockingIOError:
@@ -261,6 +264,45 @@ def _safe_parent_write(stream: IO[str], text: str) -> None:
                 os.set_blocking(fd, was_blocking)
             except OSError:
                 pass
+
+
+#: Windows: see :class:`_RelayThread`.
+_RELAY_ON_A_THREAD = os.name == "nt"
+#: Lines a reader may be behind before new ones are dropped.
+_RELAY_BACKLOG = 1000
+#: How long the end of a run waits for a reader that is behind.
+_RELAY_FINISH_S = 10.0
+
+
+class _RelayThread:
+    """Writes the child's lines to the parent's stdout from its own thread, so
+    a reader that does not read never holds up the drain loop: a line that
+    finds the backlog full is dropped, like a full pipe elsewhere."""
+
+    def __init__(self, stream: IO[str]) -> None:
+        self._lines: "queue.Queue[Optional[str]]" = queue.Queue(maxsize=_RELAY_BACKLOG)
+        self._stream = stream
+        self._thread = threading.Thread(target=self._run, name="vco-relay", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while (line := self._lines.get()) is not None:
+            _safe_parent_write(self._stream, line)
+
+    def write(self, line: str) -> None:
+        try:
+            self._lines.put_nowait(line)
+        except queue.Full:
+            pass
+
+    def finish(self) -> None:
+        """Everything written before the caller prints again, unless the
+        reader has stopped reading."""
+        try:
+            self._lines.put(None, timeout=_RELAY_FINISH_S)
+        except queue.Full:
+            return
+        self._thread.join(timeout=_RELAY_FINISH_S)
 
 
 def _drain_child(
@@ -290,18 +332,26 @@ def _drain_child(
     child_out = proc.stdout
     assert child_out is not None, "stdout=PIPE guarantees a readable stream"
     log_ok = log_handle is not None
-    for raw in iter(child_out.readline, b""):
-        if log_ok and log_handle is not None:
-            try:
-                log_handle.write(raw)
-            except OSError:
-                log_ok = False
-        if tee:
-            _safe_parent_write(parent_stdout, raw.decode("utf-8", "replace"))
-        elif relay:
+    thread = _RelayThread(parent_stdout) if relay and _RELAY_ON_A_THREAD else None
+    try:
+        for raw in iter(child_out.readline, b""):
+            if log_ok and log_handle is not None:
+                try:
+                    log_handle.write(raw)
+                except OSError:
+                    log_ok = False
+            if not tee and not relay:
+                continue
             text = raw.decode("utf-8", "replace")
-            if _EVENT_LINE_RE.match(text):
+            if not tee and not _EVENT_LINE_RE.match(text):
+                continue
+            if thread is not None:
+                thread.write(text)
+            else:
                 _safe_parent_write(parent_stdout, text)
+    finally:
+        if thread is not None:
+            thread.finish()
 
 
 def run_child_logged(

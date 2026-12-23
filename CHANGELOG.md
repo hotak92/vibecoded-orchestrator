@@ -115,9 +115,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows: names with accents survive between the launcher and its helpers.** The helpers read the launcher's text in
   the Windows code page, so a folder such as `C:\Users\José` became another folder, and an answer with an accent could
   not be read at all. A code file in an old encoding that holds impossible bytes is reported again, too.
+- **Windows: an update no longer stops one of its own steps when the launcher is slow to read the progress.** Passing on
+  a progress line could fail there, and the failure ended the step (the knowledge-graph sync, for instance).
+- **Windows: a commit is reviewed also when another repository lies inside the project.** If git did not ignore that
+  folder, the reviewer stopped with "Permission denied".
+- **Windows: an arrow or a similar character in VCO's own output no longer ends a command.** It is printed as `->`.
 - **Windows: a launcher that is not running is no longer called busy.** Windows takes two seconds to refuse a
   connection, the time VCO waited, so a missing hub read as "running, but did not answer". The two container checks at
-  session start had the same fault: a healthy service could look dead and be restarted.
+  session start had the same fault: a healthy service could look dead and be restarted. So did the bash scripts that
+  read a secret.
 - **Windows: starting the containers at login uses the `docker` or `podman` found on the PATH**, not another copy in the
   Windows folder.
 - **Windows: moving VCO to another folder no longer makes its own files look edited.** The update did not recognise the

@@ -13,16 +13,20 @@ structural fix: NOTE-2, the non-blocking relay flush.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import sys
 import threading
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from vco_lib import child_process  # noqa: E402
 from vco_lib.child_process import run_child_logged  # noqa: E402
 
 
@@ -45,18 +49,25 @@ _FLOOD_CHILD = (
 )
 
 
+@pytest.mark.parametrize("on_a_thread", [
+    pytest.param(False, marks=pytest.mark.skipif(
+        os.name == "nt", reason="Windows always relays on the thread")),
+    True,
+])
 def test_note2_relay_flush_does_not_wedge_when_the_parent_pipe_is_full(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, on_a_thread
 ):
     """The 2026-09-20 hang, replayed one layer up: with a BLOCKING flush a
     full parent pipe parks the drain loop forever; with the NOTE-2
     non-blocking flush the drain completes and drops the undeliverable
-    lines instead."""
+    lines instead. ``on_a_thread`` is the Windows way (v0.2.113)."""
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(child_process, "_RELAY_ON_A_THREAD", on_a_thread, raising=False)
+    monkeypatch.setattr(child_process, "_RELAY_FINISH_S", 1.0, raising=False)
 
     r, w = os.pipe()
     wfile = os.fdopen(w, "wb", closefd=False)
-    parent_stdout = io.TextIOWrapper(wfile, encoding="utf-8")
+    parent_stdout = io.TextIOWrapper(wfile, encoding="utf-8", newline="\n")
 
     def relay_in_thread() -> None:
         old = sys.stdout
@@ -69,12 +80,6 @@ def test_note2_relay_flush_does_not_wedge_when_the_parent_pipe_is_full(
             )
         finally:
             sys.stdout = old
-            # NOT parent_stdout.close(): a TextIOWrapper close FLUSHES, and
-            # flush of the leftover partial write against the never-drained
-            # pipe would block — the exact hazard the fix exists to keep OUT
-            # of the drain loop. Abandon the buffer and close the bare fd
-            # instead: dropped bytes are the documented EAGAIN semantics.
-            os.close(w)
 
     worker = threading.Thread(target=relay_in_thread, daemon=True)
     worker.start()
@@ -90,18 +95,11 @@ def test_note2_relay_flush_does_not_wedge_when_the_parent_pipe_is_full(
     # The read end was never drained while the child ran. Everything the
     # relay managed to push before the buffer filled is still in the pipe:
     # read it, and confirm relayed prefix is intact, ordered event lines.
-    os.set_blocking(r, False)
-    received = b""
-    try:
-        while True:
-            chunk = os.read(r, 1 << 16)
-            if not chunk:
-                break
-            received += chunk
-    except BlockingIOError:
-        pass
-    finally:
-        os.close(r)
+    received = os.read(r, 1 << 16)
+    os.close(r)  # the leftover of a partial write now fails instead of waiting
+    with contextlib.suppress(OSError):
+        parent_stdout.close()
+    os.close(w)
     assert received.startswith(b"[VCO-EVENT] flood step ok 0 ")
     assert b"\n" in received  # line-oriented: no partial garbage fused
 
@@ -125,7 +123,7 @@ def test_note2_blocking_flag_is_restored_after_each_flush(tmp_path, monkeypatch)
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
     r, w = os.pipe()
     wfile = os.fdopen(w, "wb", closefd=False)
-    parent_stdout = io.TextIOWrapper(wfile, encoding="utf-8")
+    parent_stdout = io.TextIOWrapper(wfile, encoding="utf-8", newline="\n")
     flags_after: dict[str, bool] = {}
 
     def relay_in_thread() -> None:
@@ -162,6 +160,45 @@ def test_note2_blocking_flag_is_restored_after_each_flush(tmp_path, monkeypatch)
     assert got == b"[VCO-EVENT] one ok\n"
 
 
+def test_a_pipe_that_cannot_be_switched_does_not_end_the_child(tmp_path, monkeypatch):
+    """Windows refuses to switch a pipe that still holds unread data. That
+    error left the drain loop and the child was ended two lines in."""
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(child_process, "_RELAY_ON_A_THREAD", False, raising=False)
+    r, w = os.pipe()
+
+    def refuse(_fd, _blocking):
+        raise OSError(231, "all pipe instances are busy")
+
+    with os.fdopen(r, "rb") as reader:
+        with io.TextIOWrapper(os.fdopen(w, "wb"), encoding="utf-8", newline="\n") as out:
+            monkeypatch.setattr(sys, "stdout", out)
+            monkeypatch.setattr(os, "set_blocking", refuse)
+            done = run_child_logged(
+                [sys.executable, "-c",
+                 "for i in range(3): print('[VCO-EVENT] step ok', i)"],
+                log_stem="note2-refused", check=True,
+            )
+            monkeypatch.undo()
+        assert done.returncode == 0
+        assert reader.read() == b"".join(b"[VCO-EVENT] step ok %d\n" % i for i in range(3))
+
+
+def test_the_relay_thread_delivers_every_line_in_order_before_the_run_returns(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(child_process, "_RELAY_ON_A_THREAD", True, raising=False)
+    cap = _Capture()
+    monkeypatch.setattr(sys, "stdout", cap)
+    run_child_logged(
+        [sys.executable, "-c",
+         "import os\nfor i in range(200): os.write(1, b'[VCO-EVENT] step ok %d\\r\\n' % i)"],
+        log_stem="note2-order", check=True,
+    )
+    assert cap.getvalue() == "".join(f"[VCO-EVENT] step ok {i}\n" for i in range(200))
+
+
 # ─── NOTE-3 + NOTE-1 pins (documented-as-accepted) ───────────────────────
 
 
@@ -172,9 +209,9 @@ def test_note3_single_huge_event_line_relays_complete(tmp_path, monkeypatch):
     byte-for-byte, with no synthesized boundary inside it."""
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path))
     payload = "[VCO-EVENT] huge step ok " + ("A" * 100_000) + "\n"
-    child = (
+    child = (  # built in the child: a Windows command line ends at 32 KB
         "import sys\n"
-        f"sys.stdout.write({payload!r})\n"
+        "sys.stdout.write('[VCO-EVENT] huge step ok ' + 'A' * 100_000 + '\\n')\n"
         "sys.stdout.write('[VCO-EVENT] sentinel done\\n')\n"
     )
     cap = _Capture()

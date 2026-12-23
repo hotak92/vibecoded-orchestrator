@@ -19,3 +19,10 @@ if _sys.platform == "win32":
     from vco_lib import loopback_address as _loopback_address
 
     _loopback_address.install()
+    if _sys.argv[:1] == ["-m"]:
+        # ``python -m vco_lib.<module>``: this import runs before the module.
+        # A character the ANSI code page lacks (an arrow in a --help text) must
+        # not end the command.
+        from vco_lib import console_text as _console_text
+
+        _console_text.never_fail_on_a_character()

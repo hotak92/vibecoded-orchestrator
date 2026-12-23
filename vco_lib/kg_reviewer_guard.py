@@ -276,6 +276,12 @@ def _read_bytes(path: Path) -> Optional[bytes]:
         return path.read_bytes()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return None
+    except PermissionError:
+        # Windows' answer for a directory (a repository inside the project
+        # that is not ignored: git lists it as one untracked entry).
+        if path.is_dir():
+            return None
+        raise
 
 
 def _lf_text(data: bytes) -> str:
