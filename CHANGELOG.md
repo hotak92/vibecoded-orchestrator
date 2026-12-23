@@ -7,8 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Intel Macs, best effort.** A release now also builds the launcher, hub and updater for Intel Macs, on a real Intel
+  runner, installs from that zip there, and attaches `vibecoded-orchestrator-<version>-macos-x64.zip`. Nothing else in the
+  release waits for it: if that build fails, the release ships without the zip and an Intel Mac builds the launcher from
+  source. Install and update download the Intel binaries from the zip (checked against its SHA-256) into
+  `launcher/dist/macos-x64/`, because git carries the Apple Silicon ones only. A new CI job installs the Python
+  requirements and runs the platform tests on an Intel Mac. What works and what does not is in
+  `docs/macos-install.md`, "Intel Macs".
+- `scripts/trainability_check.py --export DIR` judges a training export without reading any database.
+
 ### Fixed
 
+- **The installer can resolve its Python requirements on an Intel Mac.** The last PyTorch with a wheel for it is 2.2.2,
+  so `torch>=2.11` could never install. Intel Macs get torch 2.2.2 with numpy 1 on Python 3.11 and 3.12, and neither torch
+  nor sentence-transformers on 3.13 and newer (nothing VCO runs outside its containers uses them). Every other platform
+  resolves exactly as before.
+- **An Intel Mac no longer starts, or downloads, the Apple Silicon launcher.** `start-launcher.command`, the first-install
+  helper and the release download pick this Mac's own architecture; when there is no binary for it they say so and build
+  from source.
+- **The launcher builds on a machine that has pnpm.** `build-bundled-launcher.sh`, the first-install helper and
+  `first-install.bat` preferred pnpm whenever it was installed, and the last two installed it globally when it was not,
+  although the repository has only npm's lockfile (`ERR_PNPM_NO_LOCKFILE`). The lockfile that exists now decides.
+- **Podman hints on an Intel Mac name something that works.** Podman 6 dropped Intel Macs and Homebrew's formula needs
+  Apple Silicon; the installer now points to the 5.8.x installer package and gives a `podman-compose` command without
+  Homebrew.
+- **The RL corpus check judges what is actually trained.** `scripts/trainability_check.py` refused every corpus in which no
+  single project held 95 % of the searches, although one model is trained on all of them. Each project and embedding
+  profile is now counted on its own, and is adequate from 300 paired and 50 citing searches (the serving gate's own
+  minimums); the largest share is printed as information. The check no longer reads the live `launcher.db` unless
+  `--allow-live-db` is given.
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
