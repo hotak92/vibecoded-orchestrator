@@ -126,10 +126,14 @@ class TestWindowsTemplateExecForm:
             if event == "PreToolUse" and tail == ["pretooluse"]
         }
         assert pre_matchers == {"Bash", "PowerShell", "Read", "ScheduleWakeup|CronCreate"}
-        # Every non-wait-guard hook takes zero extra args after the script path.
-        for event, matcher, h in _iter_hooks(doc):
-            if not h["args"][5].endswith("/wait-guard.ps1"):
-                assert len(h["args"]) == 6, (event, matcher, h["args"])
+        # The only other hook with a mode: at SessionStart (v0.2.113) the alert
+        # delivery repeats the stopped subagents; its other events pass none.
+        extra = [
+            (event, h["args"][5].rsplit("/", 1)[1], h["args"][6:])
+            for event, _matcher, h in _iter_hooks(doc)
+            if h["args"][6:] and not h["args"][5].endswith("/wait-guard.ps1")
+        ]
+        assert extra == [("SessionStart", "agent-alerts-deliver.ps1", ["session-start"])]
 
     def test_linux_template_remains_shell_form(self) -> None:
         doc = _load(LINUX_TPL)

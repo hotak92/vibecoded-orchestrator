@@ -541,6 +541,12 @@ class BareInterpreterSpawnGuard(unittest.TestCase):
         # the argv ``podman exec`` runs INSIDE the module's container: never
         # a host spawn
         ("launcher/src-tauri/vct-hub/src/module_supervisor.rs", '("python3", vec!["-c", py_expr.as_str()]),'),
+        # the `~/.claude.json` entry and the manifest that `for_tests` (debug
+        # and test builds only) writes into a test home: JSON data, no spawn
+        ("launcher/src-tauri/vct-launcher-core/src/registered_modules.rs",
+         '"type": "stdio", "command": "python", "args": [server.to_string_lossy()],'),
+        ("launcher/src-tauri/vct-launcher-core/src/registered_modules.rs",
+         '"runtime": { "type": "mcp_stdio", "command": "python" },'),
         # DORMANT updater engine (see the class doc): ``vct-updater`` does
         # not depend on the launcher core and must stay a small, static binary
         ("launcher/src-tauri/vct-updater/src/engine.rs", '"python".to_string()'),
