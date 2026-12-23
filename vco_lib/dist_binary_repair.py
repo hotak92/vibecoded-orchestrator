@@ -68,6 +68,7 @@ import filecmp
 import os
 import platform
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -177,6 +178,20 @@ def dist_dirty_paths(install_root: Path, dist_rel_dir: str) -> list[str]:
     return out
 
 
+def _unlink_copy(kept: Path) -> None:
+    """Remove the copy of a binary that was just replaced. A copy that stays
+    could be taken for the update's own backup, and an antivirus holds a new
+    ``.exe`` open for a moment, so a refusal is tried again."""
+    for wait in (0.2, 0.5, 1.0, 2.0):
+        try:
+            return kept.unlink()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            time.sleep(wait)
+    kept.unlink()
+
+
 def _restore_one(install_root: Path, rel: str, log: LogFn) -> tuple[Optional[int], str]:
     """``git checkout HEAD -- rel`` that never costs the user the file.
 
@@ -204,7 +219,7 @@ def _restore_one(install_root: Path, rel: str, log: LogFn) -> tuple[Optional[int
         if rc != 0 and not (target.is_file() and filecmp.cmp(kept, target, shallow=False)):
             os.replace(kept, target)
         else:
-            kept.unlink()
+            _unlink_copy(kept)
     except OSError as exc:
         log("dist_repair", "warn", f"{kept} is the copy of {rel} from before the repair: {exc}")
     return rc, err

@@ -157,8 +157,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
   with `\` to the same name with `/`.
 - **Windows: `vco-scratch` works, and command output is compressed, without administrator rights.** To make its folder
-  private VCO also tried to write the folder's owner, which Windows allows administrators only: `vco-scratch` stopped with
-  "cannot make … owner-only (ACL)" and the output compression stayed off without a word. A refusal now says why.
+  private VCO used a PowerShell command that works once: on a folder that is private already it asks for a right only
+  administrators have. From the second use on `vco-scratch` stopped with "cannot make … owner-only (ACL)" and the output
+  compression stayed off without a word. A refusal now says why.
+- **Code Graph → "Assign access…" no longer takes away access you had given.** The dialog always showed every project
+  unticked, and Save then revoked the access of all of them. It now shows who has access, writes only what you change,
+  and keeps Save off when the current access cannot be read.
+- The guards for `rm`, `kill` and secrets see the command behind `env -u NAME`, `env -C folder` and `env -S "…"`, and more
+  ways to print the whole environment are refused.
 - Windows: with PowerShell 7 from the Microsoft Store, VCO's scripts that restart themselves (the container start, Remote
   Control) start it through the Store's own alias, not from its package folder, whose name changes with
   every PowerShell update.

@@ -440,6 +440,24 @@ def test_the_composed_acl_script_runs_under_pwsh(tmp_path: Path) -> None:
     assert scratch_dir._default_acl_runner(target) is True
 
 
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not installed")
+@pytest.mark.parametrize("second,private", [("", True), ("throw 'Access is denied.'", False)])
+def test_a_second_try_that_works_makes_the_folder_private(
+        tmp_path: Path, monkeypatch, capsys, second: str, private: bool) -> None:
+    real = scratch_dir._owner_only_acl_script
+
+    def script(text: str) -> str:
+        block, end, trailer = real(text).rpartition("\nif (Set-OwnerOnlyAcl ")
+        assert end
+        return (block + "\nfunction Set-OwnerOnlyAcl([string]$Path, [switch]$Directory) { return $false }\n"
+                "function New-OwnerOnlyAcl([switch]$Directory) { return 1 }\n"
+                "function Write-OwnerOnlyAcl([string]$Path, $Acl, [switch]$Directory) { " + second + " }" + end + trailer)
+
+    monkeypatch.setattr(scratch_dir, "_owner_only_acl_script", script)
+    assert scratch_dir._default_acl_runner(tmp_path) is private
+    assert ("Access is denied." in capsys.readouterr().err) is not private
+
+
 # ---------------------------------------------------------------------------
 # Shipped wrapper pair + the SessionStart trigger
 # ---------------------------------------------------------------------------

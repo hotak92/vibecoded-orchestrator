@@ -69,6 +69,7 @@ Side-effect free: the command is only read; no file, no process, no network.
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 import warnings
 from dataclasses import dataclass, field
@@ -100,23 +101,24 @@ _ENV_WORD = re.compile(
 #: A command that could print the whole environment. ``set`` & co. do only
 #: without a name (``set -e`` and ``export A=1``, in most scripts, do not).
 _MAY_DUMP_ENV = re.compile(
-    r"\b(?:env|printenv|environ)\b|environmentvariables|\bgetenv\(\s*\)|\$_(?:ENV|SERVER)\b"
+    r"\b(?:env|printenv|environb?)\b|environmentvariables|\bgetenv\(\s*\)|\$_(?:ENV|SERVER)\b"
     r"|\b(?:set|export|declare|typeset)\b[ \t]*(?:$|[\r\n;&|)<>}\"'`]|\d?>|-[A-Za-z]*[px])",
     re.IGNORECASE)
 #: ``env`` with one of these prints no variable of the caller's.
 _NOT_THE_ENV = frozenset({"-", "-i", "--ignore-environment", "--help", "--version"})
-#: Options of ``env`` whose value is the next word.
-_ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir"})
-_PROC_ENVIRON = re.compile(r"/proc/[^/\s]+/environ")
+_PROC_ENVIRON = re.compile(r"/proc/[^/\s]+/(?:task/[^/\s]+/)?environ")
 #: One-liners of other interpreters that print the whole environment; a single
 #: variable (``process.env.HOME``, ``ENV["HOME"]``) or the names pass.
+_NODE_ENV = (r"(?:%s\s*[,)]|\{\s*\.\.\.%s\s*\}|Object\.(?:entries|values)\(\s*%s\s*\))"
+             % ((r"(?:process\.env|(?P<copy%d>[A-Za-z_$][\w$]*))",) * 3) % (1, 2, 3))
+_NODE_WRITES = re.compile(r"(?:console\.\w+|stdout\.write)\(\s*(?:JSON\.stringify\(\s*)?" + _NODE_ENV)
+_NODE_COPIES = re.compile(r"([A-Za-z_$][\w$]*)\s*=\s*(?:process\.env\s*(?:[;,\n]|$)|\{\s*\.\.\.process\.env\s*\})")
 _ONE_LINERS = {
-    "node": re.compile(r"(?:console\.\w+|stdout\.write)\(\s*(?:JSON\.stringify\(\s*)?process\.env\s*[,)]"),
     "ruby": re.compile(r"\b(?:puts|pp?|print)[\s(]\s*ENV(?:\.(?:to_h|to_a|inspect|to_s))?\s*(?:$|[;)\n])"),
     "perl": re.compile(r"\bprint\b(?:(?!\bkeys\b)[^;]){0,200}%ENV\b|\$ENV\{\$_\}"),
     "php": re.compile(r"\b(?:print_r|var_dump|var_export|json_encode)\s*\(\s*(?:getenv\(\s*\)|\$_ENV|\$_SERVER)\s*[,)]"),
 }
-_ONE_LINERS["bun"] = _ONE_LINERS["deno"] = _ONE_LINERS["node"]
+_NODES = frozenset({"node", "bun", "deno"})
 _NODE_PRINTS = re.compile(r"\s*(?:JSON\.stringify\(\s*)?process\.env\s*(?:$|[,)])")
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
 #: What a ``grep -v`` over the environment must leave out to count as hiding.
@@ -889,10 +891,11 @@ class _Walk:
         if any(op == "<" and self.is_secret_file(t) for _fd, op, t in st.redirs):
             self.source = "a file that holds a stored secret"
             return True
-        if any(op == "<" and _PROC_ENVIRON.fullmatch(self.text(t)) for _fd, op, t in st.redirs):
+        if any(op == "<" and _proc_environ(self.text(t)) for _fd, op, t in st.redirs):
             self.source = _DUMP
             return True
-        return False
+        # `while read -r l; do …; done < <(env)`
+        return any(op == "<" and self.carries(t, ("proc",)) for _fd, op, t in st.redirs)
 
     def sink(self, st: _Stage, secret: bool) -> bool:
         """Apply the stage's redirects: what is left on stdout."""
@@ -917,6 +920,7 @@ class _Walk:
 
     def command(self, words: List[_Word], st: _Stage, carry: bool, paths: bool,
                 env: bool) -> Tuple[bool, bool, bool]:
+        words = _with_env_string_split(words)
         first = _verb(words[0])
         if first in ("env", "printenv", "set") and _no_operand(first, words[1:]) and (
                 first != "set" or len(words) == 1):
@@ -981,6 +985,10 @@ class _Walk:
                       or any(self.carries(w) for w in st.stdin_text))
             paths = paths or any(self.names(w) for w in st.stdin_text)
             named = [w for w in args if not w.text.startswith("-")]
+            if not any(re.fullmatch(r"[A-Za-z_]\w*", w.text) for w in named):
+                # No name given: bash fills its own.
+                named = [_Word(text="REPLY" if verb == "read" else "MAPFILE")]
+                args = [*args, *named]
             # `IFS='=' read -r name value`: only the last one holds the value.
             clean = 1 if len(named) > 1 and self.source == _DUMP and "=" in self.values.get("IFS", "") else 0
             for i, w in enumerate(named):
@@ -1120,10 +1128,11 @@ class _Walk:
         if verb in _RUNNERS and args and args[0].text == "run":
             at = next((i for i, a in enumerate(args) if _PYTHON.fullmatch(_verb(a))), None)
             return None if at is None else self.rerun(args[at:], st)
-        if verb in _ONE_LINERS:
+        if verb in _ONE_LINERS or verb in _NODES:
             for a, code in zip(args, args[1:]):
                 if re.fullmatch(r"-(?:e|p|r|pe|ne|we|-eval|-print)", a.text) and (
-                        _ONE_LINERS[verb].search(code.text)
+                        (_node_prints_environment(code.text) if verb in _NODES
+                         else _ONE_LINERS[verb].search(code.text))
                         or "p" in a.text and verb == "node" and _NODE_PRINTS.match(code.text)):
                     self.source = _PY_DUMP
                     return True
@@ -1280,7 +1289,7 @@ class _Walk:
             verb in _GREPS and (re.search("[rR]", _short_flags(args)) is not None
                                 or any(a.text.startswith("--recursive") for a in args)))
         if not (self.leaking or self.injected) and any(
-                _PROC_ENVIRON.fullmatch(self.text(a)) for a in files):
+                _proc_environ(self.text(a)) for a in files):
             self.source = _DUMP
             return not self.hides_value(verb, args)
         if any(self.is_secret_file(a, recursive=recursive) for a in files) \
@@ -1382,11 +1391,30 @@ def _narrows(verb: str, args: List[_Word]) -> bool:
         re.match(r"(?!\s*!)[^{]*(?:(?<!!)~\s*|^\s*)/[^/]*\w{2,}[^/]*/|[^{]*==\s*\"\w", t) for t in texts)
 
 
+def _proc_environ(path: str) -> bool:
+    """``/proc/self/environ``, however it is spelled (``//proc/./self/…``)."""
+    return path.startswith("/") and _PROC_ENVIRON.fullmatch(
+        "/" + posixpath.normpath(path).lstrip("/")) is not None
+
+
+def _with_env_string_split(words: List[_Word]) -> List[_Word]:
+    """``env -S 'printenv -0'`` as the words it means."""
+    at = 0
+    while at < len(words) and _verb(words[at]) != "env":
+        if _verb(words[at]) not in bcw.WRAPPER_VERBS and not words[at].text.startswith("-"):
+            return words
+        at += 1
+    split = bcw.env_split_string([w.text for w in words[at:]])
+    if split is None:
+        return words
+    return words[:at + split[0]] + [_Word(text=t) for t in split[2]] + words[at + split[1]:]
+
+
 def _no_operand(verb: str, args: List[_Word]) -> bool:
     """No word but options (and, for ``env``, their values: ``env -u X``)."""
     left = [a.text for i, a in enumerate(args)
             if not a.text.startswith("-") and not (
-                verb == "env" and i and args[i - 1].text in _ENV_VALUE_OPTS)]
+                verb == "env" and i and args[i - 1].text in bcw.ENV_VALUE_OPTS)]
     return not left
 
 
@@ -1622,6 +1650,13 @@ def _python_prints_secret(code: str, injected: Optional[set] = None) -> bool:
     return False
 
 
+def _node_prints_environment(code: str) -> bool:
+    """``console.log(process.env)``, also through a variable or its entries."""
+    copies = {m.group(1) for m in _NODE_COPIES.finditer(code)}
+    return any(all(name is None or name in copies for name in m.groupdict().values())
+               for m in _NODE_WRITES.finditer(code))
+
+
 def _python_prints_environment(code: str) -> bool:
     """``print(os.environ)``, ``print(json.dumps(dict(os.environ)))``. Its names
     (``print(list(os.environ))``) and one variable of it pass."""
@@ -1642,8 +1677,24 @@ def _python_prints_environment(code: str) -> bool:
         if isinstance(e, ast.JoinedStr):
             return any(whole(v.value) for v in e.values if isinstance(v, ast.FormattedValue))
         if isinstance(e, ast.Starred):
-            return isinstance(e.value, ast.Call) and whole(e.value)
+            return isinstance(e.value, (ast.Call, ast.ListComp, ast.GeneratorExp)) and whole(e.value)
+        if isinstance(e, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            return loops_over_all(e) and shows(e.elt, *loop_names(e.generators[0]))
         return _py_name(e) in ("environ", "environb") or isinstance(e, ast.Name) and e.id in copies
+
+    def loop_names(loop: "ast.For | ast.comprehension") -> Tuple[str, str]:
+        """The loop's value and its key. One name alone is the key, or over
+        ``.values()`` / ``.items()`` the value."""
+        names = [n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)] or [""]
+        alone = len(names) == 1 and any(isinstance(n, ast.Attribute) and n.attr in ("values", "items")
+                                        for n in ast.walk(loop.iter))
+        return names[-1], "" if alone else names[0]
+
+    def loops_over_all(e: "ast.ListComp | ast.SetComp | ast.GeneratorExp") -> bool:
+        """One loop over the whole environment, with nothing left out."""
+        loop = e.generators[0]
+        return len(e.generators) == 1 and not loop.ifs and (
+            whole(loop.iter) or isinstance(loop.iter, ast.Call) and any(whole(a) for a in loop.iter.args))
 
     def shows(node: ast.AST, value: str, key: str) -> bool:
         """Does it use the loop's value, or look one up by the loop's key?"""
@@ -1661,12 +1712,15 @@ def _python_prints_environment(code: str) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _py_writes(node) and any(whole(a) for a in node.args):
             return True
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)) and loops_over_all(node) \
+                and isinstance(node.elt, ast.Call) and _py_writes(node.elt) \
+                and shows(node.elt, *loop_names(node.generators[0])):
+            return True
         if isinstance(node, ast.For) and (whole(node.iter) or isinstance(node.iter, ast.Call)
                                           and any(whole(a) for a in node.iter.args)):
-            names = [n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)]
             # Directly in the body: under an `if`, it prints some of them.
-            if names and any(isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
-                             and _py_writes(s.value) and shows(s.value, names[-1], names[0])
+            if any(isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                             and _py_writes(s.value) and shows(s.value, *loop_names(node))
                              for s in node.body):
                 return True
     return False

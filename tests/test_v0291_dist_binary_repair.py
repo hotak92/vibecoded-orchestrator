@@ -300,6 +300,23 @@ class DistBinaryRepairTests(unittest.TestCase):
         left = [p.name for p in (self.repo / DIST_REL).iterdir() if ".old-" in p.name]
         self.assertEqual(left, [])
 
+    def test_a_copy_held_open_for_a_moment_is_still_removed(self) -> None:
+        import vco_lib.dist_binary_repair as dbr
+
+        (self.repo / BIN_REL).write_bytes(b"STALE-LAUNCHER")
+        real, refused = Path.unlink, []
+
+        def unlink(path, *a, **kw):
+            if ".old-" in path.name and len(refused) < 2:
+                refused.append(path)
+                raise PermissionError(13, "in use")
+            return real(path, *a, **kw)
+
+        with mock.patch.object(Path, "unlink", unlink), mock.patch.object(dbr.time, "sleep"):
+            self.assertEqual(repair_dist_binaries(self.repo, DIST_REL).restored, (BIN_REL,))
+        self.assertEqual(len(refused), 2)
+        self.assertEqual([p.name for p in (self.repo / DIST_REL).iterdir() if ".old-" in p.name], [])
+
     def test_repair_never_touches_a_dirty_source_file(self) -> None:
         """LEAVE-ALONE leg: the whole point of the dist-scoped pathspec."""
         (self.repo / "install.py").write_text("# USER WIP\n", encoding="utf-8")

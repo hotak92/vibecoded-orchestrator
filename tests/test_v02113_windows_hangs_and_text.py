@@ -54,3 +54,46 @@ def test_a_pending_search_is_read_as_utf8_whatever_the_locale(tmp_path):
                           env=child_env(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0"),
                           capture_output=True, text=True, timeout=120)
     assert done.stdout.strip() == ascii("\u00c1 perch\u00e9 \u20ac"), done.stderr
+
+
+def test_a_note_in_the_old_code_page_is_copied_only_when_it_changes(tmp_path, monkeypatch):
+    import install
+    from vco_lib import merge_note
+
+    monkeypatch.setattr(merge_note.sys, "platform", "win32")
+    state = tmp_path / "CONTEXT_STATE.md"
+    old = "perch\u00e9\n".encode("cp1252")
+    state.write_bytes(old)
+    assert merge_note.read_for_note(state) == "perch\u00e9\n"
+    assert not (tmp_path / "CONTEXT_STATE.md.bak").exists()
+    assert install.update_merge_notification_block(state, ["CLAUDE.md"])
+    assert (tmp_path / "CONTEXT_STATE.md.bak").read_bytes() == old
+    assert "perch\u00e9" in state.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["base", "own", "cwd", "child"])
+def test_a_program_windows_would_start_instead_is_seen_in_every_folder_it_looks_in(tmp_path, monkeypatch, where):
+    from vco_lib import tool_search_dirs as tsd
+
+    dirs = {n: tmp_path / n for n in ("base", "own", "cwd", "child", "found")}
+    for d in dirs.values():
+        d.mkdir()
+    hit = dirs["found"] / "git.exe"
+    hit.write_text("")
+    monkeypatch.setattr(tsd.sys, "executable", str(dirs["own"] / "python.exe"))
+    monkeypatch.setattr(tsd.sys, "_base_executable", str(dirs["base"] / "python.exe"), raising=False)
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+    monkeypatch.chdir(dirs["cwd"])
+    assert tsd._windows_starts_another("git", str(hit), dirs["child"]) is False
+    (dirs[where] / "git.exe").write_text("")
+    assert tsd._windows_starts_another("git", str(hit), dirs["child"]) is True
+
+
+def test_what_env_runs_is_found_behind_its_options():
+    from vco_lib.bash_command_walk import peel_to_command
+
+    for words in (["sudo", "env", "-u", "X", "rm", "a"], ["env", "-C", "/tmp", "A=1", "rm", "a"],
+                  ["env", "-S", "A=1 rm a"], ["env", "-iS", "rm a"], ["env", "--split-string=rm a"],
+                  ["env", "-i", "nice", "-n", "5", "rm", "a"]):
+        assert peel_to_command(words) == (["rm", "a"], ""), words
+    assert peel_to_command(["sudo", "env", "-u", "X"]) is None

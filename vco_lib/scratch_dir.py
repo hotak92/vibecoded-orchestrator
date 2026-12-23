@@ -228,8 +228,9 @@ def _owner_only_acl_script(lib_text: str) -> str:
         block
         + "\nif (Set-OwnerOnlyAcl $env:VCO_SCRATCH_ACL_PATH -Directory) "
         "{ exit 0 }\n"
-        # The function is silent by contract; ask again for the reason.
-        "try { Write-OwnerOnlyAcl $env:VCO_SCRATCH_ACL_PATH (New-OwnerOnlyAcl -Directory) -Directory } "
+        # The function is silent by contract; ask again for the reason. If it
+        # works this time, the folder is private.
+        "try { Write-OwnerOnlyAcl $env:VCO_SCRATCH_ACL_PATH (New-OwnerOnlyAcl -Directory) -Directory; exit 0 } "
         "catch { [Console]::Error.WriteLine($_.Exception.GetBaseException().Message) }\nexit 1\n"
     )
 

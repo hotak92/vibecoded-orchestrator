@@ -2286,7 +2286,7 @@ def update_merge_notification_block(
         context_state_path.parent.mkdir(parents=True, exist_ok=True)
         context_state_path.write_text(block, encoding="utf-8")
         return True
-    from vco_lib.merge_note import read_for_note
+    from vco_lib.merge_note import read_for_note, write_note
 
     existing = read_for_note(context_state_path)
     if existing is None:
@@ -2294,7 +2294,7 @@ def update_merge_notification_block(
     updated = _replace_or_append_block(existing, block)
     if updated == existing:
         return False
-    context_state_path.write_text(updated, encoding="utf-8")
+    write_note(context_state_path, updated)
     return True
 
 

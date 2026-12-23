@@ -543,7 +543,10 @@ async fn as_git_stores_it(install_path: &Path, path: &str, raw: &[u8], blob: &[u
         return raw.to_vec();
     }
     match stored_form(install_path, path, raw).await {
-        Ok(stored) => stored,
+        Ok(stored) if stored == without_crlf(raw) => stored,
+        // More than line endings (`ident`, an encoding, a filter): the merged
+        // result could not be turned back into the user's form.
+        Ok(_) => raw.to_vec(),
         Err(e) => {
             tracing::warn!(
                 "[vct] could not ask git how it stores {} ({}) - comparing it byte for byte",
@@ -557,6 +560,16 @@ async fn as_git_stores_it(install_path: &Path, path: &str, raw: &[u8], blob: &[u
 
 fn has_crlf(bytes: &[u8]) -> bool {
     bytes.windows(2).any(|w| w == b"\r\n")
+}
+
+fn without_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, b) in bytes.iter().enumerate() {
+        if *b != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
+            out.push(*b);
+        }
+    }
+    out
 }
 
 async fn stored_form(install_path: &Path, path: &str, raw: &[u8]) -> Result<Vec<u8>, String> {
@@ -603,9 +616,12 @@ async fn stored_form(install_path: &Path, path: &str, raw: &[u8]) -> Result<Vec<
 }
 
 /// `content` (LF, as stored) with the line endings of the user's file: CRLF
-/// when git's conversion took CRLF out of it (`raw` -> `stored`).
+/// when git's conversion took CRLF out of it (`raw` -> `stored`). A file that
+/// mixes both gets the one most of its lines have.
 fn with_line_endings_of(raw: &[u8], stored: &[u8], content: &[u8]) -> Vec<u8> {
-    if raw == stored || has_crlf(content) {
+    let lines = raw.iter().filter(|b| **b == b'\n').count();
+    let crlf = raw.windows(2).filter(|w| w == b"\r\n").count();
+    if raw == stored || has_crlf(content) || crlf * 2 < lines {
         return content.to_vec();
     }
     let mut out = Vec::with_capacity(content.len() + content.len() / 32);
@@ -639,7 +655,13 @@ pub(crate) async fn settle_line_ending_only_changes(install_path: &Path) -> Vec<
         return Vec::new();
     }
     // Real changes, deletions, mode changes and unmerged paths are all in here.
-    let Some(changed) = nul_separated(install_path, &["diff", "--name-only", "-z"]).await else {
+    let Some(changed) = nul_separated(
+        install_path,
+        // A moved submodule counts, whatever `diff.ignoreSubmodules` says.
+        &["diff", "--name-only", "-z", "--ignore-submodules=none"],
+    )
+    .await
+    else {
         return Vec::new();
     };
     let changed: std::collections::HashSet<String> = changed.into_iter().collect();
@@ -651,24 +673,99 @@ pub(crate) async fn settle_line_ending_only_changes(install_path: &Path) -> Vec<
     let mut settled = Vec::new();
     // Chunked: a Windows command line holds 32 767 characters.
     for chunk in same.chunks(50) {
-        let out = tokio::process::Command::new("git")
-            .silent()
-            .args(["--literal-pathspecs", "-c", "core.safecrlf=false"])
-            .args(["add", "--"])
-            .args(chunk)
-            .current_dir(install_path)
-            .output()
-            .await;
-        match out {
-            Ok(o) if o.status.success() => settled.extend_from_slice(chunk),
-            Ok(o) => tracing::warn!(
-                "[vct] could not settle files that differ in line endings only: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ),
-            Err(e) => tracing::warn!("[vct] git add spawn failed: {}", e),
-        }
+        settled.extend(add_unchanged(install_path, chunk).await);
     }
     settled
+}
+
+/// `git add` of files whose content the index already has. One that was edited
+/// since it was listed must not end up staged: its index entry is put back.
+/// Returns the paths whose entry kept its content.
+async fn add_unchanged(install_path: &Path, paths: &[String]) -> Vec<String> {
+    let Some(before) = index_entries(install_path, paths).await else {
+        return Vec::new();
+    };
+    let mut add = vec!["-c", "core.safecrlf=false", "add", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    if let Err(e) = git_index_write(install_path, &add).await {
+        tracing::warn!(
+            "[vct] could not settle files that differ in line endings only: {}",
+            e
+        );
+        return Vec::new();
+    }
+    let after = index_entries(install_path, paths).await.unwrap_or_default();
+    let mut same = Vec::new();
+    for path in paths {
+        let Some(entry) = before.get(path) else {
+            continue;
+        };
+        if after.get(path) == Some(entry) {
+            same.push(path.clone());
+            continue;
+        }
+        let info = format!("{entry},{path}");
+        if let Err(e) = git_index_write(
+            install_path,
+            &["update-index", "--add", "--cacheinfo", &info],
+        )
+        .await
+        {
+            tracing::warn!(
+                "[vct] {} was edited meanwhile and stays staged: {}",
+                path,
+                e
+            );
+        }
+    }
+    same
+}
+
+/// `path -> "mode,oid"` of the tracked, unconflicted ones among `paths`.
+async fn index_entries(
+    install_path: &Path,
+    paths: &[String],
+) -> Option<std::collections::HashMap<String, String>> {
+    let mut args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let records = nul_separated(install_path, &args).await?;
+    Some(
+        records
+            .iter()
+            .filter_map(|r| {
+                let (meta, path) = r.split_once('\t')?;
+                let mut meta = meta.split(' ');
+                let (mode, oid, stage) = (meta.next()?, meta.next()?, meta.next()?);
+                (stage == "0").then(|| (path.to_string(), format!("{mode},{oid}")))
+            })
+            .collect(),
+    )
+}
+
+/// A git command that writes the index. Another git process (the launcher's
+/// own `git status`) can hold the index lock for a moment: it is tried again.
+async fn git_index_write(install_path: &Path, args: &[&str]) -> Result<(), String> {
+    let mut waits = [200u64, 500, 1000, 2000].into_iter();
+    loop {
+        let out = tokio::process::Command::new("git")
+            .silent()
+            .arg("--literal-pathspecs")
+            .args(args)
+            .current_dir(install_path)
+            .output()
+            .await
+            .map_err(|e| format!("git spawn failed: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        match waits.next() {
+            Some(ms) if said.contains("index.lock") => {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+            _ => return Err(said),
+        }
+    }
 }
 
 /// The records of a `-z` git listing; `None` when git failed or a path is not
@@ -10509,6 +10606,91 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             .output()
             .unwrap();
         assert!(staged.stdout.is_empty(), "nothing is staged");
+    }
+
+    fn staged_names(repo: &Path) -> String {
+        let out = StdCommand::new("git")
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// An edit saved between the listing and the `git add` is not staged, and
+    /// what the user had staged stays staged as it was.
+    #[tokio::test]
+    async fn an_edit_saved_while_settling_is_not_staged() {
+        skip_if_no_git!();
+        let (_tmp, _remote, local) = init_repo_pair();
+        let paths = vec!["README.md".to_string(), "CLAUDE.md".to_string()];
+        write_local_mod(&local, "CLAUDE.md", "STAGED\n");
+        run_git(&local, &["add", "CLAUDE.md"]);
+        write_local_mod(&local, "CLAUDE.md", "EDITED LATER\n");
+        write_local_mod(&local, "README.md", "# base\nEDITED\nLine B\n");
+
+        assert!(add_unchanged(&local, &paths).await.is_empty());
+        assert_eq!(staged_names(&local), "CLAUDE.md\n");
+        let kept = StdCommand::new("git")
+            .args(["show", ":CLAUDE.md"])
+            .current_dir(&local)
+            .output()
+            .unwrap();
+        assert_eq!(kept.stdout, b"STAGED\n");
+        assert_eq!(
+            std::fs::read_to_string(local.join("README.md")).unwrap(),
+            "# base\nEDITED\nLine B\n"
+        );
+    }
+
+    /// The launcher's own `git status` can hold the index lock for a moment.
+    #[tokio::test]
+    async fn settling_waits_for_a_held_index_lock() {
+        skip_if_no_git!();
+        let (_tmp, _remote, local) = init_repo_pair();
+        write_local_mod(&local, "README.md", "# base\r\nLine A\r\nLine B\r\n");
+        let lock = local.join(".git").join("index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let held = lock.clone();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            std::fs::remove_file(held).unwrap();
+        });
+        assert_eq!(
+            settle_line_ending_only_changes(&local).await,
+            vec!["README.md".to_string()]
+        );
+        release.await.unwrap();
+    }
+
+    /// An attribute that changes more than line endings: compared as it is on
+    /// disk, never written back in git's form.
+    #[tokio::test]
+    async fn a_form_that_differs_in_more_than_line_endings_is_not_used() {
+        skip_if_no_git!();
+        let (_tmp, _remote, local) = init_autocrlf_repo_pair();
+        let info = local.join(".git").join("info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("attributes"), "x.md ident\n").unwrap();
+        let raw = b"$Id: 1234 $\r\nb\r\n";
+        assert_eq!(
+            as_git_stores_it(&local, "x.md", raw, b"$Id$\nb\n").await,
+            raw
+        );
+    }
+
+    #[test]
+    fn merged_text_gets_the_line_endings_most_lines_had() {
+        let new = b"a\nb\nc\n";
+        let crlf = b"a\r\nb\r\nc\r\n";
+        for (raw, want) in [
+            (&b"a\r\nb\r\n"[..], &crlf[..]),
+            (&b"a\r\nb\r\nc\n"[..], &crlf[..]),
+            (&b"a\r\nb\nc\n"[..], &new[..]),
+            (&b"a\nb\n"[..], &new[..]),
+        ] {
+            assert_eq!(with_line_endings_of(raw, &without_crlf(raw), new), want);
+        }
     }
 
     /// A path upstream never tracked at the merge base is not a removal, and

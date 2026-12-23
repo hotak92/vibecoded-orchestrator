@@ -122,10 +122,10 @@ function New-OwnerOnlyAcl([switch]$Directory) {
     $acl.AddAccessRule($rule)
     return $acl
 }
-# The access rules and nothing else, through .NET (v0.2.113). Set-Acl writes the
-# owner and the audit rules as well, which Windows grants to administrators
-# only: an ordinary user's scratch folder was refused and output compression
-# stayed off. Windows PowerShell 5.1 has the method on the object, 7 in a class.
+# The access rules and nothing else, through .NET (v0.2.113). On a folder that
+# is private ALREADY, Set-Acl asks for SeSecurityPrivilege, which only an
+# administrator has (measured on Windows 11, 5.1 and 7): an ordinary user was
+# refused from the second use on, and output compression stayed off. Windows PowerShell 5.1 has the method on the object, 7 in a class.
 function Write-OwnerOnlyAcl([string]$Path, $Acl, [switch]$Directory) {
     $item = if ($Directory) { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }
     if ($PSVersionTable.PSEdition -eq 'Core') {
