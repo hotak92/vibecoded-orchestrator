@@ -363,7 +363,7 @@
     "summary": "Claude Code lifecycle hooks (shell and Python scripts registered in `.claude/settings.json` by event and optional tool matcher) automate security scanning, KG/docs/code sync to Weaviate, context preservation across compaction, quality gates and service startup. The key mechanism: blocking hooks that exit non-zero can abort an operation, while non-blocking ones run in the background or fire-and-forget.",
     "generated_at": "2026-12-23T03:36:59.466010+00:00",
     "backend": "cli",
-    "content_hash": "700d96f69fec590a",
+    "content_hash": "39f86733f319d390",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-knowledge-graph.md": {
@@ -399,7 +399,7 @@
     "summary": "A 7-layer defense-in-depth security model in which distinct threat vectors (credential leakage, SSRF, command injection, blind file overwrites, destructive edits, credential exfiltration, tool misuse) are each enforced by independent PreToolUse (blocking) or PostToolUse (detecting) hooks—including env-variable scrubbing in every subprocess-spawning hook and a fail-closed SSRF guard that blocks RFC 1918/link-local/IPv6-internal addresses for WebFetch—so that no layer's failure disables the others and users need not remember any rules.",
     "generated_at": "2026-12-17T01:40:12.412464+00:00",
     "backend": "zai",
-    "content_hash": "9192d889bdb78917",
+    "content_hash": "63a2b9cb60ffcaec",
     "total_chunks": 1
   },
   "knowledge/concepts/parallel-agent-worktree-isolation-discipline.md": {
@@ -456,7 +456,7 @@
     "summary": "Project-extra codegraph paths (\"code folders\", table `project_codegraph_extra_paths`) index additional folders into a project's code-graph collections without registering them as launcher projects, using one `code-graph-analyze` pass with a repeatable `--extra-path`. `--prune-stale` judges only rows whose `project_source` was walked in that run (since v0.2.105), and `visited_uuids` must be the union across all walked roots, because separate passes over one root set would delete each other's rows.",
     "generated_at": "2026-12-23T03:36:59.466010+00:00",
     "backend": "cli",
-    "content_hash": "fdac2657e8822020",
+    "content_hash": "d290be12b2f36516",
     "total_chunks": 1
   },
   "knowledge/concepts/prompt-engineering-fundamentals.md": {
