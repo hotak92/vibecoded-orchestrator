@@ -79,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An update no longer takes different line endings for your edits.** Git for Windows can write files with Windows
+  line endings (CRLF), and some editors save them that way. The launcher compared such a file with the release byte for
+  byte, so an untouched file looked changed on every line: the update stopped at the "diverged" dialog or put a needless
+  `.from-upstream-` copy beside it. It now compares what git would store, and an edited file keeps its line endings when
+  the release's changes are merged into it.
 - **VCO's own services are never asked through a proxy.** Behind a company proxy, a request to `127.0.0.1` could go to
   the proxy: the usual Windows exception "bypass for local addresses" and a `NO_PROXY=localhost` do not cover that
   address, so healthy services looked down. VCO's Python processes, hooks and scripts now always reach this machine

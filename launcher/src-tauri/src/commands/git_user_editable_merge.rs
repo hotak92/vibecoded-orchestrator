@@ -525,12 +525,181 @@ async fn read_blob_at_rev(
     Ok(Some(out.stdout))
 }
 
+/// `raw`, the content of the working-tree file `path`, as git would store it.
+///
+/// Git does not compare a file with its blob byte for byte: with
+/// `core.autocrlf=true` (Git for Windows' default) every checked-out text file
+/// has CRLF while the blob has LF, and under an `eol=lf` attribute a file an
+/// editor saved with CRLF still holds the same content. Every comparison or
+/// merge of a working-tree file with a blob goes through here, or such a file
+/// reads as changed on every line.
+///
+/// Git itself does the conversion (`hash-object --path` applies the config and
+/// the attributes). `blob` is what the result is compared with: when it holds
+/// CRLF, git leaves the file's line endings alone, and so does this. A file
+/// without CRLF costs no git call, and a git failure answers `raw`.
+async fn as_git_stores_it(install_path: &Path, path: &str, raw: &[u8], blob: &[u8]) -> Vec<u8> {
+    if !has_crlf(raw) || has_crlf(blob) || raw.contains(&0u8) {
+        return raw.to_vec();
+    }
+    match stored_form(install_path, path, raw).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(
+                "[vct] could not ask git how it stores {} ({}) - comparing it byte for byte",
+                path,
+                e
+            );
+            raw.to_vec()
+        }
+    }
+}
+
+fn has_crlf(bytes: &[u8]) -> bool {
+    bytes.windows(2).any(|w| w == b"\r\n")
+}
+
+async fn stored_form(install_path: &Path, path: &str, raw: &[u8]) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut child = tokio::process::Command::new("git")
+        .silent()
+        // `safecrlf=true` would refuse the conversion instead of doing it.
+        .args(["-c", "core.safecrlf=false", "hash-object", "-w", "--stdin"])
+        .arg(format!("--path={path}"))
+        .current_dir(install_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("git hash-object spawn failed: {e}"))?;
+    // hash-object reads stdin to its end before it prints, so writing all of
+    // it first cannot block. Dropping the handle closes the pipe.
+    let mut stdin = child.stdin.take().ok_or("git hash-object has no stdin")?;
+    stdin
+        .write_all(raw)
+        .await
+        .map_err(|e| format!("write to git hash-object failed: {e}"))?;
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("git hash-object failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git hash-object: {}", out.status));
+    }
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let blob = tokio::process::Command::new("git")
+        .silent()
+        .args(["cat-file", "blob", &oid])
+        .current_dir(install_path)
+        .output()
+        .await
+        .map_err(|e| format!("git cat-file spawn failed: {e}"))?;
+    if !blob.status.success() {
+        return Err(format!("git cat-file: {}", blob.status));
+    }
+    Ok(blob.stdout)
+}
+
+/// `content` (LF, as stored) with the line endings of the user's file: CRLF
+/// when git's conversion took CRLF out of it (`raw` -> `stored`).
+fn with_line_endings_of(raw: &[u8], stored: &[u8], content: &[u8]) -> Vec<u8> {
+    if raw == stored || has_crlf(content) {
+        return content.to_vec();
+    }
+    let mut out = Vec::with_capacity(content.len() + content.len() / 32);
+    for b in content {
+        if *b == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(*b);
+    }
+    out
+}
+
+/// Tell git's index about tracked files that differ from it in line endings
+/// only (an editor or a script saved an `eol=lf` file with CRLF).
+///
+/// `git status` lists such a file as modified, and `git pull` refuses to
+/// update over it, although `git diff` shows nothing: git compares the size
+/// before the content. `git add` of an unchanged file stores nothing new; it
+/// records the size, and the file counts as unmodified. The file on disk is
+/// not touched. Best-effort: on any failure the file stays "modified", as
+/// before. Returns the settled paths.
+pub(crate) async fn settle_line_ending_only_changes(install_path: &Path) -> Vec<String> {
+    // `git add` would mark a conflicted path as resolved.
+    if merge_or_rebase_in_progress(install_path).is_some() {
+        return Vec::new();
+    }
+    let Some(listed) = nul_separated(install_path, &["ls-files", "--modified", "-z"]).await else {
+        return Vec::new();
+    };
+    if listed.is_empty() {
+        return Vec::new();
+    }
+    // Real changes, deletions, mode changes and unmerged paths are all in here.
+    let Some(changed) = nul_separated(install_path, &["diff", "--name-only", "-z"]).await else {
+        return Vec::new();
+    };
+    let changed: std::collections::HashSet<String> = changed.into_iter().collect();
+    let mut same: Vec<String> = listed
+        .into_iter()
+        .filter(|p| !changed.contains(p))
+        .collect();
+    same.dedup();
+    let mut settled = Vec::new();
+    // Chunked: a Windows command line holds 32 767 characters.
+    for chunk in same.chunks(50) {
+        let out = tokio::process::Command::new("git")
+            .silent()
+            .args(["--literal-pathspecs", "-c", "core.safecrlf=false"])
+            .args(["add", "--"])
+            .args(chunk)
+            .current_dir(install_path)
+            .output()
+            .await;
+        match out {
+            Ok(o) if o.status.success() => settled.extend_from_slice(chunk),
+            Ok(o) => tracing::warn!(
+                "[vct] could not settle files that differ in line endings only: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            Err(e) => tracing::warn!("[vct] git add spawn failed: {}", e),
+        }
+    }
+    settled
+}
+
+/// The records of a `-z` git listing; `None` when git failed or a path is not
+/// UTF-8 (then nothing can be said about it).
+async fn nul_separated(install_path: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let out = tokio::process::Command::new("git")
+        .silent()
+        .args(args)
+        .current_dir(install_path)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    Some(
+        text.split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// v0.2.78 ITEM #0 — byte-identity classifier (ONE shared home for F1+F2).
 ///
 /// Compare the on-disk bytes of `path` (relative to `install_path`) against
 /// the blob that revision `theirs` would bring in for that path. Returns
-/// `true` ONLY on an exact byte match — never mtime/size (data-safety rule:
-/// auto-resolve only on byte-identity). Used by BOTH:
+/// `true` ONLY on an exact match of the content as git would store it
+/// ([`as_git_stores_it`]: line endings git converts do not count) — never
+/// mtime/size (data-safety rule: auto-resolve only on identity). Used by BOTH:
 ///   * F1 — a TRACKED uncommitted file whose content == the incoming upstream
 ///     blob is not a real conflict → auto-restore (`git checkout -- <f>`).
 ///   * F2 — an UNTRACKED file colliding with an incoming upstream-ADDED blob;
@@ -552,7 +721,9 @@ pub(crate) async fn local_matches_incoming_blob(
     };
     let abs = install_path.join(path);
     match tokio::fs::read(&abs).await {
-        Ok(local_bytes) => local_bytes == incoming,
+        Ok(local_bytes) => {
+            as_git_stores_it(install_path, path, &local_bytes, &incoming).await == incoming
+        }
         // Unreadable local file → cannot prove identity → not a match.
         Err(_) => false,
     }
@@ -1190,8 +1361,9 @@ pub(crate) async fn resolve_rendered_files_keep_local_at(
                 continue;
             }
         };
-        if worktree_bytes == theirs_blob {
-            // Byte-identical to the incoming blob: F1 resolves this for free.
+        if as_git_stores_it(install_path, path, &worktree_bytes, &theirs_blob).await == theirs_blob
+        {
+            // Identical to the incoming blob: F1 resolves this for free.
             continue;
         }
 
@@ -1427,7 +1599,7 @@ async fn hold_and_untrack_removed_upstream(
             return None;
         }
     };
-    if worktree_bytes == head_blob {
+    if as_git_stores_it(install_path, path, &worktree_bytes, &head_blob).await == head_blob {
         // Pristine: the merge deletes it cleanly and install.py re-creates it.
         return None;
     }
@@ -1820,7 +1992,7 @@ pub(crate) async fn pre_merge_user_editable(
         let absolute = install_path.join(&rel_path);
 
         // OURS = current working-tree content.
-        let ours = match std::fs::read(&absolute) {
+        let raw = match std::fs::read(&absolute) {
             Ok(b) => b,
             Err(e) => {
                 tracing::warn!(
@@ -1863,7 +2035,7 @@ pub(crate) async fn pre_merge_user_editable(
         // heuristic before invocation saves a subprocess hop: any NUL
         // byte in any of the three sides signals binary. (Same
         // heuristic git itself uses for `core.binary` auto-detection.)
-        if ours.contains(&0u8) || base.contains(&0u8) || theirs.contains(&0u8) {
+        if raw.contains(&0u8) || base.contains(&0u8) || theirs.contains(&0u8) {
             tracing::warn!(
                 "[vct] pre_merge: skipping {} — binary content detected; \
                  falling through to git pull's default handling",
@@ -1871,6 +2043,10 @@ pub(crate) async fn pre_merge_user_editable(
             );
             continue;
         }
+
+        // The three sides in one form: the blobs hold what git stores.
+        let tracked = if base.is_empty() { &theirs } else { &base };
+        let ours = as_git_stores_it(install_path, &rel_path_str, &raw, tracked).await;
 
         match do_3way_merge(&ours, &base, &theirs).await {
             Ok(ThreeWayResult::Clean(merged)) => {
@@ -1886,7 +2062,8 @@ pub(crate) async fn pre_merge_user_editable(
                 }
                 // Write merged content to disk. Atomic-ish: write to
                 // a temp sibling + rename. `git pull` will then see no
-                // diff at this path.
+                // diff at this path. The user's line endings are kept.
+                let merged = with_line_endings_of(&raw, &ours, &merged);
                 if let Err(e) = atomic_write(&absolute, &merged) {
                     tracing::warn!(
                         "[vct] pre_merge: clean-merge write failed for {}: {} — skipping",
@@ -1929,8 +2106,10 @@ pub(crate) async fn pre_merge_user_editable(
                     });
                     continue;
                 }
-                // Sidecar the upstream version, keep local in place.
+                // Sidecar the upstream version, keep local in place. Same line
+                // endings as the local copy, so the two can be compared.
                 let sidecar = sidecar_path_for(install_path, &rel_path, theirs_sha);
+                let theirs = with_line_endings_of(&raw, &ours, &theirs);
                 if let Err(e) = atomic_write(&sidecar, &theirs) {
                     tracing::warn!(
                         "[vct] pre_merge: sidecar write failed for {} ({}): {} — skipping",
@@ -2751,6 +2930,8 @@ async fn pop_probe_file(
     // hand-roll a second `git merge-file`. It handles the binary-NUL heuristic
     // (→ Err) and the exit-code mapping. `Err` (binary content, subprocess
     // failure) → conservative Conflict (can't prove clean).
+    // `ours` in the form git stashes it, which is what the pop merges.
+    let ours = as_git_stores_it(install_path, file, &ours, &base).await;
     match do_3way_merge(&ours, &base, &theirs).await {
         Ok(ThreeWayResult::Clean(_)) => PopProbe::Clean,
         Ok(ThreeWayResult::Conflict) => {
@@ -4640,7 +4821,22 @@ pub(crate) mod tests {
     /// The tempdir is held by the caller to keep the test environment
     /// alive (drop = remove). The local clone has a `vco_upstream`
     /// remote pointing at the bare repo.
+    ///
+    /// The seed ships the line-ending rule every VCO clone ships
+    /// (`.gitattributes`: `* text=auto eol=lf`), so files are LF on every
+    /// system, whatever the machine's `core.autocrlf` says.
     pub(crate) fn init_repo_pair() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        repo_pair(true)
+    }
+
+    /// The same pair without `.gitattributes`, cloned with
+    /// `core.autocrlf=true` (Git for Windows' default): text files are CRLF on
+    /// disk and LF in the blobs, on every system.
+    fn init_autocrlf_repo_pair() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        repo_pair(false)
+    }
+
+    fn repo_pair(eol_lf_attribute: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
         let remote = root.join("remote.git");
@@ -4675,6 +4871,9 @@ pub(crate) mod tests {
         .unwrap();
         std::fs::create_dir_all(seed.join("vco_lib")).unwrap();
         std::fs::write(seed.join("vco_lib").join("foo.py"), "def base(): pass\n").unwrap();
+        if eol_lf_attribute {
+            std::fs::write(seed.join(".gitattributes"), "* text=auto eol=lf\n").unwrap();
+        }
         run_git(&seed, &["add", "."]);
         run_git(&seed, &["commit", "-m", "seed"]);
         run_git(
@@ -4684,8 +4883,13 @@ pub(crate) mod tests {
         run_git(&seed, &["push", "origin", "main"]);
 
         // Clone.
+        let clone: &[&str] = if eol_lf_attribute {
+            &["clone"]
+        } else {
+            &["clone", "-c", "core.autocrlf=true"]
+        };
         assert!(StdCommand::new("git")
-            .args(["clone"])
+            .args(clone)
             .arg(remote.to_str().unwrap())
             .arg(&local)
             .status()
@@ -10090,6 +10294,221 @@ condition_ids: [new_cid]\nseverity_max: warning\n---\n\n# VCO Update Deferred\n\
             outcome.reconciled.is_empty() && !outcome.committed,
             "an unmodified copy is not this class's business"
         );
+    }
+
+    // ----- Line endings: a file git calls unchanged is not an edit -----
+
+    fn crlf(text: &str) -> String {
+        text.replace('\n', "\r\n")
+    }
+
+    async fn base_and_theirs(local: &Path) -> (String, String) {
+        (
+            compute_base_sha(local, "main").await.unwrap().unwrap(),
+            compute_theirs_sha(local, "main").await.unwrap().unwrap(),
+        )
+    }
+
+    /// The same leave-alone decision where the checkout wrote CRLF: every byte
+    /// comparison with the blob differs, and the file is still untouched.
+    #[tokio::test]
+    async fn a_pristine_crlf_checkout_removed_upstream_is_left_to_the_merge() {
+        skip_if_no_git!();
+        let (tmp, _remote, local) = init_autocrlf_repo_pair();
+        let on_disk = std::fs::read(local.join("CLAUDE.md")).unwrap();
+        assert!(has_crlf(&on_disk), "fixture: the checkout is CRLF");
+        push_upstream_removal(&tmp.path().join("seed"), &local, "CLAUDE.md");
+
+        let outcome = resolve_rendered_files_keep_local(&local, "main").await;
+        assert!(
+            outcome.reconciled.is_empty() && !outcome.committed,
+            "an unmodified copy is not this class's business"
+        );
+
+        // ACT half: a real edit in the same checkout is still protected.
+        std::fs::write(local.join("CLAUDE.md"), "# mine\r\n").unwrap();
+        let outcome = resolve_rendered_files_keep_local(&local, "main").await;
+        assert_eq!(outcome.reconciled, vec!["CLAUDE.md".to_string()]);
+        assert_eq!(
+            std::fs::read(local.join("CLAUDE.md")).unwrap(),
+            b"# mine\r\n",
+            "kept byte for byte"
+        );
+    }
+
+    /// An untracked CRLF copy of a file the release adds is the same file; a
+    /// copy with another word in it is not.
+    #[tokio::test]
+    async fn an_untracked_crlf_copy_of_an_incoming_file_is_identical() {
+        skip_if_no_git!();
+        let (tmp, _remote, local) = init_autocrlf_repo_pair();
+        let seed = tmp.path().join("seed");
+        push_upstream_change(&seed, &local, "vco_lib/a.py", "a = 1\nb = 2\n");
+        push_upstream_change(&seed, &local, "vco_lib/b.py", "a = 1\nb = 2\n");
+        write_local_mod(&local, "vco_lib/a.py", "a = 1\r\nb = 2\r\n");
+        write_local_mod(&local, "vco_lib/b.py", "a = 1\r\nb = 3\r\n");
+
+        let (base, theirs) = base_and_theirs(&local).await;
+        let found = classify_untracked_collisions(&local, &base, &theirs).await;
+        assert_eq!(found.identical, vec!["vco_lib/a.py".to_string()]);
+        assert_eq!(found.divergent, vec!["vco_lib/b.py".to_string()]);
+    }
+
+    /// A user's edit in a CRLF checkout folds with an upstream change to other
+    /// lines, and the file keeps its CRLF; no `.from-upstream-` copy.
+    #[tokio::test]
+    async fn an_edit_in_a_crlf_checkout_merges_and_keeps_its_line_endings() {
+        skip_if_no_git!();
+        let (tmp, _remote, local) = init_autocrlf_repo_pair();
+        let seed = tmp.path().join("seed");
+        let body = "# base\nLine A\nLine B\nLine C\nLine D\n";
+        push_upstream_change(&seed, &local, "README.md", body);
+        run_git(&local, &["merge", "--ff-only", "-q", "vco_upstream/main"]);
+        write_local_mod(&local, "README.md", &crlf(&format!("My line\n{body}")));
+        push_upstream_change(
+            &seed,
+            &local,
+            "README.md",
+            &format!("{body}Upstream line\n"),
+        );
+
+        let (base, theirs) = base_and_theirs(&local).await;
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert!(
+            matches!(outcomes[0].kind, MergeOutcomeKind::Merged { .. }),
+            "{outcomes:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(local.join("README.md")).unwrap(),
+            crlf(&format!("My line\n{body}Upstream line\n"))
+        );
+    }
+
+    /// The upstream copy put beside a conflicting CRLF file has CRLF too, so
+    /// comparing the two shows the change and not every line.
+    #[tokio::test]
+    async fn the_upstream_copy_of_a_crlf_conflict_has_the_same_line_endings() {
+        skip_if_no_git!();
+        let (tmp, _remote, local) = init_autocrlf_repo_pair();
+        let seed = tmp.path().join("seed");
+        write_local_mod(&local, "README.md", "# base\r\nMINE\r\nLine B\r\n");
+        push_upstream_change(&seed, &local, "README.md", "# base\nTHEIRS\nLine B\n");
+
+        let (base, theirs) = base_and_theirs(&local).await;
+        let outcomes = pre_merge_user_editable(&local, &base, &theirs, "main")
+            .await
+            .unwrap();
+        let MergeOutcomeKind::PreservedWithUpstreamSidecar {
+            upstream_sidecar_path,
+            ..
+        } = &outcomes[0].kind
+        else {
+            panic!("{outcomes:?}");
+        };
+        assert_eq!(
+            std::fs::read_to_string(upstream_sidecar_path).unwrap(),
+            "# base\r\nTHEIRS\r\nLine B\r\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(local.join("README.md")).unwrap(),
+            "# base\r\nMINE\r\nLine B\r\n",
+            "the user's copy is left alone"
+        );
+    }
+
+    /// Whether the set-aside edits would conflict is asked about the content
+    /// git stashes, not about the CRLF on disk.
+    #[tokio::test]
+    async fn the_pop_probe_of_a_crlf_edit_conflicts_only_on_the_same_lines() {
+        skip_if_no_git!();
+        let (tmp, _remote, local) = init_autocrlf_repo_pair();
+        let seed = tmp.path().join("seed");
+        let file = "vco_lib/foo.py";
+        push_upstream_change(&seed, &local, file, "a\nb\nc\nd\ne\n");
+        run_git(&local, &["merge", "--ff-only", "-q", "vco_upstream/main"]);
+        push_upstream_change(&seed, &local, file, "a\nb\nc\nd\nUPSTREAM\n");
+
+        write_local_mod(&local, file, "MINE\r\nb\r\nc\r\nd\r\ne\r\n");
+        assert_eq!(
+            pop_probe_file(&local, "HEAD", "vco_upstream/main", file).await,
+            PopProbe::Clean
+        );
+        write_local_mod(&local, file, "a\r\nb\r\nc\r\nd\r\nMINE\r\n");
+        assert_eq!(
+            pop_probe_file(&local, "HEAD", "vco_upstream/main", file).await,
+            PopProbe::Conflict
+        );
+    }
+
+    /// Where git leaves CRLF alone, so does the comparison: a repository that
+    /// tracks CRLF, and one that converts nothing.
+    #[tokio::test]
+    async fn crlf_git_does_not_convert_still_counts() {
+        skip_if_no_git!();
+        let (_tmp, _remote, local) = init_autocrlf_repo_pair();
+        let raw = b"a\r\nb\r\n";
+        assert_eq!(
+            as_git_stores_it(&local, "x.md", raw, b"a\nb\n").await,
+            b"a\nb\n"
+        );
+        assert_eq!(
+            as_git_stores_it(&local, "x.md", raw, b"a\r\nc\r\n").await,
+            raw,
+            "the tracked copy holds CRLF"
+        );
+        run_git(&local, &["config", "core.autocrlf", "false"]);
+        assert_eq!(
+            as_git_stores_it(&local, "x.md", raw, b"a\nb\n").await,
+            raw,
+            "nothing is converted here"
+        );
+    }
+
+    /// An `eol=lf` file saved with CRLF is listed as modified until it is
+    /// settled; an edited, a deleted and a conflicted file are left alone.
+    #[tokio::test]
+    async fn only_files_that_differ_in_line_endings_are_settled() {
+        skip_if_no_git!();
+        let (_tmp, _remote, local) = init_repo_pair();
+        write_local_mod(&local, "README.md", "# base\r\nLine A\r\nLine B\r\n");
+        write_local_mod(&local, "CLAUDE.md", "# base\r\nMINE\r\nLine B\r\n");
+        std::fs::remove_file(local.join("vco_lib").join("foo.py")).unwrap();
+        assert!(
+            list_locally_modified(&local)
+                .await
+                .unwrap()
+                .contains(&"README.md".to_string()),
+            "fixture: git lists it as modified"
+        );
+
+        // LEAVE-ALONE: a merge is in progress.
+        let merge_head = local.join(".git").join("MERGE_HEAD");
+        std::fs::write(&merge_head, "x\n").unwrap();
+        assert!(settle_line_ending_only_changes(&local).await.is_empty());
+        std::fs::remove_file(&merge_head).unwrap();
+
+        assert_eq!(
+            settle_line_ending_only_changes(&local).await,
+            vec!["README.md".to_string()]
+        );
+        assert_eq!(
+            list_locally_modified(&local).await.unwrap(),
+            vec!["CLAUDE.md".to_string(), "vco_lib/foo.py".to_string()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(local.join("README.md")).unwrap(),
+            "# base\r\nLine A\r\nLine B\r\n",
+            "the file on disk is not touched"
+        );
+        let staged = StdCommand::new("git")
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(&local)
+            .output()
+            .unwrap();
+        assert!(staged.stdout.is_empty(), "nothing is staged");
     }
 
     /// A path upstream never tracked at the merge base is not a removal, and
