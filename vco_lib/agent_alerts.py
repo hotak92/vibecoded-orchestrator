@@ -41,6 +41,12 @@ The channel:
   The reader selects rows by their ``session_id`` / ``agent_id`` FIELDS, not
   by the file name, so the path convention is a writer-side detail.
 
+One kind of news must outlive its delivery: a subagent that died on a provider
+error (v0.2.113). :mod:`vco_lib.agent_stopped` keeps those records beside this
+channel (same lock, same row format); this module delivers them — with the
+alert that announces one, and again on ``SessionStart`` — and carries their CLI
+(``stopped`` / ``finished`` for the hooks, ``done`` for the printed command).
+
 Concurrency (W6-C2 fix round, review R4c-2): every append and every claim
 holds ONE per-project lock (``.claude/state/agent_alerts.lock``;
 ``flock`` on POSIX, the ``kg-update-nudge`` O_EXCL sidecar on Windows —
@@ -595,9 +601,10 @@ def _target(payload: Dict[str, Any]) -> Optional[Tuple[str, str, str]]:
     * PostToolUse for Agent/Task naming the agent (``tool_response.agentId``)
       — that agent's rows;
     * any other main-chat PostToolUse, and UserPromptSubmit — the session's
-      rows (review R4c-10: no waiting for the next prompt)."""
+      rows (review R4c-10: no waiting for the next prompt);
+    * SessionStart — the stopped agents' standing records (v0.2.113)."""
     event = str(payload.get("hook_event_name") or "")
-    if event not in ("PostToolUse", "UserPromptSubmit"):
+    if event not in ("PostToolUse", "UserPromptSubmit", "SessionStart"):
         return None
     if str(payload.get("agent_id") or ""):
         return None
@@ -629,8 +636,26 @@ def deliver_for_payload(project_root: str, payload: Dict[str, Any],
     if target is None:
         return ""
     event, session_id, agent_id = target
-    rows, claims = _collect(project_root, session_id, agent_id)
-    text = format_alerts(rows)
+    from vco_lib import agent_stopped  # noqa: PLC0415 — it imports this module
+    from vco_lib.rl_citation_env import session_keeps_no_transcript  # noqa: PLC0415
+
+    if event == "SessionStart":
+        if session_keeps_no_transcript():
+            return ""  # VCO's own headless reviewer: no chat to tell
+        rows, claims = [], []
+        stopped = agent_stopped.open_records(project_root)
+    else:
+        rows, claims = _collect(project_root, session_id, agent_id)
+        # An announcement is worded from its record; no open record left
+        # (resumed, or marked done meanwhile) means there is nothing to say.
+        news = {r.get("agent_id") for r in rows if r.get("kind") == agent_stopped.STOPPED_KIND}
+        rows = [r for r in rows if r.get("kind") != agent_stopped.STOPPED_KIND]
+        stopped = [r for r in agent_stopped.open_records(project_root)
+                   if r["agent_id"] in news] if news else []
+    text = "\n\n".join(t for t in (
+        format_alerts(rows),
+        agent_stopped.format_records(project_root, stopped, session_id),
+    ) if t)
     out = _envelope(event, text) if text else ""
     if out and emit is not None:
         emit(out)
@@ -654,7 +679,25 @@ def _main(argv: Optional[List[str]] = None) -> int:
              "agent_id, agent_type, kind, message, optional extra keys). Exit 0 "
              "filed (or nothing to file: main chat), 1 the write failed, 2 bad input")
     ap_.add_argument("--project-root", required=True)
+    for name, text in (
+        ("stopped", "hook: the StopFailure payload on stdin; records a subagent that "
+                    "died on a provider error. Exit 1 when it could not be written"),
+        ("finished", "hook: the SubagentStop payload on stdin; closes its record"),
+    ):
+        sub.add_parser(name, help=text).add_argument("--project-root", required=True)
+    dn = sub.add_parser("done", help="take stopped agents off the list")
+    dn.add_argument("--project-root", required=True)
+    who = dn.add_mutually_exclusive_group(required=True)
+    who.add_argument("--agent", nargs="+", metavar="ID", default=[])
+    who.add_argument("--all", action="store_true")
     args = ap.parse_args(argv)
+    if args.cmd == "done":
+        from vco_lib import agent_stopped  # noqa: PLC0415 — it imports this module
+
+        gone = agent_stopped.mark_done(args.project_root, args.agent, every=args.all)
+        print(f"taken off the list: {', '.join(gone)}" if gone
+              else "nothing to do: no such stopped agent is listed")
+        return 0
     raw = sys.stdin.read()
     try:
         data = json.loads(raw) if raw.strip() else {}
@@ -663,10 +706,21 @@ def _main(argv: Optional[List[str]] = None) -> int:
     if not isinstance(data, dict):
         if args.cmd == "deliver":
             return 0
-        sys.stderr.write("agent_alerts append: stdin is not a JSON object - alert NOT filed\n")
+        sys.stderr.write(f"agent_alerts {args.cmd}: stdin is not a JSON object - NOT filed\n")
         return 2
     if args.cmd == "deliver":
         deliver_for_payload(args.project_root, data, emit=_emit_stdout)
+        return 0
+    if args.cmd in ("stopped", "finished"):
+        from vco_lib import agent_stopped  # noqa: PLC0415 — it imports this module
+
+        if args.cmd == "finished":
+            agent_stopped.finished(args.project_root, data)
+        elif not agent_stopped.record(args.project_root, data):
+            sys.stderr.write(
+                "agent_alerts stopped: could not write the record of a stopped "
+                f"subagent under {_state_dir(args.project_root)}\n")
+            return 1
         return 0
     agent = sanitize_agent_id(str(data.get("agent_id") or ""))
     message = str(data.get("message") or "")

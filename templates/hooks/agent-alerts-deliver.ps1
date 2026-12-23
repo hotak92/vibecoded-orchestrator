@@ -8,7 +8,10 @@
 # PostToolUse (W6-C2 fix round, review R4c-10) and UserPromptSubmit deliver
 # every pending row of the session (background completions, late
 # SubagentStop jobs). A subagent's own events deliver nothing (vco_lib
-# decides). The reader, the row format and the locking live in ONE place:
+# decides). SessionStart (startup, clear, compact; registered with the argument
+# session-start, v0.2.113) delivers the subagents that died on a provider error
+# and are still unfinished (.claude/state/agent_stopped.jsonl), which must
+# outlive a compaction. The reader, the row format and the locking live in ONE place:
 # vco_lib/agent_alerts.py. Cost when nothing is pending: one .NET directory
 # listing and no cmdlet, so close to the bare PowerShell start; no Python.
 # Always exits 0. Alerts pending with no resolvable
@@ -53,8 +56,11 @@ $ProjectRoot = $env:CLAUDE_PROJECT_DIR
 if (-not $ProjectRoot) { $ProjectRoot = $ScriptDir + '/../..' }
 $StateDir = $ProjectRoot + '/.claude/state'
 $hasPending = $false
+$SessionStart = $args.Count -gt 0 -and [string]$args[0] -eq 'session-start'
 try {
-    if ([System.IO.Directory]::Exists($StateDir)) {
+    if ($SessionStart) {
+        $hasPending = [System.IO.File]::Exists($StateDir + '/agent_stopped.jsonl')
+    } elseif ([System.IO.Directory]::Exists($StateDir)) {
         $hasPending = [System.IO.Directory]::GetFiles($StateDir, 'agent_alerts_*.jsonl*').Length -gt 0
     }
 } catch { $hasPending = $false }
@@ -74,14 +80,15 @@ foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_A
 # reaches it), never skipped in silence.
 $PendingLib = $ScriptDir + '/_lib/agent-alerts-deliver-pending.ps1'
 if (-not [System.IO.File]::Exists($PendingLib)) {
-    $plMsg = "[Subagent alerts] Alerts your subagents hit are pending in $StateDir/agent_alerts_*.jsonl* but cannot be read: .claude/hooks/_lib/agent-alerts-deliver-pending.ps1 is missing (a broken VCO install - repair it with the orchestrator update). Read those files directly."
+    $plMsg = "[Subagent alerts] Alerts your subagents hit are pending in $StateDir (agent_alerts_*.jsonl*, agent_stopped.jsonl) but cannot be read: .claude/hooks/_lib/agent-alerts-deliver-pending.ps1 is missing (a broken VCO install - repair it with the orchestrator update). Read those files directly."
     [Console]::Error.WriteLine("agent-alerts-deliver: $plMsg")
     $plStdin = ""
     try { $plStdin = Read-VcoHookStdin } catch { }
     $plEvent = if ($plStdin -match '"UserPromptSubmit"') { "UserPromptSubmit" } else { "PostToolUse" }
+    if ($SessionStart) { $plEvent = "SessionStart" }
     Write-Output (@{ hookSpecificOutput = @{ hookEventName = $plEvent; additionalContext = $plMsg } } | ConvertTo-Json -Compress -Depth 4)
     exit 0
 }
 . $PendingLib
-Invoke-AgentAlertsPendingDelivery -ScriptDir $ScriptDir -ProjectRoot $ProjectRoot -StateDir $StateDir
+Invoke-AgentAlertsPendingDelivery -ScriptDir $ScriptDir -ProjectRoot $ProjectRoot -StateDir $StateDir -SessionStart $SessionStart
 exit 0

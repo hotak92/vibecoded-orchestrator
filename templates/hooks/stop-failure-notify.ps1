@@ -304,6 +304,15 @@ if (-not $CoreRan) {
     }
 }
 
+# v0.2.113: a SUBAGENT that dies on a provider error fires this event and never
+# SubagentStop, so this is the one place its unfinished work can be recorded
+# (vco_lib/agent_stopped.py; the main chat's own failure has no agent_id).
+$AgentAlertsLib = Join-Path $PSScriptRoot "_lib/agent-alerts.ps1"
+if ($Payload.Contains('"agent_id"') -and $ProjectDir -and (Test-Path -LiteralPath $AgentAlertsLib)) {
+    . $AgentAlertsLib
+    [void](Send-VcoAgentAlertsPayload -ScriptDir $PSScriptRoot -ProjectRoot $ProjectDir -Command "stopped" -Payload $Payload)
+}
+
 # Individual kill switch (v0.2.96 WP-8): VCO_STOP_FAILURE_NOTIFY=0 suppresses
 # ONLY the desktop notification -- the ledger above still records every event
 # (it is the diagnostic the 2026-09-20 storm diagnosis depended on). Distinct

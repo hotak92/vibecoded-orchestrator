@@ -248,6 +248,25 @@
         ]
       },
       {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/agent-alerts-deliver.ps1",
+              "session-start"
+            ],
+            "timeout": 600
+          }
+        ]
+      },
+      {
         "matcher": "resume|clear|compact",
         "hooks": [
           {
@@ -868,7 +887,7 @@
               "-File",
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-failure-notify.ps1"
             ],
-            "timeout": 5,
+            "timeout": 60,
             "async": true
           }
         ]

@@ -287,6 +287,14 @@ if ($AgentId -and (Test-Path -LiteralPath $WtrecHelper)) {
     } catch { }
 }
 
+# v0.2.113 - must match the .sh sibling: an agent that once died on a provider
+# error and now ended a turn normally is no longer "stopped, unfinished"
+# (vco_lib/agent_stopped.py). No record file, no interpreter.
+if ($AgentId -and (Test-Path -LiteralPath (Join-Path $StateDir "agent_stopped.jsonl")) -and
+    (Get-Command Send-VcoAgentAlertsPayload -ErrorAction SilentlyContinue)) {
+    [void](Send-VcoAgentAlertsPayload -ScriptDir $ScriptDir -ProjectRoot $ProjectRoot -Command "finished" -Payload $HookStdin)
+}
+
 # Step 1b (v0.2.102 W6-Q follow-up; v0.2.107 REAP-INTERIM) - must match the
 # .sh sibling: decide the agent's worktree, but NEVER remove it here (the
 # harness neither removes a hook-created worktree nor runs WorktreeRemove when

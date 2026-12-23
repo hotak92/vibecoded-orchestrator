@@ -1197,6 +1197,9 @@ def _v02113_reshape_rows() -> Tuple[PriorShippedShape, ...]:
       and the six registrations v0.2.102-v0.2.106 shipped without a timeout.
       Without one Claude Code applies 600 s, but only 30 s on
       UserPromptSubmit (measured on 2.1.355).
+    * ``stop-failure-notify`` goes from 5 s to 60 s: it also files the record
+      of a stopped subagent, and a cold interpreter on a loaded machine does
+      not start twice in 5 s.
     * Three shapes whose timeout never moved but whose ``if`` rule kept the
       hook from running where the template registers it: a multi-rule ``if``
       never matches, and ``Write(*.py)`` skips every Edit.
@@ -1282,6 +1285,10 @@ def _v02113_reshape_rows() -> Tuple[PriorShippedShape, ...]:
         ("PostToolUse", "Edit|Write", "py-compile-check", "",
          {"timeout": 10, "if": "Write(*.py)"}, "v0.2.75–v0.2.79",
          "the rule keeps the syntax check from running after an Edit"),
+        ("StopFailure", "", "stop-failure-notify", "",
+         {"timeout": 5, "async": True}, "through v0.2.112",
+         "the hook now also files the record of a subagent that died on a "
+         "provider error; killed at 5 s, that record is lost"),
     )
     flavours = (
         ("sh", 'bash "${{CLAUDE_PROJECT_DIR:-.}}/.claude/hooks/{script}"{args}'),

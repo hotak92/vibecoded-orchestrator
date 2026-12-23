@@ -136,6 +136,16 @@
         ]
       },
       {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/agent-alerts-deliver.sh\" session-start",
+            "timeout": 600
+          }
+        ]
+      },
+      {
         "matcher": "resume|clear|compact",
         "hooks": [
           {
@@ -463,7 +473,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/stop-failure-notify.sh\"",
-            "timeout": 5,
+            "timeout": 60,
             "async": true
           }
         ]

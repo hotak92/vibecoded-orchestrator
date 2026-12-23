@@ -50,4 +50,4 @@ def test_the_never_kill_hooks_state_the_harness_default(os_name):
         if stem in LONG:
             seen += 1
             assert h["timeout"] == 600, (stem, h)
-    assert seen == 6
+    assert seen == 7

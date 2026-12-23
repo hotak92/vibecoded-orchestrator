@@ -50,7 +50,8 @@ vendor: a 402/429, or a 403 whose body carries quota evidence (a vendor that
 answers "You've reached your 5-hour usage limit" with HTTP 403 — the shape
 that used to be misread as a bad key and strike it). Whichever status carried
 it, the refusal becomes a 429 naming the vendor (:mod:`model_router.quota`
-has the incident that bought it).
+has the incident that bought it). A 403 that says the PLAN has ended or does
+not include the model becomes one too (:mod:`model_router.plan_holds`).
 
 Bodies are otherwise not EDITED, with two exceptions, both in the same spirit
 and both confined to a vendor route:
@@ -193,10 +194,13 @@ from .quota import (
     classify_quota,
     exhausted_error_body,
     find_reset_hint,
+    find_wait_hint,
     is_quota_refusal,
     quota_error_body,
     quota_evidence_fields,
 )
+from .model_family import parse_model_id
+from .plan_holds import PlanHold, PlanHolds, plan_message, plan_status
 from .quota_retry import QuotaRetryStreaks
 from .routing import (
     Route,
@@ -204,10 +208,11 @@ from .routing import (
     fallback_route,
     route as route_model,
 )
-from .secrets import TRANSIENT_RETRY_S, VendorKeyResolver, default_hub_reviver
+from .secrets import TRANSIENT_RETRY_S, KeyResult, VendorKeyResolver, default_hub_reviver
 from .source_identity import source_sha as _package_source_sha
 from .vendor_keys import VendorKeysLoader
 from .usage_windows import (
+    EXHAUSTED_READING_MAX_AGE_S,
     UsageWindows,
     Window,
     label_suffixes,
@@ -235,6 +240,7 @@ from .vendors import (
     AnthropicFamily,
     Vendor,
     context_overflow_maximum,
+    is_plan_refusal,
     validate_registry,
     vendor_display_name,
 )
@@ -499,6 +505,8 @@ _ECHO_LOG_CAP = 256
 #: reason, the ``key_refused=<name>:<verdict>`` access field).
 KEY_REFUSED_EXHAUSTED = "exhausted"
 KEY_REFUSED_INVALID = "invalid"
+#: v0.2.113: the key is accepted, its plan does not cover the model.
+KEY_REFUSED_PLAN = "plan"
 #: How long a refused key cools when no reset time is known. An exhausted or
 #: rate-limited key with no ``Retry-After`` and no known quota-window reset
 #: is tried again after 5 minutes; a key the vendor REJECTS (401, key-level
@@ -831,6 +839,10 @@ class Gateway:
         #: The same pattern as the strikes above: one dict, mutated on the
         #: event loop in a single synchronous step.
         self.quota_retries = QuotaRetryStreaks()
+        #: v0.2.113: models a vendor refused because the plan has ended or
+        #: does not include them (:mod:`model_router.plan_holds`). On the
+        #: resolver's wall clock, like the key cooldowns beside it.
+        self.plan_holds = PlanHolds(clock=lambda: self.keys.wall_now())
         #: Per-chat token accounting. Built here rather than in ``create_app``
         #: so a handler reaches it the same way it reaches every other piece
         #: of shared state, and so a test can swap it on the gateway object.
@@ -997,6 +1009,24 @@ class Gateway:
                 "keys": states,
             }
         return {"file": self.vendor_keys.health(), "vendors": vendors}
+
+    def plan_hold_of(self, vendor: Vendor, model: str = "") -> Optional[PlanHold]:
+        """The hold that takes ``model`` (or, with no model, the whole vendor)
+        off offer, or ``None``. Where the vendor's keys may stand in for each
+        other, only a hold on ALL of them does."""
+        fallback = self.keys.fallback_allowed(vendor)
+        plan = self.keys.plan_of(vendor.vendor_id)
+        names = plan[0] if fallback and plan else self.keys.candidate_names(vendor)
+        holds = []
+        for name in names:
+            hold = self.plan_holds.plan_ended(vendor.vendor_id, name)
+            if model:
+                hold = self.plan_holds.held(vendor.vendor_id, name, model) or hold
+            if hold is not None:
+                holds.append(hold)
+            elif fallback:
+                return None
+        return holds[0] if holds else None
 
     # ── issue 9: model echo assertion ────────────────────────────────────
     def note_model_echo_mismatch(
@@ -1251,7 +1281,10 @@ async def health_handler(request: web.Request) -> web.Response:
     ``null`` when the file states no expiry), ``vendor_key_choice``
     (v0.2.111: the ``vendor-keys.json`` state and, per vendor with a key-name
     entry, which key NAME serves, whether it is a fallback, and each key's
-    ``ok``/``cooling`` state with its end — names and times only), ``vendors``,
+    ``ok``/``cooling`` state with its end — names and times only),
+    ``plan_holds`` (v0.2.113: per vendor and key NAME, the models the vendor
+    refused because the plan has ended or does not include them, each with the
+    time it is asked again; empty normally), ``vendors``,
     ``vendor_keys_cached``,
     ``vendor_keys_stale`` (vendor ids currently answered from the
     last-known-good store — issue 12's serve-stale state; empty on a healthy
@@ -1356,6 +1389,7 @@ async def health_handler(request: web.Request) -> web.Response:
             # each key's state (ok / cooling until when). Memory only — names
             # and times, never a value.
             "vendor_key_choice": gateway.vendor_key_health(),
+            "plan_holds": gateway.plan_holds.report(),
             # Cached verdict only — `scope_status` touches no store. The two
             # fields above say WHICH vendors exist and which have a live key;
             # this one says whether a key could be found at all.
@@ -1456,6 +1490,13 @@ async def usage_windows_handler(request: web.Request) -> web.Response:
         request.headers.get(USER_AGENT_HEADER) or None,
     )
     snapshot = windows.snapshot()
+    for row in snapshot["vendors"]:
+        # v0.2.113: the usage card says so when a vendor's plan has ended.
+        vendor = gateway.vendors.get(row["id"])
+        hold = gateway.plan_hold_of(vendor) if vendor is not None else None
+        if vendor is not None and hold is not None:
+            row["state"] = "plan_ended"
+            row["problem"] = plan_status(hold)
     if request.query.get("format") == "line":
         return web.Response(text=render_line(snapshot), content_type="text/plain")
     try:
@@ -1483,7 +1524,7 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
 
         {"model": <id>, "route": "vendor" | "anthropic" | "refused",
          "vendor": <vendor id or null>, "state": resolved | cached | stale |
-         missing | pending | disabled, "usable": bool, "transient": bool,
+         missing | pending | disabled | plan_ended, "usable": bool, "transient": bool,
          "problem": <text built from key NAMES and store paths, or null>}
 
     ``usable`` is true when a key is in hand (``stale`` included — that key
@@ -1492,7 +1533,9 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
     must not refuse on it). A vendor switched off in the launcher (Home →
     Model providers) answers ``state: "disabled"`` with ``usable: false``
     BEFORE any key read (v0.2.106 — the switch is a definite "cannot", and a
-    switched-off subscription is never probed for it). The key VALUE never
+    switched-off subscription is never probed for it). A model the vendor just
+    refused because the plan has ended or does not include it answers
+    ``state: "plan_ended"``, ``usable: false`` (v0.2.113). The key VALUE never
     appears: :class:`KeyResult` is read for its state, never serialised.
     Host-token authorised and loopback-only like ``/usage``. A miss here runs
     the same resolution a request would — including the v0.2.105 hub revive
@@ -1547,6 +1590,13 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
             ),
         )
         return web.json_response(base)
+    hold = gateway.plan_hold_of(vendor, decision.forward_model) if result.key else None
+    if hold is not None:
+        base.update(
+            state="plan_ended", usable=False,
+            problem=plan_message(vendor_display_name(vendor), hold),
+        )
+        return web.json_response(base)
     usable: Optional[bool] = True if result.key else (None if result.transient else False)
     base.update(
         state=result.state,
@@ -1555,6 +1605,15 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
         problem=None if result.key else result.problem,
     )
     return web.json_response(base)
+
+
+def _outside_plan(gateway: "Gateway", entry: CatalogEntry) -> bool:
+    """Is this picker row's model held as not covered by the vendor's plan?"""
+    vendor = gateway.vendors.get(entry.vendor_id or "")
+    if vendor is None:
+        return False
+    model = parse_model_id(entry.id, gateway.vendors).bare_id
+    return gateway.plan_hold_of(vendor, model) is not None
 
 
 async def models_handler(request: web.Request) -> web.Response:
@@ -1601,7 +1660,14 @@ async def models_handler(request: web.Request) -> web.Response:
         user_agent=client_user_agent,
         disabled_vendors=switched_off,
     )
-    entries = catalog.entries
+    # v0.2.113: a model the vendor refused as outside the plan (all of the
+    # vendor's, when the plan ended) is not offered until it is asked again.
+    entries = [e for e in catalog.entries if not _outside_plan(gateway, e)]
+    if len(entries) != len(catalog.entries):
+        logger.info(
+            "model-gateway: %d picker row(s) withheld: outside the vendor's plan",
+            len(catalog.entries) - len(entries),
+        )
     if usage_labels:
         entries = with_usage_labels(
             entries, label_suffixes(gateway.usage_windows.snapshot()),
@@ -4075,6 +4141,76 @@ async def _proxy(
                     reported,
                 )
 
+    async def _next_key(key: KeyResult, verdict: str) -> web.StreamResponse:
+        """The SAME request again, with the vendor's next key."""
+        vendor = decision.vendor
+        assert vendor is not None and key.key  # noqa: S101 — the callers' condition
+        retry_headers = dict(headers)
+        retry_headers[vendor.auth_header] = f"{vendor.auth_scheme}{key.key}"
+        return await _proxy(
+            request,
+            gateway,
+            decision,
+            url,
+            retry_headers,
+            body,
+            requested_model=requested_model,
+            stream_requested=stream_requested,
+            started=started,
+            note=(f"{note} note=key_fallback "
+                  f"key_refused={key_name}:{verdict}").strip(),
+            images=images,
+            facts=facts,
+            allow_oauth_retry=False,
+            allow_quota_reprobe=allow_quota_reprobe,
+            ladder_escalate=ladder_escalate,
+            fallback_from=fallback_from,
+            allow_ladder_retry=allow_ladder_retry,
+            effort_requested=effort_requested,
+            effort_forwarded=effort_forwarded,
+            key_name=key.resolved_from or "",
+            keys_tried=(*keys_tried, key_name),
+        )
+
+    async def _plan_refused(hold: PlanHold, upstream_status: str) -> web.StreamResponse:
+        """The vendor's plan does not cover this model (v0.2.113): the
+        vendor's next key, else the fallback ladder, else the sentence that
+        says so. Never an auth strike — the key was accepted."""
+        vendor = decision.vendor
+        assert vendor is not None  # noqa: S101 — a hold exists only on a vendor route
+        evidence = (
+            f"upstream_status={upstream_status} "
+            f"plan_refused={'plan' if hold.plan_ended else 'model'}"
+        )
+        if isinstance(body, (bytes, bytearray)):
+            key = await _key_covering_model(
+                gateway, vendor, decision.forward_model, (*keys_tried, key_name),
+            )
+            if key is not None:
+                return await _next_key(key, KEY_REFUSED_PLAN)
+            if ladder_escalate is not None:
+                escalated = await ladder_escalate(evidence)
+                if escalated is not None:
+                    return escalated
+        access(
+            CLIENT_QUOTA_STATUS, stream=stream_requested,
+            extra=f"note=vendor_plan {evidence}",
+        )
+        # 429 and "do not retry", like an exhausted window: a 403 would make
+        # the client ask for a new login, and a wait would not help.
+        return _json_error(
+            CLIENT_QUOTA_STATUS, "rate_limit_error",
+            plan_message(vendor_display_name(vendor), hold),
+            headers=QUOTA_FAIL_FAST_HEADERS,
+        )
+
+    if decision.vendor is not None:
+        standing = gateway.plan_holds.held(
+            decision.vendor.vendor_id, key_name, decision.forward_model,
+        )
+        if standing is not None:
+            return await _plan_refused(standing, "not_asked")
+
     try:
         upstream = await _acquire_upstream(
             gateway, url, body, headers, label=decision.family_id,
@@ -4226,6 +4362,35 @@ async def _proxy(
             # 403 read to classify it is handed on (``held_auth``) so nothing
             # below reads the body twice.
             held_auth: Optional[tuple[bytes, bool]] = None
+            if vendor is not None and upstream.status == 403 and vendor.plan_refusal_markers:
+                # v0.2.113: the PLAN refusal is told apart first — it is
+                # neither a bad key nor a quota window.
+                held_auth = await _buffer_bounded(
+                    upstream.content, _AUTH_BODY_LIMIT_BYTES,
+                )
+                if is_plan_refusal(vendor, held_auth[0]):
+                    if facts is not None and facts.count_tokens:
+                        # A token count is no evidence about the model's turns.
+                        hold = PlanHold(decision.forward_model, None)
+                    else:
+                        hold = gateway.plan_holds.note_refused(
+                            vendor.vendor_id, key_name, decision.forward_model,
+                        )
+                        logger.warning(
+                            "model-gateway: vendor %s refused %s: %s (key %r is "
+                            "accepted; no auth strike)",
+                            vendor.vendor_id, _log_safe(decision.forward_model),
+                            "the plan looks ended" if hold.plan_ended
+                            else "outside the plan", key_name,
+                        )
+                        if hold.until is not None and hold.plan_ended and (
+                            gateway.keys.fallback_allowed(vendor)
+                        ):
+                            gateway.keys.mark_cooling(
+                                vendor, key_name, until=hold.until,
+                                reason=f"plan ended (HTTP {upstream.status})",
+                            )
+                    return await _plan_refused(hold, str(upstream.status))
             if (
                 vendor is not None
                 and key_name
@@ -4239,9 +4404,10 @@ async def _proxy(
                 elif upstream.status == 401:
                     verdict = KEY_REFUSED_INVALID
                 else:
-                    held_auth = await _buffer_bounded(
-                        upstream.content, _AUTH_BODY_LIMIT_BYTES,
-                    )
+                    if held_auth is None:
+                        held_auth = await _buffer_bounded(
+                            upstream.content, _AUTH_BODY_LIMIT_BYTES,
+                        )
                     raw403, over403 = held_auth
                     if not over403 and _auth_rejection_is_key_level(403, raw403):
                         verdict = (
@@ -4259,32 +4425,7 @@ async def _proxy(
                     tried = (*keys_tried, key_name)
                     nxt = await gateway.keys.aresolve(vendor)
                     if nxt.key and nxt.resolved_from and nxt.resolved_from not in tried:
-                        retry_headers = dict(headers)
-                        retry_headers[vendor.auth_header] = f"{vendor.auth_scheme}{nxt.key}"
-                        return await _proxy(
-                            request,
-                            gateway,
-                            decision,
-                            url,
-                            retry_headers,
-                            body,
-                            requested_model=requested_model,
-                            stream_requested=stream_requested,
-                            started=started,
-                            note=(f"{note} note=key_fallback "
-                                  f"key_refused={key_name}:{verdict}").strip(),
-                            images=images,
-                            facts=facts,
-                            allow_oauth_retry=False,
-                            allow_quota_reprobe=allow_quota_reprobe,
-                            ladder_escalate=ladder_escalate,
-                            fallback_from=fallback_from,
-                            allow_ladder_retry=allow_ladder_retry,
-                            effort_requested=effort_requested,
-                            effort_forwarded=effort_forwarded,
-                            key_name=nxt.resolved_from,
-                            keys_tried=tried,
-                        )
+                        return await _next_key(nxt, verdict)
                     logger.warning(
                         "model-gateway: vendor %s refused key %r and no other key "
                         "can serve (tried %s); relaying the refusal",
@@ -4402,6 +4543,10 @@ async def _proxy(
                 )
             if vendor is not None and 200 <= upstream.status < 300:
                 gateway.note_vendor_success(vendor.vendor_id)
+                if not (facts is not None and facts.count_tokens):
+                    gateway.plan_holds.note_served(
+                        vendor.vendor_id, key_name, decision.forward_model,
+                    )
             if (
                 ladder_escalate is not None
                 and isinstance(body, (bytes, bytearray))
@@ -4803,6 +4948,28 @@ def _key_cooling_until(
     return min(until, now + KEY_COOLDOWN_MAX_S)
 
 
+async def _key_covering_model(
+    gateway: "Gateway", vendor: Vendor, model: str, tried: "tuple[str, ...]",
+) -> Optional[KeyResult]:
+    """The vendor's next key for a model that key's plan may cover, or
+    ``None``: only where the user lets the keys stand in for each other, and
+    never one already tried, cooling, or held for this model."""
+    plan = gateway.keys.plan_of(vendor.vendor_id)
+    if plan is None or not gateway.keys.fallback_allowed(vendor):
+        return None
+    for name in plan[0]:
+        if (
+            name in tried
+            or gateway.keys.cooling_until(vendor.vendor_id, name) is not None
+            or gateway.plan_holds.held(vendor.vendor_id, name, model) is not None
+        ):
+            continue
+        result = await gateway.keys.aresolve_named(vendor, name)
+        if result.key:
+            return result
+    return None
+
+
 def _served_key_fields(
     gateway: "Gateway", decision: Route, key_name: str,
 ) -> "tuple[str, bool]":
@@ -5034,6 +5201,7 @@ async def _auth_rejection_response(
 
 def _exhausted_reading(
     gateway: "Gateway", vendor: Vendor, key_name: str,
+    max_age_s: float = EXHAUSTED_READING_MAX_AGE_S,
 ) -> list[Window]:
     """The vendor windows that DEFINITIVELY explain refusing this key, or
     ``[]`` (:meth:`UsageWindows.exhausted_windows` holds the bar: 100 % USED,
@@ -5047,7 +5215,7 @@ def _exhausted_reading(
     # free to transpose) — hence the lambda.
     return _guarded(
         lambda: gateway.usage_windows.exhausted_windows(
-            vendor.vendor_id, key_name, now=now,
+            vendor.vendor_id, key_name, now=now, max_age_s=max_age_s,
         ),
         what="quota fail-fast reading",
     ) or []
@@ -5064,6 +5232,7 @@ def _quota_answer(
     retries: Optional[QuotaRetryStreaks] = None,
     key_name: str = "",
     exhausted: Sequence[Window] = (),
+    last_full: Sequence[Window] = (),
 ) -> web.Response:
     """The ONE quota answer builder, from ``(status, body, headers)``.
 
@@ -5087,13 +5256,17 @@ def _quota_answer(
       1.2x each next, capped — :mod:`model_router.quota_retry`), verbatim
       without it. A wait that does not parse to a positive number of seconds
       is always relayed verbatim: there is nothing to escalate.
+
+    ``last_full`` (v0.2.113) — the full windows of an OLDER reading of this
+    key, reset still ahead: too old to refuse a retry on, but the only honest
+    "when?" there is, so the sentence states them.
     """
+    # One order for both — by label, so ``5h`` reads before ``wk``. The
+    # sentence says the LABEL, the access line the window ID (the stable
+    # spelling a log is grepped by).
+    ordered = sorted(exhausted or last_full, key=lambda w: w.label)
+    windows = [(w.label, w.percent or 0.0, w.resets_at or 0.0) for w in ordered]
     if exhausted:
-        # One order for both — by label, so ``5h`` reads before ``wk``. The
-        # sentence says the LABEL, the access line the window ID (the stable
-        # spelling a log is grepped by).
-        ordered = sorted(exhausted, key=lambda w: w.label)
-        windows = [(w.label, w.percent or 0.0, w.resets_at or 0.0) for w in ordered]
         evidence = " ".join(
             f"quota_fail_fast={w.id}:{(w.percent or 0.0):.0f}%" for w in ordered
         )
@@ -5121,6 +5294,8 @@ def _quota_answer(
         hint,
         status=status,
         classification=classification,
+        wait_hint=find_wait_hint(raw, headers),
+        windows=windows,
     )
     access(
         CLIENT_QUOTA_STATUS,
@@ -5283,6 +5458,10 @@ async def _quota_response(
         retries=gateway.quota_retries if gateway is not None else None,
         key_name=key_name,
         exhausted=exhausted,
+        last_full=(
+            _exhausted_reading(gateway, vendor, key_name, max_age_s=math.inf)
+            if gateway is not None else ()
+        ),
     )
 
 

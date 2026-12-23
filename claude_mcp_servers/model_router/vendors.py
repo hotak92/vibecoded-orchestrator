@@ -94,6 +94,12 @@ def context_overflow_maximum(
     return maximum if maximum > 0 else None
 
 
+def is_plan_refusal(vendor: "Vendor", body: bytes) -> bool:
+    """Does this 403 say the vendor's PLAN does not cover the model?"""
+    text = body.decode("utf-8", "replace").lower()
+    return any(marker.lower() in text for marker in vendor.plan_refusal_markers)
+
+
 @dataclass(frozen=True)
 class AnthropicFamily:
     """The first-party Claude route (OAuth passthrough, no vct-secrets key)."""
@@ -313,6 +319,12 @@ class Vendor:
     #: tuple means "relay verbatim", the behaviour every unlisted vendor had
     #: before the translation existed.
     context_overflow_markers: tuple[str, ...] = ()
+    #: Substrings (any case) of a 403 body that mean "the PLAN does not cover
+    #: this model" — ended, or never included it — and not "bad key". Only a
+    #: shape that was captured or documented belongs here; EMPTY means the
+    #: vendor's 403 is classified as before. Read through
+    #: :func:`is_plan_refusal`; what follows is :mod:`model_router.plan_holds`.
+    plan_refusal_markers: tuple[str, ...] = ()
 
 
 ANTHROPIC_FAMILY = AnthropicFamily(
@@ -519,6 +531,10 @@ VENDORS: Mapping[str, Vendor] = {
         # compatible-mode shape. Matched on the MESSAGE substring so the
         # envelope can vary without re-learning the shape.
         context_overflow_markers=("Range of input length should be",),
+        # Live 2026-12-23: with the Token Plan ended, every model answered
+        # HTTP 403 with this code and "Access to model denied. Please make
+        # sure you are eligible for using the model." Matched on the CODE.
+        plan_refusal_markers=("AccessDenied.Unpurchased",),
         # Live capture 2026-10-03 (parity audit gap 3; fixtures
         # tests/fixtures/model_router/qwen-deepseek-stream.body,
         # qwen-max-stream.body): message_start reports a small non-zero

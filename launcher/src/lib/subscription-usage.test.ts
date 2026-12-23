@@ -208,6 +208,9 @@ describe('vendor rows', () => {
       'no key resolved for zai',
     );
     expect(vendorStatus(vendor({ state: 'unknown', problem: null }))).toBe('unknown');
+    // v0.2.113: the gateway's word for a plan that has ended.
+    const ended = vendor({ id: 'qwen', state: 'plan_ended', problem: 'plan ended; asked again after T' });
+    expect(vendorStatus(ended)).toBe('plan ended; asked again after T');
   });
 
   it('drops only a vendor with nothing to show', () => {

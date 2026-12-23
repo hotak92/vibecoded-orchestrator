@@ -144,10 +144,11 @@ def test_reshape_is_reported_and_idempotent(os_name: str) -> None:
                   "pre-compact-save", "pre-tool-use", "pre-vercel-token-guard",
                   "lean-ctx-rewrite", "user-prompt-submit-reminder",
                   "agent-skill-keyword-suggest", "diff-context-inject",
-                  "kg-update-nudge", "kg-update-nudge", "context-size-check"))
+                  "kg-update-nudge", "kg-update-nudge", "context-size-check",
+                  "stop-failure-notify"))  # v0.2.113: 5 s -> 60 s
     # The bundle envelope and audit emitters read these records too.
     rows = removal_envelope_rows(reshapes)
-    assert all(r["retired_in"] in ("v0.2.101", "v0.2.102", "v0.2.110")
+    assert all(r["retired_in"] in ("v0.2.101", "v0.2.102", "v0.2.110", "v0.2.113")
                and r["replacement"] for r in rows)
 
     again: list = []
