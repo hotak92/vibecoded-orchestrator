@@ -472,7 +472,9 @@ class ContainerPidRuleTests(_TmpCase, _Shells):
                 self._hooks(m, shell, FAKE_ENGINE_REMOTE="true")
                 self._assert_untouched(m)
 
-    @unittest.skipIf(IS_WINDOWS, "a fake uname needs a POSIX PATH; Windows itself is the .ps1 case above")
+    @unittest.skipIf(IS_WINDOWS, "bash .sh leg; Windows runs the .ps1 sibling: "
+                     "tests/test_v0297_lifecycle_hooks.py::"
+                     "ContainerPidRuleTests::test_the_powershell_rule_off_linux_trusts_the_engine")
     def test_a_mac_never_judges_a_pid(self):
         m = self.machine(self.ROWS, self.STATES)
         uname = m.bin / "uname"
@@ -481,13 +483,15 @@ class ContainerPidRuleTests(_TmpCase, _Shells):
         self._hooks(m, "bash")
         self._assert_untouched(m)
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "only a Linux host can judge the PID")
-    def test_a_dead_pid_on_the_local_engine_is_still_recovered(self):
+    def test_a_dead_pid_on_the_local_engine_is_recovered_on_linux_only(self):
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(self.ROWS, self.STATES)
                 self._hooks(m, shell)
-                self.assertTrue(m.compose_calls(), m.runtime_calls())
+                if sys.platform.startswith("linux"):
+                    self.assertTrue(m.compose_calls(), m.runtime_calls())
+                else:
+                    self._assert_untouched(m)
 
     @unittest.skipUnless(PWSH, "needs PowerShell")
     def test_the_powershell_rule_off_linux_trusts_the_engine(self):

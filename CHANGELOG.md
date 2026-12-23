@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **macOS: no more false "Another session is starting the service, skipping" at every session start.** macOS has no
+  `flock` command, and the code-embedding hook read that as a lock held by another session. The lock is now taken
+  without that command. On Windows the hook uses a real lock too, instead of the age of a file, and a container it
+  restarts no longer keeps the lock.
 - **A file's service-call links no longer disappear when saving one of them fails.** The failure was ignored, the run
   reported success and the file's earlier links were deleted. The file now counts as failed, keeps its earlier links and
   is indexed again on the next run.

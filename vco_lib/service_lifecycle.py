@@ -49,6 +49,7 @@ CLI (the hooks and the boot wrapper)::
     python -m vco_lib.service_lifecycle session-reconcile [--timeout S] [--if-stale S] [--require-fresh]
     python -m vco_lib.service_lifecycle session-lock-path
     python -m vco_lib.service_lifecycle with-session-lock [--wait S] [--busy LINE] -- CMD...
+    python -m vco_lib.service_lifecycle try-lock-fd FD
     python -m vco_lib.service_lifecycle supervise -- CMD...
     python -m vco_lib.service_lifecycle run-detached --hook H [--lock-wait S] [--busy LINE] -- CMD...
 """
@@ -1283,6 +1284,9 @@ def session_reconcile_argv() -> list[str]:
 SESSION_RECONCILE_FRESH_S = 60.0
 #: `session-reconcile --require-fresh`: the rows are NOT known to be current.
 SESSION_RECONCILE_EXIT_STALE = 5
+#: `try-lock-fd`: another process holds the lock. Its own code (EX_TEMPFAIL),
+#: so a crashed interpreter (exit 1) never reads as "busy".
+LOCK_FD_BUSY_EXIT = 75
 #: Set for the hook re-run under `with-session-lock` (the hook's cue that it
 #: holds the lock and must not re-run itself again).
 SESSION_LOCK_HELD_ENV = "VCO_SESSION_LOCK_HELD"
@@ -1504,6 +1508,15 @@ def _cli_with_session_lock(args: argparse.Namespace) -> int:
     return run_with_session_lock(command, wait_s=args.wait, busy=args.busy)
 
 
+def _cli_try_lock_fd(args: argparse.Namespace) -> int:
+    """``flock`` belongs to the open file, not to the process that asked for
+    it, so the lock taken here stays with the calling shell's descriptor after
+    this process exits. That is ``flock -n FD`` for a system that ships no
+    ``flock`` command (macOS)."""
+    busy = acquire_session_lock_fd(args.fd, 0.0) == "timeout"
+    return LOCK_FD_BUSY_EXIT if busy else 0
+
+
 def _cli_supervise(args: argparse.Namespace) -> int:
     from vco_lib.hook_supervisor import run_supervised  # noqa: PLC0415
 
@@ -1620,6 +1633,14 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
     p_lock.add_argument("--busy", default="", help="the line printed when the lock stays busy")
     p_lock.add_argument("command", nargs=argparse.REMAINDER)
     p_lock.set_defaults(handler=_cli_with_session_lock)
+
+    p_fd = sub.add_parser(
+        "try-lock-fd",
+        help="lock the calling shell's open descriptor FD without waiting; "
+             f"exit {LOCK_FD_BUSY_EXIT} = another process holds it, 0 = held (or "
+             "this system has no such lock)")
+    p_fd.add_argument("fd", type=int)
+    p_fd.set_defaults(handler=_cli_try_lock_fd)
 
     p_sup = sub.add_parser(
         "supervise",

@@ -214,6 +214,80 @@ class BashHookTests(unittest.TestCase):
             self.assertIn("was NOT rebuilt", proc.stdout)
 
 
+def _hook_argv(shell: str) -> list:
+    if shell == "bash":
+        return ["bash", str(HOOKS / "ensure-code-embed-service.sh")]
+    return [shell, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
+            str(HOOKS / "ensure-code-embed-service.ps1")]
+
+
+def _hook_shells() -> list:
+    ps = shutil.which("pwsh") or shutil.which("powershell")
+    return ([] if IS_WINDOWS else ["bash"]) + ([ps] if ps else [])
+
+
+class StartupLockTests(unittest.TestCase):
+    """v0.2.113 — "Another session is starting the service" is printed exactly
+    when another process holds the lock."""
+
+    BUSY = "Another session is starting the service"
+
+    def _run(self, fx: _Fixture, shell: str, port: int):
+        env = fx.env(port)
+        env["TEMP"] = str(fx.tmp)
+        return subprocess.run(_hook_argv(shell), env=env, capture_output=True,
+                              text=True, timeout=180, cwd=str(REPO_ROOT))
+
+    def test_a_held_lock_stops_the_hook_and_a_left_over_file_does_not(self):
+        for shell in _hook_shells():
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as tmp, \
+                    _HealthService({"status": "ok"}) as svc:
+                fx = _Fixture(Path(tmp))
+                lock = fx.tmp / "code_embed_service.lock"
+                with open(lock, "w", encoding="utf-8") as fh:
+                    if not IS_WINDOWS:  # there the open handle alone refuses FileShare.None
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                    held = self._run(fx, shell, svc.port)
+                self.assertIn(self.BUSY, held.stdout, held.stderr)
+                free = self._run(fx, shell, svc.port)
+                self.assertNotIn(self.BUSY, free.stdout, free.stderr)
+                self.assertIn(f"Port {svc.port} already in use", free.stdout)
+
+    @unittest.skipIf(IS_WINDOWS, "bash .sh leg; Windows runs the .ps1 sibling: "
+                     "tests/test_v0292_code_embed_hook_build.py::"
+                     "StartupLockTests::test_a_held_lock_stops_the_hook_and_a_left_over_file_does_not")
+    def test_no_flock_command_is_not_another_session(self):
+        """macOS ships no ``flock``: the shell answers 127."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _Fixture(Path(tmp))
+            missing = fx.bin / "flock"
+            missing.write_text("#!/usr/bin/env bash\nexit 127\n", encoding="utf-8")
+            missing.chmod(0o755)
+            proc = self._run(fx, "bash", free_port())
+            self.assertNotIn(self.BUSY, proc.stdout)
+            self.assertTrue(fx.compose_invocations(), proc.stdout + proc.stderr)
+
+    @unittest.skipIf(IS_WINDOWS, "bash .sh leg; Windows runs the .ps1 sibling: "
+                     "tests/test_v0292_code_embed_hook_build.py::"
+                     "StartupLockTests::test_a_held_lock_stops_the_hook_and_a_left_over_file_does_not")
+    def test_a_restarted_containers_monitor_does_not_keep_the_lock(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _Fixture(Path(tmp))
+            fx.marker.touch()  # "running", and nothing answers on the port
+            podman = fx.bin / "podman"
+            podman.write_text(podman.read_text(encoding="utf-8").replace(
+                "  compose) exit 1 ;;", "  restart) sleep 8 & exit 0 ;;\n  compose) exit 1 ;;"),
+                encoding="utf-8")
+            proc = self._run(fx, "bash", free_port())
+            self.assertIn("restarting", proc.stdout, proc.stderr)
+            with open(fx.tmp / "code_embed_service.lock", "w", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 #: The plan's code_embed port for the port-provenance tests is whatever free
 #: port the OS hands the fake health service (port 0): a fixed port collided
 #: with a concurrent suite run ("Address already in use").
