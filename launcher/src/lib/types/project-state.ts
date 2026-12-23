@@ -156,6 +156,12 @@ export interface KgCollectionAccess {
   counted_at: number | null;
   access: 'read' | 'write' | 'none' | string;
   is_shared: boolean;
+  /** The registered project this collection belongs to; null when it belongs
+   *  to none (the shared collection, or a class no project claims). */
+  owner_project_id?: string | null;
+  /** What the collection holds: a project's notes, its docs, its diagrams,
+   *  the notes shared by every project, or something VCO cannot place. */
+  kind?: 'knowledge' | 'docs' | 'diagrams' | 'shared' | 'other';
 }
 
 export interface KgNode {
