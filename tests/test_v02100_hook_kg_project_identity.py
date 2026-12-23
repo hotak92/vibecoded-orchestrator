@@ -201,7 +201,9 @@ def test_subagent_hook_ps1_runs_the_root_script_with_the_project_identity(tmp_pa
         env=_hook_env(orch, proj), cwd=str(orch), timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
-    assert f"cpd={proj}" in proc.stdout, (proc.stdout, proc.stderr[-1500:])
+    # Read as JSON: a Windows path has its backslashes doubled in the raw text.
+    brief = json.loads(proc.stdout)["hookSpecificOutput"]["updatedInput"]["prompt"]
+    assert f"cpd={proj}" in brief, (proc.stdout, proc.stderr[-1500:])
 
 
 # ---------------------------------------------------------------------------

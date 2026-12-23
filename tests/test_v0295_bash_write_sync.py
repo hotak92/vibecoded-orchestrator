@@ -321,6 +321,11 @@ def _have_bash() -> bool:
     return shutil.which("bash") is not None
 
 
+#: The hook this OS registers: the settings template for Windows names the
+#: .ps1 only, and the .sh there meets paths it is never given (``C:\\...``).
+FLAVOUR = "ps1" if os.name == "nt" else "sh"
+
+
 def _project(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
     hooks = root / ".claude" / "hooks"
@@ -347,9 +352,21 @@ def _stub_kg_sync(project: Path, marker: Path) -> None:
         f"Add-Content -LiteralPath '{marker}' -Value \"KG-SYNC-RAN: $args\"\n", encoding="utf-8")
 
 
+def _stub_summary_hook(project: Path, log: Path) -> None:
+    """A kg-summary-generator that writes down the payload it was given."""
+    stub = project / ".claude" / "hooks" / "kg-summary-generator.sh"
+    stub.write_text(
+        "#!/usr/bin/env bash\n" f'cat >> "{log}"\n' "exit 0\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    stub.with_suffix(".ps1").write_text(
+        f"[IO.File]::WriteAllText('{log}', [Console]::In.ReadToEnd())\n", encoding="utf-8")
+
+
 def _run_hook(project: Path, command: str, session: str = "s-1",
               extra_env: dict | None = None, tool_name: str = "Bash",
-              flavour: str = "sh") -> subprocess.CompletedProcess:
+              flavour: str = "") -> subprocess.CompletedProcess:
     bash = shutil.which("bash")
     assert bash is not None
     # `child_env()` — the ONE home for a child process's environment — and NOT
@@ -381,6 +398,7 @@ def _run_hook(project: Path, command: str, session: str = "s-1",
         "session_id": session,
         "tool_input": {"command": command},
     }
+    flavour = flavour or FLAVOUR
     hook = str(project / ".claude" / "hooks" / f"post-bash-file-sync.{flavour}")
     return subprocess.run(
         [bash, hook] if flavour == "sh" else ["pwsh", *PWSH_BASE_FLAGS, "-File", hook],
@@ -456,8 +474,8 @@ def test_a_heredoc_into_knowledge_syncs(tmp_path: Path) -> None:
     result = _run_hook(project, "cat > knowledge/node.md <<'EOF'\n# node\nEOF")
     assert result.returncode == 0, result.stderr
 
-    out = _await(marker)
-    assert "KG-SYNC-RAN: knowledge/node.md" in out, out
+    out = _await(marker).replace("\\", "/")
+    assert "KG-SYNC-RAN: knowledge/node.md" in out, (out, result.stdout, result.stderr)
 
 
 @pytest.mark.skipif(not _have_bash(), reason="bash unavailable")
@@ -488,8 +506,8 @@ def test_sed_i_on_a_docs_file_routes_to_the_development_collection(
     result = _run_hook(project, "sed -i 's/a/b/' docs/page.md")
     assert result.returncode == 0, result.stderr
 
-    out = _await(marker)
-    assert "KG-SYNC-RAN: docs/page.md" in out, out
+    out = _await(marker).replace("\\", "/")
+    assert "KG-SYNC-RAN: docs/page.md" in out, (out, result.stdout, result.stderr)
 
 
 @pytest.mark.skipif(not _have_bash(), reason="bash unavailable")
@@ -698,8 +716,8 @@ def test_an_opaque_python_write_into_knowledge_is_recovered_by_the_scan(
     result = _run_hook(project, command)
     assert result.returncode == 0, result.stderr
 
-    out = _await(marker)
-    assert "KG-SYNC-RAN: knowledge/opaque.md" in out, out
+    out = _await(marker).replace("\\", "/")
+    assert "KG-SYNC-RAN: knowledge/opaque.md" in out, (out, result.stdout, result.stderr)
     # …and the watermark advanced, so the next scan does not re-sync it.
     assert (project / ".claude" / "state" / "bash_write_scan.ts").exists()
 
@@ -717,12 +735,7 @@ def test_a_cli_written_node_re_dispatches_the_summary_hook(tmp_path: Path) -> No
     project = _project(tmp_path)
     _stub_kg_sync(project, tmp_path / "kg.log")
     summary_log = tmp_path / "summary-stdin.txt"
-    stub = project / ".claude" / "hooks" / "kg-summary-generator.sh"
-    stub.write_text(
-        "#!/usr/bin/env bash\n" f'cat >> "{summary_log}"\n' "exit 0\n",
-        encoding="utf-8",
-    )
-    stub.chmod(0o755)
+    _stub_summary_hook(project, summary_log)
     node = project / "knowledge" / "summarised.md"
     node.write_text("# node\n", encoding="utf-8")
 
@@ -730,8 +743,10 @@ def test_a_cli_written_node_re_dispatches_the_summary_hook(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
 
     payload = _await(summary_log)
-    assert str(node) in payload, payload
-    assert '"tool_name"' in payload, payload
+    assert payload, ("the summary hook was not re-dispatched", result.stdout, result.stderr)
+    sent = json.loads(payload)
+    assert sent["tool_input"]["file_path"] == str(node), payload
+    assert sent["tool_name"] == "Write", payload
 
 
 @pytest.mark.skipif(not _have_bash(), reason="bash unavailable")
@@ -742,12 +757,7 @@ def test_a_cli_written_docs_page_does_not_re_dispatch_the_summary_hook(
     project = _project(tmp_path)
     _stub_kg_sync(project, tmp_path / "kg.log")
     summary_log = tmp_path / "summary-stdin.txt"
-    stub = project / ".claude" / "hooks" / "kg-summary-generator.sh"
-    stub.write_text(
-        "#!/usr/bin/env bash\n" f'cat >> "{summary_log}"\n' "exit 0\n",
-        encoding="utf-8",
-    )
-    stub.chmod(0o755)
+    _stub_summary_hook(project, summary_log)
     (project / "docs" / "page.md").write_text("a\n", encoding="utf-8")
 
     result = _run_hook(project, "sed -i 's/a/b/' docs/page.md")

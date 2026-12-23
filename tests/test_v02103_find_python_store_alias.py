@@ -129,10 +129,10 @@ def test_a_real_store_python_under_windowsapps_is_kept(impl, tmp_path):
     d.mkdir(parents=True)
     name = "python3" if impl == "sh" else "python"
     (d / name).symlink_to(sys.executable)
-    if impl == "sh":
-        _starts(d / name)
+    _starts(d / name)  # on Windows with a python.exe beside it, for PowerShell
     res = _resolve(impl, os.pathsep.join([str(d), _base_path(tmp_path)]), tmp_path)
-    assert _py(res) == str(d / name), (res.stdout, res.stderr)
+    found = Path(_py(res))
+    assert (found.parent, found.stem) == (d, name), (res.stdout, res.stderr)
 
 
 @pytest.mark.parametrize("impl", _SHELLS)

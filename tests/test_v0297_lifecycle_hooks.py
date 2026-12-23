@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -246,14 +247,53 @@ class _Machine:
         return [ln.split() for ln in self.lines(self.rt_log)]
 
 
-def _run_hook(machine: _Machine, shell: str, **env) -> subprocess.CompletedProcess:
+def _ended(machine: _Machine, log: Path) -> bool:
+    """Has the detached half of a hook ended? On Windows a file another process
+    has open cannot be renamed; elsewhere that half holds the session lock."""
+    if IS_WINDOWS:
+        try:
+            log.rename(log)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    lock = machine.state / "locks" / "container-session.lock"
+    if not lock.exists():
+        return False
+    with open(lock, "a", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+    return True
+
+
+def _to_the_end(machine: _Machine, proc: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    """*proc* with ALL the hook's output. A hook relays its detached half for a
+    few seconds and then names the log it goes on in; on a slow machine what a
+    test asserts is said or done after that."""
+    late = re.search(r"output continues in (.+?\.log)", proc.stdout)
+    if late is None:
+        return proc
+    log = Path(late[1])
+    until = time.monotonic() + 120
+    while not _ended(machine, log) and time.monotonic() < until:
+        time.sleep(0.2)
+    whole = log.read_text(encoding="utf-8", errors="replace")
+    proc.stdout = "".join(whole.splitlines(keepends=True)[2:])  # not the relay's own header
+    return proc
+
+
+def _run_hook(machine: _Machine, shell: str, to_the_end: bool = True, **env) -> subprocess.CompletedProcess:
     if shell == "bash":
         argv = ["bash", str(HOOKS / "ensure-containers.sh")]
     else:
         argv = [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
                 str(HOOKS / "ensure-containers.ps1")]
-    return subprocess.run(argv, env=machine.env(**env), capture_output=True, text=True,
+    proc = subprocess.run(argv, env=machine.env(**env), capture_output=True, text=True,
                           timeout=180, cwd=str(REPO_ROOT))
+    return _to_the_end(machine, proc) if to_the_end else proc
 
 
 def _run_wrapper(machine: _Machine, shell: str, args: list[str], **env) -> subprocess.CompletedProcess:
@@ -457,14 +497,12 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 _assert_explicit_managed_only(self, calls[0], ["code_embed"])
 
     def test_a_hung_reconcile_is_bounded_and_the_lifecycle_still_runs(self):
-        import time
-
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "missing"})
                 started = time.monotonic()
-                proc = _run_hook(m, shell, FAKE_RECONCILE_SLEEP="60")
+                proc = _run_hook(m, shell, to_the_end=False, FAKE_RECONCILE_SLEEP="60")
                 elapsed = time.monotonic() - started
                 # 8 s bound + interpreter start-up; well inside the hook's 15 s.
                 self.assertLess(elapsed, 14, proc.stdout)
@@ -674,13 +712,16 @@ class StaleRecordHookTests(_TmpCase, _Shells):
                 root = self._stale_record_root(m)
                 env = m.env(VCT_CONTAINER_RUNTIME="", VCT_INSTALL_ROOT=str(root))
                 env["PATH"] = self._path_without_docker(m)
+                # The stale root has no venv, and a link to a venv's python.exe
+                # does not start: Windows took another Python, without PyYAML.
+                env["VCT_VENV"] = sys.executable
                 if shell == "bash":
                     argv = ["bash", str(HOOKS / "ensure-containers.sh")]
                 else:
                     argv = [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
                             str(HOOKS / "ensure-containers.ps1")]
-                proc = subprocess.run(argv, env=env, capture_output=True, text=True,
-                                      timeout=180, cwd=str(REPO_ROOT))
+                proc = _to_the_end(m, subprocess.run(
+                    argv, env=env, capture_output=True, text=True, timeout=180, cwd=str(REPO_ROOT)))
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 both = proc.stdout + proc.stderr
                 # NOT the pin refusal: the stack is running under podman.
@@ -752,8 +793,8 @@ def _run_verify(machine: _Machine, shell: str, **env) -> subprocess.CompletedPro
     else:
         argv = [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
                 str(HOOKS / "verify-container-ports.ps1")]
-    return subprocess.run(argv, env=machine.env(**env), capture_output=True, text=True,
-                          timeout=180, cwd=str(REPO_ROOT))
+    return _to_the_end(machine, subprocess.run(
+        argv, env=machine.env(**env), capture_output=True, text=True, timeout=180, cwd=str(REPO_ROOT)))
 
 
 #: VCO-managed rows on an unroutable port: a probe (if any) is refused locally.
@@ -890,7 +931,7 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                                    VCT_CONTAINER_RUNTIME="docker")
                 lines = self._log(project)
                 self.assertEqual(len(lines), 1, f"{lines}\n{proc.stdout}\n{proc.stderr}")
-                self.assertEqual(lines[0]["action"], "skipped")
+                self.assertEqual(lines[0]["action"], "skipped", f"{lines}\n{proc.stdout}\n{proc.stderr}")
                 self.assertTrue(lines[0].get("reason"), lines[0])
 
     def test_an_unwritable_log_changes_nothing_the_hook_does(self):
@@ -901,8 +942,16 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 (project / ".claude").write_text("a file where the log directory would go\n")
                 proc = _run_verify(m, shell, CLAUDE_PROJECT_DIR=str(project))
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(["rm", "--force", "vco_weaviate"], m.runtime_calls(), proc.stdout + proc.stderr)
-                self.assertEqual(len(m.compose_calls()), 1, proc.stdout)
+                if IS_WINDOWS:
+                    # No recovery there (a PID in the engine's VM says nothing):
+                    # the hook must ask exactly what it asks with a log it can write.
+                    other = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
+                    _run_verify(other, shell, CLAUDE_PROJECT_DIR=str(self._project(other)))
+                    self.assertTrue(m.runtime_calls(), proc.stdout + proc.stderr)
+                    self.assertEqual(m.runtime_calls(), other.runtime_calls(), proc.stdout + proc.stderr)
+                else:
+                    self.assertIn(["rm", "--force", "vco_weaviate"], m.runtime_calls(), proc.stdout + proc.stderr)
+                    self.assertEqual(len(m.compose_calls()), 1, proc.stdout)
                 self.assertTrue((project / ".claude").is_file())
 
 

@@ -486,7 +486,11 @@ def test_ps1_pid_live_rules():
 def _coarse_env(tmp_path: Path, delta_s: int) -> dict[str, str]:
     """Emulate macOS bash 3.2 + BSD date: no EPOCHREALTIME, `date +%s%N`
     prints a literal N, and `date +%s` advances `delta_s` seconds between the
-    hook's first and later readings (the coarse clock path)."""
+    hook's first and later readings (the coarse clock path).
+
+    Every other `date` call must reach the real one: hook-timing's `+%s%3N`
+    falls back to `+%s` when it does not, and that used up the FIRST reading
+    on Windows, whose real `date` is under "Program Files"."""
     bindir = tmp_path / "coarse-bin"
     bindir.mkdir()
     cnt = tmp_path / "coarse-cnt"
@@ -498,7 +502,7 @@ def _coarse_env(tmp_path: Path, delta_s: int) -> dict[str, str]:
         "  +%s%N) printf '%%N\\n' ;;\n"
         f"  +%s) n=$(cat '{cnt}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{cnt}';"
         f" if [ $n -ge 2 ]; then echo {1_000_000 + delta_s}; else echo 1000000; fi ;;\n"
-        f'  *) exec {real} "$@" ;;\n'
+        f'  *) exec "{Path(real).as_posix()}" "$@" ;;\n'
         "esac\n", encoding="utf-8")
     shim.chmod(0o755)
     benv = tmp_path / "bashenv.sh"
@@ -517,6 +521,8 @@ def test_coarse_clock_successful_run_clears_its_marker(tmp_path: Path):
     res = _grep("sh", proj, VCO_PRE_TOOL_USE_TIMEOUT_S="3",
                 **_coarse_env(tmp_path, 2))
     assert res.returncode == 0, res.stderr
+    readings = int((tmp_path / "coarse-cnt").read_text(encoding="utf-8"))
+    assert readings >= 2, "the coarse clock was never read"
     assert _markers(proj) == []
     assert _context(_grep("sh", proj)) == ""
 
@@ -530,7 +536,8 @@ def test_coarse_clock_overdue_run_keeps_its_marker(tmp_path: Path):
     res = _grep("sh", proj, VCO_PRE_TOOL_USE_TIMEOUT_S="3",
                 **_coarse_env(tmp_path, 5))
     assert res.returncode == 0, res.stderr
-    assert len(_markers(proj)) == 1
+    readings = (tmp_path / "coarse-cnt").read_text(encoding="utf-8").split()
+    assert len(_markers(proj)) == 1, (readings, res.stdout, res.stderr)
     assert "(Grep)" in _context(_grep("sh", proj))
 
 

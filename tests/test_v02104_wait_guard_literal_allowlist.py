@@ -397,7 +397,8 @@ def _run(cmd: str, cwd: Path) -> float:
 
 def _settled_exists(path: Path) -> bool:
     # a process substitution runs asynchronously: give it a moment
-    for _ in range(50):
+    # (0.5 s was not enough for the two forks of one row on a Windows runner)
+    for _ in range(1000):
         if path.exists():
             return True
         time.sleep(0.01)

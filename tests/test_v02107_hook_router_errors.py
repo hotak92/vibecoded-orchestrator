@@ -89,6 +89,9 @@ def _run_kg_leg(tmp_path: Path, monkeypatch, behaviour: dict):
     root = _project(tmp_path)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
     monkeypatch.setenv("VCO_ROUTER_KG_SCRIPT", str(RL_KG_SEARCH))
+    # The 4 s default is two refused connections on Windows (2 s each): the
+    # lookup under test has to FINISH, whatever the machine.
+    monkeypatch.setenv("VCO_INJECT_LEG_TIMEOUT_S", "120")
     install_fakes(server, search_pipeline, state={}, patch=monkeypatch.setattr,
                   cfg={"collections": list(behaviour),
                        "collection_behaviour": behaviour,
@@ -100,7 +103,7 @@ def _run_kg_leg(tmp_path: Path, monkeypatch, behaviour: dict):
     plan.kg_profile = "prompt"
     plan.kg_query = "how does the error cache rule work"
     plan.kg_limit = 3
-    kg, _cg = router._run_legs(plan, "s", "p", str(root), "", time.monotonic() + 30)
+    kg, _cg = router._run_legs(plan, "s", "p", str(root), "", time.monotonic() + 120)
     key = router._kg_cache_key(plan, "p")
     return kg, router.cache_get(str(root), key), warmed
 

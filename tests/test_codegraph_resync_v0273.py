@@ -150,7 +150,7 @@ def test_resume_command_is_shlex_quoted(monkeypatch, tmp_path):
         import shlex
 
         parts = shlex.split(cmd)
-        assert str(repo) in parts
+        assert repo.as_posix() in parts  # `/` on Windows too: every shell there takes it
         # v0.2.104 (G5): the printed command is the resync DRIVER.
         i = parts.index("--project")
         assert parts[i + 1] == "MyProj"

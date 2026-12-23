@@ -41,7 +41,8 @@ def test_windows_names_run_out_as_a_permission_error_naming_the_folder(tmp_path,
     monkeypatch.setattr(atomic, "os", type("nt", (), {"name": "nt"}))
     with pytest.raises(PermissionError) as refused:
         atomic.new_temp_in(tmp_path, prefix="a.", suffix=".tmp")
-    assert tried == [100] and str(tmp_path) in str(refused.value)
+    assert tried == [100]
+    assert refused.value.filename == str(tmp_path)
 
 
 def test_a_pending_search_is_read_as_utf8_whatever_the_locale(tmp_path):

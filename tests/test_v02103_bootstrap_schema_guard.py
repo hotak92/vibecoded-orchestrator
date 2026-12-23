@@ -87,7 +87,7 @@ def test_a_populated_stale_project_kg_is_never_dropped_and_is_deferred(machine, 
     ledger = _ledger(folder)
     assert CID in ledger and "collection bootstrap found" in ledger
     assert f"migrate-collections --name {remedy_shell.quoted('Acme')}" in ledger
-    assert f"--project-folder {str(folder)!r}" in ledger
+    assert f"--project-folder {remedy_shell.quoted(folder)}" in ledger
 
 
 def test_an_uncountable_stale_class_is_never_dropped(machine, monkeypatch):
@@ -125,7 +125,7 @@ def test_a_populated_stale_shared_kg_is_deferred_to_the_roots_ledger(machine, mo
     root_ledger = _ledger(root)
     assert CID in root_ledger and DERIVED in root_ledger
     assert f"migrate-collections --name {remedy_shell.quoted('VCO')}" in root_ledger
-    assert f"--project-folder {str(root)!r}" in root_ledger
+    assert f"--project-folder {remedy_shell.quoted(root)}" in root_ledger
     assert CID not in _ledger(folder)
 
 

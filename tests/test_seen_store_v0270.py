@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.pwsh import PWSH_BASE_FLAGS
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB_DIR = REPO_ROOT / "templates" / "hooks" / "_lib"
 SEEN_SH = LIB_DIR / "seen-store.sh"
@@ -186,8 +188,14 @@ def test_reads_ledger_suppresses_already_read_source(tmp_path: Path) -> None:
     assert "unread-src-injected" in r.stdout
 
 
-def test_pretooluse_writes_repo_relative_to_unified_reads(tmp_path: Path) -> None:
-    """SF-1 end-to-end: the pre-tool-use.sh Read branch must write a
+@pytest.mark.parametrize("impl", [
+    pytest.param("sh", marks=pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
+    pytest.param("ps1", marks=pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh absent")),
+])
+def test_pretooluse_writes_repo_relative_to_unified_reads(tmp_path: Path, impl: str) -> None:
+    """SF-1 end-to-end: the pre-tool-use Read branch must write a
     REPO-RELATIVE path into the unified reads store (seen-store kind 'reads'),
     matching the producers' repo-relative `| src=` shape. Drives the real hook
     with a Read payload whose file_path is ABSOLUTE under the project root, and
@@ -207,8 +215,11 @@ def test_pretooluse_writes_repo_relative_to_unified_reads(tmp_path: Path) -> Non
     (proot / "templates" / "hooks" / "_lib" / "emit-context.sh").write_text(
         "emit_additional_context() { :; }\n", encoding="utf-8"
     )
-    hook = proot / "templates" / "hooks" / "pre-tool-use.sh"
-    hook.write_bytes((REPO_ROOT / "templates" / "hooks" / "pre-tool-use.sh").read_bytes())
+    if impl == "ps1":
+        for lib in LIB_DIR.glob("*.ps1"):
+            (proot / "templates" / "hooks" / "_lib" / lib.name).write_bytes(lib.read_bytes())
+    hook = proot / "templates" / "hooks" / f"pre-tool-use.{impl}"
+    hook.write_bytes((REPO_ROOT / "templates" / "hooks" / hook.name).read_bytes())
 
     # A code file under the project root; the Read payload uses its ABSOLUTE path.
     code_rel = "src/widget.py"
@@ -221,14 +232,15 @@ def test_pretooluse_writes_repo_relative_to_unified_reads(tmp_path: Path) -> Non
     payload = {"tool_name": "Read", "session_id": sid, "tool_input": {"file_path": str(code_abs)}}
     import os
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(proot)}
-    subprocess.run(
-        ["bash", str(hook)], input=json.dumps(payload),
-        capture_output=True, text=True, timeout=30, env=env, cwd=str(proot),
+    argv = ["bash", str(hook)] if impl == "sh" else ["pwsh", *PWSH_BASE_FLAGS, "-File", str(hook)]
+    res = subprocess.run(
+        argv, input=json.dumps(payload),
+        capture_output=True, text=True, timeout=120, env=env, cwd=str(proot),
     )
     # SF-1: the INJECTOR reads store is seen_reads_<sid>.txt (distinct from the
     # Build-Anchor reads_<sid>.txt). It must hold the REPO-RELATIVE path.
     unified = proot / ".claude" / "state" / f"seen_reads_{sid}.txt"
-    assert unified.exists(), "injector reads store (seen_reads_<sid>.txt) was not written"
+    assert unified.exists(), ("injector reads store (seen_reads_<sid>.txt) was not written", res.stderr)
     content = unified.read_text(encoding="utf-8")
     assert code_rel in content.splitlines(), (
         f"injector reads store must hold the REPO-RELATIVE path '{code_rel}' "
