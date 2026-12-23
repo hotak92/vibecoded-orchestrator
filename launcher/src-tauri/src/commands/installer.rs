@@ -7741,17 +7741,17 @@ pub async fn resolve_autostash_pop_and_retry<R: Runtime>(
         // v0.2.113: the entry is the one the resume record names, dropped by
         // its commit id. `stash@{0}` may be another session's by now.
         use crate::commands::update_autostash as autostash;
+        // Without a recorded id none is dropped: the doctor reports what is left.
         let recorded = read_update_resume_sentinel(&install_path).and_then(|s| s.autostash);
-        let entry = autostash::resolved_pop_entry(&install_path, recorded).await;
-        match entry {
+        match recorded {
             Some(sha) if should_drop_autostash(checked_out.len(), true) => {
                 if autostash::drop_autostash(&install_path, &sha).await {
                     dropped_stash_sha = Some(sha);
                 }
             }
             _ => tracing::warn!(
-                "[vct] resolve_autostash_pop_and_retry: resolved {} file(s) but no autostash \
-                 entry of this update is in the stash — nothing to drop.",
+                "[vct] resolve_autostash_pop_and_retry: resolved {} file(s) but the resume \
+                 record names no stash entry — dropping none.",
                 checked_out.len()
             ),
         }

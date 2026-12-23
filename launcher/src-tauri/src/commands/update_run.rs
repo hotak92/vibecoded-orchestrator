@@ -3721,17 +3721,18 @@ pub(crate) mod tests {
             assert!(local.join("LOCAL.md").is_file() && local.join("UP.md").is_file());
         }
 
-        /// v0.2.113: the merge was concluded in a terminal while something held
-        /// the index, so git kept the user's set-aside changes in the stash.
-        /// The resume puts them back before install.py runs; when it cannot,
-        /// the update's final message says so.
+        /// v0.2.113: the merge was concluded in a terminal and the user's
+        /// set-aside changes are not all in the files. The user may have wanted
+        /// that (resolved in favour of the update, entry dropped or not yet), so
+        /// the resume finishes the update, touches neither files nor stash, and
+        /// its final message says what is kept and how to get it (review E1).
         #[tokio::test]
-        async fn resume_puts_back_what_the_concluded_merge_left_in_the_stash() {
+        async fn resume_never_undoes_what_the_user_decided_in_a_terminal() {
             if git_missing() {
                 return;
             }
-            for blocked in [false, true] {
-                let (_tmp, local) = diverged();
+            for dropped in [false, true] {
+                let (tmp, local) = diverged();
                 let before = head(&local);
                 std::fs::write(local.join("README.md"), "# base\nmy edit\nLine B\n").unwrap();
                 let kept = out(&local, &["stash", "create", "autostash"]);
@@ -3743,10 +3744,15 @@ pub(crate) mod tests {
                     &before,
                     Some(kept.clone()),
                 );
+                push_upstream_change(
+                    &tmp.path().join("seed"),
+                    &local,
+                    "README.md",
+                    "# base\nupstream\nLine B\n",
+                );
                 run_git(&local, &["merge", "-q", "--no-edit", "vco_upstream/main"]);
-                run_git(&local, &["stash", "store", "-m", "autostash", &kept]);
-                if blocked {
-                    std::fs::write(local.join("README.md"), "# base\nsomeone\nLine B\n").unwrap();
+                if !dropped {
+                    run_git(&local, &["stash", "store", "-m", "autostash", &kept]);
                 }
                 let mut ops = FakeOps::happy();
                 ops.real_repo = Some(local.clone());
@@ -3754,15 +3760,14 @@ pub(crate) mod tests {
                 let done = r.unwrap_or_else(|e| panic!("{}", e.message()));
                 assert!(ops.called("run_install_py"));
                 let stash = out(&local, &["stash", "list", "--format=%H"]);
-                let text = std::fs::read_to_string(local.join("README.md")).unwrap();
-                if blocked {
-                    assert_eq!(stash, kept, "never dropped");
-                    assert!(text.contains("someone"), "the newer edit is untouched");
-                    assert!(done.message.contains("README.md"), "{}", done.message);
-                    assert!(done.message.contains("git stash"), "{}", done.message);
-                } else {
-                    assert_eq!(stash, "");
-                    assert!(text.contains("my edit"));
+                assert_eq!(stash, if dropped { "" } else { kept.as_str() });
+                assert_eq!(
+                    out(&local, &["status", "--porcelain", "--", "README.md"]),
+                    "",
+                    "the user's resolution stands"
+                );
+                for part in ["README.md", " restore ", &kept] {
+                    assert!(done.message.contains(part), "{part}: {}", done.message);
                 }
             }
         }

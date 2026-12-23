@@ -363,7 +363,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebase, continue, the one-click conflict buttons, abort) now checks the stash itself, applies exactly that entry with
   a few retries and then file by file, and removes it only when everything is back. If a file cannot be restored, the
   final message and an `update_local_changes_in_stash` entry name it, with the command that restores it. Entries left by
-  earlier updates are reported at launcher start and by `vco doctor`, never applied automatically.
+  earlier updates are reported at launcher start and by `vco doctor`, never applied automatically. When you finished the
+  merge yourself in a terminal, Continue update only reports: it never reopens a conflict you resolved, or brings back
+  an entry you dropped. An entry VCO cannot prove to be the update's own is reported, not touched.
   Changes git could not even store in the stash are found too: the update stores them, or keeps their commit under a ref
   of its own and names it.
   With a recent git (seen with 2.56), an abort refused because another git command was running made git forget the
