@@ -52,12 +52,20 @@ $WeaviateUrl = if ($env:WEAVIATE_URL) { $env:WEAVIATE_URL } elseif ($env:WEAVIAT
 $SharedKg    = if ($env:SHARED_KG_COLLECTION) { $env:SHARED_KG_COLLECTION } else { "VibeCodedOrchestrator_KnowledgeGraph" }
 $Consent     = ($env:VCO_SHARED_KG_MIGRATE_CONSENT -eq "1")
 
+# Weaviate on this machine is never asked through a proxy (an empty WebProxy
+# means "direct", in PowerShell 5.1 too); one the user runs elsewhere keeps the
+# system's (vco_lib/service_probe_http.py has the rule).
+$Web = @{}
+if (([Uri]$WeaviateUrl).IsLoopback) {
+    $Web.WebSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }
+}
+
 # Orchestrator clone root = parent of the scripts/ dir this file lives in.
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $CloneRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
 
 try {
-    $null = Invoke-RestMethod -Uri "$WeaviateUrl/v1/.well-known/ready" -TimeoutSec 5
+    $null = Invoke-RestMethod @Web -Uri "$WeaviateUrl/v1/.well-known/ready" -TimeoutSec 5
 } catch {
     Write-Host "[migrate-shared-kg] Weaviate not reachable at $WeaviateUrl; skipping."
     exit 0
@@ -66,7 +74,7 @@ try {
 # Probe current schema.
 $current = $null
 try {
-    $schema  = Invoke-RestMethod -Uri "$WeaviateUrl/v1/schema/$SharedKg" -TimeoutSec 10
+    $schema  = Invoke-RestMethod @Web -Uri "$WeaviateUrl/v1/schema/$SharedKg" -TimeoutSec 10
     if ($schema -and $schema.invertedIndexConfig -and $schema.invertedIndexConfig.indexNullState) {
         $current = $true
     } else {
@@ -128,14 +136,14 @@ $unrecoverable = New-Object System.Collections.Generic.List[string]
 
 try {
     $aggBody = @{ query = "{ Aggregate { $SharedKg { meta { count } } } }" } | ConvertTo-Json
-    $aggResp = Invoke-RestMethod -Uri "$WeaviateUrl/v1/graphql" -Method Post `
+    $aggResp = Invoke-RestMethod @Web -Uri "$WeaviateUrl/v1/graphql" -Method Post `
         -ContentType "application/json" -Body $aggBody -TimeoutSec 30
     $totalCount = $aggResp.data.Aggregate.$SharedKg[0].meta.count
     if ($null -eq $totalCount) { $probeOk = $false }
     elseif ([int]$totalCount -gt $ProbeLimit) { $probeOk = $false }
     elseif ([int]$totalCount -gt 0) {
         $getBody = @{ query = "{ Get { $SharedKg(limit: $ProbeLimit) { file_path } } }" } | ConvertTo-Json
-        $getResp = Invoke-RestMethod -Uri "$WeaviateUrl/v1/graphql" -Method Post `
+        $getResp = Invoke-RestMethod @Web -Uri "$WeaviateUrl/v1/graphql" -Method Post `
             -ContentType "application/json" -Body $getBody -TimeoutSec 60
         $paths = @($getResp.data.Get.$SharedKg | ForEach-Object { $_.file_path } |
                    Where-Object { $_ } | Sort-Object -Unique)
@@ -186,7 +194,7 @@ if ((-not $probeOk) -or ($unrecoverable.Count -gt 0)) {
 Write-Host "[migrate-shared-kg] Dropping + recreating $SharedKg ..."
 
 try {
-    Invoke-RestMethod -Uri "$WeaviateUrl/v1/schema/$SharedKg" `
+    Invoke-RestMethod @Web -Uri "$WeaviateUrl/v1/schema/$SharedKg" `
                       -Method Delete `
                       -TimeoutSec 30 | Out-Null
     Write-Host "[migrate-shared-kg] Drop OK."
@@ -232,7 +240,7 @@ try {
 }
 
 try {
-    $post = Invoke-RestMethod -Uri "$WeaviateUrl/v1/schema/$SharedKg" -TimeoutSec 10
+    $post = Invoke-RestMethod @Web -Uri "$WeaviateUrl/v1/schema/$SharedKg" -TimeoutSec 10
     $verify = if ($post.invertedIndexConfig -and $post.invertedIndexConfig.indexNullState) { "true" } else { "false" }
     Write-Host "[migrate-shared-kg] Done. Post-migration indexNullState=$verify."
 } catch {

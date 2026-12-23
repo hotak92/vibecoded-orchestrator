@@ -1,6 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""The ONE way VCO opens an HTTP probe of a service endpoint (v0.2.97).
+"""The ONE way VCO reaches a service endpoint over HTTP (probes: v0.2.97).
+
+**A request to THIS machine never goes through a proxy** (v0.2.113, every call,
+not only probes). VCO's services are addressed as ``127.0.0.1``, which the
+Windows proxy exception ``<local>`` (names without a dot) and a
+``NO_PROXY=localhost`` do not cover, so a healthy service looked dead. Every call
+that can reach a local service uses one of these; any other host keeps the
+user's proxy:
+
+* urllib: :func:`open_url`; requests: :func:`service_session`, or
+  ``proxies=proxies_for(url)`` on a single call; httpx: ``trust_env=not
+  is_loopback_url(url)``. aiohttp reads no proxy unless told to.
+* the weaviate client: its HTTP half reads no proxy; its gRPC half does, see
+  ``vco_lib.weaviate_helpers.direct_grpc_config``.
+* a child process that talks to a local service: :func:`add_loopback_to_no_proxy`.
+
+``tests/test_v02113_loopback_proxy.py`` lists every remaining direct call with its
+reason. Shell: ``curl --noproxy``, and in PowerShell a web session with an empty
+``WebProxy``. Rust: ``vct_launcher_core::services::loopback_http``.
+
+Probes
+------
 
 A probe asks one question — "does *this* endpoint answer as Weaviate /
 Ollama / code-embed?" — so it must never be answered by some OTHER endpoint.
@@ -42,11 +63,13 @@ from __future__ import annotations
 import ipaddress
 import urllib.parse
 import urllib.request
-from typing import Any, Optional
+from functools import lru_cache
+from typing import Any, Mapping, MutableMapping, Optional, Union
 
 __all__ = [
-    "is_loopback_host", "is_loopback_url", "key_origin_required", "open_no_redirect", "open_probe",
-    "probe_headers", "probe_key_required", "probe_reachable",
+    "add_loopback_to_no_proxy", "is_loopback_host", "is_loopback_url", "key_origin_required",
+    "open_no_redirect", "open_probe", "open_url", "probe_headers", "probe_key_required",
+    "probe_reachable", "proxies_for", "proxy_variable_in_force", "service_session",
 ]
 
 
@@ -100,6 +123,74 @@ _OPENER = urllib.request.build_opener(_RefuseRedirects())
 #: For a loopback URL: no proxy (an empty ProxyHandler replaces the
 #: environment's), no redirects.
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects())
+
+
+#: As ``urlopen`` (redirects followed), without a proxy.
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def open_url(request: "Union[str, urllib.request.Request]", timeout: float) -> Any:
+    """``urllib.request.urlopen(request, timeout=…)``, never through a proxy when
+    the host is this machine. With no proxy configured at all the two are the
+    same, and ``urlopen`` is what is called."""
+    url = request if isinstance(request, str) else request.full_url
+    if is_loopback_url(url) and urllib.request.getproxies():
+        return _DIRECT_OPENER.open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310 - callers choose the scheme
+
+
+def proxies_for(url: str) -> "Optional[dict[str, str]]":
+    """``proxies=`` for one requests call: "no proxy" for this machine, else
+    ``None`` (requests decides as usual)."""
+    return {"http": "", "https": "", "all": ""} if is_loopback_url(url) else None
+
+
+@lru_cache(maxsize=1)
+def _service_session_class() -> Any:
+    import requests  # noqa: PLC0415 - this module stays standard library only
+
+    class ServiceSession(requests.Session):
+        """Decides per URL: one session may reach a local service and a
+        provider on the internet."""
+
+        def merge_environment_settings(self, url: Any, proxies: Any, *args: Any,
+                                       **kwargs: Any) -> Any:
+            direct = None if proxies else proxies_for(str(url))
+            return super().merge_environment_settings(url, direct or proxies, *args, **kwargs)
+
+    return ServiceSession
+
+
+def service_session() -> Any:
+    """A ``requests.Session`` that never uses a proxy for this machine."""
+    return _service_session_class()()
+
+
+def proxy_variable_in_force(environ: Mapping[str, str]) -> bool:
+    """Does *environ* set a proxy (any ``*_PROXY`` but ``NO_PROXY``)?"""
+    return any(value and name.lower().endswith("_proxy") and name.lower() != "no_proxy"
+               for name, value in environ.items())
+
+
+def add_loopback_to_no_proxy(environ: MutableMapping[str, str]) -> None:
+    """For the environment of a child that talks to a local service: add this
+    machine's names to ``no_proxy`` / ``NO_PROXY``. The user's entries stay, in
+    their order; both spellings are written, since a client that finds the
+    lower-case one ignores the other.
+
+    Does nothing when no proxy variable is in force, on purpose: any ``*_PROXY``
+    variable makes urllib and requests ignore the Windows proxy setting
+    altogether, and the child's internet calls would stop using it."""
+    if not proxy_variable_in_force(environ):
+        return
+    lower, upper = environ.get("no_proxy"), environ.get("NO_PROXY")
+    for name, value in (("no_proxy", lower if lower is not None else upper),
+                        ("NO_PROXY", upper if upper is not None else lower)):
+        entries = [e.strip() for e in (value or "").split(",") if e.strip()]
+        if "*" not in entries:
+            have = {e.lower() for e in entries}
+            entries += [n for n in ("localhost", "127.0.0.1", "::1") if n not in have]
+        environ[name] = ",".join(entries)
 
 
 def _managed_local_models_row() -> Optional[Any]:

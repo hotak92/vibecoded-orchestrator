@@ -42,10 +42,10 @@ import platform
 import re
 import shutil
 import sys
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from vco_lib.service_probe_http import open_url
 
 #: Matches a backticked upstream sidecar path inside an entry's prose, e.g.
 #: ``docs/X.md.from-upstream-5a9ae53``. The emitter
@@ -1332,7 +1332,7 @@ def hub_answers_health() -> Optional[bool]:
         return None
     url = f"http://127.0.0.1:{port}/api/v1/health"
     try:
-        with urllib.request.urlopen(
+        with open_url(
             url, timeout=_HUB_HEALTH_TIMEOUT_SECONDS
         ) as resp:
             return resp.status < 400

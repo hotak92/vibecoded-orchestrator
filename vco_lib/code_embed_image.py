@@ -51,10 +51,10 @@ import importlib.util
 import json
 import os
 import sys
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
+from vco_lib.service_probe_http import open_url
 
 #: Repo-relative location of the compose build context for ``code_embed``.
 #: Matches ``docker-compose.yml``'s default
@@ -243,7 +243,7 @@ def probe_health(url: Optional[str] = None, timeout: float = 3.0) -> Optional[di
     """
     health = f"{service_base_url(url)}/health"
     try:
-        with urllib.request.urlopen(health, timeout=timeout) as resp:
+        with open_url(health, timeout=timeout) as resp:
             if resp.status >= 400:
                 return None
             payload = json.loads(resp.read().decode("utf-8"))

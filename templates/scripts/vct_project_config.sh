@@ -516,7 +516,7 @@ _hub_curl() {
     # echoes "<status>\t<body>"; returns 1 when curl itself fails.
     local url="$1" token="$2"
     local body status
-    if ! body=$(curl --silent --show-error --max-time 5 \
+    if ! body=$(curl --silent --show-error --noproxy '*' --max-time 5 \
                      --header @- \
                      --output - --write-out '\n%{http_code}' "$url" \
                      <<<"Authorization: Bearer ${token}" 2>&1); then

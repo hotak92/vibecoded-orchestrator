@@ -90,6 +90,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 
 # MIRROR (category C) — must match vco_lib/weaviate_helpers.py::
@@ -139,7 +140,13 @@ def _aggregate(class_name):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        # This machine is never asked through a proxy (stdlib mirror of
+        # vco_lib/service_probe_http.py).
+        host = urllib.parse.urlsplit(WEAVIATE_URL).hostname or ""
+        direct = re.fullmatch(r"localhost|127(\.\d+){3}|::1", host) is not None
+        handlers = [urllib.request.ProxyHandler({})] if direct else []
+        opener = urllib.request.build_opener(*handlers)
+        with opener.open(req, timeout=TIMEOUT) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return (ERROR, None)  # transport / parse failure -> could not check

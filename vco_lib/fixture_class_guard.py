@@ -22,7 +22,7 @@ The mechanism was two ordinary leaks meeting:
      pytest session.
   2. Nothing pinned ``WEAVIATE_URL``. ``scripts/pre-ship-check.sh``'s full-suite
      leg and CI's ``pytest tests/ -q`` both run with the ambient environment,
-     and every shipped resolver defaults to ``http://localhost:8081`` — which,
+     and every shipped resolver defaults to ``http://127.0.0.1:8081`` — which,
      on the maintainer's box, is the live instance holding every project's data.
      (``tests/test_deferral_report.py`` even sets that URL explicitly and
      restores with ``os.environ.update(env_backup)``, which cannot REMOVE a key

@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
+from vco_lib.service_probe_http import open_no_redirect
 
 #: The condition id (registered in ``vco_lib/deferral_conditions.toml``).
 CID_ENV_PIN_STALE = "rl_server_env_pin_stale"
@@ -147,8 +148,8 @@ def fetch_health(url: str, *, timeout: float = HEALTH_TIMEOUT_S) -> Optional[dic
     """``GET <url>/health`` → the JSON object, or ``None`` when nothing usable
     answers. No proxy (the pins are local services); never raises."""
     try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"{url.rstrip('/')}/health", timeout=timeout) as resp:
+        request = urllib.request.Request(f"{url.rstrip('/')}/health")
+        with open_no_redirect(request, timeout) as resp:
             data = json.loads(resp.read(65536).decode("utf-8", "replace"))
     except Exception:  # noqa: BLE001 — any failure is "does not answer"
         return None

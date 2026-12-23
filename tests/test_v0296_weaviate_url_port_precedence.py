@@ -237,8 +237,8 @@ class TestOneHome(unittest.TestCase):
     # ── the inline call-sites, probed through the wire ───────────────────
 
     @staticmethod
-    def _capture_url(module, attr_path: str = "urllib.request.urlopen"):
-        """Patch *module*'s urlopen to record the URL and then soft-fail.
+    def _capture_url(module, attr_path: str = "open_url"):
+        """Patch *module*'s opener to record the URL and then soft-fail.
 
         Every probed site wraps its request in ``except Exception: return``,
         so raising is the cheapest way to stop after the URL is built.
@@ -269,7 +269,7 @@ class TestOneHome(unittest.TestCase):
 
     def test_install_weaviate_detect_legacy_shared_kg_class(self):
         from vco_lib import install_weaviate
-        seen, patcher = self._capture_url("urllib.request", "urlopen")
+        seen, patcher = self._capture_url("vco_lib.install_weaviate")
         with _PortEnv(), patcher:
             install_weaviate.detect_legacy_shared_kg_class(mock.MagicMock())
         self.assertTrue(seen, "the site never issued a request")

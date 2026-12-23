@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Mapping, Optional
 
+from vco_lib.service_probe_http import open_no_redirect
+
 REASON_NO_TOKEN = "no_token"
 REASON_UNREACHABLE = "unreachable"
 REASON_UNAUTHORISED = "unauthorised"
@@ -88,9 +90,8 @@ def get_json(
         url += "?" + urllib.parse.urlencode(dict(query))
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     # A loopback call must not be routed through a user's HTTP proxy.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=timeout_s) as resp:  # noqa: S310 — loopback only
+        with open_no_redirect(request, timeout_s) as resp:
             payload: Any = json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         if exc.code == 401:

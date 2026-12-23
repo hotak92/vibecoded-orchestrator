@@ -588,11 +588,10 @@ def _container_model_name(url: str) -> "str | None":
     """The model the code_embed container reports on ``/health`` (None when
     it does not answer). Soft-fails to None."""
     try:
-        import requests
-
         from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter
+        from vco_lib.service_probe_http import service_session
 
-        with requests.Session() as session:
+        with service_session() as session:
             return CodeEmbedAdapter(url, session, timeout=5.0).model_name
     except Exception:  # noqa: BLE001
         return None

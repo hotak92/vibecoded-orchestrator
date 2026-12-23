@@ -44,6 +44,7 @@ import os
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Generic, Optional, TypeVar
+from vco_lib.service_probe_http import open_url
 
 # Default Weaviate HTTP port. Single source of truth for the "no explicit
 # WEAVIATE_URL" fallback across every Python caller (project_init,
@@ -489,7 +490,7 @@ def http_request(
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url(req, timeout=timeout) as resp:
             return (resp.status, resp.read())
     except urllib.error.HTTPError as e:
         # Drain the error body so the caller can inspect Weaviate's reason.
@@ -635,6 +636,23 @@ def disable_weaviate_client_pypi_check() -> bool:
         return False
 
 
+def direct_grpc_config(host: str) -> Any:
+    """``additional_config=`` for a weaviate client: gRPC to this machine never
+    goes through a proxy (gRPC reads ``http_proxy`` by itself; the client's HTTP
+    half does not). ``None``, the client's default, when *host* is another
+    machine or no proxy variable is set."""
+    from vco_lib.service_probe_http import (  # noqa: PLC0415
+        is_loopback_host, proxy_variable_in_force,
+    )
+
+    if not is_loopback_host(host) or not proxy_variable_in_force(os.environ):
+        return None
+    from weaviate.classes.init import AdditionalConfig, GrpcConfig  # noqa: PLC0415
+
+    return AdditionalConfig(
+        grpc_config=GrpcConfig(channel_options=[("grpc.enable_http_proxy", 0)]))
+
+
 def connect_v4(
     weaviate_url: Optional[str] = None,
     *,
@@ -692,6 +710,7 @@ def connect_v4(
         grpc_port=grpc_port,
         grpc_secure=grpc_secure,
         skip_init_checks=skip_init_checks,
+        additional_config=direct_grpc_config(host),
     )
 
 
@@ -914,7 +933,7 @@ def post_graphql_safe(
             data=json.dumps(gql).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url(req, timeout=timeout) as resp:
             body = json.loads(resp.read())
     except Exception as exc:
         if on_error:

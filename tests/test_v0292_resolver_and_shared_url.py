@@ -188,7 +188,7 @@ def test_shared_resolver_is_the_reference(moved_port):
 def test_codegraph_resync_health_probe_uses_the_shared_resolver(moved_port, monkeypatch):
     """Driven: the URL the health probe actually opens.
 
-    Intercepting ``urlopen`` in the module under test means a re-inlined copy
+    Intercepting ``open_url`` in the module under test means a re-inlined copy
     (which would still say 11440 when only CODE_EMBED_PORT moved) fails here.
     """
     from vco_lib import codegraph_resync
@@ -208,7 +208,7 @@ def test_codegraph_resync_health_probe_uses_the_shared_resolver(moved_port, monk
         seen.append(url)
         return _Resp()
 
-    monkeypatch.setattr(codegraph_resync.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(codegraph_resync, "open_url", _fake_urlopen)
     assert codegraph_resync.code_embed_service_healthy() is True
     assert seen == [f"{moved_port}/health"], seen
 
@@ -271,7 +271,7 @@ def test_an_explicit_url_still_wins_at_every_site(monkeypatch):
             return False
 
     monkeypatch.setattr(
-        codegraph_resync.urllib.request, "urlopen",
+        codegraph_resync, "open_url",
         lambda url, timeout=None: (seen.append(url), _Resp())[1],
     )
     codegraph_resync.code_embed_service_healthy("http://explicit:2")

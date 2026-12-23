@@ -50,7 +50,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,6 +60,7 @@ from typing import Any, Callable, Iterable, Optional
 # orchestrator-self path; the helpers live in ``vco_lib.symlink_handler``
 # so both paths share the SSOT.
 from vco_lib import remedy_shell
+from vco_lib.service_probe_http import open_url
 from vco_lib.symlink_handler import compute_vco_new_path, is_symlink_blocking
 # v0.2.85 PLAN-v0285 D6/D11: the shared separator-normalization helper, imported
 # at module level so `_bundle_op_kind` (a module-level function) can use it. The
@@ -557,7 +557,7 @@ def detect_kg_schema_drift(weaviate_url: str, kg_collection: str) -> tuple[bool,
             f"{weaviate_url.rstrip('/')}/v1/schema/{kg_collection}",
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with open_url(req, timeout=5) as resp:
             if resp.status != 200:
                 return (False, [])
             schema = json.loads(resp.read().decode("utf-8"))
@@ -12713,7 +12713,7 @@ def _bundle_update_pointer_heal() -> None:
     # Weaviate schema (existence-only; the sole Weaviate call in the heal).
     weaviate_url = _weaviate_url_default()
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())

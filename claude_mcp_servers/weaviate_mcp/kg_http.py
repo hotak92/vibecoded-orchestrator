@@ -45,6 +45,7 @@ from typing import Any, Iterable, Optional
 # on a refused/unreachable connection and clears on a ready probe; its one
 # home is vco_lib.endpoint_down (the hook router checks it there).
 from vco_lib.endpoint_down import clear_endpoint_down, mark_endpoint_down
+from vco_lib.service_probe_http import open_url
 
 
 class WeaviateUnreachable(Exception):
@@ -489,7 +490,7 @@ class HttpWeaviateClient:
         self._query_timeout = query_timeout
         self.collections = _Collections(self)
         try:
-            with urllib.request.urlopen(f"{self.base_url}/v1/.well-known/ready",
+            with open_url(f"{self.base_url}/v1/.well-known/ready",
                                         timeout=init_timeout) as resp:
                 status = resp.status
         except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -514,7 +515,7 @@ class HttpWeaviateClient:
             method="POST" if data is not None else "GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._query_timeout) as resp:
+            with open_url(req, timeout=self._query_timeout) as resp:
                 return json.loads(resp.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as exc:
             raise WeaviateHttpQueryError(f"HTTP {exc.code} on {path}", status=exc.code) from exc

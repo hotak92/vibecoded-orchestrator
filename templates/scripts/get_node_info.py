@@ -221,9 +221,12 @@ def get_weaviate_client():
     http_host = WEAVIATE_URL.replace("http://", "").replace("https://", "").split(":")[0]
     http_port = int(WEAVIATE_URL.split(":")[-1]) if ":" in WEAVIATE_URL else 8081
     grpc_host = http_host
+    additional_config = None
     try:
         from vco_lib.loopback_address import connect_host
+        from vco_lib.weaviate_helpers import direct_grpc_config
         grpc_host = connect_host(http_host, http_port)
+        additional_config = direct_grpc_config(http_host)
     except ImportError:
         pass
 
@@ -233,7 +236,8 @@ def get_weaviate_client():
         http_secure=False,
         grpc_host=grpc_host,
         grpc_port=GRPC_PORT,
-        grpc_secure=False
+        grpc_secure=False,
+        additional_config=additional_config,
     )
 
 def _collections_to_search() -> list[str]:

@@ -1032,7 +1032,12 @@ class RLClient:
             return self._client
         if httpx is None:  # pragma: no cover
             raise RLClientError("httpx not installed; cannot make RL server requests")
-        self._client = httpx.AsyncClient(timeout=self._timeout)
+        from vco_lib.service_probe_http import is_loopback_url  # noqa: PLC0415
+
+        # ``trust_env`` is what reads a proxy; never for a server on this machine
+        # (``negotiate`` may move this client to the fallback URL).
+        local = any(is_loopback_url(url or "") for url in (self.base_url, self._fallback_base_url))
+        self._client = httpx.AsyncClient(timeout=self._timeout, trust_env=not local)
         return self._client
 
     async def _post_json(

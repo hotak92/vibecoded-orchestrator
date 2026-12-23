@@ -41,9 +41,9 @@ Shared KG access (symmetric since v0.2.46, asymmetric-by-default):
   gate (SHARED_KG_READ_DISABLED is canonical from v0.2.46 onward).
 
 Connection:
-- HTTP: localhost:8081 (configurable via WEAVIATE_URL)
-- gRPC: localhost:50052 (configurable via GRPC_PORT)
-- Local model server: localhost:11435 (configurable via LOCAL_MODELS_URL)
+- HTTP: 127.0.0.1:8081 (configurable via WEAVIATE_URL)
+- gRPC: 127.0.0.1:50052 (configurable via GRPC_PORT)
+- Local model server: 127.0.0.1:11435 (configurable via LOCAL_MODELS_URL)
 """
 
 import os
@@ -258,6 +258,7 @@ except ImportError as _exc:
 # discipline" note further below), so a failed import here already fails
 # loudly (ImportError) with no fallback, matching that same discipline.
 from vco_lib.log_setup import configure_logging  # noqa: E402 — after package-identity bootstrap
+from vco_lib.service_probe_http import open_url  # noqa: E402
 from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read
 from vco_lib.codegraph_guards import strip_occurrence  # noqa: E402 — the twin-suffix rule
 from vco_lib.codegraph_cursor import iter_class as _iter_class  # noqa: E402 — the ONE class listing (CG-2)
@@ -1027,7 +1028,7 @@ def _fetch_writable_collections_for_project(project_id: str) -> list[str]:
         def _fetch(bearer: str) -> tuple[int, object]:
             req = urllib.request.Request(url, method="GET")
             req.add_header("Authorization", f"Bearer {bearer}")
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            with open_url(req, timeout=2.0) as resp:
                 if resp.status != 200:
                     return resp.status, None
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -2869,7 +2870,10 @@ def get_weaviate_client():
         # the shared disable itself: without it every MCP server's first
         # connect sent ``GET https://pypi.org/pypi/weaviate-client/json``.
         from vco_lib.loopback_address import connect_host
-        from vco_lib.weaviate_helpers import disable_weaviate_client_pypi_check
+        from vco_lib.weaviate_helpers import (
+            direct_grpc_config,
+            disable_weaviate_client_pypi_check,
+        )
 
         disable_weaviate_client_pypi_check()
         try:
@@ -2879,7 +2883,8 @@ def get_weaviate_client():
                 http_secure=False,
                 grpc_host=connect_host(http_host, http_port),
                 grpc_port=GRPC_PORT,
-                grpc_secure=False
+                grpc_secure=False,
+                additional_config=direct_grpc_config(http_host),
             )
         except Exception as exc:
             # Loud-fail v2 (2026-05-08 silent-zero antipattern fix). Don't

@@ -113,6 +113,7 @@ from vco_lib.local_model_server.endpoint import DEFAULT_URL as _LOCAL_MODELS_DEF
 from vco_lib.local_model_server.endpoint import base_url as local_models_base_url
 from vco_lib.local_model_server.llamacpp import HEALTH_PATH as _LOCAL_MODEL_HEALTH_PATH
 from vco_lib.paths import claude_metrics_dir
+from vco_lib.service_probe_http import service_session
 from vco_lib.retry_after import (
     CODE_EMBED_CLIENT_TIMEOUT_SECS,
     DEFAULT_503_FALLBACK_BACKOFFS,
@@ -2194,7 +2195,7 @@ class EmbeddingService:
         )
 
         self._owns_session = session is None
-        self.session = session or requests.Session()
+        self.session = session or service_session()
 
         # Build adapters. Tests can inject mocks; default is the real ones.
         # The per-embed-request timeout is passed to each real adapter so a
@@ -4198,7 +4199,7 @@ class EmbeddingService:
             openai_api_key = resolve_openai_api_key()
 
         owns_session = session is None
-        sess = session or requests.Session()
+        sess = session or service_session()
         try:
             choices = cls._discover_text_choices(sess, ollama_url, openai_api_key)
         finally:
@@ -4232,7 +4233,7 @@ class EmbeddingService:
             openai_api_key = resolve_openai_api_key()
 
         owns_session = session is None
-        sess = session or requests.Session()
+        sess = session or service_session()
         try:
             choices = cls._discover_code_choices(
                 sess, ollama_url, code_embed_url, openai_api_key

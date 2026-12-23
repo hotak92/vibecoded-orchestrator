@@ -81,6 +81,7 @@ import urllib.request
 from pathlib import Path
 
 from vco_lib.atomic import rotate_tail_lines
+from vco_lib.service_probe_http import open_url
 from typing import NamedTuple, Optional
 
 logger = logging.getLogger("vco.access_resolver")
@@ -320,7 +321,7 @@ def _request_access(url: str, token: str) -> _Attempt:
     req = urllib.request.Request(url, method="GET")
     req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with open_url(req, timeout=5.0) as resp:
             return _Attempt(_OK, response=(resp.status, resp.read()))
     except urllib.error.HTTPError as e:
         # 4xx + 5xx land here (HTTPError subclasses URLError — this arm

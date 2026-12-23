@@ -319,7 +319,7 @@ class _SidecarFakeWeaviate:
         self.closed = False
 
     # -- module surface --------------------------------------------------
-    def connect_to_local(self, host=None, port=None, grpc_port=None):  # noqa: ARG002
+    def connect_to_local(self, host=None, port=None, grpc_port=None, additional_config=None):  # noqa: ARG002
         return self
 
     # -- client surface --------------------------------------------------
