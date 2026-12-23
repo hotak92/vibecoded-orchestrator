@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The search reranker now learns from all of a project's citations.** With reranking on, it learned only from the few
+  answers the MCP server itself waited for; the end-of-turn job that scores nearly all of them (99.8 % on the project we
+  measured) never told it. So the 300 searches it needs before its first check were out of reach. That job now sends each
+  citation it scores to the project's own model, once, and only for searches whose results the agent was shown. Searches
+  in code and very short answers are left out. With reranking off, or online training switched off, the reranker is not
+  contacted; when it does not answer, the job asks once and goes on. The check a model must pass before it may reorder
+  your results is the same.
 - **Windows: every call to VCO's own services was two seconds slower than it had to be.** VCO's addresses said
   `localhost`. Windows tries that name at `::1` first and takes two seconds to say that nothing listens there; the
   services listen on `127.0.0.1`. Searches, embeddings, the hooks' context lookups (some have only seven seconds) and

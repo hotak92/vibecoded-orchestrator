@@ -114,7 +114,7 @@ def _drive_monitor(monkeypatch, tmp_path, *, scoring_on: bool):
 
     task_id = "optin-task"
     query = "opt-in probe query"
-    ctx = {"nodes": [{"title": "n", "n_emb": [0.1] * 4}], "query_emb": [0.1] * 4}
+    ctx = {"nodes": [{"title": "n", "n_emb": [0.1] * 4, "shown_rank": 0}], "query_emb": [0.1] * 4}
     citation_pending.stage_pending(session_id="s1", task_id=task_id, seq=1, query=query,
                                    ctx=ctx, source="mcp", project_root=tmp_path)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
@@ -141,8 +141,11 @@ def _drive_monitor(monkeypatch, tmp_path, *, scoring_on: bool):
         return {"cosine_sims": {"n": 0.5}, "literal_cited": {"n": False}}
 
     monkeypatch.setattr(srv, "_rl_compute_and_write_citations", _compute)
-    client = SimpleNamespace(enabled=True, rl_update_v3=AsyncMock(
-        return_value=SimpleNamespace(ok=True, error=None, skipped=None)))
+    client = SimpleNamespace(
+        enabled=True, project_id="p1",
+        negotiate=AsyncMock(return_value=SimpleNamespace(status="compatible")),
+        rl_update_v3=AsyncMock(
+            return_value=SimpleNamespace(ok=True, error=None, skipped=None)))
     monkeypatch.setattr(srv, "_get_rl_client", lambda: client)
     monkeypatch.setattr(search_pipeline, "_resolve_rl_enabled", lambda: scoring_on)
     try:
