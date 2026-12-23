@@ -1,20 +1,18 @@
 <script lang="ts">
   // Hub page in the "Hub: three columns" style of the approved mockup
   // (2026-12-04): headline numbers, then Apps / Messages / Data catalog side
-  // by side at the same height. Empty columns say what to do.
+  // by side at the same height. Empty columns say what to do. The hub is one
+  // per computer: its commands take no project, so the page asks for none.
   import { onMount } from 'svelte';
   import { safeInvoke, invoke, isTauriRuntime } from '$lib/tauri';
-  import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
-  import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import StatRow from '$lib/layout/StatRow.svelte';
   import BoardColumns from '$lib/layout/BoardColumns.svelte';
   import BoardColumn from '$lib/layout/BoardColumn.svelte';
   import { hubStats } from '$lib/dashboard-stats';
 
-  const project = $derived($selectedProject);
   let info = $state<{ port: number; reachable: boolean } | null>(null);
   let apps = $state<any[]>([]);
   let catalog = $state<any[]>([]);
@@ -70,7 +68,7 @@
   <header class="dash-head">
     <div>
       <h1>Hub <span class="soon" title="The pieces below are early plumbing; the full hub experience lands in a future release.">Coming soon</span></h1>
-      <p class="sub">The coordinator your VibeCoded Tools apps talk through: register apps, send cross-app messages, share data catalogs.</p>
+      <p class="sub">The coordinator your VibeCoded Tools apps talk through: register apps, send cross-app messages, share data catalogs. Applies to all projects.</p>
     </div>
     <button class="btn-3d btn-3d-ghost btn-3d-sm" onclick={load} disabled={!inTauri || loading}>
       {loading ? 'Loading…' : 'Refresh'}
@@ -83,8 +81,6 @@
       <code>npm run tauri:dev</code> from <code>launcher/</code> to interact
       with apps, messages, and the data catalog.
     </p>
-  {:else if !project}
-    <NoProjectBanner section="the Orchestrator Hub" />
   {/if}
 
   <StatRow {stats} />

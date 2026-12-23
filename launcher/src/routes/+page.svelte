@@ -485,6 +485,16 @@
         <SubscriptionUsageCard />
       </div>
 
+      <!-- The cards' status and buttons are the selected project's: say
+           which one (approved GUI mockup, 2026-12-23). -->
+      <p class="wrap status-for">
+        {#if $selectedProject}
+          Status for <b>{$selectedProject.name}</b>
+        {:else}
+          No project selected. Choose one in the top bar to see its status.
+        {/if}
+      </p>
+
       <!-- One toolbar: filter, search, refresh. -->
       <div class="toolbar wrap">
         <div class="seg" role="group" aria-label="Show">
@@ -741,6 +751,18 @@
     max-width: 1100px;
     margin-left: auto;
     margin-right: auto;
+  }
+
+  .status-for {
+    margin-top: 0;
+    margin-bottom: 10px;
+    font-size: 13px;
+    color: var(--color-mid);
+    overflow-wrap: anywhere;
+  }
+  .status-for b {
+    font-weight: 700;
+    color: var(--color-text);
   }
 
   .empty-state {
