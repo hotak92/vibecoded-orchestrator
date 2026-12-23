@@ -6,6 +6,8 @@
 // Presence/badge rules stay in `stores/secrets.ts`.
 
 import type { SectionGroup } from './layout/section-nav';
+import type { Scope } from './scope';
+import type { SecretBadge, SecretEntry, SecretScope } from './stores/secrets';
 
 export type SecretStep = 'keys' | 'cross' | 'import';
 
@@ -95,4 +97,96 @@ export function filterSecretsByKey<T extends { key: string }>(rows: readonly T[]
 export function secretsEscapeTarget(removeOpen: boolean, wide: boolean, formOpen: boolean): 'remove' | 'form' | null {
   if (removeOpen) return 'remove';
   return wide && formOpen ? 'form' : null;
+}
+
+// ─── "This project | All projects" on the Secrets page (2026-12-23) ───────
+// "This project" = the keys only that project can use. "All projects" = the
+// keys saved for every project (Shared + Global), NOT each project's own keys.
+
+/** The two places a key for all projects can be saved in. */
+export type AllProjectsScope = Extract<SecretScope, 'shared' | 'global'>;
+
+/** One plain sentence each. The names are the ones other surfaces point the
+ *  user at ("Secrets, Shared (this user)"). */
+export const ALL_PROJECTS_SCOPES: { id: AllProjectsScope; label: string; sentence: string }[] = [
+  {
+    id: 'shared',
+    label: 'Shared (this user)',
+    sentence: 'Every project of yours can use it, except a project where you turned shared secrets off.',
+  },
+  {
+    id: 'global',
+    label: 'Global (this machine)',
+    sentence:
+      'Every project can use it, even one with shared secrets turned off; a Shared key with the same name wins over it.',
+  },
+];
+
+/** What the page shows: the scope on screen and the top bar's project. */
+export interface SecretsView {
+  scope: Scope;
+  projectId: string | null;
+}
+
+/** Same string = same set of keys on screen. */
+export function secretsViewKey(view: SecretsView): string {
+  return view.scope === 'project' ? `project:${view.projectId ?? ''}` : 'all';
+}
+
+/** Where a new key is written: the `scope` + `project_id` of its entry. */
+export interface SaveTarget {
+  scope: SecretScope;
+  project_id: string;
+}
+
+/** Where a key added on this view is saved. Null when there is nowhere: "This
+ *  project" without a project. Never falls back to a wider scope. */
+export function saveTarget(view: SecretsView, allScope: AllProjectsScope): SaveTarget | null {
+  if (view.scope === 'project') {
+    return view.projectId ? { scope: 'per_project', project_id: view.projectId } : null;
+  }
+  return allScope === 'global'
+    ? { scope: 'global', project_id: '_global_' }
+    : { scope: 'shared', project_id: '_user_shared_' };
+}
+
+/** `saveTarget` for a form opened on `openedOn` and submitted on `onScreen`.
+ *  Null when the page moved to other keys meanwhile: a value typed for one
+ *  project is never saved to another project, nor to all of them. */
+export function formSaveTarget(
+  openedOn: SecretsView | null,
+  onScreen: SecretsView,
+  allScope: AllProjectsScope,
+): SaveTarget | null {
+  if (!openedOn || secretsViewKey(openedOn) !== secretsViewKey(onScreen)) return null;
+  return saveTarget(onScreen, allScope);
+}
+
+/** Is this key one of those on screen? Also what an edit must pass to be
+ *  saved. */
+export function entryInView(entry: Pick<SecretEntry, 'scope' | 'project_id'>, view: SecretsView): boolean {
+  if (view.scope === 'all') return entry.scope !== 'per_project';
+  return entry.scope === 'per_project' && view.projectId !== null && entry.project_id === view.projectId;
+}
+
+/** How many of the keys saved for all projects the project really gets:
+ *  readable there, and not replaced by a key of the same name that wins over
+ *  them. Null when a store could not be read, so no number is claimed. */
+export function countKeysFromAll(
+  rows: readonly (Pick<SecretEntry, 'scope' | 'is_shadowed' | 'winning_scope'> & { badge: SecretBadge })[],
+): number | null {
+  const all = rows.filter((r) => r.scope !== 'per_project');
+  if (all.some((r) => r.badge === 'unknown')) return null;
+  return all.filter(
+    (r) =>
+      (r.badge === 'set' || r.badge === 'file-store' || r.badge === 'shared-file-store') &&
+      !(r.is_shadowed && r.winning_scope !== r.scope),
+  ).length;
+}
+
+/** "my-shop also uses 3 keys saved for all projects." */
+export function keysFromAllLine(projectName: string, count: number | null): string {
+  if (count === null) return `${projectName} also uses the keys saved for all projects.`;
+  if (count === 0) return `${projectName} uses no key saved for all projects.`;
+  return `${projectName} also uses ${count} ${count === 1 ? 'key' : 'keys'} saved for all projects.`;
 }
