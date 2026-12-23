@@ -52,6 +52,7 @@
 //! invoke repeatedly via `retry_kg_sync`; a content-hash embed-skip
 //! fast path avoids the re-embed entirely when nothing changed.
 
+use crate::commands::knowledge_activity::{self, KnowledgeJob};
 use serde::Serialize;
 use tauri::{command, AppHandle, Emitter, Manager, State};
 
@@ -475,7 +476,19 @@ pub fn spawn_initial_sync(
     // async_runtime::spawn, not tokio::spawn — sync fn, also called from
     // setup()/main thread via the boot-resume sweep (no reactor context).
     tauri::async_runtime::spawn(async move {
-        run_sync_task(app, project_id, project_name, folder_path).await;
+        // One activity (tray, panel) from the first step to the result; the
+        // sync row, which every exit of the task writes, is what ends it.
+        let job = KnowledgeJob::Sync.start(&project_id, &project_name);
+        run_sync_task(app.clone(), project_id.clone(), project_name, folder_path).await;
+        let row = app.state::<Db>().get_kg_sync(&project_id).ok().flatten();
+        knowledge_activity::sync_end(row.as_ref().map(|r| {
+            (
+                r.status.as_str(),
+                r.error_message.as_deref(),
+                r.kg_failed.saturating_add(r.docs_failed),
+            )
+        }))
+        .finish(job);
     });
 }
 
@@ -763,9 +776,20 @@ async fn run_sync_task(
     // boot-resume path (`resume_pending_syncs`), which can fire N tasks at once.
     let _admission = {
         let db = app.state::<Db>();
-        crate::commands::embed_admission::acquire_update_all_admission(&db).await
+        // Listed as QUEUED (panel, tray count) while it really waits.
+        vct_launcher_core::activity::queued_while(
+            &KnowledgeJob::Sync.activity_id(&project_id),
+            knowledge_activity::QUEUED_AFTER,
+            crate::commands::embed_admission::acquire_update_all_admission(&db),
+        )
+        .await
     };
-    let _permit = acquire_kg_sync_permit().await;
+    let _permit = vct_launcher_core::activity::queued_while(
+        &KnowledgeJob::Sync.activity_id(&project_id),
+        knowledge_activity::QUEUED_AFTER,
+        acquire_kg_sync_permit(),
+    )
+    .await;
 
     emit_sync(
         &app,
@@ -1175,6 +1199,8 @@ async fn run_subprocess(
     // the script applies an exclusion list (TAG_HIERARCHY.md / VOCABULARY.md)
     // we don't replicate.
     let mut current_phase = "knowledge";
+    // The note or doc being stored, for the panel's second line.
+    let mut current_title: Option<String> = None;
     let mut kg_seen = 0u32;
     let mut docs_seen = 0u32;
     // Bug-2 v0.2.4 (2026-05-12): track whether the script printed its
@@ -1285,6 +1311,9 @@ async fn run_subprocess(
                 combined.push_str(&line);
                 combined.push('\n');
 
+                if let Some(title) = knowledge_activity::title_from_line(&line) {
+                    current_title = Some(title);
+                }
                 if let Some(found) = parse_found_header(&line) {
                     // "📚 Found N markdown files in knowledge/" or
                     // "📚 Found N markdown files in docs/"
@@ -1314,6 +1343,7 @@ async fn run_subprocess(
                     // live process (field report: kg_syncs row appeared
                     // "running after python was done").
                     current_phase = "finalize";
+                    current_title = None;
                 } else if let Some((s, f, k)) = parse_summary_line(&line, "📊 KG:") {
                     counts.kg_succeeded = s;
                     counts.kg_failed = f;
@@ -1330,13 +1360,19 @@ async fn run_subprocess(
                 // events that drive the pill counter). Header / summary
                 // lines also emit so the totals refresh, but those are
                 // rare.
-                emit_sync(
+                emit_sync_event(
                     &app_clone,
                     &project_id_owned,
                     sync_status::RUNNING,
                     counts,
                     Some(current_phase),
                     None,
+                );
+                report_sync_activity(
+                    &project_id_owned,
+                    counts,
+                    current_phase,
+                    current_title.as_deref(),
                 );
             }
             PipeLine::Stderr(line) => {
@@ -1581,7 +1617,45 @@ fn finalize_failed(
     );
 }
 
+/// One state change of the sync: the project page's event, and the panel's
+/// lines while it runs.
 fn emit_sync(
+    app: &AppHandle,
+    project_id: &str,
+    status: &str,
+    counts: ProgressCounts,
+    current_phase: Option<&str>,
+    error: Option<&str>,
+) {
+    emit_sync_event(app, project_id, status, counts, current_phase, error);
+    if let Some(phase) = current_phase {
+        report_sync_activity(project_id, counts, phase, None);
+    }
+}
+
+fn report_sync_activity(project_id: &str, c: ProgressCounts, phase: &str, title: Option<&str>) {
+    let done = [
+        c.kg_succeeded,
+        c.kg_failed,
+        c.kg_skipped,
+        c.docs_succeeded,
+        c.docs_failed,
+        c.docs_skipped,
+    ]
+    .into_iter()
+    .fold(0u32, u32::saturating_add);
+    vct_launcher_core::activity::progress(
+        &KnowledgeJob::Sync.activity_id(project_id),
+        knowledge_activity::sync_progress(
+            phase,
+            title,
+            done,
+            c.kg_total.saturating_add(c.docs_total),
+        ),
+    );
+}
+
+fn emit_sync_event(
     app: &AppHandle,
     project_id: &str,
     status: &str,
