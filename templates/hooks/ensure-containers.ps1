@@ -99,12 +99,12 @@ $ComposeDirRefusal = $VcoComposeDir.Refusal
 # Resolve orchestrator root (used to locate the GPU-safe wrapper script).
 $OrchRoot = $env:VCT_ORCHESTRATOR_ROOT
 if (-not $OrchRoot) {
-    $candidate = Join-Path $RepoRoot "scripts\launch-claude-mcp-stack.sh"
+    $candidate = Join-Path $RepoRoot "scripts\launch-claude-mcp-stack.ps1"
     if (Test-Path $candidate) { $OrchRoot = $RepoRoot }
 }
 $WrapperScript = ""
 if ($OrchRoot) {
-    $candidate = Join-Path $OrchRoot "scripts\launch-claude-mcp-stack.sh"
+    $candidate = Join-Path $OrchRoot "scripts\launch-claude-mcp-stack.ps1"
     if (Test-Path $candidate) { $WrapperScript = $candidate }
 }
 
@@ -541,16 +541,15 @@ function Invoke-ComposeUpServices {
     }
     if (-not $ComposeCmd -or -not $ComposeDir -or -not (Test-Path $ComposeDir)) { return 2 }
     $wantsGpu = @($Services | Where-Object { Test-IsGpuService -Service $_ }).Count -gt 0
-    $bash = $null
-    if ($wantsGpu -and $WrapperScript -and (Test-Path $WrapperScript)) {
-        # The wrapper is bash; on Windows we need WSL/Git-Bash.
-        $bash = Get-Command bash -ErrorAction SilentlyContinue
-    }
+    # v0.2.113: the PowerShell wrapper. This used to start the .sh one with
+    # `bash`, which on a Windows machine with WSL is WSL's: it cannot open the
+    # script's path, so the GPU services never came up from this hook.
+    $useWrapper = $wantsGpu -and $WrapperScript -and (Test-Path $WrapperScript)
     $pyArgs = @('-m', 'vco_lib.service_lifecycle', 'up', '--shell', '--services', ($Services -join ' '),
                 '--recreate', (@($script:ZombieServices) -join ' '), '--compose-dir', $ComposeDir,
                 '--compose-cmd', $ComposeCmd, '--runtime', $Runtime)
     if ($Build) { $pyArgs += '--build' }
-    if ($bash) { $pyArgs += '--guard-only' }
+    if ($useWrapper) { $pyArgs += '--guard-only' }
     $rc = 1
     try {
         $lines = @(& $RunPy @pyArgs)
@@ -568,15 +567,16 @@ function Invoke-ComposeUpServices {
             [Console]::Out.WriteLine($line)
         }
     }
-    if ($bash) {
+    if ($useWrapper) {
         if ($script:UpCleared.Count -eq 0) { return 0 }
         if (-not $env:VCT_STACK_WORKING_DIR) { $env:VCT_STACK_WORKING_DIR = $ComposeDir }
         $env:VCT_STACK_BUILD = if ($Build) { '1' } else { '' }
-        & $bash.Source $WrapperScript up @($script:UpCleared) | ForEach-Object { [Console]::Out.WriteLine($_) }
+        $wrapperHost = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $wrapperHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $WrapperScript up @($script:UpCleared) | ForEach-Object { [Console]::Out.WriteLine($_) }
         $wrapperRc = $LASTEXITCODE
         Remove-Item Env:VCT_STACK_BUILD -ErrorAction SilentlyContinue
         if ($wrapperRc -eq 0) {
-            [Console]::Out.WriteLine("Ran launch-claude-mcp-stack.sh wrapper for: $($script:UpCleared -join ' ')")
+            [Console]::Out.WriteLine("Ran launch-claude-mcp-stack.ps1 wrapper for: $($script:UpCleared -join ' ')")
             return 0
         }
         [Console]::Error.WriteLine("ensure-containers: wrapper invocation failed for: $($script:UpCleared -join ' ')")

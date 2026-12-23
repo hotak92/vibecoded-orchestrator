@@ -378,7 +378,7 @@ def test_copy_recursive_preserve_writes_to_vco_new_when_dst_is_symlink(tmp_path)
     assert new_files == 1
     # The original symlink must be unchanged.
     assert dst.is_symlink()
-    assert os.readlink(str(dst)) == str(real_user_file)
+    assert os.path.samefile(dst, real_user_file)
     # The user's content (read through the link) must still be the
     # custom one — VCO did NOT overwrite the target.
     assert real_user_file.read_text() == "USER_CUSTOM_CONTENT"
@@ -480,7 +480,7 @@ def test_update_merge_notification_uses_lexists_not_exists(tmp_path):
 
     # The dangling symlink itself must be unchanged.
     assert link.is_symlink()
-    assert os.readlink(str(link)) == str(real)
+    assert os.readlink(str(link)).removeprefix("\\\\?\\") == str(real)
     # The .vco-new sibling carries the content.
     vco_new = tmp_path / "CONTEXT_STATE.md.vco-new"
     assert vco_new.exists()

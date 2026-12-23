@@ -725,9 +725,9 @@ class TheRemediationCanActuallyRebuildTests(_FixtureInstallRootCase):
         loads — which is exactly why the installer refused."""
         cmd = self._command(code_embed_image.RebuildContext(
             compose_cmd="podman compose", identity=self.FOREIGN))
-        self.assertIn("-f /home/u/PROJ/claude_mcp_servers/compose.yaml", cmd)
+        self.assertIn(f"-f {Path('/home/u/PROJ/claude_mcp_servers/compose.yaml')}", cmd)
         self.assertIn(
-            "-f /home/u/PROJ/claude_mcp_servers/compose.override.yaml", cmd)
+            f"-f {Path('/home/u/PROJ/claude_mcp_servers/compose.override.yaml')}", cmd)
         self.assertIn("-p vibecoded", cmd)
         self.assertIn("podman compose", cmd)
 
@@ -744,9 +744,9 @@ class TheRemediationCanActuallyRebuildTests(_FixtureInstallRootCase):
             self.assertTrue(
                 os.path.isabs(flag), f"`-f {flag}` resolves against the cwd",
             )
-        self.assertIn("-f /home/u/PROJ/claude_mcp_servers/compose.yaml", cmd)
+        self.assertIn(f"-f {Path('/home/u/PROJ/claude_mcp_servers/compose.yaml')}", cmd)
         self.assertIn(
-            "-f /home/u/PROJ/claude_mcp_servers/compose.override.yaml", cmd)
+            f"-f {Path('/home/u/PROJ/claude_mcp_servers/compose.override.yaml')}", cmd)
 
     def test_no_project_directory_flag_podman_compose_rejects(self):
         """podman-compose 1.5.0's parser has no `--project-directory`, so
@@ -768,7 +768,8 @@ class TheRemediationCanActuallyRebuildTests(_FixtureInstallRootCase):
                 project="vibecoded",
                 working_dir="/home/u/PROJ/claude_mcp_servers",
             )))
-        self.assertIn("cd /home/u/PROJ/claude_mcp_servers &&", cmd)
+        self.assertIn(str(Path("/home/u/PROJ/claude_mcp_servers")), cmd)
+        self.assertTrue(cmd.count("cd ") or os.name == "nt", cmd)
         self.assertIn("-p vibecoded", cmd)
 
     def test_the_owner_is_named_so_the_user_can_check_it(self):

@@ -314,7 +314,8 @@ def test_the_verified_argv_is_what_lands_in_the_artefact(tmp_path, monkeypatch, 
 
     assert result.registered is True
     facts = bs.installed_gateway_facts(home=home, system=os_key, state_dir=state)
-    assert facts.argv == (venv_python, "-m", "model_router", "serve")
+    assert (Path(facts.argv[0]), *facts.argv[1:]) == (
+        Path(venv_python), "-m", "model_router", "serve")
 
 
 def test_the_update_leg_creates_nothing_on_a_machine_that_never_opted_in(

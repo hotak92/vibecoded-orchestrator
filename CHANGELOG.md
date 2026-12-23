@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `launcher/dist/macos-x64/`, because git carries the Apple Silicon ones only. A new CI job installs the Python
   requirements and runs the platform tests on an Intel Mac. What works and what does not is in
   `docs/macos-install.md`, "Intel Macs".
+- The Python test suite also runs on Windows in CI, in six parallel parts that must all pass.
 - `scripts/trainability_check.py --export DIR` judges a training export without reading any database.
 
 ### Changed
@@ -73,6 +74,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows: VCO starts its bash scripts with Git Bash, never with WSL's bash.** On a machine with WSL a plain `bash` is
+  WSL's, which cannot open a Windows path. So at session start the model server and the code-embedding service never
+  came up (the hook now runs the PowerShell script made for Windows), an OpenAI key could not be stored while the hub was down, and three
+  fallbacks for projects without the `.ps1` scripts did nothing. One rule now finds the right bash, as Claude Code does.
+- **Windows: VCO finds the project's Claude Code transcripts.** The launcher's hub and the Python code both looked in a
+  folder with the wrong name, so the search results your answers cite could not be counted.
+- **Windows: the printed commands work where you paste them.** A path was printed as `'C:\\folder'`, which `cmd.exe` does
+  not accept. For the cleanup command that drops an old collection it was worse: pasted in Git Bash the path changed, and
+  the check that protects a collection named in the project's settings found nothing. The check also refuses now when the
+  project folder does not exist.
+- **Windows: moving VCO to another folder no longer makes its own files look edited.** The update did not recognise the
+  files written for the old folder, backed each one up and said it was changed.
+- Windows: a folder named `proc` at the top of the drive made VCO believe that every other Claude Code session was gone,
+  and it stopped their knowledge server.
+- Windows: two code-graph runs started at the same moment could write to one log file, and the second could be taken for
+  skipped. A damaged file of the search-ranking model could not be replaced, because VCO still had it open.
+- The bundle's record of installed files uses `/` on every system, so a project shared between Windows and Linux has one
+  entry per file. Old records are converted when they are read.
 - A lane reservation could be led out of the allowed folders by a path such as `link/..` through a symlink; the real path
   git would use is now the one checked. The lane of a code folder that lies inside the project no longer lands inside it.
 - **The KG commit reviewer covers projects whose code lives in repositories inside the project folder.** It read the

@@ -771,7 +771,7 @@ class TestKgGeneratorHealsPoisonedRows:
         mod = _kg_module(monkeypatch, root)
         node = _seed_node(root)
         c_hash = mod.content_hash(node.read_text(encoding="utf-8"))
-        rel = str(node.relative_to(root))
+        rel = node.relative_to(root).as_posix()
         mod.save_formats({rel: {
             "title": "Thing",
             "description": "Describes the thing and how it is used in practice.",
@@ -796,7 +796,7 @@ class TestKgGeneratorHealsPoisonedRows:
         mod = _kg_module(monkeypatch, root)
         node = _seed_node(root)
         c_hash = mod.content_hash(node.read_text(encoding="utf-8"))
-        rel = str(node.relative_to(root))
+        rel = node.relative_to(root).as_posix()
         mod.save_formats({rel: {
             "title": "Thing",
             "description": "Ready. What do you need summarized?",
@@ -854,7 +854,7 @@ class TestKgGeneratorHealsPoisonedRows:
         node = _seed_node(root)
         monkeypatch.setattr(sys, "argv", ["gen", str(node)])
         mod.main()
-        entry = mod.load_formats()[str(node.relative_to(root))]
+        entry = mod.load_formats()[node.relative_to(root).as_posix()]
         assert entry["backend"] == "ollama", (
             "a summary produced by Ollama was recorded as one produced by "
             "the tier that was demoted"

@@ -1815,6 +1815,8 @@ fn sanitize_diagrams_class_prefix(project_name: &str) -> String {
 ///   * ``/`` → ``-``  (path separator)
 ///   * ``_`` → ``-``  (e.g. ``project_a`` → ``project-a``)
 ///   * ``.`` → ``-``  (e.g. ``.claude/worktrees`` → ``-claude-worktrees``)
+///   * ``\`` and ``:`` → ``-`` (v0.2.113, listed on Windows: the folder of
+///     ``C:\Users\u`` is ``C--Users-u``), and a space likewise
 ///
 /// Returns ``~/.claude/projects/<slug>/`` as a ``PathBuf``. The returned
 /// path may not exist on disk yet for a fresh workspace; callers must
@@ -1830,9 +1832,11 @@ fn sanitize_diagrams_class_prefix(project_name: &str) -> String {
 fn claude_session_dir_for(workspace_path: &StdPath) -> PathBuf {
     let workspace_str = workspace_path.to_string_lossy();
     let slug: String = workspace_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&workspace_str)
         .chars()
         .map(|c| match c {
-            '/' | '_' | '.' => '-',
+            '/' | '\\' | ':' | '_' | '.' | ' ' => '-',
             other => other,
         })
         .collect();
@@ -2125,6 +2129,21 @@ mod tests {
             dir.file_name().unwrap().to_str().unwrap(),
             "-home-user-code-vibecoded-orchestrator",
         );
+    }
+
+    /// v0.2.113: a Windows workspace kept its `\` and `:`, so its transcripts
+    /// were never found. Same table as `test_a_windows_workspace` in
+    /// `tests/test_project_config.py`.
+    #[test]
+    fn claude_session_dir_handles_a_windows_workspace() {
+        for (path, slug) in [
+            (r"C:\Users\u", "C--Users-u"),
+            (r"C:\VCO\my_proj.x", "C--VCO-my-proj-x"),
+            (r"\\?\C:\VCO\my proj", "C--VCO-my-proj"),
+        ] {
+            let dir = claude_session_dir_for(StdPath::new(path));
+            assert!(dir.ends_with(slug), "{path} -> {}", dir.display());
+        }
     }
 
     #[test]

@@ -616,7 +616,7 @@ class TestBackfill:
             calls.append((list(argv), dict(env)))
             if argv[1].endswith("generate-kg-summary.py"):
                 node = Path(argv[2])
-                rel = str(node.relative_to(root))
+                rel = node.relative_to(root).as_posix()
                 sidecar = root / "knowledge" / ".node_formats.json"
                 formats = json.loads(sidecar.read_text(encoding="utf-8"))
                 formats[rel] = {**formats.get(rel, {}),
@@ -652,7 +652,7 @@ class TestBackfill:
         # Exactly the pending KG nodes, forced, with the project env.
         kg_calls = [c for c in calls
                     if c[0][1].endswith("generate-kg-summary.py")]
-        assert sorted(str(Path(c[0][2]).relative_to(degraded_project))
+        assert sorted(Path(c[0][2]).relative_to(degraded_project).as_posix()
                       for c in kg_calls) == [
             "knowledge/concepts/a.md", "knowledge/concepts/c.md"]
         assert all(c[0][3] == "--force" for c in kg_calls)

@@ -287,7 +287,7 @@ class BundleDeliveryTests(_Env):
         with _patch_signal(False):
             result = self.install()
         self.assertEqual(self.delivered(), set())
-        self.assertIn(str(Path(".claude") / "agents" / "example-agent.md"),
+        self.assertIn((Path(".claude") / "agents" / "example-agent.md").as_posix(),
                       result["actions"]["create"])
 
     def test_explicit_off_delivers_nothing_and_records_the_skip(self) -> None:
@@ -409,7 +409,7 @@ class RetiredDefinitionTests(_Env):
         with _patch_signal(True):
             self.install(update=True)
         self.assertFalse(self.dst.exists())
-        rel = str(Path(".claude") / "agents" / self.RETIRED)
+        rel = (Path(".claude") / "agents" / self.RETIRED).as_posix()
         self.assertNotIn(rel, self.manifest_files())
         backups = list((self.proj / ".claude" / "backups" / "bundle-adoptions")
                        .rglob(self.RETIRED))

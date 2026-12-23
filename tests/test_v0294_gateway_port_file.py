@@ -37,7 +37,7 @@ from tests.common.ports import free_block as _free_block
 
 class PortFileLifetimeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(prefix="v0294-portfile-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="v0294-portfile-", ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 

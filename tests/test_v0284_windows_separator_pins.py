@@ -24,6 +24,7 @@ POSIX test host (the values are plain strings; the code under test must treat
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -196,7 +197,7 @@ def test_backup_bytes_for_adoption_windows_dest_rel_mirrors_posix(tmp_path: Path
     assert backup_abs.read_bytes() == current
     # There must be NO file whose single name contains the raw backslash blob.
     blob = folder / ".claude" / "backups" / "bundle-adoptions" / ts / ".claude\\hooks\\foo.sh"
-    assert not blob.exists(), (
+    assert os.name == "nt" or not blob.exists(), (  # one path on Windows
         "a monolithic backslash filename was created — the join did not split "
         "the Windows-shaped dest_rel into POSIX components"
     )

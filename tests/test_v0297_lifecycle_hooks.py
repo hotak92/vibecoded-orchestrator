@@ -341,6 +341,29 @@ class HookComposeListTests(_TmpCase, _Shells):
 # (2) the zombie-recovery gate
 # ===========================================================================
 
+class PowerShellHookGpuWrapperTests(_TmpCase):
+    @unittest.skipUnless(PWSH, "no PowerShell")
+    def test_a_gpu_service_comes_up_without_bash(self):
+        """v0.2.113: the .ps1 hook started the .sh wrapper with ``bash``. On a
+        Windows machine with WSL that is WSL's, which cannot open the script,
+        so the model server and ``code_embed`` never came up at session start."""
+        m = self.machine([_row("local_models")], {"vco_local_models": "missing"})
+        real_bash = shutil.which("bash")
+        bash_log = m.tmp / "bash.log"
+        (m.bin / "bash").write_text(
+            "#!/bin/sh\ncase \"$1\" in\n"
+            f'  *launch-claude-mcp-stack.sh) echo "$1" >> "{bash_log.as_posix()}"; exit 127 ;;\n'
+            f'esac\nexec "{real_bash}" "$@"\n', encoding="utf-8")
+        (m.bin / "bash").chmod(0o755)
+        proc = _run_hook(m, "pwsh", VCT_ORCHESTRATOR_ROOT=str(REPO_ROOT),
+                         VCT_REQUIRED_CONTAINERS="vco_local_models")
+        self.assertFalse(bash_log.exists(), proc.stdout + proc.stderr)
+        calls = m.compose_calls()
+        self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}\n{proc.stderr}")
+        _assert_explicit_managed_only(self, calls[0], ["local_models"], forbidden=("weaviate",))
+        self.assertIn("Ran launch-claude-mcp-stack.ps1 wrapper for: local_models", proc.stdout)
+
+
 class HookZombieGateTests(_TmpCase, _Shells):
     def test_a_zombie_adopted_container_is_started_never_removed(self):
         for shell in self.shells():

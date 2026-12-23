@@ -119,6 +119,8 @@ if [ -z "$ORCH_ROOT" ]; then
     fi
 fi
 WRAPPER_SCRIPT=""
+# The .ps1 sibling runs the .ps1 wrapper here, never this one through a `bash`
+# that is WSL's on Windows (v0.2.113).
 if [ -n "$ORCH_ROOT" ] && [ -f "$ORCH_ROOT/scripts/launch-claude-mcp-stack.sh" ]; then
     WRAPPER_SCRIPT="$ORCH_ROOT/scripts/launch-claude-mcp-stack.sh"
 fi

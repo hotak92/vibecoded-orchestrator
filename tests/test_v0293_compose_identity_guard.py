@@ -23,6 +23,7 @@ any one of the three hunks and the matching test class goes red.
 """
 from __future__ import annotations
 
+import os
 import contextlib
 import importlib.util
 import io
@@ -337,7 +338,7 @@ class StartServicesIdentityGuardTests(unittest.TestCase):
         )
         up_failed = next(e for e in entries if e.condition_id == "services_compose_up_failed")
         self.assertIn("incorrect label", up_failed.detected)
-        self.assertIn("up -d", up_failed.command_to_apply)
+        self.assertIn("'up' '-d'" if os.name == "nt" else "up -d", up_failed.command_to_apply)
 
     def test_compose_failure_on_fresh_install_still_exits(self):
         ours = containers.ComposeIdentity("infrastructure", str(REPO_ROOT / "infrastructure"))

@@ -193,8 +193,8 @@ class AllowlistLockTests(unittest.TestCase):
                 .write_text("decoy\n", encoding="utf-8")
             ops = project_init._enumerate_knowledge_ops(orch, include_curated=False)
             dests = {op.dest_rel for op in ops}
-            self.assertIn(str(Path("knowledge/VOCABULARY.md")), dests)
-            self.assertNotIn(str(Path("knowledge/concepts/VOCABULARY.md")), dests)
+            self.assertIn(Path("knowledge/VOCABULARY.md").as_posix(), dests)
+            self.assertNotIn(Path("knowledge/concepts/VOCABULARY.md").as_posix(), dests)
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)

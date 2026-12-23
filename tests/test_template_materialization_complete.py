@@ -28,6 +28,7 @@ unfillable placeholder is warn + write + deferral row (tested below as the
 """
 from __future__ import annotations
 
+import os
 import contextlib
 import io
 import json
@@ -85,9 +86,11 @@ def _make(tmp: Path, os_name: str) -> Synthetic:
     if os_name == "Windows":
         # A Windows-shaped root on any runner: one directory NAME carrying the
         # backslashes, so escaping of `\` is exercised end to end.
-        root = tmp / "C:\\Users\\Ann & Bob's\\vco install"
+        root = tmp / ("Users\\Ann & Bob's\\vco install" if os.name == "nt"
+                      else "C:\\Users\\Ann & Bob's\\vco install")
     else:
-        root = tmp / "Ann & Bob's: #1" / "vco install"
+        # Windows allows no `:` in a name
+        root = tmp / ("Ann & Bob's #1" if os.name == "nt" else "Ann & Bob's: #1") / "vco install"
     project = tmp / "my proj & 'x'"
     home = tmp / "home dir"
     state = tmp / "state & dir"

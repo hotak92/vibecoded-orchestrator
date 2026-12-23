@@ -26,6 +26,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable, Optional
 
+from vco_lib import remedy_shell
+
 __all__ = ["CID", "emit_deferral", "found", "found_with_reasons", "still_present"]
 
 CID = "user_owned_secret_value_in_tree"
@@ -114,7 +116,7 @@ def emit_deferral(folder: Path) -> None:
             "#    rotate the secret. This entry clears itself once the key is gone\n"
             "#    or its value is empty.\n"
             "# To keep it deliberately instead:\n"
-            f"python -m vco_lib.project_init dismiss-deferral --folder {str(folder)!r} "
+            f"python -m vco_lib.project_init dismiss-deferral --folder {remedy_shell.quoted(folder)} "
             f"--condition-id {CID}"
         ),
         severity="warning",

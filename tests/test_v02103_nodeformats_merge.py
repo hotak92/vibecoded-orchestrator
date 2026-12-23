@@ -35,6 +35,7 @@ All synthetic: no Ollama, no Anthropic, no Weaviate, no network.
 
 from __future__ import annotations
 
+import os
 import importlib.util
 import json
 import sys
@@ -530,7 +531,7 @@ def test_the_printed_recovery_command_runs_as_printed(tmp_path, monkeypatch):
         ln for ln in command.splitlines()
         if "generate-kg-summary.py" in ln and not ln.lstrip().startswith("#")
     )
-    argv = shlex.split(cmd_line)
+    argv = [a.strip('"') for a in shlex.split(cmd_line, posix=os.name != "nt")]
     assert Path(argv[0]).is_file(), f"interpreter {argv[0]} does not exist"
     assert argv[1].endswith("generate-kg-summary.py"), argv
     probe = subprocess.run(
@@ -562,7 +563,7 @@ def test_the_project_init_migration_recovery_command_runs_as_printed(tmp_path):
             ln for ln in command.splitlines()
             if keyword in ln and not ln.lstrip().startswith("#")
         )
-        argv = shlex.split(cmd_line)
+        argv = [a.strip('"') for a in shlex.split(cmd_line, posix=os.name != "nt")]
         assert Path(argv[0]).is_file(), f"interpreter {argv[0]} does not exist"
         assert argv[0] not in ("python", "python3"), argv
         probe = subprocess.run(

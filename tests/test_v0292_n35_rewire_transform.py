@@ -56,6 +56,11 @@ SHELL_PAIR = MARKER_BEARING[6:]
 # ══════════════════════════════════════════════════════════════════════
 # The pure transform
 # ══════════════════════════════════════════════════════════════════════
+def _baked(root) -> str:
+    """``root`` as the rewire writes it inside a quoted string on this OS."""
+    return str(Path(root)).replace("\\", "\\\\")
+
+
 class TestTransformContract:
     def test_a_file_with_no_region_is_byte_identical(self):
         data = b"#!/usr/bin/env python3\nprint('{{ORCHESTRATOR_ROOT}}')\n"
@@ -72,7 +77,7 @@ class TestTransformContract:
         out = rewire.rewire_bytes(src, Path("/opt/vco"), filename="x.sh")
         text = out.decode("utf-8")
         assert text.splitlines()[0] == "OUTSIDE {{ORCHESTRATOR_ROOT}}"
-        assert text.splitlines()[2] == "INSIDE /opt/vco"
+        assert text.splitlines()[2] == "INSIDE " + _baked("/opt/vco")
         assert text.splitlines()[4] == "ALSO OUTSIDE {{ORCHESTRATOR_ROOT}}"
 
     def test_an_fstring_brace_pair_outside_the_span_is_untouched(self):
@@ -87,7 +92,7 @@ class TestTransformContract:
         out = rewire.rewire_bytes(src, Path("/opt/vco"), filename="x.py")
         text = out.decode("utf-8")
         assert text.splitlines()[0] == 'msg = f"{{literal}} {{ORCHESTRATOR_ROOT}} {x}"'
-        assert text.splitlines()[2] == '_B = "/opt/vco"'
+        assert text.splitlines()[2] == '_B = "' + _baked("/opt/vco") + '"'
 
     def test_crlf_is_preserved(self):
         """Tri-OS: a normalising rewrite would make every Windows checkout
@@ -99,7 +104,7 @@ class TestTransformContract:
         ).encode("utf-8")
         out = rewire.rewire_bytes(src, Path("/opt/vco"), filename="x.py")
         assert out.count(b"\r\n") == 3
-        assert b'_B = "/opt/vco"\r\n' in out
+        assert ('_B = "' + _baked("/opt/vco") + '"\r\n').encode() in out
 
     @pytest.mark.parametrize("body,why", [
         ("# VCO-REWIRE-BEGIN: orchestrator-root-resolution\nx\n", "never closed"),
@@ -220,7 +225,7 @@ class TestTheTenRegions:
     def test_each_python_region_bakes_the_install_root(self, name):
         out = rewire.rewire_bytes((SCRIPTS / name).read_bytes(),
                                   Path("/opt/vco-clone"), filename=name)
-        assert b'_VCO_BAKED_ORCHESTRATOR_ROOT = "/opt/vco-clone"' in out
+        assert ('_VCO_BAKED_ORCHESTRATOR_ROOT = "' + _baked("/opt/vco-clone") + '"').encode() in out
 
     @pytest.mark.parametrize("name", BAKING)
     def test_the_placeholder_is_inert_in_the_clone(self, name):
@@ -376,7 +381,7 @@ class TestDeliveryThroughTheBundleEngine:
         project_init.install_project_bundle(
             project, orchestrator_root=orch, update_mode=False)
         text = _installed(project, "get_node_info.py").read_text(encoding="utf-8")
-        assert f'_VCO_BAKED_ORCHESTRATOR_ROOT = "{orch}"' in text
+        assert f'_VCO_BAKED_ORCHESTRATOR_ROOT = "{_baked(orch)}"' in text
 
     def test_the_manifest_hash_is_the_post_transform_hash(self, tmp_path):
         """THE manifest interaction. If the manifest recorded the RAW template
@@ -390,7 +395,7 @@ class TestDeliveryThroughTheBundleEngine:
         project.mkdir()
         project_init.install_project_bundle(
             project, orchestrator_root=orch, update_mode=False)
-        rel = str(Path(".claude") / "scripts" / "get_node_info.py")
+        rel = (Path(".claude") / "scripts" / "get_node_info.py").as_posix()
         recorded = _manifest(project)["files"][rel]["sha256"]
         assert recorded == sha256_file(_installed(project, "get_node_info.py"))
 
@@ -405,7 +410,7 @@ class TestDeliveryThroughTheBundleEngine:
             project, orchestrator_root=orch, update_mode=False)
         res = project_init.install_project_bundle(
             project, orchestrator_root=orch, update_mode=True)
-        rel = str(Path(".claude") / "scripts" / "get_node_info.py")
+        rel = (Path(".claude") / "scripts" / "get_node_info.py").as_posix()
         assert rel in res["actions"]["noop"]
         for bad in ("preserve", "adopt", "overwrite"):
             assert rel not in res["actions"].get(bad, [])
@@ -428,7 +433,7 @@ class TestDeliveryThroughTheBundleEngine:
             encoding="utf-8")
         res = project_init.install_project_bundle(
             project, orchestrator_root=new, update_mode=True)
-        rel = str(Path(".claude") / "scripts" / "get_node_info.py")
+        rel = (Path(".claude") / "scripts" / "get_node_info.py").as_posix()
         assert rel in res["actions"]["overwrite"]
         healed = _installed(project, "get_node_info.py").read_text(encoding="utf-8")
         assert str(new) in healed and str(old) not in healed
@@ -458,7 +463,7 @@ class TestDeliveryThroughTheBundleEngine:
         target.write_text(edited, encoding="utf-8")
         res = project_init.install_project_bundle(
             project, orchestrator_root=orch, update_mode=True)
-        rel = str(Path(".claude") / "scripts" / "get_node_info.py")
+        rel = (Path(".claude") / "scripts" / "get_node_info.py").as_posix()
         assert rel not in res["actions"]["noop"]
         assert rel in res["actions"]["adopt"]
         backups = list(

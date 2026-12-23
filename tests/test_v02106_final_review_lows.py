@@ -298,7 +298,8 @@ def test_the_selection_reuses_the_restore_gate_key_answer(tmp_path):
     assert not any(f.name.startswith("kimi-") for f in files)
 
 
-def test_an_unreadable_registry_names_the_drop_that_still_works():
+def test_an_unreadable_registry_names_the_drop_that_still_works(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")  # the printed quoting is per shell
     from vco_lib.unregister_collections import plan_drop
 
     plan = plan_drop("My Project", project_id="id-1", snapshot=None)

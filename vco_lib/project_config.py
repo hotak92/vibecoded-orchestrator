@@ -86,6 +86,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import sys
 import threading
 import time
@@ -1855,6 +1856,10 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
     * ``/`` → ``-``  (path separator)
     * ``_`` → ``-``  (e.g. ``VCO_dev`` → ``VCO-dev``)
     * ``.`` → ``-``  (e.g. ``.claude/worktrees`` → ``-claude-worktrees``)
+    * ``\\`` and ``:`` → ``-``  (v0.2.113, listed on Windows: the folder of
+      ``C:\\Users\\u`` is ``C--Users-u``). Before that no Windows project had
+      its transcripts found.
+    * a space → ``-``  (v0.2.113, checked against a transcript's own ``cwd``)
 
     This function is THE source of truth for the slug rule on the
     Python side: MCPs and other consumers should call this helper (or
@@ -1876,8 +1881,6 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
     Open questions for future verification (worth confirming when
     Anthropic ever documents this contract):
 
-    * Space (`` `` → ``-``?) — almost certainly yes; user workspaces
-      with spaces would otherwise be broken.
     * Unicode — likely passed through verbatim or NFKC-normalised,
       not currently exercised by any test fixture.
 
@@ -1889,7 +1892,8 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
         that hasn't been opened in Claude Code yet); callers that
         care must check ``.exists()`` themselves.
     """
-    slug = str(workspace_path).replace("/", "-").replace("_", "-").replace(".", "-")
+    text = str(workspace_path).removeprefix("\\\\?\\")
+    slug = re.sub(r"[/\\:_. ]", "-", text)
     return Path.home() / ".claude" / "projects" / slug
 
 

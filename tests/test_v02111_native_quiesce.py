@@ -155,7 +155,7 @@ def test_still_running_and_the_plan_name_a_native_server(tmp_path):
     assert any("native local model server running: pid 7" in line for line in plan)
 
 
-@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+@pytest.mark.skipif(not Path("/proc/self").is_dir(), reason="needs /proc")
 def test_a_real_native_server_process_is_stopped_and_a_bystander_is_not(tmp_path):
     """Real processes, all children of THIS test: a copy of the interpreter
     inside a scratch runtime root plays the server; the same binary outside it

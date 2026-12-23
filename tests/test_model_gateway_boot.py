@@ -220,7 +220,7 @@ def test_fresh_windows_writes_and_imports_an_importable_task_xml(
     assert root.find(".//t:UserId", ns).text == "S-1-5-21-111-222-333-1001"
     assert root.find(".//t:Command", ns).text == "cmd.exe"
     arguments = root.find(".//t:Arguments", ns).text
-    assert f"set VCT_STATE_DIR={str(state)}" in arguments
+    assert f"set VCT_STATE_DIR={state.as_posix()}" in arguments
     assert "vct-model-gateway.exe" in arguments and "serve" in arguments
     assert ">>" in arguments and "2>&1" in arguments
 

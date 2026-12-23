@@ -70,6 +70,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from vco_lib import remedy_shell
 from vco_lib import weaviate_helpers as _wh
 from vco_lib.knowledge_residue import (
     project_settings_env,
@@ -721,7 +722,7 @@ def _emit_pruned_deferral(folder: Path, legs: list) -> None:
         command_to_apply=(
             "# Informational. Dismiss when read:\n"
             f"python -m vco_lib.project_init dismiss-deferral "
-            f"--folder {str(folder)!r} --condition-id {CID_PRUNED}"
+            f"--folder {remedy_shell.quoted(folder)} --condition-id {CID_PRUNED}"
         ),
         severity="info",
     )

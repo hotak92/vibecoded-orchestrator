@@ -7,6 +7,7 @@ force; no test contacts a live collection or the launcher database.
 """
 from __future__ import annotations
 
+import os
 import importlib.util
 import json
 import sys
@@ -443,7 +444,7 @@ def test_doctor_reports_an_unexpected_source_and_its_exact_fix(tmp_path: Path, m
     assert "--source " + str(tmp_path) not in command, "never the project's own root"
     # The printed command is RUNNABLE: its argv reaches the explicit purge.
     import shlex
-    argv = shlex.split(command)
+    argv = [a.strip('"') for a in shlex.split(command, posix=os.name != "nt")]
     assert argv[0] == sys.executable and argv[1:3] == ["-m", "vco_lib.codegraph_source_purge"]
     calls = []
     monkeypatch.setattr(csp, "purge_rows_for_project_source", lambda prefix, source: (

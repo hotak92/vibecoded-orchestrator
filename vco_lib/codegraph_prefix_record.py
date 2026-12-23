@@ -41,6 +41,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from vco_lib import remedy_shell
+
 __all__ = [
     "RECORD_FILENAME",
     "RECORD_SCHEMA",
@@ -285,7 +287,7 @@ def render_drift_entry_text(
     )
     detect_cmd = (
         "python -m vco_lib.project_init detect-orphan-code-collections "
-        f"--weaviate-url {weaviate_url!r} --project-folder {str(folder)!r}\n"
+        f"--weaviate-url {remedy_shell.quoted(weaviate_url)} --project-folder {remedy_shell.quoted(folder)}\n"
     )
     if old_classes_live is True:
         return (

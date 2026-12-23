@@ -375,17 +375,10 @@ def _windows_powershell_version() -> tuple[int, int] | None:
 
 
 def _windows_has_git_bash() -> bool:
-    """Return True when Git Bash appears to be on PATH.
+    """True when Git Bash can be found (the WSL ``bash.exe`` does not count)."""
+    from vco_lib.windows_bash import find_bash
 
-    We resolve `bash.exe` via `shutil.which` and accept it as Git Bash if
-    its path contains a `Git/` (or `Git\\`) component — that excludes
-    Cygwin / MSYS standalone installs which the audit does not target.
-    """
-    bash = shutil.which("bash") or shutil.which("bash.exe")
-    if not bash:
-        return False
-    norm = bash.replace("\\", "/").lower()
-    return "/git/" in norm or norm.endswith("/git/usr/bin/bash.exe") or "/cmd/" in norm
+    return find_bash() is not None
 
 
 def _check_windows_shell_prereqs() -> None:
@@ -11909,6 +11902,8 @@ def _emit_dual_ollama_deferral(
     Before v0.2.111 an adopted Ollama on 11434 was the one VCO used, not a
     second daemon; since v0.2.111 a foreign Ollama is never adopted.
     """
+    from vco_lib import remedy_shell
+
     try:
         if canonical_port is None:
             canonical_port = int(_service_endpoint_urls()["ollama_port"])
@@ -11978,7 +11973,7 @@ def _emit_dual_ollama_deferral(
             f"# the dismissal holds until the (:{alt}, :{canon}) port pair\n"
             f"# itself changes:\n"
             f"python -m vco_lib.project_init dismiss-deferral "
-            f"--folder {str(folder) if folder is not None else '<project>'!r} "
+            f"--folder {remedy_shell.quoted(folder if folder is not None else '<project>')} "
             f"--condition-id dual_ollama_detected"
         ),
         severity="info",

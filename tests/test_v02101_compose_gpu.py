@@ -273,7 +273,7 @@ def test_deferral_entry_only_for_missing_and_recipe_resolves():
     recreated = recipe.split("up -d --force-recreate ", 1)[1].split()[0]
     base = yaml.safe_load((REPO_ROOT / "infrastructure" / "docker-compose.yml").read_text(encoding="utf-8"))
     assert recreated in base["services"], recreated
-    assert "cd /infra" in recipe
+    assert str(Path("/infra")) in recipe and ("cd " in recipe or os.name == "nt")
     assert "python install.py --update" in recipe
     # docker hosts get the toolkit-into-daemon recipe instead of CDI.
     docker_entry = gv.deferral_entry(gv.GPUVerdict(gv.GPU_MISSING, "x"), runtime="docker",

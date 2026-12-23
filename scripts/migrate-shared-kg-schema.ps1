@@ -216,7 +216,12 @@ try {
     if ($resyncScript -like "*.ps1") {
         & $resyncScript --all
     } else {
-        & bash $resyncScript --all
+        # Never a bare `bash`: with WSL installed that is WSL's, which cannot
+        # open this path.
+        . (Join-Path $scriptDir "..\templates\hooks\_lib\tool-bash.ps1")
+        $toolBash = Get-VcoToolBash
+        if (-not $toolBash) { throw "no bash to run $resyncScript (install Git for Windows)" }
+        & $toolBash $resyncScript --all
     }
 } catch {
     Write-Warning "[migrate-shared-kg] Resync exited with error: $($_.Exception.Message); collection may be empty."

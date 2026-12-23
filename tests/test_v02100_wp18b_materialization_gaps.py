@@ -133,7 +133,7 @@ def test_update_replaces_the_v0299_agent_render(tmp_path: Path) -> None:
         assert text == (orch / "templates" / "agents" / "free" / f"{name}.md").read_text(encoding="utf-8")
     actions = result["actions"]
     for name in V0299_SHIPPED_AGENTS:
-        rel = str(Path(".claude") / "agents" / f"{name}.md")
+        rel = (Path(".claude") / "agents" / f"{name}.md").as_posix()
         assert rel not in actions["preserve"], name
         if name == "tester":
             assert rel in actions["adopt"]

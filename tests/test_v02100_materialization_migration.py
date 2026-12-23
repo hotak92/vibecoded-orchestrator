@@ -19,6 +19,7 @@ up.
 """
 from __future__ import annotations
 
+import os
 import contextlib
 import io
 import json
@@ -38,7 +39,7 @@ from vco_lib.deferral_report import DeferralReport  # noqa: E402
 from vco_lib.hashing import sha256_file  # noqa: E402
 from tests._materialize_fixtures import mirror_repo_tree  # noqa: E402
 
-AGENT_REL = str(Path(".claude") / "agents" / "coder-fixture.md")
+AGENT_REL = (Path(".claude") / "agents" / "coder-fixture.md").as_posix()
 
 # The pre-v0.2.100 agent template shape (survey gap b.1) and the new one.
 OLD_AGENT = """---
@@ -59,6 +60,11 @@ interpreter: {{VENV_PYTHON}}
 
 # Body mentions {{ORCHESTRATOR_ROOT}}
 """
+
+
+def _in_py(path: Path) -> str:
+    """``path`` inside a quoted Python string."""
+    return str(path).replace("\\", "\\\\")
 
 
 def _old_apply_subs(text: str, orch: Path, project: Path) -> str:
@@ -118,7 +124,7 @@ class TestAgentsMigrate:
     def old_install(self, tmp_path):
         # A clone path the old renderer baked raw into YAML: `&` and `: ` —
         # the new renderer quotes the scalar, so the bytes differ.
-        orch = tmp_path / "vco: & clone"
+        orch = tmp_path / ("vco: & clone" if os.name != "nt" else "vco # & clone")
         orch.mkdir()
         _fake_orch(orch)
         tpl = orch / "templates" / "agents" / "free" / "coder-fixture.md"
@@ -163,7 +169,7 @@ class TestRewiredScriptsMigrate:
         from vco_lib import rewire
 
         name = "get_node_info.py"
-        rel = str(Path(".claude") / "scripts" / name)
+        rel = (Path(".claude") / "scripts" / name).as_posix()
         src = (REPO_ROOT / "templates" / "scripts" / name).read_bytes()
         old, new = tmp_path / "old" / "vco", tmp_path / "new" / "vco"
         for root in (old, new):
@@ -180,7 +186,7 @@ class TestRewiredScriptsMigrate:
         res = _bundle(project, new, update=True)
         assert rel in res["actions"]["overwrite"]
         text = (project / rel).read_text(encoding="utf-8")
-        assert str(new) in text and str(old) not in text
+        assert _in_py(new) in text and _in_py(old) not in text
         assert _backups(project) == []
 
 

@@ -7,11 +7,12 @@
 """
 from __future__ import annotations
 
+import os
 import contextlib
 import dataclasses
 import io
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -25,6 +26,9 @@ from vco_lib import boot_service, materialize, project_init, rewire  # noqa: E40
 from vco_lib import rendered_root_files as rrf  # noqa: E402
 from vco_lib import service_endpoints as se  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
+
+#: A folder name YAML has to quote; Windows allows no ``:`` in one.
+ODD = "a: & b" if os.name != "nt" else "a # & b"
 
 DEAD = "{{ORCHESTRATOR_ROOT}}/claude_mcp_servers/.venv/bin/python"
 
@@ -129,7 +133,7 @@ class TestFrontmatterDetection:
         assert '"' not in result.text
 
     def test_real_frontmatter_is_still_yaml_escaped(self, tmp_path):
-        root = tmp_path / "a: & b"
+        root = tmp_path / ODD
         root.mkdir()
         text = "---\nname: x\ncommand: {{ORCHESTRATOR_ROOT}}\n---\nBody {{ORCHESTRATOR_ROOT}}\n"
         result = _render(text, root, escape="yaml")
@@ -169,11 +173,34 @@ class TestMovedCloneHeal:
         assert not project_init._stale_orchestrator_root_heal_match(
             REGION_PY, target, new_root, project, transform)
 
+    def test_a_moved_install_heals_where_paths_have_backslashes(self, tmp_path, monkeypatch):
+        """v0.2.113: on Windows the locator looked for a root spelled with ``/``,
+        never found it, and a moved VCO made every shipped file look edited."""
+        class WindowsPathOnAnyOs(PureWindowsPath):
+            def exists(self) -> bool:
+                return True
+
+        monkeypatch.setattr(materialize, "Path", WindowsPathOnAnyOs)
+        monkeypatch.setattr(rewire, "Path", WindowsPathOnAnyOs)
+        project = PureWindowsPath(r"C:\work\proj")
+
+        def render(root: str):
+            return rewire.rewire_transform(
+                PureWindowsPath(root), filename="x.py", project_root=project)
+
+        old = render(r"C:\Users\ann\old vco")(REGION_PY)
+        assert b"C:\\\\Users\\\\ann" in old
+        new_root = PureWindowsPath(r"D:\new\vco")
+        assert materialize.renders_under_moved_root(
+            render(str(new_root)), REGION_PY, old, new_root, project)
+        assert not materialize.renders_under_moved_root(
+            render(str(new_root)), REGION_PY, old + b"mine\n", new_root, project)
+
     def test_an_agent_using_venv_python_and_a_yaml_quoted_root_heals(self, tmp_path):
         project = tmp_path / "proj"
         project.mkdir()
         spec = materialize.RenderSpec(allowed=materialize.GLOBAL_KEYS, escape="yaml")
-        old_root = tmp_path / "old: & vco"
+        old_root = tmp_path / f"old {ODD}"
         old = materialize.Transform(
             "a.md", spec, materialize.MaterializeContext(old_root, project))(AGENT)
         assert b'command: "' in old, "the old root needed YAML quoting"
@@ -187,7 +214,7 @@ class TestMovedCloneHeal:
 
     def test_the_bundle_heals_it_without_a_backup(self, tmp_path):
         """Through the real update path: manifest lost, clone moved."""
-        old_orch = _fake_orch(tmp_path / "old: & vco")
+        old_orch = _fake_orch(tmp_path / f"old {ODD}")
         (old_orch / "templates" / "agents" / "free" / "fixture.md").write_bytes(AGENT)
         project = tmp_path / "proj"
         project.mkdir()
@@ -221,7 +248,7 @@ class TestSettleCallSitesEndToEnd:
         assert not res["errors"], res["errors"]
         dest = project / ".claude" / "agents" / "fixture.md"
         assert "{{NOT_A_KEY}}" in dest.read_text(encoding="utf-8")
-        cid = materialize.unrendered_condition_id(str(Path(".claude") / "agents" / "fixture.md"))
+        cid = materialize.unrendered_condition_id((Path(".claude") / "agents" / "fixture.md").as_posix())
         assert cid in _cids(project)
         assert res["materialize_deferrals"]["emitted"] == [cid]
         tpl.write_text("---\nname: fixture\n---\nUses {{PROJECT_ROOT}}.\n", encoding="utf-8")
@@ -301,7 +328,7 @@ class TestOrphanedBundleRows:
         project = tmp_path / "proj"
         project.mkdir()
         _bundle(project, orch, update=False)
-        cid = materialize.unrendered_condition_id(str(Path(".claude") / "agents" / "fixture.md"))
+        cid = materialize.unrendered_condition_id((Path(".claude") / "agents" / "fixture.md").as_posix())
         assert cid in _cids(project)
         return orch, project, tpl, cid
 

@@ -263,7 +263,7 @@ class TestRouter:
         import hook_context_router as router
 
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/the/workspace")
-        assert router._resolve_project_root({"cwd": str(layout.sub)}) == "/the/workspace"
+        assert router._resolve_project_root({"cwd": str(layout.sub)}) == str(Path("/the/workspace"))
 
     def test_no_root_is_empty_and_never_cwd_relative(self, layout, monkeypatch):
         import hook_context_router as router

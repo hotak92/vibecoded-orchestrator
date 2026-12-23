@@ -25,6 +25,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from vco_lib import remedy_shell
 from vco_lib import migration_plan_classify as _mpc
 
 __all__ = [
@@ -42,7 +43,10 @@ def migrate_command(project_name: str, weaviate_url: str, folder) -> str:
     :func:`_emit_migrate_required_deferral` (v0.2.103) so the collection
     bootstrap's populated-class guard (``vco_lib.bootstrap_schema_guard``)
     prints the SAME command."""
-    folder_arg = f"--project-folder {str(folder)!r} " if folder is not None else ""
+    folder_arg = f"--project-folder {remedy_shell.quoted(folder)} " if folder is not None else ""
+    run = ("cd $env:VCT_ORCHESTRATOR_ROOT; .venv\\Scripts\\python.exe"
+           if remedy_shell.is_windows() else
+           'cd "$VCT_ORCHESTRATOR_ROOT" && .venv/bin/python')
     cmd = (
         f"# Run the migration from the orchestrator clone (vco_lib lives there,\n"
         f"# NOT in this project's venv). The --name flag scopes the work to\n"
@@ -52,13 +56,13 @@ def migrate_command(project_name: str, weaviate_url: str, folder) -> str:
         f"# embedding backend to be healthy; ~3-5 min).\n"
         f"#   POSIX:   cd \"$VCT_ORCHESTRATOR_ROOT\" && .venv/bin/python -m ...\n"
         f"#   Windows: cd $env:VCT_ORCHESTRATOR_ROOT; .venv\\Scripts\\python.exe -m ...\n"
-        f"cd \"$VCT_ORCHESTRATOR_ROOT\" && .venv/bin/python -m vco_lib.project_init migrate-collections "
-        f"--name {project_name!r} --weaviate-url {weaviate_url!r} "
+        f"{run} -m vco_lib.project_init migrate-collections "
+        f"--name {remedy_shell.quoted(project_name)} --weaviate-url {remedy_shell.quoted(weaviate_url)} "
         f"{folder_arg}--json\n"
         f"# OR force the destructive drop+recreate+re-ingest for ALL collections\n"
         f"# (slower; same embedding-backend requirement):\n"
-        f"cd \"$VCT_ORCHESTRATOR_ROOT\" && .venv/bin/python -m vco_lib.project_init migrate-collections "
-        f"--name {project_name!r} --weaviate-url {weaviate_url!r} "
+        f"{run} -m vco_lib.project_init migrate-collections "
+        f"--name {remedy_shell.quoted(project_name)} --weaviate-url {remedy_shell.quoted(weaviate_url)} "
         f"{folder_arg}--force-rebuild --json"
     )
 

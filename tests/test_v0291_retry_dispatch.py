@@ -334,7 +334,7 @@ class HandlerArgvTests(unittest.TestCase):
         self.assertEqual(result.status, deferral_retry.RETRIED)
         argv = runner.calls[0]
         self.assertEqual(argv[0], "/py")
-        self.assertTrue(argv[1].endswith(".claude/scripts/sync_knowledge_graph.py"))
+        self.assertTrue(Path(argv[1]).as_posix().endswith(".claude/scripts/sync_knowledge_graph.py"))
         self.assertEqual(argv[2], "--all")
 
     def test_kg_seed_prefers_the_bundled_copy_over_the_template(self):
@@ -460,7 +460,7 @@ class AttemptLedgerTests(unittest.TestCase):
 
     def test_record_attempt_never_raises_on_an_unwritable_folder(self):
         deferral_retry.record_attempt(
-            Path("/proc/definitely/not/writable"),
+            Path(__file__).resolve() / "not" / "writable",
             deferral_retry.RetryResult(KG_CID, deferral_retry.FAILED, "x"),
         )
 

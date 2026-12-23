@@ -73,6 +73,7 @@ import json
 import re
 from pathlib import Path
 
+from vco_lib import remedy_shell
 from vco_lib.fs_prune import rmdir_if_empty
 from typing import Any, Callable, Iterable, Optional
 
@@ -658,7 +659,7 @@ def _emit_removed_deferral(
         command_to_apply=(
             "# Informational. Dismiss when read:\n"
             f"python -m vco_lib.project_init dismiss-deferral "
-            f"--folder {str(folder)!r} --condition-id {CID_REMOVED}"
+            f"--folder {remedy_shell.quoted(folder)} --condition-id {CID_REMOVED}"
         ),
         severity="info",
     )
@@ -696,7 +697,7 @@ def _emit_pending_deferral(
             "# Start Weaviate, then re-run the bundle update "
             "(launcher: project Settings → Update bundle), or:\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         ),
         severity="info",
     )

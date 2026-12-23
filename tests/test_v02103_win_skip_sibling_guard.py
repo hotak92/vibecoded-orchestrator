@@ -167,7 +167,10 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: 216 -> 217 (v0.2.113): tests/test_v02113_update_autostash.py's test of
 #: executable bits and symlinks coming back from the git stash; POSIX file
 #: modes have no Windows counterpart and no .ps1 sibling.
-NON_CONVENTION_BASELINE = 217
+#: 217 -> 218 (v0.2.113): tests/test_remedy_shell_portability.py's ``on_posix`` fixture renders
+#: commands with POSIX paths, which pathlib cannot spell on a Windows host; the ``on_windows``
+#: half of the same emitters runs there.
+NON_CONVENTION_BASELINE = 218
 
 
 # -- which conditions skip on Windows --------------------------------------

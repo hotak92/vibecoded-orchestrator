@@ -102,7 +102,7 @@ def test_stdin_parsed_by_single_interpreter(tmp_path):
         "agent_id": "agent-1",
         "agent_type": "@agent-x",
     }
-    env_path = f"{bindir}:{os.environ.get('PATH', '')}"
+    env_path = f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"
     result = _run(tmp_path, payload, {"PATH": env_path})
     assert result.returncode == 0, result.stderr
 

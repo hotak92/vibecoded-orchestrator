@@ -21,6 +21,7 @@ Covers, per work item:
 """
 from __future__ import annotations
 
+import os
 import json
 import re
 import subprocess
@@ -161,7 +162,7 @@ class Runtime:
             import yaml
 
             src = self.compose_source or "weaviate_data"
-            vol = ({"type": "bind", "source": src, "target": DEST} if src.startswith("/")
+            vol = ({"type": "bind", "source": src, "target": DEST} if os.path.isabs(src)
                    else {"type": "volume", "source": src, "target": DEST})
             return _cp(argv, 0, yaml.safe_dump({"services": {"weaviate": {"volumes": [vol]}},
                                                 "volumes": {"weaviate_data": {}}}))

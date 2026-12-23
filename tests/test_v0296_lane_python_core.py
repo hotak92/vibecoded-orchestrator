@@ -186,7 +186,7 @@ class PreserveBookkeepingHasOneHome(_BundleFixture):
         with mock.patch("vco_lib.bundle_preserve.record_preserve", _spy):
             self._update_with_failing_backup(OSError("disk full"))
         self.assertIn(
-            str(Path(".claude") / "hooks" / f"foo.{self.ext}"), sentinel,
+            (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix(), sentinel,
             "the adopt-backup-failure fallback must call the shared "
             "`record_preserve`, not an inline twin",
         )
