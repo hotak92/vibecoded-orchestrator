@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import {
   buildNavGroups,
   moduleUpdatesLabel,
-  navLinkFor,
   type ModuleNavItem,
   type NavItem,
 } from './nav-items';
@@ -102,24 +101,14 @@ describe('buildNavGroups', () => {
   });
 });
 
-describe('navLinkFor', () => {
-  const g = buildNavGroups({ moduleNavItems: [], isAdmin: false });
-  it('sends free users clicking a Pro entry to /store', () => {
-    expect(navLinkFor(find(g, '/hub'), false)).toEqual({
-      href: '/store',
-      locked: true,
-      title: 'Hub is a Pro feature. Click to activate Pro.',
-    });
-  });
-  it('links Pro users to the page itself, with the description as tooltip', () => {
-    expect(navLinkFor(find(g, '/coordination'), true)).toEqual({
-      href: '/coordination',
-      locked: false,
-      title: 'Send and receive team messages',
-    });
-  });
-  it('never locks a non-Pro entry', () => {
-    expect(navLinkFor(find(g, '/store'), false).locked).toBe(false);
+describe('no page is locked behind a tier', () => {
+  it('every entry links to its own page', () => {
+    const items = buildNavGroups({ moduleNavItems: [], isAdmin: false }).flatMap((g) => g.items);
+    for (const href of ['/coordination', '/hub']) {
+      const item = items.find((i) => i.href === href);
+      expect(item, href).toBeDefined();
+      expect(item).not.toHaveProperty('proOnly');
+    }
   });
 });
 

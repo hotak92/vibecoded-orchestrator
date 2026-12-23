@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit reviewer had nowhere to commit. Existing empty ones get it on the next bundle update. Only a repository VCO
   recorded as its own creation, with no commit, remote or staged file, is touched. Isolated agents still start from a
   snapshot of the whole project until you commit your code.
+- **No Pro tier in the launcher or the docs.** Every page and command of VCO works without a license; only an optional paid
+  module asks for one. Coordination and transcription say "coming soon" until their module is present.
 
 ### Fixed
 
@@ -200,6 +202,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A module whose first start took longer than the launcher waits (its image was still being built) no longer stays marked
   "error" after it has started, so it is started again after a reboot. Entries left that way by earlier versions are
   corrected when the hub starts.
+- **The dashboard's telemetry switches are real.** "Telemetry" and "anonymous usage" on the launcher's dashboard were saved
+  to a file nothing reads. They are now the same two switches as in Preferences → Privacy, with one reader and one writer.
+  If you had switched the dead one off, the real one is switched off once at the next start; a dead switch left on turns
+  nothing on.
+- **The dashboard's update switch works.** "Auto-update" did nothing and asked for a Pro tier. It is now the switch of the
+  automatic update check, the same one as in Preferences → Updates.
+- **A page that cannot load says so.** Services, dashboard, storage, projects and the other pages and tabs of the launcher
+  stayed on "Loading…" or looked empty when their first read failed. They now show the error and a Retry button.
+- **The offer to enable the RL reranker appears, and stays dismissed.** It was announced once at start, often before the
+  window was listening, and a dismissal was forgotten. The launcher now asks after the window is up and saves the answer.
+- **The launcher in the tray does much less work.** Every 5 seconds it opened several database connections and new HTTP
+  clients. It now makes one read per pass and keeps its clients. On Windows and macOS it checks every 30 seconds and at
+  once when the pointer reaches the icon; on Linux, which does not report the pointer, it stays at 5 seconds.
+- **The RL panels no longer count the same log twice.** Each count walks a table that can be many GB. The panels now make
+  one count per load, on a separate read-only connection, so the rest of the launcher does not wait for it.
+- **Settings of a module installed outside the launcher are visible.** A module that is present and registered with Claude
+  Code (for example team coordination and its "Receive team notifications") now shows its settings, marked "Present
+  module", and the hub delivers them to it.
 
 ### Removed
 

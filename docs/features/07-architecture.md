@@ -94,7 +94,7 @@ Admin access has two paths, both classified server-side by `validate-tier`. **Pa
 `launcher/supabase/config.toml` sets `verify_jwt = false` on `validate-tier` (auth via request-body license key / Vault admin token) and `lemon-squeezy-webhook` (auth via HMAC-SHA256 signature header). Deliberate architectural choice — the auth boundary is at the body level, so a JWT requirement on top would only force the launcher to obtain a Supabase anon key with no security gain (and `sb_publishable_*` keys don't satisfy `verify_jwt` anyway). Both endpoints are public by design.
 
 ### License validator fail-open on free tier
-`VCThelpers/license/validator.py` fail-opens for the free tier: if the network is flaky, the validator does not block startup. Pro/MAO tiers have a 3-day offline grace window. After the grace window expires, the tier degrades gracefully without crashing the orchestrator.
+`VCThelpers/license/validator.py` fail-opens for the free tier: if the network is flaky, the validator does not block startup. A license key has a 3-day offline grace window. After the grace window expires, the tier degrades gracefully without crashing the orchestrator.
 
 ### Credential scrubbing hooks
 `PostToolUse` hooks scan every written file for high-entropy strings and known token formats. Env scrubbing hooks sanitise `SUPABASE_KEY`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, AWS credentials, `TELEGRAM_BOT_TOKEN`, etc. before spawning subprocesses. Listed in `SECURITY.md` §Hardening notes.

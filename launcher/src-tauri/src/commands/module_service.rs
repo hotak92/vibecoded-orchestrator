@@ -2613,9 +2613,9 @@ pub async fn get_rl_dashboard_state(
     // independent of the module install: event collection runs whether or
     // not the RL module is installed, so the "not installed" state must
     // still report the real corpus size.
-    let (recent_events_count, total_events_count) =
-        rl_event_counts(&db, &project_id, now_unix_ms());
     let events_by_embedding_source = rl_event_counts_by_source(&db, &project_id);
+    let (recent_events_count, total_events_count) =
+        rl_event_counts(&db, &project_id, now_unix_ms(), &events_by_embedding_source);
 
     let install = db.get_module_install(&project_id, RL_RERANKER_MODULE_ID)?;
     let install = match install {
@@ -2755,24 +2755,37 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `(events in the last 24h, all events)` for one project, counted from the
-/// `rl_events` table in launcher.db via `Db::count_rl_events` (the same
-/// accessor the hub's `GET /api/v1/rl/events/count` uses). The corpus moved
+/// `(events in the last 24h, all events)` for one project, from the
+/// `rl_events` table in launcher.db. The total is the sum of `by_source`
+/// ([`rl_event_counts_by_source`]), so a panel load walks the project's events
+/// once; the 24 h window is a short index range (`Db::count_rl_events`, the
+/// accessor the hub's `GET /api/v1/rl/events/count` uses).
+///
+/// Why the walk has no covering index: SQLite reads one table row per event
+/// for `embedding_source` / `event_type`. An index on `(project_id,
+/// embedding_source, event_type)` would avoid that, but building it on an
+/// existing database reads a leaf page per event (about 3 GB for 735 000
+/// events) while holding the only write lock, so every hook and MCP write
+/// would wait for minutes: not something to do at start-up, or behind the
+/// user's back. The walk runs on its own read-only connection instead, where
+/// it delays nobody but this one figure.
+/// The corpus moved
 /// from `~/.claude/retrieval_rl_data/rl_events_<slug>.jsonl` to that table in
 /// v0.2.47; this used to tail the JSONL, which nothing has written since, so
 /// the dashboard figure read 0 while events were being collected.
 ///
-/// Soft-fails to `(0, 0)` on a DB error: a dashboard counter must never
+/// Soft-fails to 0 on a DB error: a dashboard counter must never
 /// error the load. Saturates into `u32`.
-pub(crate) fn rl_event_counts(db: &Db, project_id: &str, now_ms: i64) -> (u32, u32) {
+pub(crate) fn rl_event_counts(
+    db: &Db,
+    project_id: &str,
+    now_ms: i64,
+    by_source: &[RlSourceEventCount],
+) -> (u32, u32) {
     let clamp = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
-    let total = match db.count_rl_events(Some(project_id), None, None, None) {
-        Ok(n) => n,
-        Err(e) => {
-            tracing::warn!("[rl-dashboard] count rl_events failed: {}", e);
-            return (0, 0);
-        }
-    };
+    let total = by_source
+        .iter()
+        .fold(0u32, |sum, s| sum.saturating_add(s.total));
     let recent = db
         .count_rl_events(
             Some(project_id),
@@ -2781,7 +2794,7 @@ pub(crate) fn rl_event_counts(db: &Db, project_id: &str, now_ms: i64) -> (u32, u
             None,
         )
         .unwrap_or(0);
-    (clamp(recent), clamp(total))
+    (clamp(recent), total)
 }
 
 /// W5R-13: one project's `rl_events` per `embedding_source`, folded from
@@ -4896,7 +4909,10 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(rl_event_counts(&db, &pid, now), (2, 3));
+        assert_eq!(
+            rl_event_counts(&db, &pid, now, &rl_event_counts_by_source(&db, &pid)),
+            (2, 3)
+        );
     }
 
     /// Another project's events, and events with no project, never count.
@@ -4917,7 +4933,10 @@ mod tests {
             "{}",
         )
         .unwrap();
-        assert_eq!(rl_event_counts(&db, &pid, 10), (0, 0));
+        assert_eq!(
+            rl_event_counts(&db, &pid, 10, &rl_event_counts_by_source(&db, &pid)),
+            (0, 0)
+        );
     }
 
     /// W5R-13: the corpus split by embedding source (qwen3 primary + arctic

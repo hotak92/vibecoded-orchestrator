@@ -1035,6 +1035,27 @@ async fn project_env(
             }
         }
     }
+    // A module registered in `~/.claude.json` that the launcher did not
+    // install: the settings editor offers its settings, so they are delivered
+    // here, where its server is on. Settings only, like a machine-wide
+    // install: its secrets are the ones its own registration carries. The
+    // file is read only when a stored setting names a module not yet active.
+    let stored_for_others =
+        h.0.modules_with_stored_settings(&project.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|id| !active.iter().any(|m| &m.id == id));
+    let registered = if stored_for_others {
+        vct_launcher_core::registered_modules::registered_modules(&h.0)
+    } else {
+        Vec::new()
+    };
+    for r in &registered {
+        if r.project_ids.contains(&project.id) && !active.iter().any(|m| m.id == r.manifest.id) {
+            active.push(&r.manifest);
+            settings_only_ids.push(&r.manifest.id);
+        }
+    }
     // A bundled module is installed for every project: its secrets are
     // served whether or not it is ALSO installed machine-wide.
     settings_only_ids.retain(|id| !bundled_ids.contains(id));
@@ -2113,6 +2134,47 @@ mod tests {
             "{}",
             after
         );
+    }
+
+    /// A module registered in `~/.claude.json` that the launcher did not
+    /// install gets the settings saved for it, only where its server is on,
+    /// and never a secret.
+    #[tokio::test]
+    async fn project_env_delivers_a_registered_modules_setting() {
+        let _kc_lock = h1_lock();
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let guard = vct_launcher_core::test_env::state_dir_guard();
+        vct_launcher_core::registered_modules::for_tests::register(
+            guard.path(),
+            "vct-team",
+            &["/tmp/reg-off"],
+        );
+        let (base, h) = spawn_modules_api_hub().await;
+        seed_project(&h.0, "p-reg-on", "On", "/tmp/reg-on");
+        seed_project(&h.0, "p-reg-off", "Off", "/tmp/reg-off");
+        let get = |pid: &str| {
+            let url = format!("{}/projects/{}/env?key=NOTICES", base, pid);
+            async move { reqwest::get(url).await.unwrap() }
+        };
+        assert_eq!(get("p-reg-on").await.status(), 404, "nothing was saved yet");
+        for pid in ["p-reg-on", "p-reg-off"] {
+            h.0.set_setting(pid, "vct-team", "NOTICES", &serde_json::json!(false))
+                .unwrap();
+        }
+        let body: serde_json::Value = get("p-reg-on").await.json().await.unwrap();
+        assert_eq!(body["NOTICES"], "false", "{body}");
+        assert_eq!(get("p-reg-off").await.status(), 404, "switched off there");
+        vct_launcher_core::secrets::set(
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "p-reg-on",
+            },
+            "vct-team",
+            "TEAM_KEY",
+            "sb_secret_synthetic",
+        )
+        .unwrap();
+        let url = format!("{}/projects/p-reg-on/env?key=TEAM_KEY", base);
+        assert_eq!(reqwest::get(url).await.unwrap().status(), 404);
     }
 
     /// R7b F23, per kind: `/env` serves the settings of a module installed

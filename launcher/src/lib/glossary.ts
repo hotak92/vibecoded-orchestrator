@@ -46,7 +46,7 @@ export const GLOSSARY_CATEGORIES = [
   'Code Graph entities',
   'Tools and hosts',
   'Permissions',
-  'Plans',
+  'Licenses',
 ];
 
 const PAGE = {
@@ -167,7 +167,7 @@ const entries: GlossaryEntry[] = [
     category: 'Tools and hosts',
     short:
       "Multi-Agent Orchestrator — adds 10 specialist agents and a Maestro coordinator on top of Standard. Beta.",
-    related: ['host-base', 'tier-pro'],
+    related: ['host-base', 'paid-modules'],
     usedIn: [PAGE.projects, PAGE.store],
   },
   {
@@ -215,21 +215,12 @@ const entries: GlossaryEntry[] = [
     usedIn: [PAGE.kg, PAGE.codegraph],
   },
   {
-    key: 'tier-free',
-    label: 'Free tier',
-    category: 'Plans',
+    key: 'paid-modules',
+    label: 'Paid modules',
+    category: 'Licenses',
     short:
-      "The Orchestrator with all open-source features: KG, Code Graph, hooks. No license needed.",
-    related: ['tier-pro'],
-    usedIn: [PAGE.store],
-  },
-  {
-    key: 'tier-pro',
-    label: 'Pro tier',
-    category: 'Plans',
-    short:
-      "Adds RL-scored retrieval (search results re-ranked by what's worked before), curated agent packs, and auto-updates.",
-    related: ['tier-free', 'host-mao'],
+      'Optional modules sold on their own, such as MAO. The Orchestrator itself (memory, code graph, hooks, search reranking, updates) is free and needs no license.',
+    related: ['orchestrator', 'host-mao'],
     usedIn: [PAGE.store],
   },
   {

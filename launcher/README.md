@@ -15,7 +15,7 @@ The launcher is the operator's cockpit for everything the orchestrator manages o
 - **Audit log** — every command the launcher issues against your machine (compose start/stop, settings rewrite, license change). Exportable.
 - **Settings + Onboarding** — first-run wizard, container runtime selection (podman / docker), shared-volume layout, license activation.
 
-Free tier is fully functional without a key; Pro/Admin tiers gate add-on modules.
+VCO is free and fully functional without a key. Only optional paid modules need a license.
 
 ## Quick start
 

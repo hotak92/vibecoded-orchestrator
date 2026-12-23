@@ -106,19 +106,17 @@ describe('telemetry master helpers', () => {
 });
 
 describe('Preferences wiring', () => {
-  it('both upload toggles sit inside the master switch, bound to the one shared state', () => {
-    const mounts = components(PREFS, 'TelemetryMasterSwitch');
+  it('both sections show the one shared component, bound to the one shared state', () => {
+    const mounts = components(PREFS, 'TelemetryConsent');
     expect(mounts).toHaveLength(2); // Privacy + Local data collection
     for (const m of mounts) {
-      const bind = attribute(m, 'master');
+      const bind = attribute(m, 'status');
       expect(bind?.type).toBe('BindDirective');
-      expect(isIdent(bind!.expression, 'telemetryMaster')).toBe(true);
-      expect(mentions(attribute(m, 'uploadOn'), 'rlUploadConsent')).toBe(true);
-      expect(mentions(attribute(m, 'masterError'), 'telemetryMasterError')).toBe(true);
-      expect(mentions(attribute(m, 'environmentOff'), 'telemetryEnvironmentOff')).toBe(true);
-      // The upload toggle itself is the switch's child (the notice renders under it).
-      expect(callsOf(m.fragment, 'toggleRlUploadConsent')).toHaveLength(1);
+      expect(isIdent(bind!.expression, 'telemetryStatus')).toBe(true);
+      expect(mentions(attribute(m, 'loadError'), 'telemetryLoadError')).toBe(true);
     }
+    // The consent has one writer besides the Telemetry page: that component.
+    expect(read('../routes/preferences/+page.svelte')).not.toContain("invoke<ConsentFlags>('telemetry_set_consent'");
   });
 
   it('the state is loaded from telemetry_status', () => {
@@ -126,9 +124,8 @@ describe('Preferences wiring', () => {
     const assigned = [...walk(load)]
       .filter((n) => n.type === 'AssignmentExpression')
       .map((n) => n.left as Node);
-    expect(assigned.some((l) => isIdent(l, 'telemetryMaster'))).toBe(true);
-    expect(assigned.some((l) => isIdent(l, 'telemetryMasterError'))).toBe(true);
-    expect(assigned.some((l) => isIdent(l, 'telemetryEnvironmentOff'))).toBe(true);
+    expect(assigned.some((l) => isIdent(l, 'telemetryStatus'))).toBe(true);
+    expect(assigned.some((l) => isIdent(l, 'telemetryLoadError'))).toBe(true);
   });
 });
 

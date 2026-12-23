@@ -29,7 +29,7 @@
   //   - brand (logo, product name, installed version) + project selector
   //     (project context, never disappears) + the ORCHESTRATOR chip
   //   - the Advanced-settings switch, background work, notifications,
-  //     deferrals, the update slot, tier pill and user menu
+  //     deferrals, the update slot, license pill and user menu
 
   let showUserMenu = $state(false);
   let menuWrapperEl: HTMLDivElement;
@@ -63,10 +63,6 @@
     if (showUserMenu && isOutsideClick(e, menuWrapperEl)) {
       showUserMenu = false;
     }
-  }
-
-  function tierLabel(t: string): string {
-    return t.charAt(0).toUpperCase() + t.slice(1);
   }
 
   // v0.2.100 (WP-08, owner Q1): the "Update N orchestrator clones" item and
@@ -107,7 +103,7 @@
     {/if}
   </div>
 
-  <!-- Right: Notification bell + Deferral badge + Tier badge + Update badge + Avatar -->
+  <!-- Right: Notification bell + Deferral badge + License badge + Update badge + Avatar -->
   <div class="menu-right">
     <!-- OFF by default: the tab row then lists only the pages a new user
          needs. Switching it on adds the technical ones (see
@@ -136,14 +132,14 @@
       class:tier-free={tier === 'free'}
       class:tier-paid={tier !== 'free'}
       onclick={() => ui.openActivation()}
-      title={tier === 'free' ? 'Enter a license code for an add-on or a commercial licence' : `Tier: ${tierLabel(tier)}`}
+      title={tier === 'free' ? 'Enter a license code for an optional paid module or a commercial license' : 'Your license is active. Click to manage it.'}
       aria-label={tier === 'free' ? 'Activate license' : undefined}
     >
       {#if tier === 'free'}
         <span class="label-long">Activate license</span>
         <span class="label-short">Activate</span>
       {:else}
-        {tierLabel(tier)}
+        {tier === 'admin' ? 'Admin' : 'Licensed'}
       {/if}
     </button>
 

@@ -5,8 +5,8 @@
   //   ~/.vct/modules).
   // - Cross-references with `list_installed_modules(project_id)` to mark
   //   "Installed" / "Enabled toggle" / "Uninstall".
-  // - Tier-required modules with `is_licensed=false` show "Upgrade to Pro".
-  // - Filter pills: All / Free / Pro / Installed. Search by name+description.
+  // - Tier-required modules with `is_licensed=false` show "Activate license".
+  // - Filter pills: All / Free / Paid / Installed. Search by name+description.
   // - Install flow: clicking Install runs `install_module_for_project`. The
   //   Rust backend emits a single `module://install-complete` event; we
   //   currently render a busy spinner while waiting.
@@ -103,7 +103,7 @@
     type HealthSnapshot,
   } from '$lib/module-health';
 
-  type Filter = 'all' | 'free' | 'pro' | 'installed';
+  type Filter = 'all' | 'free' | 'paid' | 'installed';
 
   let filter = $state<Filter>('all');
   let search = $state('');
@@ -456,7 +456,7 @@
       m.kind === 'subcomponent';
     if (filter === 'installed') return isInstalled;
     if (filter === 'free') return !m.license_required;
-    if (filter === 'pro') return m.license_required;
+    if (filter === 'paid') return m.license_required;
     return true;
   }
 
@@ -602,12 +602,6 @@
   // fixed it yet.
   async function handleRetryInstall(m: ModuleCatalogEntry) {
     await handleInstall(m);
-  }
-
-  /** Centralized tier display label. Capitalizes "pro"/"mao"/"enterprise"/"admin". */
-  function tierLabel(min: string | null | undefined): string {
-    if (!min) return 'Free';
-    return min.charAt(0).toUpperCase() + min.slice(1);
   }
 
   async function handleToggleEnabled(m: ModuleCatalogEntry, enabled: boolean) {
@@ -856,7 +850,7 @@
        announce "pressed" / "not pressed" along with the label so users
        know which filter is active without relying on visual styling. -->
   <div class="filters" role="group" aria-label="Catalog filters">
-    {#each ['all', 'free', 'pro', 'installed'] as f}
+    {#each ['all', 'free', 'paid', 'installed'] as f}
       <button
         type="button"
         class="filter-pill"
@@ -985,10 +979,10 @@
                     class="tier-badge"
                     class:tier-gated={badgeGated}
                     title={badgeGated
-                      ? `${tierLabel(m.min_orchestrator_tier === 'free' ? 'pro' : m.min_orchestrator_tier)} license required to install or configure this module.`
-                      : `${tierLabel(m.min_orchestrator_tier === 'free' ? 'pro' : m.min_orchestrator_tier)} tier`}
+                      ? 'Optional paid module: a license is needed to install or configure it.'
+                      : 'Optional paid module: your license covers it.'}
                   >
-                    {tierLabel(m.min_orchestrator_tier === 'free' ? 'pro' : m.min_orchestrator_tier)}
+                    Paid
                   </span>
                 {:else}
                   <span class="tier-badge tier-free">Free</span>
@@ -1273,7 +1267,7 @@
               <button
                 class="btn-3d btn-3d-secondary btn-3d-sm"
                 onclick={onOpenActivation}
-                aria-label="Activate {tierLabel(m.min_orchestrator_tier)} license for {m.name}"
+                aria-label="Activate a license for {m.name}"
               >
                 Activate license
               </button>

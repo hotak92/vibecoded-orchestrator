@@ -440,7 +440,13 @@ class TestPublicAPI:
         assert fresh_validator.feature_enabled("hypothetical_future_feature") is True
 
     def test_feature_enabled_pro_feature_off_for_free(self, fresh_validator):
-        assert fresh_validator.feature_enabled("auto_update") is False
+        assert fresh_validator.feature_enabled("curated_agent_packs") is False
+
+    def test_the_update_check_is_not_licence_gated(self, fresh_validator):
+        """The automatic update check is free for everyone; it was listed as a
+        paid feature although nothing but a dead switch ever asked."""
+        assert "auto_update" not in fresh_validator.TIER_FEATURES
+        assert fresh_validator.feature_enabled("auto_update") is True
 
     def test_rl_retrieval_is_not_licence_gated(self, fresh_validator):
         """v0.2.106 (owner 2026-11-11, "the RL reranker is no more paid"):

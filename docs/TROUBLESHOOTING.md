@@ -597,7 +597,7 @@ claude mcp list
 # automatically by the ordinary install/update. The launcher's Permissions
 # tab disables a server per project via
 # ~/.claude.json projects[<project>].disabledMcpServers.)
-# (lean-ctx or Pro-tier MCPs may also appear if installed.)
+# (lean-ctx or the MCP server of an optional module may also appear if installed.)
 ```
 
 > **"Where is the `ollama` MCP / `chat` / `read_image` tool?"** There is no MCP server for the local model server. Claude's native reasoning and the built-in `Read` tool (which handles images via vision) cover those use cases at higher quality. The local model server runs as infrastructure on `:11435` — it powers Weaviate's text embeddings and the code-embedding service CPU fallback — and is not exposed as an MCP tool.
@@ -1266,7 +1266,6 @@ For a deeper failure, also attach `state/logs/install.jsonl` (the structured per
 
 - GitHub Issues: <https://github.com/hotak92/vibecoded-orchestrator/issues>
 - Community channel: (TBD — linked from vibecodedtools.com at launch)
-- Commercial support: Pro tier includes email support.
 
 ### "API Error: 400 messages.N.content.1.server_tool_use.id: String should match pattern '^srvtoolu_…'"
 

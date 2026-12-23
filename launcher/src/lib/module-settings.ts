@@ -8,7 +8,8 @@
 // module's settings (e.g. `vct-hub-api`'s machine-wide `VCT_HUB_PORT`) were
 // writable only from Rust. `CoreModuleSettingsPanel.svelte` (Preferences →
 // Modules) now lists the bundled modules' AND the installed catalog modules'
-// settings; this file holds its logic so it is testable without mounting
+// settings, and those of a module registered with Claude Code that the
+// launcher did not install; this file holds its logic so it is testable without mounting
 // Svelte.
 //
 // A listed setting carries its BINDING (Rust `module_setting_bindings`):
@@ -307,10 +308,12 @@ export interface ListedModuleSettings {
   name: string;
   /**
    * 'bundled' (every project) | 'installed' (a catalog module) |
+   * 'registered' (present and registered with Claude Code, not installed by
+   * the launcher: the projects its server is on in) |
    * 'dev_passthrough' (a module under development, shown because
    * VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH is set — every project).
    */
-  origin: 'bundled' | 'installed' | 'dev_passthrough';
+  origin: 'bundled' | 'installed' | 'registered' | 'dev_passthrough';
   /** Projects its per-project settings may be edited for; `null` = all. */
   projects: string[] | null;
   settings: ListedSetting[];

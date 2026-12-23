@@ -525,8 +525,6 @@ export interface ModuleCatalogEntry {
     | 'coming_soon';
   parent_id: string;
   cta_route: string;
-  /** For `kind === 'coming_soon'`: which tier this will ship under (e.g. 'pro'). */
-  coming_soon_tier?: string;
   /** For `kind === 'coming_soon'`: optional public target window (e.g. 'Q3 2026'). */
   coming_soon_target?: string;
   /**

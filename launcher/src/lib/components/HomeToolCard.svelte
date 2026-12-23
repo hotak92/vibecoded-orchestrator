@@ -27,7 +27,7 @@
     description: string;
     statusLabel: string;
     statusTone: HomeStatusTone;
-    /** Tier / target line for a coming-soon entry ("PRO · Q3 2026"). */
+    /** When a coming-soon entry is due ("Q3 2026"), if announced. */
     comingSoonDetail?: string | null;
     /** Shown only with Advanced settings on: an internal component. */
     advanced?: boolean;

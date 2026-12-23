@@ -8,6 +8,7 @@
   // do they manage"). The per-project Back button targets this page so
   // users land somewhere meaningful instead of the module catalog.
 
+  import LoadError from '$lib/components/LoadError.svelte';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { projects, selectedProject } from '$lib/stores/projects';
@@ -387,6 +388,8 @@
 
   {#if store.loading && store.projects.length === 0}
     <p class="pl-empty">Loading…</p>
+  {:else if store.error && store.projects.length === 0}
+    <LoadError what="your projects" message={store.error} onRetry={() => void projects.load()} />
   {:else if store.projects.length === 0}
     <div class="pl-empty">
       <p>No projects registered yet.</p>

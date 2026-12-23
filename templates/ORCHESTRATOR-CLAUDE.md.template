@@ -701,7 +701,7 @@ If you're seeing this orchestrator for the first time, here's the 60-second ment
 
 - **What it is**: an infrastructure layer for Claude Code that adds persistent memory (KG), semantic code search (code graph), and a set of hooks that run automatically. You keep using Claude Code the way you already do; the orchestrator works in the background via hooks and MCP servers.
 - **What runs locally**: Weaviate (vector DB) on `:8081`, the local model server (llama.cpp; LLM + embeddings) on `:11435`. Both started automatically by the `SessionStart` hook if not already running.
-- **Free vs Pro**: this repo is fully functional standalone, the RL retrieval reranker included (it needs no key since v0.2.106; its scores stay off until a trained model ships, and retrieval keeps cosine ordering meanwhile). Optional paid modules (MAO multi-agent runtime, specialist agent packs) activate only when a license key is present — nothing breaks without one.
+- **Free, with optional paid modules**: this repo is fully functional standalone, the RL retrieval reranker included (it needs no key since v0.2.106; its scores stay off until a trained model ships, and retrieval keeps cosine ordering meanwhile). Optional paid modules (MAO multi-agent runtime, specialist agent packs) activate only when a license key is present — nothing breaks without one.
 
 If install hasn't run yet (or you're not sure):
 

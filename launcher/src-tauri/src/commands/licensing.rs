@@ -1072,7 +1072,7 @@ pub struct LicenseKeySummary {
 
 fn display_name_for(db: &Db, module_id: &str) -> String {
     if module_id == ORCHESTRATOR_MODULE_ID {
-        return "Orchestrator tier (root)".to_string();
+        return "Orchestrator license".to_string();
     }
     lookup_module_display_name(db, module_id).unwrap_or_else(|| module_id.to_string())
 }
@@ -2727,7 +2727,7 @@ mod tests {
     fn display_name_for_orchestrator_slot_is_human_readable() {
         let db = Db::open_in_memory().expect("in-memory");
         let name = display_name_for(&db, ORCHESTRATOR_MODULE_ID);
-        assert_eq!(name, "Orchestrator tier (root)");
+        assert_eq!(name, "Orchestrator license");
         // Per-module without a catalog hit falls back to module_id.
         let name = display_name_for(&db, "vct-some-future-module");
         assert_eq!(name, "vct-some-future-module");
@@ -2752,7 +2752,7 @@ mod tests {
         };
         let s = to_summary(&db, row);
         assert_eq!(s.module_id, ORCHESTRATOR_MODULE_ID);
-        assert_eq!(s.display_name, "Orchestrator tier (root)");
+        assert_eq!(s.display_name, "Orchestrator license");
         assert!(s.redacted_key.starts_with("vct_pro_abc"));
         // Never the full key — redacted form ends with the ellipsis sentinel.
         assert!(s.redacted_key.ends_with('…'));
@@ -2777,7 +2777,7 @@ mod tests {
         let db = Db::open_in_memory().expect("in-memory");
         let placeholder = synthetic_orchestrator_placeholder(&db);
         assert_eq!(placeholder.module_id, ORCHESTRATOR_MODULE_ID);
-        assert_eq!(placeholder.display_name, "Orchestrator tier (root)");
+        assert_eq!(placeholder.display_name, "Orchestrator license");
         assert_eq!(placeholder.redacted_key, "(not stored)");
         assert!(placeholder.tier.is_none());
         assert!(placeholder.validated_at.is_none());

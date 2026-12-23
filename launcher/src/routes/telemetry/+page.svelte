@@ -5,6 +5,7 @@
   // first locked), the queue with Clear queue, the last 50 events.
   import { onMount } from 'svelte';
   import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
@@ -27,6 +28,7 @@
   let status = $state<TelemetryStatus | null>(null);
   let events = $state<TelemetryEventView[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
 
   const inTauri = isTauriRuntime();
 
@@ -40,10 +42,11 @@
 
   async function loadStatus() {
     loading = true;
+    loadError = null;
     try {
-      status = await safeInvoke<TelemetryStatus>('telemetry_status');
+      if (inTauri) status = await invoke<TelemetryStatus>('telemetry_status');
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -125,6 +128,8 @@
     <NoProjectBanner section="Telemetry consent" />
   {:else if loading && !status}
     <p class="loading">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="the telemetry settings" message={loadError} busy={loading} onRetry={() => void loadStatus()} />
   {/if}
 
   {#if status?.master && !status.master.on}

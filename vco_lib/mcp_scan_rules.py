@@ -156,7 +156,7 @@ def default_disabled_mcp_names(path: Path | None = None) -> tuple[str, ...]:
 def uninstall_scrub_mcp_names(path: Path | None = None) -> tuple[str, ...]:
     """MCP names install.py's uninstaller removes from the user's GLOBAL
     ~/.claude.json. DISTINCT from :func:`bundled_mcp_names` by design (it
-    carries the backend ``code-embedding`` service id and the Pro-tier
+    carries the backend ``code-embedding`` service id and the optional-module
     ``vct-coordination`` id, whose scrub rationale differs from the
     registration set — see the .toml header). ORDER not semantically
     significant, but kept sorted for readability + a stable equality pin."""

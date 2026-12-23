@@ -100,9 +100,22 @@ pub fn needs_local_models_key(url: &str) -> bool {
 /// the key is needed but cannot be read — the probe reports that, never asks
 /// again without the key.
 pub fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::RequestBuilder, String> {
+    let row = super::service_endpoints::machine_row_from_disk(
+        super::service_endpoints::CoreService::LocalModels,
+    );
+    get_for_row(client, url, row.as_ref())
+}
+
+/// [`get`] for a caller that already holds the local model server's row (a
+/// probe loop must not open the database again for every request).
+pub fn get_for_row(
+    client: &reqwest::Client,
+    url: &str,
+    local_models: Option<&crate::db::service_endpoints::ServiceEndpointRow>,
+) -> Result<reqwest::RequestBuilder, String> {
     let rb = client.get(url);
-    if needs_local_models_key(url) {
-        super::local_models_key::authorize_for(rb, url)
+    if local_models.is_some_and(|row| needs_local_models_key_for_row(url, row)) {
+        super::local_models_key::authorize_for_row(rb, url, local_models)
     } else {
         Ok(rb)
     }
