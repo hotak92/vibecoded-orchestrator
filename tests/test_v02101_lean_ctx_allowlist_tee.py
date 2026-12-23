@@ -1216,13 +1216,12 @@ def _run_harness(harness_src: str, tmp_path: Path, target: Path):
     return res, marker
 
 
-# Set-Acl as a probe FUNCTION: PowerShell resolves functions before cmdlets,
-# so the override captures every call the extracted block would make to the
-# real cmdlet (which cannot succeed on Linux anyway).
+# Write-OwnerOnlyAcl (the one function that touches the file's rules) replaced
+# by a probe: the real one cannot succeed on Linux.
 _SET_ACL_PROBE = (
-    "function Set-Acl { param($LiteralPath, $AclObject, $ErrorAction)\n"
+    "function Write-OwnerOnlyAcl([string]$Path, $Acl, [switch]$Directory) {\n"
     "    Set-Content -LiteralPath $env:ACL_MARKER -Value "
-    '("$LiteralPath|$($null -ne $AclObject)|$($AclObject.Dir)")\n'
+    '("$Path|$($null -ne $Acl)|$($Acl.Dir -and $Directory)")\n'
     "}\n"
 )
 _STUB_NEW_ACL = (
@@ -1236,7 +1235,7 @@ _STUB_NEW_ACL = (
 class TestTeePs1WindowsOwnerOnlyAcl:
     def test_non_win32_takes_no_acl_path(self, tmp_path):
         """(c) On a non-Win32 host Set-OwnerOnlyAcl is a $true no-op and NO
-        ACL call is attempted — the probe Set-Acl override must never fire
+        ACL call is attempted — the probe must never fire
         (marker absent), and the POSIX chmod/umask path governs privacy."""
         target = tmp_path / "target"
         target.mkdir()
@@ -1257,7 +1256,7 @@ class TestTeePs1WindowsOwnerOnlyAcl:
     def test_win32_success_path_applies_acl_and_returns_true(self, tmp_path):
         """(a) With the gate forced (Windows stand-in) and the two
         Windows-only primitives stubbed, the orchestration runs to success:
-        Set-Acl is invoked ONCE with the target path and a non-null ACL
+        the rules are written with the target path and a non-null ACL
         object built by New-OwnerOnlyAcl, and the function returns $true —
         compression proceeds normally."""
         target = tmp_path / "target"
@@ -1270,7 +1269,7 @@ class TestTeePs1WindowsOwnerOnlyAcl:
         res, marker = _run_harness(harness, tmp_path, target)
         assert res.returncode == 0, res.stderr
         assert res.stdout.strip() == "True"
-        assert marker.exists(), "Set-Acl must be invoked on the Win32 path"
+        assert marker.exists(), "the rules must be written on the Win32 path"
         recorded = marker.read_text(encoding="utf-8").strip()
         path, has_acl, is_dir = recorded.split("|")
         assert path == str(target)
@@ -1366,17 +1365,17 @@ class TestS5OneHomeAndPromiseTexts:
         assert lib.count("function Set-OwnerOnlyAcl") == 1
         assert lib.count("SetAccessRuleProtection($true, $false)") == 1
         # the owner-only ingredients: inheritance disabled + current user's
-        # SID + FullControl allow, applied via Set-Acl -ErrorAction Stop
+        # SID + FullControl allow
         assert "WindowsIdentity]::GetCurrent().User" in lib
         assert "FileSystemRights]::FullControl" in lib
         assert "AccessControlType]::Allow" in lib
-        assert "Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop" \
-            in lib
         # never SHELL OUT to icacls (a second process + quoting hazard) —
         # the word may appear in comments explaining why it is avoided
         code_lines = [ln for ln in lib.splitlines()
                       if not ln.lstrip().startswith("#")]
         assert not any("icacls" in ln for ln in code_lines)
+        # nor Set-Acl: it writes the owner too, which only administrators may
+        assert not any("Set-Acl" in ln for ln in code_lines)
 
     def test_no_second_home_of_the_idiom(self):
         for other in (PS1_HOOK, TEE_SH, SH_HOOK):

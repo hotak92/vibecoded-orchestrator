@@ -122,11 +122,23 @@ function New-OwnerOnlyAcl([switch]$Directory) {
     $acl.AddAccessRule($rule)
     return $acl
 }
+# The access rules and nothing else, through .NET (v0.2.113). Set-Acl writes the
+# owner and the audit rules as well, which Windows grants to administrators
+# only: an ordinary user's scratch folder was refused and output compression
+# stayed off. Windows PowerShell 5.1 has the method on the object, 7 in a class.
+function Write-OwnerOnlyAcl([string]$Path, $Acl, [switch]$Directory) {
+    $item = if ($Directory) { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        [System.IO.FileSystemAclExtensions]::SetAccessControl($item, $Acl)
+    } else {
+        $item.SetAccessControl($Acl)
+    }
+}
 function Set-OwnerOnlyAcl([string]$Path, [switch]$Directory) {
     if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) { return $true }
     try {
         $acl = New-OwnerOnlyAcl -Directory:$Directory
-        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        Write-OwnerOnlyAcl $Path $acl -Directory:$Directory
         return $true
     } catch { return $false }
 }

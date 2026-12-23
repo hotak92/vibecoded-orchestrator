@@ -148,6 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Git Bash all accept.
 - **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
   with `\` to the same name with `/`.
+- **Windows: `vco-scratch` works, and command output is compressed, without administrator rights.** To make its folder
+  private VCO also tried to write the folder's owner, which Windows allows administrators only: `vco-scratch` stopped with
+  "cannot make … owner-only (ACL)" and the output compression stayed off without a word. A refusal now says why.
 - Windows: with PowerShell 7 from the Microsoft Store, VCO's scripts that restart themselves (the container start, Remote
   Control) start it through the Store's own alias, not from its package folder, whose name changes with
   every PowerShell update.

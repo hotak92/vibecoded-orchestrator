@@ -227,7 +227,10 @@ def _owner_only_acl_script(lib_text: str) -> str:
     return (
         block
         + "\nif (Set-OwnerOnlyAcl $env:VCO_SCRATCH_ACL_PATH -Directory) "
-        "{ exit 0 } else { exit 1 }\n"
+        "{ exit 0 }\n"
+        # The function is silent by contract; ask again for the reason.
+        "try { Write-OwnerOnlyAcl $env:VCO_SCRATCH_ACL_PATH (New-OwnerOnlyAcl -Directory) -Directory } "
+        "catch { [Console]::Error.WriteLine($_.Exception.GetBaseException().Message) }\nexit 1\n"
     )
 
 
@@ -249,6 +252,8 @@ def _default_acl_runner(path: Path) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
+    if proc.returncode != 0 and proc.stderr.strip():
+        print(f"scratch_dir: Windows says: {proc.stderr.strip()}", file=sys.stderr)
     return proc.returncode == 0
 
 
