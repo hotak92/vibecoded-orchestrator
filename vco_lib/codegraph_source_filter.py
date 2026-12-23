@@ -31,6 +31,8 @@ import os
 from pathlib import Path
 from typing import Dict, Iterator, Optional, Sequence, Tuple
 
+from vco_lib.codegraph_ignore_file import IGNORE_FILE, IgnoreRules, rules_for
+
 #: Extension -> language of every CODE file the graph indexes. The ONE home
 #: (v0.2.113): the analyzer's dispatch, the injection surfaces
 #: (``inject_intent.EXT_TO_LANG``) and the HEAD catch-up read it. Two copies in
@@ -54,8 +56,6 @@ CODE_EXT_TO_LANG: Dict[str, str] = {
     ".svelte": "svelte",
     ".ps1": "powershell", ".psm1": "powershell",
 }
-
-from vco_lib.codegraph_ignore_file import IGNORE_FILE, IgnoreRules, rules_for
 
 _NEVER_DIRS = frozenset({".git", ".svn", ".hg"})
 #: Worktrees of lane reservations (``vco_lib.lane_reservation.LANES_SUFFIX``).
