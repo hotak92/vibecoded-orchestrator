@@ -2763,7 +2763,8 @@ mod tests {
         assert!(!is_leftover_key(r"/w/a\b", false));
     }
 
-    /// "Remove project" cleans every spelling, the leftover one included.
+    /// "Remove project" cleans every spelling, the leftover one included, and
+    /// takes out the entries left with nothing in them.
     #[cfg(windows)]
     #[test]
     fn remove_project_disabled_mcps_cleans_every_spelling_on_windows() {
@@ -2789,8 +2790,6 @@ mod tests {
             json,
             serde_json::json!({ "projects": {
                 "c:/work/my-shop": off(&["users-own"]),
-                "C:/work/my-shop": {},
-                r"C:\work\my-shop": {},
                 "C:/work/travel-app": off(&["playwright"]),
             }})
         );
@@ -2829,8 +2828,8 @@ mod tests {
     }
 
     /// v0.2.106 "Remove project": the names VCO disabled go, a name the user
-    /// disabled through Claude Code stays — and the last VCO name empties the
-    /// key. Red-proof: partition on `!contains` (keep VCO's) → both fail.
+    /// disabled through Claude Code stays — and the last VCO name takes the
+    /// then empty entry with it. Red-proof: partition on `!contains` (keep VCO's) → both fail.
     #[test]
     fn remove_project_disabled_mcps_takes_only_vcos_names() {
         let target = tmp_target();
@@ -2854,10 +2853,7 @@ mod tests {
         assert_eq!(gone, vec!["users-own".to_string()]);
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-        assert!(project_entry(&json, &folder)
-            .unwrap()
-            .get("disabledMcpServers")
-            .is_none());
+        assert!(project_entry(&json, &folder).is_none(), "{json}");
         assert!(
             remove_project_disabled_mcps(&target, &folder, &["x".to_string()])
                 .unwrap()
