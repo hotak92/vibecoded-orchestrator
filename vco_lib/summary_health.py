@@ -146,7 +146,8 @@ class PendingSet:
     #: KG nodes whose sidecar names a non-preferred backend AND whose
     #: content hash is CURRENT — the frozen rows ordinary runs skip.
     kg_stale: list = field(default_factory=list)
-    #: KG nodes with no usable summary entry at all.
+    #: KG nodes with no usable summary entry at all (archived and empty ones
+    #: have none by design and are not listed).
     kg_missing: list = field(default_factory=list)
     #: Code sidecar entry keys naming a non-preferred backend.
     code_stale: list = field(default_factory=list)
@@ -162,6 +163,20 @@ def _load_json(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _is_summarized(node_path: Path) -> bool:
+    """Does the generator write a summary for this node at all? Not for an
+    archived one, nor for a file with no text below its frontmatter."""
+    from vco_lib.kg_node_status import is_archived_content  # noqa: PLC0415
+
+    try:
+        text = node_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True  # the ordinary run will surface it
+    parts = text.split("---", 2) if text.startswith("---") else []
+    body = parts[2] if len(parts) == 3 else text
+    return bool(body.strip()) and not is_archived_content(node_path, text)[0]
 
 
 def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> PendingSet:
@@ -187,7 +202,8 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
             if not isinstance(entry, dict) or not (
                 entry.get("summary") or entry.get("description")
             ):
-                pending.kg_missing.append(rel)
+                if _is_summarized(node_path):
+                    pending.kg_missing.append(rel)
                 continue
             if entry.get("backend") == preferred:
                 continue

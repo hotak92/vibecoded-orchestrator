@@ -367,6 +367,18 @@ class TestScanPending:
         assert pending.code_stale == ["src/a.py::mod.func_e"]
         assert pending.total == 3
 
+    def test_what_the_generator_never_summarizes_is_not_missing(self, degraded_project):
+        """Archived nodes and files without text have no summary by design."""
+        for rel, text in {
+            "archive/old.md": "old text",
+            "concepts/done.md": "---\ntitle: D\nstatus: archived\n---\n\ntext",
+            "concepts/blank.md": "---\ntype: concept\n---\n\n",
+        }.items():
+            node = degraded_project / "knowledge" / rel
+            node.parent.mkdir(parents=True, exist_ok=True)
+            node.write_text(text, encoding="utf-8")
+        assert sh.scan_pending(degraded_project, preferred="cli").kg_missing == ["knowledge/concepts/c.md"]
+
     def test_hash_parity_with_the_generator(self):
         """The scan's hash must BE the sidecar's scheme (declared C-tier
         mirror) — drift here means frozen rows read as pending (or vice

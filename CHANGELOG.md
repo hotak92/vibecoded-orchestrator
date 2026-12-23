@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Knowledge notes without a title get a summary.** The generator skipped them; it now uses the file name, as the search
+  index does. Only a file with no text is skipped.
+- **"KG nodes with no summary" no longer counts archived notes and files without text**, which have none by design.
+
 ## [0.2.112] - 2026-12-22
 
 ### Added

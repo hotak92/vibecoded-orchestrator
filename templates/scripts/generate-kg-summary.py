@@ -265,7 +265,13 @@ def content_hash(text: str) -> str:
 
 
 def read_node(file_path: Path) -> tuple[str, str, str]:
-    """Read a KG node file. Returns (title, full_text, body)."""
+    """Read a KG node file. Returns (title, full_text, body).
+
+    The title is the one the Weaviate sync stores the node under
+    (``sync_knowledge_graph.parse_markdown_node``): the frontmatter's, else the
+    first H1, else the FILE NAME. The chunk lookup filters by it. Empty only
+    for a file with no text to summarize.
+    """
     text = file_path.read_text(encoding="utf-8")
     title = ""
     body = text
@@ -282,6 +288,8 @@ def read_node(file_path: Path) -> tuple[str, str, str]:
             if line.startswith("# "):
                 title = line[2:].strip()
                 break
+    if not title and body.strip():
+        title = file_path.stem
     return title, text, body
 
 
@@ -680,7 +688,7 @@ def _process_node_bulk(
     """Process one node in ``--all`` mode. Returns a status string.
 
     Status values: ``"skipped"``, ``"generated"``, ``"dry_run"``,
-    ``"archived"``, ``"archived_dropped"``, ``"untitled"``,
+    ``"archived"``, ``"archived_dropped"``, ``"empty"``,
     ``"refused:<msg>"``, ``"nonanswer:<msg>"``, ``"error:<msg>"`` (the first four keep the
     retired bulk generator's contract, so the progress/tally lines callers
     parse are unchanged). Every LLM call goes through the shared ladder.
@@ -702,7 +710,7 @@ def _process_node_bulk(
         # as an ``error:`` it made every ``--all`` exit 1, so kg-sync re-raised
         # ``kg_node_formats_refresh_failed`` after every sync and no retry
         # could ever clear it. A named skip, like the single-file mode's.
-        return "untitled"
+        return "empty"
     rel_path = _sidecar_key(file_path)
 
     # Archived nodes skip the summarization entirely (owner decision
@@ -796,8 +804,8 @@ def _run_bulk(args: argparse.Namespace) -> int:
     * ``0`` — the pass COMPLETED. Nodes may have been skipped (unchanged,
       archived), refused (``refused:`` — flagged in the sidecar, retried by
       the next ordinary sync; owner ruling 2026-10-18) or unanswered
-      (``nonanswer:`` — nothing cached), or have no title (``untitled`` —
-      nothing to summarize under; each is named, and listed again after the
+      (``nonanswer:`` — nothing cached), or have no text (``empty`` —
+      nothing to summarize; each is named, and listed again after the
       tally): those ARE success; the tally line names the counts so nothing
       is invisible.
     * ``1`` — a node errored for a non-refusal reason (a tier's transport
@@ -857,7 +865,7 @@ def _run_bulk(args: argparse.Namespace) -> int:
     total = len(files)
     skipped = generated = errors = dry_count = archived_count = 0
     nonanswers = refused = 0
-    untitled: list = []
+    empty: list = []
     started = time.time()
     for i, file_path in enumerate(files, 1):
         node_start = time.time()
@@ -874,11 +882,10 @@ def _run_bulk(args: argparse.Namespace) -> int:
             # The marker substring is load-bearing (ARCHIVED_SKIP_MARKER —
             # the launcher's ARCHIVED_MARKER matches it).
             print(f"[{i}/{total}] SKIP  {rel} (archived, skipping)")
-        elif status == "untitled":
-            untitled.append(rel)
+        elif status == "empty":
+            empty.append(rel)
             print(
-                f"[{i}/{total}] SKIP  {rel} (no title: neither a frontmatter "
-                f"title nor an H1 — add one to get a summary)"
+                f"[{i}/{total}] SKIP  {rel} (no text to summarize)"
             )
         elif status == "dry_run":
             dry_count += 1
@@ -926,12 +933,12 @@ def _run_bulk(args: argparse.Namespace) -> int:
         f"refused: {refused}, "
         f"non-answer: {nonanswers}, "
         f"dry-run: {dry_count}, errors: {errors}, archived: {archived_count}"
-        + (f", no title: {len(untitled)}" if untitled else "")
+        + (f", no text: {len(empty)}" if empty else "")
     )
-    if untitled:
+    if empty:
         print(
-            f"Skipped {len(untitled)} node(s) without a title (not an error; "
-            f"add a frontmatter `title:` or an H1): " + ", ".join(untitled)
+            f"Skipped {len(empty)} node(s) without any text (not an error): "
+            + ", ".join(empty)
         )
     if not args.dry_run and (generated or archived_count or refused):
         print(f"Sidecar saved incrementally to {FORMATS_PATH}")
@@ -979,8 +986,7 @@ def main():
 
     title, full_text, body = read_node(file_path)
     if not title:
-        # Pre-write hook should have blocked this, but guard anyway.
-        log(f"  No title in {rel_path} (pre-write hook should have caught this), skipping")
+        log(f"  No text in {rel_path}, skipping")
         sys.exit(0)
 
     c_hash = content_hash(full_text)
