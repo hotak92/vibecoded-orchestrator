@@ -22,6 +22,7 @@ import pytest
 
 from tests.test_v02102_w6c2_subagent_hook_census import (
     FLAVOURS,
+    _hooks_copy_without,
     _need,
     _project,
     _run_hook,
@@ -141,6 +142,41 @@ def test_the_main_chats_own_failure_is_not_a_stopped_agent(lane: Lane) -> None:
     assert not agent_stopped.stopped_file(str(lane.project)).exists()
 
 
+@pytest.mark.parametrize(("error", "said"), [
+    ("rate_limit", "provider error rate_limit: API Error"),
+    ("max_turns", ": max_turns: API Error"),
+    ("unknown", "reason not stated: API Error"),
+])
+def test_the_line_names_the_real_reason(lane: Lane, error: str, said: str) -> None:
+    assert agent_stopped.record(str(lane.project), {**lane.payload(), "error": error})
+    text = _context(lane.project, "SessionStart")
+    assert said in text
+    assert "ended on a provider error" not in text
+    assert ("provider error " + error in text) == (error == "rate_limit")
+
+
+@pytest.mark.parametrize("error", ["aborted", "user_interrupt", "request-cancelled"])
+def test_a_stop_on_purpose_is_not_recorded(lane: Lane, error: str) -> None:
+    assert agent_stopped.record(str(lane.project), {**lane.payload(), "error": error})
+    assert not agent_stopped.stopped_file(str(lane.project)).exists()
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_another_agents_stop_starts_no_interpreter_for_the_list(
+        lane: Lane, tmp_path: Path, flavour: str) -> None:
+    """The venv is made unresolvable: the hook complains only if it needs it."""
+    _need(flavour)
+    lane.die()
+    env = {**_venv_env(lane.project, VCO_SUBAGENT_RECONCILE_INLINE="1",
+                       VCT_STATE_DIR=str(tmp_path / "vct"))}
+    hooks = _hooks_copy_without(tmp_path, ["resolve-vco-venv.sh", "resolve-vco-venv.ps1"])
+    for agent, asked in ((AGENT, True), ("b777", False)):
+        payload = {**lane.payload("SubagentStop"), "agent_id": agent}
+        r = _run_hook("subagent-stop-reconcile", flavour, payload, lane.project,
+                      env=env, hooks_dir=hooks)
+        assert ("stopped subagent's record was NOT updated" in r.stderr) == asked, r.stderr
+
+
 def test_a_subagent_and_a_headless_reviewer_are_not_told(lane: Lane, monkeypatch) -> None:
     lane.die()
     assert _context(lane.project, "SessionStart", agent_id="x1") == ""
@@ -221,6 +257,9 @@ def test_the_hooks_record_repeat_and_close(lane: Lane, tmp_path: Path, flavour: 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
 def test_an_installed_project_gets_both_registrations_by_the_update(os_name: str) -> None:
+    # The old shapes that let the update change a timeout live in ONE table,
+    # ``hook_retirements``. On the v0.2.113 integration branch that table is the
+    # hook-timeouts branch's version; this test reads only the merge's result.
     template = json.loads((ROOT / "templates" / f"settings.json.{os_name}.template")
                           .read_text(encoding="utf-8"))
     installed = json.loads(json.dumps(template))  # v0.2.112: neither change

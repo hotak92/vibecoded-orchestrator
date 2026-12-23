@@ -200,7 +200,7 @@ from .quota import (
     quota_evidence_fields,
 )
 from .model_family import parse_model_id
-from .plan_holds import PlanHold, PlanHolds, plan_message, plan_status
+from .plan_holds import PlanHold, PlanHolds, plan_message
 from .quota_retry import QuotaRetryStreaks
 from .routing import (
     Route,
@@ -1010,23 +1010,27 @@ class Gateway:
             }
         return {"file": self.vendor_keys.health(), "vendors": vendors}
 
-    def plan_hold_of(self, vendor: Vendor, model: str = "") -> Optional[PlanHold]:
-        """The hold that takes ``model`` (or, with no model, the whole vendor)
-        off offer, or ``None``. Where the vendor's keys may stand in for each
-        other, only a hold on ALL of them does."""
+    def _plan_answers(self, vendor: Vendor, ask: Callable[[str], Any]) -> Any:
+        """``ask`` (key name -> answer or ``None``) over the vendor's keys: the
+        first answer, but only if EVERY key has one where the keys may stand
+        in for each other."""
         fallback = self.keys.fallback_allowed(vendor)
         plan = self.keys.plan_of(vendor.vendor_id)
         names = plan[0] if fallback and plan else self.keys.candidate_names(vendor)
-        holds = []
-        for name in names:
-            hold = self.plan_holds.plan_ended(vendor.vendor_id, name)
-            if model:
-                hold = self.plan_holds.held(vendor.vendor_id, name, model) or hold
-            if hold is not None:
-                holds.append(hold)
-            elif fallback:
-                return None
-        return holds[0] if holds else None
+        answers = [ask(name) for name in names]
+        if fallback and None in answers:
+            return None
+        return next((a for a in answers if a is not None), None)
+
+    def plan_hold_of(self, vendor: Vendor, model: str) -> Optional[PlanHold]:
+        """The hold that takes ``model`` itself off offer, or ``None``."""
+        return self._plan_answers(
+            vendor, lambda name: self.plan_holds.held(vendor.vendor_id, name, model))
+
+    def plan_ended_text(self, vendor: Vendor) -> Optional[str]:
+        """The usage card's line for a plan that looks ended, or ``None``."""
+        return self._plan_answers(
+            vendor, lambda name: self.plan_holds.plan_ended(vendor.vendor_id, name))
 
     # ── issue 9: model echo assertion ────────────────────────────────────
     def note_model_echo_mismatch(
@@ -1491,12 +1495,12 @@ async def usage_windows_handler(request: web.Request) -> web.Response:
     )
     snapshot = windows.snapshot()
     for row in snapshot["vendors"]:
-        # v0.2.113: the usage card says so when a vendor's plan has ended.
+        # v0.2.113: the usage card says so when a vendor's plan looks ended.
         vendor = gateway.vendors.get(row["id"])
-        hold = gateway.plan_hold_of(vendor) if vendor is not None else None
-        if vendor is not None and hold is not None:
+        ended = gateway.plan_ended_text(vendor) if vendor is not None else None
+        if ended is not None:
             row["state"] = "plan_ended"
-            row["problem"] = plan_status(hold)
+            row["problem"] = ended
     if request.query.get("format") == "line":
         return web.Response(text=render_line(snapshot), content_type="text/plain")
     try:
@@ -1524,7 +1528,7 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
 
         {"model": <id>, "route": "vendor" | "anthropic" | "refused",
          "vendor": <vendor id or null>, "state": resolved | cached | stale |
-         missing | pending | disabled | plan_ended, "usable": bool, "transient": bool,
+         missing | pending | disabled | not_in_plan, "usable": bool, "transient": bool,
          "problem": <text built from key NAMES and store paths, or null>}
 
     ``usable`` is true when a key is in hand (``stale`` included — that key
@@ -1535,7 +1539,7 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
     BEFORE any key read (v0.2.106 — the switch is a definite "cannot", and a
     switched-off subscription is never probed for it). A model the vendor just
     refused because the plan has ended or does not include it answers
-    ``state: "plan_ended"``, ``usable: false`` (v0.2.113). The key VALUE never
+    ``state: "not_in_plan"``, ``usable: false`` (v0.2.113). The key VALUE never
     appears: :class:`KeyResult` is read for its state, never serialised.
     Host-token authorised and loopback-only like ``/usage``. A miss here runs
     the same resolution a request would — including the v0.2.105 hub revive
@@ -1593,7 +1597,7 @@ async def vendor_keys_handler(request: web.Request) -> web.Response:
     hold = gateway.plan_hold_of(vendor, decision.forward_model) if result.key else None
     if hold is not None:
         base.update(
-            state="plan_ended", usable=False,
+            state="not_in_plan", usable=False,
             problem=plan_message(vendor_display_name(vendor), hold),
         )
         return web.json_response(base)
@@ -1660,8 +1664,8 @@ async def models_handler(request: web.Request) -> web.Response:
         user_agent=client_user_agent,
         disabled_vendors=switched_off,
     )
-    # v0.2.113: a model the vendor refused as outside the plan (all of the
-    # vendor's, when the plan ended) is not offered until it is asked again.
+    # v0.2.113: a model the vendor refused as outside the plan
+    # is not offered until it is asked again.
     entries = [e for e in catalog.entries if not _outside_plan(gateway, e)]
     if len(entries) != len(catalog.entries):
         logger.info(
@@ -4178,10 +4182,7 @@ async def _proxy(
         says so. Never an auth strike — the key was accepted."""
         vendor = decision.vendor
         assert vendor is not None  # noqa: S101 — a hold exists only on a vendor route
-        evidence = (
-            f"upstream_status={upstream_status} "
-            f"plan_refused={'plan' if hold.plan_ended else 'model'}"
-        )
+        evidence = f"upstream_status={upstream_status} plan_refused=1"
         if isinstance(body, (bytes, bytearray)):
             key = await _key_covering_model(
                 gateway, vendor, decision.forward_model, (*keys_tried, key_name),
@@ -4377,19 +4378,10 @@ async def _proxy(
                             vendor.vendor_id, key_name, decision.forward_model,
                         )
                         logger.warning(
-                            "model-gateway: vendor %s refused %s: %s (key %r is "
-                            "accepted; no auth strike)",
-                            vendor.vendor_id, _log_safe(decision.forward_model),
-                            "the plan looks ended" if hold.plan_ended
-                            else "outside the plan", key_name,
+                            "model-gateway: vendor %s refused %s: outside the plan "
+                            "(key %r is accepted; no auth strike)",
+                            vendor.vendor_id, _log_safe(decision.forward_model), key_name,
                         )
-                        if hold.until is not None and hold.plan_ended and (
-                            gateway.keys.fallback_allowed(vendor)
-                        ):
-                            gateway.keys.mark_cooling(
-                                vendor, key_name, until=hold.until,
-                                reason=f"plan ended (HTTP {upstream.status})",
-                            )
                     return await _plan_refused(hold, str(upstream.status))
             if (
                 vendor is not None

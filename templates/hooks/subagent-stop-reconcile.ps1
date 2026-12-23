@@ -287,10 +287,13 @@ if ($AgentId -and (Test-Path -LiteralPath $WtrecHelper)) {
     } catch { }
 }
 
-# v0.2.113 - must match the .sh sibling: an agent that once died on a provider
-# error and now ended a turn normally is no longer "stopped, unfinished"
-# (vco_lib/agent_stopped.py). No record file, no interpreter.
-if ($AgentId -and (Test-Path -LiteralPath (Join-Path $StateDir "agent_stopped.jsonl")) -and
+# v0.2.113 - must match the .sh sibling: an agent that once stopped before it
+# finished and now ended a turn normally is off that list
+# (vco_lib/agent_stopped.py). No row of THIS agent, no interpreter. The quoted
+# form is what that module writes.
+$stoppedRows = ""
+try { $stoppedRows = [System.IO.File]::ReadAllText((Join-Path $StateDir "agent_stopped.jsonl")) } catch { }
+if ($AgentId -and $stoppedRows.Contains("`"agent_id`": `"$AgentId`"") -and
     (Get-Command Send-VcoAgentAlertsPayload -ErrorAction SilentlyContinue)) {
     [void](Send-VcoAgentAlertsPayload -ScriptDir $ScriptDir -ProjectRoot $ProjectRoot -Command "finished" -Payload $HookStdin)
 }
