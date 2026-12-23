@@ -320,7 +320,7 @@ function Test-ContainerRunning {
 function Test-ContainerPidAlive {
     param([string]$Name)
     $pidStr = (& $runtime inspect $Name --format "{{.State.Pid}}" 2>$null | Out-String).Trim()
-    return Test-VcoContainerPidAlive -Runtime $runtime -ContainerPid $pidStr
+    return Test-VcoContainerPidAlive -Runtime $runtime -ContainerPid $pidStr -Container $Name
 }
 
 function Find-VcoZombies {

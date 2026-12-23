@@ -12,12 +12,15 @@ from __future__ import annotations
 import http.server
 import json
 import socket
+import subprocess
+import sys
 import threading
 import urllib.request
 from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from tests.common.launcher_db_fixture import create_empty_launcher_db
 from vco_lib import loopback_address as la
 from vco_lib import service_endpoints as se
@@ -71,14 +74,24 @@ def v6_first(monkeypatch):
 
     monkeypatch.setattr(la, "_system_getaddrinfo", resolve)
     monkeypatch.setattr(la, "_ANSWERED", {})
+    monkeypatch.setattr(la._getaddrinfo, "_vco_loopback_order", True, raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", la._getaddrinfo)
 
 
 def _order(host, port, **kw):
     return [info[4][0] for info in socket.getaddrinfo(host, port, **kw)]
 
 
-def test_importing_any_vco_module_installs_the_order():
-    assert getattr(socket.getaddrinfo, "_vco_loopback_order", False)
+def test_importing_any_vco_module_installs_the_order_on_windows_only():
+    code = ("import socket, sys; sys.platform = sys.argv[1]; import vco_lib; "
+            "print(getattr(socket.getaddrinfo, '_vco_loopback_order', False))")
+    for platform, installed in (("win32", "True"), ("linux", "False"), ("darwin", "False")):
+        out = subprocess.run([sys.executable, "-c", code, platform], env=child_env(),
+                             capture_output=True, text=True, encoding="utf-8")
+        assert out.stdout.strip() == installed, (platform, out.stderr)
+
+
+def test_installing_twice_changes_nothing():
     before = socket.getaddrinfo
     la.install()
     assert socket.getaddrinfo is before, "installing twice changes nothing"

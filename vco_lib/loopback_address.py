@@ -19,9 +19,10 @@ Two rules, both here:
   process try the address that answers first: at the first connection to a port
   both loopback addresses are tried at the same time, 127.0.0.1 wins when it
   answers, and the answer is remembered for the process. No address is ever
-  dropped, only the order changes.
+  dropped, only the order changes. Linux and macOS refuse a closed loopback port
+  at once, so nothing is installed there.
 
-``vco_lib/__init__.py`` installs it, so every VCO Python process has it,
+On Windows ``vco_lib/__init__.py`` installs it, so every VCO Python process has it,
 whatever client it uses (urllib, requests, httpx, aiohttp all ask
 ``socket.getaddrinfo``). gRPC resolves names on its own; its callers pass
 :func:`connect_host`.

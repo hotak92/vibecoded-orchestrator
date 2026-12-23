@@ -158,6 +158,7 @@ class _Machine:
             # array (whose "Id" key is what the lookup reads).
             '      "") echo \'[{"Id":"id-\'"$name"\'"}]\' ;;',
             '      *State.Pid*) echo "$PID" ;;',
+            '      *ConmonPidFile*) echo "${FAKE_CONMON_PIDFILE:-}" ;;',
             '      *.Id*) echo "id-$name" ;;',
             # the canonical default volume at each service's data path — what
             # the fake compose `config` below renders too (data identity holds)
@@ -499,7 +500,9 @@ class ContainerPidRuleTests(_TmpCase, _Shells):
     def test_an_engine_that_names_this_host_is_judged_like_a_local_one(self):
         """v0.2.113: an old podman has no ServiceIsRemote ("") and one behind
         its socket says "true"; a dead container was then never repaired. The
-        engine's own hostname and kernel decide, except under WSL."""
+        engine's own hostname and kernel decide, except under WSL, together
+        with its record of the container's PID on this host's disk: two hosts
+        cloned from one image share the names, not that record."""
         def uname(m: _Machine, kernel: str) -> None:
             fake = m.bin / "uname"
             fake.write_text("#!/usr/bin/env bash\ncase \"$1\" in -r) echo " + kernel +
@@ -508,16 +511,21 @@ class ContainerPidRuleTests(_TmpCase, _Shells):
 
         wsl = "5.15.167.4-microsoft-standard-WSL2"
         for shell in self.shells():
-            for remote, kernel, host, judged in (
-                    ("", "6.8.0-1", "box 6.8.0-1", True),
-                    ("true", "6.8.0-1", "box 6.8.0-1", True),
-                    ("true", "6.8.0-1", "localhost.localdomain 6.9.7", False),
-                    ("", "6.8.0-1", "", False),
-                    ("true", wsl, f"box {wsl}", False)):
-                with self.subTest(shell=shell, remote=remote, host=host):
+            for remote, kernel, host, record, judged in (
+                    ("", "6.8.0-1", "box 6.8.0-1", NO_SUCH_PID, True),
+                    ("true", "6.8.0-1", "box 6.8.0-1", NO_SUCH_PID, True),
+                    ("true", "6.8.0-1", "box 6.8.0-1", None, False),  # a cloned host
+                    ("true", "6.8.0-1", "box 6.8.0-1", "77", False),  # its own container
+                    ("true", "6.8.0-1", "localhost.localdomain 6.9.7", NO_SUCH_PID, False),
+                    ("", "6.8.0-1", "", NO_SUCH_PID, False),
+                    ("true", wsl, f"box {wsl}", NO_SUCH_PID, False)):
+                with self.subTest(shell=shell, remote=remote, host=host, record=record):
                     m = self.machine(self.ROWS, self.STATES)
                     uname(m, kernel)
-                    self._hooks(m, shell, FAKE_ENGINE_REMOTE=remote, FAKE_ENGINE_HOST=host)
+                    if record is not None:
+                        (m.bin / "pidfile").write_text(record, encoding="utf-8")
+                    self._hooks(m, shell, FAKE_ENGINE_REMOTE=remote, FAKE_ENGINE_HOST=host,
+                                FAKE_CONMON_PIDFILE=(m.bin / "conmon.pid").as_posix())
                     if judged and sys.platform.startswith("linux"):
                         self.assertTrue(m.compose_calls(), m.runtime_calls())
                     else:

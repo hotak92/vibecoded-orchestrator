@@ -185,6 +185,17 @@ def _derived_name(folder: Path, env: dict, snapshot: Any, registered: Any) -> st
     return "" if _pid.normalise_for_match(basename) in taken else basename
 
 
+def _shell_env_value(folder: Path, key: str) -> str:
+    """``key`` from the project's env files, or "" when they cannot be read: a
+    broken settings file must not keep a project from its own code graph."""
+    try:
+        from vco_lib.knowledge_residue import project_env_value
+
+        return project_env_value(folder, key) or ""
+    except Exception:  # noqa: BLE001 — the next source answers
+        return ""
+
+
 def resolve(folder: Path | str) -> PrefixResolution:
     """Resolve ``folder``'s code-graph collection prefix (module docstring
     for the order). Never raises; ``PrefixResolution("")`` when nothing
@@ -207,13 +218,11 @@ def resolve(folder: Path | str) -> PrefixResolution:
             bound = registered.authoritative_codegraph_prefix()
             if bound:
                 return PrefixResolution(bound, SOURCE_BINDING)
-        from vco_lib.knowledge_residue import project_env_value
-
-        shell_cg = project_env_value(folder, "CODE_GRAPH_PROJECT")
+        shell_cg = _shell_env_value(folder, "CODE_GRAPH_PROJECT")
         if shell_cg:
             return PrefixResolution(shell_cg, SOURCE_SETTINGS)
         name = _derived_name(
-            folder, {"PROJECT_NAME": project_env_value(folder, "PROJECT_NAME")},
+            folder, {"PROJECT_NAME": _shell_env_value(folder, "PROJECT_NAME")},
             snap, registered)
     except Exception:  # noqa: BLE001 — could not look is never a verdict
         return PrefixResolution("")

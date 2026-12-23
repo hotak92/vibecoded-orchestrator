@@ -705,7 +705,11 @@ Windows and macOS keychain access is unchanged.
    helper run by hand, and python that prints `agent_secrets.get(…)`, in
    Bash and PowerShell. Whatever receives the names of the store's files
    (a loop, `find -exec`, `xargs`, `mapfile`, `gci | gc`) counts as
-   reading them. It follows the value: capturing it in a variable, piping
+   reading them, and so does printing a copy the same command made. A
+   program that prints its environment is refused under `vct exec`, and
+   `env | grep -v …` unless it leaves out the names with KEY, TOKEN,
+   SECRET and PASS. A command nested too deeply to follow is refused when
+   the unread part could read a secret. It follows the value: capturing it in a variable, piping
    it into a program that does not echo it, or sending it to a file or
    `/dev/null` passes; echoing the captured variable does not. The
    settings templates also deny the Read tool `~/.vct-secrets/**`; print
