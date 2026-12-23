@@ -70,6 +70,14 @@
 
 set -euo pipefail
 
+# Windows (Git Bash): a real Python and jq without CR (the file says why).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # shellcheck source=vct_windows_tools.sh disable=SC1091
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vct_windows_tools.sh"
+        ;;
+esac
+
 # Resolver protocol version this client understands. MUST stay in
 # lock-step with `RESOLVER_PROTOCOL_VERSION` in vco_lib/project_config.py
 # and the ps1 sibling. When the hub reports a HIGHER value, we emit one

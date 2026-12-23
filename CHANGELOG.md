@@ -83,6 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next update rewrites the address in the projects' settings, `~/.claude.json` and the root's files by itself, and
   creates no container anew. An address you set yourself with `localhost` stays as you wrote it: on Windows each VCO process tries
   both addresses at once the first time and then uses the one that answers.
+- **Windows: the shell scripts find the secrets and rights they ask for.** Under Git Bash the scripts that read from the
+  launcher's hub ran `python3`, which on Windows is usually Microsoft's placeholder. A stored key was reported missing,
+  and the check whether a project may write to a collection said yes for one it may only read. They now use VCO's own
+  Python. The git credential helper refused every stored GitHub token under Git Bash, because Windows files have no
+  Unix permissions; it serves them now, and `vct doctor` no longer "fixes" the same files on each run.
 - **Windows: a hook's helper process does not stay behind for hours.** Python processes started by hooks that had been
   killed were found a day and a half later, still waiting for input. A helper now leaves by itself after fifteen minutes
   without an end of input, longer than any hook may run, and three hooks no longer send Python its program through a pipe.

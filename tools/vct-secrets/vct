@@ -2234,9 +2234,12 @@ cmd_doctor() {
     ensure_root
     local issues=0 fixed=0
     # Check root dir
-    local mode
+    local mode has_modes=1
+    # Git Bash on Windows: `stat` never shows a mode `chmod` set, so doctor
+    # "fixed" every file again on each run.
+    case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) has_modes=0 ;; esac
     mode=$(stat -c '%a' "$VCT_SECRETS_DIR" 2>/dev/null || echo "")
-    if [ "$mode" != "700" ]; then
+    if [ "$has_modes" = 1 ] && [ "$mode" != "700" ]; then
         warn "root $VCT_SECRETS_DIR has mode $mode; fixing → 700"
         chmod 700 "$VCT_SECRETS_DIR"
         fixed=$((fixed+1))
@@ -2246,7 +2249,7 @@ cmd_doctor() {
     while IFS= read -r d; do
         [ -z "$d" ] && continue
         mode=$(stat -c '%a' "$d" 2>/dev/null || echo "")
-        if [ "$mode" != "700" ]; then
+        if [ "$has_modes" = 1 ] && [ "$mode" != "700" ]; then
             warn "dir $d has mode $mode; fixing → 700"
             chmod 700 "$d"
             fixed=$((fixed+1))
@@ -2265,7 +2268,7 @@ cmd_doctor() {
                 continue ;;
         esac
         mode=$(stat -c '%a' "$f" 2>/dev/null || echo "")
-        if [ "$mode" != "600" ]; then
+        if [ "$has_modes" = 1 ] && [ "$mode" != "600" ]; then
             warn "file $f has mode $mode; fixing → 600"
             chmod 600 "$f"
             fixed=$((fixed+1))

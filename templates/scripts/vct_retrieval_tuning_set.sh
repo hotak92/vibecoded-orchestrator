@@ -53,6 +53,14 @@
 
 set -euo pipefail
 
+# Windows (Git Bash): a real Python and jq without CR (the file says why).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # shellcheck source=vct_windows_tools.sh disable=SC1091
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vct_windows_tools.sh"
+        ;;
+esac
+
 err() { printf '[vct-retrieval-tuning] %s\n' "$*" >&2; }
 
 # Canonical field set (matches the Rust struct and the FE panel).

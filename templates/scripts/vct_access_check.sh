@@ -61,6 +61,14 @@
 
 set -euo pipefail
 
+# Windows (Git Bash): a real Python and jq without CR (the file says why).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # shellcheck source=vct_windows_tools.sh disable=SC1091
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vct_windows_tools.sh"
+        ;;
+esac
+
 # The one hook JSON escaper, at the same relative location in the source and
 # installed layouts. A broken/missing helper skips only the optional metric.
 _ACCESS_JSON_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../hooks/_lib/json-escape.sh"

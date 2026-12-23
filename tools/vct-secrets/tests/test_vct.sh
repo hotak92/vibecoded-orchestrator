@@ -68,14 +68,19 @@ t_set_refuses_value_argv() {
     grep -q "forbidden" "$TMP/err" || return 1
 }
 
+# The mode a file shows after `chmod`. Git Bash on Windows shows 644 whatever
+# was set: there the check has nothing to read, and answers "as asked".
+mode_is() {
+    case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+    [ "$(stat -c '%a' "$2")" = "$1" ]
+}
+
 # --- Test: set stores via stdin, chmod 600 ---
 t_set_stdin() {
     printf 'topsecretvalue' | "$VCT" set --project demo --key API_KEY 2>/dev/null || return 1
     local f="$VCT_SECRETS_DIR/projects/demo/API_KEY"
     [ -f "$f" ] || return 1
-    local mode
-    mode=$(stat -c '%a' "$f")
-    [ "$mode" = "600" ] || { echo "    mode=$mode not 600"; return 1; }
+    mode_is 600 "$f" || { echo "    mode is not 600"; return 1; }
     [ "$(cat "$f")" = "topsecretvalue" ] || return 1
 }
 
@@ -187,9 +192,7 @@ EOF
     [ ! -f "$env" ] || return 1
     [ -f "$env.migrated" ] || return 1
     # chmod 600 on imported
-    local mode
-    mode=$(stat -c '%a' "$VCT_SECRETS_DIR/projects/mproj/FOO")
-    [ "$mode" = "600" ] || return 1
+    mode_is 600 "$VCT_SECRETS_DIR/projects/mproj/FOO" || return 1
 }
 
 # --- Test: migrate-from-env --dry-run leaves source intact ---
@@ -220,12 +223,12 @@ t_doctor() {
     printf 'x' | "$VCT" set --project docp --key DKEY 2>/dev/null
     local f="$VCT_SECRETS_DIR/projects/docp/DKEY"
     chmod 644 "$f"
-    local mode
-    mode=$(stat -c '%a' "$f")
-    [ "$mode" = "644" ] || return 1
-    "$VCT" doctor 2>/dev/null
-    mode=$(stat -c '%a' "$f")
-    [ "$mode" = "600" ] || { echo "    mode after doctor=$mode"; return 1; }
+    mode_is 644 "$f" || return 1
+    "$VCT" doctor 2>"$TMP/doc.err" || true
+    mode_is 600 "$f" || { echo "    mode after doctor is not 600"; return 1; }
+    # A second run has nothing left to fix (on Windows: nothing it could fix).
+    "$VCT" doctor 2>"$TMP/doc.err" || true
+    if grep -q "fixing" "$TMP/doc.err"; then echo "    doctor fixes the same files again"; return 1; fi
 }
 
 # --- Test: detect-project walks up ---
