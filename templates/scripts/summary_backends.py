@@ -534,6 +534,12 @@ class IncompleteReply(BackendUnavailable):
     """
 
 
+class AnswerNotShorter(RuntimeError):
+    """The model answered twice with a text as long as the one it was asked to
+    summarize (:func:`ask_shorter`). Nothing is stored, and the caller records
+    that the source's own text stands."""
+
+
 class NonAnswerResponse(RuntimeError):
     """The backend answered, but with a NON-ANSWER rather than a summary.
 
@@ -2005,8 +2011,8 @@ def _call_vendor(vendor_id: str, prompt: str) -> str:
 # that fits every generation prompt VCO sends). A load-time option (num_ctx and
 # friends) inside KG_SUMMARY_OLLAMA_OPTIONS is dropped by the chat home with a
 # stderr note; the former VCO_OLLAMA_GENERATE_NUM_CTX override is retired (no
-# llama-server route reads a per-request window). Our prompts are ~1.5k tokens
-# (4000-char body truncation) + the 1024-token output budget.
+# llama-server route reads a per-request window). A summary prompt is
+# fitted to the window before it is sent (LOCAL_PROMPT_CHAR_BUDGET).
 #
 # qwen3.5:* is a thinking model: llama.cpp puts the answer in reasoning_content
 # and leaves content EMPTY unless reasoning is disabled. The chat home turns it
@@ -2672,6 +2678,105 @@ def call_openai(prompt: str) -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# The whole text, fitted to the tier that answers
+# ──────────────────────────────────────────────────────────────────────
+#: The local model server's tier id in the ladder (llama.cpp since v0.2.111;
+#: the id is kept as "ollama").
+LOCAL_TIER = "ollama"
+#: The largest prompt the local tier's served window (the registry row's
+#: ``context``, 8 192 tokens) holds next to its 1 024-token answer budget, at
+#: the ~2.3 characters per token measured on the densest text. A batch
+#: envelope within it may land on the local tier — the one tier that honours
+#: ``response_format`` — and a larger one must not (``call_llm(...,
+#: forbid=(LOCAL_TIER,))``, M-1).
+LOCAL_PROMPT_CHAR_BUDGET = 16_000
+#: The largest prompt of every other tier: ~130 000 tokens at that density,
+#: which fits the smallest window among them (Claude's 200 000) and holds
+#: every note measured so far (the longest: 286 000 characters).
+PROMPT_BUDGET = 300_000
+#: Tiers with a smaller window. OpenAI's default model has 128 000 tokens.
+_PROMPT_BUDGETS = {LOCAL_TIER: LOCAL_PROMPT_CHAR_BUDGET, "openai": 250_000}
+
+
+def _size(text: str) -> int:
+    """Length in UTF-8 bytes: characters for plain text, and more for scripts
+    where one character costs a token or more."""
+    return len(text.encode("utf-8", "replace"))
+
+
+def _head(text: str, size: int) -> str:
+    return text.encode("utf-8", "replace")[:max(0, size)].decode("utf-8", "ignore")
+
+
+def _tail(text: str, size: int) -> str:
+    raw = text.encode("utf-8", "replace")
+    return raw[max(0, len(raw) - max(0, size)):].decode("utf-8", "ignore")
+
+
+def fit_text(text: str, budget: int) -> str:
+    """*text*, or, when it is larger than *budget*, its beginning (three
+    quarters) and its end with a line between them that says how much is
+    left out — so the model knows the text was cut."""
+    if _size(text) <= budget:
+        return text
+    marker = ("\n\n[... CUT: this text has {total} characters; {left_out} of "
+              "them, from the middle, are left out here ...]\n\n")
+    room = max(0, budget - _size(marker) - 16)
+    head, tail = _head(text, room * 3 // 4), _tail(text, room // 4)
+    return head + marker.format(
+        total=len(text), left_out=len(text) - len(head) - len(tail)) + tail
+
+
+class SourcePrompt(str):
+    """Instructions followed by a source text, as one prompt.
+
+    The string itself is the prompt for the tiers with a large window;
+    :meth:`fitted` is the same prompt for a smaller one. :func:`_dispatch`
+    picks, so a text goes out whole wherever it fits and no tier is refused
+    for its size.
+    """
+
+    instructions: str
+    source: str
+
+    def __new__(cls, instructions: str, source: str) -> "SourcePrompt":
+        self = super().__new__(cls, cls._compose(instructions, source, PROMPT_BUDGET))
+        self.instructions, self.source = instructions, source
+        return self
+
+    @staticmethod
+    def _compose(instructions: str, source: str, budget: int) -> str:
+        return instructions + fit_text(source, budget - _size(instructions))
+
+    def fitted(self, budget: int) -> str:
+        return self._compose(self.instructions, self.source, budget)
+
+
+def ask_shorter(call, instructions: str, context: str, source: str,
+                limit: int, *, label: str = "KG-summary") -> str:
+    """A text about *source* that is strictly shorter than it.
+
+    *call* is the caller's ``call_llm``. The prompt states *limit* (characters).
+    An answer as long as the source is asked for once more, naming the limit
+    again; a second one raises :class:`AnswerNotShorter`.
+    """
+    length = len(source.strip())
+    ask = (f"{instructions} Use at most {limit} characters in total: the "
+           "answer must be much shorter than the text itself.")
+    for again in (False, True):
+        extra = (" Your previous answer was too long. Write ONE short sentence, "
+                 f"{limit} characters at the very most.") if again else ""
+        text = call(SourcePrompt(f"{ask}{extra}\n\n{context}", source))
+        if len(text.strip()) < length:
+            return text
+        _log(f"  {label}: the answer ({len(text.strip())} characters) is not "
+             f"shorter than its text ({length})"
+             + ("; none is stored" if again else "; asking once more"))
+    raise AnswerNotShorter(
+        f"{label}: two answers were not shorter than the text ({length} characters)")
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Tier dispatch
 # ──────────────────────────────────────────────────────────────────────
 def _forced_backend(env_keys: tuple[str, ...]) -> str:
@@ -2867,10 +2972,21 @@ def _dispatch(backend: str, prompt: str, *, response_format=None) -> str:
             f"({record.get('reason')}, {record.get('remaining')}s remaining)",
             already_open=True,
         )
+    source_prompt = prompt if isinstance(prompt, SourcePrompt) else None
+    budget = _PROMPT_BUDGETS.get(backend, PROMPT_BUDGET)
+    if source_prompt is not None:
+        prompt = source_prompt.fitted(budget)
     if backend == "cli":
         return call_cli(prompt)
     if backend == "ollama":
-        return call_ollama(prompt, response_format=response_format)
+        try:
+            return call_ollama(prompt, response_format=response_format)
+        except Exception as exc:  # noqa: BLE001 — only an over-window refusal is handled
+            if source_prompt is None or not getattr(exc, "context_overflow", False):
+                raise
+        # Denser than the budget assumes (digits, hashes): once more, halved.
+        return call_ollama(source_prompt.fitted(budget // 2),
+                           response_format=response_format)
     if backend == "openai":
         return call_openai(prompt)
     if backend == "api":
@@ -2990,17 +3106,6 @@ def call_llm(
 # v0.2.100 WP-13 — the batch envelope ("N items, one call")
 # ──────────────────────────────────────────────────────────────────────
 _FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*|\s*```$")
-
-#: The local model server's tier id in the ladder (llama.cpp since v0.2.111;
-#: the id is kept as "ollama").
-LOCAL_TIER = "ollama"
-#: The largest prompt, in characters, the local tier's served window (the
-#: registry row's ``context``, 8 192 tokens) holds next to its 1 024-token
-#: answer budget: ~6.6k prompt tokens at a conservative ~2.5 characters per
-#: token of code. A batch envelope within it may land on the local tier — the
-#: one tier that honours ``response_format`` — and a larger one must not
-#: (``call_llm(..., forbid=(LOCAL_TIER,))``, M-1).
-LOCAL_PROMPT_CHAR_BUDGET = 16_000
 
 
 def fits_local_window(prompt: str) -> bool:

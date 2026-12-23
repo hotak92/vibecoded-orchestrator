@@ -47,7 +47,7 @@ GENERATOR = SCRIPTS / "generate-kg-summary.py"
 NODE_TEXT = (
     "---\ntitle: Some Node\ntype: concept\ntags: [x]\n"
     "created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n"
-    "status: active\n---\n\nBody text of the node.\n"
+    "status: active\n---\n\n" + "Body text of the node. " * 30 + "\n"
 )
 
 REFUSAL = "I cannot summarize this content."

@@ -94,7 +94,7 @@ def _wire_rows(monkeypatch, mod, func_rows, class_rows=()):
     )
     monkeypatch.setattr(
         mod, "_fetch_chunk_bodies",
-        lambda client, prefix, base, full_name: [(1, "part one"), (2, "part two")],
+        lambda client, prefix, base, full_name: [(1, "part one " * 40), (2, "part two " * 40)],
     )
 
 
@@ -229,13 +229,14 @@ def test_plan_work_skips_unkeyable_rows(gen):
 # ─────────────────────────── triviality skip ─────────────────────────────────
 
 
-def test_trivial_body_gets_one_liner_only(gen, monkeypatch, tmp_path):
-    _wire_rows(monkeypatch, gen, [_row("m.tiny", "src/m.py", body="def t(): pass")])
+def test_small_body_gets_one_liner_only(gen, monkeypatch, tmp_path):
+    _wire_rows(monkeypatch, gen, [
+        _row("m.tiny", "src/m.py", body="def t():\n" + "    step()\n" * 25)])
     gen.run("AnyProj", project_root=tmp_path, max_per_run=10, force=False)
     entry = json.loads(_sidecar(tmp_path).read_text())["src/m.py::m.tiny"]
     assert entry["one_liner"]
-    assert entry["summary"] == "", "trivial body → one_liner only (D3)"
-    assert len(gen._test_calls) == 1, "exactly ONE LLM call for a trivial body"
+    assert entry["summary"] == "", "small body → one_liner only (D3)"
+    assert len(gen._test_calls) == 1, "exactly ONE LLM call for a small body"
 
 
 # ─────────────────────────── GC of dead keys ─────────────────────────────────

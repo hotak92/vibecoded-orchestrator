@@ -211,7 +211,7 @@ def gen(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "_collection_prefix", lambda name: "Proj")
     monkeypatch.setattr(
         mod, "_fetch_chunk_bodies",
-        lambda client, prefix, base, full_name: [(1, "part one body"), (2, "part two body")])
+        lambda client, prefix, base, full_name: [(1, "part one body " * 30), (2, "part two body " * 30)])
     return mod
 
 

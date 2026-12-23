@@ -296,8 +296,9 @@ def test_every_moved_function_is_one_code_object_bound_to_server():
     # canonical POSIX sidecar keys)
     # + `_is_arctic_embedding` / `resolve_tier_thresholds` / `count_discarded`
     # (v0.2.110 installer P1, tier-threshold + discarded-count helpers moved
-    # here so server re-exports them from this module).
-    assert len(moved) == 43, moved
+    # here so server re-exports them from this module)
+    # + `_show_own_text` (v0.2.113, a note too short to summarize).
+    assert len(moved) == 44, moved
     for name in moved:
         fn = getattr(server, name)
         assert _same_code(fn, getattr(core, name)), name

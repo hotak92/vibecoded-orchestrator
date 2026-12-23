@@ -65,7 +65,7 @@ NODE_TEXT = (
     "type: concept\n"
     "---\n"
     "\n"
-    "Body prose of the merge test node, long enough to be a summary target.\n"
+    + "Body prose of the merge test node, long enough to be a summary target.\n" * 10
 )
 FAKE_SUMMARY = "A plausible generated summary of the node."
 

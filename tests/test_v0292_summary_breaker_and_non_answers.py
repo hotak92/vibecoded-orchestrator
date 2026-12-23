@@ -756,7 +756,7 @@ def _seed_node(root: Path) -> Path:
     node = root / "knowledge" / "concepts" / "thing.md"
     node.parent.mkdir(parents=True, exist_ok=True)
     node.write_text(
-        "---\ntitle: Thing\n---\n\nThe thing does the thing, carefully.\n",
+        "---\ntitle: Thing\n---\n\n" + "The thing does the thing, carefully.\n" * 20,
         encoding="utf-8",
     )
     return node

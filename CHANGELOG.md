@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
   code graph update applies a change without embedding the rest again. A file that cannot be used changes nothing and
   says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Changed
 
@@ -31,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   launcher's backend choice accept `kimi`. A provider switched off in the launcher is no longer called for summaries.
 - Cloud summary calls have room for models that think before they answer (16 384 output tokens, 600 s; before 350 and
   180 s). A reply with no text, or cut at the limit, is never stored; the next backend answers for that note.
+- **A summary covers the whole note and is always shorter than it.** The generator read only the first 3 000–4 000
+  characters of a note (2 000 of a chunk) and stored texts longer than the note itself. It now sends the whole text; for
+  a backend with a smaller window it sends the beginning and the end and says so in the prompt. The prompt states a
+  length limit scaled to the note, and an answer that is not shorter is asked for once more, then not stored. A note
+  below 600 characters gets no model call: search shows the note itself, and it is not reported as missing. Existing
+  summaries that are as long as their note are rewritten once by the next sync; all others stay. Code summaries follow
+  the same rules, and a function split into several chunks is summarized from all of them, not from the first.
 - **The local git repository VCO creates for a project without one gets a first commit**, holding only
   `knowledge/**/*.md` and the `.gitignore` VCO wrote; until now it stayed empty, so the notes had no history and the KG
   commit reviewer had nowhere to commit. Existing empty ones get it on the next bundle update. Only a repository VCO
@@ -56,6 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Knowledge notes without a title get a summary.** The generator skipped them; it now uses the file name, as the search
   index does. Only a file with no text is skipped.
 - **"KG nodes with no summary" no longer counts archived notes and files without text**, which have none by design.
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
+- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
+  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+
+### Removed
+
+- **The usage card no longer shows the "Who answered" list.** Home and Preferences → Subscription usage show only the
+  usage bars. The gateway still records which model answered each agent, in the `agents` block of `GET /usage/windows`.
 
 ## [0.2.112] - 2026-12-22
 
