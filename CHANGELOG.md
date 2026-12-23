@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **VCO no longer re-creates healthy containers at every session start on macOS and Windows with podman.** There the
+  containers run inside the podman machine, and the session hooks looked for their process on the host, did not find it
+  and called every container dead. A container is now called dead only when podman runs on this very Linux machine and
+  its process is gone; the launcher's Services page follows the same rule.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

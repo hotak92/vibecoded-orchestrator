@@ -74,33 +74,65 @@ async fn probe_url(url: &str) -> bool {
 /// PR-15 G2 (v0.2.11): detect zombie containers (Podman state-DB desync —
 /// `podman ps` says "Up X minutes" but the main PID is dead).
 ///
-/// Returns `true` when the container exists, `inspect` reports a main PID,
-/// and that PID is not alive on the host (Linux `/proc/<pid>` absent). Skipped
-/// on non-Linux: inside a podman-machine VM the host PID cross-check is
-/// meaningless. Soft-fail: any subprocess error returns `false`.
-async fn detect_container_zombie(runtime_binary: &std::path::Path, container_name: &str) -> bool {
-    if !cfg!(target_os = "linux") {
+/// The facts are gathered here and judged by [`container_is_zombie`]; the
+/// remote question is asked last, only for a PID that is not on this host.
+/// Soft-fail: any subprocess error returns `false`.
+async fn detect_container_zombie(
+    runtime: vct_launcher_core::services::runtime::ContainerRuntime,
+    runtime_binary: &std::path::Path,
+    container_name: &str,
+) -> bool {
+    async fn ask(binary: &std::path::Path, args: &[&str]) -> Option<String> {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::process::Command::new(binary)
+                .silent()
+                .args(args)
+                .output(),
+        )
+        .await;
+        match out {
+            Ok(Ok(out)) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            }
+            _ => None,
+        }
+    }
+    if !(cfg!(target_os = "linux") && runtime.binary() == "podman") {
         return false;
     }
-    let inspect = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        tokio::process::Command::new(runtime_binary)
-            .silent()
-            .args(["inspect", "--format", "{{.State.Pid}}", container_name])
-            .output(),
+    let Some(pid) = ask(
+        runtime_binary,
+        &["inspect", "--format", "{{.State.Pid}}", container_name],
+    )
+    .await
+    .and_then(|p| p.parse::<u32>().ok()) else {
+        return false;
+    };
+    let on_this_host = std::path::PathBuf::from(format!("/proc/{pid}")).exists();
+    if pid == 0 || on_this_host {
+        return false;
+    }
+    let remote = ask(
+        runtime_binary,
+        &["info", "--format", "{{.Host.ServiceIsRemote}}"],
     )
     .await;
-    let pid_str = match inspect {
-        Ok(Ok(out)) if out.status.success() => {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        }
-        _ => return false,
-    };
-    let pid: i32 = match pid_str.parse() {
-        Ok(p) if p > 0 => p,
-        _ => return false, // PID 0 means stopped, not zombied
-    };
-    !std::path::PathBuf::from(format!("/proc/{}", pid)).exists()
+    container_is_zombie(pid, on_this_host, remote.as_deref())
+}
+
+/// A container (podman on Linux, the caller's gate) is dead only on positive
+/// proof: a main PID that is not in this host's `/proc`, and an engine that
+/// says it is not remote. A PID from a podman machine or a remote engine belongs to another
+/// kernel. MUST MATCH `templates/hooks/_lib/container-pid.{sh,ps1}`, except
+/// PID 0: the caller here has not asked whether the container is running, and
+/// a stopped one reports 0. Pure.
+fn container_is_zombie(
+    pid: u32,
+    pid_on_this_host: bool,
+    service_is_remote: Option<&str>,
+) -> bool {
+    pid > 0 && !pid_on_this_host && service_is_remote == Some("false")
 }
 
 /// Is Weaviate already answering where this machine reaches it? A
@@ -757,7 +789,7 @@ pub async fn services_status() -> Result<ServicesRuntimeSnapshot, String> {
         // probe. It is read-only; recovery (below) is mode-gated.
         if !running && state.mode != Some(EndpointMode::AdoptedExternal) {
             if let (Some(cn), Some(ri)) = (state.container_name.as_ref(), runtime_info.as_ref()) {
-                state.zombie = detect_container_zombie(&ri.binary_path, cn).await;
+                state.zombie = detect_container_zombie(ri.runtime, &ri.binary_path, cn).await;
             }
         }
     }
@@ -1692,6 +1724,17 @@ pub async fn auto_start_on_boot(app: AppHandle) {
 #[cfg(test)]
 mod services_lifecycle_tests {
     use super::*;
+
+    /// A PID is judged only when the engine runs on this very host: a podman
+    /// machine or remote engine reports PIDs of another kernel.
+    #[test]
+    fn a_container_is_a_zombie_only_with_proof_from_a_local_engine() {
+        assert!(container_is_zombie(4242, false, Some("false")));
+        assert!(!container_is_zombie(4242, false, Some("true")), "remote");
+        assert!(!container_is_zombie(4242, false, None), "engine silent");
+        assert!(!container_is_zombie(4242, true, Some("false")), "alive");
+        assert!(!container_is_zombie(0, false, Some("false")), "stopped");
+    }
 
     /// R11 L6: the start path says a refused pin was refused and WHY —
     /// never "No container runtime found" — and does not offer to install

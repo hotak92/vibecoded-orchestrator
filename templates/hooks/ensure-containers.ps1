@@ -62,7 +62,8 @@ if (Test-Path $VctUpdateLockfile) {
 #   container, so nobody triggered runc cleanup; the container exists in
 #   podman's DB but its PID does not exist. `podman restart` then fails
 #   with "container with given ID already exists: OCI runtime error".
-#   We probe State.Pid via Get-Process; if dead, run `runc delete --force`;
+#   We probe State.Pid against /proc/<pid> - only where the engine runs on
+#   this very host (_lib/container-pid.ps1); if dead, run `runc delete --force`;
 #   a VCO-managed container is then removed and re-created by
 #   `python -m vco_lib.service_lifecycle up --recreate` - ONLY after the
 #   data-identity guard proved compose mounts its live data (v0.2.100; a
@@ -449,22 +450,9 @@ function Test-VcoReservedPorts {
     }
 }
 
-# ---------------------------------------------------------------------------
-# Test-PidAlive :: $true if PID is a live process, $false otherwise.
-# Windows: Get-Process. Cross-platform PowerShell on Linux/macOS also
-# supports Get-Process; that's the canonical liveness probe here.
-# ---------------------------------------------------------------------------
-function Test-PidAlive {
-    param([Parameter(Mandatory=$true)] $TargetPid)
-    if (-not $TargetPid) { return $false }
-    if ($TargetPid -eq 0 -or $TargetPid -eq "0") { return $false }
-    try {
-        $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-        return $null -ne $p
-    } catch {
-        return $false
-    }
-}
+# May this host call a "running" container dead? ONE home, shared with
+# verify-container-ports: Test-VcoContainerPidAlive.
+. (Join-Path $LibDir "container-pid.ps1")
 
 # ---------------------------------------------------------------------------
 # Get-RuncRoot :: probe likely runc-state directories. Windows podman runs
@@ -637,12 +625,10 @@ function Invoke-ZombieAction {
     # v0.2.50 audit F6 (2026-06-08): the zombie state-DB-desync failure
     # mode is Podman-specific (rootless conmon vanishes without writing
     # the exit event). On Docker the centralised daemon manages State.*
-    # honestly; the PID-alive cross-check at the caller can fire
-    # spuriously (Docker PIDs live in a VM on macOS/Windows; even on
-    # Linux Docker the host-side State.Pid is semantically different
-    # from podman's). Running runc delete + `docker rm --force` on a
+    # honestly. Running runc delete + `docker rm --force` on a
     # healthy Docker container produces noisy unnecessary recreate
-    # cycles. Mirror verify-container-ports.ps1::Test-ContainerPidAlive.
+    # cycles. The caller's check (_lib/container-pid.ps1) already never
+    # reports a Docker container dead; this is the second gate.
     if ($Runtime -ne "podman") { return }
     switch ($Action) {
         'recreate' {
@@ -689,12 +675,6 @@ $script:ZombieRecreated = @()
 # unconditional `--build` on a session-start hook would rebuild a 6 GB CUDA
 # image every time any container went away.
 $needsCodeEmbedBuild = $false
-# v0.2.50 audit F6 (2026-06-08): zombie detection (running status with
-# dead PID per Get-Process) is Podman-specific. On Docker the State.Pid
-# value carries different host-side semantics (containerd PID, VM PID on
-# macOS/Windows). Skip the PID-alive cross-check for non-podman runtimes
-# and trust Docker's State.Status.
-$ZombieDetectionEnabled = ($Runtime -eq "podman")
 foreach ($policy in @($VcoLc.containers)) {
     $container = [string]$policy.container
     $service = [string]$policy.service
@@ -708,16 +688,13 @@ foreach ($policy in @($VcoLc.containers)) {
     } catch { $status = "missing" }
 
     if ($status -eq "running" -or $status -eq "stopping") {
-        if (-not $ZombieDetectionEnabled) {
-            # Docker / rootful runtime: trust State.Status.
-            continue
-        }
-        $containerPid = "0"
+        $containerPid = ""
         try {
             $containerPid = (& $Runtime inspect $container --format '{{.State.Pid}}' 2>$null | Out-String).Trim()
         } catch { }
-        # A live `stopping` container is left to finish its teardown.
-        if (Test-PidAlive -TargetPid $containerPid) { continue }
+        # A live `stopping` container is left to finish its teardown, and so
+        # is any container whose PID this host cannot judge.
+        if (Test-VcoContainerPidAlive -Runtime $Runtime -ContainerPid $containerPid) { continue }
         Write-RecoveryLog -Container $container -Action "detected" -Reason "$status status with dead pid=$containerPid"
         Invoke-ZombieAction -Name $container -Service $service -Action ([string]$policy.on_zombie)
         continue
