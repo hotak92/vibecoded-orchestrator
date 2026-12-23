@@ -33,7 +33,7 @@
 # VCO_GATEWAY_PREFLIGHT=0. MUST MATCH agent-brief-kg-inject.ps1.
 #
 # Constraints:
-# - Registered PreToolUse(Agent|Task), timeout 10 in settings.json.template
+# - Registered PreToolUse(Agent|Task), timeout 30 in settings.json.template
 #   (§C4: above the router's 6 s inner budget; the measured manual run was
 #   12 s cold, ~ms warm via the query cache).
 # - Never exit non-zero (would block the dispatch). Empty/failed retrieval
@@ -46,9 +46,9 @@
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
 # v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
-# slow or the harness kills it (_lib/hook-timing.sh; 10 = this hook's
+# slow or the harness kills it (_lib/hook-timing.sh; 30 = this hook's
 # registered timeout in seconds -- MUST MATCH both settings templates).
-{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin agent-brief-kg-inject 10; } 2>/dev/null || true
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin agent-brief-kg-inject 30; } 2>/dev/null || true
 
 # v0.2.105: the hook's start, for the router's run deadline AND its hard
 # end-to-end deadline (the harness timeout counts from HERE).

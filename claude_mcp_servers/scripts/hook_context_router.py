@@ -1129,7 +1129,7 @@ def _run_legs(plan: _Plan, sid: str, prompt_id: str, project_root: str,
     # worker thread), never here in the main thread. A cold producer import
     # (weaviate-client, grpc, pydantic: 4.7-11.6 s measured cold) used to run
     # BEFORE the join deadline existed, so a cold Write took import + legs
-    # and overran the 10 s PreToolUse registration. Inside the leg it is
+    # and overran the then 10 s PreToolUse registration. Inside the leg it is
     # bounded by the same deadline as the query itself.
     if kg_key:
         kg_script = _resolve_kg_script()
@@ -2054,7 +2054,7 @@ def _emit_prompt_nudge(payload: Dict, sid: str, project_root: str,
 def _run_deadline_anchor() -> float:
     """The monotonic instant the run's budget is counted from (v0.2.104 E-2).
 
-    The harness timeout (10 s for every injection registration) runs from
+    The harness timeout (30 s for every injection registration) runs from
     the moment it spawned the WRAPPER, not from when this function body
     starts: interpreter start-up, the module imports and the wrapper's own
     pre-spawn work all spend it. So the anchor is the EARLIEST trustworthy
@@ -2115,7 +2115,7 @@ def _flush_and_exit(rc: int) -> None:
 # citation amendment, the budget charge, the warmer spawn, interpreter exit —
 # had no bound, and one of them (the amendment's scan of the shared
 # rl_pending backlog) took ~90 s on a busy project: injection hooks hit the
-# harness's 10 s timeout on 65-92 % of their runs. The watchdog below is the
+# harness's then 10 s timeout on 65-92 % of their runs. The watchdog below is the
 # run's last word: at the hard deadline the process ends with exit 0 and
 # whatever it has already EMITTED (a block is emitted whole or not at all —
 # :data:`_EMIT_LOCK`), i.e. it degrades to "no injection", never to a hook the
@@ -2127,8 +2127,10 @@ def _flush_and_exit(rc: int) -> None:
 #: Seconds from the run's anchor (:func:`_run_deadline_anchor` — the wrapper's
 #: start when it exported ``VCO_HOOK_STARTED_AT``) to the hard exit. Above the
 #: 6 s leg budget (owner ruling 2026-10-06, sized for cold producer imports on
-#: slow hardware) and 3 s under the 10 s registration of every injection
-#: surface. A larger ``VCO_INJECT_BUDGET_S`` does not move it: the hard
+#: slow hardware) and far under the 30 s registration of every injection
+#: surface (raised from 10 s in v0.2.113: on a busy machine the interpreter
+#: may only reach the watchdog after 8-10 s, and was killed before it could
+#: end the run itself). A larger ``VCO_INJECT_BUDGET_S`` does not move it: the hard
 #: deadline wins.
 HARD_DEADLINE_ENV = "VCO_INJECT_HARD_DEADLINE_S"
 HARD_DEADLINE_DEFAULT_S = 7.0
@@ -2334,12 +2336,12 @@ def _main(argv: List[str]) -> int:
 
     # Inner bounds (env-tunable). OWNER RULING 2026-10-06: interactive
     # per-tool-call injection is the DELIBERATELY-BOUNDED, silence-safe
-    # class (all its settings timeouts sit at 10 s since the wave-2 review's
-    # SF-1) — but the ORDERING must hold with headroom: budget + startup +
+    # class (all its settings timeouts sit at 30 s since v0.2.113) — but the
+    # ORDERING must hold with headroom: budget + startup +
     # emit must fit under the harness timeout on SLOW hardware too, or the
     # hook is killed mid-run and the injection is lost (the §9 always-killed
     # root cause). The plan-faithful 6/4 defaults leave ~4 s for interpreter
-    # startup + producer imports + emit under the 10 s registrations (an
+    # startup + producer imports + emit under the then 10 s registrations (an
     # earlier 8/6 pairing left only ~2 s — measured cold producer imports of
     # 4.7-11.6 s on THIS high-end machine say 2 s is not enough headroom for
     # third-party hardware). A cold run that still exceeds the harness

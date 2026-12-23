@@ -48,9 +48,9 @@ from typing import Any, Callable, Iterable, Optional
 #: ``claude_mcp_servers/model_router/server.py``.
 ROUTE = "/vendor-keys"
 
-#: Seconds to wait for the gateway. Above the route's own 6 s wait would
-#: exceed the hook's 10 s budget together with the KG leg, so the client gives
-#: up first and the launch goes through (unknown is never a refusal).
+#: Seconds to wait for the gateway: under the route's own 6 s wait, so the
+#: client gives up first and the launch goes through (unknown is never a
+#: refusal) well inside the hook's 30 s timeout.
 DEFAULT_TIMEOUT_S = 4.0
 
 ENV_KILL_SWITCH = "VCO_GATEWAY_PREFLIGHT"

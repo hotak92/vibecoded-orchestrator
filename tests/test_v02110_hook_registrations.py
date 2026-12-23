@@ -44,9 +44,10 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures"
 #:   (medians) under load. A long ceiling costs nothing when the hook is fast.
 #: * 10 s — prompt-time and session-start helpers measured at 1 s cold and
 #:   cancelled at 2–4 s (user-prompt-submit-reminder, agent-skill-keyword-
-#:   suggest, diff-context-inject, kg-update-nudge, context-size-check); 10 s
-#:   is the injection hooks' existing ceiling (above the router's 6 s inner
-#:   budget), so every UserPromptSubmit hook now shares one bound.
+#:   suggest, diff-context-inject, kg-update-nudge, context-size-check).
+#: * 30 s — the context-injection hooks (owner 2026-12-23, v0.2.113): killed
+#:   at 8–10 s on a busy machine, where the router's 5 s query-slot wait and a
+#:   slow interpreter start add up. Never lower any of these.
 EXPECTED_TIMEOUTS = {
     "pre-tool-use": 15,
     "lean-ctx-rewrite": 15,
@@ -57,12 +58,12 @@ EXPECTED_TIMEOUTS = {
     "diff-context-inject": 10,
     "kg-update-nudge": 10,
     "context-size-check": 10,
-    "pre-bash-context-inject": 10,
-    "prompt-context-inject": 10,
-    "pre-edit-context-inject": 10,
-    "pre-write-context-inject": 10,
-    "grep-context-inject": 10,
-    "agent-brief-kg-inject": 10,
+    "pre-bash-context-inject": 30,
+    "prompt-context-inject": 30,
+    "pre-edit-context-inject": 30,
+    "pre-write-context-inject": 30,
+    "grep-context-inject": 30,
+    "agent-brief-kg-inject": 30,
 }
 
 #: The hooks instrumented with _lib/hook-timing.{sh,ps1}.

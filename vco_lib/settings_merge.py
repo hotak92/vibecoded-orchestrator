@@ -63,7 +63,9 @@ from vco_lib.hook_retirements import (
     KIND_COMMAND,
     PRIOR_SHIPPED_SHAPES,
     RETIRED_REGISTRATIONS,
+    UNREAD_HOOK_KEYS,
     hook_command_key,
+    hook_fields,
     match_prior_shipped_shape,
     migrate_group_matcher,
     normalize_command,
@@ -493,6 +495,12 @@ def merge_hooks_block(
                     ident = vco_hook_script_identity(h)
                     if ident:
                         template_hooks_for.setdefault((t_matcher, ident), []).append(h)
+        # v0.2.113: a VCO group with no matcher where the template ships `*`
+        # (or the reverse) is the SAME registration — both forms fire on
+        # every occurrence — so it takes the template's form, and the reshape
+        # and fold passes below see one hook registered twice, not two hooks.
+        u_entries = [_every_source_form(entry, template_hooks_for, shipped_spellings)
+                     for entry in u_entries]
         present_hooks: set[tuple[str, str]] = {
             (normalize_matcher(entry), _hook_fingerprint(h))
             for entry in u_entries if isinstance(entry, dict)
@@ -588,6 +596,8 @@ def merge_hooks_block(
             new_hooks = _dedupe_group_hooks(
                 event, u_matcher, new_hooks, shipped_spellings, duplicate_groups
             )
+            if entry.get("hooks") and not new_hooks:
+                continue  # a duplicate shape whose replacement another group holds
             new_entry["hooks"] = new_hooks
             merged_entries.append(new_entry)
 
@@ -727,13 +737,55 @@ def _spelling_key(command: Any) -> str:
 
 
 def _fields_signature(hook: Any) -> str:
-    """Exact-equality key for an inner hook's keys OTHER than invocation keys
-    (``command``, ``args``) — i.e. ``type``, ``timeout``, ``async``, ``if`` …,
-    key order ignored."""
+    """Exact-equality key for the settings of an inner hook that change how it
+    runs (:func:`vco_lib.hook_retirements.hook_fields`: ``type``,
+    ``timeout``, ``async``, ``if`` …), key order ignored."""
     if not isinstance(hook, dict):
         return ""
-    return json.dumps({k: v for k, v in hook.items() if k not in ("command", "args")},
-                      sort_keys=True, default=str)
+    return json.dumps(hook_fields(hook), sort_keys=True, default=str)
+
+
+def _only_a_shorter_timeout(hook: dict, other: dict) -> bool:
+    """True when ``hook`` is ``other`` with a SHORTER stated timeout and
+    nothing else different. A registration without a timeout is never the
+    shorter one: Claude Code's default applies to it."""
+    mine, theirs = hook_fields(hook), hook_fields(other)
+    a, b = mine.pop("timeout", None), theirs.pop("timeout", None)
+    return (isinstance(a, (int, float)) and isinstance(b, (int, float))
+            and a < b and mine == theirs)
+
+
+def _every_source_form(
+    entry: Any, template_hooks_for: dict, spell: dict[str, set[str]],
+) -> Any:
+    """``entry`` under the template's spelling of "every occurrence".
+
+    To Claude Code a group with ``"matcher": "*"``, with an empty matcher and
+    with none at all are the same group. When every hook of a provably-VCO
+    group (:func:`_entry_is_shipped`) is one the template ships under the
+    OTHER of the two forms, with nothing but the timeout different, the group
+    is returned under that form; anything else — a hook with a setting of the
+    user's such as ``async`` — is returned as it is. No hook starts or stops
+    running."""
+    if not isinstance(entry, dict):
+        return entry
+    matcher = normalize_matcher(entry)
+    if matcher not in ("", "*") or not _entry_is_shipped(entry, spell):
+        return entry
+    other = "" if matcher else "*"
+
+    def but_timeout(h: dict) -> dict:
+        return {k: v for k, v in hook_fields(h).items() if k != "timeout"}
+
+    for h in entry["hooks"]:
+        ident = vco_hook_script_identity(h)
+        if (matcher, ident) in template_hooks_for or not any(
+                but_timeout(h) == but_timeout(t)
+                for t in template_hooks_for.get((other, ident), ())):
+            return entry
+    if other:
+        return {**entry, "matcher": other}
+    return {k: v for k, v in entry.items() if k != "matcher"}
 
 
 def fold_event_groups(event: str, entries: list, template_hooks: dict) -> list:
@@ -868,11 +920,21 @@ def _survivor(handlers: list, spell: dict[str, set[str]]) -> Optional[dict]:
     are not ones VCO shipped for that spelling (a user-edited ``timeout``) is
     the user's setting: when exactly one such key set exists it survives and
     the shipped-valued copies go; when two DIFFERENT non-shipped key sets
-    exist, no single survivor keeps both, so the caller does not fold."""
+    exist, no single survivor keeps both, so the caller does not fold.
+
+    v0.2.113: a copy that only shortens a shipped copy's timeout is not a
+    setting worth keeping over it — Claude Code runs the command once and
+    applies the timeout of the LAST copy, so such a copy could only get the
+    hook killed early. It goes first. Among equal copies, one free of keys
+    Claude Code does not read is kept."""
+    shipped_sigs = spell.get(_spelling_key(handlers[0]), set())
+    shipped = [h for h in handlers if _fields_signature(h) in shipped_sigs]
+    handlers = [h for h in handlers
+                if not any(_only_a_shorter_timeout(h, s) for s in shipped)]
+    handlers.sort(key=lambda h: bool(UNREAD_HOOK_KEYS & h.keys()))
     sigs = [_fields_signature(h) for h in handlers]
     if len(set(sigs)) == 1:
         return handlers[0]
-    shipped_sigs = spell.get(_spelling_key(handlers[0]), set())
     custom = [(h, s) for h, s in zip(handlers, sigs) if s not in shipped_sigs]
     if len({s for _, s in custom}) > 1:
         return None
@@ -941,7 +1003,8 @@ def _fold_duplicate_shipped_groups(
        first of them when every one of them is provably VCO's. Duplicate
        registrations collapse to one (:func:`_survivor`): the surviving
        handler keeps its own bytes, a user-edited key (``timeout``) survives
-       over a shipped-valued copy, and when two copies carry DIFFERENT
+       over a shipped-valued copy unless it only SHORTENS the timeout
+       (:func:`_only_a_shorter_timeout`: the longer copy stays), and when two copies carry DIFFERENT
        non-shipped keys the matcher is not folded at all (``kept_user_setting``).
        The group is ordered by the template's own order for that matcher, so
        an upgraded file and a fresh install end up the same shape. The first
@@ -1103,8 +1166,7 @@ def _fold_duplicate_shipped_groups(
             for h in entry.get("hooks", []):
                 reg = _registration_key(h)
                 if reg is not None:
-                    present.setdefault((normalize_matcher(entry), reg), set()).add(
-                        _fields_signature(h))
+                    present.setdefault((normalize_matcher(entry), reg), []).append(h)
     trimmed: list = []
     for entry in out:
         matcher = normalize_matcher(entry) if isinstance(entry, dict) else ""
@@ -1123,7 +1185,8 @@ def _fold_duplicate_shipped_groups(
             sig = _fields_signature(h)
             if runs_elsewhere and (
                     sig in spell.get(spelled, set())
-                    or any(sig in present[p] for p in runs_elsewhere)):
+                    or any(sig == _fields_signature(o) or _only_a_shorter_timeout(h, o)
+                           for p in runs_elsewhere for o in present[p])):
                 removed.append(hook_command_text(h))
                 continue
             if runs_elsewhere:
@@ -1265,7 +1328,8 @@ def _dedupe_group_hooks(
     collapse to one; differing non-invocation fields (``timeout``, ``async``,
     ...) delegate to the conservative :func:`_survivor` logic so a single user
     setting survives over a shipped copy and conflicting user settings are both
-    kept (recording ``kept_user_setting``).
+    kept (recording ``kept_user_setting``). Of two copies that differ only in
+    their timeout the longer stays: a leftover short one must not cut a guard.
     """
     by_key: dict[tuple, list[dict]] = {}
     for h in hooks:
