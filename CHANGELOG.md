@@ -202,7 +202,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variable, or piping it into the program that needs it, works as before. Searching the environment for a token is now
   also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell. The same holds for the answer of
   `git credential fill` or of git's credential helper run by hand, for reading every file of the store in a loop or
-  through `find -exec`, `xargs` or `mapfile`, and for PowerShell's `gci <store> | gc`. `git push` is not affected.
+  through `find -exec`, `xargs` or `mapfile`, for PowerShell's `gci <store> | gc`, for a copy the same command made of a
+  stored secret, and for a program that prints its environment under `vct exec`. `env | grep -v HOME` is refused too: it
+  prints every other variable, tokens included. It passes when the search leaves out the names with KEY, TOKEN, SECRET
+  and PASS, or when only names are shown (`env | cut -d= -f1`). `git push` is not affected.
 - **A very long command no longer holds up the command check.** The check runs before every command. On a command of
   many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
   grows with the length.
@@ -275,7 +278,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   containers run inside the podman machine, and the session hooks looked for their process on the host, did not find it
   and called every container dead. A container is now called dead only when podman runs on this very Linux machine and
   its process is gone; the launcher's Services page follows the same rule. An older podman, or one reached through a
-  socket, does not say where it runs; it counts as this machine when it reports this machine's name and kernel.
+  socket, does not say where it runs; it counts as this machine when it reports this machine's name and kernel
+  and its record of the container's process is on this disk. When in doubt, the container is left alone.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
