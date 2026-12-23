@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ledgers that only grew (among them `query_enrichment.jsonl`, `model-gateway.log` and `install.jsonl`), and removes
   leftover temporary files and the wait-guard state of finished chats. `VCO_LOG_TTL_HOURS` sets the age; `0` keeps the
   logs.
+- **The file list saved before a compaction no longer reads the whole project.** On Windows it went through `.git`,
+  `.venv` and `node_modules` before every compaction, and on Linux and macOS through every agent worktree and log. Both
+  now use one list that never opens those folders, nor build output and VCO's own state.
 
 ### Removed
 

@@ -88,67 +88,27 @@ try {
 } catch { }
 [void]$lines.Add("")
 [void]$lines.Add("## Recently Modified Files (newest first, since the last compaction)")
-# Parity-touch 2026-10-11 (W6-K review F3): the .sh sibling now records an
-# explicit "(file list unavailable: no Python interpreter resolved)" line
-# when nothing resolves -- its listing shells out to python. This .ps1
-# listing is native PowerShell and needs no interpreter, so no equivalent
-# arm exists here.
+# The ONE listing (v0.2.113): vco_lib/recent_files.py decides the boundary
+# (.claude/context/last-compact-marker, else the chat's start), the count
+# (VCO_SNAPSHOT_FILELIST_N) and which directories are never entered. Without
+# the VCO venv, or when it fails, say so: a heading that promised a file list
+# must not stand over an empty section. MUST MATCH the .sh.
+$ListWhy = "no Python interpreter resolved for vco_lib"
 try {
-    # The N knob (owner 2026-10-11: N=30 to start). One threshold, one home:
-    # this listing is the only reader; the .sh sibling reads the same env var.
-    # A non-positive/unparseable value falls back to 30.
-    $ListN = 30
-    $rawN = "$env:VCO_SNAPSHOT_FILELIST_N"
-    if ($rawN) {
-        $parsedN = 0
-        if ([int]::TryParse($rawN, [System.Globalization.NumberStyles]::Integer,
-                            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedN) -and $parsedN -gt 0) {
-            $ListN = $parsedN
-        }
+    . (Join-Path $PSScriptRoot "_lib/resolve-vco-venv.ps1")
+    $VenvPy = Resolve-VcoVenvPython -ScriptDir $PSScriptRoot
+    if ($VenvPy) {
+        $found = @($HookStdin | & $VenvPy -m vco_lib.recent_files --project $ProjectDir 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            $ListWhy = ""
+            foreach ($f in $found) { [void]$lines.Add([string]$f) }
+        } else { $ListWhy = "vco_lib.recent_files failed" }
     }
-    # The boundary, from existing state (in this order): the last-compact
-    # marker (epoch seconds; still the PREVIOUS compact's time here), else
-    # the transcript's FIRST-ENTRY timestamp (the chat's start), else no
-    # boundary (list the N most recent files outright).
-    $boundary = $null
-    $marker = Join-Path $ProjectDir ".claude/context/last-compact-marker"
-    if (Test-Path -LiteralPath $marker) {
-        $rawM = (Get-Content -LiteralPath $marker -TotalCount 1 -ErrorAction SilentlyContinue)
-        $epochM = 0.0
-        if ($rawM -and [double]::TryParse("$rawM".Trim(), [System.Globalization.NumberStyles]::Float,
-                                          [System.Globalization.CultureInfo]::InvariantCulture, [ref]$epochM)) {
-            $boundary = [DateTimeOffset]::FromUnixTimeMilliseconds([long]($epochM * 1000)).LocalDateTime
-        }
-    }
-    if (-not $boundary -and $payload -and $payload.transcript_path -and (Test-Path -LiteralPath "$($payload.transcript_path)")) {
-        try {
-            $first = Get-Content -LiteralPath "$($payload.transcript_path)" -TotalCount 1 -ErrorAction Stop
-            if ($first) {
-                $entry = $first | ConvertFrom-Json -ErrorAction Stop
-                if ($entry -and $entry.timestamp) {
-                    $boundary = [DateTimeOffset]::Parse("$($entry.timestamp)",
-                        [System.Globalization.CultureInfo]::InvariantCulture).LocalDateTime
-                }
-            }
-        } catch { }
-    }
-    $exts = @(".py", ".md", ".json", ".yaml")
-    $excludeNames = @(".git", "__pycache__", ".venv", "node_modules")
-    $excludeRel = @(".claude/worktrees/", ".claude/logs/")
-    $snapshotSelf = (Join-Path $ProjectDir ".claude/context/pre-compact-snapshot.md")
-    $found = Get-ChildItem -Path $ProjectDir -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object {
-            $fn = $_.FullName.Replace("\", "/")
-            $exts -contains $_.Extension.ToLower() -and
-            ($_.FullName -ne $snapshotSelf) -and
-            (-not ($excludeNames -contains $_.Directory.Name)) -and
-            (-not ($excludeRel | Where-Object { $_ -and $fn.Contains($_) })) -and
-            ((-not $boundary) -or ($_.LastWriteTime -gt $boundary))
-        } |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First $ListN
-    foreach ($f in $found) { [void]$lines.Add($f.FullName) }
-} catch { }
+} catch { $ListWhy = "vco_lib.recent_files failed" }
+if ($ListWhy) {
+    [void]$lines.Add("(file list unavailable: $ListWhy; the git status above is unaffected)")
+    [Console]::Error.WriteLine("pre-compact-save: $ListWhy; the Recently Modified Files listing was skipped")
+}
 [void]$lines.Add("")
 
 # BOM-free (review R5-8): the snapshot is re-injected verbatim by

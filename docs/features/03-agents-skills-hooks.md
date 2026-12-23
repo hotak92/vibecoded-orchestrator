@@ -205,7 +205,7 @@ Uses LITM (Lost-In-The-Middle) ordering: most critical content placed at both st
 </details>
 
 ### `pre-compact-save.sh` — PreCompact (manual + auto)
-Save a snapshot of current working state before every compaction (`/compact` and auto-compact alike; matcher `*` — v0.2.102 widened it from `auto`, under which a manual `/compact` saved nothing and the re-inject later replayed a stale snapshot): git status (top 30 files), recently changed files, current open file list. Output written to `.claude/context/pre-compact-snapshot.md`.
+Save a snapshot of current working state before every compaction (`/compact` and auto-compact alike; matcher `*` — v0.2.102 widened it from `auto`, under which a manual `/compact` saved nothing and the re-inject later replayed a stale snapshot): git status (top 30 files) and the files modified since the last compaction (`python -m vco_lib.recent_files`, the one listing both siblings call; it never enters `.git`, `.venv`, `node_modules`, build output or VCO's own state folders). Output written to `.claude/context/pre-compact-snapshot.md`.
 
 ### `post-compact.sh` — PostCompact
 Log compaction event and send desktop notification after compaction completes. Appends to `compactions.jsonl` in the metrics directory. Resets the `diff-context-inject.sh` baseline and the injection dedupe state. Wipes the Build Anchor reads list and writes this session's `compacted_<session>.txt` marker; the files Claude Code itself re-attaches after the compaction stay writable anyway, because Build Anchor looks them up in the transcript on a miss (v0.2.104, see `pre-tool-use.sh` below).
