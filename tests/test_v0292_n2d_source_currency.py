@@ -817,7 +817,8 @@ class ProbeRegistrationTests(unittest.TestCase):
                 if doctor.SCOPE_BOOT in scopes}
         self.assertEqual(
             boot,
-            {"mcp_commands_spawnable", "deferral_ledger", "disk_space"},
+            # v0.2.113 `update_autostash`: doctor-owned and self-resolving.
+            {"mcp_commands_spawnable", "deferral_ledger", "disk_space", "update_autostash"},
             "a probe added to the boot scope must either carry a doctor-owned "
             "condition_id or the Rust log line must be reworded first",
         )

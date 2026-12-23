@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
+- **An update no longer leaves your uncommitted changes in the git stash without telling you.** When git could not put
+  them back after the merge (another git command held the repository, or a file was written meanwhile), it kept them as
+  a stash entry and reported success; the launcher took that for a clean restore. Every update path (update, merge,
+  rebase, continue, the one-click conflict buttons, abort) now checks the stash itself, applies exactly that entry with
+  a few retries and then file by file, and removes it only when everything is back. If a file cannot be restored, the
+  final message and an `update_local_changes_in_stash` entry name it, with the command that restores it. Entries left by
+  earlier updates are reported at launcher start and by `vco doctor`, never applied automatically.
+- "Reset to upstream" during a stopped merge or rebase lost the uncommitted changes that merge had set aside: its backup
+  could not see them. They are now kept in the git stash and reported.
+- A merge or rebase that landed but whose restored changes conflict now opens the "your local changes" dialog. It used
+  to open the merge-conflict dialog, whose buttons then refused because no merge was in progress.
+- Resolving that dialog removes the stash entry of that update by its commit, not whatever entry is newest.
+
 ### Removed
 
 - **The usage card no longer shows the "Who answered" list.** Home and Preferences → Subscription usage show only the

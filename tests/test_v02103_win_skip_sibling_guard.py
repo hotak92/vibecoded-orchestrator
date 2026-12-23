@@ -156,7 +156,10 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: expectation cannot be built there) and two symlink probes (a dangling leaf reached through a
 #: trailing slash; a literal directory name) that need unprivileged symlinks. The Windows halves
 #: of the same rule are pinned natively by the Rust tests of ``install_root.rs``.
-NON_CONVENTION_BASELINE = 213
+#: 213 -> 214 (v0.2.113): tests/test_v02113_update_autostash.py's test of
+#: executable bits and symlinks coming back from the git stash; POSIX file
+#: modes have no Windows counterpart and no .ps1 sibling.
+NON_CONVENTION_BASELINE = 214
 
 
 # -- which conditions skip on Windows --------------------------------------

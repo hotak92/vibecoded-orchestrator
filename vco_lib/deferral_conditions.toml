@@ -932,6 +932,20 @@ clear_probe = "owned-drop-when-absent"
 emit_surfaces = ["ledger", "gui_modal"]
 notes = "Also settled directly by the GUI resolver via resolve_deferral_conditions."
 
+[conditions.update_local_changes_in_stash]
+class = "action_required"
+owner = "vco_lib.doctor + the update pipeline (probe, entry and restore in vco_lib.update_autostash)"
+clear_probe = "probe:py:update_autostash_still_kept"
+emit_surfaces = ["ledger"]
+dismiss_key = ["stashes"]
+notes = """v0.2.113. `git pull --autostash` exits 0 when it cannot re-apply the user's \
+uncommitted changes (a held index.lock, a file written meanwhile): it keeps them as a stash \
+entry and leaves no unmerged file, a state the update pipeline used to read as "restored". \
+The pipeline now puts that entry back itself (`update_autostash settle`); this row is what \
+is left when it cannot, and what the doctor (launcher start, end of an update, `vco doctor`) \
+writes for an entry an earlier update left. Reported, never applied: it may be old. Not \
+install-owned: the pipeline emits it BEFORE install.py runs."""
+
 [conditions.vct_hub_binary_unavailable]
 class = "action_required"
 owner = "install.py"

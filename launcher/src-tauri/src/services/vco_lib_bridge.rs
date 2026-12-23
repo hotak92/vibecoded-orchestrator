@@ -414,6 +414,81 @@ pub fn create_verified_bundle(
         .ok_or_else(|| "git_bundle_backup reported success without a path".to_string())
 }
 
+/// Bound on one `vco_lib.update_autostash` verb: a few git steps (each bounded
+/// at 600 s on the Python side) and under 8 s of retry waits.
+const UPDATE_AUTOSTASH_TIMEOUT: Duration = Duration::from_secs(1260);
+
+/// v0.2.113: what a git operation's `--autostash` kept is put back, or
+/// reported (`python -m vco_lib.update_autostash settle`, the one home).
+/// `before_tip`: the stash tip before the operation (`none` = empty stash);
+/// `created`: the autostash commit git named. Blocking (bounded), like the
+/// two verbs below: an async caller runs them through `spawn_blocking`.
+pub fn update_autostash_settle(
+    repo: &Path,
+    before_tip: Option<&str>,
+    created: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.update_autostash")
+        .arg("settle")
+        .arg("--folder")
+        .arg(repo)
+        .arg("--json");
+    if let Some(tip) = before_tip {
+        cmd.arg("--before-tip").arg(tip);
+    }
+    if let Some(sha) = created {
+        cmd.arg("--created").arg(sha);
+    }
+    run_update_autostash(cmd, &python, repo)
+}
+
+/// Drop exactly the stash entry `sha` (`update_autostash drop`).
+pub fn update_autostash_drop(repo: &Path, sha: &str) -> Result<serde_json::Value, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.update_autostash")
+        .arg("drop")
+        .arg("--folder")
+        .arg(repo)
+        .arg("--sha")
+        .arg(sha)
+        .arg("--json");
+    run_update_autostash(cmd, &python, repo)
+}
+
+/// List what is kept and refresh the ledger (`update_autostash report`).
+pub fn update_autostash_report(repo: &Path) -> Result<serde_json::Value, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.update_autostash")
+        .arg("report")
+        .arg("--folder")
+        .arg(repo)
+        .arg("--json");
+    run_update_autostash(cmd, &python, repo)
+}
+
+fn run_update_autostash(
+    cmd: Command,
+    python: &Path,
+    repo: &Path,
+) -> Result<serde_json::Value, String> {
+    run_vco_lib_json_with_timeout(
+        cmd,
+        python,
+        Some(repo),
+        repo,
+        "",
+        UPDATE_AUTOSTASH_TIMEOUT,
+        |out, err| parse_ok_reply_named("restoring your local changes", out, err),
+    )
+}
+
 /// v0.2.97: the env objects of each folder's JSON env surfaces
 /// (`claude_settings_json`, `vscode_settings_json`), read by the ONE JSONC
 /// reader — `python -m vco_lib.env_projection_check read-env`. The launcher's
@@ -1445,9 +1520,9 @@ pub(crate) fn test_child_state_dir() -> std::path::PathBuf {
             None => configured.map(std::path::PathBuf::from).unwrap_or_else(|| {
                 panic!("{not_scratch}: and the floor check found nothing configured")
             }),
-            Some(why) => panic!(
-                "{not_scratch}; and it is not the test-isolation floor either: {why}"
-            ),
+            Some(why) => {
+                panic!("{not_scratch}; and it is not the test-isolation floor either: {why}")
+            }
         }
     })
 }
@@ -1951,7 +2026,8 @@ mod tests {
         // No `env_lock()` here: `test_child_state_dir` reaches `state_dir_floor_problem`,
         // which takes that lock itself and it is NOT reentrant. The suite runs single-threaded
         // (`RUST_TEST_THREADS = 1`), so no other test mutates the variable meanwhile.
-        let floor = std::env::var_os("VCT_STATE_DIR").expect("this test binary starts on the floor");
+        let floor =
+            std::env::var_os("VCT_STATE_DIR").expect("this test binary starts on the floor");
         if Path::new(&floor).starts_with(std::env::temp_dir()) {
             return; // an exported scratch value: the temp-dir branch decides
         }

@@ -51,10 +51,10 @@ use crate::commands::installer::{
     is_merge_or_rebase_conflict, log_conflict_payload_return, log_generic_pull_failure,
     maybe_emit_pre_merge_deferrals, pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha,
     record_install_spawn_failure, refuse_if_merge_or_rebase_in_progress,
-    run_pre_merge_user_editable, write_autostash_pop_conflict_deferral,
-    write_resume_sentinel_and_deferral, write_update_resume_sentinel, DivergedFiles,
+    run_pre_merge_user_editable, write_resume_sentinel_and_deferral, DivergedFiles,
     HeadAdvanceOutcome,
 };
+use crate::commands::update_autostash::{stopped_on_pop_conflict, Settled, Watch};
 use crate::commands::update_gate::UpdateInProgressGuard;
 use crate::services::binary_freshness::pre_pull_rename_running_binary;
 
@@ -380,6 +380,8 @@ pub(crate) struct PulledToUpstream {
     pub already_up_to_date: bool,
     pub dist_binary_stale: bool,
     pub pull_branch: String,
+    /// What the user must be told about local changes still in the stash.
+    pub local_changes_note: Option<String>,
     pub db_audit: Vec<(String, serde_json::Value)>,
 }
 
@@ -449,6 +451,7 @@ pub(crate) async fn pull_to_upstream(
         already_up_to_date: sequence.already_up_to_date,
         dist_binary_stale: sequence.dist_binary_stale,
         pull_branch,
+        local_changes_note: sequence.local_changes_note,
         db_audit: sequence.db_audit,
     })
 }
@@ -513,6 +516,7 @@ struct PullSequenceCtx<'a> {
 struct PullSequenceOutcome {
     already_up_to_date: bool,
     dist_binary_stale: bool,
+    local_changes_note: Option<String>,
     db_audit: Vec<(String, serde_json::Value)>,
 }
 
@@ -787,6 +791,7 @@ async fn reconcile_and_pull(
     // pin would have REGRESSED it, so the pin comes along — and the surface
     // that lacked it gains what the other one already had. `run_git_raw_env`
     // exists for precisely this kind of override.
+    let autostash_watch = Watch::start(&install_path).await;
     let pull = match crate::commands::git_cmd::run_git_raw_env(
         &install_path,
         &pull_args,
@@ -815,6 +820,11 @@ async fn reconcile_and_pull(
             return Err(UpdatePipelineError::Raw(format!("git pull failed: {}", e)));
         }
     };
+    // v0.2.113: before anything else looks at the tree, and on a failed pull
+    // too, the user's changes git had to keep in the stash go back.
+    let settled = autostash_watch
+        .settle(&install_path, surface, &combined_output(&pull))
+        .await;
 
     if !pull.status.success() {
         let stderr = String::from_utf8_lossy(&pull.stderr);
@@ -1055,22 +1065,11 @@ async fn reconcile_and_pull(
         let autostash_pop_failed = pull_combined.contains("autostash resulted in conflicts")
             || pull_combined.contains("Applying autostash");
         let unmerged = collect_conflicted_files(&install_path).await;
-        // v0.2.88 (NIT-12): the autostash marker can appear in git's output even
-        // when the pop LEFT NO unmerged index entries (e.g. "Applying autostash"
-        // on a clean apply). Routing to a conflict/pop modal on that shape shows
-        // "0 file(s)" with live buttons whose only effect would be a blind stash
-        // drop (the shape MAJOR-1 now also refuses). The index is the authority:
-        // NO unmerged entries ⇒ nothing to resolve ⇒ do NOT emit any conflict/pop
-        // modal; log and fall through to the normal path. The block is entered
-        // ONLY when the index actually carries unmerged entries.
-        if autostash_pop_failed && unmerged.is_empty() {
-            tracing::warn!(
-                "[vct] {}: autostash marker present but the index has \
-                 NO unmerged entries — the pop left the tree clean; not emitting a \
-                 (would-be-empty) conflict modal, continuing the update.",
-                surface
-            );
-        }
+        // v0.2.88 (NIT-12): a pop/conflict modal needs unmerged entries; git
+        // prints the marker without any, and a "0 file(s)" modal has nothing
+        // to resolve. v0.2.113: that shape is NOT a clean pop — nothing was
+        // applied — and was settled above, from the stash; when the changes
+        // could not go back, `local_changes_note` says so.
         if !unmerged.is_empty() {
             // v0.2.88 (DEFECT 2 / FIELD DEFECT): distinguish "the merge/rebase
             // itself conflicted" from "the merge SUCCEEDED but the --autostash
@@ -1085,7 +1084,12 @@ async fn reconcile_and_pull(
             let merge_succeeded = pull_combined.contains("Merge made by")
                 || pull_combined.contains("Fast-forward")
                 || pull_combined.contains("Successfully rebased");
-            let pop_conflict_after_success = autostash_pop_failed && merge_succeeded;
+            let kept_entry = match &settled {
+                Settled::Conflict { sha, .. } => Some(sha.as_str()),
+                _ => None,
+            };
+            let pop_conflict_after_success =
+                kept_entry.is_some() || (autostash_pop_failed && merge_succeeded);
 
             tracing::warn!(
                 "[vct] {}: pull exited 0 but the working tree has \
@@ -1133,30 +1137,30 @@ async fn reconcile_and_pull(
                 // pop-conflict deferral (distinct condition id) + return the
                 // distinct event — NOT the generic conflict event that would
                 // mislabel a completed merge as a failure.
-                write_autostash_pop_conflict_deferral(&install_path, &pull_branch, &unmerged);
-                // Also write a resume sentinel so the resolution command
+                // It also writes a resume sentinel so the resolution command
                 // (resolve_autostash_pop_and_retry) can delegate to the standard
                 // resume tail (install.py + binary refresh) after the user picks
                 // keep-updated / keep-local. `sha_at_conflict = old_sha` (the
                 // pre-merge HEAD) is guaranteed DIFFERENT from the now-advanced
                 // HEAD, so resume's HEAD-advance guard passes. Labeled
                 // "autostash-pop" to keep the operation semantics honest.
-                let sentinel_written = match old_sha.as_deref() {
-                    Some(old) => write_update_resume_sentinel(
-                        &install_path,
-                        "autostash-pop",
-                        &pull_branch,
-                        old,
-                    ),
-                    None => false,
-                };
-                log_conflict_payload_return(surface, "autostash-pop", &unmerged, sentinel_written);
-                return Err(UpdatePipelineError::AutostashPopConflict {
-                    branch: pull_branch.clone(),
-                    conflicted: unmerged,
-                    detail: pull_combined.trim().to_string(),
-                    record_binary_clobber_averted: record_clobber,
-                });
+                let mut error = stopped_on_pop_conflict(
+                    &install_path,
+                    surface,
+                    &pull_branch,
+                    old_sha.as_deref(),
+                    kept_entry,
+                    unmerged,
+                    &pull_combined,
+                );
+                if let UpdatePipelineError::AutostashPopConflict {
+                    record_binary_clobber_averted,
+                    ..
+                } = &mut error
+                {
+                    *record_binary_clobber_averted = record_clobber;
+                }
+                return Err(error);
             }
 
             let conflict_op = if auto_merge_committed_divergence {
@@ -1177,6 +1181,7 @@ async fn reconcile_and_pull(
         }
     }
 
+    let local_changes_note = settled.note();
     let pull_output = String::from_utf8_lossy(&pull.stdout);
     if pull_output.contains("Already up to date") {
         progress("done", "Already up to date!", 100.0);
@@ -1227,6 +1232,7 @@ async fn reconcile_and_pull(
         return Ok(PullSequenceOutcome {
             already_up_to_date: true,
             dist_binary_stale: heal.is_stale(),
+            local_changes_note,
             db_audit,
         });
     }
@@ -1301,6 +1307,7 @@ async fn reconcile_and_pull(
     Ok(PullSequenceOutcome {
         already_up_to_date: false,
         dist_binary_stale: false,
+        local_changes_note,
         db_audit,
     })
 }
@@ -1323,6 +1330,8 @@ pub(crate) struct RecoveryGitOp {
     /// Nothing was merged/replayed — install.py is not run.
     pub already_up_to_date: bool,
     pub branch: String,
+    /// See [`PulledToUpstream::local_changes_note`].
+    pub local_changes_note: Option<String>,
 }
 
 fn progress(window: Option<&Window>, message: &str, pct: f32) {
@@ -1353,26 +1362,37 @@ async fn stopped_on_conflict(
     }
 }
 
-/// `git pull --autostash` can EXIT 0 with the stash pop conflicted (`UU`
-/// entries + a dangling stash). The index is the authority: unmerged entries
-/// route to the conflict modal; an autostash marker with none is a clean pop.
-async fn unmerged_after_success(
+/// After a merge/rebase that EXITED 0: is the tree usable? `Ok` carries what
+/// the user must be told about local changes still in the stash. Only a real
+/// conflict leaves unmerged entries: of the user's changes with what landed
+/// (the pop modal), or, defensively, of the operation itself.
+async fn after_success(
     install_path: &Path,
     surface: &'static str,
+    operation: &'static str,
+    branch: &str,
+    head_before: Option<&str>,
+    settled: Settled,
     output: &str,
-) -> Vec<String> {
-    let marker = output.contains("autostash resulted in conflicts")
-        || output.contains("Applying autostash")
-        || output.contains("could not apply autostash");
+) -> Result<Option<String>, UpdatePipelineError> {
+    if let Settled::Conflict { sha, files } = settled {
+        return Err(stopped_on_pop_conflict(
+            install_path,
+            surface,
+            branch,
+            head_before,
+            Some(&sha),
+            files,
+            output,
+        ));
+    }
     let unmerged = collect_conflicted_files(install_path).await;
-    if marker && unmerged.is_empty() {
-        tracing::warn!(
-            "[vct] {}: autostash marker present but the index has NO unmerged entries — \
-             the pop left the tree clean; continuing.",
-            surface
+    if !unmerged.is_empty() {
+        return Err(
+            stopped_on_conflict(install_path, surface, operation, branch, unmerged, output).await,
         );
     }
-    unmerged
+    Ok(settled.note())
 }
 
 fn combined_output(out: &std::process::Output) -> String {
@@ -1432,7 +1452,11 @@ pub(crate) async fn merge_upstream(
     // reconcile mode. --no-edit: no tty for the merge message. --autostash:
     // the divergence modal is reached on dirty trees (v0.2.71).
     progress(window, "Merging upstream into local...", 10.0);
-    let pull = crate::commands::git_cmd::run_git_raw(
+    // LC_ALL=C: the classifiers below, and the autostash's id, are read from
+    // git's English output (the pull sequence pins it for the same reason).
+    let head_before = read_head_sha(install_path).await;
+    let autostash_watch = Watch::start(install_path).await;
+    let pull = crate::commands::git_cmd::run_git_raw_env(
         install_path,
         &[
             "pull",
@@ -1442,10 +1466,14 @@ pub(crate) async fn merge_upstream(
             crate::commands::self_update::VCO_UPSTREAM_REMOTE,
             branch.as_str(),
         ],
+        &[("LC_ALL", "C")],
     )
     .await
     .map_err(|e| UpdatePipelineError::Raw(format!("git pull (merge) failed: {}", e)))?;
     let combined = combined_output(&pull);
+    let settled = autostash_watch
+        .settle(install_path, surface, &combined)
+        .await;
 
     if !pull.status.success() {
         // The first click's merge is still in progress (v0.2.93 incident).
@@ -1480,22 +1508,21 @@ pub(crate) async fn merge_upstream(
         )));
     }
 
-    let unmerged = unmerged_after_success(install_path, surface, &combined).await;
-    if !unmerged.is_empty() {
-        return Err(stopped_on_conflict(
-            install_path,
-            surface,
-            "merge",
-            &branch,
-            unmerged,
-            &combined,
-        )
-        .await);
-    }
+    let local_changes_note = after_success(
+        install_path,
+        surface,
+        "merge",
+        &branch,
+        head_before.as_deref(),
+        settled,
+        &combined,
+    )
+    .await?;
     if String::from_utf8_lossy(&pull.stdout).contains("Already up to date") {
         return Ok(RecoveryGitOp {
             already_up_to_date: true,
             branch,
+            local_changes_note,
         });
     }
     // After the merge landed, not before: the audit deferral injects a block
@@ -1507,6 +1534,7 @@ pub(crate) async fn merge_upstream(
     Ok(RecoveryGitOp {
         already_up_to_date: false,
         branch,
+        local_changes_note,
     })
 }
 
@@ -1543,13 +1571,19 @@ pub(crate) async fn rebase_onto_upstream(
         crate::commands::self_update::VCO_UPSTREAM_REMOTE,
         branch
     );
-    let rebase = crate::commands::git_cmd::run_git_raw(
+    let head_before = read_head_sha(install_path).await;
+    let autostash_watch = Watch::start(install_path).await;
+    let rebase = crate::commands::git_cmd::run_git_raw_env(
         install_path,
         &["rebase", "--autostash", upstream_ref.as_str()],
+        &[("LC_ALL", "C")],
     )
     .await
     .map_err(|e| UpdatePipelineError::Raw(format!("git rebase failed: {}", e)))?;
     let combined = combined_output(&rebase);
+    let settled = autostash_watch
+        .settle(install_path, surface, &combined)
+        .await;
 
     if !rebase.status.success() {
         if is_merge_or_rebase_conflict(&combined) {
@@ -1571,22 +1605,21 @@ pub(crate) async fn rebase_onto_upstream(
             stderr.trim()
         )));
     }
-    let unmerged = unmerged_after_success(install_path, surface, &combined).await;
-    if !unmerged.is_empty() {
-        return Err(stopped_on_conflict(
-            install_path,
-            surface,
-            "rebase",
-            &branch,
-            unmerged,
-            &combined,
-        )
-        .await);
-    }
+    let local_changes_note = after_success(
+        install_path,
+        surface,
+        "rebase",
+        &branch,
+        head_before.as_deref(),
+        settled,
+        &combined,
+    )
+    .await?;
     let up_to_date = combined.contains("is up to date");
     Ok(RecoveryGitOp {
         already_up_to_date: up_to_date,
         branch,
+        local_changes_note,
     })
 }
 
@@ -1684,8 +1717,8 @@ pub(crate) async fn classify_resume(install_path: &Path) -> ResumeVerdict {
         let more = if markers.len() > 8 { ", …" } else { "" };
         let how = if sentinel.operation == "autostash-pop" {
             "For EACH file pick one side — `git checkout --ours -- <file>` (keep the update) or \
-             `git checkout --theirs -- <file>` (keep your edit) — then `git add -- <file>` and \
-             `git stash drop 'stash@{0}'` (see .claude/context/UPDATE_DEFERRED.md). Do NOT \
+             `git checkout --theirs -- <file>` (keep your edit) — then `git add -- <file>`, and \
+             drop the one stash entry .claude/context/UPDATE_DEFERRED.md names. Do NOT \
              `git commit --amend` — the merge already committed."
         } else {
             "Remove the `<<<<<<<` / `=======` / `>>>>>>>` markers, `git add` + commit the fix."

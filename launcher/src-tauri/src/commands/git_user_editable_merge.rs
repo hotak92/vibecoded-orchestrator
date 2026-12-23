@@ -7287,7 +7287,7 @@ pub(crate) mod tests {
             "let autostash_pop_failed",
             "collect_conflicted_files(&install_path)",
             "autostash_pop_failed && merge_succeeded",
-            "write_autostash_pop_conflict_deferral(&install_path",
+            "= stopped_on_pop_conflict(",
         ] {
             assert!(
                 pipeline_src.contains(needle),
