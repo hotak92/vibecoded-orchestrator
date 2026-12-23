@@ -91,6 +91,13 @@ def subprocess_text_kwargs() -> dict[str, Any]:
     return {"text": True, "encoding": "utf-8", "errors": "replace"}
 
 
+#: Interpreter flags for a Python child whose captured output carries DATA (a
+#: path, a name). The parent decodes UTF-8 (above), but without these a child
+#: on Windows writes the ANSI code page into a pipe. A flag, not
+#: ``PYTHONUTF8``: it also holds under ``-I``, which ignores the environment.
+UTF8_PYTHON_FLAGS: tuple[str, ...] = ("-X", "utf8")
+
+
 def console_print(*args: Any, file: Any = None, **kwargs: Any) -> bool:
     """``print`` that can never abort the caller (v0.2.106 field report).
 
@@ -177,4 +184,4 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
 
 
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
-           "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]
+           "UTF8_PYTHON_FLAGS", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

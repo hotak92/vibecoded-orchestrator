@@ -10408,10 +10408,9 @@ def _pip_subprocess_env() -> dict[str, str]:
         with install of pre-release?"). Defends against pip hangs in
         CI when stdin is /dev/null but pip thinks it has a terminal.
 
-    pip retry/timeout/prefer-binary flags are passed at the argv level
-    by callers that need them (e.g. _install_requirements) rather than
-    set via env, because pip's env-var equivalents
-    (PIP_DEFAULT_TIMEOUT etc) are per-version inconsistent.
+    pip retry/timeout/prefer-binary flags are passed at the argv level by the
+    callers that need them (e.g. _install_requirements), because pip's env-var
+    equivalents (PIP_DEFAULT_TIMEOUT etc) are per-version inconsistent.
 
     Audit finding 2026-06-03 (venv-runtime-adversarial S6) +
     docs/INSTALL_ARCHITECTURE_v2.md per-track table M-P1-3.
@@ -10420,6 +10419,7 @@ def _pip_subprocess_env() -> dict[str, str]:
     env["PYTHONPATH"] = ""
     env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
     env["PIP_NO_INPUT"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"  # what we decode; Windows would write ANSI
     return env
 
 
@@ -18594,7 +18594,7 @@ def _deploy_and_start_vct_hub(
     # (8c') remains the real success signal; the error-log path already
     # guards with `(proc.stdout or "")`, so None is safe there.
     from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
-    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, "text": True}
+    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, **_ct.subprocess_text_kwargs()}
     if os.name == "nt":
         run_kwargs.update(
             stdin=subprocess.DEVNULL,

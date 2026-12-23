@@ -203,7 +203,7 @@ def _read_macos_platform_uuid() -> Optional[str]:
         proc = subprocess.run(
             ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=5,
             check=False,
         )

@@ -213,8 +213,8 @@ def test_step_4_verified_skip_runs_real_verifiers(tmp_path):
     calls = []
     skipped, out, _ = _skip(s, "4/10", _deps(root, calls))
     assert skipped and "pip check OK" in out
-    assert ["/v/python", "-I", "-m", "pip", "check"] in calls
-    assert ["/v/python", "-I", "-c", ir._EDITABLE_PROBE] in calls  # the editable-import probe ran
+    assert ["/v/python", "-I", "-X", "utf8", "-m", "pip", "check"] in calls
+    assert ["/v/python", "-I", "-X", "utf8", "-c", ir._EDITABLE_PROBE] in calls  # the editable-import probe ran
 
 
 def test_step_4_probes_run_isolated_from_a_cwd_outside_the_checkout(tmp_path):

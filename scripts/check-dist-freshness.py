@@ -95,7 +95,7 @@ def compute_live_hash(repo_root: Path) -> str | None:
             ["git", "ls-tree", "HEAD", *LAUNCHER_SUBTREE_PATHS],
             cwd=repo_root,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=30,
         )
         if ls_tree.returncode != 0:
@@ -105,7 +105,7 @@ def compute_live_hash(repo_root: Path) -> str | None:
             cwd=repo_root,
             input=ls_tree.stdout,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=30,
         )
         if hashed.returncode != 0:

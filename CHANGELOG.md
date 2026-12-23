@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the Bash tool was run by PowerShell, so `CI=1 npm test` failed and quotes and variables could change meaning. It
   now runs in the Git Bash that Claude Code itself uses; when none is found the command runs unchanged, without
   compression.
+- **Text from other programs is read as UTF-8 everywhere on Windows.** The knowledge-graph summaries sent to and read
+  from the `claude` command, git output and a few hardware checks still used the Windows code page, so accents and
+  arrows were garbled or the output was lost. The update's own checks now also read an install path with an accent in it
+  correctly.
 
 ### Removed
 

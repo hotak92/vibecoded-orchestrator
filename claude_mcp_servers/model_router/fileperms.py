@@ -178,6 +178,12 @@ def _current_user_sid_ctypes() -> str:
         close_handle(token)
 
 
+# `whoami` and `icacls` write a pipe in the OEM code page (cp850 for a German or
+# Italian Windows). Read as anything else, a localized account name resolves to
+# no SID, and some of its bytes end the reader thread. Windows-only codec, used
+# only in the Windows branches below.
+
+
 def _current_user_sid_whoami() -> str:
     """Last-resort token SID lookup when the ctypes Win32 path is unusable."""
     whoami = _windows_system32_executable("whoami")
@@ -185,7 +191,7 @@ def _current_user_sid_whoami() -> str:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [whoami, "/user", "/fo", "csv", "/nh"],
             capture_output=True,
-            text=True,
+            text=True, encoding="oem", errors="replace",
             timeout=_ICACLS_TIMEOUT_S,
             stdin=subprocess.DEVNULL,
         )
@@ -304,7 +310,7 @@ def _restrict_windows(path: Path) -> None:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [icacls, str(path), "/inheritance:r", "/grant:r", grant],
             capture_output=True,
-            text=True,
+            text=True, encoding="oem", errors="replace",
             timeout=_ICACLS_TIMEOUT_S,
             stdin=subprocess.DEVNULL,
         )
@@ -357,7 +363,7 @@ def owner_only_state(path: Path) -> OwnerOnlyState:
         completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [icacls, str(path)],
             capture_output=True,
-            text=True,
+            text=True, encoding="oem", errors="replace",
             timeout=_ICACLS_TIMEOUT_S,
             stdin=subprocess.DEVNULL,
         )
