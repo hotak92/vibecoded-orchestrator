@@ -706,7 +706,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     if not isinstance(data, dict):
         if args.cmd == "deliver":
             return 0
-        sys.stderr.write(f"agent_alerts {args.cmd}: stdin is not a JSON object - nothing filed\n")
+        sys.stderr.write(f"agent_alerts {args.cmd}: stdin is not a JSON object - NOT filed\n")
         return 2
     if args.cmd == "deliver":
         deliver_for_payload(args.project_root, data, emit=_emit_stdout)
