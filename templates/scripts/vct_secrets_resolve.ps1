@@ -3,6 +3,8 @@
 # on both sides).
 # vct_secrets_resolve.ps1 — agent-facing secret resolver. PowerShell
 # counterpart of `vct_secrets_resolve.sh`.
+# v0.2.113: the .sh sibling looks for a real python3 and jq under Git Bash
+# (vct_windows_tools.sh); this file parses JSON with PowerShell and needs neither.
 #
 # ONE RESOLUTION CHAIN (v0.2.73 unification — MUST MATCH the other two
 # implementations: `templates/scripts/vct_secrets_resolve.sh` and

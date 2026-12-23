@@ -1,5 +1,7 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
+# v0.2.113: the .sh sibling looks for a real python3 and jq under Git Bash
+# (vct_windows_tools.sh); this file parses JSON with PowerShell and needs neither.
 #
 # vct_access_check.ps1 — KG access matrix gate client (v0.2.49 Phase 8).
 #

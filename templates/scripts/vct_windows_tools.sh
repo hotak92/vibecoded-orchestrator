@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
 # shellcheck shell=bash
+# OS-EXEMPT-PARITY: Git Bash on Windows only; the .ps1 scripts parse JSON themselves.
 # vct_windows_tools.sh - `python3` and `jq` for the resolver scripts under Git
 # Bash. Sourced by them on Windows only, never executed (no shebang).
 #
