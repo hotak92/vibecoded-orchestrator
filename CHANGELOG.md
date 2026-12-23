@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile is now counted on its own, and is adequate from 300 paired and 50 citing searches (the serving gate's own
   minimums); the largest share is printed as information. The check no longer reads the live `launcher.db` unless
   `--allow-live-db` is given.
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
