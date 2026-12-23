@@ -94,6 +94,9 @@ PS1_ONLY_LIB = frozenset({
     # it is given, so there is nothing to mirror. Must also be listed in the
     # ratchet test's PS1_ONLY_LIB.
     "utf8-nobom.ps1",
+    # v0.2.113: finds the bash that runs Claude Code's Bash tool on Windows; a
+    # .sh hook already runs in it.
+    "tool-bash.ps1",
     # v0.2.106: the ONE runner for embedded Python program bodies. Windows
     # PowerShell 5.1 mangles `python -c <body>` arguments containing double
     # quotes; bash heredocs have no command-line quoting to lose, so there

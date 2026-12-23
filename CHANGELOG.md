@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The file list saved before a compaction no longer reads the whole project.** On Windows it went through `.git`,
   `.venv` and `node_modules` before every compaction, and on Linux and macOS through every agent worktree and log. Both
   now use one list that never opens those folders, nor build output and VCO's own state.
+- **On Windows, compressed Bash output comes from bash again.** With `lean-ctx` installed, an install or test command
+  from the Bash tool was run by PowerShell, so `CI=1 npm test` failed and quotes and variables could change meaning. It
+  now runs in the Git Bash that Claude Code itself uses; when none is found the command runs unchanged, without
+  compression.
 
 ### Removed
 
