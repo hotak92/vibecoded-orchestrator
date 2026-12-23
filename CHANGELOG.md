@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Switching the code-graph embedding model has the same protection.** While VCO's database cannot be read, searches
+  move to the new vectors only when every code collection holds them to its end.
 - **A long fine-tune of the search reranker is no longer killed after a restart of the hub.** The hub waited 30 minutes
   and then re-created the container, training or not; the launcher's own 5-minute watch dropped the protection even
   earlier. The hub now asks the container whether the job is over.
