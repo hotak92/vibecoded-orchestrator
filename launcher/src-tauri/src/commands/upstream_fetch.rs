@@ -1827,8 +1827,8 @@ mod tests {
             stale.message
         );
         assert!(
-            stale.message.contains(&lock.display().to_string()),
-            "{}",
+            stale.message.contains(&git_printed_path(&lock)),
+            "names the file as git printed it: {}",
             stale.message
         );
         assert!(stale.message.contains("stale lock"), "{}", stale.message);

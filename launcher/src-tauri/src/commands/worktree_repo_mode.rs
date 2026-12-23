@@ -1987,7 +1987,8 @@ mod tests {
             ("local_init", ".gitignore\nknowledge/a.md\n"),
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            // As a folder is registered: no `\\?\` prefix on Windows.
+            let root = dunce::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir(root.join("knowledge")).unwrap();
             std::fs::write(root.join("knowledge").join("a.md"), "# A\n").unwrap();
             std::fs::write(root.join("main.py"), "x = 1\n").unwrap();
