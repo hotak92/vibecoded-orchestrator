@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(
     reason="needs bash + git",
 )
 
-TARGETS = {"linux-x64": "", "windows-x64": ".exe", "macos-arm64": ""}
+TARGETS = {"linux-x64": "", "windows-x64": ".exe", "macos-arm64": "", "macos-x64": ""}
 BINARIES = ("vct-launcher", "vct-hub", "vct-updater")
 
 # What an install from the extracted tree needs (install.py imports vco_lib;

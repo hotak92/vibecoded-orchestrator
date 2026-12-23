@@ -1176,9 +1176,8 @@ def _bootstrap_launcher_dist_subdir() -> Optional[str]:
 
     SSOT for M-P0-2: macOS is `macos-arm64` (NOT `experimental_macOS`).
 
-    v0.2.54 Track C (Intel-Mac fix): arch-aware on macOS. Releases ship
-    arm64 only, but a LOCAL cargo build on an Intel Mac lands in
-    `macos-x64/` — hardcoding arm64 made every dist-path consumer look
+    v0.2.54 Track C (Intel-Mac fix): arch-aware on macOS. An Intel Mac's
+    binaries live in `macos-x64/` — hardcoding arm64 made every dist-path consumer look
     in the wrong slot on x86_64 hosts.
     """
     canonical_os, _ = _bootstrap_detect_os()
@@ -16496,11 +16495,10 @@ def _launcher_binary_relative_path() -> tuple[str, str]:
     same wrong dir). Audit Bug #1 (cross-OS audit, 2026-05-17).
 
     v0.2.54 Track C (Intel-Mac fix): the macOS branch is arch-aware.
-    Intel Macs (x86_64) are intentionally not shipped (release.yml
-    builds arm64 only) so the tier-2 GitHub download will 404 on
-    `macos-x64` and fall through to the tier-3 cargo rebuild — whose
-    LOCAL build artifact lands in `macos-x64/`, which the previous
-    arm64 hardcode could then never find.
+    The Intel slot `macos-x64/` is never committed: its binaries come from
+    the best-effort `-macos-x64.zip` of the release (tier 2, v0.2.113) or,
+    when a release has none, from the tier-3 cargo rebuild — whose LOCAL
+    build artifact lands in `macos-x64/` too.
     """
     system = platform.system().lower()
     if system.startswith("win"):
@@ -16592,21 +16590,12 @@ def _download_release_binary(
     # Pattern: vibecoded-orchestrator-<version>-<os>-<arch>.zip
     # Confirmed from v0.2.11 release assets (gh release view v0.2.11):
     #   linux-x64.zip, macos-arm64.zip, windows-x64.zip
-    # Intel Macs (x86_64) are intentionally NOT shipped (see
-    # .github/workflows/release.yml line 31). macos-x64 download will
-    # 404 — those users fall through to tier 3 (cargo rebuild).
-    # Release artifact name token. Since v0.2.14 the dist subdir
-    # matches the release-artifact token directly (post-Bug-1 fix —
-    # `experimental_macOS → macos-arm64` rename); this mapping is now
-    # a pass-through and could be removed entirely, kept as a hook for
-    # future os-arch additions that might need a name-shift.
-    os_arch_token = {
-        "linux-x64": "linux-x64",
-        "windows-x64": "windows-x64",
-        "macos-arm64": "macos-arm64",
-    }.get(subdir, subdir)
-    artifact = f"vibecoded-orchestrator-{version}-{os_arch_token}.zip"
-    inner_root = f"vibecoded-orchestrator-{version}-{os_arch_token}"
+    # macos-x64.zip (Intel) is best effort since v0.2.113: a release whose
+    # Intel build failed has none, the download 404s and tier 3 (cargo
+    # rebuild) takes over.
+    # The dist subdir IS the artifact's os-arch token (v0.2.14).
+    artifact = f"vibecoded-orchestrator-{version}-{subdir}.zip"
+    inner_root = f"vibecoded-orchestrator-{version}-{subdir}"
 
     is_win = platform.system().lower().startswith("win")
     # The zip is the whole tagged tree with the binaries at
@@ -17476,6 +17465,14 @@ def _refresh_dist_binary_after_rebuild(
             "--no-binary-swap set; skipping post-rebuild dist refresh",
         )
         return None
+
+    # v0.2.113: git never delivers launcher/dist/macos-x64/, so an Intel Mac
+    # takes a missing or outdated slot from the release zip here, before the
+    # tiers below settle for the old binary (vco_lib.intel_mac_launcher).
+    from vco_lib import intel_mac_launcher as _intel_mac_launcher
+    _intel_mac_launcher.install_step(
+        install_root, _read_launcher_version(install_root), _launcher_binary_relative_path()[0],
+        query_version=_query_launcher_version, log_event=_log_install_event)
 
     # v0.2.17 (plan 0.0): the git-pull case detection path.
     #

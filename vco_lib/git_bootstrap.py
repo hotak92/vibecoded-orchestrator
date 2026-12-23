@@ -85,8 +85,9 @@ ENV_RELEASE_TAG = "VCO_INSTALL_RELEASE_TAG"
 #: Kill switch: set to a truthy value to skip the whole step.
 ENV_SKIP = "VCO_SKIP_GIT_BOOTSTRAP"
 
-#: The three targets the release ships, in stage-release-archive.sh order.
-CANONICAL_TARGETS = ("linux-x64", "windows-x64", "macos-arm64")
+#: The targets the release ships, in stage-release-archive.sh order (macos-x64
+#: is best effort, v0.2.113: never committed to git, so only a zip has it).
+CANONICAL_TARGETS = ("linux-x64", "windows-x64", "macos-arm64", "macos-x64")
 
 #: Roots the archive always drops from the tracked tree (see the staging
 #: script's EXCLUDES). Kept out of the checkout set so an update never
