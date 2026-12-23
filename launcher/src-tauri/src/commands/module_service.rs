@@ -6102,11 +6102,10 @@ mod tests {
             Ok(())
         }
 
-        async fn start_global(
-            &self,
-            manifest: &ModuleManifest,
-            _db: &Db,
-        ) -> Result<String, String> {
+        async fn start_global(&self, manifest: &ModuleManifest, db: &Db) -> Result<String, String> {
+            // The real start restarts a loopback-bound hub, which derives its
+            // bind from this state: the row must be live BEFORE the start.
+            assert!(db.has_live_global_module_install().unwrap());
             self.started.lock().unwrap().push(manifest.id.clone());
             Ok(format!("{}-recorded", manifest.id))
         }

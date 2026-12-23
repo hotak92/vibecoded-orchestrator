@@ -204,8 +204,8 @@ def test_leg_completion_controls_empty_cache_and_warmer(tmp_path: Path, monkeypa
 
 def test_code_cache_is_per_symbol_and_has_no_prompt_id(tmp_path: Path, monkeypatch) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(router, "_resolve_cg_script", lambda _root: ROUTER)
-    monkeypatch.setattr(router, "_cg_argv", lambda symbol, source, policy, profile: [symbol])
+    monkeypatch.setattr(router, "_resolve_cg_script", lambda: ROUTER)
+    monkeypatch.setattr(router, "_cg_argv", lambda symbol, source, policy, together: [symbol])
 
     def fake_run_legs(legs, leg_timeout_s=None):
         calls.extend(legs)

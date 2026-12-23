@@ -43,9 +43,9 @@ def _run_cg_leg(tmp_path: Path, monkeypatch, producer_body: str):
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
     producer = tmp_path / "cg_producer.py"
     producer.write_text(producer_body)
-    monkeypatch.setattr(router, "_resolve_cg_script", lambda _root: producer)
+    monkeypatch.setattr(router, "_resolve_cg_script", lambda: producer)
     monkeypatch.setattr(router, "_cg_argv",
-                        lambda symbol, source, policy, profile: [symbol])
+                        lambda symbol, source, policy, together: [symbol])
     warmed: list = []
     monkeypatch.setattr(router, "_spawn_leg_warmer",
                         lambda _root, spec: warmed.extend(spec))

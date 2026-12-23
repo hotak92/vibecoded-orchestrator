@@ -358,8 +358,8 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
     result list was capped."""
 
     def _patched_client(self, collection_objects: dict[str, list[_FakeObj]]):
-        client = _FakeClient(collection_objects)
-        return client
+        return _FakeClient({
+            f"TestProj_{base}": objs for base, objs in collection_objects.items()})
 
     def _make_fn_objects(self, count: int, *, full_name_prefix: str = "caller") -> list[_FakeObj]:
         objs = []
@@ -386,7 +386,7 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
         client = self._patched_client(contents)
 
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             raw = srv.query_code_structure("callers", "target_func", project="")
 
         payload = json.loads(raw)
@@ -405,7 +405,7 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
         client = self._patched_client(contents)
 
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             raw = srv.query_code_structure("callers", "target_func", project="")
 
         payload = json.loads(raw)
@@ -436,7 +436,7 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
         client = self._patched_client(contents)
 
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             raw = srv.query_code_structure("imports", "target_module", project="")
 
         payload = json.loads(raw)
@@ -462,7 +462,7 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
         client = self._patched_client(contents)
 
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             raw = srv.query_code_structure("composed_by", "TargetClass", project="")
 
         payload = json.loads(raw)
@@ -478,7 +478,7 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
         client = self._patched_client(contents)
 
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             raw = srv.query_code_structure("type_users", "TargetType", project="")
 
         payload = json.loads(raw)
@@ -501,7 +501,7 @@ class QueryCodeStructureTruncationTests(unittest.TestCase):
         client = self._patched_client(contents)
 
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             raw = srv.query_code_structure("methods", "pkg.MyClass", project="")
 
         payload = json.loads(raw)

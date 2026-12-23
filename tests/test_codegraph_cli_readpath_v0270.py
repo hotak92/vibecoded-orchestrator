@@ -69,33 +69,24 @@ def _load_cli_module():
 # --------------------------------------------------------------------------
 # C1a — prefix precedence (static source assertion + behavioral)
 # --------------------------------------------------------------------------
-def test_c1a_main_uses_collection_prefix_not_slug() -> None:
-    """The default-project resolution MUST prefer code_graph_collection_prefix
-    over the slug alias code_graph_project."""
-    src = CLI_SRC.read_text(encoding="utf-8")
-    # The canonical binding-row prefix must be the FIRST term of the fallback.
-    assert "_cfg.code_graph_collection_prefix" in src, (
-        "query_code_graph.py main() must resolve from code_graph_collection_prefix"
-    )
-    # And the slug must NOT be the standalone resolver (it may remain a
-    # secondary fallback, but never the sole/first source).
-    assert "effective_project = _cfg.code_graph_project or None" not in src, (
-        "main() still resolves effective_project SOLELY from the slug "
-        "(code_graph_project) — the C1a regression."
-    )
+@pytest.mark.parametrize("prefix, slug, expected", [
+    ("RealPrefix", "the-slug", "RealPrefix"),
+    ("", "the-slug", "the-slug"),
+])
+def test_c1a_default_project_is_the_binding_prefix_then_the_slug(
+        monkeypatch, tmp_path, prefix, slug, expected) -> None:
+    """The slug names no class set while a binding prefix exists; it stays a
+    fallback for resolver shapes that carry only the slug."""
+    import types
 
+    import vco_lib.project_config as pc
 
-def test_c1a_prefix_precedence_order() -> None:
-    """Prefix wins; slug is the secondary fallback; both absent -> None."""
-    src = CLI_SRC.read_text(encoding="utf-8")
-    # The precedence chain text must list prefix BEFORE project.
-    idx_prefix = src.find("_cfg.code_graph_collection_prefix")
-    idx_project = src.find("_cfg.code_graph_project")
-    assert idx_prefix != -1 and idx_project != -1
-    assert idx_prefix < idx_project, (
-        "code_graph_collection_prefix must precede code_graph_project in the "
-        "fallback chain"
-    )
+    cli = _load_cli_module()
+    monkeypatch.setattr(cli, "_calling_project_root", lambda: tmp_path)
+    monkeypatch.setattr(pc, "resolve", lambda _root: types.SimpleNamespace(
+        code_graph_collection_prefix=prefix, code_graph_project=slug,
+        project_display_name="", codegraph_access_list=()))
+    assert cli._readable_scope(None) == (expected, [])
 
 
 # --------------------------------------------------------------------------

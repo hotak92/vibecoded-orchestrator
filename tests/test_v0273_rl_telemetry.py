@@ -1012,8 +1012,7 @@ def test_structure_tool_calls_the_emit_home():
     import inspect
 
     srv = importlib.import_module("weaviate_mcp.server")
-    tool_fn = getattr(srv.query_code_structure, "fn", None) or srv.query_code_structure
-    src = inspect.getsource(tool_fn)
+    src = inspect.getsource(srv._query_code_structure_in)
     assert src.count("_emit_code_structure_telemetry(") == 2
     # Structural lookups stay OUT of the citable-tool set (no candidates).
     from claude_mcp_servers.rl_client.answer_window import KG_SEARCH_TOOLS

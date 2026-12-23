@@ -449,6 +449,7 @@ from vco_lib.containers import runtime_command_hint as _runtime_command_hint  # 
 # change check (vco_lib.install_weaviate) must skip exactly what this script
 # skips — otherwise archived nodes (which never get a stored content_hash) are
 # re-listed as "changed" on every update. Import, not a second copy.
+from vco_lib import kg_node_access as _kg_node_access  # noqa: E402 — same import-order constraint as the group above
 from vco_lib.kg_node_status import is_archived_node as _is_archived_node_shared  # noqa: E402 — same import-order constraint as the group above
 # v0.2.111 (context-index lane): WHICH files the Development collection
 # indexes (docs/ + documents/ + .claude/context/, their doc_kind, the PDF
@@ -3366,6 +3367,25 @@ def _truncation_record_ask(declared_props: "Optional[set]") -> List[str]:
     return []
 
 
+def _access_ask(declared_props: "Optional[Set[str] | frozenset[str]]") -> List[str]:
+    """The per-node restriction, asked for where the class declares it (the
+    same rule as :func:`_truncation_record_ask`)."""
+    prop = _kg_node_access.ACCESS_PROPERTY
+    return [prop] if declared_props is not None and prop in declared_props else []
+
+
+def _carried_access(collection, rows, canonical: str, declared_props) -> dict:
+    """What every row replacing *rows* must carry of the owner's per-node
+    restriction (``vco_lib.kg_node_access.carried_restriction``)."""
+    return _kg_node_access.carried_restriction(
+        rows, declared=declared_props,
+        refetch=lambda: _fetch_exact_path_rows(
+            collection, _file_path_filter(canonical), canonical,
+            return_properties=["file_path", _kg_node_access.ACCESS_PROPERTY],
+        ),
+    )
+
+
 def _kg_write_models(
     server: "WeaviateMCPServer", collection_name: str, active_slot: str,
 ) -> Dict[str, str]:
@@ -3632,6 +3652,7 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                 DEV_COLLECTION_NAME, _CHUNK_PROPS - _declared_props
             )
         _base_return_props += _truncation_record_ask(_declared_props)
+        _base_return_props += _access_ask(_declared_props)
         # v0.2.111: `doc_kind` is written (and read back for the skip path's
         # repair) only where the class declares it — an older class keeps
         # syncing without it until its additive migration ran.
@@ -3836,6 +3857,8 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
         # only once every new vector exists (see `sync_node`'s note) — a
         # failed embed leaves the doc's old rows in place.
         _old_doc_rows = list(existing or [])
+        _kept_access = _carried_access(
+            coll, existing, doc_data["file_path"], _declared_props)
 
         def _delete_old_doc_rows() -> None:
             for obj in _old_doc_rows:
@@ -3888,6 +3911,7 @@ def sync_doc(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                 # skips — writing the same value here keeps that invariant.
                 "content_hash": current_content_hash,
             }
+            data_obj.update(_kept_access)
             if _kind_declared:
                 data_obj["doc_kind"] = target.kind
             # W3: per-row truncation record (the shared stamper derives BOTH
@@ -5271,6 +5295,7 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                 target_collection_name, _CHUNK_PROPS - _declared_props
             )
         _base_return_props += _truncation_record_ask(_declared_props)
+        _base_return_props += _access_ask(_declared_props)
         _vectors_requested = True
         _metadata_props_available = True
         try:
@@ -5471,6 +5496,11 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                     )
                     if _repair_err:
                         _repair_reason = f"; metadata repair incomplete ({_repair_err})"
+                    if _access_ask(_declared_props):
+                        _kg_node_access.spread_restriction(
+                            collection, existing_rows,
+                            _carried_access(collection, existing_rows,
+                                            _canonical_fp, _declared_props))
                 except Exception as _repair_exc:  # noqa: BLE001 — never re-embeds
                     global _METADATA_REPAIR_FAILED_COUNT
                     _METADATA_REPAIR_FAILED_COUNT += 1
@@ -5497,6 +5527,10 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
         # for every re-planned node, so that window would have been opened
         # across the whole KG at once.
         _old_rows = list(existing_rows)  # exact-path rows only (v0.2.101 B3)
+        # v0.2.113 (MCPREAD-04): the owner's per-node restriction lives only on
+        # those rows. Read before anything is deleted.
+        _kept_access = _carried_access(
+            collection, _old_rows, _canonical_fp, _declared_props)
 
         def _delete_old_rows() -> None:
             deleted_count = 0
@@ -5597,6 +5631,7 @@ def sync_node(server: WeaviateMCPServer, file_path: Path) -> "SyncOutcome":
                 # embed-skip check requires ALL rows for a file_path to carry
                 # an identical, non-empty hash before it skips.
                 "content_hash": current_content_hash,
+                **_kept_access,
             }
             # W3: persist the per-call truncation record on the COMPUTED
             # embed path only — a shipped-sidecar ingest leaves the row

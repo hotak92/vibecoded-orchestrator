@@ -330,7 +330,7 @@ def test_code_graph_cli_uses_the_calling_projects_prefix_from_another_cwd(tmp_pa
     seen = {}
 
     class _Q:
-        def __init__(self, project=None):
+        def __init__(self, project=None, peers=None):
             seen["project"] = project
 
         def connect(self):

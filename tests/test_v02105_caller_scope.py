@@ -104,7 +104,7 @@ class _Query:
         self._coll = coll
 
     def fetch_objects(self, filters=None, limit=100, return_references=None,
-                      return_properties=None, **_kw):
+                      return_properties=None, offset=0, **_kw):
         if (return_properties is not None
                 and "project_source" in return_properties
                 and self._coll.legacy_schema):
@@ -115,7 +115,7 @@ class _Query:
         self._coll.fetch_log.append((filters, limit))
         hits = [r for r in self._coll.rows if _row_matches(filters, r.properties)]
         out = []
-        for row in hits[:limit]:
+        for row in hits[offset:offset + limit]:
             copy = _Row(row.uuid, **dict(row.properties))
             link = getattr(return_references, "link_on", "")
             if link == "calls":
@@ -131,6 +131,8 @@ class _Query:
 class _Coll:
     def __init__(self, rows, edges=None, legacy_schema=False):
         self.rows = rows
+        for row in rows:
+            row.properties.setdefault("project", "TestProj")
         self.edges = edges or {}
         self.legacy_schema = legacy_schema
         self.fetch_log = []
@@ -177,7 +179,7 @@ def _mcp_callers_payload(monkeypatch, coll, target: str) -> dict:
     client = _Client(coll)
     with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
          mock.patch.object(srv, "Filter", _Filter), \
-         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
         raw = srv.query_code_structure("callers", target, project="")
     payload = json.loads(raw)
     assert payload.get("success"), payload
@@ -205,10 +207,7 @@ def _cli_hook_row(monkeypatch, capsys, coll, target: str) -> str:
     monkeypatch.setattr(qcg, "Filter", _Filter)
     q = qcg.CodeGraphQuery(project=None)
     q.client = _Client(coll)
-    q.query_structure("callers", target, hook_format=True,
-                      indexed_revision=False, source_file=None,
-                      exclude_file=None)
-    out = capsys.readouterr().out
+    out = q.hook_callers([target])[target]
     rows = [ln for ln in out.splitlines() if ln.startswith("CODE: ")]
     assert len(rows) == 1, rows
     return rows[0]
@@ -328,7 +327,7 @@ def test_legacy_schema_without_the_property_fails_loudly(monkeypatch) -> None:
     coll = _Coll(_legacy_rows(), legacy_schema=True)
     with mock.patch.object(srv, "get_weaviate_client", return_value=_Client(coll)), \
          mock.patch.object(srv, "Filter", _Filter), \
-         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
         payload = json.loads(
             srv.query_code_structure("callers", "legacy.thing.target", project=""))
     assert not payload.get("success"), payload
@@ -563,10 +562,11 @@ def test_cli_hook_single_root_never_escalates(monkeypatch, capsys) -> None:
 
 def test_cli_hook_escalates_only_when_the_page_proves_mixed(
         monkeypatch, capsys) -> None:
+    """The next page of the same size, at most HOOK_MAX_PAGES (v0.2.113)."""
     coll = _Coll(_mixed_graph_capped_rows())
     row = _cli_hook_row(monkeypatch, capsys, coll,
                         "pkg.model.Model.combine")
-    assert _caller_fetch_limits(coll) == [50, 500]
+    assert _caller_fetch_limits(coll) == [50, 50]
     assert "mirror.form.Form1.convert" not in row
 
 
@@ -585,9 +585,7 @@ def _cli_callers_stdout(monkeypatch, capsys, coll, target: str) -> str:
     monkeypatch.setattr(qcg, "Filter", _Filter)
     q = qcg.CodeGraphQuery(project=None)
     q.client = _Client(coll)
-    q.query_structure("callers", target, hook_format=False,
-                      indexed_revision=False, source_file=None,
-                      exclude_file=None)
+    q.query_structure("callers", target)
     return capsys.readouterr().out
 
 

@@ -329,6 +329,7 @@ def _reverse(monkeypatch, rows, links, target):
     monkeypatch.setattr(srv, "get_weaviate_client", lambda *a, **k: SimpleNamespace(
         collections=SimpleNamespace(get=lambda n: coll if n == f"{prefix}_CodeModule"
                                     else (_ for _ in ()).throw(RuntimeError(n)))))
+    monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", PROJ)
     return json.loads(srv.query_code_structure("imports", target, project=PROJ)), coll
 
 

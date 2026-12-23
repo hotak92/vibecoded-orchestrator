@@ -717,35 +717,69 @@ impl Db {
             .map_err(|e| format!("collect list_global_module_installs: {}", e))
     }
 
-    /// v0.2.75 P1a: true when at least one GLOBAL-scope module install
-    /// row exists (`project_id IS NULL`), regardless of status.
+    /// True when a hub-consuming module is LIVE: a GLOBAL install row
+    /// (`project_id IS NULL`) that is enabled and `installed` or `running`.
     ///
-    /// This is the persisted "a hub-consuming module is installed" state
-    /// that widens the hub's bind address: global container modules read
-    /// their data from the hub across the container network namespace
-    /// (the `VCT_HUB_BASE_URL` injection in vct-hub's module_supervisor),
-    /// which a loopback-only bind cannot serve on ANY OS — native podman
-    /// on Linux resolves `host.containers.internal` to a bridge/host IP,
-    /// and on macOS/Windows the container runtime lives inside a VM whose
-    /// view of "the host" is never the host's own 127.0.0.1. Using the
-    /// install rows AS the state (rather than a separate flag) means the
-    /// widen is set by install, dropped by the last uninstall, and heals
-    /// pre-v0.2.75 installs on the next hub start with zero migration.
+    /// This is the persisted state that widens the hub's bind address:
+    /// global container modules read their data from the hub across the
+    /// container network namespace (the `VCT_HUB_BASE_URL` injection in
+    /// vct-hub's module_supervisor), which a loopback-only bind cannot
+    /// serve on ANY OS — native podman on Linux resolves
+    /// `host.containers.internal` to a bridge/host IP, and on macOS/Windows
+    /// the container runtime lives inside a VM whose view of "the host" is
+    /// never the host's own 127.0.0.1. Deriving it from the install rows
+    /// means it is set by install and dropped by the last uninstall.
+    ///
+    /// v0.2.113 (A-045): any global row used to count, so a module whose
+    /// install FAILED kept the hub listening on every interface for a
+    /// container that does not exist. `error`, `broken`, `stopped`,
+    /// `installing` and disabled rows have no container to serve. A module
+    /// being started is covered by the order of the start path: every caller
+    /// of `module_service::start_global_container_for_module` marks the row
+    /// `installed` first, and that function then restarts a loopback-bound
+    /// hub, which re-reads this state.
     ///
     /// MUST MATCH the bind-resolution consumer in
     /// `vct-hub/src/server.rs::resolve_hub_bind_ip` (an explicit
     /// user-set `VCT_HUB_BIND_ALL` env wins in BOTH directions; this
     /// row-derived state is only the supervisor-managed default).
-    pub fn has_global_module_install(&self) -> Result<bool, String> {
+    pub fn has_live_global_module_install(&self) -> Result<bool, String> {
         let guard = self.lock();
-        let n: i64 = guard
+        guard
             .query_row(
-                "SELECT COUNT(*) FROM module_installs WHERE project_id IS NULL",
+                "SELECT EXISTS(
+                     SELECT 1 FROM module_installs
+                      WHERE project_id IS NULL
+                        AND enabled = 1
+                        AND status IN ('installed', 'running'))",
                 [],
                 |r| r.get(0),
             )
-            .map_err(|e| format!("has_global_module_install: {}", e))?;
-        Ok(n > 0)
+            .map_err(|e| format!("has_live_global_module_install: {}", e))
+    }
+
+    /// Put a GLOBAL row whose container STARTED back to `installed`.
+    ///
+    /// A first start that outlasts the launcher's request (its image is
+    /// still being built) is recorded by the launcher as `error`; the hub
+    /// then finishes the start by itself, stores the container name and
+    /// clears `last_error` (`lifecycle_api::record_global_start`). That
+    /// combination — `error`, a container name, no error text — is written by
+    /// nothing else, and it is a module that runs. Left in `error` it would
+    /// not be resumed at the next hub start, nor count for
+    /// [`Db::has_live_global_module_install`]. Returns the rows changed.
+    pub fn heal_started_global_module_installs(&self) -> Result<usize, String> {
+        let guard = self.lock();
+        guard
+            .execute(
+                "UPDATE module_installs SET status = 'installed'
+                  WHERE project_id IS NULL
+                    AND status = 'error'
+                    AND last_error IS NULL
+                    AND COALESCE(container_name, '') <> ''",
+                [],
+            )
+            .map_err(|e| format!("heal_started_global_module_installs: {}", e))
     }
 
     pub fn delete_module_install(&self, project_id: &str, module_id: &str) -> Result<(), String> {
@@ -1716,37 +1750,101 @@ mod tests {
         }
     }
 
-    /// v0.2.75 P1a: the hub-bind widen state IS the presence of a global
-    /// install row — set on install (insert), cleared on the last
-    /// uninstall (delete). Per-project rows must NOT count: only global
-    /// container modules consume the hub across the container network
-    /// namespace.
+    /// The hub-bind widen state follows a LIVE global row: per-project rows
+    /// never count (only global container modules consume the hub across the
+    /// container network namespace), nor does a global row with no container
+    /// to serve.
     #[test]
-    fn has_global_module_install_flips_on_install_and_last_uninstall() {
+    fn has_live_global_module_install_counts_only_enabled_live_rows() {
         let (db, pid) = open_db_with_project();
+        assert!(!db.has_live_global_module_install().unwrap());
 
-        // Empty DB → no widen state.
-        assert!(!db.has_global_module_install().unwrap());
-
-        // A per-project install alone must NOT widen (leave-alone case).
         db.insert_module_install("i-pp", &pid, "vct-rl-reranker", "0.2.7", "/pp")
             .expect("per-project insert");
+        db.set_module_status(&pid, "vct-rl-reranker", ModuleStatus::Running, None)
+            .unwrap();
         assert!(
-            !db.has_global_module_install().unwrap(),
+            !db.has_live_global_module_install().unwrap(),
             "per-project installs must not count as hub-consuming"
         );
 
-        // Global install → widen state SET (act case).
         db.insert_global_module_install("i-g", "vct-rl-reranker", "0.2.10", "/g")
             .expect("global insert");
-        assert!(db.has_global_module_install().unwrap());
+        for (status, live) in [
+            (ModuleStatus::Installing, false),
+            (ModuleStatus::Installed, true),
+            (ModuleStatus::Running, true),
+            (ModuleStatus::Stopped, false),
+            (ModuleStatus::Error, false),
+            (ModuleStatus::Broken, false),
+        ] {
+            db.set_global_module_status("vct-rl-reranker", status.clone(), None)
+                .unwrap();
+            assert_eq!(
+                db.has_live_global_module_install().unwrap(),
+                live,
+                "status {}",
+                status.as_str()
+            );
+        }
 
-        // Last global uninstall → widen state CLEARED.
-        db.delete_global_module_install("vct-rl-reranker")
-            .expect("global delete");
+        db.set_global_module_status("vct-rl-reranker", ModuleStatus::Installed, None)
+            .unwrap();
+        db.lock()
+            .execute(
+                "UPDATE module_installs SET enabled = 0 WHERE project_id IS NULL",
+                [],
+            )
+            .unwrap();
         assert!(
-            !db.has_global_module_install().unwrap(),
-            "widen state must drop with the last global install row"
+            !db.has_live_global_module_install().unwrap(),
+            "a disabled module does not widen the hub"
+        );
+
+        db.insert_global_module_install("i-g2", "other", "1", "/o")
+            .unwrap();
+        db.set_global_module_status("other", ModuleStatus::Installed, None)
+            .unwrap();
+        assert!(db.has_live_global_module_install().unwrap());
+        db.delete_global_module_install("other").expect("delete");
+        assert!(!db.has_live_global_module_install().unwrap());
+    }
+
+    /// Only the state the hub leaves after a start it finished by itself is
+    /// healed; a real failure, and a per-project row, stay as they are.
+    #[test]
+    fn heal_started_global_module_installs_heals_only_a_started_row() {
+        let (db, pid) = open_db_with_project();
+        db.insert_global_module_install("g1", "started", "1", "/g")
+            .unwrap();
+        db.set_global_module_status("started", ModuleStatus::Error, None)
+            .unwrap();
+        db.insert_global_module_install("g2", "failed", "1", "/g")
+            .unwrap();
+        db.set_global_module_status("failed", ModuleStatus::Error, Some("no space".into()))
+            .unwrap();
+        db.set_global_module_container_name("failed", "failed")
+            .unwrap();
+        db.insert_module_install("p1", &pid, "pp", "1", "/p")
+            .unwrap();
+        db.set_module_status(&pid, "pp", ModuleStatus::Error, None)
+            .unwrap();
+        db.set_module_container_name(&pid, "pp", "pp").unwrap();
+
+        assert_eq!(
+            db.heal_started_global_module_installs().unwrap(),
+            0,
+            "no container name yet: the start never succeeded"
+        );
+        db.set_global_module_container_name("started", "started")
+            .unwrap();
+        assert_eq!(db.heal_started_global_module_installs().unwrap(), 1);
+        let status = |id: &str| db.get_global_module_install(id).unwrap().unwrap().status;
+        assert_eq!(status("started"), ModuleStatus::Installed);
+        assert_eq!(status("failed"), ModuleStatus::Error);
+        assert_eq!(
+            db.get_module_install(&pid, "pp").unwrap().unwrap().status,
+            ModuleStatus::Error
         );
     }
 }

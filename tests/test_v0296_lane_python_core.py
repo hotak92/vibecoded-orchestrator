@@ -330,14 +330,12 @@ class SqliteReadOnlyUriIsQuoted(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_extra_params_are_appended_after_mode_ro(self):
+    def test_the_uri_never_skips_the_wal(self):
+        """v0.2.113 A-046: launcher.db is a WAL database; ``immutable=1``
+        makes SQLite ignore the WAL and serve an old snapshot."""
         from vco_lib.launcher_db_reader import sqlite_ro_uri
 
-        uri = sqlite_ro_uri(self.db, immutable=True)
-        self.assertIn("mode=ro", uri)
-        self.assertIn("immutable=1", uri)
-        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
-        conn.close()
+        self.assertTrue(sqlite_ro_uri(self.db).endswith("?mode=ro"))
 
     def test_every_launcher_db_open_uses_the_helper(self):
         """The un-migrated-call-site check. A hand-built `file:{...}?mode=ro`

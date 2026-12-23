@@ -471,7 +471,7 @@ def _run_cli_search(cli_mod, monkeypatch, capsys, exclude_file=None):
     monkeypatch.setattr(cli_mod, "_active_code_vector_slot", lambda: "codesage_embed")
     monkeypatch.setattr(
         cli_mod, "_code_graph_collections_to_query",
-        lambda self_project, bases=None: [("TP_CodeFunction", "TP")],
+        lambda self_project, bases=None, peers=None: [("TP_CodeFunction", "TP")],
     )
     q = cli_mod.CodeGraphQuery(project="TP")
     coll = _NVColl(objs)

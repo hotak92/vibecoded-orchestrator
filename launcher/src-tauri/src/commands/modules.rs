@@ -3201,7 +3201,7 @@ async fn uninstall_global_module(
 
     db.delete_global_module_install(&module_id)?;
 
-    // v0.2.75 P1a: the hub's bind-widen state IS the set of global
+    // v0.2.75 P1a: the hub's bind-widen state IS the set of live global
     // install rows (vct-hub server.rs::resolve_hub_bind_ip). Deleting
     // the last one just CLEARED it — the hub narrows back to the
     // loopback-only bind on its next start. Deliberately no immediate
@@ -3209,7 +3209,7 @@ async fn uninstall_global_module(
     // other consumer (resolvers, hooks, MCPs), and the widened bind
     // stays bearer-token gated in the meantime. Log it so the security
     // posture change is visible.
-    match db.has_global_module_install() {
+    match db.has_live_global_module_install() {
         Ok(false) => {
             tracing::info!(
                 "[uninstall] '{}' was the last hub-consuming (global) module — the \
