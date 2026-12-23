@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two outcomes that are not failures are no longer shown as failures: a module catalog that could not be refreshed
   after its retries (the saved catalog is still shown) and a started module whose default weights were not
   downloaded now finish with a warning (amber) instead of a red failure.
+- Updating one project's bundle ends green when all it has to report is information (a note about kept files, a module
+  that recovered by itself, a schema migration already applied). Amber is kept for something you should look at.
 
 ### Fixed
 - Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:

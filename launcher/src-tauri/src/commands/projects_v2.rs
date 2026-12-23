@@ -154,6 +154,11 @@ pub struct UpdateSummary {
     /// Reason text for an owed walk (the rung that owes it), when known.
     #[serde(default)]
     pub codegraph_walk_reason: Option<String>,
+    /// The entries of the returned `warnings` that ask nothing of the user:
+    /// the engine's `notes`. They stay in `warnings` (the page lists them);
+    /// this only tells `bundle_update_outcome` not to end the update amber.
+    #[serde(skip)]
+    pub informational: Vec<String>,
 }
 
 impl UpdateSummary {
@@ -210,6 +215,7 @@ impl UpdateSummary {
             kg_content_changed_paths: envelope_kg_content_changed_paths(v),
             codegraph_walk: codegraph_walk.0,
             codegraph_walk_reason: codegraph_walk.1,
+            informational: Vec::new(),
         }
     }
 
@@ -2244,7 +2250,13 @@ async fn run_install_bundle_core(
                 if let Some(ws) = v.get(key).and_then(|x| x.as_array()) {
                     for w in ws {
                         if let Some(s) = w.as_str() {
-                            warnings.push(format!("{}: {}", prefix, s));
+                            let text = format!("{}: {}", prefix, s);
+                            if key == "notes" {
+                                if let Some(sum) = summary.as_mut() {
+                                    sum.informational.push(text.clone());
+                                }
+                            }
+                            warnings.push(text);
                         }
                     }
                 }
@@ -2911,8 +2923,8 @@ pub(crate) async fn run_migrate_apply_additive(
                 let applied: Vec<String> = additive_collections_from(&v);
                 if !applied.is_empty() {
                     warnings.push(format!(
-                        "additive schema migration auto-applied ({} collection(s), \
-                         vectors preserved): {}",
+                        "{} ({} collection(s), vectors preserved): {}",
+                        ADDITIVE_MIGRATION_APPLIED,
                         applied.len(),
                         applied.join(", ")
                     ));
@@ -3378,13 +3390,22 @@ pub(crate) enum BundleUpdateOutcome {
     Failed(String),
 }
 
+/// Opens the line that reports a schema migration the update already applied.
+const ADDITIVE_MIGRATION_APPLIED: &str = "additive schema migration auto-applied";
+
 /// The outcome of a bundle update from its result: the audit write (the one
 /// hard failure after the start), the files the engine could not write
 /// (`errors_count`) and the warnings its steps collected. Pure.
+///
+/// A warning that asks nothing of the user keeps the update green: the lines
+/// listed in `informational`, and a migration already applied. Everything
+/// else is amber, so a new kind of warning is shown until someone decides it
+/// is harmless.
 pub(crate) fn bundle_update_outcome<T>(
     audited: &Result<T, String>,
     errors_count: u32,
     warnings: &[String],
+    informational: &[String],
 ) -> BundleUpdateOutcome {
     if let Err(e) = audited {
         return BundleUpdateOutcome::Failed(e.clone());
@@ -3397,9 +3418,15 @@ pub(crate) fn bundle_update_outcome<T>(
             if errors_count == 1 { "file" } else { "files" }
         ));
     }
-    if let Some(first) = warnings.iter().map(|w| w.trim()).find(|w| !w.is_empty()) {
+    let to_read: Vec<&str> = warnings
+        .iter()
+        .filter(|w| !informational.contains(w))
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty() && !w.starts_with(ADDITIVE_MIGRATION_APPLIED))
+        .collect();
+    if let Some(first) = to_read.first() {
         parts.push(first.to_string());
-        let more = warnings.iter().filter(|w| !w.trim().is_empty()).count() - 1;
+        let more = to_read.len() - 1;
         if more > 0 {
             parts.push(format!(
                 "and {} more {}",
@@ -3543,7 +3570,8 @@ pub async fn update_project_v2(
 
     // 4. Bundle install in update mode. Manifest-driven drift detection.
     report_bundle_step(&row.id, BundleUpdateStep::Files);
-    let (bundle_warnings, summary) = run_install_bundle_update(&folder, &db, &row.id, &app).await;
+    let (bundle_warnings, mut summary) =
+        run_install_bundle_update(&folder, &db, &row.id, &app).await;
     for w in bundle_warnings {
         warnings.push(w);
     }
@@ -3648,12 +3676,14 @@ pub async fn update_project_v2(
     for report in &retry_reports {
         match report.decision.as_str() {
             "retried_success" | "self_healed" => {
-                warnings.push(format!(
+                let text = format!(
                     "module {} auto-recovered (decision={}, new_status={})",
                     report.module_id,
                     report.decision,
                     report.new_status.as_deref().unwrap_or("?"),
-                ));
+                );
+                summary.informational.push(text.clone());
+                warnings.push(text);
             }
             "retried_failed" => {
                 warnings.push(format!(
@@ -3691,7 +3721,12 @@ pub async fn update_project_v2(
             "retry_reports": retry_reports,
         }),
     );
-    match bundle_update_outcome(&audited, summary.errors_count, &warnings) {
+    match bundle_update_outcome(
+        &audited,
+        summary.errors_count,
+        &warnings,
+        &summary.informational,
+    ) {
         BundleUpdateOutcome::Done => job.finish_ok(),
         BundleUpdateOutcome::Warning(text) => job.finish_warn(text),
         BundleUpdateOutcome::Failed(text) => job.finish_err(text),
@@ -12268,21 +12303,21 @@ SHARED_KG_OPT_OUT=false\n"
     fn a_bundle_update_ends_with_what_it_did_not_with_the_audit_write() {
         let ok: Result<(), String> = Ok(());
         assert_eq!(
-            bundle_update_outcome(&ok, 0, &[]),
+            bundle_update_outcome(&ok, 0, &[], &[]),
             BundleUpdateOutcome::Done
         );
         assert_eq!(
-            bundle_update_outcome(&ok, 0, &["  ".to_string()]),
+            bundle_update_outcome(&ok, 0, &["  ".to_string()], &[]),
             BundleUpdateOutcome::Done,
             "a blank warning is no warning"
         );
         // Files the engine could not write: a warning, never a green "done".
         assert_eq!(
-            bundle_update_outcome(&ok, 2, &[]),
+            bundle_update_outcome(&ok, 2, &[], &[]),
             BundleUpdateOutcome::Warning("2 files could not be updated".into())
         );
         assert_eq!(
-            bundle_update_outcome(&ok, 1, &["install-bundle exited with 1".to_string()]),
+            bundle_update_outcome(&ok, 1, &["install-bundle exited with 1".to_string()], &[]),
             BundleUpdateOutcome::Warning(
                 "1 file could not be updated; install-bundle exited with 1".into()
             )
@@ -12290,18 +12325,44 @@ SHARED_KG_OPT_OUT=false\n"
         // Warnings alone: the first one, and how many more there are.
         let three = ["a".to_string(), "b".to_string(), "c".to_string()];
         assert_eq!(
-            bundle_update_outcome(&ok, 0, &three),
+            bundle_update_outcome(&ok, 0, &three, &[]),
             BundleUpdateOutcome::Warning("a; and 2 more warnings".into())
         );
         assert_eq!(
-            bundle_update_outcome(&ok, 0, &three[..2]),
+            bundle_update_outcome(&ok, 0, &three[..2], &[]),
             BundleUpdateOutcome::Warning("a; and 1 more warning".into())
         );
         // The audit write failed: that is the failure, whatever else happened.
         let failed: Result<(), String> = Err("database is locked".to_string());
         assert_eq!(
-            bundle_update_outcome(&failed, 3, &three),
+            bundle_update_outcome(&failed, 3, &three, &[]),
             BundleUpdateOutcome::Failed("database is locked".into())
+        );
+    }
+
+    /// Notes that ask nothing of the user leave the update green; one real
+    /// warning among them makes it amber and is the one named.
+    #[test]
+    fn informational_notes_alone_keep_a_bundle_update_green() {
+        let ok: Result<(), String> = Ok(());
+        let recovered = "module x auto-recovered (decision=self_healed, new_status=installed)";
+        let applied =
+            format!("{ADDITIVE_MIGRATION_APPLIED} (1 collection(s), vectors preserved): A");
+        let notes = vec![recovered.to_string()];
+        let mut warnings = vec![recovered.to_string(), applied];
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &warnings, &notes),
+            BundleUpdateOutcome::Done
+        );
+        warnings.push("module y retry failed: no space".to_string());
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &warnings, &notes),
+            BundleUpdateOutcome::Warning("module y retry failed: no space".into())
+        );
+        // Not declared informational: amber.
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &notes, &[]),
+            BundleUpdateOutcome::Warning(recovered.into())
         );
     }
 
@@ -12330,7 +12391,7 @@ SHARED_KG_OPT_OUT=false\n"
             at += found;
         }
         let finish = body[at..]
-            .find("match bundle_update_outcome(&audited, summary.errors_count, &warnings) {")
+            .find("match bundle_update_outcome(")
             .expect("the activity is finished with the update's outcome");
         let propagate = body[at..].find("audited?;").expect("audited?;");
         assert!(finish < propagate);
