@@ -421,7 +421,8 @@ class DropGuardTests(_PinnedDbCase):
             REG_NAME, URL, cands, project_folder=self.proj)
         self.assertIn(f"bootstrap-collections --name {remedy_shell.quoted(REG_NAME)}", cmd)
         self.assertNotIn(f"--name '{KG_PRIMARY}'", cmd)
-        self.assertIn(f"--project-folder '{self.proj}'", cmd)
+        folder = (f'"{self.proj.as_posix()}"' if os.name == "nt" else f"'{self.proj}'")
+        self.assertIn(f"--project-folder {folder}", cmd)
         # The double-derived garbage class must never be named anywhere.
         self.assertNotIn("ACMEWidgetKnowledgeGraph", cmd)
 

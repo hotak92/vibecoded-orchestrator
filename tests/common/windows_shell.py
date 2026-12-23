@@ -306,7 +306,8 @@ def _write_relay(exe: Path, *command: str) -> Path:
                          # The one program a fake interpreter does not stand in
                          # for: it starts a hook's background programs, and the
                          # fake must see THOSE.
-                         "if sys.argv[1:2] == ['-I'] and 'windowless_spawn.py' in sys.argv[2]:\n"
+                         "if sys.argv[1:2] == ['-I'] and 'windowless_spawn.py' in sys.argv[2] \\\n"
+                         "        and not os.environ.get('VCO_TEST_FAKE_SEES_ALL'):\n"
                          f"    command = ({sys.executable!r},)\n"
                          "sys.exit(subprocess.call([*command, *sys.argv[1:]]))\n")
     exe.write_bytes(_console_launcher() + f'#!"{sys.executable}"\n'.encode("utf-8")

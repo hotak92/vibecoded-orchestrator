@@ -138,7 +138,8 @@ class ClassificationGatePreBash(unittest.TestCase):
             self.skipTest("bash not on PATH")
         from tests.test_v02101_router_surfaces import Rig
 
-        self._tmpd = tempfile.TemporaryDirectory(prefix="v52m_classgate_")
+        self._tmpd = tempfile.TemporaryDirectory(
+            prefix="v52m_classgate_", ignore_cleanup_errors=True)  # a detached event still runs
         self.addCleanup(self._tmpd.cleanup)
         self.rig = Rig(Path(self._tmpd.name))
         self.state_dir = self.rig.proj / ".claude" / "state"

@@ -320,7 +320,7 @@ def test_failed_bootstrap_probe_is_surfaced_not_fatal(tmp_path: Path, shim: str)
     _stub_python(bin_dir)
     home = tmp_path / "home"
     home.mkdir()
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "CI": "1",
+    env = {"PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]), "HOME": str(home), "CI": "1",
            "VCT_NON_INTERACTIVE": "1"}
     if shim.endswith(".ps1"):
         cmd = [shutil.which("pwsh") or "pwsh", *PWSH_BASE_FLAGS, "-File", shim,

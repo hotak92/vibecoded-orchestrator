@@ -23,15 +23,29 @@ def _icacls(path: Path, *args: str) -> None:
     subprocess.run(["icacls", str(path), *args], check=True, capture_output=True, timeout=60)
 
 
+def _still_reads(path: Path) -> bool:
+    try:
+        if path.is_dir():
+            os.listdir(path)
+        else:
+            path.read_bytes()
+    except OSError:
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def _refused(path: Path, rights: str, bits: int) -> Iterator[None]:
     if os.name == "nt":
-        inherit = "(OI)(CI)" if path.is_dir() else ""
-        _icacls(path, "/deny", f"{_EVERYONE}:{inherit}({rights})")
+        folder = path.is_dir()
+        # /T: what is already inside gets the rule too.
+        _icacls(path, "/deny", f"{_EVERYONE}:{'(OI)(CI)' if folder else ''}({rights})", *["/T"] * folder)
         try:
+            if rights == "RD" and _still_reads(path):
+                pytest.skip("this account reads past access rules (backup privilege)")
             yield
         finally:
-            _icacls(path, "/remove:d", _EVERYONE)
+            _icacls(path, "/remove:d", _EVERYONE, *["/T"] * folder)
         return
     if os.geteuid() == 0:
         pytest.skip("running as root: permission bits stop nothing")

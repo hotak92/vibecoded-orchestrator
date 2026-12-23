@@ -611,6 +611,11 @@ assert_eq "$rc" "7" "test_vct_secrets_resolve_other_503_is_retryable_exit_7"
 # ── Test 5: by-path resolution, then read ───────────────────────────────
 # Encode the test path the way the resolver does.
 test_folder="/tmp/test-folder-$$"
+# The folder as the hub is asked for it: under Git Bash by its Windows name.
+asked_folder() {
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"), end="")' \
+        "$(cygpath -w -- "$1" 2>/dev/null || printf '%s' "$1")"
+}
 encoded_folder=$(python3 -c '
 import urllib.parse, sys
 print(urllib.parse.quote(sys.argv[1], safe=""))
@@ -626,7 +631,7 @@ print(urllib.parse.quote(sys.argv[1], safe=""))
 # But `/` in the QUERY VALUE is preserved (it's a literal slash, fully
 # replaced in the substitution after the `?` split). The handler
 # replaces the path-side '/' with '_'; the query is appended verbatim.
-qkey="projects_by-path_path=${test_folder}"
+qkey="projects_by-path_path=$(asked_folder "$test_folder")"
 # Substitute literal `/` in the query value to whatever the resolver
 # sends — bash's url_encode keeps `/` unescaped.
 fixture_name="GET_${qkey//\//\/}.json"
@@ -837,7 +842,7 @@ esac
 no_env_dir="$scratch/proj-no-dotenv"
 mkdir -p "$no_env_dir"
 # Register the folder→project mapping so tier 1 reaches the env call.
-qkey_no_env="$(echo "projects_by-path_path=${no_env_dir}" | tr '/' '_')"
+qkey_no_env="$(echo "projects_by-path_path=$(asked_folder "$no_env_dir")" | tr '/' '_')"
 cat >"$scratch/responses/GET_${qkey_no_env}.json" <<JSON
 {"id": "p1", "folder_path": "${no_env_dir}"}
 JSON

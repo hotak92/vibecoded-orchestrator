@@ -43,6 +43,7 @@ from unittest import mock
 
 from vco_lib import project_config
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.resolver_library import resolver_library
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -104,20 +105,12 @@ def _seed_state(*, disk: bool = True, scoped: bool = False) -> str:
     return state
 
 
-def _beside_its_parts(body: str) -> str:
-    """A temp copy of a resolver, with the file it sources under Git Bash."""
-    folder = Path(tempfile.mkdtemp(prefix="vct-stale-lib-"))
-    shutil.copy(SCRIPTS / "vct_windows_tools.sh", folder)
-    (folder / "lib.sh").write_text(body, encoding="utf-8")
-    return str(folder / "lib.sh")
-
-
 def _bash_library(path: Path) -> str:
     """The script with its ``main "$@"`` entry stripped, so the helpers
     can be sourced without running the CLI (established F-8 pattern)."""
     src = path.read_text(encoding="utf-8")
     lines = [ln for ln in src.splitlines() if ln.strip() != 'main "$@"']
-    return _beside_its_parts("\n".join(lines) + "\n")
+    return resolver_library("\n".join(lines) + "\n")
 
 
 def _bash_library_truncated(path: Path, marker: str) -> str:
@@ -127,7 +120,7 @@ def _bash_library_truncated(path: Path, marker: str) -> str:
     src = path.read_text(encoding="utf-8")
     idx = src.find(marker)
     body = src[:idx] if idx != -1 else src
-    return _beside_its_parts(body)
+    return resolver_library(body)
 
 
 def _ps1_library(path: Path) -> str:

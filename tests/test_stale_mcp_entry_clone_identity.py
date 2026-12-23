@@ -582,8 +582,8 @@ def test_venv_directory_symlinked_out_of_the_clone_never_costs_an_entry(tmp_path
                 servers["mermaid"], install_root
             )
             write()
-            assert _install_mcp.uninstall_scrub_mcp_names(removed, target) == names
-            assert _install_mcp.auto_scrub_mcp_entries(removed, target) == names[:2]
+            assert _install_mcp.uninstall_scrub_mcp_names(install_root, target) == names
+            assert _install_mcp.auto_scrub_mcp_entries(install_root, target) == names[:2]
             assert on_disk() == ["playwright"]
 
 

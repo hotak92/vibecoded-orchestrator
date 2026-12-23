@@ -143,6 +143,7 @@ def _run_region(tmp_path: Path, *, prebuilt: bool, yes: int, answer: str = "",
             esac
         }}
         _stage_built_binary_into_dist() {{ return 1; }}
+        command -v unzip >/dev/null || unzip() {{ '{Path(sys.executable).as_posix()}' -m zipfile -e "$2" "$4"; }}
     """) + _function("_launcher_acquire_python") + "\n" \
         + _function("_launcher_release_api_url") + "\n" \
         + _function("_launcher_after_download") + "\n" \

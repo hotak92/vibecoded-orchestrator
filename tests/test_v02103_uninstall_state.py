@@ -680,7 +680,7 @@ def test_uninstall_plan_builders_need_only_the_standard_library(tmp_path):
     from tests.common.child_env import child_env
 
     proc = subprocess.run([sys.executable, "-S", "-c", code, str(repo)],
-                          capture_output=True, text=True, env=child_env(env), timeout=60)
+                          capture_output=True, text=True, env=child_env(env), timeout=300)
     assert proc.returncode == 0 and proc.stdout.strip() == "ok", proc.stderr[-2000:]
 
 

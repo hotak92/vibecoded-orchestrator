@@ -65,11 +65,16 @@ def test_shared_kwargs_replace_a_non_utf8_third_party_byte() -> None:
     assert proc.stdout == "tool output: �"
 
 
-def test_bare_text_mode_still_demonstrates_the_cp1252_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_bare_text_mode_still_demonstrates_the_cp1252_failure() -> None:
+    """POSIX raises. Windows reads the pipe on a thread, so the error ends that
+    thread and the caller gets no output at all: worse, and silent."""
+    payload = "✓ → ⚠ Ѝ".encode("utf-8")
+    if sys.platform == "win32":
+        assert not _run_with_payload(payload, text=True, encoding="cp1252").stdout
+        return
     with pytest.raises(UnicodeDecodeError):
-        _run_with_payload("✓ → ⚠ Ѝ".encode("utf-8"), text=True, encoding="cp1252")
+        _run_with_payload(payload, text=True, encoding="cp1252")
 
 
 def _function_names(function: ast.expr) -> set[str]:
