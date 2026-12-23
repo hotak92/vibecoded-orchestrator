@@ -1263,7 +1263,7 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
                         module_id,
                         e
                     );
-                    let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                    let _ = db.set_global_module_last_error(&module_id, &e);
                 }
             }
         }
@@ -3106,7 +3106,7 @@ where
                     );
                     // Mirror NEW-3.C: surface to last_error so the GUI
                     // can render a clear failure state. Soft-fail.
-                    let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                    let _ = db.set_global_module_last_error(&module_id, &e);
                 }
             }
             Some(project_id) => {

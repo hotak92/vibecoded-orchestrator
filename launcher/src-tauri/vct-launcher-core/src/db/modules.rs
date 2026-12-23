@@ -52,6 +52,16 @@ fn row_to_install_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModuleInstall
     })
 }
 
+/// The `last_error` to store with `status`: an `error` row always says why, so
+/// that `error` without a text keeps its one meaning
+/// ([`Db::heal_started_global_module_installs`]).
+fn error_text<'a>(status: &str, error: Option<&'a str>) -> Option<&'a str> {
+    match error {
+        None if status == "error" => Some("the module failed; no reason was recorded"),
+        given => given,
+    }
+}
+
 impl Db {
     /// Insert (or upsert) a pending `module_installs` row for the
     /// `(project_id, module_id)` pair.
@@ -577,12 +587,9 @@ impl Db {
     /// v0.2.49 Stream A: write `last_error` on a GLOBAL install row
     /// without touching `status`. Sibling of
     /// [`Db::set_module_last_error`] for per-project rows. Used by the
-    /// resume sweep when a global container's auto-start fails.
-    pub fn set_global_module_last_error(
-        &self,
-        module_id: &str,
-        error: Option<&str>,
-    ) -> Result<(), String> {
+    /// resume sweep when a global container's auto-start fails. It cannot
+    /// clear the text: only [`Db::record_global_module_started`] does that.
+    pub fn set_global_module_last_error(&self, module_id: &str, error: &str) -> Result<(), String> {
         let guard = self.lock();
         let n = guard
             .execute(
@@ -621,9 +628,43 @@ impl Db {
                         last_error = ?2,
                         last_started_at = COALESCE(?3, last_started_at)
                   WHERE project_id IS NULL AND module_id = ?4",
-                params![status.as_str(), error, started_at, module_id],
+                params![
+                    status.as_str(),
+                    error_text(status.as_str(), error.as_deref()),
+                    started_at,
+                    module_id
+                ],
             )
             .map_err(|e| format!("set_global_module_status: {}", e))?;
+        Ok(())
+    }
+
+    /// The container of a GLOBAL module STARTED: store its name, clear the
+    /// error text and, when the launcher had recorded `error` (its request
+    /// ran out of time), make the row `installed` again. One statement, and
+    /// the only writer that clears the error text of an `error` row.
+    pub fn record_global_module_started(
+        &self,
+        module_id: &str,
+        container_name: &str,
+    ) -> Result<(), String> {
+        let guard = self.lock();
+        let n = guard
+            .execute(
+                "UPDATE module_installs
+                    SET container_name = ?1,
+                        last_error = NULL,
+                        status = CASE status WHEN 'error' THEN 'installed' ELSE status END
+                  WHERE project_id IS NULL AND module_id = ?2",
+                params![container_name, module_id],
+            )
+            .map_err(|e| format!("record_global_module_started: {}", e))?;
+        if n == 0 {
+            return Err(format!(
+                "global module_install not found for module={}",
+                module_id
+            ));
+        }
         Ok(())
     }
 
@@ -758,16 +799,20 @@ impl Db {
             .map_err(|e| format!("has_live_global_module_install: {}", e))
     }
 
-    /// Put a GLOBAL row whose container STARTED back to `installed`.
+    /// Put back to `installed` the GLOBAL rows an older hub left in `error`
+    /// although their container STARTED.
     ///
-    /// A first start that outlasts the launcher's request (its image is
-    /// still being built) is recorded by the launcher as `error`; the hub
-    /// then finishes the start by itself, stores the container name and
-    /// clears `last_error` (`lifecycle_api::record_global_start`). That
-    /// combination — `error`, a container name, no error text — is written by
-    /// nothing else, and it is a module that runs. Left in `error` it would
-    /// not be resumed at the next hub start, nor count for
-    /// [`Db::has_live_global_module_install`]. Returns the rows changed.
+    /// Up to v0.2.112 a first start that outlasted the launcher's request
+    /// was recorded as `error`, and the hub that then finished it stored the
+    /// container name and cleared `last_error`, but not the status. Left like
+    /// that the module would not be resumed at the next hub start, nor count
+    /// for [`Db::has_live_global_module_install`].
+    ///
+    /// `error` + a container name + no error text can mean nothing else: no
+    /// writer here stores `error` without a text ([`error_text`]) or clears
+    /// the text of a row it leaves in `error`
+    /// (`no_writer_makes_a_failed_module_look_started`). Returns the rows
+    /// changed.
     pub fn heal_started_global_module_installs(&self) -> Result<usize, String> {
         let guard = self.lock();
         guard
@@ -832,7 +877,8 @@ impl Db {
     /// `last_started_at`. This setter is narrower: it only updates
     /// `status`. The reconciler doesn't need the side-effects of
     /// `set_module_status` and the by-id key is the natural shape for
-    /// a "list, iterate, flip" pattern.
+    /// a "list, iterate, flip" pattern. (`error` on a row without an error
+    /// text also stores the general one, see [`error_text`].)
     ///
     /// Caller is responsible for ensuring `status` is a valid CHECK
     /// value (`'installing'`, `'installed'`, `'running'`, `'stopped'`,
@@ -842,8 +888,10 @@ impl Db {
         let guard = self.lock();
         let n = guard
             .execute(
-                "UPDATE module_installs SET status = ?1 WHERE id = ?2",
-                params![status, install_id],
+                "UPDATE module_installs
+                    SET status = ?1, last_error = COALESCE(last_error, ?3)
+                  WHERE id = ?2",
+                params![status, install_id, error_text(status, None)],
             )
             .map_err(|e| format!("set_module_install_status: {}", e))?;
         if n == 0 {
@@ -882,7 +930,7 @@ impl Db {
         let n = guard
             .execute(
                 "UPDATE module_installs SET status = ?1, last_error = ?2 WHERE id = ?3",
-                params![status, error, install_id],
+                params![status, error_text(status, error), install_id],
             )
             .map_err(|e| format!("set_module_install_status_with_error: {}", e))?;
         if n == 0 {
@@ -1702,7 +1750,7 @@ mod tests {
         db.insert_global_module_install("install-g", "vct-rl-reranker", "0.2.10", "/g")
             .expect("g insert");
 
-        db.set_global_module_last_error("vct-rl-reranker", Some("global pull failed"))
+        db.set_global_module_last_error("vct-rl-reranker", "global pull failed")
             .expect("set global last_error");
 
         let pp_row = db
@@ -1810,41 +1858,104 @@ mod tests {
         assert!(!db.has_live_global_module_install().unwrap());
     }
 
-    /// Only the state the hub leaves after a start it finished by itself is
-    /// healed; a real failure, and a per-project row, stay as they are.
+    /// What an older hub left behind is healed; a real failure, and a
+    /// per-project row, stay as they are.
     #[test]
     fn heal_started_global_module_installs_heals_only_a_started_row() {
         let (db, pid) = open_db_with_project();
-        db.insert_global_module_install("g1", "started", "1", "/g")
-            .unwrap();
-        db.set_global_module_status("started", ModuleStatus::Error, None)
-            .unwrap();
-        db.insert_global_module_install("g2", "failed", "1", "/g")
-            .unwrap();
-        db.set_global_module_status("failed", ModuleStatus::Error, Some("no space".into()))
-            .unwrap();
-        db.set_global_module_container_name("failed", "failed")
-            .unwrap();
+        for (row, id) in [("g1", "started"), ("g2", "failed"), ("g3", "never-started")] {
+            db.insert_global_module_install(row, id, "1", "/g").unwrap();
+            db.set_global_module_status(id, ModuleStatus::Error, Some("no space".into()))
+                .unwrap();
+        }
         db.insert_module_install("p1", &pid, "pp", "1", "/p")
             .unwrap();
         db.set_module_status(&pid, "pp", ModuleStatus::Error, None)
             .unwrap();
         db.set_module_container_name(&pid, "pp", "pp").unwrap();
-
-        assert_eq!(
-            db.heal_started_global_module_installs().unwrap(),
-            0,
-            "no container name yet: the start never succeeded"
-        );
-        db.set_global_module_container_name("started", "started")
+        for id in ["started", "failed"] {
+            db.set_global_module_container_name(id, id).unwrap();
+        }
+        // Only SQL can write this state now: v0.2.112's hub did.
+        db.lock()
+            .execute(
+                "UPDATE module_installs SET last_error = NULL
+                  WHERE module_id IN ('started', 'never-started')",
+                [],
+            )
             .unwrap();
+
         assert_eq!(db.heal_started_global_module_installs().unwrap(), 1);
         let status = |id: &str| db.get_global_module_install(id).unwrap().unwrap().status;
         assert_eq!(status("started"), ModuleStatus::Installed);
         assert_eq!(status("failed"), ModuleStatus::Error);
+        assert_eq!(status("never-started"), ModuleStatus::Error);
         assert_eq!(
             db.get_module_install(&pid, "pp").unwrap().unwrap().status,
             ModuleStatus::Error
         );
+    }
+
+    /// The heal reads "`error`, a container name, no error text" as "it
+    /// started". Every writer that can touch a global row is applied here to a
+    /// failed module that has a container name, alone and after each other
+    /// one: none makes it count as live, except recording a start.
+    #[test]
+    fn no_writer_makes_a_failed_module_look_started() {
+        type Write = (&'static str, fn(&Db));
+        let writers: [Write; 7] = [
+            ("status, no text", |db| {
+                db.set_global_module_status("m", ModuleStatus::Error, None)
+                    .unwrap()
+            }),
+            ("status, text", |db| {
+                db.set_global_module_status("m", ModuleStatus::Error, Some("x".into()))
+                    .unwrap()
+            }),
+            ("text", |db| {
+                db.set_global_module_last_error("m", "x").unwrap()
+            }),
+            ("container name", |db| {
+                db.set_global_module_container_name("m", "m").unwrap()
+            }),
+            ("status by id", |db| {
+                db.set_module_install_status("g", "error").unwrap()
+            }),
+            ("status by id, no text", |db| {
+                db.set_module_install_status_with_error("g", "error", None)
+                    .unwrap()
+            }),
+            // A reinstall that fails again: the upsert clears the text.
+            ("reinstall", |db| {
+                db.insert_global_module_install("g", "m", "2", "/m")
+                    .unwrap();
+                db.set_module_install_status("g", "error").unwrap();
+                db.set_global_module_container_name("m", "m").unwrap();
+            }),
+        ];
+        for (first, write_first) in &writers {
+            for (second, write_second) in &writers {
+                let db = Db::open_in_memory().unwrap();
+                db.insert_global_module_install("g", "m", "1", "/m")
+                    .unwrap();
+                db.set_global_module_status("m", ModuleStatus::Error, Some("failed".into()))
+                    .unwrap();
+                db.set_global_module_container_name("m", "m").unwrap();
+                write_first(&db);
+                write_second(&db);
+                assert_eq!(
+                    db.heal_started_global_module_installs().unwrap(),
+                    0,
+                    "{first}, then {second}"
+                );
+                assert!(!db.has_live_global_module_install().unwrap());
+
+                db.record_global_module_started("m", "m").unwrap();
+                let row = db.get_global_module_install("m").unwrap().unwrap();
+                assert_eq!(row.status, ModuleStatus::Installed);
+                assert_eq!(row.last_error, None);
+                assert!(db.has_live_global_module_install().unwrap());
+            }
+        }
     }
 }

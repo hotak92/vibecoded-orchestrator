@@ -180,6 +180,23 @@ def test_an_unidentified_session_never_reads_the_unprefixed_classes(mcp, monkeyp
     assert mcp.asked == []
 
 
+@pytest.mark.parametrize("call", [
+    lambda **kw: _search(**kw), lambda **kw: _structure("methods", "a.run", **kw)])
+@pytest.mark.parametrize("peers", ["Peer", "Peer,Other"])
+def test_an_unidentified_session_with_grants_says_its_own_code_is_missing(
+        mcp, monkeypatch, call, peers):
+    monkeypatch.setenv(cga.ACCESS_LIST_ENV, peers)
+    assert "own_project_missing" not in call()
+    monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", "")
+    mcp.asked.clear()
+    for answer in (call(), call(project="")):
+        assert "NOT searched" in answer["own_project_missing"]
+        assert peers.replace(",", ", ") in answer["own_project_missing"]
+    assert _prefixes(mcp) == set(peers.split(","))
+    # A granted project asked for by name is the whole answer.
+    assert "own_project_missing" not in call(project="Peer")
+
+
 def test_the_grants_of_a_guessed_project_are_not_the_callers(mcp, monkeypatch):
     config = SimpleNamespace(project_display_name="Root", codegraph_access_list=("Secret",))
     monkeypatch.setattr(srv, "_try_resolve_project_config", lambda: config)
@@ -276,3 +293,16 @@ def test_cli_knows_its_project_in_a_plain_terminal(cli, monkeypatch, tmp_path):
         {"env": {"CODE_GRAPH_PROJECT": "Filed", cga.ACCESS_LIST_ENV: "Pal"}}), encoding="utf-8")
     assert mod.main(["search", "run it"]) == 0
     assert _prefixes(client) == {"Filed", "Pal"}
+
+
+def test_cli_says_when_its_own_project_is_unknown(cli, monkeypatch, capsys):
+    mod, client = cli
+    for key in ("CODE_GRAPH_PROJECT", "PROJECT_NAME"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("vco_lib.codegraph_project_prefix.resolve_codegraph_prefix",
+                        lambda *_a, **_k: "")
+    assert mod.main(["search", "run it"]) == 0
+    assert _prefixes(client) == {"Peer"}
+    assert "NOT searched" in capsys.readouterr().err
+    assert mod.main(["search", "run it", "--project", "Peer"]) == 0
+    assert "NOT searched" not in capsys.readouterr().err

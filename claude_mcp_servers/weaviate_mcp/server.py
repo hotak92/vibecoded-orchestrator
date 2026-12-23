@@ -5916,8 +5916,10 @@ async def search_code_graph(
     if len(scoped) == 1 and scoped[0].is_self:
         # Naming your own project reads like leaving it out: peers included.
         scoped, _ = _code_graph_scope(None)
-    # Self, or the one granted peer the caller named: the project whose
-    # collections the expansion / chunk / sibling reads below use.
+    own_missing = _codegraph_access.own_project_missing(project, scoped)
+    # Self, or the granted peer the caller named (the first one when this
+    # project is unknown): the project whose collections the expansion / chunk
+    # / sibling reads below use.
     effective_project = scoped[0].name
     # v0.2.105: the scope table (+ "config", and "all" without config link
     # rows) lives in code_ranking — one home with the ranking it feeds.
@@ -6186,6 +6188,7 @@ async def search_code_graph(
                     "count": 0,
                     "results": [],
                     "error": _err_msg,
+                    **({"own_project_missing": own_missing} if own_missing else {}),
                     "collections_missing": _all_failed_names,
                     **({"property_missing": dict(_cg_missing_props)}
                        if _cg_missing_props else {}),
@@ -6628,6 +6631,8 @@ async def search_code_graph(
             "count": len(results),
             "results": results,
         }
+        if own_missing:
+            response_payload["own_project_missing"] = own_missing
         if layer_note:
             # LAYER-FILTER TRAP: tell the caller the layer filter was dropped.
             response_payload["note"] = layer_note
@@ -7314,10 +7319,14 @@ def query_code_structure(
     answers = [
         (p, _query_code_structure_in(query_type, target, p.name)) for p in scoped
     ]
-    if len(answers) == 1:
+    own_missing = _codegraph_access.own_project_missing(project, scoped)
+    if len(answers) == 1 and not own_missing:
         return answers[0][1]
-    return _large_result(_codegraph_access.merge_structure_answers(
-        [(p, json.loads(raw)) for p, raw in answers]))
+    merged = _codegraph_access.merge_structure_answers(
+        [(p, json.loads(raw)) for p, raw in answers])
+    if own_missing:
+        merged["own_project_missing"] = own_missing
+    return _large_result(merged)
 
 
 def _query_code_structure_in(query_type: str, target: str, effective_project: str) -> str:

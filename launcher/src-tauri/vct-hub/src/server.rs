@@ -180,7 +180,7 @@ pub async fn start_hub_server() -> Result<u16, String> {
     // (loopback default; 0.0.0.0 on user env opt-in OR while a
     // hub-consuming module is installed), never the bind-first
     // sequencing.
-    // A start the previous hub finished on its own can have left its row in
+    // A start that a hub up to v0.2.112 finished on its own left its row in
     // `error`; put it right before the bind and the resume sweep read it.
     if let Err(e) = launcher_state.0.heal_started_global_module_installs() {
         tracing::warn!(error = %e, "[vct-hub] could not check for started modules left in error");

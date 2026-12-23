@@ -2448,7 +2448,7 @@ pub async fn install_module_for_project(
                             // clear failure state instead of "installed but no
                             // container" silent-fail.
                             if is_global {
-                                let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                                let _ = db.set_global_module_last_error(&module_id, &e);
                             } else {
                                 let _ = db.set_module_last_error(&project_id, &module_id, Some(&e));
                             }
