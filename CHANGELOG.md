@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PowerShell 5.1 when it writes a file) had no functions in the code graph, a Latin-1 file lost its accented letters, and
   a Python file with a byte-order mark was skipped. A file that cannot be read as text is now counted and named at the
   end of the run (`Files not read cleanly`).
+- **Python functions defined inside other functions, or under `if`, `try` or `with`, are in the code graph.** They were left
+  out without a word. A route handler nested in an app factory is linked to its endpoint too.
+- **Python methods have callers and callees.** The calls made inside a method were never read, because an indented body
+  does not parse on its own, so `callers` missed every call made from a method.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

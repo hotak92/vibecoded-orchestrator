@@ -449,7 +449,8 @@ class AnalyzerResult:
     deleted_entities: int = 0
     #: v0.2.107 (CGWRITE-11): the analyzer's walk tally line (UTC start/end,
     #: phase seconds, embeds / stamped / skipped / rows written / xref reads);
-    #: "" when the run printed no final report.
+    #: "" when the run printed no final report. Followed by the files the run
+    #: could not read cleanly, when there are any.
     tally: str = ""
 
 

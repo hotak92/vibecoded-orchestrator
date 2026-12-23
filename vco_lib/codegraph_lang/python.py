@@ -293,11 +293,11 @@ def _py_extract_routes(
     """Build the ``KIND_API`` entities for every route decorator in the file.
 
     ``emitted_full_names`` maps ``id(func_node)`` -> the ``full_name`` of the
-    CodeFunction entity this producer emits for it. A route on a function that
-    gets NO CodeFunction row (a handler nested inside a Flask app factory, which
-    this producer does not walk) still yields its API row — just without a
-    ``handler`` edge. Never point the edge at a same-named function that is not
-    the actual handler; a wrong edge is worse than a missing one.
+    CodeFunction entity this producer emits for it (nested handlers of a Flask
+    app factory included since v0.2.113). A function missing from it still
+    yields its API row, without a ``handler`` edge. Never point the edge at a
+    same-named function that is not the actual handler; a wrong edge is worse
+    than a missing one.
     """
     frameworks, prefixes = _py_collect_app_bindings(tree)
     candidates: List[tuple] = []
@@ -401,6 +401,9 @@ def build_python_function_entity(
 ) -> CodeEntity:
     """Pure builder for a Python function/method CodeEntity (was
     ``CodeGraphAnalyzer._extract_function``'s entity construction).
+
+    ``parent_class`` is the enclosing scope: a method's class, or the dotted
+    path of the functions and classes around a nested function.
 
     Returns the entity WITHOUT the module reference (the writer stamps it).
     ``type_uses`` is python-only. Mutates no analyzer state.
@@ -540,13 +543,37 @@ def build_python_class_entities(
     return entities
 
 
+def _nested_functions(tree: ast.Module, seen: set) -> List[tuple]:
+    """``(function node, enclosing scope)`` of every ``def`` that is neither a
+    top-level statement nor a class's direct member (``seen``: their ids), in
+    source order. The scope is the dotted path of the classes and functions
+    around it, ``""`` for one under a module-level ``if`` / ``try`` / ``with``.
+    """
+    found: List[tuple] = []
+    stack: List[tuple] = [(tree, "")]
+    while stack:
+        parent, scope = stack.pop()
+        for node in ast.iter_child_nodes(parent):
+            inner = scope
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if not isinstance(node, ast.ClassDef) and id(node) not in seen:
+                    found.append((node, scope))
+                inner = f"{scope}.{node.name}" if scope else node.name
+            stack.append((node, inner))
+    found.sort(key=lambda item: (item[0].lineno, item[0].col_offset))
+    return found
+
+
 def extract_python_file(
     source_text: str, file_path: Path, repo_root: Path, helpers: Any,
 ) -> FileExtraction:
     """Pure producer: parse a Python file, RETURN a :class:`FileExtraction`.
 
     Emits entities in the imperative walk order (each class + its methods, then
-    top-level functions). ``imports`` are surfaced so the writer populates the
+    top-level functions), then (v0.2.113) the functions nested in functions or
+    under a module-level ``if`` / ``try`` / ``with`` — last, so a function that
+    had a row before keeps its name when a nested one shares it. Lambdas are not
+    named symbols and get no row, as in every other language. ``imports`` are surfaced so the writer populates the
     ``module_imports`` cross-ref cache (python-only).
     """
     content = source_text
@@ -624,6 +651,14 @@ def extract_python_file(
                 ))
                 stats['functions'] += 1
                 emitted_full_names[id(node)] = f"{file_path.stem}.{node.name}"
+
+    for node, scope in _nested_functions(tree, set(emitted_full_names)):
+        entity = build_python_function_entity(
+            node, file_path, repo_root, source_lines, helpers, parent_class=scope,
+        )
+        entities.append(entity)
+        stats['functions'] += 1
+        emitted_full_names[id(node)] = str(entity.full_name)
 
     # v0.2.92: HTTP routes -> CodeAPI. Appended LAST on purpose: the writer
     # resolves ``_handler_full_name`` only against entities it has ALREADY
