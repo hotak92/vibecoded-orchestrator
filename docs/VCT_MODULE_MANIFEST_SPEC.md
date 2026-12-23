@@ -542,7 +542,12 @@ KV store. How a value reaches the module depends on who starts the module:
   are edited for a project picked on the page. An installed module's
   per-project settings are offered only for projects where that module is
   installed and enabled (a per-project install, or an enabled machine-wide
-  one). A setting is offered only when a reader delivers it — keyed on
+  one). A module the launcher did not install but finds present is listed too:
+  a server in the user's `~/.claude.json` whose files sit in (or up to three
+  folders below) a directory with a `vct-module.json` naming that server in
+  `mcp_registration.mcp_name` (`vct_launcher_core::registered_modules`). Its
+  settings are offered and served by `/env` in the projects its server is on
+  in; its secrets are not served. A setting is offered only when a reader delivers it — keyed on
   `runtime.type`: a `container` / `service` module's listed keys reach its
   container and `/env`, everything else `/env` (the page shows which); a type
   no reader serves is neither offered nor stored. A module under development —
