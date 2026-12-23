@@ -694,7 +694,7 @@ foreach ($policy in @($VcoLc.containers)) {
         } catch { }
         # A live `stopping` container is left to finish its teardown, and so
         # is any container whose PID this host cannot judge.
-        if (Test-VcoContainerPidAlive -Runtime $Runtime -ContainerPid $containerPid) { continue }
+        if (Test-VcoContainerPidAlive -Runtime $Runtime -ContainerPid $containerPid -Container $container) { continue }
         Write-RecoveryLog -Container $container -Action "detected" -Reason "$status status with dead pid=$containerPid"
         Invoke-ZombieAction -Name $container -Service $service -Action ([string]$policy.on_zombie)
         continue

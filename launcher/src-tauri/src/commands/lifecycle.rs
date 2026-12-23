@@ -131,6 +131,14 @@ async fn detect_container_zombie(
             read("/proc/sys/kernel/hostname").trim(),
             read("/proc/sys/kernel/osrelease").trim(),
         );
+        if engine_is_here {
+            let record = ask(
+                runtime_binary,
+                &["inspect", "--format", "{{.ConmonPidFile}}", container_name],
+            )
+            .await;
+            engine_is_here = engine_keeps_the_pid_here(record.as_deref(), pid);
+        }
     }
     container_is_zombie(pid, on_this_host, engine_is_here)
 }
@@ -145,6 +153,18 @@ fn engine_names_this_host(named: Option<&str>, hostname: &str, kernel: &str) -> 
         && !kernel.is_empty()
         && !kernel.to_ascii_lowercase().contains("microsoft")
         && named == Some(format!("{hostname} {kernel}").as_str())
+}
+
+/// The engine's own record of the container is on this host's disk: `pidfile`,
+/// beside the `conmon.pid` the engine names, holding this very PID. Two hosts
+/// cloned from one image share hostname and kernel, not this. Unsure = no.
+/// MUST MATCH `vco_engine_is_this_host` in `templates/hooks/_lib/container-pid.sh`.
+fn engine_keeps_the_pid_here(conmon_pidfile: Option<&str>, pid: u32) -> bool {
+    conmon_pidfile
+        .map(std::path::Path::new)
+        .filter(|p| p.is_absolute())
+        .and_then(|p| std::fs::read_to_string(p.with_file_name("pidfile")).ok())
+        .is_some_and(|text| text.trim() == pid.to_string())
 }
 
 /// A container (podman on Linux, the caller's gate) is dead only on positive
@@ -1776,6 +1796,19 @@ mod services_lifecycle_tests {
             "WSL shares both"
         );
         assert!(!engine_names_this_host(Some(" "), "", ""), "nothing read");
+    }
+
+    #[test]
+    fn a_cloned_host_has_no_record_of_the_other_ones_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let conmon = dir.path().join("conmon.pid");
+        let named = conmon.to_str();
+        assert!(!engine_keeps_the_pid_here(named, 4242), "no record");
+        std::fs::write(dir.path().join("pidfile"), "4242\n").unwrap();
+        assert!(engine_keeps_the_pid_here(named, 4242));
+        assert!(!engine_keeps_the_pid_here(named, 77), "another container");
+        assert!(!engine_keeps_the_pid_here(None, 4242), "engine silent");
+        assert!(!engine_keeps_the_pid_here(Some(""), 4242), "field unknown");
     }
 
     /// R11 L6: the start path says a refused pin was refused and WHY —
