@@ -279,7 +279,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """One JSON object on stdout on every path (the bridge's wire contract)."""
     args = _build_parser().parse_args(argv)
     folders = {str(f): read_json_env_blocks(Path(f)) for f in args.project_folder}
-    print(json.dumps({"ok": True, "folders": folders}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "folders": folders}))
     return 0
 
 

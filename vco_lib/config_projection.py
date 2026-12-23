@@ -224,6 +224,7 @@ from vco_lib import infra_declarations as _infra
 from vco_lib import jsonc_edit, settings_refusal
 from vco_lib import service_endpoints as _service_endpoints
 from vco_lib.atomic import atomic_rewrite_text
+from vco_lib.console_text import read_stdin_utf8
 # v0.2.92 W18 — the tri-state probe result. Imported from `weaviate_helpers`
 # because that module is `vco_lib`'s dependency-free leaf (stdlib only), which
 # is what makes it a safe home for a type every other module needs; the type
@@ -4207,7 +4208,7 @@ def _cli_write_env_block(args: argparse.Namespace) -> int:
     4 refused or failed (a refused file is left byte-identical).
     """
     try:
-        request = json.loads(sys.stdin.read() or "{}")
+        request = json.loads(read_stdin_utf8() or "{}")
         values = request.get("set", {}) if isinstance(request, dict) else None
         owned = request.get("owned_keys", []) if isinstance(request, dict) else None
         if not isinstance(values, dict) or not isinstance(owned, list):
@@ -4324,7 +4325,7 @@ def _cli_from_db(args: argparse.Namespace) -> int:
         "project_root": str(bundle["project_root"]),
         "canonical_env": bundle["canonical_env"],
     }
-    print(json.dumps(out, indent=2, ensure_ascii=False))
+    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -4367,7 +4368,7 @@ def _cli_reproject_all(args: argparse.Namespace) -> int:
         "refused": len(refused),
         "outcomes": outcomes,
     }
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(json.dumps(summary, indent=2))
     return 0
 
 

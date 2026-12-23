@@ -1017,6 +1017,7 @@ def _run_analyzer(tmp_path: Path, *, refusal: str, rewalk: bool):
         mod.EmbeddingService.for_project = classmethod(fp)
         sys.argv = ["analyze_code_graph.py", r"{repo}", "--project", "Acme",
                     "--deferral-root", r"{repo}"]
+        from vco_lib.console_text import harden_stdio; harden_stdio()  # as the script's own entry does
         code = mod.main()
         if "for_project" in rec:
             open(r"{log}", "w").write(json.dumps(rec))

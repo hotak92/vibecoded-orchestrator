@@ -253,6 +253,7 @@ from vco_lib.config_projection import (
     list_canonical_keys,
     project_env_from_db,
 )
+from vco_lib.console_text import read_stdin_utf8
 
 
 # ─── Canonical key subset registry ───────────────────────────────────────
@@ -1510,7 +1511,7 @@ def _cli_sentinel(args: argparse.Namespace) -> int:
     from vco_lib.secrets_audit import KEYCHAIN_SENTINEL
 
     try:
-        request = json.loads(sys.stdin.read() or "{}")
+        request = json.loads(read_stdin_utf8() or "{}")
         keys = [str(k) for k in request.get("keys", [])]
     except (ValueError, AttributeError) as exc:
         _cli_error("bad_request", f"stdin is not a {{\"keys\": [...]}} object: {exc}")
@@ -1546,7 +1547,7 @@ def _cli_strip(args: argparse.Namespace) -> int:
     """``python -m vco_lib.env_template strip --project-folder <p>`` with
     ``{"keys": [...]}`` on stdin — the unregister's ``.env`` strip."""
     try:
-        request = json.loads(sys.stdin.read() or "{}")
+        request = json.loads(read_stdin_utf8() or "{}")
         keys = {str(k) for k in request.get("keys", [])}
     except (ValueError, AttributeError) as exc:
         _cli_error("bad_request", f"stdin is not a {{\"keys\": [...]}} object: {exc}")
@@ -1602,7 +1603,7 @@ def _cli_from_db(args: argparse.Namespace) -> int:
         "canonical_env_template": keys,
     }
     if args.json:
-        print(json.dumps(out, indent=2, ensure_ascii=False))
+        print(json.dumps(out, indent=2))
     else:
         for k, v in keys.items():
             print(f"{k}={v}")

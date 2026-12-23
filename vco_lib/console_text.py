@@ -23,13 +23,18 @@ are not VCO's — a PowerShell wrapper capturing ``2>&1``, ``| Tee-Object``.
 * a real console → leave the encoding alone (the console API renders
   Unicode), just never crash on a glyph (``errors="replace"``);
 * a pipe/file whose reader DECLARED UTF-8 (``PYTHONUTF8=1`` / UTF-8 mode, or
-  ``PYTHONIOENCODING=utf-8`` — the launcher sets both for every Python child)
+  ``PYTHONIOENCODING=utf-8`` — the launcher sets both for ``install.py``)
   → UTF-8;
 * any other pipe/file → ASCII, with typographic characters transliterated
   (``—`` → ``-``, ``→`` → ``->``, ``✓`` → ``[ok]``, unknown → ``?``). ASCII
   is the one encoding every Windows reader decodes identically.
 
 POSIX: a no-op (terminals and pipes are UTF-8 there).
+
+A CLI whose stdin / stdout is a JSON contract with another program (the
+launcher: Rust reads and writes UTF-8) does not depend on any of this: it
+prints plain ``json.dumps`` (ASCII, ``\\u`` escapes) and reads its request
+with :func:`read_stdin_utf8`.
 """
 
 from __future__ import annotations
@@ -96,6 +101,17 @@ def subprocess_text_kwargs() -> dict[str, Any]:
 #: on Windows writes the ANSI code page into a pipe. A flag, not
 #: ``PYTHONUTF8``: it also holds under ``-I``, which ignores the environment.
 UTF8_PYTHON_FLAGS: tuple[str, ...] = ("-X", "utf8")
+
+
+def read_stdin_utf8() -> str:
+    """All of stdin as UTF-8, whatever the locale. ``sys.stdin.read()`` decodes
+    with the ANSI code page on Windows, so a path like ``C:/Users/José`` in the
+    launcher's request arrived as another path. A UTF-8 mark is dropped; a
+    replaced stdin without bytes (a test's ``StringIO``) is read as it is."""
+    raw = getattr(sys.stdin, "buffer", None)
+    if raw is None:
+        return sys.stdin.read()
+    return raw.read().decode("utf-8-sig", errors="replace")
 
 
 def console_print(*args: Any, file: Any = None, **kwargs: Any) -> bool:
@@ -184,4 +200,4 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
 
 
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
-           "UTF8_PYTHON_FLAGS", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]
+           "UTF8_PYTHON_FLAGS", "read_stdin_utf8", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

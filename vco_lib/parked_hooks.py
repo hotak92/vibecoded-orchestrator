@@ -95,6 +95,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from vco_lib.console_text import read_stdin_utf8
 from vco_lib.hook_relative_paths import emit_relative_hooks_deferral
 from vco_lib.hook_retirements import (
     carry_parked_async_disables, normalize_command, sibling_matchers,
@@ -863,7 +864,7 @@ def _emit(payload: dict) -> None:
     import json
     import sys
 
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
 
 
@@ -886,7 +887,7 @@ def _cmd_carried(args: Any) -> int:
     from vco_lib.python_exe import resolve_install_root
 
     try:
-        req = json.loads(sys.stdin.read() or "{}")
+        req = json.loads(read_stdin_utf8() or "{}")
     except ValueError as exc:
         return _fail("bad_request", f"request is not JSON: {exc}")
     if not isinstance(req, dict):
