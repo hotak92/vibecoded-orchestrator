@@ -43,7 +43,7 @@ from typing import List, Optional, Tuple
 from urllib.parse import quote
 
 
-def sqlite_ro_uri(db_path: "str | Path", *, immutable: bool = False) -> str:
+def sqlite_ro_uri(db_path: "str | Path") -> str:
     """Build the read-only SQLite ``file:`` URI for ``db_path``.
 
     THE one home for this string (v0.2.96, ship-gate L-11). Eleven sites
@@ -61,17 +61,16 @@ def sqlite_ro_uri(db_path: "str | Path", *, immutable: bool = False) -> str:
     URI form requires (``file:C:/Users/...``); the drive colon is left as-is
     because SQLite accepts it and quoting it breaks the form.
 
-    :param immutable: append ``immutable=1`` — the "this file will not change
-        under us" promise used by the writer module's pre-flight read. Off by
-        default: it disables SQLite's change detection and must be opted into.
+    Never ``immutable=1``: launcher.db is a WAL database that the launcher and
+    the hub keep writing, and that flag makes SQLite skip the WAL, so committed
+    rows read as missing or old (v0.2.113).
     """
     raw = str(db_path).replace("\\", "/")
     # `safe` keeps the path separators and the Windows drive colon literal;
     # everything else that SQLite's URI parser would treat as syntax (?, #, %)
     # is percent-encoded.
     encoded = quote(raw, safe="/:")
-    params = "mode=ro" + ("&immutable=1" if immutable else "")
-    return f"file:{encoded}?{params}"
+    return f"file:{encoded}?mode=ro"
 
 
 def _discover_db_path() -> Optional[Path]:

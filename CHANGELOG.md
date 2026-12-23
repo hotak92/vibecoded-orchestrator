@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+- **An install now sees values the launcher has just saved.** `read_app_state_key` opened `launcher.db` in a mode that
+  skips the database's write-ahead log, so it could return the previous value of a key; it now reads what is committed.
 
 ### Removed
 
