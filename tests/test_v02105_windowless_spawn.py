@@ -362,6 +362,8 @@ Write-Output ("returned=" + $r.Count)
     shim.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexec "{sys.executable}" "$@"\n',
                     encoding="utf-8")
     shim.chmod(0o755)
+    if sys.platform == "win32":  # Windows starts the shim's .exe twin
+        shim = shim.with_name(shim.name + ".exe")
     env = _helper_env(tmp_path)
     env["VCT_VENV"] = str(shim)
     res = _run_ps(script, tmp_path, env)

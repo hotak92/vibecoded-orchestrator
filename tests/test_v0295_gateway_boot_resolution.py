@@ -55,7 +55,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.delenv("VCT_DISABLE_BOOT_SERVICE", raising=False)
     monkeypatch.delenv("VCT_MODEL_GATEWAY_SECRET_PROJECT", raising=False)
     monkeypatch.delenv("VCT_VENV", raising=False)
-    monkeypatch.setattr(bs.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: None)
     return home, state
 
 
@@ -107,7 +107,7 @@ def _fake_tools(monkeypatch) -> list:
     acceptance is an integration gap, named as one.
     """
     calls: list[list[str]] = []
-    monkeypatch.setattr(bs.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
 
     class _Done:
         returncode = 0

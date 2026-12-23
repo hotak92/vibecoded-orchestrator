@@ -78,7 +78,7 @@ function Find-WtrecRecord([string]$root, [string]$id) {
 # Must match wtrec_agent_def_isolation in the .sh sibling.
 function Get-WtrecAgentDefIsolation([string]$root, [string]$type) {
     $roots = @((Join-Path (Join-Path $root ".claude") "agents"),
-               (Join-Path (Join-Path $HOME ".claude") "agents"))
+               (Join-Path (Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) ".claude") "agents"))
     foreach ($r in $roots) {
         if (-not (Test-Path -LiteralPath $r -PathType Container)) { continue }
         $files = Get-ChildItem -LiteralPath $r -Recurse -File -Filter "*.md" -ErrorAction SilentlyContinue | Sort-Object FullName
@@ -210,7 +210,7 @@ function Test-WtrecKeptAlertOnce([string]$file, [string]$sessionId, [string]$pat
 # Invoke-WtrecSweep's rule d. Must match _wtrec_retention_days (.sh sibling).
 function Get-WtrecCleanupDays([string]$root) {
     $cfg = $env:CLAUDE_CONFIG_DIR
-    if (-not $cfg) { $cfg = Join-Path $HOME ".claude" }
+    if (-not $cfg) { $cfg = Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) ".claude" }
     $days = [double]30
     $files = @((Join-Path $cfg "settings.json"),
                (Join-Path (Join-Path $root ".claude") "settings.json"),

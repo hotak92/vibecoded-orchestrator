@@ -78,7 +78,11 @@ def test_main_entry_lock_acquires_on_clean_state(
             f"got {list(tmp_path.iterdir())}"
         )
         # File body holds PID + timestamp (newline-separated).
-        body = lock_path.read_text(encoding="utf-8").strip().splitlines()
+        if sys.platform == "win32":  # the locked byte cannot be read by another handle
+            handle.seek(0)
+            body = handle.read().decode("utf-8").strip().splitlines()
+        else:
+            body = lock_path.read_text(encoding="utf-8").strip().splitlines()
         assert len(body) >= 2, (
             f"expected at least 2 lines (pid + ts); got {body!r}"
         )

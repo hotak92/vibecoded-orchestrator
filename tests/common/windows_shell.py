@@ -105,6 +105,8 @@ def windows_argv(args: Any) -> Any:
     shell = _shell(_POSIX_SHELLS[argv[0]]) if argv[0] in _POSIX_SHELLS else None
     if shell:
         argv[0] = shell
+    elif argv[0] == "python3":  # Windows has the Store's placeholder under that name
+        argv[0] = sys.executable
     elif not Path(argv[0]).suffix or Path(argv[0]).suffix in (".sh", ".py"):
         interpreter = _shebang(argv[0]) if os.path.isfile(argv[0]) else None
         if interpreter:
@@ -125,6 +127,17 @@ def windows_env(env: Mapping[str, str]) -> "dict[str, str]":
     if "HOME" in have and "USERPROFILE" not in have:
         out["USERPROFILE"] = out["HOME"]
     return out
+
+
+def _with_vco_python(argv: Any, env: Mapping[str, str]) -> "dict[str, str]":
+    """``env`` for a ``.ps1`` hook: this interpreter is the VCO venv unless the
+    test says otherwise. On Windows a hook starts every background program
+    through that Python and refuses loudly without one."""
+    have = {k.upper() for k in env}
+    if have & {"VCT_VENV", "VCT_INSTALL_ROOT", "VCO_FIND_PYTHON_PATH_ONLY"} \
+            or not any(str(a).endswith(".ps1") for a in argv):
+        return dict(env)
+    return {**env, "VCT_VENV": sys.executable}
 
 
 def native_path(text: str) -> str:
@@ -162,6 +175,8 @@ def install() -> None:
                 args = windows_argv(args)
             if kwargs.get("env") is not None:
                 kwargs["env"] = windows_env(kwargs["env"])
+            if isinstance(args, list):
+                kwargs["env"] = _with_vco_python(args, kwargs.get("env") or os.environ)
             if isinstance(args, list) and Path(str(args[0])).name.lower() in ("bash.exe", "sh.exe"):
                 kwargs["env"] = _keep_path_order(kwargs.get("env") or os.environ, inherited)
             if (kwargs.get("text") or kwargs.get("universal_newlines")) \
@@ -176,7 +191,12 @@ def install() -> None:
     def which(cmd: Any, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
         if path is None and cmd in _POSIX_SHELLS and called_from_a_test():
             return _shell(_POSIX_SHELLS[cmd])
-        return real_which(cmd, mode, path)
+        found = real_which(cmd, mode, path)
+        if found is None and path is None and called_from_a_test() and (bash := _shell("bash")):
+            # `cat`, `dirname`, ...: Git's own, also where they are not on PATH.
+            git_tool = Path(bash).parents[1] / "usr" / "bin" / f"{cmd}.exe"
+            found = str(git_tool) if git_tool.is_file() else None
+        return found
 
     @functools.wraps(real_write)
     def write_text(self: Path, data: str, encoding: Any = None, errors: Any = None,

@@ -302,7 +302,8 @@ def test_the_models_mount_cli_prints_the_json_reply(tmp_path, capsys, monkeypatc
 
 
 def test_the_mounted_store_is_the_bind_sources_models_folder_or_unknown(tmp_path):
-    assert pw.mounted_ollama_store(tmp_path, {pw.OLLAMA_DATA_SOURCE_KEY: "/srv/ollama"}) == Path("/srv/ollama/models").resolve()
+    source = str(tmp_path / "srv")  # a drive of its own on Windows
+    assert pw.mounted_ollama_store(tmp_path, {pw.OLLAMA_DATA_SOURCE_KEY: source}) == (tmp_path / "srv" / "models").resolve()
     assert pw.mounted_ollama_store(tmp_path, {pw.OLLAMA_DATA_SOURCE_KEY: "vco_ollama_data"}) is None
     assert pw.mounted_ollama_store(tmp_path, {}) is None
     assert pw.is_host_path("C:\\models") and pw.is_host_path("./x") and not pw.is_host_path("vol")

@@ -425,10 +425,10 @@ def test_router_bash_plan_names_the_source_file(router, tmp_path: Path):
     is invoked with that file as --source-file."""
     target = tmp_path / "ingest.py"
     target.write_text("def say(msg):\n    return msg\n", encoding="utf-8")
-    plan = router._bash_plan({"tool_input": {"command": f"sed -n 1,40p {target}"}},
+    plan = router._bash_plan({"tool_input": {"command": f"sed -n 1,40p {target.as_posix()}"}},
                              str(tmp_path))
     # an absolute target passes through the classifier as written
-    assert plan.cg_symbols == [("say", str(target))], plan.cg_symbols
+    assert plan.cg_symbols == [("say", target.as_posix())], plan.cg_symbols
     argv = router._cg_argv(*plan.cg_symbols[0], router.cg_policy(plan.cg_profile),
                            ["say"])
-    assert "--source-file" in argv and str(target) in argv, argv
+    assert "--source-file" in argv and target.as_posix() in argv, argv

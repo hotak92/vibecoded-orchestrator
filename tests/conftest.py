@@ -1024,6 +1024,10 @@ def _block_real_model_cli(request):
                 os.environ["PATH"] = prev_path
         hits, _model_cli_hits_seen[0] = _read_model_cli_hits(
             _model_cli_hits_seen[0])
+        if sys.platform == "win32":
+            # A bundle update asks the CLI's version there (and only there);
+            # that is no model call, and the refusal reads as "unknown".
+            hits = [h for h in hits if not h.rstrip().endswith("\tclaude --version")]
         if hits:
             raise AssertionError(
                 f"{len(hits)} spawn(s) of a model CLI reached the W-MODEL-CLI "

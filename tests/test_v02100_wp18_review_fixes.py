@@ -137,7 +137,8 @@ class TestFrontmatterDetection:
         root.mkdir()
         text = "---\nname: x\ncommand: {{ORCHESTRATOR_ROOT}}\n---\nBody {{ORCHESTRATOR_ROOT}}\n"
         result = _render(text, root, escape="yaml")
-        assert f'command: "{root}"' in result.text
+        quoted = str(root).replace("\\", "\\\\")
+        assert f'command: "{quoted}"' in result.text
         assert f"Body {root}" in result.text
 
 

@@ -137,7 +137,8 @@ function Resolve-VcoPrRealPath {
 }
 
 function Get-VcoPrHomes {
-    $osHome = [System.Environment]::GetFolderPath('UserProfile')
+    $osHome = $env:USERPROFILE  # what Python's Path.home() reads on Windows
+    if (-not $osHome) { $osHome = [System.Environment]::GetFolderPath('UserProfile') }
     if (-not $osHome) { $osHome = $env:HOME }
     if (-not $osHome) { $osHome = $env:USERPROFILE }
     $override = ""

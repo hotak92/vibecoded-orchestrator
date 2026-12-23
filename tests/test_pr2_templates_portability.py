@@ -39,6 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.common.windows_shell import native_path  # noqa: E402
 from vco_lib import project_init  # noqa: E402
 
 
@@ -119,7 +120,7 @@ class AgentSubsTests(unittest.TestCase):
         self.assertEqual(subs["{{PROJECT_ROOT}}"], str(Path("/opt/vco-clone")))
         # And explicit None has the same fallback.
         subs2 = project_init._agent_subs(orch, project_root=None)
-        self.assertEqual(subs2["{{PROJECT_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs2["{{PROJECT_ROOT}}"], str(Path("/opt/vco-clone")))
 
     def test_project_root_substitution_round_trip(self):
         """Apply substitutions to an agent body using all 4 placeholders,
@@ -566,7 +567,7 @@ class EnsureContainersHookTests(unittest.TestCase):
             out = subprocess.run(
                 ["bash", "-c", f'. "{lib}"; vco_resolve_compose_dir "$1"; printf %s "$COMPOSE_DIR"',
                  "x", str(root)], env=env, capture_output=True, text=True, timeout=30).stdout
-            self.assertEqual(out, str(root / "infrastructure"))
+            self.assertEqual(native_path(out), str(root / "infrastructure"))
             (root / "infrastructure").rmdir()
             out = subprocess.run(
                 ["bash", "-c", f'. "{lib}"; vco_resolve_compose_dir "$1"; printf %s "$COMPOSE_DIR"',

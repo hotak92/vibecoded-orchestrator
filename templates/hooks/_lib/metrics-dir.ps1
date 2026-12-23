@@ -37,8 +37,8 @@
 # %USERPROFILE% on Windows and to $HOME on Linux/macOS, which is exactly what
 # Python does. Falls back only if that returns empty.
 function Get-VcoMetricsUserHome {
-    $home_ = [System.Environment]::GetFolderPath('UserProfile')
-    if (-not $home_) { $home_ = $env:USERPROFILE }
+    $home_ = $env:USERPROFILE  # what Python's Path.home() reads on Windows
+    if (-not $home_) { $home_ = [System.Environment]::GetFolderPath('UserProfile') }
     if (-not $home_) { $home_ = $env:HOME }
     if (-not $home_) { $home_ = $HOME }
     return $home_

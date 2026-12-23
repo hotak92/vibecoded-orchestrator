@@ -55,7 +55,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
     monkeypatch.delenv("VCT_DISABLE_BOOT_SERVICE", raising=False)
     # Never let a real systemctl/launchctl/schtasks be found.
-    monkeypatch.setattr(bs.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: None)
     return home, state
 
 
@@ -100,7 +100,7 @@ def _fake_tools(monkeypatch) -> list:
     Windows task — that acceptance is an integration gap, named as one.
     """
     calls: list[list[str]] = []  # noqa: F841 — returned below
-    monkeypatch.setattr(bs.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
 
     class _Done:
         returncode = 0

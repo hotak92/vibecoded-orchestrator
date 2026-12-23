@@ -928,11 +928,13 @@ def renders_under_moved_root(
     after = probe_text[at + len(sentinel):]
     nxt = after.find(sentinel)
     literal = (after[:nxt] if nxt >= 0 else after).split("\n", 1)[0] or "\n"
-    end = installed_text.find(literal, at)
-    if end <= at:  # an old root that needed quotes has its backslashes doubled
-        end = installed_text.find(literal.replace("\\", "\\\\"), at)
-    if end <= at:
+    # An old root that needed quotes has its backslashes doubled, there only: the
+    # nearest of the two spellings ends it (the body repeats the plain one).
+    ends = [pos for text in (literal, literal.replace("\\", "\\\\"))
+            if (pos := installed_text.find(text, at)) > at]
+    if not ends:
         return False
+    end = min(ends)
     found = installed_text[at:end]
     candidates: List[str] = []
     for c in (found, found[1:] if found[:1] in ("'", '"') else ""):

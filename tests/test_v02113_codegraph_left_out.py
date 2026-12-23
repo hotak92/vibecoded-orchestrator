@@ -129,7 +129,7 @@ def test_a_moved_project_is_told_its_new_paths(root: Path, tmp_path: Path, monke
     lo.moved("Acme", root, new)
     entry = _entry(new)
     assert entry is not None and "`!/lib/third_party/`" in entry.detected
-    assert str(new) in entry.detected and str(root) not in entry.detected
+    assert new.as_posix() in entry.detected and root.as_posix() not in entry.detected
     assert lo.still_current(new, "Acme") and lo.tell(new, "Acme")  # the one still to be told
     entry = _entry(new)
     assert entry is not None and "!/vendored/" in entry.detected and str(root) not in entry.detected

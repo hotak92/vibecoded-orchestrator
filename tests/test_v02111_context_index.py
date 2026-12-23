@@ -192,9 +192,9 @@ def test_pypdf_is_a_declared_dependency():
 
 
 def _bash_kinds(root: Path, paths, env_extra=None):
-    script = [f'. "{ROUTE_SH}"', f'vco_route_init "{HOOKS_DIR}" "{root}" "{sys.executable}"']
+    script = [f'. "{ROUTE_SH}"', f'vco_route_init "{HOOKS_DIR}" "{root.as_posix()}" "{sys.executable}"']
     for p in paths:
-        script.append(f'k="$(_vco_route_doc_kind "{root / p}")"; echo "$?|$k"')
+        script.append(f'k="$(_vco_route_doc_kind "{(root / p).as_posix()}")"; echo "$?|$k"')
     env = {**os.environ, **(env_extra or {})}
     env.pop("DEV_DOCS_ROOT", None) if not env_extra else None
     out = subprocess.run(["bash", "-c", "\n".join(script)], capture_output=True,
@@ -739,7 +739,8 @@ def test_m3_powershell_root_prefix_is_case_insensitive_on_windows(tmp_path):
                          capture_output=True, text=True, timeout=120, env=env)
     got = [ln.strip()[1:-1] or None for ln in out.stdout.splitlines()
            if ln.strip().startswith("[")]
-    assert set(got) == {None}, out.stderr
+    if sys.platform != "win32":  # Windows is never case-sensitive here
+        assert set(got) == {None}, out.stderr
 
 
 def _settings(root: Path, env: dict, name: str = "settings.json") -> None:

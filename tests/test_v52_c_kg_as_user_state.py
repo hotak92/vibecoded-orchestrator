@@ -240,7 +240,7 @@ class FreshInstallMaterializationTests(unittest.TestCase):
         self.assertEqual(result["errors"], [])
         expected_rels = _ALLOWLISTED_RELS + _CURATED_RELS
         for rel in expected_rels:
-            dest_rel = str(Path(rel))
+            dest_rel = rel
             self.assertIn(
                 dest_rel, result["actions"]["create"],
                 f"{rel} missing from create actions: "
@@ -258,7 +258,7 @@ class FreshInstallMaterializationTests(unittest.TestCase):
         ops = project_init._enumerate_bundle_files(self.orch, project_root=None)
         dests = {op.dest_rel for op in ops}
         for rel in _CURATED_RELS + _ALLOWLISTED_RELS:
-            self.assertIn(str(Path(rel)), dests, f"{rel} missing for root None")
+            self.assertIn(rel, dests, f"{rel} missing for root None")
 
     def test_root_target_nested_subdirectories_preserved(self):
         project_init.install_project_bundle(
@@ -311,11 +311,11 @@ class FreshInstallMaterializationTests(unittest.TestCase):
         self.assertEqual(result["errors"], [])
         created = set(result["actions"]["create"])
         for rel in _ALLOWLISTED_RELS:
-            self.assertIn(str(Path(rel)), created,
+            self.assertIn(rel, created,
                           f"allowlisted {rel} should ship per-project")
             self.assertTrue((self.proj / Path(rel)).exists())
         for rel in _CURATED_RELS:
-            self.assertNotIn(str(Path(rel)), created,
+            self.assertNotIn(rel, created,
                              f"curated {rel} MUST NOT ship to a non-root project")
             self.assertFalse((self.proj / Path(rel)).exists(),
                              f"curated {rel} leaked onto disk in a non-root project")

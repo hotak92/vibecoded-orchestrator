@@ -88,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the check whether a project may write to a collection said yes for one it may only read. They now use VCO's own
   Python. The git credential helper refused every stored GitHub token under Git Bash, because Windows files have no
   Unix permissions; it serves them now, and `vct doctor` no longer "fixes" the same files on each run.
+- **Windows: after the VCO folder is moved, agent files that name it are updated without a backup copy.** When the old
+  folder's name needed quotes, VCO took its own file for one you had edited.
+- **Windows: accents survive in the bash hooks**, which read and wrote text in the Windows code page under Git Bash. The
+  PowerShell hooks now look for your profile folder where VCO's Python code does.
 - **Windows: a hook's helper process does not stay behind for hours.** Python processes started by hooks that had been
   killed were found a day and a half later, still waiting for input. A helper now leaves by itself after fifteen minutes
   without an end of input, longer than any hook may run, and three hooks no longer send Python its program through a pipe.
