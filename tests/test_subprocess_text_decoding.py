@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests.common.child_env import child_env
 from vco_lib import console_text
 
 REPO = Path(__file__).resolve().parents[1]
@@ -228,11 +230,8 @@ def test_a_python_child_under_minus_I_answers_in_utf8() -> None:
     """The resume check's probes run ``python -I``, which ignores
     ``PYTHONUTF8``; their stdout is a path. The C locale stands in for a
     Windows ANSI code page: without the flag the child cannot write ``é``."""
-    env = {"PATH": "", "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"}
-    if sys.platform == "win32":
-        import os
-
-        env = dict(os.environ)
+    env = child_env() if sys.platform == "win32" else child_env(
+        {"PATH": "", "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"})
     code = "import sys; print(sys.stdout.encoding, 'caf\\xe9')"
     proc = subprocess.run([sys.executable, "-I", *console_text.UTF8_PYTHON_FLAGS, "-c", code],
                           capture_output=True, env=env, timeout=60,
