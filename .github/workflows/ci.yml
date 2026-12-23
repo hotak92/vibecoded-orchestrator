@@ -608,7 +608,7 @@ jobs:
       - name: Install the optional code-graph parsers
         run: python -m vco_lib.codegraph_parsers install --all
       - name: pytest
-        run: python -m pytest tests/ -q -n auto --dist loadfile --durations=30 -o faulthandler_timeout=900 --junitxml=junit-windows.xml
+        run: python -m pytest tests/ -q -n auto --dist loadfile --durations=30 -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true --junitxml=junit-windows.xml
       - name: Keep the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

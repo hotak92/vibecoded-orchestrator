@@ -302,7 +302,7 @@ def _machine_id_hash() -> str:
 
 def _write_status(message: str) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    STATUS_FILE.write_text(message + "\n")
+    STATUS_FILE.write_text(message + "\n", encoding="utf-8")
 
 
 def _load_cached() -> Optional[LicenseResult]:
@@ -765,7 +765,7 @@ def license_status() -> dict:
     status_message = ""
     try:
         if STATUS_FILE.exists():
-            status_message = STATUS_FILE.read_text().strip()
+            status_message = STATUS_FILE.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         pass
 

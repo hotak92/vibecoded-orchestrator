@@ -162,6 +162,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result was read in the wrong character set, so no line was recognised and the report was never written.
 - Windows: VCO's messages in the launcher and in PowerShell show a dash or an arrow as `-` or `->`, not as an unreadable
   character.
+- **Windows: a question with accents or symbols is learned from.** The search waiting for the end of the turn was written as
+  UTF-8 and read in the Windows character set: the question came back garbled, or the search was dropped.
+- **Windows: VCO no longer hangs when it may not write to a folder.** Python's own function for temporary files tries
+  about two billion names there before it gives up. VCO now stops at once and names the folder.
 - Windows: a background program that cannot start because its folder is gone is reported with that folder's name.
 - Windows: the review of a commit recognises a file that is named the Git Bash way (`/c/Users/...`).
 - `migrate-development-temporal-props.sh` run by hand in Git Bash handled only the last collection it found.
