@@ -86,6 +86,7 @@ FUNCTIONS = [
     _row("svc.Svc.valueOfAll", line=20),
     _row("svc.Svc.valueOf.extra", line=30),
     _row("svc.Svc.valueOf#2", "other/svc.ts", line=2),
+    _row("n.B.Opts.run", "src/n.rs", line=10), _row("n.A.Opts.run", "src/n.rs", line=5),
     SAVE, _row("app.first", "src/app.ts", call_names=["valueOf"]), USE,
 ]
 BASE_A, BASE_B = _row("m.A"), _row("m.B")
@@ -94,6 +95,14 @@ CLASSES = [
          refs={"extends": [BASE_B]}),
     _row("m.Cfg", "src/m.rs", line=2, methods=["open"], composes=["One"],
          refs={"extends": [BASE_A]}),
+    # Two nested classes that were both stored as `n.Opts` until v0.2.113, the
+    # one of another module, and longer names of the same words.
+    _row("n.sub.Opts", "src/n/sub.rs", methods=["other"]),
+    _row("n.B.Opts", "src/n.rs", line=9, methods=["load"], composes=["Two"],
+         refs={"extends": [BASE_B]}),
+    _row("n.A.Opts", "src/n.rs", line=3, methods=["open"], composes=["One"],
+         refs={"extends": [BASE_A]}),
+    _row("n.A.Opts.Item", "src/n.rs", line=4, methods=["item"]),
 ]
 LINKS = [
     SimpleNamespace(uuid=f"ix{i}", references=None, properties={
@@ -190,6 +199,25 @@ def test_mcp_class_twins_all_answer(client, query_type, key, first, second):
     assert "class" not in only["results"][0] and "definitions" not in only
 
 
+@pytest.mark.parametrize("query_type, key, first, second", [
+    ("methods", "name", "open", "load"),
+    ("extends", "full_name", "m.A", "m.B"),
+    ("composes", "composed_class", "One", "Two"),
+])
+def test_the_name_two_nested_twins_shared_answers_with_both(client, query_type, key, first, second):
+    answer = _ask(query_type, "n.Opts")
+    assert [(r[key], r["class"]) for r in answer["results"]] == [
+        (first, "n.A.Opts"), (second, "n.B.Opts")]
+    assert _defs(answer) == [("n.A.Opts", "src/n.rs"), ("n.B.Opts", "src/n.rs")]
+    # Its own name still answers alone, whoever else it is a former name of.
+    assert "definitions" not in _ask(query_type, "n.A.Opts")
+
+
+def test_the_shared_name_of_the_twins_methods_answers_with_both(client):
+    assert _defs(_ask("callers", "n.Opts.run")) == [
+        ("n.A.Opts.run", "src/n.rs"), ("n.B.Opts.run", "src/n.rs")]
+
+
 def test_mcp_interactions_and_config_of_cover_every_overload(client):
     answer = _ask("interactions", "svc.Svc.valueOf")
     assert {r["endpoint"] for r in answer["results"]} >= {"/0", "/1", "/2"}
@@ -231,6 +259,16 @@ def test_cli_class_twins_all_answer(cli, capsys, query_type, first, second):
     cli.query_structure(query_type, "m.Cfg", hook_format=True)
     rows = capsys.readouterr().out.splitlines()
     assert [r.split(" | ")[0] for r in rows] == ["CODE: m.Cfg", "CODE: m.Cfg#2"]
+
+
+def test_cli_shows_both_twins_of_a_former_shared_name(cli, capsys):
+    cli.query_structure("methods", "n.Opts")
+    out = capsys.readouterr().out
+    assert out.index("'n.A.Opts'") < out.index("- open") < out.index("'n.B.Opts'") \
+        < out.index("- load")
+    cli.query_structure("callers", "n.Opts.run")
+    out = capsys.readouterr().out
+    assert "n.A.Opts.run  (src/n.rs:5)" in out and "n.B.Opts.run  (src/n.rs:10)" in out
 
 
 def test_cli_interactions_cover_every_overload(cli, capsys):

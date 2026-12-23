@@ -1824,7 +1824,7 @@ class CodeGraphQuery:
 
                 overloads = overload_rows(response.objects)
                 if len(overloads) > 1 and strip_occurrence(target) == target:
-                    print(f"\n🔗 '{target}' has {len(overloads)} overloads; the code "
+                    print(f"\n🔗 '{target}' names {len(overloads)} functions; the code "
                           "graph does not record which one a call picks:")
                     for row in overloads:
                         p = row.properties or {}

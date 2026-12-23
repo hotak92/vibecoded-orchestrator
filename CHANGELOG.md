@@ -220,8 +220,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).
   A symbol with no namesake in its file keeps its name and is not indexed again. Asking for `Svc.valueOf` (callers,
   methods, base classes, interactions, paths, the hooks' code context) answers with every overload and says where each
-  one is; `Svc.valueOf#2` asks for that one. The code graph does not record which overload a call picks, so the callers
-  shown are those of the name. The hooks show five at most and say how many they left out.
+  one is; `Svc.valueOf#2` asks for that one. The name that nested twins shared before (`models.Config`) answers with
+  all of them. The code graph does not record which overload a call picks, so the callers shown are those of the name.
+  The hooks show five at most and say how many they left out. An overload added above others renumbers those below it, so
+  they are indexed again.
 - **Files with accents or other non-ASCII letters in their path are no longer skipped.** Git prints such a path in an
   escaped form that matches no file, so an incremental code-graph update never indexed an edited or renamed `café.py`
   while removing its old entries. The launcher's update dialogs now show such names as they are, an agent worktree that
