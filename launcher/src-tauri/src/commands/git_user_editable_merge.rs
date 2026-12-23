@@ -7287,7 +7287,7 @@ pub(crate) mod tests {
         );
         for needle in [
             "collect_conflicted_files(&install_path)",
-            "kept_entry.is_some() || operation_concluded(&install_path)",
+            "let pop_conflict_after_success = operation_concluded(&install_path);",
             "= stopped_on_pop_conflict(",
         ] {
             assert!(

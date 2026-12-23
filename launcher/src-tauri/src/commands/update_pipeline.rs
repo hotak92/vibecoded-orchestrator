@@ -1078,8 +1078,7 @@ async fn reconcile_and_pull(
                 Settled::Conflict { sha, .. } => Some(sha.as_str()),
                 _ => None,
             };
-            let pop_conflict_after_success =
-                kept_entry.is_some() || operation_concluded(&install_path);
+            let pop_conflict_after_success = operation_concluded(&install_path);
 
             tracing::warn!(
                 "[vct] {}: pull exited 0 but the working tree has {} unmerged file(s) — {}.",
@@ -1367,7 +1366,7 @@ async fn after_success(
         Settled::Conflict { sha, .. } => Some(sha.as_str()),
         _ => None,
     };
-    if kept_entry.is_some() || (!unmerged.is_empty() && operation_concluded(install_path)) {
+    if !unmerged.is_empty() && operation_concluded(install_path) {
         return Err(stopped_on_pop_conflict(
             install_path,
             surface,

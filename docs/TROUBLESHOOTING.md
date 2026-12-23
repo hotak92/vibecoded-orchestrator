@@ -1054,7 +1054,9 @@ them as a stash entry named `autostash`, prints a line, and reports success. **N
 launcher took that for a clean restore and said nothing.
 
 Since v0.2.113 the update looks for its own entry in the stash, applies exactly that commit with a few retries, and then
-file by file, which also works while the index is locked. It removes the entry only when everything is back. A file that
+file by file, which also works while the index is locked. It removes the entry only after it read every file again and
+no other git command is running; otherwise the changes are back and a spare copy stays, with a command that checks and
+removes it. A file that
 was edited on the same lines meanwhile is left as it is; the update's final message and an `update_local_changes_in_stash`
 entry (Preferences → Updates, and `UPDATE_DEFERRED.md`) then name it, together with the command:
 
@@ -1062,6 +1064,10 @@ entry (Preferences → Updates, and `UPDATE_DEFERRED.md`) then name it, together
 git stash show -p <commit>                                                                # look first
 python -m vco_lib.update_autostash restore --folder <orchestrator root> --sha <commit>    # put them back
 ```
+
+If git could not even list the changes in the stash (another process held it), the update stores them itself. When that
+fails too, it keeps the commit under `refs/vco/autostash/`, where git's cleanup cannot remove it, and the message gives
+the full commit id; the same `restore` command takes it.
 
 `restore` changes only files where your edit fits, names the others, and can be run again. An entry an **earlier** update
 left is reported at launcher start, at the end of an update and by `vco doctor`, never applied: it may be old. When HEAD's

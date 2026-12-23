@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a few retries and then file by file, and removes it only when everything is back. If a file cannot be restored, the
   final message and an `update_local_changes_in_stash` entry name it, with the command that restores it. Entries left by
   earlier updates are reported at launcher start and by `vco doctor`, never applied automatically.
+  Changes git could not even store in the stash are found too: the update stores them, or keeps their commit under a ref
+  of its own and names it.
 - "Reset to upstream" during a stopped merge or rebase lost the uncommitted changes that merge had set aside: its backup
   could not see them. They are now kept in the git stash and reported.
 - A merge or rebase that landed but whose restored changes conflict now opens the "your local changes" dialog. It used

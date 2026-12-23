@@ -5931,7 +5931,7 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
     let mut last_err: Option<String> = None;
     // Aborting makes git re-apply the user's set-aside changes; it exits 0
     // when that fails too (v0.2.113).
-    let set_aside = crate::commands::update_autostash::pending_autostash(&install_path);
+    let set_aside = crate::commands::update_autostash::pending_autostash(&install_path).await;
 
     if in_merge {
         let out = run_git_raw(&install_path, &["merge", "--abort"])
@@ -6067,18 +6067,8 @@ pub(crate) fn read_update_resume_sentinel(install_path: &Path) -> Option<UpdateR
 /// conflict-return log line (`log_conflict_payload_return`) can say
 /// `sentinel_written=true|false` truthfully instead of "the writer was
 /// called". Callers that do not care ignore the bool.
-pub(crate) fn write_update_resume_sentinel(
-    install_path: &Path,
-    operation: &str,
-    branch: &str,
-    sha_at_conflict: &str,
-) -> bool {
-    let autostash = crate::commands::update_autostash::pending_autostash(install_path);
-    write_update_resume_sentinel_for(install_path, operation, branch, sha_at_conflict, autostash)
-}
-
-/// [`write_update_resume_sentinel`] with the autostash named by the caller
-/// (a pop conflict: git no longer holds it as pending).
+///
+/// `autostash`: the user's changes the operation set aside, if any.
 pub(crate) fn write_update_resume_sentinel_for(
     install_path: &Path,
     operation: &str,
@@ -6149,6 +6139,17 @@ pub(crate) fn write_update_resume_sentinel_for(
         return false;
     }
     true
+}
+
+/// Tests: [`write_update_resume_sentinel_for`] with nothing set aside.
+#[cfg(test)]
+pub(crate) fn write_update_resume_sentinel(
+    install_path: &Path,
+    operation: &str,
+    branch: &str,
+    sha_at_conflict: &str,
+) -> bool {
+    write_update_resume_sentinel_for(install_path, operation, branch, sha_at_conflict, None)
 }
 
 /// Best-effort: delete the resume sentinel. No-op when the file is
@@ -6335,7 +6336,7 @@ next successful install.py run, so the resolution is one command.\n\
 ///
 /// ```ignore
 /// let sha = read_head_sha(&install_path).await.unwrap_or_default();
-/// write_update_resume_sentinel(&install_path, OP, &pull_branch, &sha);
+/// write_update_resume_sentinel_for(&install_path, OP, &pull_branch, &sha, autostash);
 /// write_update_resume_deferral(&install_path, OP, &pull_branch);
 /// ```
 ///
@@ -6371,7 +6372,9 @@ pub(crate) async fn write_resume_sentinel_and_deferral(
     pull_branch: &str,
 ) -> bool {
     let sha = read_head_sha(install_path).await.unwrap_or_default();
-    let written = write_update_resume_sentinel(install_path, operation, pull_branch, &sha);
+    let autostash = crate::commands::update_autostash::pending_autostash(install_path).await;
+    let written =
+        write_update_resume_sentinel_for(install_path, operation, pull_branch, &sha, autostash);
     write_update_resume_deferral(install_path, operation, pull_branch);
     written
 }
@@ -6679,7 +6682,7 @@ pub(crate) async fn conclude_stopped_operation(
     sentinel: &UpdateResumeSentinel,
 ) -> Result<(), String> {
     use crate::commands::update_autostash as autostash;
-    let set_aside = autostash::pending_autostash(install_path);
+    let set_aside = autostash::pending_autostash(install_path).await;
     finish_merge_or_rebase(install_path, in_merge).await?;
     let settled =
         autostash::settle_recorded(install_path, "one_click_resolution", set_aside.as_deref())

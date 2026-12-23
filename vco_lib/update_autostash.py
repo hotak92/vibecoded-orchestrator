@@ -16,14 +16,18 @@ version (2.43 calls every failure a conflict) and exits 0. Two states:
   and the user's edits were gone from the working tree without a word.
 
 So the authority is the stash itself: an autostash entry that this git
-operation created and that is still listed was NOT restored. This module is
+operation created and that is still listed was NOT restored. One that is not
+listed was applied, unless its edits are missing from the files: then git could
+not even store it (``refs/stash`` held by another process), and the changes
+exist only as an unreferenced commit. This module is
 the one home of what follows from that, for the launcher (through
 ``services/vco_lib_bridge.rs``), the doctor and the user's terminal:
 
 * :func:`settle` — put exactly that entry back: ``git stash apply <sha>`` with
   bounded retries, then file by file (:func:`restore_files`, which needs no
-  index lock); drop the entry, found by sha, only once everything is back.
-  Otherwise the entry stays and the ledger says so.
+  index lock); drop the entry, found by sha, only after every file was read
+  again and no other git command holds the index (it could still undo the
+  write). Otherwise the entry stays and the user is told.
 * :func:`restore` — the command that ledger entry prints.
 * :func:`probe` / :func:`still_kept` — report entries left by an EARLIER
   update. Those are never applied automatically: they may be old.
@@ -69,6 +73,10 @@ GIT_TIMEOUT_S = 600
 
 #: How many files a one-line message names.
 _NAMED_FILES = 8
+
+#: VCO's own refs. They hold a set-aside commit that is in no stash entry, so
+#: git never garbage-collects it. ``git push`` does not send them by default.
+PIN_REFS = "refs/vco/autostash/"
 
 _SYMLINK = "120000"
 _GITLINK = "160000"
@@ -272,15 +280,26 @@ def _write(target: Path, side: _Side) -> None:
     atomic_write_bytes(target, side.data, mode=mode)
 
 
-def _fix_exec_bit(target: Path, change: _Change) -> None:
-    """Re-apply an executable-bit change the kept edit holds (POSIX)."""
+def _wanted_mode(target: Path, change: _Change) -> Optional[int]:
+    """The mode the file needs for an executable-bit change the kept edit holds
+    (POSIX), or ``None`` when it needs no change."""
     if os.name == "nt" or target.is_symlink() or not target.is_file():
-        return
+        return None
     if change.kept.mode == change.base.mode or change.kept.mode not in ("100644", "100755"):
-        return
+        return None
     mode = target.stat().st_mode & 0o777
     wanted = mode | 0o111 if change.kept.mode == "100755" else mode & ~0o111
-    if wanted != mode:
+    # git records one bit, the owner's.
+    return wanted if (wanted ^ mode) & 0o100 else None
+
+
+def _exec_bit_missing(target: Path, change: _Change) -> bool:
+    return _wanted_mode(target, change) is not None
+
+
+def _fix_exec_bit(target: Path, change: _Change) -> None:
+    wanted = _wanted_mode(target, change)
+    if wanted is not None:
         target.chmod(wanted)
 
 
@@ -315,14 +334,136 @@ def restore_files(folder: Path, sha: str) -> tuple[list[str], list[str]]:
     return restored, remaining
 
 
+def _head_side(folder: Path, path: str) -> _Side:
+    row = _out(folder, "ls-tree", "-z", "HEAD", "--", f":(literal){path}").split("\0")[0]
+    if not row:
+        return _Side()
+    mode, _kind, oid = row.split("\t", 1)[0].split(" ")
+    return _blob(folder, mode, oid, path)
+
+
+def _is_in(folder: Path, change: _Change, now: _Side, head: _Side) -> bool:
+    """Whether *change* is in a file holding *now*, *head* being what the
+    update left there."""
+    return any(side is not None and side.same_as(now)
+               for side in (_wanted(folder, change, head), _wanted(folder, change, now)))
+
+
+def _in_a_renamed_file(folder: Path, change: _Change, others: Sequence[str]) -> bool:
+    """The update renamed the file: git put the edit into the new name."""
+    for path in others:
+        now = _on_disk(folder / path)
+        head = _head_side(folder, path)
+        if now is not None and not now.same_as(head) and _is_in(folder, change, now, head):
+            return True
+    return False
+
+
+def missing_files(folder: Path, sha: str) -> list[str]:
+    """The files that do not hold their change of the set-aside commit *sha*,
+    read from disk now."""
+    folder = Path(folder)
+    changes = _changes(folder, sha)
+    own = {c.path for c in changes}
+    others: Optional[list[str]] = None
+    missing: list[str] = []
+    for change in changes:
+        target = folder / change.path
+        now = _on_disk(target)
+        if now is None or _GITLINK in (change.base.mode, change.kept.mode):
+            missing.append(change.path)
+            continue
+        head = _head_side(folder, change.path)
+        if now.data is None and head.data is None and change.kept.data is not None:
+            if others is None:
+                raw = _out(folder, "diff", "--name-only", "-z", "HEAD")
+                others = [p for p in raw.split("\0") if p and p not in own]
+            if not _in_a_renamed_file(folder, change, others):
+                missing.append(change.path)
+        elif not _is_in(folder, change, now, head) or _exec_bit_missing(target, change):
+            missing.append(change.path)
+    return missing
+
+
 # ---------------------------------------------------------------------------
-# Dropping
+# Keeping a commit git did not store, and dropping
 # ---------------------------------------------------------------------------
+
+
+def _pins(folder: Path) -> list[str]:
+    return _out(folder, "for-each-ref", "--format=%(objectname)", PIN_REFS).split()
+
+
+def _unpin(folder: Path, sha: str) -> None:
+    if sha in _pins(folder):
+        _git(folder, "update-ref", "-d", PIN_REFS + sha, sha)
+
+
+def _held_by_operation(folder: Path) -> bool:
+    """A stopped merge or rebase still holds its autostash."""
+    if _git(folder, "rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH").returncode == 0:
+        return True
+    git_dir = folder / _out(folder, "rev-parse", "--git-dir").strip()
+    return any((git_dir / d / "autostash").is_file() for d in ("rebase-merge", "rebase-apply"))
+
+
+def _unstored(folder: Path, created: str) -> Optional[str]:
+    """The full id of an autostash git neither applied nor stored."""
+    if _held_by_operation(folder):
+        return None
+    res = _git(folder, "rev-parse", "--verify", "--quiet", f"{created}^{{commit}}")
+    sha = res.stdout.strip()
+    if res.returncode != 0 or not sha:
+        return None
+    return sha if _unmerged(folder) or missing_files(folder, sha) else None
+
+
+def _store(folder: Path, sha: str, delays: Sequence[float],
+           sleep: Callable[[float], None]) -> bool:
+    """Do git's own last step again: list *sha* as an ``autostash`` entry. It
+    is pinned first and unpinned once listed, so at no point can it be lost."""
+    _git(folder, "update-ref", PIN_REFS + sha, sha)
+    for wait in (0.0, *delays):
+        if wait:
+            sleep(wait)
+        _git(folder, "stash", "store", "-m", AUTOSTASH_SUBJECT, sha)
+        if any(s == sha for s, _ in _stash_list(folder)):
+            _unpin(folder, sha)
+            return True
+    return False
+
+
+def _index_held(folder: Path) -> bool:
+    """Another git command is running in the clone (or left its lock)."""
+    path = _out(folder, "rev-parse", "--git-path", "index.lock").strip()
+    return (folder / path).exists()
+
+
+def _drop_if_safe(folder: Path, sha: str, sleep: Callable[[float], None]) -> bool:
+    """Drop the entry unless a running git command could still undo what was
+    just written: a checkout or stash that holds the index rewrites files after
+    us, and the entry would be the only copy left."""
+    return not _index_held(folder) and drop_entry(folder, sha, sleep=sleep)
+
+
+def _track_new_files(folder: Path, sha: str) -> list[str]:
+    """A new file the user had already added comes back added, as ``git stash
+    apply`` does it. Returns those that could not be (the index is held)."""
+    left = []
+    for change in _changes(folder, sha):
+        if change.base.data is not None or not (folder / change.path).is_file():
+            continue
+        spec = f":(literal){change.path}"
+        if _out(folder, "ls-files", "--", spec).strip():
+            continue
+        if _git(folder, "add", "-f", "--", spec).returncode != 0:
+            left.append(change.path)
+    return left
 
 
 def drop_entry(folder: Path, sha: str, *, sleep: Callable[[float], None] = time.sleep) -> bool:
-    """Drop the stash entry whose commit is *sha*, and no other. True when it
-    is no longer listed.
+    """Drop the stash entry whose commit is *sha*, and no other (and VCO's own
+    ref to it, if any). True when it is no longer listed.
 
     ``git stash drop`` takes a position, and another session can push between
     the look-up and the drop — so the sha git says it dropped is checked, and
@@ -334,6 +475,7 @@ def drop_entry(folder: Path, sha: str, *, sleep: Callable[[float], None] = time.
         rows = _stash_list(folder)
         at = next((i for i, (s, _) in enumerate(rows) if s == sha), None)
         if at is None:
+            _unpin(folder, sha)
             return True
         res = _git(folder, "stash", "drop", f"stash@{{{at}}}")
         if res.returncode != 0:
@@ -366,6 +508,10 @@ class SettleResult:
     def to_dict(self) -> dict:
         return {"ok": True, "status": self.status, "sha": self.sha,
                 "files": self.files, "message": self.message, "dropped": self.dropped}
+
+
+#: Why a file cannot take its edit back, true for every such file.
+_WHY_NOT = "the file has other edits on the same lines, or was moved, removed or replaced"
 
 
 def _names(files: Sequence[str]) -> str:
@@ -408,8 +554,14 @@ def settle(folder: Path, *, before_tip: Optional[str] = None, created: Optional[
     tree. See the module docstring; ``kept`` also writes the ledger entry."""
     folder = Path(folder)
     sha = _own_entry(folder, _stash_list(folder), before_tip, created)
+    listed = sha is not None
+    if sha is None and created:
+        sha = _unstored(folder, created)
+        listed = sha is not None and _store(folder, sha, delays, sleep)
     if sha is None:
         return SettleResult("none")
+    where = (f"in the git stash (entry {sha[:10]})" if listed else
+             f"as commit {sha} (git could not list it in the stash)")
     unmerged = _unmerged(folder)
     applied = False
     if not unmerged:
@@ -425,47 +577,77 @@ def settle(folder: Path, *, before_tip: Optional[str] = None, created: Optional[
         return SettleResult(
             "conflict", sha, unmerged,
             f"Your local changes conflict with the update in {_names(unmerged)}. They are "
-            f"kept in the git stash (entry {sha[:10]}).")
-    # After a successful apply this is the check that the edits really are in
-    # the files; otherwise it is the restore. What it cannot place after a
-    # success, git placed itself (a file the update renamed).
-    _restored, remaining = restore_files(folder, sha)
-    if applied:
-        remaining = []
+            f"kept {where}.")
+    if not applied:
+        restore_files(folder, sha)
+    # The authority is what the files hold now, not what was written: another
+    # git command may have rewritten them in between.
+    remaining = missing_files(folder, sha)
     if not remaining:
-        return SettleResult("restored", sha, dropped=drop_entry(folder, sha, sleep=sleep),
-                            message="Your local changes were put back.")
+        untracked = _track_new_files(folder, sha)
+        dropped = _drop_if_safe(folder, sha, sleep)
+        message = "Your local changes were put back."
+        if untracked:
+            message += (f" These new files are no longer staged: {_names(untracked)} "
+                        "(`git add` them again).")
+        if not dropped:
+            message += (f" A copy is still kept {where}, because another git command was running or "
+                        "left a lock. This checks your files and then removes the copy: "
+                        + _restore_command(folder, sha))
+        return SettleResult("restored", sha, dropped=dropped, message=message)
     _emit(folder)
     return SettleResult(
         "kept", sha, remaining,
-        f"Your local changes to {_names(remaining)} could not be put back: the files changed "
-        f"on the same lines. Nothing is lost: they are kept in the git stash (entry "
-        f"{sha[:10]}). Preferences → Updates lists the command that restores them.")
+        f"Your local changes to {_names(remaining)} could not be put back: {_WHY_NOT}. "
+        f"Nothing is lost: they are kept {where}. To put them back later: "
+        f"{_restore_command(folder, sha)}")
+
+
+def _restore_command(folder: Path, sha: str) -> str:
+    from vco_lib import remedy_shell
+
+    return remedy_shell.command_line([sys.executable, "-m", "vco_lib.update_autostash", "restore",
+                                      "--folder", folder, "--sha", sha])
+
+
+def _find_set_aside(folder: Path, sha: str) -> Optional[str]:
+    """The set-aside commit named *sha*: a stash entry, one VCO keeps, or a
+    full id of a stash-shaped commit neither of them lists."""
+    known = [s for s, _ in _stash_list(folder)] + _pins(folder)
+    found = next((s for s in known if len(sha) >= 7 and s.startswith(sha)), None)
+    if found is None and len(sha) >= 40:
+        shaped = _git(folder, "rev-parse", "--verify", "--quiet", f"{sha}^2^{{commit}}")
+        found = sha if shaped.returncode == 0 else None
+    return found
 
 
 def restore(folder: Path, sha: str) -> SettleResult:
     """The printed command: bring back whatever is still missing of *sha*, and
     drop the entry once nothing is."""
     folder = Path(folder)
-    listed = next((s for s, _ in _stash_list(folder) if len(sha) >= 7 and s.startswith(sha)), None)
+    listed = _find_set_aside(folder, sha)
     if listed is None:
         return SettleResult("none", sha, message=f"The git stash of {folder} has no entry {sha}.")
-    restored, remaining = restore_files(folder, listed)
+    restored, _unplaced = restore_files(folder, listed)
+    remaining = missing_files(folder, listed)
+    restored = [p for p in restored if p not in remaining]
     if remaining:
         head = f"Put back: {_names(restored)}. " if restored else ""
         return SettleResult(
             "kept", listed, remaining,
-            f"{head}Not changed, because the file has other edits on the same lines (or was "
-            f"removed): {_names(remaining)}. See your version of one with "
+            f"{head}Not put back, because {_WHY_NOT}: {_names(remaining)}. See your version of one with "
             f"`git show {listed[:10]}:<file>`, copy over what you want, then run this command "
-            "again. The stash entry is kept.")
-    dropped = drop_entry(folder, listed)
+            "again. Your set-aside version is kept.")
+    untracked = _track_new_files(folder, listed)
+    dropped = _drop_if_safe(folder, listed, time.sleep)
     refresh_ledger(folder)
     return SettleResult(
         "restored", listed, dropped=dropped,
         message=(f"Put back: {_names(restored)}." if restored
                  else "Every change in that entry is already in your files.")
-        + ("" if dropped else f" The stash entry {listed[:10]} could not be removed."))
+        + (f" New files that are not staged any more: {_names(untracked)}." if untracked else "")
+        + ("" if dropped else f" The copy {listed[:10]} is still there: another git command is "
+           "running or left .git/index.lock. Run this command again afterwards."))
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +663,10 @@ class KeptStash:
     #: HEAD's reflog shows a pull/rebase from ``vco_upstream`` starting at this
     #: entry's base commit. False = VCO cannot tell whose it is.
     from_update: bool
+    #: False: no stash entry, only VCO's own ref (:data:`PIN_REFS`) holds it.
+    listed: bool = True
+    #: True: the files already hold every change; the entry is a spare copy.
+    in_files: bool = False
 
 
 def _is_update_subject(subject: str) -> bool:
@@ -488,7 +674,8 @@ def _is_update_subject(subject: str) -> bool:
 
 
 def kept_entries(folder: Path) -> Optional[list[KeptStash]]:
-    """Autostash entries still in the clone's stash; ``None`` when that cannot
+    """Set-aside changes still in the clone's stash, or held by VCO's own ref
+    because git could not store them there; ``None`` when that cannot
     be said (not a git clone with the update remote, or a stash conflict is
     being resolved — the autostash-pop condition owns that state)."""
     folder = Path(folder)
@@ -497,7 +684,10 @@ def kept_entries(folder: Path) -> Optional[list[KeptStash]]:
     try:
         if _git(folder, "remote", "get-url", UPDATE_REMOTE).returncode != 0:
             return None
-        rows = [s for s, subject in _stash_list(folder) if subject == AUTOSTASH_SUBJECT]
+        stash = _stash_list(folder)
+        rows = [s for s, subject in stash if subject == AUTOSTASH_SUBJECT]
+        pins = [s for s in _pins(folder) if s not in dict(stash)]
+        rows += pins
         if rows and _unmerged(folder):
             return None
         reflog = _head_reflog(folder) if rows else []
@@ -510,7 +700,8 @@ def kept_entries(folder: Path) -> Optional[list[KeptStash]]:
                          f"{sha}^1", sha)
             out.append(KeptStash(
                 sha, _out(folder, "show", "-s", "--format=%cs", sha).strip(),
-                tuple(p for p in files.split("\0") if p), base in update_bases))
+                tuple(p for p in files.split("\0") if p), base in update_bases or sha in pins,
+                sha not in pins, not missing_files(folder, sha)))
         return out
     except (GitError, OSError, subprocess.TimeoutExpired):
         return None
@@ -520,10 +711,14 @@ def _summary(kept: Sequence[KeptStash]) -> str:
     def one(k: KeptStash) -> str:
         whose = ("left by a VCO update" if k.from_update else
                  "VCO cannot tell whether an update or a git command of yours left it")
-        return f"{k.sha[:10]} ({k.when}, {len(k.files)} file(s): {_names(k.files)}; {whose})"
+        name = k.sha[:10] if k.listed else f"commit {k.sha}, not listed in the stash,"
+        state = ("your files already hold these changes, so this is a spare copy" if k.in_files
+                 else "not in your files, or only in part")
+        return (f"{name} ({k.when}, {len(k.files)} file(s): {_names(k.files)}; {state}; "
+                f"{whose})")
 
-    return ("Uncommitted local changes were set aside by `git --autostash` and are still in the "
-            "git stash, not in your files: " + "; ".join(one(k) for k in kept))
+    return ("Uncommitted local changes that `git --autostash` set aside are still in the git "
+            "stash: " + "; ".join(one(k) for k in kept))
 
 
 def _command(folder: Path, kept: Sequence[KeptStash]) -> str:
@@ -534,10 +729,11 @@ def _command(folder: Path, kept: Sequence[KeptStash]) -> str:
         lines += [
             f"# {k.sha[:10]}, {k.when}. Look at the changes first:",
             remedy_shell.command_line(["git", "-C", folder, "stash", "show", "-p", k.sha]),
-            "# Put them back (a file you have edited on the same lines since is left alone",
-            "# and named; the stash entry is removed only when everything is back):",
-            remedy_shell.command_line([sys.executable, "-m", "vco_lib.update_autostash", "restore",
-                                       "--folder", folder, "--sha", k.sha]),
+            ("# Remove the spare copy (it first checks that your files hold every change):"
+             if k.in_files else
+             "# Put them back (a file you have edited on the same lines since is left alone\n"
+             "# and named; the stash entry is removed only when everything is back):"),
+            _restore_command(folder, k.sha),
         ]
     lines += [
         "# You do not need them? Dismiss this entry; the stash is not touched:",

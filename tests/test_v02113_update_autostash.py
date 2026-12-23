@@ -144,7 +144,79 @@ def test_a_lock_never_released_still_restores_file_by_file(clone):
     assert lock(clone).exists()
     assert result.status == "restored"
     assert_mine_is_back(clone)
-    assert stashes(clone) == []
+    # The git command that holds the index could still undo this: the entry
+    # stays, the user is told, and the same command removes it afterwards.
+    assert not result.dropped and stashes(clone) == [result.sha]
+    assert "A copy is still kept in the git stash" in result.message
+    [finding] = _doctor(clone)
+    assert "already hold these changes" in finding.summary
+    assert "not in your files" not in finding.summary
+    lock(clone).unlink()
+    assert ua.restore(clone, result.sha).dropped
+    assert stashes(clone) == [] and not ledger(clone)
+
+
+@pytest.mark.parametrize("verb", ["settle", "restore"])
+def test_a_git_command_that_undoes_the_write_never_costs_the_entry(clone, monkeypatch, verb):
+    """Review A1: another git rewrites the tree while the files are written."""
+    dirty(clone)
+    out = pull(clone)
+    [sha] = stashes(clone)
+    real, done = ua._write, []
+
+    def racing(target, side):
+        real(target, side)
+        done.append(target)
+        if len(done) == 1:
+            lock(clone).unlink()
+            git(clone, "checkout", "-q", "--", ".")
+
+    if verb == "restore":
+        lock(clone).unlink()
+        write(clone / ".git" / "index.lock", [])
+    monkeypatch.setattr(ua, "_write", racing)
+    result = (ua.settle(clone, created=created(out), delays=FAST) if verb == "settle"
+              else ua.restore(clone, sha))
+    assert (result.status, result.files) == ("kept", ["a.txt"])
+    assert stashes(clone) == [sha]
+
+
+def test_a_renamed_file_is_not_said_to_conflict_on_the_same_lines(clone):
+    up = clone.parent / "up"
+    git(up, "mv", "a.txt", "moved.txt")
+    git(up, "commit", "-qam", "rename")
+    write(clone / "a.txt", edited(5, "MINE a"))
+    out = pull(clone)
+    result = ua.settle(clone, created=created(out), delays=FAST)
+    assert (result.status, result.files) == ("kept", ["a.txt"])
+    assert "or was moved, removed or replaced" in result.message
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_new_file_comes_back_staged_or_the_user_is_told(clone, held):
+    (clone / "new.txt").write_text("new\n", encoding="utf-8")
+    git(clone, "add", "new.txt")
+    write(clone / "a.txt", edited(5, "MINE a"))
+    out = pull(clone)
+    if not held:  # released, but git refuses: a file it must touch is dirty
+        lock(clone).unlink()
+        write(clone / "a.txt", edited(15, "ANOTHER CHAT"))
+    result = ua.settle(clone, created=created(out), delays=FAST)
+    assert result.status == "restored" and (clone / "new.txt").exists()
+    tracked = git(clone, "ls-files", "new.txt").stdout.strip()
+    assert (tracked == "") is held
+    assert ("no longer staged: new.txt" in result.message) is held
+
+
+def test_a_copy_that_could_not_be_dropped_is_not_called_missing(clone):
+    dirty(clone)
+    out = pull(clone)
+    lock(clone).unlink()
+    stash_lock(clone).write_text("", encoding="utf-8")
+    result = ua.settle(clone, created=created(out), delays=FAST)
+    assert result.status == "restored" and not result.dropped
+    assert "This checks your files and then removes the copy" in result.message
+    assert "already hold these changes" in _doctor(clone)[0].summary
 
 
 def test_a_clean_pop_and_a_clean_tree_leave_nothing_to_do(clone):
@@ -312,6 +384,114 @@ def test_restore_never_writes_through_a_link_out_of_the_clone(clone, tmp_path):
     (clone / "d").symlink_to(outside, target_is_directory=True)
     assert ua.restore_files(clone, kept) == ([], ["d/f.txt"])
     assert (outside / "f.txt").read_text(encoding="utf-8") == "".join(LINES)
+
+
+# --- git could not even store the entry ---------------------------------------
+
+
+STASH_HELD = ": > .git/index.lock\n: > .git/refs/stash.lock\n"
+
+
+def pull_unstored(repo: Path) -> str:
+    """The update's pull while another process holds the index AND the stash
+    ref: git can neither apply the autostash nor store it, and exits 0."""
+    hook = repo / ".git" / "hooks" / "post-merge"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\n" + STASH_HELD, encoding="utf-8")
+    hook.chmod(0o755)
+    res = git(repo, "pull", "--no-rebase", "--no-edit", "--autostash", ua.UPDATE_REMOTE, "main")
+    hook.unlink()
+    lock(repo).unlink()
+    assert stashes(repo) == [] and (repo / "gone.txt").exists()
+    return created(res.stdout + res.stderr)
+
+
+def stash_lock(repo: Path) -> Path:
+    return repo / ".git" / "refs" / "stash.lock"
+
+
+def pins(repo: Path) -> list[str]:
+    return git(repo, "for-each-ref", "--format=%(objectname)", ua.PIN_REFS).stdout.split()
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_changes_git_could_not_store_are_restored(clone, released):
+    dirty(clone)
+    sha = pull_unstored(clone)
+    if released:
+        stash_lock(clone).unlink()
+    result = ua.settle(clone, created=sha, before_tip="none", delays=FAST)
+    assert result.status == "restored"
+    assert_mine_is_back(clone)
+    assert stashes(clone) == [] and pins(clone) == [] and not ledger(clone)
+
+
+def test_unstored_changes_become_an_ordinary_entry_when_the_ref_is_free(clone):
+    dirty(clone)
+    sha = pull_unstored(clone)
+    stash_lock(clone).unlink()
+    write(clone / "a.txt", edited(5, "ANOTHER CHAT"))
+    result = ua.settle(clone, created=sha, delays=FAST)
+    assert (result.status, result.files) == ("kept", ["a.txt"])
+    assert git(clone, "stash", "list", "--format=%H %gs").stdout == f"{result.sha} autostash\n"
+    assert pins(clone) == [] and ledger(clone)
+
+
+def test_what_can_never_be_stored_is_pinned_named_and_restorable(clone):
+    dirty(clone)
+    sha = pull_unstored(clone)
+    write(clone / "a.txt", edited(5, "ANOTHER CHAT"))
+    result = ua.settle(clone, created=sha, delays=FAST)
+    assert result.status == "kept" and len(result.sha) == 40
+    assert result.sha in result.message and " restore " in result.message
+    assert stashes(clone) == [] and pins(clone) == [result.sha]
+    git(clone, "-c", "gc.reflogExpire=now", "gc", "-q", "--prune=now")
+    git(clone, "cat-file", "-e", result.sha)
+    [finding] = _doctor(clone)
+    assert result.sha in finding.summary and result.sha in finding.command
+    write(clone / "a.txt", LINES)
+    assert ua.restore(clone, result.sha).status == "restored"
+    assert_mine_is_back(clone)
+    assert pins(clone) == [] and not ledger(clone)
+
+
+def test_a_commit_neither_stored_nor_pinned_can_still_be_restored_by_id(clone):
+    dirty(clone)
+    sha = git(clone, "rev-parse", pull_unstored(clone)).stdout.strip()
+    assert ua.restore(clone, sha).status == "restored"
+    assert_mine_is_back(clone)
+    base = git(clone, "rev-parse", f"{sha}^1").stdout.strip()
+    assert ua.restore(clone, base).status == "none"  # an ordinary commit
+
+
+def test_applied_changes_are_not_mistaken_for_lost_ones(clone):
+    """The ordinary update: git applied the autostash, so it is not listed."""
+    up = clone.parent / "up"
+    write(up / "a.txt", edited(6, "UPSTREAM NEXT LINE"))
+    write(up / "b.txt", LINES[:18] + ["UPSTREAM b\n"] + LINES[19:])
+    git(up, "mv", "gone.txt", "renamed.txt")
+    git(up, "commit", "-qam", "more")
+    write(clone / "a.txt", edited(3, "MINE a"))
+    write(clone / "b.txt", LINES[:4] + LINES[8:])
+    write(clone / "gone.txt", edited(9, "MINE in a renamed file"))
+    out = pull(clone, held=False)
+    assert "MINE in a renamed" in (clone / "renamed.txt").read_text(encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in clone.glob("*.txt")}
+    assert ua.missing_files(clone, created(out)) == []
+    assert ua.settle(clone, created=created(out), before_tip="none").status == "none"
+    assert {p.name: p.read_bytes() for p in clone.glob("*.txt")} == before
+    assert stashes(clone) == [] and pins(clone) == []
+
+
+def test_an_autostash_a_stopped_merge_still_holds_is_left_to_git(clone):
+    write(clone / "up.txt", edited(3, "COMMITTED"))
+    git(clone, "commit", "-qam", "conflicting")
+    dirty(clone)
+    res = git(clone, "pull", "--no-rebase", "--no-edit", "--autostash", ua.UPDATE_REMOTE, "main",
+              ok=False)
+    assert res.returncode != 0
+    assert ua.settle(clone, created=created(res.stdout + res.stderr)).status == "none"
+    assert stashes(clone) == [] and pins(clone) == []
 
 
 # --- what an earlier update left --------------------------------------------

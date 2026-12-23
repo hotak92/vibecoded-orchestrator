@@ -8,7 +8,8 @@
 //! leaves none, which this pipeline used to read as "restored" (measured on a
 //! 0.2.111 -> 0.2.112 update: four edited files gone from the working tree,
 //! one log line). So the stash decides: an entry the operation created and
-//! that is still listed was NOT restored.
+//! that is still listed was NOT restored. One that is not listed is checked
+//! too: git may have failed even to store it (`refs/stash` held).
 //!
 //! Every git operation of the pipeline that can carry an autostash settles it
 //! here: the pull, the merge and rebase kinds ([`Watch`]), and what concludes
@@ -32,11 +33,12 @@ use crate::services::vco_lib_bridge;
 pub(crate) enum Settled {
     /// Git put them back itself, or there were none.
     Nothing,
-    /// Git had not; they are back now.
+    /// Git had not; they are back now, and nothing is left in the stash.
     Restored,
     /// Unmerged files: the autostash-pop modal's case. The entry is kept.
     Conflict { sha: String, files: Vec<String> },
-    /// Still in the stash. `note` tells the user what and where.
+    /// Something is still in the stash: changes that could not go back, or a
+    /// copy of changes that did. `note` tells the user what and where.
     Kept { note: String },
 }
 
@@ -82,14 +84,19 @@ impl Watch {
         let Some(now) = stash_shas(repo).await else {
             return Settled::Nothing;
         };
-        let created = created_autostash(output);
-        // The common case costs no Python: nothing was added to the stash.
-        let ours_listed = created.is_some_and(|c| now.iter().any(|s| s.starts_with(c)));
+        // A stopped merge/rebase still holds its autostash: not kept, pending.
+        let created = match pending_autostash(repo).await {
+            Some(_) => None,
+            None => created_autostash(output),
+        };
+        // No Python for an operation that set nothing aside and kept nothing.
+        // One that did set changes aside is always checked: git not listing
+        // them means it applied them, or that it could not store them.
         let grew = self
             .before
             .as_ref()
             .is_some_and(|b| now.first().is_some_and(|tip| !b.contains(tip)));
-        if !ours_listed && !grew {
+        if created.is_none() && !grew {
             return Settled::Nothing;
         }
         let before_tip = self
@@ -147,10 +154,26 @@ fn created_autostash(output: &str) -> Option<&str> {
 
 /// The autostash a stopped merge/rebase holds: git applies it when the
 /// operation is concluded or aborted. Read it BEFORE doing either.
-pub(crate) fn pending_autostash(repo: &Path) -> Option<String> {
+///
+/// A merge keeps it in the ref `MERGE_AUTOSTASH`, asked through git: only the
+/// `files` ref format has a file of that name. A rebase keeps it in a plain
+/// file of its state directory in every format.
+pub(crate) async fn pending_autostash(repo: &Path) -> Option<String> {
+    let merge = run_git_raw_env(
+        repo,
+        &["rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH"],
+        &[("LC_ALL", "C")],
+    )
+    .await
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    .filter(|sha| !sha.is_empty());
+    if merge.is_some() {
+        return merge;
+    }
     let git = repo.join(".git");
     [
-        git.join("MERGE_AUTOSTASH"),
         git.join("rebase-merge").join("autostash"),
         git.join("rebase-apply").join("autostash"),
     ]
@@ -160,18 +183,24 @@ pub(crate) fn pending_autostash(repo: &Path) -> Option<String> {
     .find(|s| !s.is_empty())
 }
 
-/// Settle one autostash known by its full commit id, after the operation that
-/// held it was concluded. Nothing to do unless git had to keep it.
+/// Settle one autostash known by its full commit id, right after VCO concluded
+/// or aborted the operation that held it.
 pub(crate) async fn settle_recorded(repo: &Path, surface: &str, sha: Option<&str>) -> Settled {
-    let Some(sha) = sha else {
-        return Settled::Nothing;
-    };
-    match stash_shas(repo).await {
-        Some(now) if now.iter().any(|s| s == sha) => {
-            run_settle(repo, surface, None, Some(sha.to_string()), sha).await
-        }
-        _ => Settled::Nothing,
+    match sha {
+        Some(sha) => run_settle(repo, surface, None, Some(sha.to_string()), sha).await,
+        None => Settled::Nothing,
     }
+}
+
+/// [`settle_recorded`] some time after the operation was concluded, possibly
+/// by the user in a terminal: only an entry the stash still lists. Edits
+/// missing from the files NOW may be the user's own later choice.
+async fn settle_if_listed(repo: &Path, surface: &str, sha: Option<&str>) -> Settled {
+    let listed = match (sha, stash_shas(repo).await) {
+        (Some(sha), Some(now)) => now.iter().any(|s| s == sha),
+        _ => false,
+    };
+    settle_recorded(repo, surface, sha.filter(|_| listed)).await
 }
 
 /// One `vco_lib.update_autostash` call, off the async runtime.
@@ -213,15 +242,16 @@ fn settled_from(
         // nothing but git.
         Err(e) => {
             tracing::error!(
-                "[vct] {}: git kept the autostash {} and it could not be put back: {}",
+                "[vct] {}: could not check that the autostash {} is back: {}",
                 surface,
                 entry,
                 e
             );
             return Settled::Kept {
                 note: format!(
-                    "Your local changes could not be put back ({e}). Nothing is lost: they are \
-                     in the git stash of {}. Run `git stash apply {entry}` there.",
+                    "VCO could not check that your local changes came back after the update \
+                     ({e}). Look at `git status` in {}. If they are missing, run \
+                     `git stash apply {entry}` there: that commit holds them.",
                     repo.display()
                 ),
             };
@@ -234,15 +264,20 @@ fn settled_from(
         .flatten()
         .filter_map(|f| f.as_str().map(str::to_string))
         .collect();
-    tracing::warn!(
-        "[vct] {}: git kept the autostash {}: {} {}",
-        surface,
-        entry,
-        text("status"),
-        text("message")
-    );
+    if text("status") != "none" {
+        tracing::warn!(
+            "[vct] {}: git did not put the autostash {} back: {} {}",
+            surface,
+            entry,
+            text("status"),
+            text("message")
+        );
+    }
     match text("status").as_str() {
-        "restored" => Settled::Restored,
+        "restored" if reply["dropped"].as_bool() == Some(true) => Settled::Restored,
+        "restored" => Settled::Kept {
+            note: text("message"),
+        },
         "conflict" => Settled::Conflict {
             sha: text("sha"),
             files,
@@ -305,7 +340,7 @@ pub(crate) async fn settle_resume(
     else {
         return Ok(None);
     };
-    match settle_recorded(repo, surface, record.autostash.as_deref()).await {
+    match settle_if_listed(repo, surface, record.autostash.as_deref()).await {
         Settled::Conflict { sha, files } => Err(stopped_on_pop_conflict(
             repo,
             surface,
@@ -480,6 +515,11 @@ pub(crate) mod tests {
     /// autostash — the measured 0.2.111 -> 0.2.112 failure.
     const TAKE_LOCK: &str = ": > .git/index.lock";
 
+    /// Another process owns the index and the stash ref: git can neither apply
+    /// the autostash nor store it, and only prints the commit's id.
+    #[cfg(unix)]
+    const TAKE_BOTH: &str = ": > .git/index.lock; : > .git/refs/stash.lock";
+
     fn release_lock_soon(repo: &Path) -> std::thread::JoinHandle<()> {
         let lock = repo.join(".git").join("index.lock");
         std::thread::spawn(move || {
@@ -511,9 +551,35 @@ pub(crate) mod tests {
         (tmp, local)
     }
 
-    fn assert_wip_is_back(repo: &Path) {
+    fn assert_files_are_back(repo: &Path) {
         assert_eq!(read(repo, EDITED), MINE, "the edit is back");
         assert!(!repo.join(GONE).exists(), "the deletion is back");
+    }
+
+    /// The files are back while another git command still holds the index: it
+    /// could undo them, so one copy stays (listed, or under VCO's own ref).
+    fn assert_wip_is_back_and_copied(repo: &Path) {
+        assert_files_are_back(repo);
+        assert_eq!(stashes(repo).len() + pins(repo).len(), 1, "one copy stays");
+    }
+
+    fn pins(repo: &Path) -> Vec<String> {
+        out(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/vco/autostash/",
+            ],
+        )
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+
+    fn assert_wip_is_back(repo: &Path) {
+        assert_files_are_back(repo);
+        assert_eq!(pins(repo), Vec::<String>::new(), "no ref left behind");
         assert_eq!(stashes(repo), Vec::<String>::new(), "nothing left behind");
     }
 
@@ -547,9 +613,16 @@ pub(crate) mod tests {
     async fn merge_kind_restores_the_users_changes_under_a_lock_never_released() {
         let (_tmp, local) = clone_with_wip();
         hook_once(&local, "post-merge", TAKE_LOCK);
-        assert!(merge_upstream(&local, "test_autostash", None).await.is_ok());
+        let Ok(done) = merge_upstream(&local, "test_autostash", None).await else {
+            panic!("the update goes on");
+        };
         assert!(local.join(".git/index.lock").exists(), "still held");
-        assert_wip_is_back(&local);
+        let note = done.local_changes_note.expect("the user hears of the copy");
+        assert!(
+            note.contains("were put back") && note.contains(" restore "),
+            "{note}"
+        );
+        assert_wip_is_back_and_copied(&local);
     }
 
     #[tokio::test]
@@ -576,7 +649,7 @@ pub(crate) mod tests {
             merge_upstream(&local, "test_autostash", None).await,
             Err(UpdatePipelineError::Conflict { .. })
         ));
-        assert!(local.join(".git/MERGE_AUTOSTASH").exists());
+        assert!(super::pending_autostash(&local).await.is_some());
         assert_ne!(read(&local, EDITED), MINE);
         (tmp, local)
     }
@@ -589,7 +662,7 @@ pub(crate) mod tests {
             .await
             .expect("aborted");
         assert!(local.join(".git/index.lock").exists(), "the hook ran");
-        assert_wip_is_back(&local);
+        assert_wip_is_back_and_copied(&local);
     }
 
     /// `ResetHard` over a stalled merge: the backup is taken before the abort,
@@ -680,7 +753,7 @@ pub(crate) mod tests {
         let (_tmp, local) = stalled_merge_with_wip().await;
         let sentinel =
             crate::commands::installer::read_update_resume_sentinel(&local).expect("written");
-        assert_eq!(sentinel.autostash, super::pending_autostash(&local));
+        assert_eq!(sentinel.autostash, super::pending_autostash(&local).await);
         assert!(sentinel.autostash.is_some());
         run_git(&local, &["checkout", "--ours", "--", "README.md"]);
         run_git(&local, &["add", "README.md"]);
@@ -689,7 +762,7 @@ pub(crate) mod tests {
             .await
             .expect("concluded");
         assert!(local.join(".git/index.lock").exists(), "the hook ran");
-        assert_wip_is_back(&local);
+        assert_wip_is_back_and_copied(&local);
     }
 
     /// Concluding the merge can surface a REAL conflict of the set-aside
@@ -797,7 +870,7 @@ pub(crate) mod tests {
             hook_once(&local, "post-merge", TAKE_LOCK);
             let done = with_other_wording(tmp.path(), says, pull_ff(&local));
             assert!(done.is_ok(), "pull: {says}");
-            assert_wip_is_back(&local);
+            assert_wip_is_back_and_copied(&local);
 
             let (tmp, local) = clone_with_wip();
             hook_once(&local, "post-merge", TAKE_LOCK);
@@ -807,7 +880,7 @@ pub(crate) mod tests {
                 merge_upstream(&local, "test_autostash", None),
             );
             assert!(done.is_ok(), "merge: {says}");
-            assert_wip_is_back(&local);
+            assert_wip_is_back_and_copied(&local);
 
             let (tmp, local) = clone_with_wip();
             hook_once(&local, "post-merge", COMMIT_OVER_EDIT);
@@ -842,5 +915,118 @@ pub(crate) mod tests {
         let (_tmp, local) = clone_with_wip();
         hook_once(&local, "post-merge", COMMIT_OVER_EDIT);
         assert_pop_conflict(&local, pull_ff(&local).await.err());
+    }
+
+    /// Git could not even store the set-aside changes: every operation that
+    /// carries them still brings them back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_git_could_not_store_are_restored() {
+        for merge in [false, true] {
+            let (_tmp, local) = clone_with_wip();
+            hook_once(&local, "post-merge", TAKE_BOTH);
+            if merge {
+                assert!(merge_upstream(&local, "test_autostash", None).await.is_ok());
+            } else {
+                assert!(pull_ff(&local).await.is_ok());
+            }
+            assert!(local.join(".git/refs/stash.lock").exists(), "still held");
+            assert_wip_is_back_and_copied(&local);
+        }
+        let (_tmp, local) = stalled_merge_with_wip().await;
+        hook_once(&local, "reference-transaction", TAKE_BOTH);
+        crate::commands::installer::abort_merge_or_rebase_unclaimed(&local)
+            .await
+            .expect("aborted");
+        assert!(local.join(".git/refs/stash.lock").exists(), "the hook ran");
+        assert_wip_is_back_and_copied(&local);
+    }
+
+    /// ... and what cannot go back is named by its commit and kept by a ref.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_git_could_not_store_are_never_lost() {
+        let (_tmp, local) = clone_with_wip();
+        hook_once(
+            &local,
+            "post-merge",
+            &format!("{TAKE_BOTH}\nprintf 'def another_chat(): pass\\n' > {EDITED}"),
+        );
+        let Ok(done) = pull_ff(&local).await else {
+            panic!("the update goes on");
+        };
+        let note = done.local_changes_note.expect("the user is told");
+        assert_eq!(stashes(&local), Vec::<String>::new());
+        let pinned = out(
+            &local,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/vco/autostash/",
+            ],
+        );
+        assert_eq!(pinned.len(), 40, "one ref keeps it: {pinned}");
+        assert!(
+            note.contains(&pinned) && note.contains(" restore "),
+            "{note}"
+        );
+        assert!(read(&local, ".claude/context/UPDATE_DEFERRED.md").contains(&pinned));
+    }
+
+    /// `MERGE_AUTOSTASH` is asked from git. In the `reftable` ref format there
+    /// is no such file; older gits (no `git refs migrate`) stop at the first
+    /// half, where a stand-in git is the only one that knows the ref.
+    #[cfg(unix)]
+    #[test]
+    fn the_pending_autostash_is_read_through_git() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let git = tmp.path().join("git");
+        std::fs::write(
+            &git,
+            "#!/bin/sh\n[ \"$1 $4\" = 'rev-parse MERGE_AUTOSTASH' ] && echo abc123\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rt = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let found =
+            vct_launcher_core::paths::with_lookup_path(Some(tmp.path().as_os_str()), || {
+                rt().block_on(super::pending_autostash(tmp.path()))
+            });
+        assert_eq!(found.as_deref(), Some("abc123"));
+
+        rt().block_on(async {
+            let (_tmp, local) = clone_with_wip();
+            let migrated = std::process::Command::new("git")
+                .args(["refs", "migrate", "--ref-format=reftable"])
+                .current_dir(&local)
+                .output()
+                .unwrap();
+            if !migrated.status.success() {
+                eprintln!("this git cannot migrate to reftable; second half skipped");
+                return;
+            }
+            let seed = _tmp.path().join("seed");
+            push_upstream_change(&seed, &local, "README.md", "# up\n");
+            std::fs::write(local.join("README.md"), "# mine\n").unwrap();
+            run_git(&local, &["commit", "-qm", "readme", "README.md"]);
+            let stopped = merge_upstream(&local, "test_autostash", None).await;
+            assert!(matches!(stopped, Err(UpdatePipelineError::Conflict { .. })));
+            assert!(!local.join(".git/MERGE_AUTOSTASH").exists());
+            let sha = super::pending_autostash(&local).await;
+            assert!(sha.is_some());
+            let record =
+                crate::commands::installer::read_update_resume_sentinel(&local).expect("written");
+            assert_eq!(record.autostash, sha);
+            crate::commands::installer::abort_merge_or_rebase_unclaimed(&local)
+                .await
+                .expect("aborted");
+            assert_wip_is_back(&local);
+        });
     }
 }
