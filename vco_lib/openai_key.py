@@ -343,7 +343,8 @@ def env_var_no_longer_read() -> str:
     Deliberately does NOT go through :func:`resolve_openai_api_key`: that
     answers once per project per process, and a cached miss from earlier in
     the same run would make this decision stale. It probes the SHARED slot
-    only (``agent_secrets.get`` in shared-only mode) without the cache: the
+    only (``agent_secrets.check_present`` in shared-only mode, so the value is
+    never fetched) without the cache: the
     entry is the INSTALL's, machine-level with no project identity, and the
     shared slot is the one a ``--openai-key``-era or env-var-era machine was
     configured through.
@@ -377,9 +378,9 @@ def env_var_no_longer_read() -> str:
     from vco_lib import agent_secrets
 
     try:
-        present = agent_secrets.get(OPENAI_SECRET_NAME, shared_only=True).strip()
+        present = agent_secrets.check_present(OPENAI_SECRET_NAME, shared_only=True)
     except agent_secrets.SecretNotFound:
-        present = ""
+        present = False
     except (agent_secrets.ResolverError, OSError, ValueError):
         return ""
     if present:

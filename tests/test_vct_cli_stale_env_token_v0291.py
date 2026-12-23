@@ -69,7 +69,13 @@ class _AuthHub:
                     ).encode()
                     status = 401
                 else:
-                    body = json.dumps({"SOMEKEY": "synthetic-keychain-value"}).encode()
+                    # The name-level route (v0.2.113) never carries the value.
+                    body = json.dumps(
+                        {"key": "SOMEKEY", "present": True}
+                        if "/env/presence" in self.path
+                        else {"SOMEKEY": "synthetic-keychain-value"},
+                        separators=(",", ":"),
+                    ).encode()
                     status = 200
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
