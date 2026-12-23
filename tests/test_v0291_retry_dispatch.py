@@ -620,7 +620,7 @@ class ExitZeroIsNotProofTests(unittest.TestCase):
                     / "analyze_code_graph.py").read_text(encoding="utf-8")
         self.assertIn(
             '_deferral_op("record_successful_walk", deferral_root, '
-            'args.force_recreate, bool(_stamped), '
+            'args.force_recreate, bool(_stamped) and not analyzer.rewalk_selective, '
             'None if args.as_extra_path else repo_path, ', analyzer,
             "the analyzer must CALL its clear on the success path "
             "(v0.2.95 F1: composed with the chunker-resync half-stamp under "
