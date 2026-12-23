@@ -122,7 +122,8 @@ class _Machine:
             "#!/usr/bin/env bash",
             f'printf "%s\\n" "$*" >> "{self.rt_log}"',
             'case "$1" in',
-            '  info) case "$*" in *ServiceIsRemote*) echo "${FAKE_ENGINE_REMOTE:-false}" ;; esac; exit 0 ;;',
+            '  info) case "$*" in *ServiceIsRemote*) echo "${FAKE_ENGINE_REMOTE-false}" ;; '
+            '*Host.Hostname*) echo "${FAKE_ENGINE_HOST:-}" ;; esac; exit 0 ;;',
             "  version) exit 0 ;;",
             "  compose) exit 1 ;;",
             "  ps)",
@@ -494,6 +495,33 @@ class ContainerPidRuleTests(_TmpCase, _Shells):
                 m = self.machine(self.ROWS, self.STATES)
                 self._hooks(m, shell, FAKE_ENGINE_REMOTE="true")
                 self._assert_untouched(m)
+
+    def test_an_engine_that_names_this_host_is_judged_like_a_local_one(self):
+        """v0.2.113: an old podman has no ServiceIsRemote ("") and one behind
+        its socket says "true"; a dead container was then never repaired. The
+        engine's own hostname and kernel decide, except under WSL."""
+        def uname(m: _Machine, kernel: str) -> None:
+            fake = m.bin / "uname"
+            fake.write_text("#!/usr/bin/env bash\ncase \"$1\" in -r) echo " + kernel +
+                            " ;; -n) echo box ;; *) echo Linux ;; esac\n", encoding="utf-8")
+            fake.chmod(0o755)
+
+        wsl = "5.15.167.4-microsoft-standard-WSL2"
+        for shell in self.shells():
+            for remote, kernel, host, judged in (
+                    ("", "6.8.0-1", "box 6.8.0-1", True),
+                    ("true", "6.8.0-1", "box 6.8.0-1", True),
+                    ("true", "6.8.0-1", "localhost.localdomain 6.9.7", False),
+                    ("", "6.8.0-1", "", False),
+                    ("true", wsl, f"box {wsl}", False)):
+                with self.subTest(shell=shell, remote=remote, host=host):
+                    m = self.machine(self.ROWS, self.STATES)
+                    uname(m, kernel)
+                    self._hooks(m, shell, FAKE_ENGINE_REMOTE=remote, FAKE_ENGINE_HOST=host)
+                    if judged and sys.platform.startswith("linux"):
+                        self.assertTrue(m.compose_calls(), m.runtime_calls())
+                    else:
+                        self._assert_untouched(m)
 
     @unittest.skipIf(IS_WINDOWS, "bash .sh leg; Windows runs the .ps1 sibling: "
                      "tests/test_v0297_lifecycle_hooks.py::"

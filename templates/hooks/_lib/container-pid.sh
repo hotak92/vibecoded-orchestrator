@@ -17,8 +17,8 @@
 #   - podman (docker's daemon keeps its own state honest), on Linux;
 #   - the engine named a PID (0 = it knows of none, no answer = no verdict);
 #   - that PID is not in /proc;
-#   - podman says it is not driving a remote engine (asked last, so a healthy
-#     container costs no extra engine call).
+#   - the engine is on this very host (vco_engine_is_this_host; asked last, so
+#     a healthy container costs no extra engine call).
 
 # vco_container_pid_alive RUNTIME PID :: 1 = proven dead, 0 = alive or not
 # judgeable from here.
@@ -29,6 +29,21 @@ vco_container_pid_alive() {
     [ "$(uname -s 2>/dev/null)" = "Linux" ] && [ -d /proc/self ] || return 0
     case "$pid" in ''|*[!0-9]*) return 0 ;; esac
     [ "$pid" != "0" ] && [ -d "/proc/$pid" ] && return 0
-    [ "$("$runtime" info --format '{{.Host.ServiceIsRemote}}' 2>/dev/null)" = "false" ] || return 0
+    vco_engine_is_this_host "$runtime" || return 0
     return 1
+}
+
+# vco_engine_is_this_host PODMAN :: 0 = its containers are processes of this
+# very host. "false" from podman settles it. An old podman does not know the
+# field, and a client that goes through the engine's socket (socket activation,
+# CONTAINER_HOST) says "true" for the engine next door too; then the engine
+# must name this host's own hostname AND kernel. Not under WSL: all its
+# distributions share both, and a podman machine there is one of them.
+vco_engine_is_this_host() {
+    local runtime="$1" kernel here
+    [ "$("$runtime" info --format '{{.Host.ServiceIsRemote}}' 2>/dev/null)" = "false" ] && return 0
+    kernel="$(uname -r 2>/dev/null)"
+    here="$(uname -n 2>/dev/null) $kernel"
+    case "$kernel" in ''|*[Mm]icrosoft*) return 1 ;; esac
+    [ "$("$runtime" info --format '{{.Host.Hostname}} {{.Host.Kernel}}' 2>/dev/null)" = "$here" ]
 }

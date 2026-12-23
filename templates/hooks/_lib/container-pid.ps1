@@ -6,8 +6,8 @@
 # launcher/src-tauri/src/commands/lifecycle.rs.
 #
 # A container is dead only on positive proof: podman, on Linux, the engine
-# named a PID, that PID is not in /proc, and podman says it is not driving a
-# remote engine. On Windows and macOS the PID belongs to the podman machine's
+# named a PID, that PID is not in /proc, and the engine is on this very host
+# (Test-VcoEngineIsThisHost). On Windows and macOS the PID belongs to the podman machine's
 # own kernel: Get-Process there answers for an unrelated process, or finds
 # none and used to call every healthy container dead.
 
@@ -17,6 +17,21 @@ function Test-VcoLinuxHost {
     return [bool]($v -and $v.Value)
 }
 
+# podman's own "false" settles it; an old podman, or a client that goes
+# through the engine's socket, must name this host's hostname and kernel
+# (never under WSL). The .sh sibling says why.
+function Test-VcoEngineIsThisHost {
+    param([string]$Runtime)
+    $ask = {
+        param([string]$Format)
+        try { (& $Runtime info --format $Format 2>$null | Out-String).Trim() } catch { "" }
+    }
+    if ((& $ask '{{.Host.ServiceIsRemote}}') -eq "false") { return $true }
+    $kernel = "$(uname -r 2>$null)".Trim()
+    if (-not $kernel -or $kernel -match 'microsoft') { return $false }
+    return (& $ask '{{.Host.Hostname}} {{.Host.Kernel}}') -ceq "$("$(uname -n 2>$null)".Trim()) $kernel"
+}
+
 # $false = proven dead; $true = alive or not judgeable from here.
 function Test-VcoContainerPidAlive {
     param([string]$Runtime, [string]$ContainerPid)
@@ -24,9 +39,5 @@ function Test-VcoContainerPidAlive {
     if (-not (Test-VcoLinuxHost)) { return $true }
     if ($ContainerPid -notmatch '^[0-9]+$') { return $true }
     if ($ContainerPid -ne "0" -and (Test-Path -LiteralPath "/proc/$ContainerPid")) { return $true }
-    $remote = ""
-    try {
-        $remote = (& $Runtime info --format '{{.Host.ServiceIsRemote}}' 2>$null | Out-String).Trim()
-    } catch { $remote = "" }
-    return $remote -ne "false"
+    return -not (Test-VcoEngineIsThisHost -Runtime $Runtime)
 }

@@ -118,17 +118,43 @@ async fn detect_container_zombie(
         &["info", "--format", "{{.Host.ServiceIsRemote}}"],
     )
     .await;
-    container_is_zombie(pid, on_this_host, remote.as_deref())
+    let mut engine_is_here = remote.as_deref() == Some("false");
+    if !engine_is_here {
+        let named = ask(
+            runtime_binary,
+            &["info", "--format", "{{.Host.Hostname}} {{.Host.Kernel}}"],
+        )
+        .await;
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        engine_is_here = engine_names_this_host(
+            named.as_deref(),
+            read("/proc/sys/kernel/hostname").trim(),
+            read("/proc/sys/kernel/osrelease").trim(),
+        );
+    }
+    container_is_zombie(pid, on_this_host, engine_is_here)
+}
+
+/// The engine names this host's own hostname and kernel: how an old podman
+/// (which does not know `ServiceIsRemote`) or one reached through its socket
+/// (which says "true") shows it runs right here. Never under WSL, where a
+/// podman machine shares both. MUST MATCH `vco_engine_is_this_host` in
+/// `templates/hooks/_lib/container-pid.sh`. Pure.
+fn engine_names_this_host(named: Option<&str>, hostname: &str, kernel: &str) -> bool {
+    !hostname.is_empty()
+        && !kernel.is_empty()
+        && !kernel.to_ascii_lowercase().contains("microsoft")
+        && named == Some(format!("{hostname} {kernel}").as_str())
 }
 
 /// A container (podman on Linux, the caller's gate) is dead only on positive
 /// proof: a main PID that is not in this host's `/proc`, and an engine that
-/// says it is not remote. A PID from a podman machine or a remote engine belongs to another
+/// runs on this host. A PID from a podman machine or a remote engine belongs to another
 /// kernel. MUST MATCH `templates/hooks/_lib/container-pid.{sh,ps1}`, except
 /// PID 0: the caller here has not asked whether the container is running, and
 /// a stopped one reports 0. Pure.
-fn container_is_zombie(pid: u32, pid_on_this_host: bool, service_is_remote: Option<&str>) -> bool {
-    pid > 0 && !pid_on_this_host && service_is_remote == Some("false")
+fn container_is_zombie(pid: u32, pid_on_this_host: bool, engine_is_here: bool) -> bool {
+    pid > 0 && !pid_on_this_host && engine_is_here
 }
 
 /// Is Weaviate already answering where this machine reaches it? A
@@ -1725,11 +1751,31 @@ mod services_lifecycle_tests {
     /// machine or remote engine reports PIDs of another kernel.
     #[test]
     fn a_container_is_a_zombie_only_with_proof_from_a_local_engine() {
-        assert!(container_is_zombie(4242, false, Some("false")));
-        assert!(!container_is_zombie(4242, false, Some("true")), "remote");
-        assert!(!container_is_zombie(4242, false, None), "engine silent");
-        assert!(!container_is_zombie(4242, true, Some("false")), "alive");
-        assert!(!container_is_zombie(0, false, Some("false")), "stopped");
+        assert!(container_is_zombie(4242, false, true));
+        assert!(!container_is_zombie(4242, false, false), "remote or silent");
+        assert!(!container_is_zombie(4242, true, true), "alive");
+        assert!(!container_is_zombie(0, false, true), "stopped");
+    }
+
+    #[test]
+    fn an_engine_that_names_this_host_is_local_except_under_wsl() {
+        let here = |named, kernel| engine_names_this_host(named, "box", kernel);
+        assert!(here(Some("box 6.8.0-1"), "6.8.0-1"));
+        assert!(
+            !here(Some("localhost.localdomain 6.8.0-1"), "6.8.0-1"),
+            "a machine"
+        );
+        assert!(
+            !here(Some("box 6.9.7-200.fc40"), "6.8.0-1"),
+            "another kernel"
+        );
+        assert!(!here(None, "6.8.0-1"), "engine silent");
+        let wsl = "5.15.167.4-microsoft-standard-WSL2";
+        assert!(
+            !here(Some(format!("box {wsl}").as_str()), wsl),
+            "WSL shares both"
+        );
+        assert!(!engine_names_this_host(Some(" "), "", ""), "nothing read");
     }
 
     /// R11 L6: the start path says a refused pin was refused and WHY —
