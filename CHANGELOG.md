@@ -187,9 +187,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed "Migrate from .env" says what went wrong.** The launcher's Secrets tab hid the error and named an
   `install.py` command that migrates no secret. It now shows the real cause and what to do in the launcher.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+- **Code graph: two symbols with the same name in one file are now two symbols everywhere.** Nested classes (`Config` in
+  two classes), overloads and per-system variants shared one name, so search, summaries and callers showed only one of
+  them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).
+  A symbol with no namesake in its file keeps its name and is not indexed again.
+- **Files with accents or other non-ASCII letters in their path are no longer skipped.** Git prints such a path in an
+  escaped form that matches no file, so an incremental code-graph update never indexed an edited or renamed `café.py`
+  while removing its old entries. The launcher's update dialogs now show such names as they are, an agent worktree that
+  holds only caches under such a folder is cleaned up, and the repository's own privacy and secret checks read them.
+- **A commit that touches only PowerShell or Svelte files updates the code graph.** The catch-up that runs after a commit
+  used its own list of file types without `.ps1`, `.psm1` and `.svelte`, so it recorded such a commit as indexed without
+  indexing it. It now uses the indexer's own list.
+- **UTF-16 and other non-UTF-8 source files are indexed properly.** A script saved as UTF-16 (the default of Windows
+  PowerShell 5.1 when it writes a file) had no functions in the code graph, a Latin-1 file lost its accented letters, and
+  a Python file with a byte-order mark was skipped. A file that cannot be read as text is now counted and named at the
+  end of the run (`Files not read cleanly`).
+- **Python functions defined inside other functions, or under `if`, `try` or `with`, are in the code graph.** They were left
+  out without a word. A route handler nested in an app factory is linked to its endpoint too.
+- **Python methods have callers and callees.** The calls made inside a method were never read, because an indented body
+  does not parse on its own, so `callers` missed every call made from a method.
+- **An embedding server that never finishes its answers no longer stops a sync.** After four such requests every later
+  one waited in a queue and timed out without being sent, and the process could not end. Each request now has its own
+  thread. No timeout changed.
+- **Existing code graphs get the missing entries with the ordinary update.** The update runs one background walk that reads
+  every file but writes only the files that gain something, and embeds only what is new. It is not the full forced walk
+  earlier releases needed. Nothing has to be run by hand.
 - **The code graph now finds `requests.get("https://…")` in Python.** Only the form without a method name was matched, so
   most literal HTTP calls were missing: `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request` on
-  requests, httpx and session or client objects. A file gains them the next time it is indexed after a change.
+  requests, httpx and session or client objects.
+- **The code graph finds HTTP calls to a literal URL in JavaScript, TypeScript, Go, Java, C#, C++ and Rust.** The `//` of
+  `https://` was taken for the start of a comment, so the address was cut off and none was found.
 - **Switching the code-graph embedding model has the same protection.** While VCO's database cannot be read, searches
   move to the new vectors only when every code collection holds them to its end.
 - **A long fine-tune of the search reranker is no longer killed after a restart of the hub.** The hub waited 30 minutes
@@ -283,7 +310,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under `~/.vct-secrets`; it now asks the launcher when no file holds the token, works with the bash 3.2 that macOS
   ships, and says on stderr which store answered (never the token). Register the script inside the VCO checkout: a
   copy made earlier is not refreshed by updates.
-
 - **An update no longer leaves your uncommitted changes in the git stash without telling you.** When git could not put
   them back after the merge (another git command held the repository, or a file was written meanwhile), it kept them as
   a stash entry and reported success; the launcher took that for a clean restore. Every update path (update, merge,

@@ -19,18 +19,17 @@
 # command-noise-strip mirrors were retired with those code paths.
 #
 # Consumers that source this file use `$VCO_CODE_EXT_RE` /
-# `vco_is_code_file`. The one remaining mirror — the HEAD catch-up's Python
-# filter (vco_lib/codegraph_head_catchup.CODE_RE; the code-graph-incremental
-# and Stop-drain shell mirrors were retired in v0.2.107) — is pinned to this
-# literal by tests/test_v0295_code_extension_one_home.py, so a drift is a RED
-# test rather than a silent divergence.
+# `vco_is_code_file`.
 #
-# The decision this encodes: which file extensions the code graph
-# analyses. Adding a language means editing THIS line and the ratchet
-# test's mirror list, nothing else.
+# The decision this encodes: which file extensions the code graph analyses.
+# The list itself lives in vco_lib/codegraph_source_filter.py
+# (CODE_EXT_TO_LANG, plus the config formats); the line below must match it —
+# tests/test_v0295_code_extension_one_home.py fails otherwise. It is written
+# out here because this runs on every edit, where starting Python costs more
+# than the whole hook.
 
 # Extension alternation, as a bash ERE suitable for `[[ $p =~ $RE ]]`.
-VCO_CODE_EXT_RE='\.(py|js|mjs|jsx|ts|tsx|go|rs|lua|cpp|cc|cxx|c|h|hpp|java|rb|cs|proto|json|ini|tweakers|sh|bash)$'
+VCO_CODE_EXT_RE='\.(py|js|mjs|jsx|ts|tsx|go|rs|lua|cpp|cc|cxx|c|h|hpp|java|rb|cs|proto|json|ini|tweakers|svelte|ps1|psm1|sh|bash)$'
 
 # vco_is_code_file <path> — exit 0 when the path names a code file.
 #

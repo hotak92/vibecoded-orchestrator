@@ -244,6 +244,11 @@ def _extract_python_calls(body: str) -> Optional[List[str]]:
     stripped), or ``None`` when the body does not parse (caller then falls
     back exactly as the analyzer's ``except SyntaxError: continue`` did).
     """
+    # A stored body keeps its indentation: a method or a nested function does
+    # not parse on its own. (Not `textwrap.dedent`: a docstring line at column
+    # 0 defeats it.)
+    if body[:1] in (" ", "\t"):
+        body = "if 1:\n" + body
     try:
         tree = ast.parse(body)
     except SyntaxError:

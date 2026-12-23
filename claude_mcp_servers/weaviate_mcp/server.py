@@ -259,6 +259,7 @@ except ImportError as _exc:
 # loudly (ImportError) with no fallback, matching that same discipline.
 from vco_lib.log_setup import configure_logging  # noqa: E402 — after package-identity bootstrap
 from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read
+from vco_lib.codegraph_guards import strip_occurrence  # noqa: E402 — the twin-suffix rule
 from vco_lib.codegraph_cursor import iter_class as _iter_class  # noqa: E402 — the ONE class listing (CG-2)
 from vco_lib.embed_outage import EmbeddingBackendUnavailable  # noqa: E402 — after package-identity bootstrap
 configure_logging()
@@ -6703,7 +6704,8 @@ def _caller_match_terms(target: str) -> list[str]:
     (WS-4 Finding 1, v0.2.62.)
     """
     terms = [target]
-    leaf = re.split(r"::|\.", target)[-1]
+    # `#<n>` numbers same-named twins (overloads) in a file; no call spells it.
+    leaf = re.split(r"::|\.", strip_occurrence(target))[-1]
     if leaf and leaf != target:
         terms.append(leaf)
     return terms

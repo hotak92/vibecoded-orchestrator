@@ -223,6 +223,8 @@ def test_worktree_with_only_generated_caches_is_a_candidate_and_goes(flavour: st
     wt = _launch_in(flavour, repo, "gen001")
     (wt / "pkg" / "__pycache__").mkdir(parents=True)
     (wt / "pkg" / "__pycache__" / "m.cpython-312.pyc").write_bytes(b"\0")
+    (wt / "café" / "__pycache__").mkdir(parents=True)  # git quotes this path by default
+    (wt / "café" / "__pycache__" / "m.pyc").write_bytes(b"\0")
     (wt / "loose.pyc").write_bytes(b"\0")
     (wt / "node_modules" / "x").mkdir(parents=True)
     (wt / "node_modules" / "x" / "i.js").write_text("1\n", encoding="utf-8")

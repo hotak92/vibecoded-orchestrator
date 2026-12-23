@@ -451,7 +451,8 @@ class AnalyzerResult:
     deleted_entities: int = 0
     #: v0.2.107 (CGWRITE-11): the analyzer's walk tally line (UTC start/end,
     #: phase seconds, embeds / stamped / skipped / rows written / xref reads);
-    #: "" when the run printed no final report.
+    #: "" when the run printed no final report. Followed by the files the run
+    #: could not read cleanly, when there are any.
     tally: str = ""
 
 
@@ -514,7 +515,7 @@ def run_analyzer(
         True, "ok", int(final.get("files_analyzed", 0) or 0), entities, duration_ms,
         deleted_files=int(final.get("deleted_files", 0) or 0),
         deleted_entities=int(final.get("deleted_file_entities", 0) or 0),
-        tally=str(final.get("tally") or ""),
+        tally="; ".join(str(final[k]) for k in ("tally", "source_problems") if final.get(k)),
     )
 
 

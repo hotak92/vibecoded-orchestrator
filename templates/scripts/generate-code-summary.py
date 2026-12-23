@@ -765,6 +765,10 @@ def _fetch_chunk_bodies(client, prefix: str, base: str, full_name: str) -> list:
         chunks = []
         for obj in resp.objects:
             props = obj.properties or {}
+            # `full_name` is word-tokenized: the read also returns `a.f#2`,
+            # `a.f_all` … for `a.f`; only this entity's own chunks count.
+            if str(props.get("full_name") or full_name) != full_name:
+                continue
             cn = props.get("chunk_num")
             chunks.append((int(cn) if cn is not None else 0,
                            str(props.get(body_field) or "")))

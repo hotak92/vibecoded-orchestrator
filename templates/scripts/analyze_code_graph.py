@@ -428,7 +428,8 @@ try:
     # skip fires there and whose end-of-walk flush is the analyzer's.
     from vco_lib import codegraph_lang as _codegraph_lang
     from vco_lib import codegraph_config_refs as _cfg_refs  # v0.2.105: config-file links
-    from vco_lib.codegraph_lang.config import CONFIG_GLOBS, CONFIG_NAME_SKIP_SUFFIXES
+    from vco_lib.codegraph_lang.config import (
+        CONFIG_DISPATCH_KEY, CONFIG_FORMATS, CONFIG_GLOBS, CONFIG_NAME_SKIP_SUFFIXES)
     from vco_lib.codegraph_lang._shared import (
         prune_policy_skipped_files as _prune_policy_skipped_files,
     )
@@ -477,16 +478,19 @@ try:
         prune_file_rows as _prune_file_rows, prune_git_deleted_files as _prune_git_deleted_files,
         filter_changed_files as _filter_changed_files_impl,
     )
+    from vco_lib.codegraph_lookup import confirmed_entity_rows as _confirmed_entity_rows
     from vco_lib.codegraph_rust_modules import single_file_scope as _single_file_scope
     # v0.2.105: the source-exclusion decision (walk + single-file) lives in ONE
     # vco_lib home; the walk now judges only the path BELOW its root.
     from vco_lib.codegraph_source_filter import (  # noqa: F401 — two re-exports (tests)
+        CODE_EXT_TO_LANG,
         classify_finder_files as _classify_finder_files_impl,
         is_under_transient_state as _is_under_transient_state,
         keep_source_file as _keep_source_file,
         path_is_excluded as _path_is_excluded,
     )
     from vco_lib import codegraph_ignore_file as _ign  # v0.2.113: the project's .vcoignore
+    from vco_lib import codegraph_source_text as _source_text
     from vco_lib import codegraph_walk_diagnosis as _walk_diag  # v0.2.105: empty-walk verdict
     # v0.2.91 dogfood fix: the orchestrator-root heuristic behind the
     # `--index-dot-claude` default has TWO callers now (here and the deferral
@@ -739,33 +743,8 @@ def _canonical_lang_id(label: Optional[str]) -> str:
 # `_dispatch_name_for_file`). A file whose extension is absent from this
 # table is silently a no-op in single-file mode (matches the directory
 # walk, which would never have discovered it either).
-_EXT_TO_DISPATCH_NAME: Dict[str, str] = {
-    ".py":     "python",
-    ".lua":    "lua",
-    ".cpp":    "cpp",
-    ".cc":     "cpp",
-    ".cxx":    "cpp",
-    ".c":      "cpp",   # _find_cpp_files globs *.c into the cpp dispatch
-    ".h":      "cpp",
-    ".hpp":    "cpp",
-    ".js":     "javascript",
-    ".mjs":    "javascript",
-    ".jsx":    "javascript",
-    ".ts":     "typescript",
-    ".tsx":    "typescript",
-    ".go":     "go",
-    ".rs":     "rust",
-    ".java":   "java",
-    ".rb":     "ruby",
-    ".sh":     "shell",
-    ".bash":   "shell",
-    ".cs":     "csharp",
-    ".proto":  "proto",
-    ".svelte": "svelte",
-    ".ps1":    "powershell",
-    ".psm1":   "powershell",
-    ".tweakers": "config", ".ini": "config", ".json": "config",  # codegraph_lang.config
-}
+_EXT_TO_DISPATCH_NAME: Dict[str, str] = {  # the ONE home + config files
+    **CODE_EXT_TO_LANG, **dict.fromkeys(CONFIG_FORMATS, CONFIG_DISPATCH_KEY)}
 
 
 # v0.2.72 (P5 + pre-gate audit F8): name-suffix skip sets for JS/TS build
@@ -1303,6 +1282,7 @@ class CodeGraphAnalyzer:
         # intact. Set by main() from `--force-rewalk` / its env transport.
         # Full rationale: `vco_lib/codegraph_extractor_generation.py`.
         self.force_rewalk: bool = False
+        self.rewalk_selective: bool = False  # v0.2.113: write only the files that gain rows
 
     def connect(self):
         """Connect through the SAME resolver every other writer uses (v0.2.94).
@@ -2173,18 +2153,13 @@ class CodeGraphAnalyzer:
         # imperative code never produced an API without its handler, so this is
         # purely defensive — never fabricate an edge).
         #
-        # ── v0.2.92 (Defect B): disambiguate same-named symbols in ONE file ──
-        # `full_name` is `{file_stem}.{symbol}` in every producer, so two
-        # same-named symbols in one file shared a deterministic UUID and the
-        # later write silently overwrote the earlier (11 × `secrets.drop`; the
-        # systemd/launchd/Windows impls of `boot.register` collapsed onto one
-        # row each). Occurrence 1 keeps the BARE key, so every UUID stored today
-        # is still written by this walk — a PURE ADD that orphans nothing and
-        # engages no delete path. Rule + key-space rationale: the identity
-        # banner in `vco_lib/codegraph_guards`.
-        _dup_ids = _guards.assign_duplicate_identity_suffixes(
-            [(e.kind, e.identity_key()) for e in fx.entities]
-        )
+        # ── v0.2.92 (Defect B) + v0.2.113: same-named symbols in ONE file ──
+        # `full_name` is `{file_stem}.{symbol}` in most producers, so twins
+        # (nested `Config`s, overloads, per-OS variants) shared an identity. A
+        # twin's unique name is its uuid key AND its stored `full_name` — what
+        # every reader keys a symbol on; a symbol without a twin keeps today's
+        # id. The ONE rule: `_guards.file_entity_identities`.
+        _dup_ids = _guards.file_entity_identities(fx.entities)
         _n_dup = sum(1 for s in _dup_ids if s is not None)
         if _n_dup:
             self._identity_collisions = getattr(self, "_identity_collisions", 0) + _n_dup
@@ -2193,10 +2168,13 @@ class CodeGraphAnalyzer:
         written_by_full_name: Dict[str, str] = {}
         written: List[Tuple[Any, str]] = []  # (entity, uuid) for the config links
         for _i, entity in enumerate(fx.entities):
+            _own_name = entity.full_name  # what a producer's handler link names
             if _dup_ids[_i] is not None:
                 # Copy before mutating: producers may reuse an extras dict.
                 entity.extras = dict(entity.extras)
                 entity.extras["_identity_key"] = _dup_ids[_i]
+                if entity.full_name:
+                    entity.full_name = _dup_ids[_i]
             entity.references = dict(entity.references)
             # Reference shape is KIND-SPECIFIC and byte-identity-critical:
             #   * CLASS / FUNCTION → references={"module": module_uuid} (every
@@ -2214,8 +2192,8 @@ class CodeGraphAnalyzer:
                     entity.references["handler"] = handler_uuid
             written_uuid = self.store_entity(entity)
             written.append((entity, written_uuid))
-            if entity.full_name:
-                written_by_full_name[entity.full_name] = written_uuid
+            if _own_name:
+                written_by_full_name[_own_name] = written_uuid
             if entity.kind == KIND_CLASS and entity.full_name:
                 self.class_cache[entity.full_name] = written_uuid
             elif entity.kind == KIND_FUNCTION and entity.full_name:
@@ -3317,6 +3295,7 @@ class CodeGraphAnalyzer:
         # process must never leak into this run's stats. v0.2.103 (plan 24):
         # the per-collection ledger resets with it (remedy names REAL classes).
         _reset_prune_ledgers(self)  # + the unlisted-class record (v0.2.107 CG-2)
+        self._source_problems = {}  # v0.2.113: files not read cleanly (codegraph_source_text)
         self._policy_skipped = {}  # S16-3: per-run policy-skip record (flushed per walk)
         # v0.2.100 (--as-extra-path): repo_path IS an extra path → only rows PROVABLY
         # stamped with it are ever judged/deleted (source_is_owned strict).
@@ -3673,6 +3652,10 @@ class CodeGraphAnalyzer:
                 "(per-entity warnings above name each one)",
                 file=sys.stderr,
             )
+
+        stats['source_problems'] = _source_text.summary_line(self._source_problems)
+        if stats['source_problems']:
+            print(f"   ⚠️  {stats['source_problems']}")
 
         # v0.2.92 (Defect B): ONE accounting line per walk, never per
         # occurrence — one project measured ~4,000 of these.
@@ -4869,7 +4852,7 @@ class CodeGraphAnalyzer:
         the only copy. Outside a walk (direct callers: no root is known) any
         row counts, as before. Every owned match must be current to skip.
         """
-        if getattr(self, "force_rewalk", False):
+        if getattr(self, "force_rewalk", False) and not getattr(self, "rewalk_selective", False):
             return None
         try:
             stale_files = self._get_stale_file_set()
@@ -5150,18 +5133,15 @@ class CodeGraphAnalyzer:
         if not full_name or total_chunks <= 1:
             return fallback
         try:
-            flt = Filter.by_property("full_name").equal(full_name)
-            fp = canonical_props.get("file_path") or ""
-            if fp:
-                flt = flt & Filter.by_property("file_path").equal(fp)
-            if self.project_name:
-                flt = flt & Filter.by_property("project").equal(self.project_name)
-            resp = self.functions_collection.query.fetch_objects(
-                filters=flt, limit=max(total_chunks + 4, 8),
-                return_properties=["function_body", "chunk_num"],
+            # Exact, confirmed rows only: the tokenized `full_name` read also
+            # returns a same-named twin's chunks (`x#2` for `x`).
+            objs = _confirmed_entity_rows(
+                self.functions_collection, filter_cls=Filter, project=self.project_name or "",
+                full_name=full_name, file_path=canonical_props.get("file_path") or "",
+                return_properties=["function_body", "chunk_num", "full_name", "file_path", "project"],
             )
             rows: List[tuple] = []
-            for obj in resp.objects:
+            for obj in objs:
                 p = obj.properties or {}
                 try:
                     cn = int(p.get("chunk_num") or 0)
@@ -5421,7 +5401,7 @@ class CodeGraphAnalyzer:
                 _guards.walk_count("xref_reads")
                 canonical = self.functions_collection.query.fetch_object_by_id(
                     func_uuid,
-                    return_properties=["function_body", "total_chunks", "language"],
+                    return_properties=["function_body", "total_chunks", "language", "file_path"],
                 )
                 body = canonical.properties.get("function_body", "") if canonical is not None else ""
                 if not body:
@@ -6467,7 +6447,11 @@ def main():
     # v0.2.92: CLI flag OR its env transport (ONE resolver, in vco_lib).
     analyzer.force_rewalk = _extractor_gen.resolve_force_rewalk(args.force_rewalk) or _cem_plan.rewalk or args.revision_heal  # a fill visits every row
     analyzer.revision_heal = bool(args.revision_heal)  # the listed files all own owed rows
-    if analyzer.force_rewalk:
+    analyzer.rewalk_selective = bool(analyzer.force_rewalk and not (_cem_plan.rewalk or args.revision_heal)
+                                     and _extractor_gen.selective_rewalk(repo_path))
+    if analyzer.rewalk_selective:
+        print("🔁 Selective re-walk: every file is extracted, only files that gain symbols are written.")
+    elif analyzer.force_rewalk:
         print("🔁 Force re-walk: re-extracting every file in scope (per-entity "
               "content-hash gating unchanged — unchanged rows do NOT re-embed).")
 
@@ -6638,6 +6622,7 @@ def main():
                 # v0.2.92: non-zero => N entities embedded UN-CHUNKED because
                 # their chunk plan could not be computed => retrieval degraded.
                 "chunk_plan_failures": stats.get("chunk_plan_failures", 0),
+                "source_problems": stats.get("source_problems", ""),
                 "language": args.language or "",
                 "prune_stale": bool(args.prune_stale),
                 "tally": _tally_line,  # CGWRITE-11 (logged by the catch-up / extras refresh)

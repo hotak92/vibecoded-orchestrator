@@ -44,6 +44,7 @@ from vco_lib.codegraph_entities import (
     KIND_CLASS,
     ModuleDescriptor,
 )
+from vco_lib.codegraph_source_text import read_source
 from vco_lib.manifest_paths import MANIFEST_BASENAME
 
 #: extension -> format. The ONE home of "which files are config files".
@@ -490,7 +491,7 @@ def read_config_file(path: Path) -> Optional[ConfigDoc]:
     try:
         if path.stat().st_size > max_bytes():
             return None
-        return parse_config(fmt, path.read_text(encoding="utf-8", errors="ignore"))
+        return parse_config(fmt, read_source(path).text or "")
     except (OSError, ConfigParseError):
         return None
 

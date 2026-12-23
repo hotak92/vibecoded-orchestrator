@@ -35,8 +35,8 @@ What lives here
   (:data:`KG_GATES`, :data:`CG_POLICIES`, and the bound constants). Tuning
   the redesign = editing this table, not code.
 * Small identity helpers shared with the router and ``query_code_graph.py``:
-  :func:`language_for_path` (:data:`EXT_TO_LANG` — MUST MATCH the analyzer's
-  ``_EXT_TO_DISPATCH_NAME``; a parity test pins it),
+  :func:`language_for_path` (:data:`EXT_TO_LANG` — the table the analyzer
+  dispatches on, ``codegraph_source_filter.CODE_EXT_TO_LANG``),
   :func:`sanitize_session_id` (mirrors ``_lib/session-id.sh``),
   :func:`budget_state_path` (mirrors ``_lib/inject-budget.{sh,ps1}``).
 
@@ -67,6 +67,7 @@ from vco_lib.bash_command_walk import (
     strip_env_assignments,
     tokenize,
 )
+from vco_lib.codegraph_source_filter import CODE_EXT_TO_LANG
 from vco_lib.powershell_command import (
     BASH_TOOL,
     POWERSHELL_TOOL,
@@ -485,7 +486,7 @@ _CGQ_NONCODE_EXT_RE = re.compile(
     r"\.(log|txt|json|jsonl|yaml|yml|toml|lock|tar|gz|zip|md|html|css)$"
 )
 _CGQ_SOURCE_EXT_RE = re.compile(
-    r"\.(py|js|mjs|jsx|ts|tsx|go|rs|lua|cpp|cc|cxx|c|h|hpp|java|rb|cs|proto|sh|bash)$"
+    r"\.(" + "|".join(ext.lstrip(".") for ext in CODE_EXT_TO_LANG) + r")$"
 )
 _CGQ_METACHARS = frozenset("\\|^$[*?")
 _CGQ_DOT_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_]")
@@ -913,37 +914,9 @@ def classify_bash(command: str, cwd: str = "", tool_name: str = BASH_TOOL) -> Ba
 
 # --- A2: symbol extraction ----------------------------------------------------
 
-#: File extension → canonical language id. ONE home for the injection
-#: surfaces; MUST MATCH ``templates/scripts/analyze_code_graph.py``'s
-#: ``_EXT_TO_DISPATCH_NAME`` (which writes the ``language`` property the
-#: exact-symbol identity check compares against) — a parity test in
-#: tests/test_v02101_structure_hook_format.py pins the two.
-EXT_TO_LANG: Dict[str, str] = {
-    ".py": "python",
-    ".lua": "lua",
-    ".cpp": "cpp",
-    ".cc": "cpp",
-    ".cxx": "cpp",
-    ".c": "cpp",
-    ".h": "cpp",
-    ".hpp": "cpp",
-    ".js": "javascript",
-    ".mjs": "javascript",
-    ".jsx": "javascript",
-    ".ts": "typescript",
-    ".tsx": "typescript",
-    ".go": "go",
-    ".rs": "rust",
-    ".java": "java",
-    ".rb": "ruby",
-    ".sh": "shell",
-    ".bash": "shell",
-    ".cs": "csharp",
-    ".proto": "proto",
-    ".svelte": "svelte",
-    ".ps1": "powershell",
-    ".psm1": "powershell",
-}
+#: File extension → canonical language id: the analyzer's own table (it writes
+#: the ``language`` property the exact-symbol identity check compares against).
+EXT_TO_LANG: Dict[str, str] = CODE_EXT_TO_LANG
 
 #: Read-tool output line prefix ("cat -n" / arrow shaped) — PostToolUse Read
 #: delivers numbered content; the prefixes must not defeat indentation tests.

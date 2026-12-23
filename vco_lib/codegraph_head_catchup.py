@@ -90,7 +90,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 from dataclasses import dataclass
@@ -104,6 +103,8 @@ from vco_lib.codegraph_extras_refresh import (
     RunLog,
     run_analyzer,
 )
+from vco_lib.codegraph_lang.config import CONFIG_FORMATS
+from vco_lib.codegraph_source_filter import CODE_EXT_TO_LANG
 from vco_lib.git_meta import git_head_sha, linked_worktree_main, run_git
 from vco_lib.paths import looks_like_orchestrator_root
 
@@ -135,11 +136,15 @@ BACKOFF_BASE_SECONDS = 3600
 #: Ceiling of the doubling window.
 BACKOFF_MAX_SECONDS = 6 * 3600
 
-#: The extensions a changed file must carry to be handed to the analyzer
-#: (the analyzer applies its own language and ignore rules on top).
-CODE_RE = re.compile(
-    r"\.(py|js|mjs|jsx|ts|tsx|go|rs|lua|cpp|cc|cxx|c|h|hpp|java|rb|cs|proto|json|ini|tweakers|sh|bash)$"
-)
+
+def is_indexed_path(path: str) -> bool:
+    """Does the analyzer index files with this extension? Its own table
+    (code + config files): a second list here once missed ``.ps1``, ``.psm1``
+    and ``.svelte``, and a commit of only those was recorded as indexed. The
+    analyzer applies its own name and ignore rules on top."""
+    ext = Path(path).suffix.lower()
+    return ext in CODE_EXT_TO_LANG or ext in CONFIG_FORMATS
+
 
 
 # ── Share the extras' interpreter + analyzer runner ──────────────────────
@@ -359,7 +364,7 @@ def _str_or_none(value: object) -> Optional[str]:
 def indexable_files(root: str, rel_paths: Sequence[str]) -> tuple[list[str], int]:
     """``(absolute paths to index, count of vanished code files)``.
 
-    A code extension (``CODE_RE``), no transient ``.claude/state`` scratch, and
+    An indexed extension (:func:`is_indexed_path`), no transient ``.claude/state`` scratch, and
     the file must still exist. A path that no longer exists is counted, never
     queued — the brief's "existing, indexable files only". Deletions are the
     incremental walk's job (it prunes by ``--since-commit``), not this batch's.
@@ -368,7 +373,7 @@ def indexable_files(root: str, rel_paths: Sequence[str]) -> tuple[list[str], int
     keep: list[str] = []
     vanished = 0
     for rel in rel_paths:
-        if not CODE_RE.search(rel):
+        if not is_indexed_path(rel):
             continue
         if "/.claude/state/" in f"/{rel.replace(os.sep, '/')}":
             continue

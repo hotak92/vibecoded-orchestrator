@@ -178,6 +178,21 @@ B = "b" * 40
 # ── the analyzer argv shapes ───────────────────────────────────────────────
 
 
+def test_every_file_type_the_analyzer_indexes_is_queued(tmp_path):
+    """v0.2.113: `.ps1` / `.psm1` / `.svelte` were missing from a second list
+    here, so a commit of only those files was recorded as indexed."""
+    from vco_lib.codegraph_lang.config import CONFIG_FORMATS
+    from vco_lib.codegraph_source_filter import CODE_EXT_TO_LANG
+
+    names = [f"f{ext}" for ext in (*CODE_EXT_TO_LANG, *CONFIG_FORMATS)]
+    for name in (*names, "notes.md"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    queued, vanished = chc.indexable_files(str(tmp_path), [*names, "notes.md", "gone.ps1", "gone.md"])
+    assert [Path(p).name for p in queued] == names
+    assert vanished == 1
+    assert {"f.ps1", "f.psm1", "f.svelte"} <= set(names)
+
+
 def test_scoped_argv_is_one_batch_over_the_list(tmp_path: Path) -> None:
     got = chc.build_scoped_argv("/srv/proj", "Acme", "/s/l.txt", "--no-index-dot-claude")
     assert got == [
