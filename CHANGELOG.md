@@ -164,6 +164,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that captured one. The message shows what to run instead (`exec_with_secrets`, `vct exec`). Capturing a value in a
   variable, or piping it into the program that needs it, works as before. Searching the environment for a token is now
   also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell.
+- **A very long command no longer holds up the command check.** The check runs before every command. On a command of
+  many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
+  grows with the length.
 - **Claude Code's Read tool is denied the secret store.** New and existing projects get the rule `Read(~/.vct-secrets/**)`;
   your own permission rules are not touched, and if you delete the rule it stays deleted. `vct readme` prints the one
   document in there that is meant to be read.
