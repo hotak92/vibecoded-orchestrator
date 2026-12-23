@@ -64,7 +64,7 @@ def _base_path(tmp_path: Path) -> str:
     """A PATH with the shell tools the libs need but NO python of its own."""
     tools = tmp_path / "tools"
     tools.mkdir(exist_ok=True)
-    for tool in ("uname", "tr", "cat", "dirname"):
+    for tool in ("uname", "tr", "cat", "dirname", "head", "sed", "grep"):
         found = shutil.which(tool)
         if found:
             (tools / tool).symlink_to(found)
@@ -143,3 +143,67 @@ def test_sh_prefers_the_py_launcher_on_windows(tmp_path):
     _exe(fake / "py", f'#!/bin/sh\n[ "$1" = "-3" ] && echo "{real}" && exit 0\nexit 1\n')
     res = _resolve("sh", os.pathsep.join([str(fake), str(other), _base_path(tmp_path)]), tmp_path)
     assert _py(res) == str(real), (res.stdout, res.stderr)
+
+
+# ── v0.2.113: the shipped wrappers use that lookup too ──────────────────────
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _wrapper(impl: str, name: str, path: str, tmp_path: Path) -> subprocess.CompletedProcess:
+    script = ROOT / "templates" / "scripts" / (name if impl == "sh" else f"{name}.ps1")
+    argv = [BASH, str(script)] if impl == "sh" else [str(PWSH), *PWSH_BASE_FLAGS, "-NonInteractive", "-File", str(script)]
+    env = {**child_env(), "PATH": path, "VCO_FIND_PYTHON_PATH_ONLY": "1"}
+    return subprocess.run([*argv, "--help"], capture_output=True, text=True, timeout=120, env=env, cwd=str(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["generate-workflow", "detect-workflow-needs"])
+@pytest.mark.parametrize("impl", _SHELLS)
+def test_a_workflow_wrapper_never_starts_the_store_stub(impl, name, tmp_path):
+    stubs, tools = _stubs(tmp_path), _base_path(tmp_path)
+    res = _wrapper(impl, name, os.pathsep.join([str(stubs), tools]), tmp_path)
+    assert res.returncode == 1 and "without arguments" not in res.stdout, (res.stdout, res.stderr)
+    real = _real(tmp_path, "python3" if impl == "sh" else "python")
+    res = _wrapper(impl, name, os.pathsep.join([str(stubs), str(real.parent), tools]), tmp_path)
+    assert res.returncode == 0 and "usage" in res.stdout, (res.stdout, res.stderr)
+
+
+@pytest.mark.skipif(PWSH is None, reason="pwsh not installed")
+@pytest.mark.parametrize("only_stubs", [True, False])
+def test_the_boot_wrapper_never_answers_the_store_stub(only_stubs, tmp_path):
+    root = tmp_path / "root"
+    lib = root / "templates" / "hooks" / "_lib"
+    lib.mkdir(parents=True)
+    for f in ("find-python.ps1", "resolve-vco-venv.ps1"):
+        shutil.copy(LIB / f, lib / f)
+    text = (ROOT / "scripts" / "launch-claude-mcp-stack.ps1").read_text(encoding="utf-8-sig")
+    start = text.index("function Resolve-StackPython {")
+    body = text[start:text.index("\n}\n", start) + 3]
+    stubs, real = _stubs(tmp_path), _real(tmp_path, "python")
+    parts = [str(stubs), _base_path(tmp_path)] if only_stubs else [str(stubs), str(real.parent), _base_path(tmp_path)]
+    env = {**child_env(), "PATH": os.pathsep.join(parts), "VCO_FIND_PYTHON_PATH_ONLY": "1"}
+    env.pop("VCO_VENV_PYTHON", None)
+    for key in ("VCT_VENV", "VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT", "ORCHESTRATOR_ROOT"):
+        env[key] = str(tmp_path / "none")
+    script = f"$script:VctScriptDir = '{root / 'scripts'}'\n{body}\nWrite-Output \"PY=$(Resolve-StackPython)\""
+    res = subprocess.run([str(PWSH), *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", script],
+                         capture_output=True, text=True, timeout=120, env=env, cwd=str(tmp_path))
+    assert _py(res) == ("" if only_stubs else str(real)), (res.stdout, res.stderr)
+
+
+@pytest.mark.parametrize("impl", _SHELLS)
+def test_the_suggestion_hook_does_not_fall_back_to_a_rejected_stub(impl, tmp_path):
+    """The lookup may try a stub (``-c``); the hook must not run its script with it."""
+    calls = tmp_path / "calls"
+    for name in ("python3", "python", "py"):
+        _exe(_store_dir(tmp_path) / name, f"#!/bin/sh\necho \"$*\" >> '{calls}'\nexit 49\n")
+    hook = ROOT / "templates" / "hooks" / f"agent-skill-keyword-suggest.{impl}"
+    argv = [BASH, str(hook)] if impl == "sh" else [str(PWSH), *PWSH_BASE_FLAGS, "-NonInteractive", "-File", str(hook)]
+    (tmp_path / ".claude").mkdir()
+    env = {**child_env(), "PATH": os.pathsep.join([str(_store_dir(tmp_path)), _base_path(tmp_path)]),
+           "VCO_FIND_PYTHON_PATH_ONLY": "1", "CLAUDE_PROJECT_DIR": str(tmp_path)}
+    res = subprocess.run(argv, input='{"prompt": "review my code for security problems please"}', capture_output=True,
+                         text=True, timeout=120, env=env, cwd=str(tmp_path))
+    assert res.returncode == 0, res.stderr
+    ran = calls.read_text(encoding="utf-8").splitlines()
+    assert ran and all(line.startswith("-") for line in ran), ran

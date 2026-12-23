@@ -847,7 +847,8 @@ function Resolve-WorkingDir {
 # Resolve-StackPython :: an interpreter that can import vco_lib from THIS
 # checkout (the script lives in <root>/scripts). Mirrors bash
 # resolve_stack_python: VCO_VENV_PYTHON, the hooks' shared resolver,
-# <root>/.venv, then python/python3 on PATH. $null when none.
+# <root>/.venv, then a REAL python on PATH (the hooks' find-python, which
+# skips the Microsoft Store stubs). $null when none.
 # ---------------------------------------------------------------------------
 function Resolve-StackPython {
     $root = if ($script:VctScriptDir) { Split-Path -Parent $script:VctScriptDir } else { '' }
@@ -867,10 +868,12 @@ function Resolve-StackPython {
             $p = Join-Path $root $candidate
             if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
         }
-    }
-    foreach ($name in @('python3', 'python')) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if ($cmd) { return $cmd.Source }
+        $lib = Join-Path $root 'templates/hooks/_lib/find-python.ps1'
+        if (Test-Path -LiteralPath $lib -PathType Leaf) {
+            $PY = $null
+            . $lib
+            if ($PY) { return $PY }
+        }
     }
     return $null
 }

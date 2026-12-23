@@ -55,7 +55,7 @@
 // intentional until v0.3.0 wires the inverted entrypoint.
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::swap;
@@ -379,16 +379,13 @@ impl StepRunner for RealRunner {
         if !install_py.is_file() {
             return Err(format!("install.py not found at {}", install_py.display()));
         }
-        // Resolve a python interpreter the same way the launcher does is out
-        // of scope here; the engine uses `python3`/`python` on PATH (the
-        // destination clone's install.py is self-contained re: its venv).
-        let py = python_cmd();
+        let py = python_cmd(root)?;
         let out = Command::new(&py)
             .arg(install_py.as_os_str())
             .arg("--update")
             .current_dir(root)
             .output()
-            .map_err(|e| format!("install.py spawn ({}): {}", py, e))?;
+            .map_err(|e| format!("install.py spawn ({}): {}", py.display(), e))?;
         if !out.status.success() {
             return Err(format!(
                 "install.py --update exited {}: {}",
@@ -405,7 +402,7 @@ impl StepRunner for RealRunner {
         // it the SAME way `hard_cut` / install.py do — via the Python module.
         // Destructive migrations are NOT auto-applied (the runner emits
         // deferrals); the engine never forces a re-embed.
-        let py = python_cmd();
+        let py = python_cmd(root)?;
         let snippet = "import sys; from pathlib import Path; \
              from vco_lib.schema_migration_runner import run_schema_migrations; \
              run_schema_migrations(db_path=Path(sys.argv[1]), project_id=(sys.argv[2] or None), \
@@ -421,7 +418,7 @@ impl StepRunner for RealRunner {
             .arg(root.as_os_str())
             .current_dir(root)
             .output()
-            .map_err(|e| format!("migration runner spawn ({}): {}", py, e))?;
+            .map_err(|e| format!("migration runner spawn ({}): {}", py.display(), e))?;
         if !out.status.success() {
             return Err(format!(
                 "migration runner exited {}: {}",
@@ -446,15 +443,25 @@ impl StepRunner for RealRunner {
     }
 }
 
-/// Resolve a python interpreter name. Cheap heuristic — the engine runs from
-/// the destination clone whose install.py is self-contained; full venv
-/// resolution is the launcher's job and out of scope for the dormant engine.
-fn python_cmd() -> String {
-    if cfg!(target_os = "windows") {
-        "python".to_string()
-    } else {
-        "python3".to_string()
-    }
+/// The interpreter of the destination clone's own venv, by path. Never a bare
+/// name from PATH: on Windows `python` is the Microsoft Store stub unless a
+/// real one comes first. The layouts match `venv_in` in vct-launcher-core's
+/// `python_resolve.rs`, which this small binary does not link.
+fn python_cmd(root: &Path) -> Result<PathBuf, String> {
+    [
+        root.join(".venv"),
+        root.join("claude_mcp_servers").join(".venv"),
+    ]
+    .iter()
+    .flat_map(|venv| {
+        [
+            venv.join("bin").join("python"),
+            venv.join("bin").join("python3"),
+            venv.join("Scripts").join("python.exe"),
+        ]
+    })
+    .find(|p| p.is_file())
+    .ok_or_else(|| format!("no Python environment (.venv) under {}", root.display()))
 }
 
 /// The engine entrypoint the v0.3.0 stub will spawn:
@@ -662,6 +669,16 @@ mod tests {
             "POSIX swap MUST be a no-op (git pull overwrote in place); the \
              Windows MoveFileEx ceremony must NOT run on POSIX"
         );
+    }
+
+    #[test]
+    fn python_is_the_clones_own_or_an_error_never_a_bare_name() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(python_cmd(t.path()).unwrap_err().contains(".venv"));
+        let scripts = t.path().join(".venv").join("Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("python.exe"), "").unwrap();
+        assert_eq!(python_cmd(t.path()).unwrap(), scripts.join("python.exe"));
     }
 
     // The Windows dispatch variant is structurally distinct from the POSIX
