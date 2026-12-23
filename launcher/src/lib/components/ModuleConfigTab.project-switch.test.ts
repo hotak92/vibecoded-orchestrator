@@ -50,7 +50,7 @@ it('drops a late value of the previous project', async () => {
   const configTab = {
     title: 'Agents',
     sections: [
-      { title: 'Main', controls: [{ kind: 'text_input', id: 'path', label: 'Path', default: '' }] },
+      { title: 'Main', controls: [{ kind: 'checkbox', id: 'fast', label: 'Fast', default: false }] },
     ],
   };
   app = mount(ModuleConfigTab, {
@@ -61,9 +61,8 @@ it('drops a late value of the previous project', async () => {
   expect(releaseA).toBeTypeOf('function');
   projects.select('b');
   await settle();
-  releaseA('/only/my-shop');
+  releaseA(true);
   await settle();
-  const values = [...document.querySelectorAll('input')].map((i) => i.value);
-  expect(values.length).toBeGreaterThan(0);
-  expect(values).not.toContain('/only/my-shop');
+  const box = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(box.checked).toBe(false);
 });
