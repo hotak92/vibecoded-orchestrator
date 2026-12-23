@@ -556,6 +556,7 @@ def prune_ignored_rows_report(
                 deleted, failures = delete_file_rows_exact(
                     coll, _PRUNE_PATH_PROP.get(base, "file_path"), _ignored,
                     extra_props=["project_source"], log_prefix="ignore-set purge",
+                    note_left_out=True,
                 )
             except Exception as exc:  # noqa: BLE001 — per-collection soft-fail
                 logger.warning("codegraph prune: %s failed: %s", coll_name, exc)
@@ -704,6 +705,7 @@ def delete_file_rows_exact(
     match_uuid_fn=None,
     narrow_filter=None,
     on_delete=None,
+    note_left_out: bool = False,
 ) -> "tuple":
     """SAFE per-row delete: read the raw ``path_prop`` (plus ``project`` /
     ``project_source`` when scoping, plus any ``extra_props``) back for EVERY
@@ -744,6 +746,9 @@ def delete_file_rows_exact(
             audit callback fired after each SUCCESSFUL delete, so a destructive
             branch can log exactly which identities it removed. Best-effort: an
             audit failure never affects the delete accounting.
+        note_left_out: v0.2.113 — the caller deletes rows of files left out of
+            the graph: remember the folders for the project's one-time notice
+            (:mod:`vco_lib.codegraph_left_out`).
 
     Soft-fail per row: a single ``delete_by_id`` error logs + continues so a
     transient failure can't wedge the caller, but the failure COUNT is
@@ -794,10 +799,12 @@ def delete_file_rows_exact(
 
     deleted = 0
     failures = 0
+    gone = []
     for uid, props in to_delete:
         try:
             coll.data.delete_by_id(uuid=str(uid))
             deleted += 1
+            gone.append((str(props.get("project_source") or ""), str(props.get(path_prop) or "")))
             if on_delete is not None:
                 try:
                     on_delete(str(uid), props)
@@ -820,6 +827,10 @@ def delete_file_rows_exact(
                 f"{getattr(coll, 'name', '?')}: {exc}",
                 file=sys.stderr,
             )
+    if note_left_out and gone:
+        from vco_lib.codegraph_left_out import note
+
+        note(str(getattr(coll, "name", "")), gone)
     return deleted, failures
 
 
@@ -5927,6 +5938,11 @@ def _main(argv: Optional[list] = None) -> int:
         total = sum(counts.values()) if counts else 0
         logger.info("codegraph prune complete: %d row(s) deleted (%s; failures=%d)",
                     total, counts, report["failures"])
+        prefix = _collection_prefix(args.project)
+        if args.repo_root and prefix:
+            from vco_lib.codegraph_left_out import tell
+
+            tell(args.repo_root, prefix)
         # W1-C S5: the one-time ledger entry — only for a complete, clean pass.
         if report["complete"] and not report["failures"]:
             _audits.record_audit(

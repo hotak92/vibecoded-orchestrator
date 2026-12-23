@@ -1412,11 +1412,8 @@ fn ignored_dirs() -> &'static [&'static str] {
         "3rd_party",
         "bower_components",
         "jspm_packages",
-        "Pods",
         "Carthage",
-        "vcpkg",
         "vcpkg_installed",
-        "_deps",
         ".idea",
         ".vscode",
         ".claude", // launcher-managed config, not user code

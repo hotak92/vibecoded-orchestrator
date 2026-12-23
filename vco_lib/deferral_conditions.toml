@@ -1796,6 +1796,18 @@ the resync driver resolves it in its converged branch — all routes through \
 `project_source` belongs to an extra code folder are never counted or \
 deleted: they converge on their own root's walk."""
 
+[conditions.codegraph_folders_left_out_by_default]
+class = "informational_record"
+owner = "vco_lib.codegraph_left_out"
+clear_probe = "probe:py:codegraph_left_out_notice_current"
+emit_surfaces = ["ledger"]
+dismiss_key = ["graph", "folders"]
+notes = """v0.2.113 added third-party folder names to the default exclusions. \
+Emitted once per folder that really had entries, by the update's purge or the \
+commit catch-up, with the `.vcoignore` line that brings it back. Ends by \
+itself: two weeks after it was written, or once every folder it names was \
+brought back or is gone."""
+
 [conditions.codegraph_extra_rows_missing]
 class = "auto_retryable"
 owner = "vco_lib.codegraph_extras_refresh"

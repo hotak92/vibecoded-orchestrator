@@ -366,6 +366,31 @@ pub struct CreateProjectV2Request {
     pub safe_add: bool,
 }
 
+/// Refuse a name that would give the new project the knowledge graph or code
+/// graph of another one, and say which name is free. A folder that is
+/// registered already is left to the insert below, whose error names it.
+fn refuse_taken_name(db: &Db, name: &str, folder_path: &str) -> Result<(), String> {
+    if db
+        .list_projects()?
+        .iter()
+        .any(|p| p.folder_path == folder_path)
+    {
+        return Ok(());
+    }
+    let taken = vct_launcher_core::collection_naming::TakenCollections::read(db)?;
+    match taken.owner(name) {
+        None => Ok(()),
+        Some(owner) => Err(format!(
+            "The name \"{}\" would make this project share the knowledge graph or code graph of \
+             \"{}\", because they are named after the project. Choose another name, for example \
+             \"{}\".",
+            name,
+            owner,
+            taken.free_name(Path::new(folder_path))
+        )),
+    }
+}
+
 #[command]
 pub async fn create_project_v2(
     req: CreateProjectV2Request,
@@ -375,6 +400,7 @@ pub async fn create_project_v2(
     // v0.2.100 (F-W1-07): a typed stand-down while install.py --update holds
     // launcher.db, instead of `no such table` from the stand-in connection.
     db.ensure_live()?;
+    refuse_taken_name(&db, &req.name, &req.folder_path)?;
     let folder = Path::new(&req.folder_path);
     let mut warnings: Vec<String> = Vec::new();
 
@@ -8085,6 +8111,21 @@ mod tests {
     /// other binding field preserved. Also pins that no deferral file appears
     /// under the project folder (best-effort disk check; the load-bearing pin
     /// is that the emitter functions no longer exist).
+    #[test]
+    fn a_name_that_leads_to_another_projects_collections_is_refused() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_project("p1", "2048", "/a/2048", ProjectHost::Base, "s1")
+            .unwrap();
+        let err = refuse_taken_name(&db, "文", "/games/文").unwrap_err();
+        assert!(
+            err.contains("\"2048\"") && err.contains("\"games-文\""),
+            "{err}"
+        );
+        assert!(refuse_taken_name(&db, "other", "/b/other").is_ok());
+        // The same folder again: the insert's own error is the useful one.
+        assert!(refuse_taken_name(&db, "2048", "/a/2048").is_ok());
+    }
+
     #[test]
     fn rename_leaves_name_derived_codegraph_binding_untouched() {
         let db = Db::open_in_memory().unwrap();

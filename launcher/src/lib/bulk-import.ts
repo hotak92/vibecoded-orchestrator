@@ -119,8 +119,8 @@ export interface ImportDeps {
   setupStatus: (projectId: string) => Promise<ProjectSetupView | null>;
   /** Run a failed setup again (the setup banner's Retry). */
   retrySetup: (projectId: string) => Promise<void>;
-  /** Pause between two status reads. */
-  pause: () => Promise<void>;
+  /** Pause between two status reads, in milliseconds. */
+  pause: (ms: number) => Promise<void>;
   onChange: (state: ImportState) => void;
 }
 
@@ -143,6 +143,20 @@ export function totalsLine(t: ImportTotals): string {
   return `${parts.join(', ')}.`;
 }
 
+const SECOND = 1000;
+/** Unreadable statuses in a row before the run goes on without this one: with
+ *  the pauses below, about ten minutes. */
+export const MAX_UNREADABLE = 24;
+/** A setup that shows no progress for this long is left to run on its own.
+ *  The same six hours after which the launcher itself no longer counts a setup
+ *  as running (create_project_v2), so a slow first install is never cut off. */
+export const MAX_SILENT_MS = 6 * 60 * 60 * SECOND;
+
+/** Pause after the n-th unreadable status in a row: 1, 2, 4 … 30 seconds. */
+export const errorPauseMs = (n: number) => Math.min(30, 2 ** (n - 1)) * SECOND;
+/** Pause while a setup runs: every second for a minute, then every five. */
+export const runningPauseMs = (silentMs: number) => (silentMs < 60 * SECOND ? 1 : 5) * SECOND;
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function createBulkImport(deps: ImportDeps) {
@@ -158,21 +172,27 @@ export function createBulkImport(deps: ImportDeps) {
 
   /** Follow one project's background setup to its end. */
   async function followSetup(index: number, projectId: string): Promise<void> {
+    let unreadable = 0;
+    let silentMs = 0;
+    let seen = '';
+    const leave = (why: string) => patch(index, { status: 'added', phase: null, warnings: [why] });
     for (;;) {
       let view: ProjectSetupView | null;
       try {
         view = await deps.setupStatus(projectId);
       } catch (e) {
-        // One unreadable status says nothing about the setup: ask again. Once
-        // a stop was asked for there is no next project to hold back.
-        if (state.stopping) {
-          const why = `Added, but its setup status could not be read: ${message(e)}`;
-          patch(index, { status: 'added', phase: null, warnings: [why] });
+        // One unreadable status says nothing about the setup: ask again, less
+        // and less often. Once a stop was asked for there is no next project to
+        // hold back.
+        unreadable += 1;
+        if (state.stopping || unreadable >= MAX_UNREADABLE) {
+          leave(`Added, but its setup status could not be read: ${message(e)}. The project's page shows it.`);
           return;
         }
-        await deps.pause();
+        await deps.pause(errorPauseMs(unreadable));
         continue;
       }
+      unreadable = 0;
       // No row: the project was removed again, or its setup was not recorded.
       if (!view) {
         patch(index, { status: 'added', phase: null });
@@ -189,7 +209,16 @@ export function createBulkImport(deps: ImportDeps) {
         return;
       }
       if (state.rows[index].phase !== view.phase) patch(index, { phase: view.phase });
-      await deps.pause();
+      const now = `${view.status} ${view.phase} ${warnings.length}`;
+      if (now !== seen) silentMs = 0;
+      seen = now;
+      if (silentMs >= MAX_SILENT_MS) {
+        leave("Added, but its setup has shown no progress for six hours. The project's page shows its state.");
+        return;
+      }
+      const wait = runningPauseMs(silentMs);
+      silentMs += wait;
+      await deps.pause(wait);
     }
   }
 

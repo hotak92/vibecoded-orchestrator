@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Iterator, Mapping, Optional, Sequence
 
 from vco_lib.codegraph_row_classify import CODEGRAPH_IGNORE_PARTS
+from vco_lib.codegraph_source_filter import NEEDS_MANIFEST
 from vco_lib.env_values import env_int
 from vco_lib.lane_reservation import LANES_SUFFIX
 
@@ -52,7 +53,7 @@ def _candidates(project: str) -> Iterator[tuple[float, str]]:
             for entry in entries:
                 try:
                     if entry.is_dir(follow_symlinks=False):
-                        if (entry.name in CODEGRAPH_IGNORE_PARTS
+                        if (entry.name in CODEGRAPH_IGNORE_PARTS and entry.name not in NEEDS_MANIFEST
                                 or entry.name.endswith(LANES_SUFFIX)
                                 or directory == claude and entry.name in CLAUDE_STATE_DIRS):
                             continue

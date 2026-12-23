@@ -455,6 +455,11 @@ def reconcile_core(
             deleted, failures = 0, len(doomed)
         result.deleted += deleted
         result.failures += failures
+        if by_rule and deleted:
+            from vco_lib.codegraph_left_out import note
+
+            note(str(getattr(coll, "name", "")),
+                 [(root.as_posix(), rel) for _uid, rel in doomed if rel in by_rule])
     if result.unreadable or result.failures:
         result.outcome = "partial"
     return result

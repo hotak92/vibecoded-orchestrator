@@ -3467,7 +3467,7 @@ class CodeGraphAnalyzer:
                 ):
                     per_lang_files.append(entry)
         else:
-            source_roots = [repo_path] + canonical_extras
+            source_roots = _ign.hold([repo_path] + canonical_extras)  # one reading of each .vcoignore
             # v0.2.73 (per-root .claude gate): the resolved `index_dot_claude`
             # applies to the PRIMARY repo only; every `--extra-path` root walks
             # with `.claude` EXCLUDED (maintainer decision: an extra's `.claude/`
@@ -4583,7 +4583,7 @@ class CodeGraphAnalyzer:
                     path_prop,
                     _is_orphan,
                     extra_props=[_EMBED_REVISION_PROP, "project_source"],
-                    log_prefix="orphan-clear",
+                    log_prefix="orphan-clear", note_left_out=True,
                 )
                 orphans_cleared += deleted
                 orphan_failures += failures

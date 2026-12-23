@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from vco_lib import child_process, embedding_fidelity, log_sweep, scratch_dir, wait_guard
 
 REPO = Path(__file__).resolve().parents[1]
@@ -41,7 +43,7 @@ def _sweep(box, **kw) -> log_sweep.LogSweepResult:
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], env=child_env())
     proc.wait()
     return proc.pid
 
@@ -86,6 +88,30 @@ def test_an_open_a_live_and_a_recorded_log_stay(box) -> None:
     with open(held, "ab"):
         _sweep(box)
         assert held.exists() and live.exists() and named.exists()
+
+
+def test_a_log_another_registered_project_names_stays(box, tmp_path) -> None:
+    state, _, _ = box
+    other = tmp_path / "other project"
+    ledger = other / ".claude" / "context" / "UPDATE_DEFERRED.md"
+    ledger.parent.mkdir(parents=True)
+    named = _old(state / "logs" / "deferral-retry-20260827-000002.log")
+    unnamed = _old(state / "logs" / "deferral-retry-20260827-000003.log")
+    ledger.write_text(f"see `{named.name}`.\n", encoding="utf-8")
+    db = sqlite3.connect(state / "launcher.db")
+    db.execute("CREATE TABLE projects (id TEXT, name TEXT, slug TEXT, folder_path TEXT)")
+    db.execute("INSERT INTO projects VALUES ('1', 'o', 'o', ?)", (str(other),))
+    db.commit()
+    db.close()
+    _sweep(box)
+    assert named.exists() and not unnamed.exists()
+
+
+def test_when_the_projects_cannot_be_listed_no_log_is_deleted(box) -> None:
+    (box[0] / "launcher.db").write_bytes(b"not a database")
+    log = _old(box[0] / "logs" / "deferral-retry-20260827-000001.log")
+    result = _sweep(box)
+    assert log.exists() and result.errors
 
 
 def test_when_open_files_cannot_be_listed_no_log_is_deleted(box, monkeypatch) -> None:
@@ -236,8 +262,8 @@ def test_the_kg_failure_notice_survives_a_trim(tmp_path: Path, ext: str) -> None
         for ts in ("2026-01-01T00:00:00Z", "2099-01-01T00:00:00Z")), encoding="utf-8")
     out = subprocess.run([sys.executable, "-c", hook[start:end]], capture_output=True, text=True,
                          encoding="utf-8", timeout=60, check=True,
-                         env=dict(os.environ, KG_FAIL_JSONL=str(ledger), KG_FAIL_ROOT="",
-                                  KG_FAIL_MARKER=str(marker))).stdout
+                         env=child_env(KG_FAIL_JSONL=str(ledger), KG_FAIL_ROOT="",
+                                       KG_FAIL_MARKER=str(marker))).stdout
     assert "FAILED 1 time(s)" in out
 
 

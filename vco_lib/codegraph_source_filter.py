@@ -27,6 +27,7 @@ here, before the default folders and names, and nowhere else.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Iterator, Optional, Sequence, Tuple
 
@@ -35,6 +36,14 @@ from vco_lib.codegraph_ignore_file import IGNORE_FILE, IgnoreRules, rules_for
 _NEVER_DIRS = frozenset({".git", ".svn", ".hg"})
 #: Worktrees of lane reservations (``vco_lib.lane_reservation.LANES_SUFFIX``).
 _LANES_SUFFIX = ".vco-lanes"
+#: Default folder names that are also ordinary names for a project's own code
+#: (a Kubernetes view called ``Pods``, one's own ``vcpkg`` ports): left out only
+#: where one of these files, relative to the folder, shows the tool made it.
+NEEDS_MANIFEST = {
+    "Pods": ("../Podfile", "Manifest.lock"),       # CocoaPods
+    "vcpkg": (".vcpkg-root",),                     # a clone or submodule of vcpkg
+    "_deps": ("../CMakeCache.txt",),               # CMake FetchContent
+}
 
 
 def is_under_transient_state(parts: tuple) -> bool:
@@ -67,7 +76,7 @@ def is_under_transient_state(parts: tuple) -> bool:
     return False
 
 
-def _never_indexed(parts: tuple) -> Optional[str]:
+def never_indexed(parts: tuple) -> Optional[str]:
     """The folders no ``!`` rule can bring back."""
     if is_under_transient_state(parts):
         return "directory '.claude/state'"
@@ -77,6 +86,23 @@ def _never_indexed(parts: tuple) -> Optional[str]:
         if part == "worktrees" and i and parts[i - 1] == ".claude":
             return "directory '.claude/worktrees'"
     return None
+
+
+def _is_default_folder(parts: tuple, ignore_dirs: frozenset, rules: Optional[IgnoreRules]) -> bool:
+    """Is the folder ``parts`` left out by its name? Without a known root
+    there is no manifest to look at, and the folder counts as the user's."""
+    name = parts[-1]
+    if name not in ignore_dirs:
+        return False
+    if name not in NEEDS_MANIFEST:
+        return True
+    if rules is None or not rules.root:
+        return False
+    if parts not in rules.manifests:
+        folder = os.path.join(rules.root, *parts)
+        rules.manifests[parts] = any(
+            os.path.isfile(os.path.normpath(os.path.join(folder, m))) for m in NEEDS_MANIFEST[name])
+    return rules.manifests[parts]
 
 
 def exclusion_reason(
@@ -97,7 +123,7 @@ def exclusion_reason(
         ignore_dirs: the directory-NAME set to reject (already merged with
             language extras + unconditional additions by the caller).
     """
-    why = _never_indexed(parts)
+    why = never_indexed(parts)
     if why is not None:
         return why
     brought_back = 0
@@ -105,9 +131,9 @@ def exclusion_reason(
         rule, brought_back = rules.decide(parts)
         if rule is not None:
             return f"{IGNORE_FILE} line '{rule}'"
-    for part in parts[brought_back:]:
-        if part in ignore_dirs:
-            return f"directory '{part}'"
+    for i in range(brought_back, len(parts)):
+        if _is_default_folder(tuple(parts[:i + 1]), ignore_dirs, rules):
+            return f"directory '{parts[i]}'"
     if name_skip_suffixes is not None and brought_back < len(parts):
         if parts[-1].endswith(tuple(name_skip_suffixes)):
             return "generated/bundled file name"
@@ -162,5 +188,5 @@ def classify_finder_files(
 
 __all__ = [
     "classify_finder_files", "exclusion_reason", "is_under_transient_state",
-    "keep_source_file", "path_is_excluded", "walk_rel_parts",
+    "keep_source_file", "never_indexed", "path_is_excluded", "walk_rel_parts",
 ]

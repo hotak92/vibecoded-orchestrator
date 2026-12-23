@@ -37,7 +37,11 @@ def _ids(path: Path) -> list:
 
 
 def _run(ledger: Path, *paths: Path) -> dict:
-    return uh.confirm_everywhere(ledger=ledger, targets=[str(p) for p in paths])
+    return uh.confirm_everywhere(ledgers=[ledger, _copy(ledger)], targets=[str(p) for p in paths])
+
+
+def _copy(ledger: Path) -> Path:
+    return ledger.parent.parent / "root" / "copy.json"
 
 
 @pytest.mark.parametrize("text, kept", [
@@ -70,6 +74,18 @@ def test_an_entry_the_user_removes_stays_removed(tmp_path, ledger) -> None:
     path.write_text('{"%s": []}\n' % uh.SETTING, encoding="utf-8")
     assert _run(ledger, path)["targets"] == []
     assert _ids(path) == []
+
+
+@pytest.mark.parametrize("lost", ["ledger", "copy"])
+def test_a_lost_ledger_does_not_bring_it_back(tmp_path, ledger, lost) -> None:
+    path = _settings(tmp_path, "{}\n")
+    _run(ledger, path)
+    path.write_text("{}\n", encoding="utf-8")
+    gone = ledger if lost == "ledger" else _copy(ledger)
+    gone.unlink()
+    assert _run(ledger, path) == {"ok": True, "targets": [], "message": ""}
+    assert path.read_text(encoding="utf-8") == "{}\n"
+    assert gone.is_file(), "the lost one is written again"
 
 
 def test_an_entry_already_there_is_left_and_not_put_back_later(tmp_path, ledger) -> None:
@@ -111,7 +127,7 @@ def test_it_finds_the_user_settings_on_every_os(tmp_path, ledger, monkeypatch, p
     real = vs.detect_targets
     monkeypatch.setattr(vs, "detect_targets",
                         lambda: real(platform_key=platform, home=tmp_path, env={}))
-    assert uh.confirm_everywhere(ledger=ledger)["ok"]
+    assert uh.confirm_everywhere(ledgers=[ledger])["ok"]
     assert _ids(path) == [uh.EXTENSION_ID]
 
 
@@ -139,5 +155,6 @@ def test_the_update_step_adds_it_once_and_says_so(tmp_path, monkeypatch, capsys)
     trail = (root / ".claude/logs/auto-resolutions.jsonl").read_text(encoding="utf-8")
     assert mm.AUTO_RESOLUTION_URI_HANDLER in trail
     path.write_text(json.dumps({}), encoding="utf-8")
+    (tmp_path / "vct" / vs.STASH_SUBDIR / uh.LEDGER_BASENAME).unlink()  # <vct_root> wiped
     install._run_machine_migrations(DeferralReport())
     assert path.read_text(encoding="utf-8") == "{}"

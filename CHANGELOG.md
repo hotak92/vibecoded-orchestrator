@@ -13,14 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be one of the project's own repository, which does not contain that code, and a lane reservation refused an inner
   repository. It can now be reserved like any other; the worktree is made outside the project, never indexed by the code
   graph, and removed as before. A launch without a reservation tells the agent and the coordinator which repositories
-  the worktree lacks, with the exact command.
+  the worktree lacks, with the exact command; the answer is kept until a folder of the project changes.
 - **`.vcoignore`: choose what the code graph leaves out.** A file in the project folder (or in an added code folder),
   in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
-  code graph update applies a change without embedding the rest again. A file that cannot be used changes nothing and
+  code graph update applies a change without embedding the rest again; a file it brings back that cannot be stored is
+  tried three times, alone. A file that cannot be used changes nothing and
   says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
 - **Add several projects at once.** Projects → **+ Add several…** finds the projects inside a folder you choose; you tick
   the ones you want and VCO adds them one after the other, each exactly as **+ Add Project** does, with one Safe add
   choice for all. A project that fails is shown with its reason and the others go on; you can stop after the current one.
+  A project whose setup state cannot be read for ten minutes, or that shows no progress for six hours, is marked so and
+  the next one starts.
   Folders already in VCO and copies of VCO itself are not offered, and two folders with the same name get different
   project names, so they do not share a knowledge graph. The search only reads and does not follow links.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
@@ -37,8 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The code graph leaves out more third-party code by default**: `third_party`, `third-party`, `thirdparty`,
   `ThirdParty`, `3rdparty`, `3rd_party`, `vendored`, `bower_components`, `jspm_packages`, `Pods`, `Carthage`, `vcpkg`,
-  `vcpkg_installed`, `_deps`, `.yarn`, `.pnpm-store`, `.eggs`, `.nox`. The update removes their entries; a `!` line in
-  `.vcoignore` brings a folder back.
+  `vcpkg_installed`, `_deps`, `.yarn`, `.pnpm-store`, `.eggs`, `.nox`. `Pods`, `vcpkg` and `_deps` can be your own
+  folders too, so they are left out only where a `Podfile`, a `.vcpkg-root` or a `CMakeCache.txt` shows that the tool
+  made them. The update removes the entries of the others. A project that had entries there is told once, in its pending
+  actions, which folders left and which `.vcoignore` line brings each one back; the note goes away by itself.
+- **+ Add Project refuses a name that would share another project's knowledge graph or code graph**, and suggests a free
+  one. Collections are named after the project, so two projects called "api", or two names without a Latin first letter
+  (`2048`, `文`), silently wrote into the same one. **+ Add several…** follows the same rule: it compares with the
+  collections in use, so a project you renamed still counts, and never proposes such a name.
 - **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
   K3.1 Pro, then GLM-5.4, then DeepSeek V4.1 Flash (before: GLM-5.3-Flash, then DeepSeek), then the local model, OpenAI
   and the Anthropic API as before. Both read one table, `vco_lib/kg_reviewer_config.toml`. `KG_SUMMARY_BACKEND` and the
@@ -110,13 +119,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses the timeout of the entry that comes last, so the order in the file decided whether the security hook had 2 s or
   15 s. The update now keeps the shipped entry, or the longer timeout if yours is longer. An entry with another
   matcher, another command or another setting of yours stays.
+- **On Windows, no VCO script starts the Microsoft Store's `python` stub any more.** `generate-workflow`,
+  `detect-workflow-needs`, the skill-suggestion hook and the start script took the first `python` on PATH, which on a
+  machine without Python in front is a stub that only prints a Store message. They now use the lookup the other hooks
+  use.
 - On Windows, an update could not recognise an older VCO registration written in the form used since v0.2.110, so a
   later timeout change would not have reached it.
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 - **VCO now cleans up its own logs.** Every knowledge-graph sync, code-graph run and background retry left one file in
   `~/.vct/logs` and nothing ever removed one: one machine had 20 653. Files older than 14 days are now deleted in the
-  background after a session starts, only those VCO wrote itself and never one still in use. The same run shortens the
+  background after a session starts, only those VCO wrote itself, never one still in use or one that the pending actions
+  of any of your projects name. The same run shortens the
   ledgers that only grew (among them `query_enrichment.jsonl`, `model-gateway.log` and `install.jsonl`), and removes
   leftover temporary files and the wait-guard state of finished chats. `VCO_LOG_TTL_HOURS` sets the age; `0` keeps the
   logs.

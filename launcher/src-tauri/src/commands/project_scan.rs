@@ -26,7 +26,7 @@ use tauri::command;
 
 use crate::commands::blocking::run_with_db_on_blocking_pool;
 use crate::commands::installer::{detect_third_party_project_signals, inspect_orchestrator_at};
-use crate::commands::projects_v2::sanitize_kg_collection;
+use vct_launcher_core::collection_naming::TakenCollections;
 
 /// Levels below the chosen folder that are searched (1 = its own children).
 const MAX_DEPTH: usize = 3;
@@ -115,14 +115,15 @@ pub async fn scan_projects_under_root(
 ) -> Result<ProjectScan, String> {
     run_with_db_on_blocking_pool(app, "scan_projects_under_root", move |db| {
         db.ensure_live()?;
-        let registered: Vec<(String, String)> = db
+        let registered: Vec<String> = db
             .list_projects()?
             .into_iter()
-            .map(|p| (p.name, p.folder_path))
+            .map(|p| p.folder_path)
             .collect();
         scan(
             Path::new(&root),
             &registered,
+            TakenCollections::read(db)?,
             vct_launcher_core::paths::user_home_dir().as_deref(),
             LIMITS,
         )
@@ -276,7 +277,8 @@ fn classify(dir: &Path, listing: &Listing) -> Option<ScannedProject> {
 
 fn scan(
     root: &Path,
-    registered: &[(String, String)],
+    registered: &[String],
+    taken: TakenCollections,
     home: Option<&Path>,
     limits: Limits,
 ) -> Result<ProjectScan, String> {
@@ -286,7 +288,7 @@ fn scan(
     let top = list(root).map_err(|e| format!("Cannot read {}: {}", root.display(), e))?;
     let registered_keys: HashSet<String> = registered
         .iter()
-        .map(|(_, folder)| folder_key(Path::new(folder)))
+        .map(|folder| folder_key(Path::new(folder)))
         .collect();
     let home_key = home.map(folder_key);
     let is_home = |dir: &Path| home_key.as_deref() == Some(folder_key(dir).as_str());
@@ -354,10 +356,7 @@ fn scan(
         }
     }
 
-    assign_names(
-        &mut out.projects,
-        registered.iter().map(|(name, _)| name.as_str()),
-    );
+    assign_names(&mut out.projects, taken);
     // What can be added first; the walk order (nearest first) within each.
     out.projects
         .sort_by_key(|p| (p.blocked.is_some(), p.linked_worktree));
@@ -365,39 +364,19 @@ fn scan(
 }
 
 /// Give each project its folder's name, or a longer one when that name leads
-/// to a knowledge-graph collection another project already has: collections
-/// are named after the project, so `client-a/api` and `client-b/api` both
-/// added as "api" would silently share one knowledge graph.
-fn assign_names<'a>(projects: &mut [ScannedProject], registered: impl Iterator<Item = &'a str>) {
-    // Weaviate class names differ by more than case.
-    let key = |name: &str| sanitize_kg_collection(name).to_lowercase();
-    let mut taken: HashSet<String> = registered.map(key).collect();
+/// to a knowledge graph or code graph another project already uses:
+/// `client-a/api` and `client-b/api` both added as "api" would share one.
+fn assign_names(projects: &mut [ScannedProject], mut taken: TakenCollections) {
     for project in projects {
-        let path = Path::new(&project.folder_path);
-        let leaf = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| project.folder_path.clone());
-        let parent = path
-            .parent()
-            .and_then(Path::file_name)
-            .map(|n| format!("{}-{}", n.to_string_lossy(), leaf));
-        // The numbered form starts with a letter and carries its number, so
-        // it is always a usable name and one of them is always free.
-        let numbered = (2..).map(|n| format!("project-{n}-{leaf}"));
-        let name = std::iter::once(leaf.clone())
-            .chain(parent)
-            .chain(numbered)
-            .find(|candidate| !taken.contains(&key(candidate)))
-            .unwrap_or(leaf);
-        taken.insert(key(&name));
-        project.name = name;
+        project.name = taken.free_name(Path::new(&project.folder_path));
+        taken.take(&project.name);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::projects_v2::sanitize_kg_collection;
 
     fn mkdir(root: &Path, rel: &str) -> PathBuf {
         let dir = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
@@ -410,7 +389,7 @@ mod tests {
         dir
     }
     fn run(root: &Path) -> ProjectScan {
-        scan(root, &[], None, LIMITS).unwrap()
+        scan(root, &[], TakenCollections::default(), None, LIMITS).unwrap()
     }
     fn names(s: &ProjectScan) -> Vec<&str> {
         s.projects.iter().map(|p| p.name.as_str()).collect()
@@ -451,7 +430,7 @@ mod tests {
                 folders,
                 projects,
             };
-            scan(t.path(), &[], None, l).unwrap()
+            scan(t.path(), &[], TakenCollections::default(), None, l).unwrap()
         };
         let by_projects = limited(100, 2);
         assert_eq!(
@@ -510,7 +489,14 @@ mod tests {
         if cfg!(windows) {
             stored = stored.to_uppercase();
         }
-        let s = scan(t.path(), &[("Mine".into(), stored)], None, LIMITS).unwrap();
+        let s = scan(
+            t.path(),
+            &[stored],
+            TakenCollections::default(),
+            None,
+            LIMITS,
+        )
+        .unwrap();
         assert_eq!(names(&s), ["new", "some-module"]);
         assert_eq!((s.already_registered, s.vco_clones), (1, 1));
     }
@@ -545,9 +531,16 @@ mod tests {
         repo(&home, "code");
         repo(&home, "AppData/tool");
         repo(&home, "Library/tool");
-        let from_above = scan(t.path(), &[], Some(&home), LIMITS).unwrap();
+        let from_above = scan(
+            t.path(),
+            &[],
+            TakenCollections::default(),
+            Some(&home),
+            LIMITS,
+        )
+        .unwrap();
         assert_eq!(names(&from_above), ["code"]);
-        let from_home = scan(&home, &[], Some(&home), LIMITS).unwrap();
+        let from_home = scan(&home, &[], TakenCollections::default(), Some(&home), LIMITS).unwrap();
         assert_eq!(names(&from_home), ["code"]);
         assert!(!from_home.root_is_project);
     }
@@ -623,7 +616,14 @@ mod tests {
     #[test]
     fn a_missing_root_is_an_error_not_an_empty_list() {
         let t = tempfile::tempdir().unwrap();
-        assert!(scan(&t.path().join("nope"), &[], None, LIMITS).is_err());
+        assert!(scan(
+            &t.path().join("nope"),
+            &[],
+            TakenCollections::default(),
+            None,
+            LIMITS
+        )
+        .is_err());
     }
 
     #[test]
@@ -632,8 +632,10 @@ mod tests {
         for rel in ["one/api", "two/api", "two/web", "x/2048", "y/2048"] {
             repo(t.path(), rel);
         }
-        let s = scan(t.path(), &[("Web".into(), "/gone".into())], None, LIMITS).unwrap();
-        assert_eq!(names(&s), ["api", "two-api", "two-web", "2048", "y-2048"]);
+        let mut taken = TakenCollections::default();
+        taken.take("Web");
+        let s = scan(t.path(), &[], taken, None, LIMITS).unwrap();
+        assert_eq!(names(&s), ["api", "two-api", "two-web", "x-2048", "y-2048"]);
         let keys: HashSet<String> = names(&s)
             .iter()
             .map(|n| sanitize_kg_collection(n).to_lowercase())
@@ -653,5 +655,6 @@ mod tests {
             .map(|n| sanitize_kg_collection(n).to_lowercase())
             .collect();
         assert_eq!(keys.len(), 3, "{:?}", names(&s));
+        assert!(!keys.contains("vct"), "{:?}", names(&s));
     }
 }

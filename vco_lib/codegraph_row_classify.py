@@ -62,6 +62,7 @@ from vco_lib.codegraph_source_filter import exclusion_reason
 
 __all__ = [
     "ignore_dirs",
+    "ADDED_PARTS",
     "CODEGRAPH_IGNORE_PARTS",
     "CODEGRAPH_SKIP_SUFFIXES",
     "TRANSIENT_STATE_MARKER",
@@ -85,7 +86,22 @@ __all__ = [
 # `launcher/src-tauri/src/commands/codegraph.rs::ignored_dirs()`; the documented
 # delta is pinned by tests/test_codegraph_row_classify_parity.py.
 # ---------------------------------------------------------------------------
-CODEGRAPH_IGNORE_PARTS: frozenset = frozenset({
+#
+# ADDED_PARTS: third-party code kept in the tree (owner ruling 2026-11-17: left
+# out by default), new in v0.2.113. A project whose graph had entries there is
+# told once (vco_lib.codegraph_left_out). The names, one by one: `vendored` and
+# the `third_party` spellings say themselves that the code is someone else's;
+# the folders of bower, jspm, Carthage, yarn, pnpm, setuptools, nox and vcpkg's
+# install tree carry names only the tool gives. `Pods`, `vcpkg` and `_deps` are
+# ordinary names too, so they need a manifest beside them
+# (codegraph_source_filter.NEEDS_MANIFEST).
+ADDED_PARTS: frozenset = frozenset({
+    'vendored', 'third_party', 'third-party', 'thirdparty', 'ThirdParty',
+    '3rdparty', '3rd_party', 'bower_components', 'jspm_packages',
+    'Pods', 'Carthage', 'vcpkg', 'vcpkg_installed', '_deps',
+    '.yarn', '.pnpm-store', '.eggs', '.nox',
+})
+CODEGRAPH_IGNORE_PARTS: frozenset = ADDED_PARTS | frozenset({
     # Version-control internals
     '.git', '.svn', '.hg',
     # Python virtualenv variants
@@ -109,12 +125,6 @@ CODEGRAPH_IGNORE_PARTS: frozenset = frozenset({
     '.bundle',           # ruby bundler cache
     'obj', 'bin', '.vs', # .NET / VS workspace artefacts
     'coverage',          # js/ts test-coverage reports
-    # Third-party source kept in the tree (owner ruling 2026-11-17):
-    'vendored', 'third_party', 'third-party', 'thirdparty', 'ThirdParty',
-    '3rdparty', '3rd_party', 'bower_components', 'jspm_packages',
-    'Pods', 'Carthage',  # CocoaPods / Carthage
-    'vcpkg', 'vcpkg_installed', '_deps',  # vcpkg, CMake FetchContent
-    '.yarn', '.pnpm-store', '.eggs', '.nox',
 })
 
 
