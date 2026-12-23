@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   escaped form that matches no file, so an incremental code-graph update never indexed an edited or renamed `café.py`
   while removing its old entries. The launcher's update dialogs now show such names as they are, an agent worktree that
   holds only caches under such a folder is cleaned up, and the repository's own privacy and secret checks read them.
+- **A commit that touches only PowerShell or Svelte files updates the code graph.** The catch-up that runs after a commit
+  used its own list of file types without `.ps1`, `.psm1` and `.svelte`, so it recorded such a commit as indexed without
+  indexing it. It now uses the indexer's own list.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

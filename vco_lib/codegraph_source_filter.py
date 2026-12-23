@@ -25,7 +25,31 @@ the single-file path always did. Every exclusion also carries its rule
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterator, Optional, Sequence, Tuple
+from typing import Dict, Iterator, Optional, Sequence, Tuple
+
+#: Extension -> language of every CODE file the graph indexes. The ONE home
+#: (v0.2.113): the analyzer's dispatch, the injection surfaces
+#: (``inject_intent.EXT_TO_LANG``) and the HEAD catch-up read it. Two copies in
+#: other languages are pinned to it by tests: ``supported_extensions`` in
+#: ``launcher/src-tauri/src/commands/codegraph.rs`` and
+#: ``templates/hooks/_lib/code-extensions.{sh,ps1}``. Config files
+#: (``codegraph_lang.config.CONFIG_FORMATS``) are indexed too, but not code.
+CODE_EXT_TO_LANG: Dict[str, str] = {
+    ".py": "python",
+    ".lua": "lua",
+    ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".c": "cpp", ".h": "cpp", ".hpp": "cpp",
+    ".js": "javascript", ".mjs": "javascript", ".jsx": "javascript",
+    ".ts": "typescript", ".tsx": "typescript",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".rb": "ruby",
+    ".sh": "shell", ".bash": "shell",
+    ".cs": "csharp",
+    ".proto": "proto",
+    ".svelte": "svelte",
+    ".ps1": "powershell", ".psm1": "powershell",
+}
 
 
 def is_under_transient_state(parts: tuple) -> bool:
@@ -125,6 +149,6 @@ def classify_finder_files(
 
 
 __all__ = [
-    "classify_finder_files", "exclusion_reason", "is_under_transient_state",
+    "CODE_EXT_TO_LANG", "classify_finder_files", "exclusion_reason", "is_under_transient_state",
     "keep_source_file", "path_is_excluded", "walk_rel_parts",
 ]

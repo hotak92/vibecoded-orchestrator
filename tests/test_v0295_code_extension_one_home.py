@@ -40,9 +40,8 @@ REMAINING_MIRRORS: dict[str, str] = {
     # and the codegraph-query / command-noise-strip mirrors were retired
     # WITH those libs (wave-2 review SF-2).
     # v0.2.107 (CG-3): the code-graph-incremental.{sh,ps1} and the Stop
-    # drain's queue mirrors were retired with the per-edit queue; the HEAD
-    # catch-up's Python twin is pinned by
-    # test_the_catchup_extension_gate_matches_the_home below.
+    # drain's queue mirrors were retired with the per-edit queue; v0.2.113:
+    # the HEAD catch-up reads the analyzer's own table.
     # v0.2.101 Wave 2: the _lib/codegraph-query.{sh,ps1} mirrors (_CGQ_SOURCE_EXT_RE)
     # were RETIRED with the shell gates they served — the extension decision
     # for injection surfaces now lives in vco_lib/inject_intent.EXT_TO_LANG
@@ -178,11 +177,11 @@ def test_the_mirror_inventory_is_complete() -> None:
     )
 
 
-def test_the_catchup_extension_gate_matches_the_home() -> None:
-    """``vco_lib.codegraph_head_catchup.CODE_RE`` filters a commit range's
-    changed files with the same extension set the hooks use for the edit
-    reminder (A>B>C rule C: a mirror pinned by this test)."""
-    from vco_lib import codegraph_head_catchup as chc
+def test_the_shell_list_is_the_analyzers_list() -> None:
+    """The shells' literal equals the Python home the analyzer dispatches on
+    (code files + config files) — v0.2.113: it lacked svelte / ps1 / psm1."""
+    from vco_lib.codegraph_lang.config import CONFIG_FORMATS
+    from vco_lib.codegraph_source_filter import CODE_EXT_TO_LANG
 
-    inner = _ALTERNATION.search(chc.CODE_RE.pattern)
-    assert inner and inner.group("body") == _home_alternation()
+    home = {ext.lstrip(".") for ext in (*CODE_EXT_TO_LANG, *CONFIG_FORMATS)}
+    assert set(_home_alternation().split("|")) == home
