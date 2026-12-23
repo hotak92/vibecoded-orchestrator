@@ -390,7 +390,7 @@
     "summary": "The RL retrieval reranker ships free in the public AGPL-3.0 VCO repo since v0.2.106 (image built locally, no licence gate, one global container with a separate model per `X-VCT-Project-ID`), over-fetching Weaviate candidates and reordering them using citation-trained relevance signals. No trained weights ship, so scoring is off by default unless explicitly toggled, and even then a project's own model reranks its searches only after passing the per-project serving gate (otherwise plain search order is kept); retrieval/citation events are always logged.",
     "generated_at": "2026-12-23T03:36:59.466010+00:00",
     "backend": "cli",
-    "content_hash": "d38edec7b3695618",
+    "content_hash": "422581500b169b63",
     "total_chunks": 1
   },
   "knowledge/concepts/orchestrator-security.md": {
@@ -399,7 +399,7 @@
     "summary": "A 7-layer defense-in-depth security model in which distinct threat vectors (credential leakage, SSRF, command injection, blind file overwrites, destructive edits, credential exfiltration, tool misuse) are each enforced by independent PreToolUse (blocking) or PostToolUse (detecting) hooks—including env-variable scrubbing in every subprocess-spawning hook and a fail-closed SSRF guard that blocks RFC 1918/link-local/IPv6-internal addresses for WebFetch—so that no layer's failure disables the others and users need not remember any rules.",
     "generated_at": "2026-12-17T01:40:12.412464+00:00",
     "backend": "zai",
-    "content_hash": "63a2b9cb60ffcaec",
+    "content_hash": "dfc4f6028386bfe8",
     "total_chunks": 1
   },
   "knowledge/concepts/parallel-agent-worktree-isolation-discipline.md": {
