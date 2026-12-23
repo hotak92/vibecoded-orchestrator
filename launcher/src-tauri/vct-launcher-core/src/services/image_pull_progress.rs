@@ -86,8 +86,8 @@ fn is_hex(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Collapse whitespace, drop a drawn progress bar (`[=====>    ]`), cut to
-/// [`LINE_CHARS`].
+/// Drop a drawn progress bar (`[=====>    ]`), then clean and cut the line
+/// ([`LINE_CHARS`] characters and the `…`).
 fn tidy(text: &str) -> String {
     let mut out = String::new();
     let mut in_bar = false;
@@ -99,13 +99,9 @@ fn tidy(text: &str) -> String {
             _ => out.push(c),
         }
     }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if out.chars().count() <= LINE_CHARS {
-        out
-    } else {
-        let cut: String = out.chars().take(LINE_CHARS).collect();
-        format!("{cut}…")
-    }
+    // Cleaning and cutting are the shared line cleaner's; only the drawn
+    // bar is this format's own.
+    crate::line_stream::display_line_within(&out, LINE_CHARS + 1).unwrap_or_default()
 }
 
 /// Docker: `<short id>: <status>`.

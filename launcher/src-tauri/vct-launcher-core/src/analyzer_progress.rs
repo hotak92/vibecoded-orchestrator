@@ -274,17 +274,12 @@ pub async fn pump_stdout<R>(
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    use tokio::io::AsyncBufReadExt as _;
-    let mut reader = tokio::io::BufReader::new(stdout);
+    // The one read-until-newline loop; a read error ends the reading like
+    // the end of the stream.
+    let mut reader = crate::line_stream::LineReader::new(stdout);
     let mut out = PumpedStdout::default();
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(&buf);
+    while let Ok(Some(raw)) = reader.next_line().await {
+        let text = String::from_utf8_lossy(raw);
         let line = text.trim_end_matches(['\n', '\r']);
         match parse_line(line) {
             AnalyzerLine::Progress(p) => on_progress(&p),

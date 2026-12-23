@@ -324,20 +324,10 @@ pub fn build_progress_detail(line: &str) -> Option<String> {
     if !is_clock {
         return None;
     }
-    live_output_line(text)
-}
-
-/// One line of a child process's output as line 2 of the two-line progress
-/// display: whitespace collapsed, cut to a readable length. `None` for a
-/// line that says nothing — empty, or only punctuation (a pip progress bar,
-/// a rule). A carriage return redraws the line in place, so the last
-/// redraw is the text. Pure; the ONE filter for every command whose output
-/// is shown live (an image build's step, a module's setup command).
-pub fn live_output_line(text: &str) -> Option<String> {
-    let text = text
-        .rsplit('\r')
-        .find(|part| part.chars().any(|c| c.is_alphanumeric()))?;
-    Some(shorten(text, STEP_TEXT_CHARS))
+    // The one cleaner of live output lines (no colour codes, the last
+    // redraw frame, no bare progress bar), at the step text's width.
+    // `shorten` (the step's command) cuts at the width and adds the `…`.
+    crate::line_stream::display_line_within(text, STEP_TEXT_CHARS + 1)
 }
 
 /// One build progress report in the launcher's two-line shape: `line1` is
@@ -387,78 +377,98 @@ pub fn build_progress_message(step: Option<&BuildStep>, live: Option<&str>) -> B
     }
 }
 
-/// Read a child's pipe to its end, line by line: every line goes to
-/// `on_line` (lossily decoded, line ending included) and the first
-/// `keep_bytes` bytes are returned (`usize::MAX` keeps everything, `0`
-/// nothing). Reading to the end is what keeps the child from blocking on a
-/// full pipe; a read error ends the reading like the end of the stream.
-/// The ONE line reader for commands whose output is shown live while it is
-/// also kept for the error message (an image pull, a module's setup
-/// command).
-pub async fn drain_lines<R>(
-    pipe: Option<R>,
-    on_line: &(dyn Fn(&str) + Send + Sync),
-    keep_bytes: usize,
-) -> Vec<u8>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    use tokio::io::AsyncBufReadExt as _;
-    let mut kept = Vec::new();
-    let Some(pipe) = pipe else {
-        return kept;
-    };
-    let mut reader = tokio::io::BufReader::new(pipe);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let room = keep_bytes.saturating_sub(kept.len());
-        kept.extend_from_slice(&buf[..buf.len().min(room)]);
-        on_line(&String::from_utf8_lossy(&buf));
-    }
-    kept
-}
-
 /// How often a step's own output may refresh `line2`. A `pip install`
 /// prints hundreds of lines a second; one report every two seconds reads
 /// as live without flooding the caller.
 pub const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Lets one live-output report through every [`LIVE_DETAIL_INTERVAL`]: ask
-/// [`due`](Self::due) before building a report, [`mark`](Self::mark) when
-/// one was sent, [`reset`](Self::reset) when the step changes (its first
-/// line is shown at once). Lines in between are dropped — the next report
-/// carries whatever the command prints then.
-#[derive(Debug, Default)]
-pub struct LiveThrottle {
-    last: Option<std::time::Instant>,
+/// Where a build is, folded from the engine's output lines: the step it
+/// last announced and what that step last printed. Decides which lines
+/// become a report; the reading and the timers are the caller's
+/// ([`build_with_tick`]). The step's output goes through
+/// [`LatestThrottle`](crate::line_stream::LatestThrottle): at most one
+/// report per interval, and the newest line held back is reported when the
+/// interval has passed ([`on_timer`](Self::on_timer)) or the build ends
+/// ([`finish`](Self::finish)) — never dropped. Pure (the clock is passed in).
+struct BuildFollower {
+    step: Option<BuildStep>,
+    /// What the running step last printed (line 2 of the last report).
+    detail: Option<String>,
+    live: crate::line_stream::LatestThrottle<String>,
 }
 
-impl LiveThrottle {
-    pub fn new() -> Self {
-        Self::default()
+/// What one engine line did to a [`BuildFollower`].
+#[derive(Debug, PartialEq, Eq)]
+enum Followed {
+    /// The build moved to another step: report it (and log it).
+    NewStep,
+    /// The running step printed a line that is shown now: report it.
+    NewDetail,
+    /// Nothing to report (noise, the same step again, or a line held back).
+    Nothing,
+}
+
+impl BuildFollower {
+    fn new(interval: std::time::Duration) -> Self {
+        Self {
+            step: None,
+            detail: None,
+            live: crate::line_stream::LatestThrottle::new(interval),
+        }
     }
 
-    /// True when a report may go out now (none sent yet, or the last one
-    /// is at least `interval` old).
-    pub fn due_after(&self, interval: std::time::Duration) -> bool {
-        self.last.map(|at| at.elapsed() >= interval).unwrap_or(true)
+    fn on_line(&mut self, line: &str, now: std::time::Instant) -> Followed {
+        if let Some(new_step) = build_progress_step(line) {
+            if self.step.as_ref() == Some(&new_step) {
+                return Followed::Nothing;
+            }
+            // A line the previous step still had held back is about a step
+            // that is over: the new step shows its command, then its own
+            // first line at once.
+            self.step = Some(new_step);
+            self.detail = None;
+            self.live.reset();
+            return Followed::NewStep;
+        }
+        if !matches!(self.step, Some(BuildStep::Step { .. })) {
+            return Followed::Nothing;
+        }
+        let Some(new_detail) = build_progress_detail(line) else {
+            return Followed::Nothing;
+        };
+        let shown = self.live.offer(new_detail, now);
+        self.show(shown)
     }
 
-    pub fn due(&self) -> bool {
-        self.due_after(LIVE_DETAIL_INTERVAL)
+    /// When the held line becomes due (`None`: nothing is held).
+    fn next_due(&self) -> Option<std::time::Instant> {
+        self.live.next_due()
     }
 
-    pub fn mark(&mut self) {
-        self.last = Some(std::time::Instant::now());
+    /// The timer for [`next_due`](Self::next_due) fired.
+    fn on_timer(&mut self, now: std::time::Instant) -> Followed {
+        let due = self.live.take_due(now);
+        self.show(due)
     }
 
-    pub fn reset(&mut self) {
-        self.last = None;
+    /// The engine's output ended: the last held line, if any, is reported.
+    fn finish(&mut self) -> Followed {
+        let last = self.live.flush();
+        self.show(last)
+    }
+
+    fn show(&mut self, line: Option<String>) -> Followed {
+        match line {
+            Some(line) => {
+                self.detail = Some(line);
+                Followed::NewDetail
+            }
+            None => Followed::Nothing,
+        }
+    }
+
+    fn report(&self) -> BuildProgress {
+        build_progress_message(self.step.as_ref(), self.detail.as_deref())
     }
 }
 
@@ -493,16 +503,15 @@ async fn forward_lines(
     is_stderr: bool,
     tx: tokio::sync::mpsc::Sender<(bool, String)>,
 ) {
-    use tokio::io::AsyncBufReadExt as _;
     let Some(stream) = stream else { return };
-    let mut reader = tokio::io::BufReader::new(stream);
-    let mut buf = Vec::new();
+    // The one read-until-newline loop (`line_stream::LineReader`); what is
+    // this function's own is the channel with back-pressure.
+    let mut reader = crate::line_stream::LineReader::new(stream);
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) => return,
-            Ok(_) => {
-                let line = String::from_utf8_lossy(&buf).into_owned();
+        match reader.next_line().await {
+            Ok(None) => return,
+            Ok(Some(raw)) => {
+                let line = String::from_utf8_lossy(raw).into_owned();
                 if tx.send((is_stderr, line)).await.is_err() {
                     return;
                 }
@@ -518,8 +527,10 @@ async fn forward_lines(
 /// [`container_build`] that also tells `on_progress` where the build is:
 /// a [`BuildProgress`] each time the step changes; while the running step
 /// prints output the engine marks as its own, at most one every
-/// [`LIVE_DETAIL_INTERVAL`] carrying the latest line — so a long
-/// `pip install` shows what it is downloading; and the last report again
+/// [`LIVE_DETAIL_INTERVAL`] carrying the latest line — a line printed
+/// inside the interval is held and reported when the interval has passed,
+/// so a long `pip install` shows the download it is waiting on, not the
+/// line before it; and the last report again
 /// once a minute even when the engine prints nothing, so a listener always
 /// hears that the build is still running. Each step change is also
 /// logged, so the launcher / hub log records how far a build got.
@@ -595,56 +606,57 @@ async fn build_with_tick(
     let mut stdout = OutputWindow::default();
     let mut stderr = OutputWindow::default();
     let follow = async {
-        let mut step: Option<BuildStep> = None;
-        // What the running step last printed (line 2 of the last report).
-        let mut detail: Option<String> = None;
-        let mut live = LiveThrottle::new();
+        let mut build = BuildFollower::new(LIVE_DETAIL_INTERVAL);
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
+            // Wakes the loop when a held line of the step's output is due.
+            let held_due = build.next_due();
+            let held = async {
+                match held_due {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let followed = tokio::select! {
                 received = rx.recv() => {
-                    // Both streams reached end of file.
-                    let Some((is_stderr, line)) = received else { break };
-                    if is_stderr { stderr.push(&line) } else { stdout.push(&line) }
-                    match build_progress_step(&line) {
-                        Some(new_step) => {
-                            if step.as_ref() == Some(&new_step) {
-                                continue;
-                            }
-                            let report = build_progress_message(Some(&new_step), None);
-                            tracing::info!(
-                                image = %image_ref,
-                                "[container_build] {}{}",
-                                report.line1,
-                                report
-                                    .line2
-                                    .as_deref()
-                                    .map(|command| format!(": {command}"))
-                                    .unwrap_or_default()
-                            );
-                            step = Some(new_step);
-                            detail = None;
-                            live.reset();
+                    match received {
+                        Some((is_stderr, line)) => {
+                            if is_stderr { stderr.push(&line) } else { stdout.push(&line) }
+                            build.on_line(&line, std::time::Instant::now())
                         }
+                        // Both streams reached end of file: the last line
+                        // the step printed is reported before the result.
                         None => {
-                            // Lines between two reports are dropped: the next
-                            // report carries whatever the step prints then.
-                            if !matches!(step, Some(BuildStep::Step { .. })) || !live.due() {
-                                continue;
+                            if build.finish() == Followed::NewDetail {
+                                on_progress(&build.report());
                             }
-                            let Some(new_detail) = build_progress_detail(&line) else {
-                                continue;
-                            };
-                            live.mark();
-                            detail = Some(new_detail);
+                            break;
                         }
                     }
                 }
+                _ = held => build.on_timer(std::time::Instant::now()),
                 // No new line for a whole tick: say again where the build is.
-                _ = ticker.tick() => {}
+                _ = ticker.tick() => Followed::NewDetail,
+            };
+            match followed {
+                Followed::Nothing => continue,
+                Followed::NewStep => {
+                    let report = build.report();
+                    tracing::info!(
+                        image = %image_ref,
+                        "[container_build] {}{}",
+                        report.line1,
+                        report
+                            .line2
+                            .as_deref()
+                            .map(|command| format!(": {command}"))
+                            .unwrap_or_default()
+                    );
+                }
+                Followed::NewDetail => {}
             }
-            on_progress(&build_progress_message(step.as_ref(), detail.as_deref()));
+            on_progress(&build.report());
         }
     };
     tokio::join!(read_stdout, read_stderr, follow);
@@ -912,72 +924,126 @@ async fn rebuild_for_this_gpu(
 mod tests {
     use super::*;
 
-    // ─── live output: which lines are worth showing ─────────────────────
+    // ─── live output: which of a step's lines are reported, and when ────
 
-    #[test]
-    fn live_output_line_keeps_real_pip_lines_and_drops_noise() {
+    fn follower_at_a_pip_step() -> (BuildFollower, std::time::Instant) {
+        let mut build = BuildFollower::new(LIVE_DETAIL_INTERVAL);
+        let t0 = std::time::Instant::now();
         assert_eq!(
-            live_output_line("Collecting torch==2.11.0\n").as_deref(),
+            build.on_line("#12 [runtime 6/34] RUN pip install torch\n", t0),
+            Followed::NewStep
+        );
+        assert_eq!(
+            build.report().line2.as_deref(),
+            Some("RUN pip install torch")
+        );
+        (build, t0)
+    }
+
+    /// pip prints `Collecting` and the `Downloading` line milliseconds
+    /// apart, then nothing for the whole download: the line shown during
+    /// the download must be the Downloading one.
+    #[test]
+    fn the_line_before_a_long_silence_is_reported_when_its_interval_passes() {
+        use std::time::Duration;
+        let (mut build, t0) = follower_at_a_pip_step();
+        let ms = |n| t0 + Duration::from_millis(n);
+        assert_eq!(
+            build.on_line("#12 0.412 Collecting torch==2.11.0\n", ms(400)),
+            Followed::NewDetail
+        );
+        assert_eq!(
+            build.on_line(
+                "#12 0.420   Downloading torch-2.11.0-cp312-none-any.whl (2.4 GB)\n",
+                ms(410)
+            ),
+            Followed::Nothing,
+            "inside the interval: held, not reported yet"
+        );
+        assert_eq!(
+            build.report().line2.as_deref(),
             Some("Collecting torch==2.11.0")
         );
+        assert_eq!(build.next_due(), Some(ms(400) + LIVE_DETAIL_INTERVAL));
+        assert_eq!(build.on_timer(ms(1000)), Followed::Nothing, "too early");
+        assert_eq!(build.on_timer(ms(2400)), Followed::NewDetail);
         assert_eq!(
-            live_output_line("  Downloading torch-2.11.0-cp312-cp312-win_amd64.whl (2.4 GB)\r\n")
-                .as_deref(),
-            Some("Downloading torch-2.11.0-cp312-cp312-win_amd64.whl (2.4 GB)")
+            build.report().line2.as_deref(),
+            Some("Downloading torch-2.11.0-cp312-none-any.whl (2.4 GB)")
         );
-        // Empty, whitespace, a rule, a progress bar: nothing to show.
-        assert_eq!(live_output_line(""), None);
-        assert_eq!(live_output_line("   \n"), None);
-        assert_eq!(live_output_line("-----------------\n"), None);
-        assert_eq!(live_output_line("   ━━━━━━━━━━━━━━━━━━━━\n"), None);
+        // Reported once: nothing is held any more.
+        assert_eq!(build.next_due(), None);
+        assert_eq!(build.finish(), Followed::Nothing);
     }
 
     #[test]
-    fn live_output_line_takes_the_last_redraw_and_cuts_long_lines() {
-        // A carriage return redraws the line; the last redraw with text wins.
+    fn the_final_line_of_a_build_is_reported_when_the_output_ends() {
+        use std::time::Duration;
+        let (mut build, t0) = follower_at_a_pip_step();
+        build.on_line("#12 0.4 Collecting torch\n", t0);
+        build.on_line(
+            "#12 0.5 Successfully installed torch-2.11.0\n",
+            t0 + Duration::from_millis(100),
+        );
+        assert_eq!(build.finish(), Followed::NewDetail);
         assert_eq!(
-            live_output_line("Downloading 10%\rDownloading 55%\r").as_deref(),
+            build.report().line2.as_deref(),
+            Some("Successfully installed torch-2.11.0")
+        );
+    }
+
+    #[test]
+    fn a_new_step_drops_the_held_line_of_the_step_before_it() {
+        use std::time::Duration;
+        let (mut build, t0) = follower_at_a_pip_step();
+        let ms = |n| t0 + Duration::from_millis(n);
+        build.on_line("#12 0.4 Collecting torch\n", ms(0));
+        build.on_line("#12 0.5 Downloading torch (2.4 GB)\n", ms(10));
+        assert_eq!(
+            build.on_line("#13 [runtime 7/34] COPY app /app\n", ms(20)),
+            Followed::NewStep
+        );
+        assert_eq!(build.next_due(), None);
+        assert_eq!(build.on_timer(ms(5000)), Followed::Nothing);
+        assert_eq!(build.report().line2.as_deref(), Some("COPY app /app"));
+        // The new step's first line is shown at once, whatever the clock.
+        assert_eq!(
+            build.on_line("#13 0.1 copying files\n", ms(30)),
+            Followed::NewDetail
+        );
+        // The same step announced again, and noise, report nothing.
+        assert_eq!(
+            build.on_line("#13 [runtime 7/34] COPY app /app\n", ms(40)),
+            Followed::Nothing
+        );
+        assert_eq!(
+            build.on_line("#13 0.2 ━━━━━━━━━━\n", ms(5000)),
+            Followed::Nothing
+        );
+    }
+
+    #[test]
+    fn output_before_the_first_step_is_not_a_detail() {
+        let mut build = BuildFollower::new(LIVE_DETAIL_INTERVAL);
+        let now = std::time::Instant::now();
+        assert_eq!(build.on_line("#1 0.1 resolving\n", now), Followed::Nothing);
+        assert_eq!(build.report().line2, None);
+    }
+
+    #[test]
+    fn a_step_output_line_is_cleaned_and_cut_at_the_step_width() {
+        assert_eq!(
+            build_progress_detail("#12 4.2 \u{1b}[32mDownloading 10%\rDownloading 55%\r")
+                .as_deref(),
             Some("Downloading 55%")
         );
-        let long = format!("Installing collected packages: {}", "pkg, ".repeat(40));
-        let got = live_output_line(&long).expect("a line");
+        let long = format!(
+            "#12 4.2 Installing collected packages: {}",
+            "pkg, ".repeat(40)
+        );
+        let got = build_progress_detail(&long).expect("a line");
         assert_eq!(got.chars().count(), STEP_TEXT_CHARS + 1);
         assert!(got.ends_with('…'));
-    }
-
-    #[tokio::test]
-    async fn drain_lines_reports_every_line_and_keeps_the_first_bytes() {
-        let data: &[u8] = b"line one\nline two\nlast, no newline";
-        let seen = std::sync::Mutex::new(Vec::<String>::new());
-        let push = |line: &str| seen.lock().unwrap().push(line.trim_end().to_string());
-        let kept = drain_lines(Some(data), &push, 12).await;
-        assert_eq!(kept, b"line one\nlin", "the first 12 bytes, no more");
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec!["line one", "line two", "last, no newline"]
-        );
-        // Keeping everything, and keeping nothing (still read to the end).
-        assert_eq!(drain_lines(Some(data), &|_| {}, usize::MAX).await, data);
-        let count = std::sync::Mutex::new(0usize);
-        let kept = drain_lines(Some(data), &|_| *count.lock().unwrap() += 1, 0).await;
-        assert!(kept.is_empty());
-        assert_eq!(*count.lock().unwrap(), 3);
-        // A child without that pipe: nothing to read.
-        assert!(drain_lines(None::<&[u8]>, &|_| {}, 12).await.is_empty());
-    }
-
-    #[test]
-    fn live_throttle_lets_the_first_report_through_then_waits() {
-        let mut t = LiveThrottle::new();
-        assert!(t.due(), "nothing sent yet");
-        t.mark();
-        assert!(!t.due(), "a report just went out");
-        assert!(
-            t.due_after(std::time::Duration::ZERO),
-            "the interval is what holds it back"
-        );
-        t.reset();
-        assert!(t.due(), "a new step shows its first line at once");
     }
 
     // ─── build progress: what a line of engine output says ──────────────

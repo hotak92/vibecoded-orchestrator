@@ -281,7 +281,6 @@ const START_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_milli
 struct StartReporter<'a> {
     app: &'a AppHandle,
     line1: String,
-    throttle: std::sync::Mutex<vct_launcher_core::line_stream::Throttle>,
 }
 
 impl<'a> StartReporter<'a> {
@@ -295,13 +294,7 @@ impl<'a> StartReporter<'a> {
             "Starting services",
         ));
         activity::progress(SERVICES_START_ACTIVITY_ID, Progress::step(&line1));
-        let reporter = Self {
-            app,
-            line1,
-            throttle: std::sync::Mutex::new(vct_launcher_core::line_stream::Throttle::new(
-                START_LIVE_INTERVAL,
-            )),
-        };
+        let reporter = Self { app, line1 };
         reporter.phase("starting", reporter.line1.clone());
         reporter
     }
@@ -316,25 +309,14 @@ impl<'a> StartReporter<'a> {
         );
     }
 
-    /// One raw line of the wrapper's output: shown as line 2 when it has
-    /// something to show and a report is due.
-    fn line(&self, raw: &str) {
-        let Some(text) = vct_launcher_core::line_stream::display_line(raw) else {
-            return;
-        };
-        let due = self
-            .throttle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .due(std::time::Instant::now());
-        if !due {
-            return;
-        }
+    /// One line of the wrapper's output, already cleaned and throttled
+    /// (`line_stream::LiveLine`): shown as line 2.
+    fn show(&self, text: &str) {
         vct_launcher_core::activity::progress(
             SERVICES_START_ACTIVITY_ID,
-            vct_launcher_core::activity::Progress::step(&self.line1).detail(&text),
+            vct_launcher_core::activity::Progress::step(&self.line1).detail(text),
         );
-        self.phase("output", text);
+        self.phase("output", text.to_string());
     }
 
     fn finish(&self, result: &Result<(), String>) {
@@ -995,7 +977,11 @@ pub async fn services_start_all(app: AppHandle) -> Result<(), String> {
 /// outcome — the one path of the "Start all" button and the boot auto-start.
 async fn start_all_reporting(app: &AppHandle, info: &RuntimeInfo) -> Result<(), String> {
     let reporter = StartReporter::begin(app, info.runtime.display_name());
-    let result = start_all(info, &|line| reporter.line(line)).await;
+    // At most one line per interval; a line printed inside it is held and
+    // shown when it has passed, and the last one when the wrapper ends.
+    let show = |text: &str| reporter.show(text);
+    let live = vct_launcher_core::line_stream::LiveLine::new(START_LIVE_INTERVAL, &show);
+    let result = live.during(start_all(info, &|line| live.raw(line))).await;
     reporter.finish(&result);
     result
 }

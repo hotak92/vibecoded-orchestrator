@@ -2094,15 +2094,16 @@ const COMMAND_STDERR_CHARS: usize = 500;
 /// Run one manifest command (scrubbed env, the spec's timeout). `on_line`
 /// receives what the command prints while it runs: its latest meaningful
 /// output line (stdout or stderr), at most one every
-/// `container_build::LIVE_DETAIL_INTERVAL`.
+/// `container_build::LIVE_DETAIL_INTERVAL` — a line printed inside the
+/// interval is held and shown when it has passed, and the last line is
+/// always shown when the command ends (`line_stream::LiveLine`).
 async fn run_post_install_command(
     spec: &CommandSpec,
     ctx: &PlaceholderCtx,
     on_line: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<(), String> {
-    use vct_launcher_core::services::container_build::{
-        drain_lines, live_output_line, LiveThrottle,
-    };
+    use vct_launcher_core::line_stream::{drain_lines, LiveLine};
+    use vct_launcher_core::services::container_build::LIVE_DETAIL_INTERVAL;
 
     let raw = pick_platform_cmd(spec);
     // For messages only; the argv comes from `command_argv`.
@@ -2131,22 +2132,8 @@ async fn run_post_install_command(
     let timeout = Duration::from_secs(spec.timeout_s);
     // Both pipes are read to their end while the child runs (as `.output()`
     // did), now line by line so the latest line can be shown.
-    let throttle = std::sync::Mutex::new(LiveThrottle::new());
-    let report = |line: &str| {
-        let Some(text) = live_output_line(line) else {
-            return;
-        };
-        let due = match throttle.lock() {
-            Ok(mut t) if t.due() => {
-                t.mark();
-                true
-            }
-            _ => false,
-        };
-        if due {
-            on_line(&text);
-        }
-    };
+    let live = LiveLine::new(LIVE_DETAIL_INTERVAL, on_line);
+    let report = |line: &str| live.raw(line);
     let run = async {
         let mut child = cmd.spawn()?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
@@ -2163,7 +2150,7 @@ async fn run_post_install_command(
             .collect();
         Ok::<_, std::io::Error>((status, stderr_head))
     };
-    let (status, stderr_head) = tokio::time::timeout(timeout, run)
+    let (status, stderr_head) = tokio::time::timeout(timeout, live.during(run))
         .await
         .map_err(|_| format!("command timed out after {}s: {}", spec.timeout_s, resolved))?
         .map_err(|e| format!("spawn {}: {}", program, e))?;
@@ -3195,13 +3182,46 @@ mod tests {
         .expect_err("exit 3 is a failure");
         assert!(err.contains("command failed (exit 3)"), "{err}");
         assert!(err.contains("stderr: boom"), "{err}");
-        // One report: the first meaningful line of either pipe; the other
-        // arrives inside the two-second interval and is dropped.
+        // Both lines are shown: the first at once, the other — printed
+        // inside the two-second interval — when the command ends.
+        let mut seen = seen.lock().unwrap().clone();
+        seen.sort();
+        assert_eq!(seen, ["Collecting torch", "boom"]);
+    }
+
+    /// pip prints `Collecting` and `Downloading` milliseconds apart and is
+    /// then silent for the whole download: the Downloading line is shown
+    /// WHILE the command is still running, not the line before it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_command_shows_the_line_printed_before_a_long_silence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = PlaceholderCtx::new("m").with_install_dir(dir.path().to_path_buf());
+        let seen = std::sync::Mutex::new(Vec::<(String, std::time::Instant)>::new());
+        let started = std::time::Instant::now();
+        run_post_install_command(
+            &shell_spec(
+                "echo Collecting torch; echo 'Downloading torch-2.11.0.whl (2.4 GB)'; sleep 5",
+                30,
+            ),
+            &ctx,
+            &|line: &str| {
+                seen.lock()
+                    .unwrap()
+                    .push((line.to_string(), std::time::Instant::now()))
+            },
+        )
+        .await
+        .expect("exit 0");
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1, "{seen:?}");
+        let lines: Vec<&str> = seen.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            lines,
+            ["Collecting torch", "Downloading torch-2.11.0.whl (2.4 GB)"]
+        );
         assert!(
-            seen[0] == "Collecting torch" || seen[0] == "boom",
-            "{seen:?}"
+            seen[1].1.duration_since(started) < std::time::Duration::from_secs(4),
+            "shown during the silence, before the command ended"
         );
     }
 

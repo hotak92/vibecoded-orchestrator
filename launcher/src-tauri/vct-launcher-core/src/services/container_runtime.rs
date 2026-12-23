@@ -3455,7 +3455,7 @@ pub async fn bounded_authed_pull_reporting(
     auth: Option<&PerPullAuth>,
     on_progress: &(dyn Fn(&super::image_pull_progress::PullProgress) + Send + Sync),
 ) -> Result<PullOutcome, String> {
-    use super::container_build::drain_lines;
+    use crate::line_stream::drain_lines;
     use crate::process::CommandExt as _;
     use std::process::Stdio;
 

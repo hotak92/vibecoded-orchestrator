@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the update reports the build's steps the same way the install does.
 - An operation that is cut short (an early exit, a cancelled task) no longer stays listed as running: it is shown as
   failed, "interrupted".
+- The second progress line no longer stops at the line before a long silence. Output is shown at most once per
+  interval (two seconds for an image build and a module's setup command, half a second for the services start); a
+  line printed inside that interval is now kept and shown when the interval has passed, and the last line is always
+  shown when the output ends. A `pip install` that prints "Collecting torch" and at once "Downloading torch-2.11.0
+  (2.4 GB)" shows the download while it runs.
 
 ## [0.2.112] - 2026-12-22
 
