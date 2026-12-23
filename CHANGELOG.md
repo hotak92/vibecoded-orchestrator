@@ -53,7 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Home, Coordination, the module settings and the per-project settings in Preferences name the project they are about;
   Telemetry and Hub, which apply to every project, no longer ask for one.
-- The code graph search floors moved from the project page to Preferences > Retrieval tuning.
+- The code graph search floors moved from the project page to Preferences > Retrieval tuning, which now says that its
+  five sliders have no effect today: search reads only the environment variables.
+- Knowledge Graph: the "Access..." dialog of a collection has one box per project, ticked for those that can read it now.
+- Secrets: "Import existing" says that imported keys are saved as Shared, for every project.
 - "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
   background" button hides the dialog (Escape and a click outside it do the same while the operation runs); the
   operation keeps going, stays listed in the tray's activity panel and as a chip at the bottom right of the launcher
@@ -86,11 +89,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   projects with a dash or a space in their name.
 - Knowledge Graph: changing the access to a collection from a project that only reads it no longer takes it away from
   its owner. The page could also open on a project's docs, or on the shared notes, instead of the project's own notes.
+- Knowledge Graph: the "Access..." dialogs did not show the access already given, and Save removed it. Saving now
+  changes only what you changed, on the collection or note the dialog was opened on.
+- Knowledge Graph and Code Graph: the access dialogs can no longer be closed during a save, which hid a failed one. A
+  project whose stored collection name differs only in upper or lower case is no longer "not built yet" or without
+  permission.
+- Knowledge Graph: "Promote to shared" puts the note in this computer's shared collection, whatever its name.
+- On Windows, turning an MCP server off for one project had no effect in Claude Code, which spells the project's path
+  differently in its settings. Servers turned off this way before show as on, with a note: turn them off again.
+- Turning one MCP server on or off for a project no longer turns back on the ones you had turned off in Claude Code
+  itself. When Claude Code's settings cannot be written, the launcher no longer records the change as made.
+- Modules: after a project switch the page could show, and act on, the modules of the previous project.
+- Audit log: a failed read no longer looks like an empty log, and the page says when older changes are left out.
 - The Permissions and the MCP servers sections of a project could show different states for the same server. There is
   now one list, read from the setting Claude Code uses.
 - Secrets: an open edit could move to a key of the same name in another project. A failed read no longer looks like
   "no keys".
-- Coordination no longer keeps the previous project's data or typed keys after switching project.
+- Coordination no longer keeps the previous project's data or typed keys after switching project, and cannot save an
+  empty form over settings it could not read.
 - Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
   the update reports the build's steps the same way the install does.
 - An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as
