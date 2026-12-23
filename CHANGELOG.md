@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Python licence check keeps your tier when it gets no verdict.** A rate limit, a blocked or missing page, or a
+  Wi-Fi sign-in page was read as "free" and saved. As in the launcher, only the licence server's own answer counts now.
 - **macOS: no more false "Another session is starting the service, skipping" at every session start.** macOS has no
   `flock` command, and the code-embedding hook read that as a lock held by another session. The lock is now taken
   without that command. On Windows the hook uses a real lock too, instead of the age of a file, and a container it
