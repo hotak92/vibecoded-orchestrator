@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recognise every registration VCO has ever shipped, from v0.1.0 on, and bring it to the current timeout, with nothing
   to run by hand. This includes the registrations v0.2.102-v0.2.106 wrote without a timeout: Claude Code gives those
   600 s, but only 30 s on `UserPromptSubmit`. A timeout you chose yourself is kept, and a longer one is never
-  shortened.
+  shortened. The one exception: when the same hook is registered twice, the longer of the two timeouts stays.
 - **Hooks from the first releases run again after an update.** v0.1.x registered four hooks under a matcher Claude Code
   never matches (`Edit(*)`), and v0.2.0 gave two of them a filter that never matches. An update kept those entries, so
   the hooks stayed silent. They now get the current registration. The syntax check of v0.2.75-v0.2.79 projects also
