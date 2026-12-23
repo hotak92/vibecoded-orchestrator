@@ -412,8 +412,13 @@ class Snapshot:
                         f"{self.start_head}:./{rel}")
             if blob.returncode == 0:
                 return True, blob.stdout
-        ignored = _git(self.root, "check-ignore", "-q", "--", rel).returncode == 0
-        if ignored:
+        # 1 = git says "not ignored"; 0 = ignored; anything else = it cannot
+        # say (no repository here). And git never looks into a repository
+        # inside this one. In both cases the file may well have existed.
+        if (_git(self.root, "check-ignore", "-q", "--", rel).returncode != 1
+                or any((self.root / parent / ".git").exists()
+                       for parent in PurePosixPath(rel).parents
+                       if parent.name)):
             return False, None
         return True, None  # untracked, not ignored, not dirty -> did not exist
 
@@ -2122,6 +2127,11 @@ def commit_block_reason(snap: Snapshot, paths: List[str],
         return "index.lock exists (another git process is running)"
     head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD")
     now = head.stdout.decode().strip() if head.returncode == 0 else None
+    if now is None:
+        # The first commit is not the reviewer's to make: VCO makes it in a
+        # repository it created (vco_lib.local_repo_first_commit), the user
+        # in any other.
+        return "the project's repository has no commit yet"
     if now != snap.start_head:
         moved = f"HEAD moved since the review started ({snap.start_head} -> {now})"
         changed = head_changed_paths(snap, now) if now else None
@@ -2176,7 +2186,8 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
                             reviewer_bytes: Dict[str, bytes],
                             short: str, subject: str, model: str,
                             attributed: bool, log: Log,
-                            retry_deadline: Optional[float] = None
+                            retry_deadline: Optional[float] = None,
+                            repo: str = ""
                             ) -> Optional[str]:
     """Commit exactly ``kept`` -- each path only while it still holds the
     reviewer's bytes (``reviewer_bytes``) -- plus the reviewer's OWN
@@ -2189,7 +2200,10 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
     review touching it skipped too") ends by itself. A ledgered path whose
     bytes changed is the user's: it is never committed here. Every path this
     call leaves uncommitted is recorded in the ledger with the sha the run
-    proved, and the committed ones are dropped from it."""
+    proved, and the committed ones are dropped from it.
+
+    ``repo`` names the reviewed commit's repository when it is one inside
+    the project (the commit made here is always the project's)."""
     root = snap.root
     proofs: Dict[str, str] = {}
     paths: List[str] = []
@@ -2240,6 +2254,11 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
     if not paths:
         log("reviewer wrote nothing to commit - no commit")
         return None
+    if _git(root, "rev-parse", "--git-dir").returncode != 0:
+        log("not committed (the project folder is in no git repository): "
+            + ", ".join(paths))
+        _pending.clear_paths(root, paths)  # never committable: never alerted
+        return None
     block = commit_block_reason(snap, paths, attributed, own_leftover=own)
     window = _retry_window(retry_deadline)
     if block and is_git_op_block(block) and window > 0:
@@ -2280,7 +2299,7 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
             return None
     message = (f"{commit_subject(short, subject)}\n\n"
                f"KG nodes written by the post-commit KG reviewer ({model}) "
-               f"for {short}.\n")
+               f"for {short}{' of ' + repo if repo else ''}.\n")
     try:
         proc = _git(root, "commit", "--only", "-q", "-m", message, "--", *paths,
                     timeout=300)

@@ -93,7 +93,7 @@ from vco_lib.kg_reviewer_guard import (
 )
 from vco_lib.kg_reviewer_model import config
 
-__all__ = ["CommitInfo", "collect_commit", "changed_paths",
+__all__ = ["CommitInfo", "repo_dir", "collect_commit", "changed_paths",
            "PathCiters", "CitingScan", "citing_nodes", "build_prompt",
            "foldable_sections", "coalesced_max", "context_files"]
 
@@ -110,6 +110,41 @@ class CommitInfo:
     #: the first parent's full sha ("" for a root commit). The commit's own
     #: sha and its parent count as READ for the guard's evidence rule.
     parent: str = ""
+    #: the repository the commit was made in, project-relative ("" = the
+    #: project's own). ``stat`` and ``diff`` name paths from the project.
+    repo: str = ""
+
+
+def repo_dir(project_root: Path, repo: str) -> Path:
+    """The folder of ``repo`` (:attr:`CommitInfo.repo`); ``ValueError`` when
+    it is not inside the project (a hand-edited queue file)."""
+    root = Path(project_root)
+    if not repo:
+        return root
+    path = (root / repo).resolve()
+    if root.resolve() not in path.parents:
+        raise ValueError(f"{repo} is not a folder of this project")
+    return path
+
+
+_STAT_LINE = re.compile(r"^ (?P<path>.+?)(?P<rest> +\| .*)$")
+_MOVE_LINE = re.compile(r"^(?P<verb>(?:rename|copy) (?:from|to) )")
+
+
+def _project_stat(stat: str, repo: str) -> str:
+    """``git diff --stat`` of an inner repository, its paths named from the
+    project folder (git has no option for it)."""
+    out: List[str] = []
+    for line in stat.splitlines():
+        m = _STAT_LINE.match(line)
+        if m is None:
+            out.append(line)
+            continue
+        path = m.group("path")
+        if " => " in path and "{" not in path:
+            path = path.replace(" => ", f" => {repo}/", 1)
+        out.append(f" {repo}/{path}{m.group('rest')}")
+    return "\n".join(out)
 
 
 def _git(root: Path, *args: str) -> str:
@@ -147,8 +182,10 @@ def _capped(root: Path, args: List[str], max_lines: int,
     return "".join(kept).rstrip("\n"), truncated, len(kept)
 
 
-def collect_commit(root: Path, rev: str = "HEAD") -> CommitInfo:
-    """The commit's identity, stat and capped diff."""
+def collect_commit(project_root: Path, rev: str = "HEAD",
+                   repo: str = "") -> CommitInfo:
+    """The commit's identity, stat and capped diff, read in ``repo``."""
+    root = repo_dir(project_root, repo)
     caps = config()["prompt"]
     sha = _git(root, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
     short = _git(root, "rev-parse", "--short", sha).strip()
@@ -162,13 +199,21 @@ def collect_commit(root: Path, rev: str = "HEAD") -> CommitInfo:
         base = ["show", "--format=", "--no-color", sha]
     stat, _t, _n = _capped(root, base + ["--stat"], int(caps["stat_max_lines"]),
                            int(caps["diff_max_chars"]))
-    diff, truncated, kept = _capped(root, base, int(caps["diff_max_lines"]),
+    shown = (base + [f"--src-prefix=a/{repo}/", f"--dst-prefix=b/{repo}/"]
+             if repo else base)
+    diff, truncated, kept = _capped(root, shown, int(caps["diff_max_lines"]),
                                     int(caps["diff_max_chars"]))
+    if repo:
+        stat = _project_stat(stat, repo)
+        # Content lines start with one of " +-@\\", so only git's own rename
+        # headers (which take no prefix option) can match.
+        diff = "\n".join(_MOVE_LINE.sub(lambda m: f"{m.group(0)}{repo}/", ln)
+                         for ln in diff.split("\n"))
     parent = (_git(root, "rev-parse", "--verify", f"{sha}~1").strip()
               if has_parent else "")
     return CommitInfo(sha=sha, short=short, subject=subject, stat=stat,
                       diff=diff, diff_truncated=truncated, diff_lines=kept,
-                      parent=parent)
+                      parent=parent, repo=repo)
 
 
 def _show_prefix(root: Path) -> str:
@@ -180,9 +225,10 @@ def _show_prefix(root: Path) -> str:
         return ""
 
 
-def changed_paths(root: Path, sha: str,
-                  has_parent: Optional[bool] = None) -> "List[str]":
-    """The paths ``sha`` changed, PROJECT-relative.
+def changed_paths(project_root: Path, sha: str,
+                  has_parent: Optional[bool] = None,
+                  repo: str = "") -> "List[str]":
+    """The paths ``sha`` (a commit of ``repo``) changed, PROJECT-relative.
 
     First-parent diff, like the diff the prompt embeds; a root commit
     against the empty tree. Git prints paths relative to the REPO root, so a
@@ -193,6 +239,7 @@ def changed_paths(root: Path, sha: str,
     ``has_parent`` (does ``sha~1`` resolve?) may be passed by a caller that
     already probed it — :func:`citing_nodes` does, so the probe runs once
     per commit, not twice."""
+    root = repo_dir(project_root, repo)
     if has_parent is None:
         has_parent = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", f"{sha}~1"],
@@ -204,6 +251,8 @@ def changed_paths(root: Path, sha: str,
         args = ["diff-tree", "--root", "--no-commit-id", "--name-only",
                 "-r", "-z", sha]
     out = _git(root, *args)
+    if repo:  # an inner repository: all of it is under the project
+        return [f"{repo}/{p}" for p in out.split("\0") if p]
     prefix = _show_prefix(root)
     paths: List[str] = []
     for top_rel in out.split("\0"):
@@ -289,7 +338,7 @@ def _citer_pattern(needles: "List[str]") -> "re.Pattern[str]":
 
 
 def citing_nodes(project_root: Path, sha: str,
-                 also: "Tuple[str, ...]" = ()) -> CitingScan:
+                 also: "Tuple[str, ...]" = (), repo: str = "") -> CitingScan:
     """The ``knowledge/**/*.md`` nodes whose text CITES a path ``sha``
     changed, GROUPED per changed path (:class:`CitingScan`).
 
@@ -319,29 +368,32 @@ def citing_nodes(project_root: Path, sha: str,
     nothing scanned.
 
     ``also`` (v0.2.105, review V02105-KGREV2 M5) names the further commits a
-    coalesced pass covers: their changed paths join ``sha``'s (``sha``'s
+    coalesced pass covers (commits of the same ``repo``): their changed
+    paths join ``sha``'s (``sha``'s
     first, then each one's in order, de-duplicated), so a node citing a file
     only an older coalesced commit changed is surfaced too. A coalesced
     commit whose changed paths cannot be determined adds none."""
     cfg = config()["prompt"]
     cap = int(cfg["citing_nodes_max"])
     max_bytes = int(cfg["citing_nodes_max_bytes"])
+    git_dir = repo_dir(project_root, repo)
     has_parent = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{sha}~1"],
-        cwd=project_root, capture_output=True).returncode == 0
-    if not has_parent and _is_shallow(project_root):
+        cwd=git_dir, capture_output=True).returncode == 0
+    if not has_parent and _is_shallow(git_dir):
         return CitingScan(entries=(), unknown=True)
-    prefix = _show_prefix(project_root)
+    prefix = "" if repo else _show_prefix(project_root)
     rels: List[str] = list(changed_paths(project_root, sha,
-                                         has_parent=has_parent))
+                                         has_parent=has_parent, repo=repo))
     for other in also:
         try:
             other_parent = subprocess.run(
                 ["git", "rev-parse", "--verify", "--quiet", f"{other}~1"],
-                cwd=project_root, capture_output=True).returncode == 0
-            if not other_parent and _is_shallow(project_root):
+                cwd=git_dir, capture_output=True).returncode == 0
+            if not other_parent and _is_shallow(git_dir):
                 continue
-            more = changed_paths(project_root, other, has_parent=other_parent)
+            more = changed_paths(project_root, other, has_parent=other_parent,
+                                 repo=repo)
         except (RuntimeError, OSError):
             continue
         rels += [r for r in more if r not in rels]
@@ -484,7 +536,7 @@ def context_files(project_root: Path, commit: "CommitInfo",
     found: Dict[str, float] = {}
     for c in (commit,) + tuple(also):
         try:
-            for rel in changed_paths(project_root, c.sha):
+            for rel in changed_paths(project_root, c.sha, repo=c.repo):
                 if _wanted(rel):
                     found[rel] = (project_root / rel).stat().st_mtime
         except (RuntimeError, OSError):
@@ -492,7 +544,7 @@ def context_files(project_root: Path, commit: "CommitInfo",
     since: Optional[float] = None
     if commit.parent:
         try:
-            since = float(_git(project_root, "log", "-1", "--format=%ct",
+            since = float(_git(repo_dir(project_root, commit.repo), "log", "-1", "--format=%ct",
                                commit.parent).strip())
         except (RuntimeError, ValueError):
             since = None
@@ -595,7 +647,11 @@ def build_prompt(commit: CommitInfo, project_root: Path,
     else:
         diff_note = ("The diff below is complete, but it shows only the "
                      "changed hunks: Read the full files for context.")
-    prefix = _show_prefix(project_root)
+    prefix = "" if commit.repo else _show_prefix(project_root)
+    if commit.repo:
+        diff_note += (f" This commit was made in `{_inline(commit.repo)}/`, a "
+                      f"git repository of its own inside this project; every "
+                      f"path here is already relative to the project folder.")
     if prefix:
         # A project nested in a parent repo (v0.2.103 final review M-1):
         # git prints paths from the REPO root, the reviewer works from here.
@@ -606,9 +662,8 @@ def build_prompt(commit: CommitInfo, project_root: Path,
     locked_tags = ", ".join(guard["locked_tags"])
     locked_statuses = ", ".join(guard["locked_statuses"])
     if scan is None:
-        scan = (citing_nodes(project_root, commit.sha,
-                             also=tuple(c.sha for c in also))
-                if also else citing_nodes(project_root, commit.sha))
+        scan = citing_nodes(project_root, commit.sha,
+                            also=tuple(c.sha for c in also), repo=commit.repo)
     if scan.unknown:
         citing_block = (
             "The commit's changed-file list could NOT be determined (this "

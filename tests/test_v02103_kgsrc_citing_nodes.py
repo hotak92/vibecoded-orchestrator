@@ -475,7 +475,7 @@ def test_scan_output_identical_to_the_eager_reference(tmp_path, monkeypatch):
     commit = prompt_mod.collect_commit(r)
     real = prompt_mod.build_prompt(commit, r)
     monkeypatch.setattr(prompt_mod, "citing_nodes",
-                        lambda _root, _sha: scan)
+                        lambda _root, _sha, **_kw: scan)
     assert prompt_mod.build_prompt(commit, r) == real
 
 
