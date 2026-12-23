@@ -1,10 +1,11 @@
 <script lang="ts">
   // The project's "Knowledge and code graph" section. Every user sees the
   // memory status and its two actions (`ProjectMemoryStatus.svelte`); the
-  // rest - bindings, embedding model, duplicate scan, re-analysis, retrieval
-  // floors, snapshot counts - is technical and shown with Advanced settings
-  // on. Nothing is removed by the switch: it only hides controls.
+  // rest - bindings, embedding model, duplicate scan, re-analysis, snapshot
+  // counts - is technical and shown with Advanced settings on. Nothing is
+  // removed by the switch: it only hides controls.
   import { onMount } from 'svelte';
+  import { goto } from '$app/navigation';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import { advancedMode } from '$lib/stores/advanced-mode';
@@ -112,15 +113,6 @@
   let cgIndexDotClaude = $state(false);
   let savingIndexDotClaude = $state(false);
 
-  // v0.2.72 P1 — MACHINE-GLOBAL retrieval floors. These are NOT per-project:
-  // they gate code-graph retrieval across every project on this install.
-  // Surfaced here (the codegraph tab) for discoverability, with an explicit
-  // "applies to all projects" note. Stored in app_state, projected to env,
-  // consumed by the analyzer + MCP (T-FLOOR owns the projection).
-  let floorRetrieval = $state(0.16);
-  let floorPostRerank = $state(0.22);
-  let savingFloors = $state(false);
-
   // v0.2.18 (Commit 8): the embedding catalog populates the codegraph
   // dropdown. (The KG side no longer picks a model — v0.2.102 W6-J retired
   // the per-project KG model pick; one global embedding setting serves every
@@ -220,13 +212,13 @@
     // Catalog load is independent — don't let a snapshot failure block
     // it, and vice versa.
     await loadCatalog();
-    // v0.2.72: per-project .claude-index flag + machine-global floors load
-    // independently too — a failure here shouldn't blank the whole tab.
+    // v0.2.72: the per-project .claude-index flag loads independently too —
+    // a failure here shouldn't blank the whole tab.
     await loadCodegraphSettings();
   }
 
-  /** v0.2.72 P1 + P5: load the per-project .claude-index toggle (host-based
-   *  default resolved server-side) and the machine-global retrieval floors.
+  /** v0.2.72 P5: load the per-project .claude-index toggle (host-based
+   *  default resolved server-side).
    *  Best-effort: errors surface as a toast but leave the rest of the tab
    *  usable. */
   async function loadCodegraphSettings() {
@@ -235,15 +227,6 @@
         'get_project_codegraph_index_dot_claude',
         { projectId },
       );
-    } catch (e) {
-      toast.error(e);
-    }
-    try {
-      const floors = await invoke<{ retrieval: number; post_rerank: number }>(
-        'get_codegraph_floors',
-      );
-      floorRetrieval = floors.retrieval;
-      floorPostRerank = floors.post_rerank;
     } catch (e) {
       toast.error(e);
     }
@@ -264,30 +247,6 @@
       await loadCodegraphSettings();
     } finally {
       savingIndexDotClaude = false;
-    }
-  }
-
-  /** Persist both machine-global retrieval floors. Client-side range guard
-   *  mirrors the backend's 0.0..=1.0 validation so the user gets an inline
-   *  message before the round-trip. */
-  async function saveFloors() {
-    const inRange = (v: number) => Number.isFinite(v) && v >= 0 && v <= 1;
-    if (!inRange(floorRetrieval) || !inRange(floorPostRerank)) {
-      toast.error('Floors must be between 0.0 and 1.0');
-      return;
-    }
-    savingFloors = true;
-    try {
-      await invoke('set_codegraph_floors', {
-        retrieval: floorRetrieval,
-        postRerank: floorPostRerank,
-      });
-      toast.success('Codegraph floors saved (applies to all projects)');
-    } catch (e) {
-      toast.error(e);
-      await loadCodegraphSettings();
-    } finally {
-      savingFloors = false;
     }
   }
 
@@ -583,50 +542,12 @@ Continue?`;
       </div>
     </div>
 
-    <!-- v0.2.72 P1: MACHINE-GLOBAL retrieval floors. Not per-project — the
-         values here gate code-graph retrieval across every project on this
-         install. Surfaced in the codegraph tab for discoverability with an
-         explicit scope note so the user isn't surprised a change here affects
-         their other projects. -->
-    <div class="ps-section">
-      <h4>Retrieval floors (machine-global)</h4>
-      <p class="ps-global-note">
-        These two score floors apply to <strong>every project on this
-        install</strong>, not just this one. They gate code-graph retrieval:
-        the retrieval floor is the pre-rerank seed cutoff, the post-rerank
-        floor the final cutoff after reranking. Raising them returns fewer,
-        higher-confidence matches; lowering them returns more, noisier ones.
-      </p>
-      <div class="ps-form-grid">
-        <label>
-          <span>Retrieval floor (0.0–1.0)</span>
-          <input
-            type="number"
-            min="0"
-            max="1"
-            step="0.01"
-            bind:value={floorRetrieval}
-          />
-        </label>
-        <label>
-          <span>Post-rerank floor (0.0–1.0)</span>
-          <input
-            type="number"
-            min="0"
-            max="1"
-            step="0.01"
-            bind:value={floorPostRerank}
-          />
-        </label>
-      </div>
-      <button
-        class="ps-btn-primary"
-        onclick={saveFloors}
-        disabled={savingFloors}
-      >
-        {savingFloors ? 'Saving…' : 'Save floors'}
-      </button>
-    </div>
+    <!-- The search floors are one value for every project, so they live in
+         Preferences (`CodeGraphFloors.svelte`). -->
+    <p class="ps-hint" data-testid="floors-moved">
+      The code graph search floors apply to all projects and are now in Preferences.
+      <button type="button" class="ps-link-btn" onclick={() => goto('/preferences?section=retrieval')}>Open Retrieval tuning</button>
+    </p>
 
     <div class="ps-section">
       <h4>Snapshot summary</h4>
@@ -714,15 +635,6 @@ Continue?`;
     background: none; border: none; color: rgb(0,191,166); cursor: pointer;
     padding: 0; margin-left: 8px; text-decoration: underline; font-size: 11px;
   }
-  /* v0.2.72 P1: scope note for the machine-global floors section — a subtle
-     amber tint distinguishes "affects all projects" from the per-project
-     controls above it. */
-  .ps-global-note {
-    margin: 0 0 12px; padding: 8px 12px;
-    background: rgba(255,200,80,0.06); border: 1px solid rgba(255,200,80,0.16);
-    border-radius: 4px; color: #d8c9a0; font-size: 11px; line-height: 1.5;
-  }
-  .ps-global-note strong { color: #f0e2b8; }
   /* v0.2.72 P5: the .claude-index checkbox spans both grid columns so its
      longer label wraps cleanly rather than colliding with a sibling cell. */
   .ps-index-claude { grid-column: 1 / -1; }
