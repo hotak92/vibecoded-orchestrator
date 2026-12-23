@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Isolated agents can work on code that lives in git repositories inside the project folder.** Their worktree used to
+  be one of the project's own repository, which does not contain that code, and a lane reservation refused an inner
+  repository. It can now be reserved like any other; the worktree is made outside the project, never indexed by the code
+  graph, and removed as before. A launch without a reservation tells the agent and the coordinator which repositories
+  the worktree lacks, with the exact command.
+
 ### Changed
 
 - **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
@@ -23,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A lane reservation could be led out of the allowed folders by a path such as `link/..` through a symlink; the real path
+  git would use is now the one checked. The lane of a code folder that lies inside the project no longer lands inside it.
 - **The KG commit reviewer covers projects whose code lives in repositories inside the project folder.** It read the
   project folder's own HEAD, never the repository the commit was made in; with an empty project repository it recorded
   "unknown" once and skipped every later commit. It now reviews the commit that was made, with project-relative paths,

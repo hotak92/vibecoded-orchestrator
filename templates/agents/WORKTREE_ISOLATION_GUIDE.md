@@ -85,6 +85,23 @@ the main checkout:
 git -C <worktree> add -A && git -C <worktree> diff --binary --cached <snapshot-sha> | git -C <project> apply
 ```
 
+### Projects whose code lives in repositories inside the folder
+
+A worktree carries one repository. When the project folder holds other git repositories (`code/api/.git`), an
+isolated agent's worktree of the project does not contain their code. Reserve a worktree in the inner repository
+instead, then launch one isolated agent with the printed id in its brief:
+
+```bash
+python -m vco_lib.lane_reservation reserve --project <project> --repo <project>/code/api --base HEAD --branch <new-branch>
+```
+
+The worktree is made outside the project (`<project>.vco-lanes/code__api/<branch>-<id>`) and cleaned up like any other.
+If the agent is launched without a reservation, `worktree-guard` tells it and the coordinator which repositories are
+missing and prints this command filled in. So no agent needs a variant that works in place: every
+`isolation: worktree` agent, the gateway ones included, can work on an inner repository. A **submodule**, a linked
+worktree or a repository with its git data elsewhere is accepted only after you add that folder as a code folder
+(launcher: Identity tab → **Add code folder**).
+
 ### Cleanup when the agent finishes
 
 For a worktree that `worktree-guard` created, Claude Code does not remove it and does not run a

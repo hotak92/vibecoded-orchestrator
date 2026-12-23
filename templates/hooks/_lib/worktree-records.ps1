@@ -316,29 +316,43 @@ function Get-WtrecChangedFiles([string]$root, [string]$id) {
 }
 
 # Remove-WtrecLanesParent: after the reap removed a lane reservation's
-# worktree, remove its now-EMPTY parent `<R>.vco-lanes` (the path convention
-# of vco_lib/lane_reservation.py: sibling of R's toplevel). Empty-only, never
-# recursive: a directory still holding another lane's worktree or any stray
-# file is left exactly as it is, and only that exact directory is touched.
+# worktree, remove the now-EMPTY directory it was made in: the record's
+# lanes_parent (vco_lib/lane_reservation.py), or for a record without one
+# `<R>.vco-lanes` beside R's toplevel. It counts only when it IS the worktree's
+# parent and is `<name>.vco-lanes` or, for a lane of a repository inside the
+# project, a directory directly in one, which then goes too once empty.
+# Empty-only, never recursive: a directory still holding another lane's
+# worktree or any stray file is left exactly as it is, and nothing else is
+# touched.
 # Must match _wtrec_rmdir_lanes_parent in the .sh sibling.
 # Both paths are normalised lexically FIRST (GetFullPath: `.`, `..`, repeated
 # separators; TrimEnd: trailing ones), then the parent is taken, so a trailing
 # `/.` or `sub/..` in the recorded path counts the same as in the .sh
 # (_wtrec_lexnorm; v0.2.102 W6-LOWS, R3 AA-5).
-function Remove-WtrecLanesParent([string]$top, [string]$path) {
+function Remove-WtrecLanesParent([string]$top, [string]$path, [string]$recorded = "") {
     try {
         $norm = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\', '/') }
         $t = & $norm $top
         $parent = Split-Path -Parent (& $norm $path)
-        $lanes = & $norm (Join-Path (Split-Path -Parent $t) ((Split-Path -Leaf $t) + ".vco-lanes"))
+        $lanes = if ($recorded) { & $norm $recorded }
+                 else { & $norm (Join-Path (Split-Path -Parent $t) ((Split-Path -Leaf $t) + ".vco-lanes")) }
         if ((& $norm $parent) -ne $lanes) { return }
-        $item = Get-Item -LiteralPath $lanes -Force -ErrorAction Stop
-        if (-not $item.PSIsContainer) { return }
-        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return }
-        if (@(Get-ChildItem -LiteralPath $lanes -Force -ErrorAction Stop).Count -gt 0) { return }
-        # Directory.Delete without recursion refuses a non-empty directory on
-        # its own, so a file that lands between the check and here survives.
-        [System.IO.Directory]::Delete($lanes, $false)
+        $isLanes = { param($p) (Split-Path -Leaf $p) -clike '?*.vco-lanes' }
+        $dirs = @($lanes)
+        if (-not (& $isLanes $lanes)) {
+            $outer = Split-Path -Parent $lanes
+            if (-not $outer -or -not (& $isLanes $outer)) { return }
+            $dirs += $outer
+        }
+        foreach ($dir in $dirs) {
+            $item = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+            if (-not $item.PSIsContainer) { return }
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return }
+            if (@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop).Count -gt 0) { return }
+            # Directory.Delete without recursion refuses a non-empty directory
+            # on its own, so a file that lands between the check and here survives.
+            [System.IO.Directory]::Delete($dir, $false)
+        }
     } catch { }
 }
 
@@ -683,7 +697,7 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
         if (Test-WtrecProbeLeftover $path) { return (& $out "deferred" "probe_not_restored") }
         $r = (& $out "removed" "already_gone")
-        if ($mode -eq "reservation") { Remove-WtrecLanesParent $top $path }
+        if ($mode -eq "reservation") { Remove-WtrecLanesParent $top $path ([string]$rec.lanes_parent) }
         return $r
     }
     $listed = @()
@@ -722,7 +736,7 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
                 if ($LASTEXITCODE -eq 0) { $reason = "clean" }
             }
             $r = (& $out "removed" $reason)
-            Remove-WtrecLanesParent $top $path
+            Remove-WtrecLanesParent $top $path ([string]$rec.lanes_parent)
             return $r
         }
         return (& $out "removed" "clean")
@@ -866,7 +880,7 @@ function Invoke-WtrecReapMerged([string]$file, [bool]$idle = $false) {
             $deleted = ($LASTEXITCODE -eq 0)
         }
         if (-not $deleted) { $reason = "merged_branch_kept" }
-        Remove-WtrecLanesParent $top $path
+        Remove-WtrecLanesParent $top $path ([string]$rec.lanes_parent)
     }
     Set-WtrecStatus $file "removed" $reason
     return [pscustomobject]@{ Decision = "removed"; Reason = $reason; Path = $path }

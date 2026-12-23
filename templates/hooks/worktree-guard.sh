@@ -374,12 +374,32 @@ write_notice() {
     printf '%s\n' "$1" > "$NOTICE_DIR/notice-$WT_NAME.txt" 2>/dev/null || true
 }
 
+# inner_repos_note - for an `agent-*` launch WITHOUT a lane reservation: what
+# vco_lib.inner_repos says when the project holds git repositories of its own,
+# whose code no worktree of the project's repository contains. Prints the text
+# for the agent's notice; the module also files it for the coordinator
+# (agent-alerts-deliver). Prints nothing when there are none, or when the VCO
+# venv cannot be resolved (other hooks report that broken install). MUST MATCH
+# Get-InnerReposNote in worktree-guard.ps1.
+inner_repos_note() {
+    case "$WT_NAME" in agent-*) ;; *) return 0 ;; esac
+    [ -n "$PROJECT_ROOT" ] && [ -f "$SCRIPT_DIR/_lib/resolve-vco-venv.sh" ] || return 0
+    VCO_VENV_PYTHON=""
+    # shellcheck source=_lib/resolve-vco-venv.sh disable=SC1091
+    . "$SCRIPT_DIR/_lib/resolve-vco-venv.sh"
+    resolve_vco_venv_python "$SCRIPT_DIR"
+    [ -n "$VCO_VENV_PYTHON" ] || return 0
+    "$VCO_VENV_PYTHON" -m vco_lib.inner_repos --project "$PROJECT_ROOT" --name "$WT_NAME" \
+        --session "$LAUNCH_SESSION" || true
+}
+
 # ── Lane reservation (v0.2.102 W6-AA) ─────────────────────────────────────
 # A coordinator that wants this isolated agent's worktree in ANOTHER repo (at
 # a chosen base, on a chosen branch) reserves it first:
 #   python -m vco_lib.lane_reservation reserve --project P --repo R --base B --branch N
 # The logic (FIFO claim by atomic rename, TTL, allow-list = P + P's enabled
-# code folders via the hub, `git -C R worktree add -b`, or adopting an
+# code folders via the hub + the repositories inside them, `git -C R worktree
+# add -b`, or adopting an
 # --existing-path) lives ONCE in vco_lib/lane_reservation.py; this block only
 # calls it. No pending file → nothing below runs and the guard behaves exactly
 # as before. Consume exit 3 = nothing to consume (all expired, or not an
@@ -455,7 +475,10 @@ if [ -z "$TOPLEVEL" ]; then
     if command -v realpath >/dev/null 2>&1; then
         RUN_DIR="$(realpath "$RUN_DIR" 2>/dev/null || printf '%s' "$RUN_DIR")"
     fi
-    write_notice "VCO worktree-guard: worktree isolation is OFF for this subagent. $RUN_DIR is not inside a git repository, so no isolated worktree can be created; you are working DIRECTLY in the project folder and every edit lands there immediately. Say this in your final report. Isolation turns on by itself once the folder is a git repository (git init)."
+    INNER_NOTE="$(inner_repos_note)"
+    write_notice "VCO worktree-guard: worktree isolation is OFF for this subagent. $RUN_DIR is not inside a git repository, so no isolated worktree can be created; you are working DIRECTLY in the project folder and every edit lands there immediately. Say this in your final report. Isolation turns on by itself once the folder is a git repository (git init).${INNER_NOTE:+
+
+$INNER_NOTE}"
     log_event "in_place" "not_a_repo" "$PROPOSED_PATH" "$RUN_DIR"
     record_launch "in_place" "$RUN_DIR" "" ""
     printf 'worktree-guard: %s is not a git repository - the subagent runs in place, without worktree isolation\n' "$RUN_DIR" >&2
@@ -567,7 +590,7 @@ fi
 # (per the strict contract — a failed create must be LOUD, never a silent
 # shared-tree fallback). Returns via exit; never returns normally on failure.
 create_worktree() {
-    local target="$1" reason existing add_err rec_mode
+    local target="$1" reason existing add_err rec_mode inner_note
     # Already registered at this exact path? (re-fire / retry) → success.
     # `git worktree list --porcelain` emits `worktree <abs-path>` lines.
     existing="$(git -C "$TOPLEVEL_ABS" worktree list --porcelain 2>/dev/null \
@@ -582,8 +605,13 @@ create_worktree() {
     # Detached HEAD is the safest base: no branch-name collisions across
     # parallel agents, and the agent gets a clean separate checkout of HEAD.
     if add_err="$(git -C "$TOPLEVEL_ABS" worktree add --detach "$target" "$BASE_REF" 2>&1)"; then
+        inner_note="$(inner_repos_note)"
         if [ "$BASE_REF" != "HEAD" ]; then
-            write_notice "VCO worktree-guard: this repository $SNAP_WHY, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BASE_REF, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree${SNAP_CRED_EXCLUDED:+ - left out here: ${SNAP_CRED_EXCLUDED% }}; if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C \"$target\" add -A && git -C \"$target\" diff --binary --cached $BASE_REF | git -C \"$TOPLEVEL_ABS\" apply"
+            write_notice "VCO worktree-guard: this repository $SNAP_WHY, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BASE_REF, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree${SNAP_CRED_EXCLUDED:+ - left out here: ${SNAP_CRED_EXCLUDED% }}; if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C \"$target\" add -A && git -C \"$target\" diff --binary --cached $BASE_REF | git -C \"$TOPLEVEL_ABS\" apply${inner_note:+
+
+$inner_note}"
+        elif [ -n "$inner_note" ]; then
+            write_notice "$inner_note"
         fi
         log_event "created" "$BASE_REASON" "$PROPOSED_PATH" "$target"
         if [ "$BASE_REF" = "HEAD" ]; then rec_mode="head"; else rec_mode="snapshot"; fi

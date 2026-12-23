@@ -27,7 +27,8 @@ internal names (`project_codegraph_extra_paths` table, the hub's
 
 A code folder is no longer a read-only reference: lane reservations
 (`vco_lib/lane_reservation.py`) may create isolated subagent worktrees in
-the project itself or in any of its ENABLED code folders.
+the project itself, in any of its ENABLED code folders, or in a git repository
+of its own inside one of them.
 
 **Canonical use case**: a user working in a private fork wants their `hybrid_search`
 + `search_code_graph` queries to see entries from a sibling

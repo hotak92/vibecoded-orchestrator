@@ -230,6 +230,27 @@ function Write-Notice([string]$text) {
     } catch { }
 }
 
+# Get-InnerReposNote: for an `agent-*` launch WITHOUT a lane reservation, what
+# vco_lib.inner_repos says when the project holds git repositories of its own,
+# whose code no worktree of the project's repository contains. Returns the text
+# for the agent's notice; the module also files it for the coordinator
+# (agent-alerts-deliver). "" when there are none, or when the VCO venv cannot
+# be resolved. MUST MATCH inner_repos_note in worktree-guard.sh.
+function Get-InnerReposNote {
+    if ((-not $ProjectRoot) -or ($WtName -cnotlike 'agent-*')) { return "" }
+    $venvLib = Join-Path $PSScriptRoot "_lib/resolve-vco-venv.ps1"
+    if (-not (Test-Path -LiteralPath $venvLib)) { return "" }
+    try {
+        . $venvLib
+        $notePy = Resolve-VcoVenvPython -ScriptDir $PSScriptRoot
+        if (-not $notePy) { return "" }
+        $noteArgs = @('-m', 'vco_lib.inner_repos', '--project', $ProjectRoot, '--name', $WtName)
+        # PowerShell 5.1 drops an empty native argument, so it is only passed when set.
+        if ($LaunchSession) { $noteArgs += @('--session', $LaunchSession) }
+        return ((@(& $notePy @noteArgs) -join "`n").Trim())
+    } catch { return "" }
+}
+
 # -- Lane reservation (v0.2.102 W6-AA) - must match worktree-guard.sh -------
 # A coordinator reserves this isolated agent's worktree in another repo first
 # (python -m vco_lib.lane_reservation reserve ...). The logic lives ONCE in
@@ -297,7 +318,8 @@ if (-not $Toplevel) {
     }
     $RunDir = $GitScopeDir
     try { $RunDir = (Resolve-Path -LiteralPath $GitScopeDir -ErrorAction Stop).ProviderPath } catch { }
-    Write-Notice "VCO worktree-guard: worktree isolation is OFF for this subagent. $RunDir is not inside a git repository, so no isolated worktree can be created; you are working DIRECTLY in the project folder and every edit lands there immediately. Say this in your final report. Isolation turns on by itself once the folder is a git repository (git init)."
+    $InnerNote = Get-InnerReposNote
+    Write-Notice "VCO worktree-guard: worktree isolation is OFF for this subagent. $RunDir is not inside a git repository, so no isolated worktree can be created; you are working DIRECTLY in the project folder and every edit lands there immediately. Say this in your final report. Isolation turns on by itself once the folder is a git repository (git init).$(if ($InnerNote) { "`n`n$InnerNote" })"
     Log-Event "in_place" "not_a_repo" $ProposedPath $RunDir
     Save-LaunchRecord "in_place" $RunDir "" ""
     [Console]::Error.WriteLine("worktree-guard: $RunDir is not a git repository - the subagent runs in place, without worktree isolation")
@@ -434,8 +456,11 @@ function Create-Worktree([string]$target) {
         $addErr = $_.Exception.Message
     }
     if ($LASTEXITCODE -eq 0) {
+        $innerNote = Get-InnerReposNote
         if ($BaseRef -ne "HEAD") {
-            Write-Notice "VCO worktree-guard: this repository $SnapWhy, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BaseRef, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree$(if ($SnapCredExcluded) { " - left out here: $SnapCredExcluded" }); if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C `"$target`" add -A && git -C `"$target`" diff --binary --cached $BaseRef | git -C `"$ToplevelAbs`" apply"
+            Write-Notice "VCO worktree-guard: this repository $SnapWhy, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BaseRef, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree$(if ($SnapCredExcluded) { " - left out here: $SnapCredExcluded" }); if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C `"$target`" add -A && git -C `"$target`" diff --binary --cached $BaseRef | git -C `"$ToplevelAbs`" apply$(if ($innerNote) { "`n`n$innerNote" })"
+        } elseif ($innerNote) {
+            Write-Notice $innerNote
         }
         Log-Event "created" $BaseReason $ProposedPath $target
         $recMode = if ($BaseRef -eq "HEAD") { "head" } else { "snapshot" }
