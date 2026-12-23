@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+
 ### Changed
 
 - **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
@@ -45,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Knowledge notes without a title get a summary.** The generator skipped them; it now uses the file name, as the search
   index does. Only a file with no text is skipped.
 - **"KG nodes with no summary" no longer counts archived notes and files without text**, which have none by design.
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
+- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
+  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+
+### Removed
+
+- **The usage card no longer shows the "Who answered" list.** Home and Preferences → Subscription usage show only the
+  usage bars. The gateway still records which model answered each agent, in the `agents` block of `GET /usage/windows`.
 
 ## [0.2.112] - 2026-12-22
 
