@@ -292,7 +292,8 @@ export const PREF_LOADERS = {
   rlUploadConsent: {
     eager: false,
     section: 'Local data collection (upload consent)',
-    load: <T>() => safeInvoke<T>('telemetry_status'),
+    /** Rejects on a failed read: the section shows why its switches are off. */
+    load: <T>() => invoke<T>('telemetry_status'),
   },
   rlGlobalTelemetry: {
     eager: false,

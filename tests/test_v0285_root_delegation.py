@@ -636,10 +636,11 @@ class UpdateModeAndFlagMappingTests(unittest.TestCase):
         # Core shape.
         self.assertEqual(argv[:4], ["py", "-m", "vco_lib.project_init",
                                     "install-bundle"])
+        root = str(Path("/root"))
         self.assertEqual(
             argv[4:10],
-            ["--folder", "/root", "--orchestrator-root", "/root",
-             "--project-folder", "/root"],
+            ["--folder", root, "--orchestrator-root", root,
+             "--project-folder", root],
         )
         # Mode flags present, --json last.
         self.assertIn("--update", argv)

@@ -74,6 +74,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from vco_lib import bash_command_walk as bcw
 from vco_lib import kill_guard_runtime as rt
 from vco_lib.atomic import atomic_write_bytes
+from vco_lib.console_text import read_stdin_utf8
 
 KILL_SWITCH_ENV = "VCO_KILL_GUARD"
 _OFF_VALUES = frozenset({"off", "0", "false", "no"})
@@ -747,7 +748,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if len(rest) >= 2 and rest[0] == "--project-root":
             root = rest[1] or None
         try:
-            payload = json.loads(sys.stdin.read() or "{}")
+            payload = json.loads(read_stdin_utf8() or "{}")
         except (ValueError, OSError):
             return 0
         out = build_rewrite(payload, python=sys.executable, project_root=root)
@@ -756,7 +757,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if mode == "static":
         shell = rest[1] if len(rest) >= 2 and rest[0] == "--shell" else "bash"
-        msg = static_check(sys.stdin.read(), shell)
+        msg = static_check(read_stdin_utf8(), shell)
         if msg is None:
             return 0
         print(msg, file=sys.stderr)

@@ -14,6 +14,7 @@ v0.2.55 needs a third binary (vct-updater?).
 
 from __future__ import annotations
 
+import os
 import importlib.util
 import sys
 import zipfile
@@ -145,7 +146,7 @@ def test_helper_extracts_binary_from_synthetic_zip(install_module, tmp_path):
     assert result.read_bytes().startswith(b"\x7fELF")
     # Posix permissions: 0o755 set.
     mode = result.stat().st_mode & 0o777
-    assert mode == 0o755
+    assert mode == 0o755 or os.name == "nt"  # Windows has no mode bits
 
 
 def test_helper_returns_none_when_zip_lacks_binary(install_module, tmp_path):

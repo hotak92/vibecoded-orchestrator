@@ -102,7 +102,7 @@ def test_the_relaunch_carries_the_record(monkeypatch, tmp_path: Path):
     target.write_text("", encoding="utf-8")
     monkeypatch.setattr(install, "_resolve_venv_python_for_install", lambda _r: target)
     calls: list = []
-    monkeypatch.setattr(install.os, "execve", lambda p, a, e: calls.append(e))
+    monkeypatch.setattr(ic, "hand_off", lambda p, a, e: calls.append(e))
     install._ensure_running_under_mcp_venv()
     (env,) = calls
     assert env[ic.ENV_BASE_PYTHON] == sys.executable

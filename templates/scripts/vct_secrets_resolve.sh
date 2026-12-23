@@ -161,6 +161,18 @@
 
 set -euo pipefail
 
+# The project's folder as the hub stores it. Under Git Bash `pwd` and git say
+# `/c/Users/...`, a name only that shell knows; vct_windows_tools.sh replaces this.
+native_path() { printf '%s' "$1"; }
+
+# Windows (Git Bash): a real Python and jq without CR (the file says why).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # shellcheck source=vct_windows_tools.sh disable=SC1091
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vct_windows_tools.sh"
+        ;;
+esac
+
 # VCO-REWIRE-BEGIN: orchestrator-root-resolution
 # NOTHING IS BAKED HERE, AND THAT IS THE ANSWER — not an omission.
 #
@@ -228,6 +240,9 @@ fi
 # vct_secrets_resolve.ps1 (pinned by tests/test_secret_read_timeout_parity.py).
 _SECRET_READ_TIMEOUT_S=30
 _HUB_CONNECT_TIMEOUT_S=2
+# Windows needs about 2 s to say that nothing listens on a port. With the 2 s
+# above curl gave up first, and a hub that is not running read as a busy one.
+case "${OSTYPE:-}" in msys*|cygwin*) _HUB_CONNECT_TIMEOUT_S=6 ;; esac
 # Wait before the ONE retry after a 503 keychain_unavailable: the hub's own
 # Retry-After (`KEYCHAIN_UNAVAILABLE_RETRY_AFTER_SECS` in modules_api.rs)
 # when the header is numeric, clamped to [0, cap]; the hub default below when
@@ -290,7 +305,7 @@ _hub_request_max_time() {
     fi
 }
 
-# The --connect-timeout for a request whose --max-time is $1: the 2 s
+# The --connect-timeout for a request whose --max-time is $1: the
 # connect cap, or $1 when that is smaller (a nearly-spent budget).
 _hub_connect_timeout() {
     local whole="${1%%.*}"
@@ -485,7 +500,7 @@ _hub_curl() {
     local url="$1" token="$2"
     local body status max_time crc=0
     max_time=$(_hub_request_max_time) || return 1
-    local curl_args=(--silent --show-error --max-time "$max_time" \
+    local curl_args=(--silent --show-error --noproxy '*' --max-time "$max_time" \
                      --connect-timeout "$(_hub_connect_timeout "$max_time")")
     if [[ -n "${_HUB_HEADER_FILE:-}" ]]; then
         # Truncate first so a FAILED request never leaves the PREVIOUS
@@ -644,6 +659,7 @@ looks_like_path() {
     # analog here — the two stay behaviourally identical.
     case "$1" in
         /*|./*|../*) return 0 ;;
+        [A-Za-z]:[\\/]*) return 0 ;;  # C:\Users\... under Git Bash
         *) [[ "$1" == */* ]] && return 0 ;;
     esac
     return 1
@@ -661,7 +677,7 @@ resolve_project_id() {
     # Folder lookup via /projects/by-path?path=<arg>.
     local result status body rc
     set +e
-    result=$(hub_get "projects/by-path?path=$(url_encode "$arg")")
+    result=$(hub_get "projects/by-path?path=$(url_encode "$(native_path "$arg")")")
     rc=$?
     set -e
     if [[ $rc -eq 2 ]]; then

@@ -358,6 +358,7 @@ $script = [ScriptBlock]::Create($source)
     env = os.environ.copy()
     env.update({
         "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
         "USERNAME": "marti",
         "USERDOMAIN": "WORKGROUP",
         "VCO_TEST_SCRIPT": str(SCRIPT_PS1),

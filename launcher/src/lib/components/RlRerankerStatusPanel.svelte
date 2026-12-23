@@ -31,7 +31,6 @@
 -->
 
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { invoke, tauriAvailable } from '$lib/tauri';
   import RlRerankerDashboardWidget from './RlRerankerDashboardWidget.svelte';
   import { summarizeRlFlags } from '$lib/rl-settings-summary';
@@ -99,7 +98,10 @@
       return;
     }
     try {
-      collection = await invoke<RlCollectionCounts>('get_rl_dashboard_state', { projectId });
+      const asked = projectId;
+      const counts = await invoke<RlCollectionCounts>('get_rl_dashboard_state', { projectId: asked });
+      // The count can take seconds: never show it for another project.
+      if (asked === projectId) collection = counts;
     } catch (e) {
       console.warn('[RlRerankerStatusPanel] collection count failed:', e);
       collection = null;
@@ -146,14 +148,10 @@
   }
 
   // Re-load whenever `projectId` changes (the parent route may switch
-  // active project without re-mounting the panel).
+  // active project without re-mounting the panel). It also runs once on
+  // mount, so nothing else loads: the event count walks the project's events
+  // and must be asked for once per panel load.
   $effect(() => {
-    void loadFlags();
-    void loadCollection();
-    void loadOnline();
-  });
-
-  onMount(() => {
     void loadFlags();
     void loadCollection();
     void loadOnline();

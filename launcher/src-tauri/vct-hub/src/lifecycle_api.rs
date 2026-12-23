@@ -320,8 +320,7 @@ where
         ) -> Result<
             super::local_models_native::UserActionOutcome,
             super::local_models_native::ServiceActionError,
-        >
-        + Send
+        > + Send
         + 'static,
 {
     use super::local_models_native::ServiceActionError as NativeActionError;
@@ -616,16 +615,16 @@ async fn finish_or_keep_going<T: Send + 'static>(
 }
 
 /// What the module's tile shows: the caller may be gone when the start ends.
+/// The launcher recorded `error` when its request ran out of time, so a start
+/// that then succeeded puts the row back to `installed`.
 fn record_global_start(
     db: &vct_launcher_core::db::Db,
     module_id: &str,
     result: &Result<String, String>,
 ) {
     let _ = match result {
-        Ok(name) => db
-            .set_global_module_container_name(module_id, name)
-            .and_then(|_| db.set_global_module_last_error(module_id, None)),
-        Err(e) => db.set_global_module_last_error(module_id, Some(e)),
+        Ok(name) => db.record_global_module_started(module_id, name),
+        Err(e) => db.set_global_module_last_error(module_id, e),
     };
 }
 
@@ -727,6 +726,32 @@ mod tests {
         (format!("http://{}/api/v1", addr), handle)
     }
 
+    /// A start that outlasts the launcher's request: the launcher wrote
+    /// `error`, the hub finishes and the module counts as live again (it is
+    /// resumed, and the hub stays reachable from its container). A start that
+    /// fails keeps its reason and does not count.
+    #[test]
+    fn a_start_finished_after_the_caller_left_makes_the_row_live_again() {
+        use vct_launcher_core::db::models::ModuleStatus;
+        let db = Db::open_in_memory().unwrap();
+        db.insert_global_module_install("g", "m", "1", "/m")
+            .unwrap();
+        db.set_global_module_status("m", ModuleStatus::Error, Some("in progress".into()))
+            .unwrap();
+
+        record_global_start(&db, "m", &Err("no space".into()));
+        let row = db.get_global_module_install("m").unwrap().unwrap();
+        assert_eq!(row.status, ModuleStatus::Error);
+        assert_eq!(row.last_error.as_deref(), Some("no space"));
+        assert!(!db.has_live_global_module_install().unwrap());
+
+        record_global_start(&db, "m", &Ok("m".into()));
+        let row = db.get_global_module_install("m").unwrap().unwrap();
+        assert_eq!(row.status, ModuleStatus::Installed);
+        assert_eq!(row.last_error, None);
+        assert!(db.has_live_global_module_install().unwrap());
+    }
+
     /// Assert that a response has status 501 + the canonical
     /// not_implemented_v0_2_21 envelope. Factored so each stub-route
     /// test stays a 3-liner.
@@ -808,7 +833,7 @@ mod tests {
             (
                 "local_models",
                 11436,
-                "http://localhost:11436/v1/models",
+                "http://127.0.0.1:11436/v1/models",
                 Some("vco_managed"),
                 Some("vco_local_models"),
                 false,

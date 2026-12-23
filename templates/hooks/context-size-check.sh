@@ -2,6 +2,8 @@
 # Parity: kept in step with context-size-check.ps1 (the v0.2.92 PowerShell
 # parsing fixes were Windows-specific; every behaviour must match the .ps1
 # sibling).
+# v0.2.113: only the .ps1 asks _lib/powershell-host.ps1 which PowerShell to start
+# (a Microsoft Store PowerShell 7 has its own way in); bash has no such case.
 # Context Size Check Hook Template
 #
 # Purpose: Monitor CONTEXT_STATE.md size and trigger doc-maintainer agent when threshold exceeded

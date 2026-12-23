@@ -242,7 +242,7 @@ class TestCheckBundleResumeCli:
         payload = json.loads(result.stdout)
         assert payload["resume_needed"] is False
         assert payload["sentinel"] is None
-        assert payload["folder"] == str(tmp_project)
+        assert Path(payload["folder"]).samefile(tmp_project)
 
     def test_cli_reports_resume_needed_when_sentinel_present(
         self, tmp_project: Path

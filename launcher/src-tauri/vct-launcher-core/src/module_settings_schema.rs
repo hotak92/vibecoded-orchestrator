@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::db::Db;
 use crate::manifest::{ModuleManifest, PlaceholderCtx, ProvidedHttpApi, SettingDecl};
 use crate::module_setting_bindings::{self, SettingBinding};
+use crate::registered_modules::RegisteredModule;
 
 /// One value per project (the default).
 pub const SCOPE_PER_PROJECT: &str = "per-project";
@@ -365,6 +366,10 @@ pub enum DeclOrigin {
     /// An installed (catalog) module's manifest — present only where the
     /// module is installed / enabled ([`projects_offering_module`]).
     Installed,
+    /// A module present on this machine and registered in `~/.claude.json`
+    /// that the launcher did not install ([`crate::registered_modules`]):
+    /// present where its server is not switched off.
+    Registered,
     /// A module under development: a manifest in `<install root>/paid-modules/`
     /// the launcher shows because `VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH` is
     /// set. It has no install row, so it is offered for every project
@@ -383,6 +388,8 @@ pub struct FoundSetting {
     pub runtime_type: String,
     /// Whether the manifest lists the key in `runtime.env_from_settings`.
     pub env_listed: bool,
+    /// [`DeclOrigin::Registered`] only: the projects the module is on in.
+    pub registered_in: Vec<String>,
 }
 
 impl FoundSetting {
@@ -394,7 +401,16 @@ impl FoundSetting {
             origin: DeclOrigin::Bundled,
             runtime_type: String::new(),
             env_listed: false,
+            registered_in: Vec::new(),
         }
+    }
+
+    /// The declaration of `key` in a present, registered module.
+    pub fn in_registered(module: &RegisteredModule, key: &str) -> Option<Self> {
+        let decl = module.manifest.settings.iter().find(|s| s.key == key)?;
+        let mut found = Self::in_manifest(&module.manifest, decl.clone(), DeclOrigin::Registered);
+        found.registered_in = module.project_ids.clone();
+        Some(found)
     }
 
     /// The declaration of `decl` in `manifest`, found under `origin`.
@@ -409,12 +425,13 @@ impl FoundSetting {
             origin,
             runtime_type: manifest.runtime.r#type.clone(),
             env_listed,
+            registered_in: Vec::new(),
         }
     }
 
     /// Its [`SettingBinding`], or `None` when no reader delivers the value
     /// (not offered; a write is refused): the bundled table's row; for an
-    /// installed module, [`module_setting_bindings::catalog_binding`]; for a
+    /// installed or registered one, [`module_setting_bindings::catalog_binding`]; for a
     /// module under development, [`module_setting_bindings::DEV_PASSTHROUGH_BINDING`].
     /// A bundled setting missing from the table is treated as stored (a test
     /// keeps the table complete).
@@ -424,7 +441,7 @@ impl FoundSetting {
                 module_setting_bindings::bundled_binding(module_id, &self.decl.key)
                     .unwrap_or(module_setting_bindings::CATALOG_BINDING),
             ),
-            DeclOrigin::Installed => {
+            DeclOrigin::Installed | DeclOrigin::Registered => {
                 module_setting_bindings::catalog_binding(&self.runtime_type, self.env_listed)
             }
             DeclOrigin::DevPassthrough => Some(module_setting_bindings::DEV_PASSTHROUGH_BINDING),
@@ -510,11 +527,13 @@ fn http_apis_of(m: &ModuleManifest) -> Vec<ProvidedHttpApi> {
 /// Every module the editor lists: the bundled modules (for every project),
 /// then each installed (catalog) module in `installed` that declares
 /// settings or an http_api and is installed somewhere (for the projects
-/// [`projects_offering_module`] names). A module id that is bundled is never
-/// listed twice. A module with neither settings nor an http_api is left out.
+/// [`projects_offering_module`] names), then each module in `registered`
+/// (present, not installed by the launcher; for the projects it is on in). A
+/// module id is never listed twice. A module with neither settings nor an http_api is left out.
 pub fn list_module_settings(
     db: &Db,
     installed: &[ModuleManifest],
+    registered: &[RegisteredModule],
     dev_passthrough: &[ModuleManifest],
 ) -> Result<Vec<ListedModuleSettings>, String> {
     let bundled: Vec<ModuleManifest> = crate::bundled_manifests::BUNDLED_MANIFESTS
@@ -582,6 +601,20 @@ pub fn list_module_settings(
             origin: DeclOrigin::Installed,
         });
     }
+    for r in registered.iter().filter(|r| lists_something(&&r.manifest)) {
+        let m = &r.manifest;
+        if out.iter().any(|o| o.module_id == m.id) {
+            continue;
+        }
+        out.push(ListedModuleSettings {
+            projects: Some(r.project_ids.clone()),
+            settings: offered_settings(m, DeclOrigin::Registered),
+            http_apis: http_apis_of(m),
+            module_id: m.id.clone(),
+            name: m.name.clone(),
+            origin: DeclOrigin::Registered,
+        });
+    }
     // Modules under development (R7b F24): every project, like a bundled one.
     for m in dev_passthrough.iter().filter(lists_something) {
         if out.iter().any(|o| o.module_id == m.id) {
@@ -624,7 +657,8 @@ fn offered_settings(m: &ModuleManifest, origin: DeclOrigin) -> Vec<ListedSetting
 /// * the value must pass [`validate_setting_value`];
 /// * the scope routing of [`resolve_setting_target`];
 /// * an installed module's per-project setting only for a project that
-///   module is installed / enabled in ([`projects_offering_module`]).
+///   module is installed / enabled in ([`projects_offering_module`]), a
+///   registered module's only where it is on.
 pub fn write_module_setting(
     db: &Db,
     found: Option<&FoundSetting>,
@@ -654,9 +688,12 @@ pub fn write_module_setting(
     let decl = found.map(|f| &f.decl);
     let target = resolve_setting_target(decl, module_id, key, project_id)?;
     if let (Some(f), SettingTarget::Project(p)) = (found, &target) {
-        if f.origin == DeclOrigin::Installed
-            && !projects_offering_module(db, module_id)?.contains(p)
-        {
+        let offered = match f.origin {
+            DeclOrigin::Installed => projects_offering_module(db, module_id)?.contains(p),
+            DeclOrigin::Registered => f.registered_in.contains(p),
+            DeclOrigin::Bundled | DeclOrigin::DevPassthrough => true,
+        };
+        if !offered {
             return Err(format!(
                 "{module_id} is not installed or enabled for this project — its settings \
                  are edited only where it is"
@@ -766,6 +803,56 @@ mod tests {
         ModuleManifest::from_json(&raw).expect("fixture parses")
     }
 
+    /// A module present and registered but not installed by the launcher (the
+    /// shape `vct-coordination` has on a hand-made setup): its settings are
+    /// listed and saved, for the projects its server is on in only.
+    #[test]
+    fn a_registered_modules_settings_are_listed_and_saved_where_it_is_on() {
+        let (db, pid) = db_with_project();
+        let module = RegisteredModule {
+            manifest: ModuleManifest::from_json(&crate::registered_modules::for_tests::manifest(
+                "vct-team",
+            ))
+            .unwrap(),
+            project_ids: vec![pid.clone()],
+        };
+        let listed = list_module_settings(&db, &[], std::slice::from_ref(&module), &[]).unwrap();
+        let m = listed
+            .iter()
+            .find(|m| m.module_id == "vct-team")
+            .expect("listed");
+        assert_eq!(m.origin, DeclOrigin::Registered);
+        assert_eq!(m.projects, Some(vec![pid.clone()]));
+        assert_eq!(m.settings[0].decl.prompt, "Receive team notifications");
+        assert!(matches!(
+            m.settings[0].binding,
+            SettingBinding::Stored { .. }
+        ));
+
+        let found = FoundSetting::in_registered(&module, "NOTICES").unwrap();
+        let write = |project: &str, value: Value| {
+            write_module_setting(
+                &db,
+                Some(&found),
+                "vct-team",
+                "NOTICES",
+                Some(project),
+                &value,
+            )
+        };
+        write(&pid, json!(false)).unwrap();
+        assert_eq!(
+            db.get_setting(&pid, "vct-team", "NOTICES").unwrap(),
+            Some(json!(false))
+        );
+        assert!(
+            write(&pid, json!("no")).is_err(),
+            "validated like any other"
+        );
+        let err = write("p-elsewhere", json!(false)).unwrap_err();
+        assert!(err.contains("not installed or enabled"), "{err}");
+    }
+
     /// R7b F23, per kind: every runtime type's settings are offered with the
     /// reader that actually delivers them — the container (listed keys) and
     /// `/env` for a VCO-started container/service module, `/env` for an MCP or
@@ -839,7 +926,7 @@ mod tests {
     fn a_dev_passthrough_module_is_listed_and_its_writes_are_stored() {
         let (db, pid) = db_with_project();
         let dev = catalog_manifest();
-        let listed = list_module_settings(&db, &[], std::slice::from_ref(&dev)).unwrap();
+        let listed = list_module_settings(&db, &[], &[], std::slice::from_ref(&dev)).unwrap();
         let m = listed
             .iter()
             .find(|m| m.module_id == "vct-test-catalog")
@@ -884,9 +971,13 @@ mod tests {
         // The same module INSTALLED somewhere is listed as installed instead.
         db.insert_module_install("i", &pid, "vct-test-catalog", "1.0.0", "/tmp/i")
             .unwrap();
-        let listed =
-            list_module_settings(&db, std::slice::from_ref(&dev), std::slice::from_ref(&dev))
-                .unwrap();
+        let listed = list_module_settings(
+            &db,
+            std::slice::from_ref(&dev),
+            &[],
+            std::slice::from_ref(&dev),
+        )
+        .unwrap();
         let m = listed
             .iter()
             .find(|m| m.module_id == "vct-test-catalog")
@@ -969,7 +1060,7 @@ mod tests {
     #[test]
     fn installed_module_settings_are_listed_for_the_projects_it_is_in() {
         let db = db_with_catalog_installs();
-        let listed = list_module_settings(&db, &[catalog_manifest()], &[]).unwrap();
+        let listed = list_module_settings(&db, &[catalog_manifest()], &[], &[]).unwrap();
         let cat = listed
             .iter()
             .find(|m| m.module_id == "vct-test-catalog")
@@ -997,7 +1088,7 @@ mod tests {
         );
         // A manifest whose module is installed nowhere is not listed.
         let empty = Db::open_in_memory().unwrap();
-        let listed = list_module_settings(&empty, &[catalog_manifest()], &[]).unwrap();
+        let listed = list_module_settings(&empty, &[catalog_manifest()], &[], &[]).unwrap();
         assert!(!listed.iter().any(|m| m.module_id == "vct-test-catalog"));
     }
 
@@ -1010,7 +1101,7 @@ mod tests {
         let guard = crate::test_env::state_dir_guard_with(&[("VCT_HUB_PORT", None)]);
         std::fs::write(guard.path().join("hub.port"), "8123\n").unwrap();
         let db = Db::open_in_memory().unwrap();
-        let listed = list_module_settings(&db, &[], &[]).unwrap();
+        let listed = list_module_settings(&db, &[], &[], &[]).unwrap();
         let hub = listed
             .iter()
             .find(|m| m.module_id == "vct-hub-api")
@@ -1040,7 +1131,7 @@ mod tests {
             json!({"kind": "http_api", "base_url": "http://127.0.0.1:{hub_port}/x", "description": "d"}),
         ];
         let db = db_with_catalog_installs();
-        let listed = list_module_settings(&db, std::slice::from_ref(&m), &[]).unwrap();
+        let listed = list_module_settings(&db, std::slice::from_ref(&m), &[], &[]).unwrap();
         let cat = listed
             .iter()
             .find(|l| l.module_id == "vct-test-catalog")

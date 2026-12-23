@@ -123,7 +123,7 @@ class _ServeCase(unittest.TestCase):
     """``_serve`` with a scratch state root and no real event loop."""
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(prefix="v0294-already-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="v0294-already-", ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         env = mock.patch.dict(

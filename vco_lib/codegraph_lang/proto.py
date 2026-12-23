@@ -36,9 +36,9 @@ from vco_lib.codegraph_entities import (
 )
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
-    blank_block_comments_preserving_lines,
     build_api_entity,
     run_pure_extractor,
+    strip_comments,
 )
 
 
@@ -58,8 +58,7 @@ def extract_proto_file(
     relative_path = file_path.relative_to(repo_root).as_posix()
 
     # Strip comments
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "proto")
 
     # package name
     pkg_match = re.search(r'^package\s+([\w.]+)\s*;', content, re.MULTILINE)

@@ -67,7 +67,7 @@ def _rewrite(path: Path, **fields) -> None:
     payload = cp.read_pending(path)
     assert isinstance(payload, dict)
     payload.update(fields)
-    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n")
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _read(path: Path) -> dict:
@@ -461,7 +461,9 @@ class TestStampKeepsCtxByteForByte:
         full["agent_transcript_path"] = "/ä/x.jsonl"
         expected = tmp_path / "expected.json"
         cp.write_pending(expected, full)
-        assert p.read_bytes() == expected.read_bytes()
+        # Compared outside the assert: pytest's diff of 1.2 MB ran for hours.
+        same = p.read_bytes() == expected.read_bytes()
+        assert same, (p.read_bytes()[-40:], expected.read_bytes()[-40:])
         assert _read(p)["ctx"] == ctx
 
     def test_a_pre_writer_file_is_rewritten_whole_and_keeps_its_ctx(

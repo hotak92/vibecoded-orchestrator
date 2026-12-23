@@ -203,7 +203,7 @@ def test_check_command_is_fast_on_a_huge_rm_command(guard_env):
     cmd = "; ".join(["rm -rf ~/a/b"] * 40000)
     t0 = time.monotonic()
     ok, reason = bs.check_command(cmd)
-    assert time.monotonic() - t0 < 1.5
+    assert time.monotonic() - t0 < 5  # seconds; a slow machine needs 1.8, a scan per segment minutes
     assert not ok and "[rm_confirm]" in reason
 
 

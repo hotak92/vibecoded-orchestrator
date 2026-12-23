@@ -500,6 +500,7 @@ def test_main_exits_4_on_insert_errors(analyzer_mod, tmp_path: Path, monkeypatch
 
         sys.argv = ["analyze_code_graph.py", r"{repo}",
                     "--project", "FakeProject"]
+        from vco_lib.console_text import harden_stdio; harden_stdio()  # as the script's own entry does
         sys.exit(mod.main())
     """))
 

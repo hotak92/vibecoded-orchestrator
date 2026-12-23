@@ -172,7 +172,7 @@ class DetectContainerRuntimeEnvOverrideTests(unittest.TestCase):
         calls: list[str] = []
 
         def fake_run(args, *_a, **_kw):
-            calls.append(args[0])
+            calls.append(os.path.basename(args[0]))
             return _make_run_ok()
 
         with _EnvOverride("podman"), \
@@ -191,7 +191,7 @@ class DetectContainerRuntimeEnvOverrideTests(unittest.TestCase):
         calls: list[str] = []
 
         def fake_run(args, *_a, **_kw):
-            calls.append(args[0])
+            calls.append(os.path.basename(args[0]))
             return _make_run_ok()
 
         with _EnvOverride("docker"), \
@@ -268,8 +268,8 @@ class DetectContainerRuntimeEnvOverrideTests(unittest.TestCase):
         calls: list[str] = []
 
         def fake_run(args, *_a, **_kw):
-            calls.append(args[0])
-            if args[0] == "podman":
+            calls.append(os.path.basename(args[0]))
+            if os.path.basename(args[0]) == "podman":
                 return _make_run_fail()
             return _make_run_ok()
 

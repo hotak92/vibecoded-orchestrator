@@ -13,7 +13,7 @@ import io
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -157,8 +157,8 @@ def _old_project_elsewhere(tmp: Path, version: str, *, name: str, modules: set,
     project = tmp / "my-proj"
     project.mkdir()
     body = next(e["body"] for e in _table()["template"] if e["version"] == version)
-    text = _old_renderer(body, name=name, project=Path("/old/place/their-proj"),
-                         orch=Path("/old/clone/orchestrator"), modules=modules)
+    text = _old_renderer(body, name=name, project=PurePosixPath("/old/place/their-proj"),
+                         orch=PurePosixPath("/old/clone/orchestrator"), modules=modules)
     if edit is not None:
         text = edit(text)
     (project / "CLAUDE.md").write_text(text + "\n## Added below\nmine\n", encoding="utf-8")

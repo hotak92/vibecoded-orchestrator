@@ -483,7 +483,7 @@ def test_the_recreate_inventory_is_the_readable_model_set():
         return body
 
     assert sl._ollama_models(11435, fetch) == frozenset({QWEN})
-    assert seen == ["http://localhost:11435/v1/models"]
+    assert seen == ["http://127.0.0.1:11435/v1/models"]
 
 
 def test_detection_recognises_vcos_llama_server_and_maps_served_names():
@@ -494,7 +494,7 @@ def test_detection_recognises_vcos_llama_server_and_maps_served_names():
         assert url.endswith("/v1/models")
         return sd.HttpResponse(200, body)
 
-    probe = sd.probe_endpoint("local_models", "http://localhost:11435", fetch=fetch)
+    probe = sd.probe_endpoint("local_models", "http://127.0.0.1:11435", fetch=fetch)
     assert probe.is_service and probe.vco_markers == (QWEN,)
     assert "llama-server" in probe.detail
     # Review round 2 (L1-L2): a user's own llama.cpp container or server is
@@ -507,7 +507,7 @@ def test_detection_recognises_vcos_llama_server_and_maps_served_names():
     assert sd.service_of_container(vco_named) == "local_models"  # type: ignore[arg-type]
     own_body = json.dumps({"data": [{"id": "my-llama-3", "owned_by": "llamacpp",
                                      "context_length": 8192}]})
-    other = sd.probe_endpoint("local_models", "http://localhost:8080",
+    other = sd.probe_endpoint("local_models", "http://127.0.0.1:8080",
                               fetch=lambda _u, _t: sd.HttpResponse(200, own_body))
     assert not other.is_service and "without VCO's model preset" in other.detail
 

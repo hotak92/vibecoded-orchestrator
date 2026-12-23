@@ -94,7 +94,7 @@ def test_no_live_os_replace_outside_the_home():
                 continue
             n = _live_os_replace_calls(path.read_text(encoding="utf-8", errors="replace"))
             if n:
-                offenders[str(path.relative_to(REPO_ROOT))] = n
+                offenders[path.relative_to(REPO_ROOT).as_posix()] = n
     assert not offenders, (
         "hand-rolled tmp+os.replace writers outside vco_lib/atomic.py — call "
         f"atomic_write_text/bytes/json instead: {offenders}"
@@ -120,7 +120,7 @@ def test_template_scripts_carry_only_the_documented_copies():
             # the parenthesised form.
             n = text.count("os.replace(")
         if n:
-            found.add(str(path.relative_to(REPO_ROOT)))
+            found.add(path.relative_to(REPO_ROOT).as_posix())
     assert found == DOCUMENTED_TEMPLATE_COPIES, (
         f"template-script os.replace copies changed: now {sorted(found)}, "
         f"documented {sorted(DOCUMENTED_TEMPLATE_COPIES)} — migrate onto "

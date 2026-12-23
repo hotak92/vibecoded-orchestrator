@@ -816,6 +816,9 @@ class TestRegistryCompleteness(unittest.TestCase):
             # attaches git's error line on every emit (pinned by
             # tests/test_v02104_l5_fix_round_r14b.py).
             "settings_local_layer_unknown",
+            # v0.2.113: vco_lib.update_autostash._entry attaches the stash
+            # commits on every emit (tests/test_v02113_update_autostash.py).
+            "update_local_changes_in_stash",
             # v0.2.105: vco_lib.kg_primary_shared.doctor_entry attaches the
             # affected project set (pinned by tests/test_v02105_kg_primary_shared.py).
             "kg_primary_bound_to_shared",
@@ -831,6 +834,9 @@ class TestRegistryCompleteness(unittest.TestCase):
             # v0.2.111: vco_lib.rl_legacy.doctor_entry attaches the stale pin
             # set (pinned by tests/test_v02111_rl_legacy_doctor.py).
             "rl_server_env_pin_stale",
+            # v0.2.113: vco_lib.codegraph_left_out attaches the graph and the
+            # folders (the probe reads them: tests/test_v02113_codegraph_left_out.py).
+            "codegraph_folders_left_out_by_default",
         }
         for spec in self.dr.all_specs():
             if not spec.dismiss_key:

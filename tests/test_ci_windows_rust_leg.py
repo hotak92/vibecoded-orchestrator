@@ -2,14 +2,15 @@
 # Copyright (c) 2026 VibeCoded Tools
 """CI (v0.2.112): the Windows-native Rust leg, and it is blocking.
 
-``ci.yml :: rust-windows`` runs ``cargo test --lib`` of ``vct-launcher-core``
-and ``vct-hub`` on ``windows-latest``. Nothing ran ``cargo test`` on Windows
-before it, which is how 20 tests of those two crates were red on a real
-Windows machine while every CI run was green.
+``ci.yml :: rust-windows`` runs ``cargo test --lib`` of ``vct-launcher-core``,
+``vct-hub`` and (v0.2.113) the launcher crate ``vct-launcher-temp`` on
+``windows-latest``. Nothing ran ``cargo test`` on Windows before it, which is
+how 20 tests of the first two and 42 of the third were red there while every
+CI run was green.
 
 This file pins the four properties that make the leg worth its minutes:
 
-1. it exists, on ``windows-latest``, with both crates and ``--lib``;
+1. it exists, on ``windows-latest``, with the three crates and ``--lib``;
 2. it is BLOCKING — no ``continue-on-error`` on the job or any step;
 3. it gives the tests the environment the Linux ``rust`` job gives them:
    a checkout venv with ``vco_lib`` installed, named by ``VCT_VENV`` —
@@ -28,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 JOB = "rust-windows"
-CRATES = ("vct-launcher-core", "vct-hub")
+CRATES = ("vct-launcher-core", "vct-hub", "vct-launcher-temp")
 
 
 def _doc() -> dict:
@@ -61,7 +62,7 @@ def _normalized_bash(lines: list[str]) -> list[list[str]]:
     return out
 
 
-def test_the_windows_leg_exists_on_windows_latest_with_both_crates():
+def test_the_windows_leg_exists_on_windows_latest():
     job = _job()
     assert job["runs-on"] == "windows-latest"
     assert job["name"] == "Rust (cargo test --lib, windows-latest)"
@@ -70,15 +71,23 @@ def test_the_windows_leg_exists_on_windows_latest_with_both_crates():
     assert job["defaults"]["run"]["shell"] == "bash"
 
 
-def test_the_windows_leg_runs_the_lib_suites_of_exactly_the_two_green_crates():
+def test_the_windows_leg_runs_the_lib_suites_of_the_three_crates():
     job = _job()
     tests = [line for line in _run_lines(job) if "cargo test" in line]
     assert len(tests) == 1, f"expected one cargo test step, got {tests!r}"
     command = " ".join(tests[0].split())
-    assert command == "cargo test " + " ".join(f"-p {c}" for c in CRATES) + " --lib", (
-        "the leg runs `--lib` of vct-launcher-core and vct-hub and nothing else: "
-        "the launcher crate joins when its own Windows triage is green"
-    )
+    # --no-fail-fast: one red crate must not hide what the next ones report.
+    expected = "cargo test " + " ".join(f"-p {c}" for c in CRATES) + " --lib --no-fail-fast"
+    assert command == expected
+
+
+def test_the_front_end_placeholder_is_written_before_the_tests():
+    """Tauri reads ``frontendDist`` (``../build``) when the launcher crate is
+    compiled, and this job builds no front end."""
+    runs = _run_lines(_job())
+    placeholder = [i for i, run in enumerate(runs) if "../build/index.html" in run]
+    tests = [i for i, run in enumerate(runs) if "cargo test" in run]
+    assert len(placeholder) == 1 and placeholder[0] < tests[0], runs
 
 
 def test_no_step_of_the_windows_leg_is_allowed_to_fail():
@@ -141,7 +150,7 @@ def _next_rust_cache(job: dict) -> dict:
 
 def test_the_windows_leg_needs_no_linux_only_setup():
     """What the Linux job needs for Tauri (apt packages, the keychain-safe
-    bash wrapper) must not be copied here: `--lib` of these two crates needs
+    bash wrapper) must not be copied here: `--lib` of these crates needs
     none of it, and `sudo apt-get` does not exist on the runner."""
     for step in _job()["steps"]:
         run = step.get("run", "")

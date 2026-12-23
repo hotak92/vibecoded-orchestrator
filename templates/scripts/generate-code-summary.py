@@ -43,7 +43,9 @@ Cost gating (D3):
     writes the sidecar incrementally (atomic tmp+rename).
   * Priority: ``n_callers`` DESC (hub entities first — M4 synergy), then
     ``total_chunks`` DESC, then name. Missing ``n_callers`` → 0.
-  * Triviality skip: bodies < ~200 chars get ``one_liner`` only.
+  * Every text is strictly shorter than its code, checked before it is stored.
+    Bodies < 200 chars get no text and no model call (the entry says so in
+    ``omitted``), bodies < 400 chars a ``one_liner`` only.
   * NO global timeout (locked rule) — per-call timeout only
     (``KG_SUMMARY_TIMEOUT``, via summary_backends).
   * v0.2.100 WP-13 — batching: on the CLI tier, up to
@@ -60,8 +62,8 @@ an empty scan. Properties are fetched per collection from its own schema
 (``coll.config.get()``), so a property only CodeFunction carries
 (``n_callers``) no longer fails the CodeClass scan.
 
-Backends: the shared 4-tier ladder (``summary_backends.py`` — claude CLI →
-the local model server (tier id ``ollama``) → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
+Backends: the shared ladder (``summary_backends.py`` — claude CLI → the KG
+commit reviewer's cloud rungs → the local model server (tier id ``ollama``) → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
 exits 0 (sidecar untouched; the renderer keeps today's behaviour).
 ``CODE_SUMMARY_BACKEND`` forces the backend, falling back to
 ``KG_SUMMARY_BACKEND``.
@@ -109,9 +111,16 @@ _LABEL = "code-summary"
 DEFAULT_MAX_PER_RUN = 150
 _ENV_MAX_PER_RUN = "VCO_CODE_SUMMARY_MAX_PER_RUN"
 
-# Bodies shorter than this get a one_liner only (the signature already says
-# it all) — halves call volume on typical codebases (plan §3 D3).
+# Every stored text is strictly shorter than the code it describes (owner
+# 2026-12-23; vco_lib/summary_length.py). Below TRIVIAL_BODY_CHARS a sentence
+# is as long as the code, so no model is called and the entry says so; below
+# SUMMARY_BODY_CHARS an entity gets a one_liner only, because the summary tier
+# shows the code itself up to that size. Measured on 2 758 Python entities of
+# one project: 350 of the 671 one_liners below 200 characters were as long as
+# the code, 3 of the 2 087 above; for summaries 470 of 1 237 below 400, 97 of
+# 1 521 above (those are asked for within a limit, and checked).
 TRIVIAL_BODY_CHARS = 200
+SUMMARY_BODY_CHARS = 400
 
 # v0.2.100 WP-13: entities per CLI spawn. Each `claude -p` costs a process
 # start (plus, before WP-13, every MCP server registered for the folder), so
@@ -124,6 +133,10 @@ _ENV_BATCH_SIZE = "VCO_CODE_SUMMARY_BATCH_SIZE"
 # Upper bound on one batch prompt (characters) — a batch closes early rather
 # than send a prompt the per-call timeout cannot cover.
 BATCH_CHAR_BUDGET = 48_000
+# The most of ONE entity a batch prompt carries: a larger entity than the
+# budget above is sent alone, whole up to here (it fits every tier a batch
+# may reach).
+BATCH_ENTITY_BUDGET = 240_000
 
 # Collections summarised. CodeModule is excluded at v1: module rows embed a
 # generated module_summary already; Function/Class are where the summary tier
@@ -225,19 +238,60 @@ def resolve_batch_size(env: "dict | None" = None) -> int:
 
 
 def is_trivial(body: str) -> bool:
-    return len(body or "") < TRIVIAL_BODY_CHARS
+    """Too short for any text: the entity's own code is shown."""
+    return len((body or "").strip()) < TRIVIAL_BODY_CHARS
+
+
+def wants_summary(body: str) -> bool:
+    return len((body or "").strip()) >= SUMMARY_BODY_CHARS
+
+
+def row_source(row: dict, chunks: "list | None" = None) -> str:
+    """The whole entity: its chunks joined, or the canonical row's body (all
+    there is of a single-chunk entity)."""
+    if not chunks:
+        return str(row.get("_body") or "")
+    from vco_lib.codegraph_guards import join_chunk_bodies
+
+    return join_chunk_bodies(chunks, "\n\n")
+
+
+def is_multi_chunk(row: dict) -> bool:
+    try:
+        return int(row.get("total_chunks") or 1) > 1
+    except (TypeError, ValueError):
+        return False
+
+
+def text_too_long(entry: "dict | None", row: dict, field: str) -> bool:
+    """True when the entry's *field* is as long as the entity's code or longer.
+    A multi-chunk entity's row holds its first chunk only, and is far longer
+    than any summary: not judged."""
+    body = str(row.get("_body") or "")
+    text = (entry or {}).get(field)
+    if not (isinstance(text, str) and text.strip()) or not body.strip() \
+            or is_multi_chunk(row):
+        return False
+    from vco_lib.summary_length import is_shorter
+
+    return not is_shorter(text, body)
 
 
 def entry_is_poisoned(entry: "dict | None") -> bool:
     """True when a cached entry's stored text is a model NON-ANSWER.
 
     v0.2.92 WP-Q. An EMPTY ``summary`` is legitimate here — a trivial body
-    gets a ``one_liner`` only (see ``is_trivial``) — so only a NON-EMPTY
-    summary is validated. ``one_liner`` is always required.
+    gets no summary (see ``wants_summary``) — so only a NON-EMPTY summary is
+    validated. ``one_liner`` is required unless the entry records it as
+    omitted.
     """
     if not isinstance(entry, dict):
         return False
-    if _sb.is_non_answer(entry.get("one_liner")):
+    from vco_lib.summary_length import is_omitted
+
+    one_liner = entry.get("one_liner")
+    if _sb.is_non_answer(one_liner) and (
+            one_liner or not is_omitted(entry, "one_liner")):
         return True
     summary = entry.get("summary")
     if isinstance(summary, str) and summary.strip() and _sb.is_non_answer(summary):
@@ -295,12 +349,40 @@ def plan_work(rows: list, formats: dict, *, force: bool) -> list:
         fn = row.get("full_name") or ""
         if not fn or not fp:
             continue  # un-keyable row — never guess
-        key = entry_key(fp, fn)
-        if needs_generation(formats.get(key), str(row.get("content_hash") or ""),
-                            force):
+        entry = formats.get(entry_key(fp, fn))
+        if (needs_generation(entry, str(row.get("content_hash") or ""), force)
+                or text_too_long(entry, row, "one_liner")
+                or text_too_long(entry, row, "summary")):
             work.append(row)
     work.sort(key=priority_key)
     return work
+
+
+def settle_without_model(rows: list, collection: str, formats: dict, *,
+                         force: bool) -> int:
+    """What needs no model call: record the entities too short for any text,
+    and empty a stored summary that is as long as its small entity's code (its
+    one_liner stays). Returns the number of entries changed."""
+    changed = 0
+    for row in rows:
+        fp, fn = row.get("file_path") or "", row.get("full_name") or ""
+        body = str(row.get("_body") or "")
+        if not fp or not fn or is_multi_chunk(row):
+            continue
+        key = entry_key(fp, fn)
+        entry = formats.get(key)
+        stale = needs_generation(entry, str(row.get("content_hash") or ""), force)
+        if is_trivial(body):
+            if stale or text_too_long(entry, row, "one_liner"):
+                formats[key] = build_entry(row, collection, one_liner="",
+                                           summary="", backend="")
+                changed += 1
+                continue
+        if (entry is not None and not stale and not wants_summary(body)
+                and text_too_long(entry, row, "summary")):
+            entry["summary"] = ""
+            changed += 1
+    return changed
 
 
 def gc_dead_keys(formats: dict, live_keys: set,
@@ -362,63 +444,76 @@ def load_formats(path: Path) -> dict:
 # ──────────────────────────────────────────────────────────────────────
 # Prompts (mirror generate-kg-summary.py's shapes, code-flavoured)
 # ──────────────────────────────────────────────────────────────────────
+# The whole entity is sent; ``summary_backends.SourcePrompt`` fits it to the tier
+# that answers. Limits are characters, scaled to the code.
+def one_liner_limit(body: str) -> int:
+    from vco_lib.summary_length import length_limit
+
+    return length_limit(body, at_most=300, share=2)
+
+
+def summary_limit(body: str) -> int:
+    from vco_lib.summary_length import length_limit
+
+    return length_limit(body, at_most=900, share=2)
+
+
+def _context(full_name: str, signature: str, doc: str) -> str:
+    return (f"Name: {full_name}\nSignature: {signature}\nDoc: {doc[:800]}\n\n"
+            "Code:\n")
+
+
 def generate_one_liner(kind: str, full_name: str, signature: str, doc: str,
                        body: str) -> str:
-    prompt = f"""Write a 1-sentence summary of what this {kind} does. Be maximally specific — name the concrete behaviour, not the category.
-
-Name: {full_name}
-Signature: {signature}
-Doc: {doc[:500]}
-
-Code:
-{body[:2500]}"""
-    return call_llm(prompt)
+    shape = (f"Write a 1-sentence summary of what this {kind} does. Be maximally "
+             "specific — name the concrete behaviour, not the category.")
+    return _sb.ask_shorter(call_llm, shape, _context(full_name, signature, doc),
+                           body, one_liner_limit(body), label=_LABEL)
 
 
 def generate_summary(kind: str, full_name: str, signature: str, doc: str,
                      body: str) -> str:
-    prompt = f"""Summarize this {kind} in 2-4 sentences: its role, its key behaviour (inputs/outputs, side effects, error handling), and when it is used. Be technical and specific.
-
-Name: {full_name}
-Signature: {signature}
-Doc: {doc[:800]}
-
-Code:
-{body[:4000]}"""
-    return call_llm(prompt)
+    shape = (f"Summarize this {kind} in 1-4 sentences: its role, its key behaviour "
+             "(inputs/outputs, side effects, error handling), and when it is used. "
+             "Be technical and specific.")
+    return _sb.ask_shorter(call_llm, shape, _context(full_name, signature, doc),
+                           body, summary_limit(body), label=_LABEL)
 
 
 def generate_chunk_summary(full_name: str, chunk_num: int, total: int,
                            chunk_body: str) -> str:
-    prompt = f"""Write a 1-sentence summary of this section (chunk {chunk_num}/{total}) of the code entity "{full_name}". Be specific about what THIS chunk covers.
-
-Code:
-{chunk_body[:2000]}"""
-    return call_llm(prompt)
+    shape = (f"Write a 1-sentence summary of this section (chunk {chunk_num}/{total}) "
+             f'of the code entity "{full_name}". Be specific about what THIS chunk covers.')
+    return _sb.ask_shorter(call_llm, shape, "Code:\n", chunk_body,
+                           one_liner_limit(chunk_body), label=_LABEL)
 
 
 # v0.2.100 WP-13 — the same three asks, for several entities in one call.
 BATCH_INSTRUCTIONS = """You are given several code entities. For EACH one write a JSON object with:
 - "one_liner": a 1-sentence summary of what it does. Be maximally specific — name the concrete behaviour, not the category.
 - "summary" (only when the entity's Wanted line lists it): 2-4 sentences — its role, its key behaviour (inputs/outputs, side effects, error handling), and when it is used. Be technical and specific.
-- "chunks" (only when the Wanted line lists chunk numbers): an object mapping each listed chunk number (as a string) to a 1-sentence summary of what THAT section covers."""
+- "chunks" (only when the Wanted line lists chunk numbers): an object mapping each listed chunk number (as a string) to a 1-sentence summary of what THAT section covers.
+Each text must stay within the character limit its Wanted line gives: it must be much shorter than the code itself."""
 
 
 def batch_wants(row: dict, chunks: "list | None") -> "tuple[bool, list[str]]":
     """(summary wanted?, chunk numbers wanted) — the per-entity rules
     (triviality skip, chunk summaries for multi-chunk entities) unchanged."""
-    want_summary = not is_trivial(row.get("_body") or "")
-    chunk_nums = [str(cn) for cn, _ in (chunks or [])]
+    want_summary = wants_summary(row_source(row, chunks))
+    chunk_nums = [str(cn) for cn, text in (chunks or []) if not is_trivial(text)]
     return want_summary, chunk_nums
 
 
 def batch_block(kind: str, row: dict, chunks: "list | None") -> str:
-    """One entity's block inside a batch prompt (same truncation limits as
-    the single-entity prompts)."""
+    """One entity's block inside a batch prompt: its whole code (a multi-chunk
+    entity as its sections), cut only where it alone would not fit a call."""
     want_summary, chunk_nums = batch_wants(row, chunks)
-    wanted = ["one_liner"] + (["summary"] if want_summary else [])
+    source = row_source(row, chunks)
+    wanted = [f"one_liner (at most {one_liner_limit(source)} characters)"]
+    if want_summary:
+        wanted.append(f"summary (at most {summary_limit(source)} characters)")
     if chunk_nums:
-        wanted.append("chunks " + ", ".join(chunk_nums))
+        wanted.append(f"chunks {', '.join(chunk_nums)} (at most 300 characters each)")
     lines = [
         f"Kind: {kind}",
         f"Name: {row.get('full_name') or ''}",
@@ -427,11 +522,12 @@ def batch_block(kind: str, row: dict, chunks: "list | None") -> str:
         f"Wanted: {'; '.join(wanted)}",
         "",
         "Code:",
-        str(row.get("_body") or "")[:4000],
     ]
-    total = len(chunk_nums)
+    if not chunks:
+        lines.append(_sb.fit_text(source, BATCH_ENTITY_BUDGET))
     for cn, chunk_body in chunks or []:
-        lines += ["", f"Chunk {cn}/{total}:", str(chunk_body or "")[:2000]]
+        lines += ["", f"Chunk {cn}/{len(chunks or [])}:", _sb.fit_text(
+            str(chunk_body or ""), BATCH_ENTITY_BUDGET // len(chunks or [1]))]
     return "\n".join(lines)
 
 
@@ -446,18 +542,24 @@ def _valid_text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and not _sb.is_non_answer(value)
 
 
-def batch_answer(answer: object, want_summary: bool,
-                 chunk_nums: "list[str]") -> "tuple[str, str, dict | None] | None":
+def batch_answer(answer: object, want_summary: bool, chunk_nums: "list[str]",
+                 source: str = "", chunks: "list | None" = None,
+                 ) -> "tuple[str, str, dict | None] | None":
     """``(one_liner, summary, chunk_summaries)`` from one entity's batch
-    answer, or ``None`` when ANY wanted part is missing or a non-answer —
-    the entity then falls back to its own calls (nothing half-written)."""
+    answer, or ``None`` when ANY wanted part is missing, a non-answer, or as
+    long as its code (*source*; *chunks* for the sections) — the entity then
+    falls back to its own calls (nothing half-written)."""
+    def _fits(text: object, code: str) -> bool:
+        return _valid_text(text) and (
+            not code or len(str(text).strip()) < len(code.strip()))
+
     if not isinstance(answer, dict):
         return None
     one_liner = answer.get("one_liner")
-    if not _valid_text(one_liner):
+    if not _fits(one_liner, source):
         return None
     summary = answer.get("summary") if want_summary else ""
-    if want_summary and not _valid_text(summary):
+    if want_summary and not _fits(summary, source):
         return None
     chunk_summaries = None
     if chunk_nums:
@@ -465,9 +567,10 @@ def batch_answer(answer: object, want_summary: bool,
         if not isinstance(got, dict):
             return None
         chunk_summaries = {}
+        sections = {str(cn): str(text or "") for cn, text in chunks or []}
         for cn in chunk_nums:
             text = got.get(cn)
-            if not _valid_text(text):
+            if not _fits(text, sections.get(cn, "")):
                 return None
             chunk_summaries[cn] = str(text).strip()
     return str(one_liner).strip(), str(summary or "").strip(), chunk_summaries
@@ -475,7 +578,8 @@ def batch_answer(answer: object, want_summary: bool,
 
 def build_entry(row: dict, collection: str, *, one_liner: str, summary: str,
                 backend: str, chunk_summaries: "dict | None" = None) -> dict:
-    """Assemble one FROZEN-v1 sidecar entry (plan §3 D1)."""
+    """Assemble one FROZEN-v1 sidecar entry (plan §3 D1). An empty *one_liner*
+    is recorded as omitted, with the reason."""
     entry = {
         "full_name": row.get("full_name") or "",
         "file_path": row.get("file_path") or "",
@@ -487,6 +591,14 @@ def build_entry(row: dict, collection: str, *, one_liner: str, summary: str,
         "backend": backend,
         "model": _sb.tier_model(backend),
     }
+    if not one_liner:
+        from vco_lib.summary_length import (
+            OMIT_NOT_SHORTER, OMIT_SOURCE_SHORT, OMITTED_FIELD,
+        )
+
+        short = not is_multi_chunk(row) and is_trivial(str(row.get("_body") or ""))
+        entry[OMITTED_FIELD] = {
+            "one_liner": OMIT_SOURCE_SHORT if short else OMIT_NOT_SHORTER}
     total_chunks = row.get("total_chunks") or 1
     try:
         total_chunks = int(total_chunks)
@@ -559,11 +671,15 @@ def _connect_weaviate():
             disable_weaviate_client_pypi_check()
         except Exception:
             pass
+        from vco_lib.loopback_address import connect_host
+        from vco_lib.weaviate_helpers import direct_grpc_config
+
         url = urlparse(weaviate_url_default())
         return weaviate.connect_to_local(
-            host=url.hostname or "localhost",
+            host=connect_host(url.hostname or "localhost", url.port or 8081),
             port=url.port or 8081,
             grpc_port=int(os.getenv("GRPC_PORT", "50052")),
+            additional_config=direct_grpc_config(url.hostname or "localhost"),
         )
     except Exception as exc:  # noqa: BLE001 — soft-fail, exit 0 at call site
         log(f"  code-summary: Weaviate unreachable: {exc}")
@@ -653,6 +769,10 @@ def _fetch_chunk_bodies(client, prefix: str, base: str, full_name: str) -> list:
         chunks = []
         for obj in resp.objects:
             props = obj.properties or {}
+            # `full_name` is word-tokenized: the read also returns `a.f#2`,
+            # `a.f_all` … for `a.f`; only this entity's own chunks count.
+            if str(props.get("full_name") or full_name) != full_name:
+                continue
             cn = props.get("chunk_num")
             chunks.append((int(cn) if cn is not None else 0,
                            str(props.get(body_field) or "")))
@@ -670,23 +790,33 @@ def _summarise_one(client, prefix: str, base: str, kind: str, row: dict,
                    chunks: "list | None" = None) -> "tuple[str, str, dict | None]":
     """One entity, one call per ask (the pre-batching path and the fallback
     for any entity a batch reply did not answer). Raises on a backend
-    failure — the caller isolates it."""
+    failure — the caller isolates it. A text the model would not write
+    shorter than the code comes back empty."""
     full_name = str(row.get("full_name") or "")
-    body = row.get("_body") or ""
+    total_chunks = int(row.get("total_chunks") or 1)
+    if total_chunks > 1 and chunks is None:
+        chunks = _fetch_chunk_bodies(client, prefix, base, full_name)
+    body = row_source(row, chunks)
     signature = str(row.get("signature") or "")
     doc = str(row.get("doc") or "")
-    one_liner = generate_one_liner(kind, full_name, signature, doc, body)
-    summary = "" if is_trivial(body) else generate_summary(
-        kind, full_name, signature, doc, body)
+
+    def _ask(generate, *args) -> str:
+        try:
+            return generate(*args)
+        except _sb.AnswerNotShorter:
+            return ""  # logged there
+
+    one_liner = _ask(generate_one_liner, kind, full_name, signature, doc, body)
+    summary = "" if not wants_summary(body) else _ask(
+        generate_summary, kind, full_name, signature, doc, body)
     chunk_summaries = None
-    total_chunks = int(row.get("total_chunks") or 1)
     if total_chunks > 1:
-        if chunks is None:
-            chunks = _fetch_chunk_bodies(client, prefix, base, full_name)
         chunk_summaries = {}
-        for cn, chunk_body in chunks:
-            chunk_summaries[str(cn)] = generate_chunk_summary(
-                full_name, cn, total_chunks, chunk_body)
+        for cn, chunk_body in chunks or []:
+            text = "" if is_trivial(chunk_body) else _ask(
+                generate_chunk_summary, full_name, cn, total_chunks, chunk_body)
+            if text:
+                chunk_summaries[str(cn)] = text
     return one_liner, summary, chunk_summaries
 
 
@@ -767,7 +897,7 @@ def run(project: str, *, project_root: Path, max_per_run: int,
                             str(row.get("full_name") or ""))
             formats[key] = build_entry(
                 row, base, one_liner=one_liner, summary=summary,
-                backend=_sb._BACKEND_CACHE.get("choice", "?"),
+                backend=_sb.served_backend(),
                 chunk_summaries=chunk_summaries,
             )
             state.generated += 1
@@ -819,7 +949,8 @@ def run(project: str, *, project_root: Path, max_per_run: int,
                 if state.exhausted:
                     return
                 want_summary, chunk_nums = batch_wants(row, chunks)
-                result = batch_answer(answers.get(item_id), want_summary, chunk_nums)
+                result = batch_answer(answers.get(item_id), want_summary, chunk_nums,
+                                      row_source(row, chunks), chunks)
                 if result is None:
                     # graceful single-entity fallback
                     _one(base, _KIND[base], row, chunks)
@@ -830,9 +961,11 @@ def run(project: str, *, project_root: Path, max_per_run: int,
         # classes, each by priority), capped as a whole: --max-per-run
         # bounds the entities visited, and a batch may mix kinds.
         worklist: list = []
+        settled = 0
         for base in BASE_COLLECTIONS:
             if base not in all_rows:
                 continue
+            settled += settle_without_model(all_rows[base], base, formats, force=force)
             work = plan_work(all_rows[base], formats, force=force)
             worklist += [(base, row) for row in
                          work[:max(0, max_per_run - len(worklist))]]
@@ -866,13 +999,14 @@ def run(project: str, *, project_root: Path, max_per_run: int,
         # the collections whose scan SUCCEEDED (a failed scan has no live set).
         scanned = tuple(b for b in BASE_COLLECTIONS if b in all_rows)
         removed = gc_dead_keys(formats, live_keys, scanned)
-        if state.generated or removed or force:
+        if state.generated or removed or settled or force:
             atomic_write_json(formats_path, formats)
         failed_note = (
             f"; SCAN FAILED for {', '.join(prefix + '_' + b for b in scan_failed)} "
             "(entries kept, see above)" if scan_failed else ""
         )
-        log(f"  code-summary: {state.generated} generated, {removed} pruned, "
+        log(f"  code-summary: {state.generated} generated, {settled} settled "
+            f"without a model, {removed} pruned, "
             f"{state.failures} failed"
             f"{' (backends exhausted)' if state.exhausted else ''}"
             f", {state.batch_calls} batch call(s) of up to {batch_size}"

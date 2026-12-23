@@ -39,7 +39,9 @@ It needs no walk and no embedding:
    missing only from the working tree (deleted or moved, not committed) keeps
    its rows — nothing would restore them when the file comes back without a
    HEAD move (WAVE2-CHECK L-1). Its rows go when the commit that deletes it
-   is caught up.
+   is caught up. A path the walk leaves out by RULE (the default folders and
+   names, the root's ``.vcoignore``) is no such case: its rows go, committed or
+   not (v0.2.113).
 
 The guards that make a delete possible at all (each one tested both ways):
 
@@ -95,6 +97,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from vco_lib.codegraph_row_classify import (
+    path_is_ignored,
     path_reachable_on_disk,
     root_holds_entries,
     source_is_owned,
@@ -126,6 +129,8 @@ class ReconcileResult:
     absent_paths: int = 0
     deleted: int = 0
     failures: int = 0
+    #: Absent paths that are left out by an ignore rule (v0.2.113).
+    ignored_paths: int = 0
     #: Absent paths kept because HEAD's tree still has them (L-1).
     kept_committed: int = 0
     #: Absent paths kept because their nearest existing directory is empty
@@ -138,6 +143,7 @@ class ReconcileResult:
         return (
             f"path-reconcile: outcome={self.outcome} rows={self.rows_listed} "
             f"paths={self.distinct_paths} absent={self.absent_paths} "
+            f"ignored={self.ignored_paths} "
             f"kept_committed={self.kept_committed} "
             f"kept_unlistable={self.kept_unlistable} "
             f"deleted={self.deleted} failures={self.failures}{extra}"
@@ -333,6 +339,7 @@ def reconcile_core(
     deleter: Callable[[Any, "list[tuple[str, str]]"], "tuple[int, int]"] = _delete_rows_by_id,
     empty_listing: bool = False,
     leave_alone: Optional[Callable[[str], bool]] = None,
+    ignored: Optional[Callable[[str], bool]] = None,
     source_prop: Optional[str] = "project_source",
     row_guard: Optional[Callable[[dict], bool]] = None,
     guard_props: Sequence[str] = (),
@@ -360,6 +367,8 @@ def reconcile_core(
     absent path under an empty/unlistable subdirectory is kept (M3,
     :func:`under_unlistable_dir`). ``leave_alone(rel)`` rows are never judged
     (H4: ``.claude/**`` of a walk whose ``.claude`` choice was a guess).
+    ``ignored(rel)``: an absent path left out by rule, which neither of the two
+    keeps (the ``all_paths_missing`` guard still holds).
 
     v0.2.111 (context-index lane) — the same core serves the knowledge-graph
     side's path-keyed collections, which carry no ``project_source``:
@@ -425,6 +434,9 @@ def reconcile_core(
         result.outcome = "all_paths_missing"
         return result
     absent -= guarded
+    by_rule = {rel for rel in absent if ignored(rel)} if ignored is not None else set()
+    result.ignored_paths = len(by_rule)
+    absent -= by_rule
     if tracked is not None:
         kept = {rel for rel in absent if rel in tracked}
         result.kept_committed = len(kept)
@@ -432,7 +444,7 @@ def reconcile_core(
     memo: "dict[str, bool]" = {}
     hidden = {rel for rel in absent if under_unlistable_dir(root, rel, memo)}
     result.kept_unlistable = len(hidden)
-    absent -= hidden
+    absent = (absent - hidden) | by_rule
     for coll, rows in plan:
         doomed = [(uid, rel) for uid, rel in rows if rel in absent]
         if not doomed:
@@ -443,6 +455,11 @@ def reconcile_core(
             deleted, failures = 0, len(doomed)
         result.deleted += deleted
         result.failures += failures
+        if by_rule and deleted:
+            from vco_lib.codegraph_left_out import note
+
+            note(str(getattr(coll, "name", "")),
+                 [(root.as_posix(), rel) for _uid, rel in doomed if rel in by_rule])
     if result.unreadable or result.failures:
         result.outcome = "partial"
     return result
@@ -503,6 +520,7 @@ def reconcile_root_collections(
         collections, root, present=lambda idx: idx & current,
         sources=primary_sources(root), strict=strict, committed=committed,
         deleter=deleter, empty_listing=not current, leave_alone=leave_alone,
+        ignored=lambda rel: path_is_ignored(rel, root=root),
     )
 
 

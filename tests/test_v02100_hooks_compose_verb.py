@@ -154,6 +154,9 @@ class EnsureContainersGuardedZombieTests(_TmpCase, _Shells):
         rows = [DOGFOOD_ROWS[0], DOGFOOD_ROWS[1],
                 _row("code_embed", data_mount={"kind": "bind", "source": "/srv/hf-cache",
                                                "destination": "/cache"})]
+        if IS_WINDOWS:
+            return self.left_alone(rows, {"vco_weaviate": "running", "vco_local_models": "running",
+                                          "vco_code_embed": "zombie"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(rows, {"vco_weaviate": "running", "vco_local_models": "running",
@@ -171,6 +174,11 @@ class VerifyContainerPortsRootSentinelTests(_TmpCase, _Shells):
     the refusal named) + leave-alone (the clone → the guarded verb recreates)."""
 
     def test_a_project_copy_never_removes_the_zombie(self):
+        if IS_WINDOWS:
+            def run(m, shell):
+                (m.tmp / "vct-module.json").unlink()
+                return _run_verify(m, shell)
+            return self.left_alone(SENTINEL_MANAGED, {"vco_weaviate": "zombie"}, run)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
@@ -182,6 +190,8 @@ class VerifyContainerPortsRootSentinelTests(_TmpCase, _Shells):
                 self.assertIn("VCT_ORCHESTRATOR_ROOT", proc.stdout, proc.stderr)
 
     def test_the_clone_recreates_through_the_guarded_verb(self):
+        if IS_WINDOWS:
+            return self.left_alone(SENTINEL_MANAGED, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})

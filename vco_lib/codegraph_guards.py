@@ -640,6 +640,7 @@ def is_row_revision_stale(stored_rev: Any, current_revision: int) -> bool:
 # editor sees them together.
 
 _DUP_IDENTITY_SUFFIX = "#"
+_OCCURRENCE_RE = re.compile(r"#\d+$")
 
 
 def assign_duplicate_identity_suffixes(
@@ -698,6 +699,100 @@ def assign_duplicate_identity_suffixes(
             candidate = f"{key}{_DUP_IDENTITY_SUFFIX}{n}"
         taken.add((kind, candidate))
         out.append(candidate)
+    return out
+
+
+def strip_occurrence(full_name: str) -> str:
+    """``full_name`` without the ``#<n>`` a same-named twin carries."""
+    return _OCCURRENCE_RE.sub("", full_name or "")
+
+
+def occurrence_number(full_name: str) -> int:
+    """The ``n`` of a twin's ``#<n>``; 1 for the first, which carries none."""
+    found = _OCCURRENCE_RE.search(full_name or "")
+    return int(found.group()[1:]) if found else 1
+
+
+def symbol_leaf(full_name: str) -> str:
+    """The bare symbol of a stored ``full_name`` — what source code writes to
+    call or extend it: the last dotted segment, without the ``#<n>`` of a
+    same-named twin (``svc.Svc.valueOf#2`` -> ``valueOf``). The ONE leaf rule
+    of the call / extends resolvers and the search ranking."""
+    return strip_occurrence(full_name).rsplit(".", 1)[-1]
+
+
+def _qualified_twin_name(key: str, entity: Any, scopes: Sequence[Any]) -> str:
+    """``key`` with the names of everything that encloses ``entity``.
+
+    The enclosing symbols are read off the line ranges of the file's own
+    class / function entities (``scopes``), so every language gets it without
+    a per-extractor rule; ``entity.owner`` adds an owner that does not enclose
+    the symbol (a Rust ``impl`` block, a Go receiver). The part of the chain
+    ``key`` already spells is not repeated: ``m.Config.run`` inside ``A`` ->
+    ``m.A.Config.run``. Unknown lines / nothing enclosing -> ``key``.
+    """
+    name, start, end = entity.name, entity.start_line, entity.end_line
+    if not name or start is None or end is None:
+        return key
+    around = [
+        s for s in scopes
+        if s is not entity and s.name
+        and s.start_line <= start and end <= s.end_line
+        and (s.start_line, s.end_line) != (start, end)
+    ]
+    around.sort(key=lambda s: (s.start_line, -s.end_line))
+    chain = [s.name for s in around]
+    owner = getattr(entity, "owner", None)
+    if owner and (not chain or chain[-1] != owner):
+        chain.append(owner)
+    chain.append(name)
+    for k in range(len(chain), 0, -1):
+        tail = ".".join(chain[-k:])
+        if key == tail or key.endswith("." + tail):
+            return key[: len(key) - len(tail)] + ".".join(chain)
+    return key
+
+
+def file_entity_identities(entities: Sequence[Any]) -> List[Optional[str]]:
+    """The identity of every entity of ONE file: ``None`` = its own
+    ``identity_key()`` (today's id, unchanged), a string = the unique name a
+    same-named twin gets.
+
+    v0.2.113. A twin's name becomes both its uuid key and its stored
+    ``full_name`` (:meth:`CodeGraphAnalyzer.write_file_extraction`): the uuid
+    alone was already unique, but every reader — search collapse, chunk
+    window, code summaries, call resolution — identifies a symbol by
+    ``(file_path, full_name)``, so twins sharing it still showed as one.
+
+    * An entity without a twin keeps its key, whatever happens to the others:
+      those keys are claimed first.
+    * Twins in different places get their real qualified name, which does not
+      depend on the order they appear in (``A.Config`` / ``B.Config``).
+    * Twins in the same place (overloads, ``#[cfg]`` variants) are numbered in
+      source order by :func:`assign_duplicate_identity_suffixes` — never by
+      line, so edits elsewhere in the file do not move them.
+    """
+    keyed = [(e.kind, e.identity_key()) for e in entities]
+    counts: Dict[Tuple[Any, str], int] = {}
+    for pair in keyed:
+        counts[pair] = counts.get(pair, 0) + 1
+    if len(counts) == len(keyed):
+        return [None] * len(keyed)
+    symbols = [
+        e for e in entities if e.full_name
+        and e.start_line is not None and e.end_line is not None
+    ]
+    wanted = [
+        (kind, _qualified_twin_name(key, e, symbols)
+         if counts[(kind, key)] > 1 and e.full_name else key)
+        for e, (kind, key) in zip(entities, keyed)
+    ]
+    order = sorted(range(len(keyed)), key=lambda i: counts[keyed[i]] > 1)
+    suffixed = assign_duplicate_identity_suffixes([wanted[i] for i in order])
+    out: List[Optional[str]] = [None] * len(keyed)
+    for i, override in zip(order, suffixed):
+        final = override or wanted[i][1]
+        out[i] = None if final == keyed[i][1] else final
     return out
 
 

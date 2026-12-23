@@ -5,7 +5,7 @@
   // paid module (MAO, future agent packs) gets its own
   // row with key input + Validate button + status badge. The legacy
   // single-key orchestrator-root slot is rendered at the top as
-  // "Orchestrator tier (root)" for users who want to manage it from
+  // "Orchestrator license" for users who want to manage it from
   // this modal too (it's also still managed via the legacy
   // ActivationModal — both surfaces write to the same underlying
   // keychain entry through the `__orchestrator__` reserved slot).
@@ -147,10 +147,8 @@
   {#snippet header()}
     <h2 id="license-manager-title">License keys</h2>
     <p class="subtitle">
-      Per-paid-module license keys. Each paid module — MAO, Specialist
-      Agent Packs, etc. — owns its own key, validation cycle,
-      and tier in the cache. Activating a key for one module does not
-      touch the others.
+      Each optional paid module has its own license key and its own check.
+      Activating a key for one module does not touch the others.
     </p>
   {/snippet}
 
@@ -159,8 +157,7 @@
       <p class="loading">Loading license keys…</p>
     {:else if visibleKeys.length === 0}
       <p class="empty">
-        No paid-module license keys yet. Activate one through the
-        Orchestrator tier dialog, or paste a key below once you have one.
+        No license keys yet. Enter one with “Activate license” in the top bar.
       </p>
     {/if}
 
@@ -212,9 +209,9 @@
           {#if lastResult}
             <p class="row-result" data-severity={lastResult.valid ? 'ok' : 'err'}>
               {#if lastResult.valid}
-                Validated: tier = <strong>{lastResult.tier}</strong>
+                Validated: the license is active.
               {:else if lastResult.stale}
-                Cached state in use ({lastResult.tier}) — {lastResult.error}
+                Not checked now, the last result still counts: {lastResult.error}
               {:else}
                 Validation failed — {lastResult.error}
               {/if}

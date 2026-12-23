@@ -76,10 +76,13 @@ class _FakeQuery:
                       **kwargs):
         f = filters if isinstance(filters, _FakeFilter) else None
         if f is not None and f.prop == "call_names":
-            pool = self._coll.caller_pools.get(f.terms, [])
-            return SimpleNamespace(objects=list(pool))
-        # identity passes (full_name / name) — the tolerant read ignores the
-        # filter, exactly like the real tokenized Equal does.
+            pool = []
+            for terms, rows in self._coll.caller_pools.items():
+                if set(terms) & set(f.terms or ()):
+                    for row in rows:
+                        row.properties.setdefault("call_names", [terms[-1]])
+                    pool.extend(rows)
+            return SimpleNamespace(objects=pool)
         return SimpleNamespace(objects=list(self._coll.target_rows))
 
 
@@ -98,21 +101,17 @@ class _FakeClient:
         pass
 
 
-def _drive(qcg, monkeypatch, capsys, target, target_rows, caller_pools):
+def _drive(qcg, monkeypatch, targets, target_rows, caller_pools):
     monkeypatch.setattr(qcg, "Filter", _FakeFilter)
     q = qcg.CodeGraphQuery(project=None)
     q.client = _FakeClient(_FakeColl(target_rows, caller_pools))
-    q.query_structure("callers", target, hook_format=True,
-                      indexed_revision=False, source_file=None,
-                      exclude_file=None)
-    out = capsys.readouterr().out
+    out = "".join(q.hook_callers(targets).values())
     return [ln for ln in out.splitlines() if ln.startswith("CODE:")]
 
 
-def test_each_matched_entity_carries_its_own_callers(qcg, monkeypatch, capsys):
-    """RED pre-fix: every row below carried the SAME callers list (the one
-    built from the requested target's terms)."""
-    target = "prompt"
+def test_each_matched_entity_carries_its_own_callers(qcg, monkeypatch):
+    """RED pre-fix: every row below carried the SAME callers list. One call
+    looks up all three; each row lists the callers of its own function."""
     target_rows = [
         _Row("u-a", full_name="mod.matches_prompt", name="matches_prompt",
              file_path="a.py", start_line=1, language="python"),
@@ -128,14 +127,12 @@ def test_each_matched_entity_carries_its_own_callers(qcg, monkeypatch, capsys):
                 for n in names]
 
     caller_pools = {
-        # the REQUESTED target's terms — pre-fix this list reached every row
-        ("prompt",): _callers("zz_shared_caller"),
-        # each tolerant-matched entity's own terms
         ("mod.matches_prompt", "matches_prompt"): _callers("m1", "m2"),
         ("mod.prompt_consent", "prompt_consent"): _callers("c1"),
         ("install.prompt", "prompt"): _callers("p1", "p2", "p3"),
     }
-    rows = _drive(qcg, monkeypatch, capsys, target, target_rows, caller_pools)
+    rows = _drive(qcg, monkeypatch, ["matches_prompt", "prompt_consent", "prompt"],
+                  target_rows, caller_pools)
     assert len(rows) == 3, rows
     by_name = {r.split(" | ")[0][len("CODE: "):]: r for r in rows}
     assert set(by_name) == {
@@ -144,18 +141,14 @@ def test_each_matched_entity_carries_its_own_callers(qcg, monkeypatch, capsys):
     assert "callermod.m2" in by_name["mod.matches_prompt"]
     assert "callermod.c1" in by_name["mod.prompt_consent"]
     assert "callermod.p1" in by_name["install.prompt"]
-    # THE defect: the requested target's shared list on every row
     for r in rows:
-        assert "zz_shared_caller" not in r, (
-            f"one symbol's callers stamped on a row it does not belong to: {r}"
-        )
         assert "callermod.m1" not in r or "mod.matches_prompt" in r
     # and no cross-contamination between the entities
     assert "callermod.c1" not in by_name["mod.matches_prompt"]
     assert "callermod.m1" not in by_name["install.prompt"]
 
 
-def test_exact_single_match_is_unchanged(qcg, monkeypatch, capsys):
+def test_exact_single_match_is_unchanged(qcg, monkeypatch):
     """The common case — one exact match — keeps the caller pairing it
     always had (the requested target's own fetch, reused, no extra read)."""
     target = "vco_lib.install._start_services"
@@ -170,13 +163,13 @@ def test_exact_single_match_is_unchanged(qcg, monkeypatch, capsys):
                  file_path="install.py", start_line=7, language="python"),
         ],
     }
-    rows = _drive(qcg, monkeypatch, capsys, target, target_rows, caller_pools)
+    rows = _drive(qcg, monkeypatch, [target], target_rows, caller_pools)
     assert len(rows) == 1, rows
     assert "vco_lib.install._start_services" in rows[0]
     assert "install.main@install.py:7" in rows[0]
 
 
-def test_chunked_rows_collapse_to_one_entity(qcg, monkeypatch, capsys):
+def test_chunked_rows_collapse_to_one_entity(qcg, monkeypatch):
     """A chunked function is N rows sharing a full_name; the block is "one
     CODE: row per matched ENTITY" — the canonical (chunk-0) row's def line,
     not one row per chunk."""
@@ -195,7 +188,7 @@ def test_chunked_rows_collapse_to_one_entity(qcg, monkeypatch, capsys):
                  file_path="other.py", start_line=3, language="python"),
         ],
     }
-    rows = _drive(qcg, monkeypatch, capsys, target, target_rows, caller_pools)
+    rows = _drive(qcg, monkeypatch, [target], target_rows, caller_pools)
     assert len(rows) == 1, rows
     assert "def mod.py:10" in rows[0], "the canonical chunk's def line"
     assert "mod.other@other.py:3" in rows[0]

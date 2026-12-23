@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+
 __all__ = [
     "RECORD_FILENAME",
     "RECORD_SCHEMA",
@@ -273,6 +274,8 @@ def render_drift_entry_text(
     Pure — no I/O, no emission — so all three variants are unit-testable
     without a deferral sink.
     """
+    from vco_lib import remedy_shell  # lazy: the module's own imports stay stdlib
+
     old_classes = ", ".join(f"{old_prefix}{s}" for s in code_suffixes)
     changed = (
         f"The code-graph collection prefix for project {project_name!r} "
@@ -285,7 +288,7 @@ def render_drift_entry_text(
     )
     detect_cmd = (
         "python -m vco_lib.project_init detect-orphan-code-collections "
-        f"--weaviate-url {weaviate_url!r} --project-folder {str(folder)!r}\n"
+        f"--weaviate-url {remedy_shell.quoted(weaviate_url)} --project-folder {remedy_shell.quoted(folder)}\n"
     )
     if old_classes_live is True:
         return (

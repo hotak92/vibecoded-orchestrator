@@ -91,8 +91,6 @@
     /** null = no global row written (the module's system default applies:
      *  on, except the RL reranker, whose default follows the bundled weights). */
     globalEnabled: boolean | null;
-    /** Current rl_events row count (only meaningful for vct-rl-reranker). */
-    rlEventsCount: number | null;
     /** True while a write or read is in flight. */
     pending: boolean;
     /** Last error message; clears on successful read. */
@@ -108,12 +106,13 @@
 
   let states = $state<Record<string, ModuleState>>({});
   let initializing = $state(true);
+  /** All RL events on this machine; null until counted (or when that failed). */
+  let rlEventsCount = $state<number | null>(null);
   let unlistenChange: (() => void) | undefined;
 
   function newState(): ModuleState {
     return {
       globalEnabled: null,
-      rlEventsCount: null,
       pending: false,
       error: null,
       lockReason: undefined,
@@ -149,18 +148,13 @@
     s.error = null;
     states[moduleId] = s;
     try {
-      const [globalEnabled, rlCount, lockReason, rlDefault] = await Promise.all([
+      const [globalEnabled, lockReason, rlDefault] = await Promise.all([
         invoke<boolean | null>('module_is_global_enabled', { moduleId }),
-        // rl_events_count is currently global (not per-module). Surface
-        // the same count for every module; future per-module event
-        // counters can refine this.
-        invoke<number>('rl_events_count').catch(() => null),
         readLock(moduleId),
         readRlDefault(moduleId),
       ]);
       s.globalEnabled = globalEnabled;
       s.rlDefault = rlDefault;
-      s.rlEventsCount = rlCount;
       s.lockReason = lockReason;
     } catch (e) {
       s.error = e instanceof Error ? e.message : String(e);
@@ -171,11 +165,24 @@
     }
   }
 
+  /** One count per panel load, whatever the number of modules, and only when
+   *  one of them shows it: the table can hold millions of rows. It arrives on
+   *  its own, so the switches never wait for it. */
+  async function loadRlEventsCount() {
+    if (!tauriAvailable() || !KNOWN_GLOBAL_MODULES.some((m) => m.autoEnableEventThreshold)) return;
+    try {
+      rlEventsCount = await invoke<number>('rl_events_count');
+    } catch (e) {
+      console.warn('[GlobalModuleTogglesPanel] rl_events_count failed:', e);
+    }
+  }
+
   async function loadAll() {
     initializing = true;
     for (const m of KNOWN_GLOBAL_MODULES) {
       states[m.id] = newState();
     }
+    void loadRlEventsCount();
     await Promise.all(KNOWN_GLOBAL_MODULES.map((m) => loadOne(m.id)));
     initializing = false;
   }
@@ -248,19 +255,19 @@
    * Render the auto-enable progress indicator for modules with a
    * training-data threshold. Returns null if not applicable.
    */
-  function autoEnableProgress(moduleId: string, s: ModuleState): string | null {
+  function autoEnableProgress(moduleId: string): string | null {
     const m = KNOWN_GLOBAL_MODULES.find((x) => x.id === moduleId);
     if (!m?.autoEnableEventThreshold) return null;
-    if (s.rlEventsCount === null) return null;
+    if (rlEventsCount === null) return null;
     const threshold = m.autoEnableEventThreshold;
-    const pct = Math.min(100, Math.round((s.rlEventsCount / threshold) * 100));
-    if (s.rlEventsCount >= threshold) {
+    const pct = Math.min(100, Math.round((rlEventsCount / threshold) * 100));
+    if (rlEventsCount >= threshold) {
       // `rl_events_count` is SELECT COUNT(*) FROM rl_events — ALL event types
       // (retrieval + citation + bash_outcome/edit_outcome + pre_bash), not
       // retrieval alone. Label accordingly (v0.2.70 A2-NIT2).
-      return `${s.rlEventsCount.toLocaleString()} RL events accumulated — threshold met`;
+      return `${rlEventsCount.toLocaleString()} RL events accumulated — threshold met`;
     }
-    return `${s.rlEventsCount.toLocaleString()} / ${threshold.toLocaleString()} RL events (${pct}%)`;
+    return `${rlEventsCount.toLocaleString()} / ${threshold.toLocaleString()} RL events (${pct}%)`;
   }
 
   onMount(() => {
@@ -321,9 +328,9 @@
               <div class="row-status">
                 Current global default: <strong>{describeGlobal(m.id, s)}</strong>
               </div>
-              {#if autoEnableProgress(m.id, s)}
+              {#if autoEnableProgress(m.id)}
                 <div class="row-progress">
-                  {autoEnableProgress(m.id, s)}
+                  {autoEnableProgress(m.id)}
                 </div>
               {/if}
             </div>

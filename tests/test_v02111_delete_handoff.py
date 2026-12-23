@@ -239,7 +239,9 @@ def test_broken_install_still_refuses_and_names_no_command(guard_env, monkeypatc
 # ── the real hooks relay the hand-off (sh; ps1 where pwsh exists) ─────
 
 HAVE_PWSH = shutil.which("pwsh") is not None
-_IMPLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(
+_IMPLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(
     not HAVE_PWSH, reason="pwsh not installed"))]
 
 

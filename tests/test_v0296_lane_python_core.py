@@ -26,6 +26,7 @@ One file per concern, in the order the lane's brief lists them:
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -186,7 +187,7 @@ class PreserveBookkeepingHasOneHome(_BundleFixture):
         with mock.patch("vco_lib.bundle_preserve.record_preserve", _spy):
             self._update_with_failing_backup(OSError("disk full"))
         self.assertIn(
-            str(Path(".claude") / "hooks" / f"foo.{self.ext}"), sentinel,
+            (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix(), sentinel,
             "the adopt-backup-failure fallback must call the shared "
             "`record_preserve`, not an inline twin",
         )
@@ -263,7 +264,8 @@ class SqliteReadOnlyUriIsQuoted(unittest.TestCase):
     :meth:`test_plain_interpolation_opens_the_wrong_file_read_write`.
     """
 
-    HOSTILE = "weird?dir#frag%20name"
+    #: A Windows name cannot hold ``?``; SQLite cuts the path at ``#`` alike.
+    HOSTILE = "weird#frag%20name" if sys.platform == "win32" else "weird?dir#frag%20name"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="vct-v0296-uri-")
@@ -289,7 +291,7 @@ class SqliteReadOnlyUriIsQuoted(unittest.TestCase):
         one, delivered over a write-capable handle on a file VCO never meant
         to touch.
         """
-        truncated = Path(str(self.db).split("?", 1)[0])
+        truncated = Path(re.split(r"[?#]", str(self.db))[0])
         self.assertFalse(truncated.exists())
         conn = sqlite3.connect(
             f"file:{self.db}?mode=ro", uri=True, timeout=2.0,
@@ -330,14 +332,12 @@ class SqliteReadOnlyUriIsQuoted(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_extra_params_are_appended_after_mode_ro(self):
+    def test_the_uri_never_skips_the_wal(self):
+        """v0.2.113 A-046: launcher.db is a WAL database; ``immutable=1``
+        makes SQLite ignore the WAL and serve an old snapshot."""
         from vco_lib.launcher_db_reader import sqlite_ro_uri
 
-        uri = sqlite_ro_uri(self.db, immutable=True)
-        self.assertIn("mode=ro", uri)
-        self.assertIn("immutable=1", uri)
-        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
-        conn.close()
+        self.assertTrue(sqlite_ro_uri(self.db).endswith("?mode=ro"))
 
     def test_every_launcher_db_open_uses_the_helper(self):
         """The un-migrated-call-site check. A hand-built `file:{...}?mode=ro`

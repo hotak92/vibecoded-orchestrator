@@ -53,7 +53,7 @@ def _run_bat_help(flag: str) -> subprocess.CompletedProcess:
     # /d: skip AutoRun registry commands (deterministic parser environment).
     # `call` mirrors how the CI step and other batch scripts invoke it.
     return subprocess.run(
-        ["cmd.exe", "/d", "/c", "call", str(BAT), flag],
+        ["cmd.exe", "/d", "/c", str(BAT), flag],
         capture_output=True,
         text=True,
         timeout=60,  # help must be instant; a timeout = install path regression
@@ -152,7 +152,7 @@ def test_uninstall_bat_help_flag(flag):
     """`uninstall.bat <help-flag>` must print usage and exit 0 with no side
     effects and no cmd.exe parser errors (live windows-latest contract)."""
     proc = subprocess.run(
-        ["cmd.exe", "/d", "/c", "call", str(UNINSTALL_BAT), flag],
+        ["cmd.exe", "/d", "/c", str(UNINSTALL_BAT), flag],
         capture_output=True,
         text=True,
         timeout=60,

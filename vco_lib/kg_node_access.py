@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""Per-node ``cross_project_access`` — THE read-side verdict (one home).
+"""Per-node ``cross_project_access`` — THE read-side verdict, and its carry
+over a rewrite (one home).
 
 The WRITE side is the launcher's per-node access editor
 (``kg_set_node_access`` / ``kg_set_node_access_bulk``, Rust
 ``commands/kg.rs``): it PATCHes ``cross_project_access: text[]`` onto the
 Weaviate object — ``["*"]`` = readable by every project, ``[<project-id>…]``
 = exactly those launcher project ids, ``[]`` = private.
+
+The property lives only on the Weaviate rows, and both node writers (the MCP's
+``store_knowledge_node`` and kg-sync, nodes and docs) REPLACE a node's rows.
+They stamp :func:`carried_restriction` of the rows they replace on every new
+row (v0.2.113): before, an edit made a private node readable by every project.
 
 Every KG retrieval surface (agent- and hook-facing; the operator maintenance
 tools ``repair_kg_typed_links.py`` and ``maintain_knowledge_graph.py`` read
@@ -93,6 +99,81 @@ def _needs_identity(props: Any) -> bool:
     return isinstance(allowed, (list, tuple)) and bool(allowed) and "*" not in allowed
 
 
+def restriction_of(rows: Iterable[Any]) -> "list[str] | None":
+    """The ONE restriction of a node, from the rows (chunks) that store it.
+
+    ``None`` when no row carries the property: the node was never restricted.
+    Rows that disagree (one chunk was set, the others were not) resolve to the
+    strictest reading, what EVERY restricted row allows; a malformed value
+    allows nobody, as in :func:`allows`.
+    """
+    restricted: "list[str] | None" = None
+    seen = False
+    for obj in rows or []:
+        props = getattr(obj, "properties", None)
+        value = props.get(ACCESS_PROPERTY) if isinstance(props, dict) else None
+        if value is None:
+            continue
+        seen = True
+        ids = [str(v) for v in value] if isinstance(value, (list, tuple)) else []
+        if "*" in ids:
+            continue
+        restricted = ids if restricted is None else [i for i in restricted if i in ids]
+    if not seen:
+        return None
+    return ["*"] if restricted is None else restricted
+
+
+def carried_restriction(
+    rows: "Iterable[Any] | None",
+    *,
+    declared: "Iterable[str] | None",
+    refetch: Callable[[], Iterable[Any]],
+) -> dict:
+    """The properties a writer must stamp on every row that replaces *rows*:
+    ``{ACCESS_PROPERTY: [...]}``, or ``{}`` for an unrestricted node.
+
+    *declared* is the class's property names, ``None`` when the schema could
+    not be read. *refetch* reads the node's rows again, naming
+    ``ACCESS_PROPERTY``; it is used only when *rows* cannot answer (unread, or
+    read without that property because the schema was unknown). A failed
+    refetch raises, unless Weaviate says the class has no such property: a
+    restriction that cannot be read must stop the rewrite, not vanish.
+    """
+    if declared is not None and ACCESS_PROPERTY not in declared:
+        return {}
+    if rows is not None:
+        rows = list(rows)
+        if not rows:
+            return {}
+    if rows is None or declared is None:
+        try:
+            rows = refetch()
+        except Exception as exc:  # noqa: BLE001 — classified, else re-raised
+            if ACCESS_PROPERTY in str(exc):
+                return {}
+            raise
+    value = restriction_of(rows)
+    return {} if value is None else {ACCESS_PROPERTY: value}
+
+
+def spread_restriction(collection: Any, rows: Iterable[Any], carried: dict) -> int:
+    """Write *carried* on the rows of a node that lack it; returns how many.
+
+    For the paths that keep a node's rows: a restriction set on one chunk of a
+    long node covers the whole node. Readers judge row by row.
+    """
+    if not carried:
+        return 0
+    fixed = 0
+    for obj in rows:
+        props = getattr(obj, "properties", None) or {}
+        if props.get(ACCESS_PROPERTY) != carried[ACCESS_PROPERTY]:
+            collection.data.update(uuid=obj.uuid, properties=dict(carried))
+            fixed += 1
+    return fixed
+
+
 def filter_objects(
     objects: Iterable[Any],
     *,
@@ -124,6 +205,16 @@ def filter_objects(
         if allows(props, who):
             out.append(obj)
     return out
+
+
+def access_ask(collection: Any) -> "list[str]":
+    """What a read of another project's *collection* must add to its
+    ``return_properties`` for :func:`filter_objects` to judge the rows:
+    ``[ACCESS_PROPERTY]``, or ``[]`` when the class has no such property (naming
+    it would be an error). Raises when the schema cannot be read: the caller
+    then shows nothing rather than rows it cannot judge."""
+    declared = {p.name for p in collection.config.get().properties}
+    return [ACCESS_PROPERTY] if ACCESS_PROPERTY in declared else []
 
 
 def requester_from_config(cfg: Any) -> str:

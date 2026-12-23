@@ -589,5 +589,8 @@ def test_a_pid_reused_after_the_pid_file_was_written_is_not_the_gateway(
             pid, ("/venv/bin/gw", "serve"), Path("/venv/bin/gw")))
         assert ge.gateway_status(home=home, system="Linux", state_dir=state,
                                  runner=_runs()).state is ge.GatewayState.RUNNING
+    if sys.platform == "win32":  # there it asks PowerShell, which `tools` replaces
+        monkeypatch.setattr(uninstall_quiesce, "_stdlib_identity", lambda pid: uninstall_quiesce.GatewayProc(
+            pid, (sys.executable, "-m", "pytest"), Path(sys.executable)))
     assert ge.gateway_status(home=home, system="Linux", state_dir=state,
                              runner=_runs()).state is ge.GatewayState.REGISTERED_NOT_RUNNING

@@ -29,6 +29,7 @@ import pytest
 
 from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import native_path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SH_LIB = REPO_ROOT / "templates" / "hooks" / "_lib" / "project-root.sh"
@@ -161,7 +162,7 @@ IMPLS = {
 
 
 def _norm(out: str) -> str:
-    return os.path.realpath(out) if out else ""
+    return os.path.realpath(native_path(out)) if out else ""
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
@@ -174,7 +175,7 @@ def test_every_implementation_gives_the_ssot_answer(impl, case, tmp_path):
     _build(sandbox, case)
     got = fn(sandbox, case)
     if case.literal:
-        assert got == case.expected
+        assert Path(got) == Path(case.expected)
         return
     want = _norm(str(sandbox / case.expected)) if case.expected else ""
     assert _norm(got) == want, f"{impl} on {case.name}: got {got!r}"
@@ -188,7 +189,7 @@ def test_the_table_agrees_with_the_ssot_in_process(tmp_path, monkeypatch):
         sandbox = tmp_path / case.name
         _build(sandbox, case)
         monkeypatch.setenv("HOME", str(sandbox / case.home))
-        monkeypatch.delenv("USERPROFILE", raising=False)
+        monkeypatch.setenv("USERPROFILE", str(sandbox / case.home))  # Windows' HOME
         if case.override:
             monkeypatch.setenv("VCT_USER_HOME_OVERRIDE", str(sandbox / case.override))
         else:
@@ -200,7 +201,7 @@ def test_the_table_agrees_with_the_ssot_in_process(tmp_path, monkeypatch):
         monkeypatch.chdir(sandbox / case.start)
         got = resolve_project_root()
         if case.literal:
-            assert str(got) == case.expected, case.name
+            assert got == Path(case.expected), case.name
         elif case.expected:
             assert got is not None and _norm(str(got)) == _norm(str(sandbox / case.expected)), case.name
         else:

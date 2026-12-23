@@ -512,150 +512,97 @@ pub async fn module_clear_global_enabled(
 // count so the Settings → Modules tab can render a progress indicator
 // and an "Enable now" button when the threshold is met.
 
-/// Count rows in `rl_events`. Used by the Settings → Modules tab to
-/// decide whether to show the "Enough training data — enable RL?"
-/// prompt. Counts both `retrieval` and `citation` event types
-/// (training reads both via the offline_trainer's join).
+/// Count rows in `rl_events`. Used by Preferences → Module defaults for the
+/// training-data progress line. Every event type counts, not `retrieval`
+/// alone.
+///
+/// The table can be tens of GB: the count reads indexes on its own read-only
+/// connection (`Db::count_rl_events`), so it never holds the launcher's one
+/// shared connection. The panel asks once per load.
 ///
 /// Returns a single integer. Soft-fail at the renderer layer: a
 /// transient DB error renders as "—" rather than blocking the tab.
 #[command]
 pub async fn rl_events_count(db: State<'_, Db>) -> Result<i64, String> {
-    let guard = db.lock();
-    let n: i64 = guard
-        .query_row("SELECT COUNT(*) FROM rl_events", [], |r| r.get(0))
-        .map_err(|e| format!("rl_events_count: {}", e))?;
-    Ok(n)
+    db.count_rl_events(None, None, None, None)
 }
 
-// ─── v0.2.52 V52-AD — startup auto-enable probe ────────────────────────
+// ─── The "turn RL scoring on?" offer ───────────────────────────────────
 //
-// Threshold for triggering the "auto-enable" prompt — mirrors the
-// hardcoded value in install.py. Kept here as a constant rather than
-// reading from a config file so the rule is auditable in one place.
+// Asked by the GUI once it is mounted (`+layout.svelte` →
+// `$lib/rl-auto-enable`), never pushed: a one-shot event at boot raced the
+// page, so the question showed on some starts and not on others.
+//
+// Threshold for the offer — mirrors the hardcoded value in install.py. Kept
+// here as a constant rather than reading from a config file so the rule is
+// auditable in one place.
 pub const RL_AUTO_ENABLE_EVENT_THRESHOLD: i64 = 500;
 
-/// Tauri event name fired at launcher boot when the rl_events count
-/// has crossed `RL_AUTO_ENABLE_EVENT_THRESHOLD` AND the global RL
-/// reranker toggle is still `false` (the user accepted install.py's
-/// default and hasn't flipped it manually since).
-///
-/// The Svelte renderer subscribes from `+layout.svelte`; a toast or
-/// banner can prompt the user to navigate to /preferences/modules.
-/// Firing the event does NOT auto-flip the toggle — the user must
-/// confirm. This matches the V52-AD spec: "prompts user 'Enough
-/// training data accumulated. Enable RL reranker?'".
-pub const RL_AUTO_ENABLE_EVENT: &str = "vct-rl-auto-enable-available";
+/// `app_state` key: the user answered the offer (opened the settings or
+/// dismissed it), so it is not made again.
+pub const RL_AUTO_ENABLE_DISMISSED_KEY: &str = "rl.auto_enable_offer_dismissed";
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct RlAutoEnableAvailablePayload {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RlAutoEnableOffer {
     pub event_count: i64,
     pub threshold: i64,
-    pub module_id: String,
 }
 
-/// Boot-time probe. Reads `rl_events` count + the global RL row.
-/// Emits `RL_AUTO_ENABLE_EVENT` ONCE per boot when both conditions
-/// are met. Soft-fail throughout — a failed read just skips the
-/// emit (the user can still navigate to /preferences/modules
-/// manually).
+/// The offer to make now, or `None`. Cheapest question first; the count, the
+/// only slow one, is asked last and only when everything else says yes.
 ///
-/// Idempotency contract: this function emits AT MOST one event per
-/// launcher boot. Re-runs are safe (no-ops) because the renderer
-/// debounces toasts with the same key. The "do not re-emit after
-/// the user has dismissed" behavior is owned by the renderer side
-/// (localStorage dismissal token).
-pub fn probe_rl_auto_enable_at_boot(db: &Db, app: &tauri::AppHandle) {
-    use tauri::Emitter;
-
-    // Step 1: rl_events count. Soft-fail when the table is missing
-    // (pre-migration-025 DB) → no emit.
-    let guard = db.lock();
-    let count_result: Result<i64, _> =
-        guard.query_row("SELECT COUNT(*) FROM rl_events", [], |r| r.get(0));
-    drop(guard); // release lock before the global-row read.
-
-    let count = match count_result {
-        Ok(n) => n,
-        Err(e) => {
-            tracing::warn!(
-                "[rl-auto-enable] rl_events probe failed (table likely \
-                 missing): {}",
-                e
-            );
-            return;
-        }
-    };
-
-    if count < RL_AUTO_ENABLE_EVENT_THRESHOLD {
-        // Below threshold → nothing to prompt about. The Settings →
-        // Modules tab still shows the progress bar.
-        return;
-    }
-
-    // Step 2: the host-wide row. The prompt is for a host where RL scoring
-    // is OFF for projects that have not chosen: a host-wide `false`, or no
-    // host-wide row while the default is off (v0.2.106: the default follows
-    // the bundled weights, `Db::rl_scoring_default`).
-    let global = match db.module_global_enabled("vct-rl-reranker") {
-        Ok(g) => g,
-        Err(e) => {
-            tracing::warn!("[rl-auto-enable] module_global_enabled probe failed: {}", e);
-            return;
-        }
-    };
-
-    // v0.2.100 W5R-02: never invite "enable RL" while scoring is locked —
-    // the setters would refuse the very action the prompt offers.
-    if !should_emit_rl_auto_enable(
-        count,
-        global,
-        RL_AUTO_ENABLE_EVENT_THRESHOLD,
-        vct_launcher_core::rl_scoring_lock::rl_scoring_lock(),
-        || db.rl_scoring_default().default_on,
-    ) {
-        return;
-    }
-    let payload = RlAutoEnableAvailablePayload {
-        event_count: count,
-        threshold: RL_AUTO_ENABLE_EVENT_THRESHOLD,
-        module_id: "vct-rl-reranker".to_string(),
-    };
-    if let Err(e) = app.emit(RL_AUTO_ENABLE_EVENT, payload) {
-        tracing::warn!(
-            "[rl-auto-enable] emit({}) failed: {}",
-            RL_AUTO_ENABLE_EVENT,
-            e
-        );
-    } else {
-        tracing::info!(
-            "[rl-auto-enable] threshold met ({} >= {}) and RL scoring is \
-             off for projects that have not chosen — prompting user.",
-            count,
-            RL_AUTO_ENABLE_EVENT_THRESHOLD
-        );
-    }
-}
-
-/// The boot probe's decision, pure so every branch is unit-testable: prompt
-/// only at/over the threshold, never while RL scoring is locked, and only
-/// while projects that have not chosen get RL scoring OFF — a host-wide
-/// `false`, or no host-wide row with the bundled-weights default off
-/// (`rl_default_on`, asked for only in that case).
-pub fn should_emit_rl_auto_enable(
-    count: i64,
-    global: Option<bool>,
-    threshold: i64,
+/// It is for a host where RL scoring is OFF for projects that have not
+/// chosen: a host-wide `false`, or no host-wide row while the default is off
+/// (`rl_default_on`: it follows the bundled weights, and is asked for only in
+/// that case). Never while scoring is locked (`lock`): the setters would
+/// refuse the very action the offer invites to.
+pub fn rl_auto_enable_offer(
+    db: &Db,
     lock: Option<&str>,
     rl_default_on: impl FnOnce() -> bool,
-) -> bool {
-    if lock.is_some() || count < threshold {
-        return false;
+) -> Result<Option<RlAutoEnableOffer>, String> {
+    use vct_launcher_core::db::settings::RL_RERANKER_MODULE_ID;
+    if lock.is_some()
+        || db
+            .app_state_get_bool(RL_AUTO_ENABLE_DISMISSED_KEY)?
+            .unwrap_or(false)
+    {
+        return Ok(None);
     }
-    match global {
-        Some(on) => !on,
-        None => !rl_default_on(),
+    let already_on = match db.module_global_enabled(RL_RERANKER_MODULE_ID)? {
+        Some(on) => on,
+        None => rl_default_on(),
+    };
+    if already_on {
+        return Ok(None);
     }
+    let event_count = db.count_rl_events(None, None, None, None)?;
+    Ok(
+        (event_count >= RL_AUTO_ENABLE_EVENT_THRESHOLD).then_some(RlAutoEnableOffer {
+            event_count,
+            threshold: RL_AUTO_ENABLE_EVENT_THRESHOLD,
+        }),
+    )
+}
+
+/// [`rl_auto_enable_offer`] for the GUI. On the blocking pool: the decision
+/// may ask for the bundled-weights default, a Python spawn on a cold cache.
+#[command]
+pub async fn rl_auto_enable_available(app: AppHandle) -> Result<Option<RlAutoEnableOffer>, String> {
+    crate::commands::blocking::run_with_db_on_blocking_pool(app, "rl_auto_enable_available", |db| {
+        rl_auto_enable_offer(
+            db,
+            vct_launcher_core::rl_scoring_lock::rl_scoring_lock(),
+            || db.rl_scoring_default().default_on,
+        )
+    })
+    .await?
+}
+
+/// Remember that the user answered the offer.
+#[command]
+pub async fn rl_auto_enable_dismiss(db: State<'_, Db>) -> Result<(), String> {
+    db.app_state_set_bool(RL_AUTO_ENABLE_DISMISSED_KEY, true)
 }
 
 // ─── Seeding helpers (called from project_create / install / uninstall) ──
@@ -1179,44 +1126,71 @@ mod tests {
         assert_eq!(n, 0);
     }
 
-    // ─── v0.2.52 V52-AD — boot probe selection logic ─────────────────
-    //
-    // The boot probe `probe_rl_auto_enable_at_boot` is harder to test
-    // end-to-end because it needs a Tauri AppHandle to emit on. We
-    // factor the *decision* into a pure function and unit-test that —
-    // the emit-on-event side effect stays untested at the unit level
-    // (covered by manual smoke testing). This is the standard pattern
-    // for the launcher: every other event-emit-on-boot path keeps the
-    // decision logic separable.
+    // ─── The "turn RL scoring on?" offer ─────────────────────────────
 
-    /// The real decision fn with the lock lifted (the pre-lock matrix).
-    fn _should_emit_rl_auto_enable(count: i64, global: Option<bool>, threshold: i64) -> bool {
-        should_emit_rl_auto_enable(count, global, threshold, None, || false)
+    /// A DB with `n` events and the given host-wide choice.
+    fn db_with_events(n: usize, global: Option<bool>) -> Db {
+        let db = mkdb();
+        for i in 0..n {
+            db.insert_rl_event(
+                "retrieval",
+                3,
+                i as i64,
+                None,
+                None,
+                &format!("t{i}"),
+                None,
+                None,
+                None,
+                None,
+                "{}",
+            )
+            .unwrap();
+        }
+        if let Some(on) = global {
+            db.module_set_global_enabled("vct-rl-reranker", on).unwrap();
+        }
+        db
     }
 
-    /// v0.2.100 W5R-02: while RL scoring is locked the prompt never fires,
-    /// even in the one cell that would otherwise prompt.
+    fn offered(db: &Db, lock: Option<&str>, default_on: bool) -> bool {
+        rl_auto_enable_offer(db, lock, || default_on)
+            .unwrap()
+            .is_some()
+    }
+
     #[test]
-    fn rl_auto_enable_never_prompts_while_locked() {
-        assert!(should_emit_rl_auto_enable(
-            10_000,
-            Some(false),
-            500,
-            None,
-            || false
-        ));
-        assert!(!should_emit_rl_auto_enable(
-            10_000,
-            Some(false),
-            500,
-            Some("locked"),
-            || false
-        ));
-        // v0.2.106: the shipped table is unlocked (owner 2026-11-12, opt-in).
-        assert!(
-            vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(),
-            "ships unlocked"
+    fn rl_offer_is_made_only_with_enough_data_and_scoring_off() {
+        assert!(!offered(&db_with_events(499, Some(false)), None, false));
+        let db = db_with_events(500, Some(false));
+        assert_eq!(
+            rl_auto_enable_offer(&db, None, || panic!("a host-wide row never asks")).unwrap(),
+            Some(RlAutoEnableOffer {
+                event_count: 500,
+                threshold: 500
+            })
         );
+        // v0.2.100 W5R-02: never while scoring is locked.
+        assert!(!offered(&db, Some("locked"), false));
+        assert!(!offered(&db_with_events(500, Some(true)), None, false));
+        // No host-wide row: the bundled-weights default decides.
+        let db = db_with_events(500, None);
+        assert!(offered(&db, None, false));
+        assert!(!offered(&db, None, true));
+        // v0.2.106: the shipped table is unlocked (owner 2026-11-12, opt-in).
+        assert!(vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none());
+    }
+
+    /// A-085: the question can be asked again until it is answered, and an
+    /// answer lasts.
+    #[test]
+    fn a_dismissed_rl_offer_is_not_made_again() {
+        let db = db_with_events(500, None);
+        assert!(offered(&db, None, false));
+        assert!(offered(&db, None, false), "asking does not use it up");
+        db.app_state_set_bool(RL_AUTO_ENABLE_DISMISSED_KEY, true)
+            .unwrap();
+        assert!(!offered(&db, None, false));
     }
 
     /// v0.2.100 W5R-02: while locked, the per-project setter refuses an
@@ -1277,37 +1251,6 @@ mod tests {
         assert!(!db.rl_scoring_enabled_for_project("p1").unwrap());
     }
 
-    /// Boot probe decision matrix.
-    #[test]
-    fn rl_auto_enable_decision_matrix() {
-        // Below threshold — never emit, regardless of global state.
-        assert!(!_should_emit_rl_auto_enable(100, Some(false), 500));
-        assert!(!_should_emit_rl_auto_enable(100, Some(true), 500));
-        assert!(!_should_emit_rl_auto_enable(100, None, 500));
-        assert!(!_should_emit_rl_auto_enable(499, Some(false), 500));
-
-        // At threshold + global=false → emit.
-        assert!(_should_emit_rl_auto_enable(500, Some(false), 500));
-        assert!(_should_emit_rl_auto_enable(10_000, Some(false), 500));
-
-        // At threshold + global=true → user already enabled, skip.
-        assert!(!_should_emit_rl_auto_enable(500, Some(true), 500));
-        assert!(!_should_emit_rl_auto_enable(10_000, Some(true), 500));
-
-        // At threshold + no row: the bundled-weights default decides
-        // (v0.2.106) — off (no model bundled) → prompt; on → nothing to ask.
-        assert!(_should_emit_rl_auto_enable(500, None, 500));
-        assert!(!should_emit_rl_auto_enable(500, None, 500, None, || true));
-        // A host-wide row never asks for the default.
-        assert!(should_emit_rl_auto_enable(
-            500,
-            Some(false),
-            500,
-            None,
-            || panic!("not asked")
-        ));
-    }
-
     /// clear_enabled_rows_for_uninstalled_module deletes only the
     /// target module's rows across all projects. End-to-end coverage of
     /// the cross-project delete loop.
@@ -1346,9 +1289,8 @@ mod tests {
     // that the audit trail can tell a CLEAR apart from an explicit off
     // (without that, the third state is invisible to forensics even
     // though it is visible in the GUI). The Tauri wrappers need an
-    // AppHandle to emit on, so — following this file's existing pattern
-    // for `probe_rl_auto_enable_at_boot` — the emit stays uncovered at
-    // the unit level and the decisions are driven against `&Db`.
+    // AppHandle to emit on, so the emit stays uncovered at the unit level
+    // and the decisions are driven against `&Db`.
 
     use vct_launcher_core::db::settings::ModuleEnableSource;
 

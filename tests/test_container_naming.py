@@ -355,7 +355,8 @@ class ContainerInspectProbeTests(unittest.TestCase):
             return f"/fake/{name}" if name in ("podman", "docker") else None
 
         def fake_run(cmd, **kwargs):
-            argvs.append(list(cmd))
+            # Windows starts the program that was found by its path.
+            argvs.append([os.path.basename(cmd[0]), *cmd[1:]])
             if cmd[1:3] != ["container", "inspect"]:
                 self.fail(
                     f"probe must be '<runtime> container inspect' (works on "
@@ -510,7 +511,7 @@ class RuntimeSelectionTests(unittest.TestCase):
             stdout = ""
 
         def fake_run(cmd, **kwargs):
-            seen_bins.append(cmd[0])
+            seen_bins.append(os.path.basename(cmd[0]))
             return FakeCompleted()
 
         with patch("vco_lib.containers.shutil.which", side_effect=fake_which):
@@ -548,7 +549,7 @@ class RuntimeSelectionTests(unittest.TestCase):
             stdout = ""
 
         def fake_run(cmd, **kwargs):
-            seen_bins.append(cmd[0])
+            seen_bins.append(os.path.basename(cmd[0]))
             return FakeCompleted()
 
         with patch("vco_lib.containers.shutil.which", side_effect=fake_which):
@@ -595,7 +596,7 @@ class PinnedRuntimeLookupTests(unittest.TestCase):
                 self.stdout = ""
 
         def fake_run(cmd, **kwargs):
-            seen.append(cmd[0])
+            seen.append(os.path.basename(cmd[0]))
             if cmd[-1] in exists:
                 return Done(0)
             return Done(1, miss_stderr.format(name=cmd[-1]))

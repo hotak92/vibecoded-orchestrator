@@ -41,7 +41,7 @@
 # step will create it with the correct schema).
 #
 # Env vars:
-#   WEAVIATE_URL          — defaults to http://localhost:${WEAVIATE_PORT:-8081};
+#   WEAVIATE_URL          — defaults to http://127.0.0.1:${WEAVIATE_PORT:-8081};
 #                          WEAVIATE_URL wins outright when set
 #   SHARED_KG_COLLECTION  — defaults to VibeCodedOrchestrator_KnowledgeGraph
 #                           (capital-C casing since v0.2.23 B1; was
@@ -66,7 +66,17 @@
 
 set -uo pipefail
 
-WEAVIATE_URL="${WEAVIATE_URL:-http://localhost:${WEAVIATE_PORT:-8081}}"
+WEAVIATE_URL="${WEAVIATE_URL:-http://127.0.0.1:${WEAVIATE_PORT:-8081}}"
+
+# Weaviate on this machine is never asked through a proxy; one the user runs
+# elsewhere keeps the environment's (vco_lib/service_probe_http.py has the rule).
+curl() {
+    if [[ "$WEAVIATE_URL" =~ ^https?://(localhost|127(\.[0-9]+){3}|\[::1\])([:/]|$) ]]; then
+        command curl --noproxy '*' "$@"
+    else
+        command curl "$@"
+    fi
+}
 SHARED_KG="${SHARED_KG_COLLECTION:-VibeCodedOrchestrator_KnowledgeGraph}"
 CONSENT="${VCO_SHARED_KG_MIGRATE_CONSENT:-0}"
 
@@ -75,7 +85,7 @@ CONSENT="${VCO_SHARED_KG_MIGRATE_CONSENT:-0}"
 # restorable from this clone's knowledge/ tree.
 CLONE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-if ! command -v curl >/dev/null 2>&1; then
+if ! type -P curl >/dev/null 2>&1; then
     echo "[migrate-shared-kg] curl not found; skipping migration." >&2
     exit 0
 fi
@@ -84,6 +94,9 @@ if ! command -v jq >/dev/null 2>&1; then
     echo "[migrate-shared-kg] jq not found; skipping migration." >&2
     exit 0
 fi
+
+# jq writes CR LF on Windows: a path that ends in a CR is found nowhere.
+jq() { command jq "$@" | tr -d '\r'; }
 
 if ! curl -fsS "$WEAVIATE_URL/v1/.well-known/ready" >/dev/null 2>&1; then
     echo "[migrate-shared-kg] Weaviate not reachable at $WEAVIATE_URL; skipping." >&2

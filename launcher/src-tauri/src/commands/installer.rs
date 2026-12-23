@@ -678,9 +678,9 @@ async fn probe_http(url: String) -> Option<String> {
 /// duplicate containers that bind-conflict.
 ///
 /// Probes the three default endpoints in parallel:
-///   - http://localhost:8081/v1/meta                (Weaviate)
-///   - http://localhost:11435/v1/models            (the local model server)
-///   - http://localhost:11440/health               (code_embed)
+///   - http://127.0.0.1:8081/v1/meta                (Weaviate)
+///   - http://127.0.0.1:11435/v1/models            (the local model server)
+///   - http://127.0.0.1:11440/health               (code_embed)
 ///
 /// Weaviate endpoint note (v0.2.53 NEW-4 correction): `install.py`'s
 /// canonical Weaviate liveness probe is `/v1/.well-known/ready` (see
@@ -4625,13 +4625,13 @@ pub(crate) async fn collect_diverged_files(repo: &Path, branch: &str) -> Diverge
     let run_diff = |spec: String| {
         let repo = repo.to_path_buf();
         async move {
-            let out = run_git_raw(&repo, &["diff", "--name-only", spec.as_str()]).await;
+            let out = run_git_raw(&repo, &["diff", "--name-only", "-z", spec.as_str()]).await;
             match out {
-                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect::<std::collections::BTreeSet<String>>(),
+                Ok(o) if o.status.success() => {
+                    crate::commands::git_cmd::parse_z_paths(&o.stdout)
+                        .into_iter()
+                        .collect::<std::collections::BTreeSet<String>>()
+                }
                 _ => std::collections::BTreeSet::new(),
             }
         }
@@ -4692,32 +4692,24 @@ async fn legacy_collect_diverged_files(repo: &Path, branch: &str) -> Vec<String>
         crate::commands::self_update::VCO_UPSTREAM_REMOTE,
         branch
     );
-    let out = run_git_raw(repo, &["diff", "--name-only", legacy_spec.as_str()]).await;
+    let out = run_git_raw(repo, &["diff", "--name-only", "-z", legacy_spec.as_str()]).await;
     let out = match out {
         Ok(o) if o.status.success() => o,
         _ => return Vec::new(),
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::commands::git_cmd::parse_z_paths(&out.stdout)
 }
 
 /// Best-effort: collect the list of currently-conflicted files after a
 /// merge or rebase. `git diff --name-only --diff-filter=U` lists every
 /// path with unresolved merge markers.
 pub(crate) async fn collect_conflicted_files(repo: &Path) -> Vec<String> {
-    let out = run_git_raw(repo, &["diff", "--name-only", "--diff-filter=U"]).await;
+    let out = run_git_raw(repo, &["diff", "--name-only", "-z", "--diff-filter=U"]).await;
     let out = match out {
         Ok(o) if o.status.success() => o,
         _ => return Vec::new(),
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::commands::git_cmd::parse_z_paths(&out.stdout)
 }
 
 /// The `orchestrator_update_conflict` payload the conflict modal renders
@@ -5227,6 +5219,7 @@ pub(crate) fn write_autostash_pop_conflict_deferral(
     install_path: &Path,
     branch: &str,
     conflicted_files: &[String],
+    autostash: Option<&str>,
 ) {
     let files_list = conflicted_files.join(", ");
     let detected = format!(
@@ -5247,6 +5240,16 @@ pub(crate) fn write_autostash_pop_conflict_deferral(
         stale copy of this note (run after the pop was already resolved) can't drop an \
         unrelated stash.";
     let first = conflicted_files.first().cloned().unwrap_or_default();
+    // v0.2.113: the entry is named by its commit, found again by it, and a
+    // stash another session pushed meanwhile is never what gets dropped.
+    let drop_step = match autostash {
+        Some(sha) => format!(
+            "REF=$(git stash list --format='%H' | grep -n '^{sha}' | cut -d: -f1)\n\
+             [ -n \"$REF\" ] && git stash drop \"stash@{{$((REF-1))}}\"   # your changes are now applied/discarded"
+        ),
+        None => "git stash list   # drop the entry named `autostash`, once your changes are applied/discarded"
+            .to_string(),
+    };
     // v0.2.88 (MAJOR-3): the manual block MUST NOT tell an agent to run a bare
     // `git stash drop` — replayed against an already-resolved repo (this row is
     // stale) that hits an UNRELATED stash. Re-probe first (unmerged files must
@@ -5270,14 +5273,14 @@ pub(crate) fn write_autostash_pop_conflict_deferral(
          #   (b) KEEP YOUR LOCAL VERSION (take your stashed change):\n\
          #   git checkout --theirs -- \"{first}\" && git add -- \"{first}\"\n\
          #\n\
-         # After resolving ALL listed files, drop ONLY this autostash entry by SHA\n\
+         # After resolving ALL listed files, drop ONLY this autostash entry\n\
          # (never a bare `git stash drop`, which targets stash@{{0}} — possibly an\n\
-         # unrelated stash). Confirm the SHA first, then drop it:\n\
-         SHA=$(git rev-parse --verify --quiet 'stash@{{0}}')\n\
-         [ -n \"$SHA\" ] && git stash drop 'stash@{{0}}'   # your WIP is now applied/discarded\n\
+         # unrelated stash):\n\
+         {drop_step}\n\
          # then re-run the update (launcher Continue Update or `python install.py --update`)\n\
          ```",
         first = first,
+        drop_step = drop_step,
     );
 
     let fields = crate::services::deferral::DeferralEntryFields {
@@ -5918,6 +5921,9 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
     }
 
     let mut last_err: Option<String> = None;
+    // Aborting makes git re-apply the user's set-aside changes; it exits 0
+    // when that fails too (v0.2.113).
+    let set_aside = crate::commands::update_autostash::set_aside(&install_path).await;
 
     if in_merge {
         let out = run_git_raw(&install_path, &["merge", "--abort"])
@@ -5925,13 +5931,30 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
             .map_err(|e| format!("git merge --abort failed to spawn: {}", e))?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            last_err = Some(format!("git merge --abort: {}", stderr.trim()));
+            let mut why = format!("git merge --abort: {}", stderr.trim());
+            if let Some(sha) = set_aside.as_deref() {
+                if !crate::commands::update_autostash::hold_again(&install_path, sha).await {
+                    why.push_str(&format!(
+                        ". Your uncommitted changes are in commit {sha}: once the merge is \
+                         aborted, `git stash apply {sha}` puts them back"
+                    ));
+                }
+            }
+            last_err = Some(why);
         } else {
             // v0.2.51 Bug A: aborting is a fresh start — drop the resume
             // sentinel + deferral so the merge_resolved_incomplete badge
             // AND the terminal-Claude UPDATE_DEFERRED.md entry both clear.
             clear_update_resume_sentinel(&install_path);
             clear_update_resume_deferral_if_solo(&install_path);
+            // Not an abort failure: what could not be put back is in the
+            // ledger (Python writes the row).
+            let _ = crate::commands::update_autostash::settle_recorded(
+                &install_path,
+                "abort_merge_or_rebase",
+                set_aside.as_deref(),
+            )
+            .await;
             return Ok(());
         }
     }
@@ -5948,6 +5971,14 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
             // the terminal-Claude UPDATE_DEFERRED.md entry.
             clear_update_resume_sentinel(&install_path);
             clear_update_resume_deferral_if_solo(&install_path);
+            // Not an abort failure: what could not be put back is in the
+            // ledger (Python writes the row).
+            let _ = crate::commands::update_autostash::settle_recorded(
+                &install_path,
+                "abort_merge_or_rebase",
+                set_aside.as_deref(),
+            )
+            .await;
             return Ok(());
         }
     }
@@ -6006,6 +6037,12 @@ pub(crate) struct UpdateResumeSentinel {
     pub sha_at_conflict: String,
     /// ISO-8601 UTC timestamp the sentinel was written.
     pub written_at: String,
+    /// v0.2.113: the commit holding the user's uncommitted changes, set aside
+    /// by this operation's `--autostash`. merge/rebase: git re-applies it when
+    /// the operation is concluded, and the resume checks that it did.
+    /// autostash-pop: the stash entry to drop once the user has chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autostash: Option<String>,
 }
 
 /// Best-effort: read the resume sentinel into a struct. Returns `None`
@@ -6031,11 +6068,14 @@ pub(crate) fn read_update_resume_sentinel(install_path: &Path) -> Option<UpdateR
 /// conflict-return log line (`log_conflict_payload_return`) can say
 /// `sentinel_written=true|false` truthfully instead of "the writer was
 /// called". Callers that do not care ignore the bool.
-pub(crate) fn write_update_resume_sentinel(
+///
+/// `autostash`: the user's changes the operation set aside, if any.
+pub(crate) fn write_update_resume_sentinel_for(
     install_path: &Path,
     operation: &str,
     branch: &str,
     sha_at_conflict: &str,
+    autostash: Option<String>,
 ) -> bool {
     let sentinel = UpdateResumeSentinel {
         schema: 1,
@@ -6043,6 +6083,7 @@ pub(crate) fn write_update_resume_sentinel(
         branch: branch.to_string(),
         sha_at_conflict: sha_at_conflict.to_string(),
         written_at: chrono::Utc::now().to_rfc3339(),
+        autostash,
     };
     let json = match serde_json::to_string_pretty(&sentinel) {
         Ok(s) => s,
@@ -6099,6 +6140,17 @@ pub(crate) fn write_update_resume_sentinel(
         return false;
     }
     true
+}
+
+/// Tests: [`write_update_resume_sentinel_for`] with nothing set aside.
+#[cfg(test)]
+pub(crate) fn write_update_resume_sentinel(
+    install_path: &Path,
+    operation: &str,
+    branch: &str,
+    sha_at_conflict: &str,
+) -> bool {
+    write_update_resume_sentinel_for(install_path, operation, branch, sha_at_conflict, None)
 }
 
 /// Best-effort: delete the resume sentinel. No-op when the file is
@@ -6285,7 +6337,7 @@ next successful install.py run, so the resolution is one command.\n\
 ///
 /// ```ignore
 /// let sha = read_head_sha(&install_path).await.unwrap_or_default();
-/// write_update_resume_sentinel(&install_path, OP, &pull_branch, &sha);
+/// write_update_resume_sentinel_for(&install_path, OP, &pull_branch, &sha, autostash);
 /// write_update_resume_deferral(&install_path, OP, &pull_branch);
 /// ```
 ///
@@ -6321,7 +6373,9 @@ pub(crate) async fn write_resume_sentinel_and_deferral(
     pull_branch: &str,
 ) -> bool {
     let sha = read_head_sha(install_path).await.unwrap_or_default();
-    let written = write_update_resume_sentinel(install_path, operation, pull_branch, &sha);
+    let autostash = crate::commands::update_autostash::pending_autostash(install_path).await;
+    let written =
+        write_update_resume_sentinel_for(install_path, operation, pull_branch, &sha, autostash);
     write_update_resume_deferral(install_path, operation, pull_branch);
     written
 }
@@ -6412,7 +6466,7 @@ pub(crate) fn clear_update_resume_deferral_if_solo(install_path: &Path) {
 /// the tree is clean. Reads file contents via `git grep` so the scan
 /// covers tracked files only (no node_modules / target / etc).
 pub(crate) async fn detect_remaining_conflict_markers(repo: &Path) -> Vec<String> {
-    let out = run_git_raw(repo, &["grep", "--name-only", "-E", "^(<{7}|={7}|>{7}) "]).await;
+    let out = run_git_raw(repo, &["grep", "--name-only", "-z", "-E", "^(<{7}|={7}|>{7}) "]).await;
     let out = match out {
         Ok(o) => o,
         Err(_) => return Vec::new(),
@@ -6423,11 +6477,7 @@ pub(crate) async fn detect_remaining_conflict_markers(repo: &Path) -> Vec<String
     if code != 0 && code != 1 {
         return Vec::new();
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::commands::git_cmd::parse_z_paths(&out.stdout)
 }
 
 /// v0.2.78 ITEM #0 (F4) — decide whether a resume request is a benign no-op:
@@ -6618,6 +6668,39 @@ pub(crate) async fn finish_merge_or_rebase(
     })
 }
 
+/// [`finish_merge_or_rebase`], then make sure the user's set-aside changes came
+/// back: git re-applies them here, and exits 0 when it could not (v0.2.113).
+/// `Err` is the failure text, or the pop modal's payload when those changes
+/// conflict with the update. What stays in the stash for another reason is
+/// retried and reported by the resume that follows (the sentinel names it).
+pub(crate) async fn conclude_stopped_operation(
+    install_path: &Path,
+    in_merge: bool,
+    sentinel: &UpdateResumeSentinel,
+) -> Result<(), String> {
+    use crate::commands::update_autostash as autostash;
+    let set_aside = autostash::set_aside(install_path).await;
+    finish_merge_or_rebase(install_path, in_merge).await?;
+    let settled =
+        autostash::settle_recorded(install_path, "one_click_resolution", set_aside.as_deref())
+            .await;
+    let autostash::Settled::Conflict { sha, files } = settled else {
+        return Ok(());
+    };
+    let error = autostash::stopped_on_pop_conflict(
+        install_path,
+        "one_click_resolution",
+        &sentinel.branch,
+        Some(&sentinel.sha_at_conflict),
+        Some(&sha),
+        files,
+        "The merge is concluded; restoring your uncommitted changes conflicted.",
+    );
+    Err(crate::commands::update_failure::from_pipeline_error(error)
+        .0
+        .to_json())
+}
+
 /// Shared implementation for both `keep_local_and_continue_update` and
 /// `accept_upstream_and_continue_update`. Performs the conflict resolution
 /// (checkout + add + commit/continue) then hands its claim to the update
@@ -6753,7 +6836,7 @@ async fn resolve_conflict_and_resume<R: Runtime>(
                 "Conflicts already resolved — committing the staged resolution...",
                 10.0,
             );
-            if let Err(e) = finish_merge_or_rebase(&install_path, in_merge).await {
+            if let Err(e) = conclude_stopped_operation(&install_path, in_merge, &sentinel).await {
                 write_audit(
                     "update_orchestrator_one_click_failed",
                     serde_json::json!({
@@ -6912,7 +6995,7 @@ async fn resolve_conflict_and_resume<R: Runtime>(
 
     // v0.2.93: ONE home for the commit / --continue step, shared with the
     // staged-resolution branch above.
-    if let Err(e) = finish_merge_or_rebase(&install_path, in_merge).await {
+    if let Err(e) = conclude_stopped_operation(&install_path, in_merge, &sentinel).await {
         write_audit(
             "update_orchestrator_one_click_failed",
             serde_json::json!({
@@ -7655,45 +7738,22 @@ pub async fn resolve_autostash_pop_and_retry<R: Runtime>(
              SKIPPING git stash drop to avoid destroying an unrelated user stash."
         );
     } else {
-        // Positive-evidence check: only drop when a stash entry actually exists.
-        let list = run_git_raw(&install_path, &["stash", "list"]).await;
-        let stash_present = matches!(
-            &list,
-            Ok(o) if o.status.success() && !o.stdout.is_empty()
-        );
-        // Pure decision (unit-tested): resolved≥1 AND a stash entry present.
-        if !should_drop_autostash(checked_out.len(), stash_present) {
-            tracing::warn!(
-                "[vct] resolve_autostash_pop_and_retry: resolved {} file(s) but the stash \
-                 list is empty (autostash already dropped) — nothing to drop.",
-                checked_out.len()
-            );
-        } else {
-            // Record the SHA of stash@{0} BEFORE dropping so the audit trail
-            // can point `git fsck` at it if the drop ever turns out wrong.
-            let sha = run_git_raw(&install_path, &["rev-parse", "stash@{0}"]).await;
-            if let Ok(o) = &sha {
-                if o.status.success() {
-                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        dropped_stash_sha = Some(s);
-                    }
+        // v0.2.113: the entry is the one the resume record names, dropped by
+        // its commit id. `stash@{0}` may be another session's by now.
+        use crate::commands::update_autostash as autostash;
+        // Without a recorded id none is dropped: the doctor reports what is left.
+        let recorded = read_update_resume_sentinel(&install_path).and_then(|s| s.autostash);
+        match recorded {
+            Some(sha) if should_drop_autostash(checked_out.len(), true) => {
+                if autostash::drop_autostash(&install_path, &sha).await {
+                    dropped_stash_sha = Some(sha);
                 }
             }
-            let drop = run_git_raw(&install_path, &["stash", "drop"]).await;
-            match drop {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => tracing::warn!(
-                    "[vct] resolve_autostash_pop_and_retry: git stash drop non-zero ({}); \
-                     continuing (the resolution is already staged)",
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ),
-                Err(e) => tracing::warn!(
-                    "[vct] resolve_autostash_pop_and_retry: git stash drop spawn failed ({}); \
-                     continuing",
-                    e
-                ),
-            }
+            _ => tracing::warn!(
+                "[vct] resolve_autostash_pop_and_retry: resolved {} file(s) but the resume \
+                 record names no stash entry — dropping none.",
+                checked_out.len()
+            ),
         }
     }
 
@@ -8943,7 +9003,7 @@ mod tests {
         row.grpc_port = Some(50052);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         let (w, _o, _c) = detect_probe_urls();
-        assert_eq!(w, "http://localhost:18081/v1/meta");
+        assert_eq!(w, "http://127.0.0.1:18081/v1/meta");
         // An adopted external Ollama is probed at its host.
         db.service_endpoint_seed_for_tests(
             &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
@@ -10526,7 +10586,7 @@ MemAvailable:   23456789 kB
         db.service_endpoint_seed_for_tests(&row).unwrap();
         assert_eq!(
             existing_collections_probe_url(),
-            "http://localhost:18089/v1/schema"
+            "http://127.0.0.1:18089/v1/schema"
         );
         drop(g);
     }
@@ -11695,6 +11755,7 @@ MemAvailable:   23456789 kB
             branch: "main".to_string(),
             sha_at_conflict: sha_at_conflict.to_string(),
             written_at: "2026-06-10T12:00:00Z".to_string(),
+            autostash: None,
         };
         fs::write(&target, serde_json::to_string(&s).unwrap()).unwrap();
         target
@@ -11731,6 +11792,7 @@ MemAvailable:   23456789 kB
             branch: "main".to_string(),
             sha_at_conflict: String::new(),
             written_at: "2026-06-10T12:00:00Z".to_string(),
+            autostash: None,
         };
         assert!(
             empty.sha_at_conflict.is_empty(),
@@ -11743,6 +11805,7 @@ MemAvailable:   23456789 kB
             branch: "main".to_string(),
             sha_at_conflict: "deadbeef".to_string(),
             written_at: "2026-06-10T12:00:00Z".to_string(),
+            autostash: None,
         };
         assert!(
             !filled.sha_at_conflict.is_empty(),
@@ -14936,8 +14999,7 @@ MemAvailable:   23456789 kB
 
         #[test]
         fn is_merge_or_rebase_conflict_detects_dirty_tree_refusals_v0271() {
-            // v0.2.71: dirty-tree refusals + autostash-pop must now be treated
-            // as conflicts so they route to the conflict modal + UPDATE_DEFERRED
+            // v0.2.71: dirty-tree refusals must be treated as conflicts so they route to the conflict modal + UPDATE_DEFERRED
             // recovery instead of a bare-error dead-end (the .gitignore case).
             // Real stderr samples from git 2.34+.
             assert!(is_merge_or_rebase_conflict(
@@ -14951,12 +15013,6 @@ MemAvailable:   23456789 kB
             ));
             assert!(is_merge_or_rebase_conflict(
                 "error: Cannot merge with local modifications; please commit or stash them."
-            ));
-            assert!(is_merge_or_rebase_conflict(
-                "Applying autostash resulted in conflicts."
-            ));
-            assert!(is_merge_or_rebase_conflict(
-                "error: could not apply autostash, the stash entry is kept"
             ));
         }
 
@@ -15690,9 +15746,9 @@ MemAvailable:   23456789 kB
             let (tmp, _remote, local) = init_remote_and_clone();
             let seed = tmp.path().join("seed");
 
-            // Local touches 2: README.md (shared with upstream below) + LOCAL.md.
+            // Local touches 2: README.md (shared with upstream below) + caffè.md.
             add_local_divergent_commit(&local, "README.md", "base\nlocal line\n");
-            add_local_divergent_commit(&local, "LOCAL.md", "local-only\n");
+            add_local_divergent_commit(&local, "caffè.md", "local-only\n");
 
             // Upstream touches 5: README.md (the overlap) + 4 new files.
             // (`init_remote_and_clone` already pushed UPSTREAM.md — that is the
@@ -15714,7 +15770,8 @@ MemAvailable:   23456789 kB
                 ],
                 "A ∖ B"
             );
-            assert_eq!(sets.local_only, vec!["LOCAL.md".to_string()], "B ∖ A");
+            // v0.2.113: a non-ASCII name arrives as it is, not octal-escaped.
+            assert_eq!(sets.local_only, vec!["caffè.md".to_string()], "B ∖ A");
 
             let v = crate::commands::update_failure::non_ff_payload(
                 "main",
@@ -16819,6 +16876,7 @@ MemAvailable:   23456789 kB
                 branch: "main".into(),
                 sha_at_conflict: "abc".into(),
                 written_at: "2026-09-07T00:00:00Z".into(),
+                autostash: None,
             };
             // Stalled merge, sentinel write failed (or shell-started merge).
             let f = merge_state_flags(Some("merge"), None);

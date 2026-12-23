@@ -83,7 +83,8 @@ def app_state_key() -> str:
 
 
 def gateway_rung_models() -> "tuple[tuple[str, str], ...]":
-    """The non-flash fallback rungs as ``(vendor row id, bare model id)``."""
+    """The fallback rungs as ``(vendor row id, bare model id)`` — the
+    reviewer's, and the cloud tiers of the KG / code summaries."""
     return tuple((str(v), str(m)) for v, m in config()["fallback"]["gateway_rungs"])
 
 

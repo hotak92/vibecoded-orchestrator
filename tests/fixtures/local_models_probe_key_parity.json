@@ -14,6 +14,27 @@
     "auth_expected": true
   },
   {
+    "name": "own managed localhost row at the address it is rendered at",
+    "url": "http://127.0.0.1:11435/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "localhost", "port": 11435},
+    "expected": true,
+    "auth_expected": true
+  },
+  {
+    "name": "own managed localhost row, another loopback spelling",
+    "url": "http://[::1]:11435/v1/models",
+    "row": {"mode": "vco_managed", "scheme": "http", "host": "localhost", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
+    "name": "an adopted localhost row gets no key at 127.0.0.1 either",
+    "url": "http://127.0.0.1:11435/v1/models",
+    "row": {"mode": "adopted_external", "scheme": "http", "host": "localhost", "port": 11435},
+    "expected": false,
+    "auth_expected": false
+  },
+  {
     "name": "LAN candidate is not the own row",
     "url": "http://192.168.1.20:11435/v1/models",
     "row": {"mode": "vco_managed", "scheme": "http", "host": "127.0.0.1", "port": 11435},

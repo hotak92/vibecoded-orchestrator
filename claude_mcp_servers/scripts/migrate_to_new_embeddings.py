@@ -26,11 +26,11 @@ Usage:
     python migrate_to_new_embeddings.py --all --backfill-only
 
 Environment:
-    WEAVIATE_URL            http://localhost:8081
+    WEAVIATE_URL            http://127.0.0.1:8081
     GRPC_PORT               50052
-    LOCAL_MODELS_URL        http://localhost:11435
+    LOCAL_MODELS_URL        http://127.0.0.1:11435
     EMBEDDING_MODEL         qwen3-embedding:0.6b
-    CODE_EMBED_SERVICE_URL  http://localhost:11440
+    CODE_EMBED_SERVICE_URL  http://127.0.0.1:11440
 """
 
 from __future__ import annotations
@@ -58,6 +58,9 @@ from vco_lib.log_setup import configure_logging
 # the canonical port) has ONE home. A CALL, not a mirror: the
 # `vco_lib.log_setup` import above is bare for the reason stated there, so
 # vco_lib is already a hard requirement of this script.
+from vco_lib.loopback_address import connect_host  # noqa: E402
+from vco_lib.service_probe_http import proxies_for, service_session  # noqa: E402
+from vco_lib.weaviate_helpers import direct_grpc_config
 from vco_lib.weaviate_helpers import weaviate_url_default
 # v0.2.107 (CG-2): every whole-class read goes through the shared cursor. A
 # class that lists nothing while it is not confirmed empty raises - so a
@@ -75,7 +78,7 @@ from vco_lib.local_model_server.endpoint import base_url as _local_models_base_u
 OLLAMA_URL = _local_models_base_url()
 # v0.2.97 (lane Y): through the ONE client resolver — explicit →
 # CODE_EMBED_SERVICE_URL → CODE_EMBED_URL (client alias) →
-# http://localhost:<CODE_EMBED_PORT|11440> (vco_lib.code_embed_image).
+# http://127.0.0.1:<CODE_EMBED_PORT|11440> (vco_lib.code_embed_image).
 from vco_lib.code_embed_image import service_base_url  # noqa: E402
 
 CODE_EMBED_SERVICE_URL = service_base_url()
@@ -126,7 +129,7 @@ def _fallback_embed(model: str, text: str, *, timeout: float) -> list[float]:
     """
     from vco_lib.embedding_providers.local_models import OllamaAdapter
 
-    with requests.Session() as session:
+    with service_session() as session:
         return OllamaAdapter(OLLAMA_URL, session, timeout=timeout).embed(model, text)
 
 
@@ -199,10 +202,13 @@ def get_client() -> weaviate.WeaviateClient:
         disable_weaviate_client_pypi_check()
     except Exception:
         pass
+    port = int(WEAVIATE_URL.split(":")[-1])
+    host = connect_host(WEAVIATE_URL.replace("http://", "").split(":")[0], port)
     client = weaviate.connect_to_local(
-        host=WEAVIATE_URL.replace("http://", "").split(":")[0],
-        port=int(WEAVIATE_URL.split(":")[-1]),
+        host=host,
+        port=port,
         grpc_port=GRPC_PORT,
+        additional_config=direct_grpc_config(host),
     )
     return client
 
@@ -273,6 +279,7 @@ def get_code_embedding(text: str) -> list[float] | None:
             f"{CODE_EMBED_SERVICE_URL}/api/embeddings",
             json={"model": "", "prompt": text},
             timeout=60,
+            proxies=proxies_for(CODE_EMBED_SERVICE_URL),
         )
         if resp.status_code == 200:
             return resp.json()["embedding"]
@@ -524,7 +531,8 @@ def main():
             sys.exit(1)
 
         try:
-            resp = requests.get(f"{CODE_EMBED_SERVICE_URL}/health", timeout=10)
+            resp = requests.get(f"{CODE_EMBED_SERVICE_URL}/health", timeout=10,
+                                proxies=proxies_for(CODE_EMBED_SERVICE_URL))
             if resp.status_code == 200:
                 logger.info("Code embedding service reachable: %s", resp.json())
             else:

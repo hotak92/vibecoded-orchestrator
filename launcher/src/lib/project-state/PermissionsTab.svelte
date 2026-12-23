@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type {
     ProjectPermission,
@@ -39,9 +40,11 @@
 
   let mcpRows = $state<McpRow[]>([]);
   let mcpLoading = $state(true);
+  let mcpError = $state<unknown>(null);
 
   async function loadMcp() {
     mcpLoading = true;
+    mcpError = null;
     try {
       const servers = await invoke<McpServerConfig[]>('get_mcp_servers');
       const ids = servers.map((s) => s.id);
@@ -61,7 +64,7 @@
         };
       });
     } catch (e) {
-      toast.error(e);
+      mcpError = e;
     } finally {
       mcpLoading = false;
     }
@@ -110,6 +113,7 @@
 
   let perms = $state<ProjectPermission[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let showAdd = $state(false);
 
   let nSubject = $state('');
@@ -118,9 +122,10 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       perms = await invoke<ProjectPermission[]>('list_project_permissions', { projectId });
-    } catch (e) { toast.error(e); }
+    } catch (e) { loadError = e; }
     finally { loading = false; }
   }
 
@@ -184,6 +189,8 @@
     <h4 class="ps-group-h">MCP servers <small>(per-project)</small></h4>
     {#if mcpLoading}
       <p class="ps-empty">Loading MCP servers…</p>
+    {:else if mcpError !== null}
+      <LoadError what="the MCP servers" message={mcpError} onRetry={() => void loadMcp()} />
     {:else if mcpRows.length === 0}
       <p class="ps-empty">No MCP servers configured.</p>
     {:else}
@@ -268,6 +275,8 @@
 
   {#if loading}
     <p class="ps-empty">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's permissions" message={loadError} onRetry={() => void load()} />
   {:else if perms.length === 0}
     <p class="ps-empty">No permissions configured.</p>
   {:else}

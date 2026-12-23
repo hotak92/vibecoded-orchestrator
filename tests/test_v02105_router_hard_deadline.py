@@ -458,7 +458,9 @@ def emit_outcome_event(event_type=None, task_id=None, payload=None, **kw):
 '''
 
 
-@pytest.mark.parametrize("shell", ["sh", "ps1"])
+@pytest.mark.parametrize("shell", [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), "ps1"])
 def test_slow_pre_bash_outcome_does_not_hold_the_hook(tmp_path: Path, shell: str) -> None:
     """The pre_bash outcome event (hub resolve + post: seconds under load)
     must not keep the hook "running": the harness waits for the hook's stdout

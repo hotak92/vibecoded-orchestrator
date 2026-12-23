@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """Trainability thresholds for the RL retrieval-reranker training corpus.
 
-Single source of truth for the four pre-train health checks used to
+Single source of truth for the three corpus-wide pre-train health checks used to
 decide whether the accumulated rl_events corpus is fit for offline
 training. Audit A2 (`v0252-rl-telemetry-log-quality-audit-2026-06-09.md`)
 derived these from end-to-end training experiments — below any one of
@@ -14,6 +14,13 @@ V52-K's re-collect plan into module-level constants so the trainability
 script + the offline trainer + V52-T's post-deploy smoke test all read
 from one place. Adjusting any threshold here propagates to every
 consumer on the next launch.
+
+v0.2.113 (owner): the fourth check, a minimum share for the largest single
+cohort, is gone. It failed the balanced multi-project corpora the one global
+model is trained on. Cohorts are now judged one by one, by the serving gate's
+own minimums (``claude_mcp_servers.rl_reranker.ranking_metrics``
+``GATE_MIN_QUERIES`` / ``GATE_MIN_CITED_QUERIES``); see
+``scripts/trainability_check.py``.
 
 Why a separate file from ``rl_training_targets.py``: that file is COPIED into
 the RL reranker's container image (``claude_mcp_servers/rl_reranker/
@@ -32,26 +39,25 @@ __all__ = [
     "TRAINABILITY_MIN_CITATION_PAIR_RATE",
     "TRAINABILITY_MIN_N_EMB_PRESENCE",
     "TRAINABILITY_MIN_QUERY_EMB_PRESENCE",
-    "TRAINABILITY_MIN_COHORT_UNIFORMITY",
     "TRAINABILITY_THRESHOLDS",
 ]
 
 
 # ─── Threshold values (see A2 verdict 2026-06-09) ────────────────────────
 
-#: Minimum fraction of retrieval events that have a matching ``answer``
-#: event pairing them. Pairs are what produce the supervised
+#: Minimum fraction of retrieval events that have a matching ``citation``
+#: event (same ``task_id``). Pairs are what produce the supervised
 #: cited/uncited target labels. Below 30% the corpus is dominated by
 #: retrievals with no downstream supervision signal, so the trainer
 #: can't compute per-candidate gradient targets. v0.2.51 measured 0.3%
 #: (1/295); V52-N's pairing fix is required to get this above the bar.
 TRAINABILITY_MIN_CITATION_PAIR_RATE: float = 0.30
 
-#: Minimum fraction of per-node entries in the corpus that have a
-#: non-empty ``n_emb`` field. The unified-target v3 training path
-#: reconstructs per-candidate cosines against ``query_emb`` at batch
-#: time; nodes missing ``n_emb`` get dropped from training. v0.2.51
-#: measured 8% (the V52-R fix is required to get above the bar).
+#: Minimum fraction of per-node entries in the corpus that carry the node's
+#: vector. It is counted on ``emb``, the field the trainer reads (with the
+#: pre-v0.2.73 ``n_emb`` accepted; the name of this constant is historical):
+#: a node without a vector cannot be scored and is dropped from training.
+#: v0.2.51 measured 8% (the V52-R fix is required to get above the bar).
 TRAINABILITY_MIN_N_EMB_PRESENCE: float = 0.95
 
 #: Minimum fraction of retrieval events that have a non-empty
@@ -62,15 +68,6 @@ TRAINABILITY_MIN_N_EMB_PRESENCE: float = 0.95
 #: collection.
 TRAINABILITY_MIN_QUERY_EMB_PRESENCE: float = 0.99
 
-#: Minimum fraction of retrieval events that come from a SINGLE cohort
-#: (project + embedding_model + embed_dim). Below 95% the corpus is
-#: too heterogeneous — different cohorts have different embedding
-#: spaces and the trainer would have to learn a per-cohort projection
-#: to use them jointly, which the current architecture doesn't support.
-#: v0.2.51 measured 99% orchestrator-root/qwen3/1024 dominance — comfortably
-#: above the bar.
-TRAINABILITY_MIN_COHORT_UNIFORMITY: float = 0.95
-
 
 #: Convenience map: metric_name -> threshold. Useful for the
 #: trainability-check script's compact verdict rendering.
@@ -78,5 +75,4 @@ TRAINABILITY_THRESHOLDS: dict[str, float] = {
     "citation_pair_rate": TRAINABILITY_MIN_CITATION_PAIR_RATE,
     "n_emb_presence": TRAINABILITY_MIN_N_EMB_PRESENCE,
     "query_emb_presence": TRAINABILITY_MIN_QUERY_EMB_PRESENCE,
-    "cohort_uniformity": TRAINABILITY_MIN_COHORT_UNIFORMITY,
 }

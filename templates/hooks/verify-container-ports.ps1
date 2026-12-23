@@ -109,7 +109,7 @@ function Write-VcoPortCheckLog {
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip — never fall back to an inline copy.
 $LibDir = Join-Path $PSScriptRoot "_lib"
@@ -137,7 +137,7 @@ $VcoRtRc = $null
 # printed the stderr tail.
 $VcoRtErr = Join-Path ([System.IO.Path]::GetTempPath()) "vco-containers-resolve.$PID.err"
 try {
-    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json 2>$VcoRtErr
+    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json --shared 2>$VcoRtErr
     $VcoRtRc = $LASTEXITCODE
     if ($VcoRtRc -in 0, 3, 4) { $VcoRt = ($VcoRtJson | Out-String) | ConvertFrom-Json }
 } catch { $VcoRt = $null }
@@ -259,10 +259,14 @@ function Get-VcoWatchList {
 
 $verbose = ($env:VCT_PORT_WATCHDOG_VERBOSE -eq "1")
 
+# This machine is never asked through a proxy. An empty WebProxy means "direct";
+# it works in Windows PowerShell 5.1, which has no -NoProxy.
+$DirectSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }
+
 function Test-PortHttp {
     param([int]$Port, [string]$Endpoint)
     try {
-        $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -WebSession $DirectSession -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
         return $false
@@ -285,7 +289,7 @@ function Test-PortHttpKey {
     if (-not $LmKeyFile) { return $false }
     try {
         $key = (Get-Content -LiteralPath $LmKeyFile -Raw -ErrorAction Stop).Trim()
-        $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing `
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -WebSession $DirectSession `
             -Headers @{ Authorization = "Bearer $key" } -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
@@ -297,7 +301,7 @@ function Test-PortTcp {
     param([int]$Port)
     try {
         $client = New-Object System.Net.Sockets.TcpClient
-        $task = $client.ConnectAsync("localhost", $Port)
+        $task = $client.ConnectAsync("127.0.0.1", $Port)
         if ($task.Wait(3000)) {
             $client.Close()
             return $true
@@ -314,17 +318,13 @@ function Test-ContainerRunning {
     return $names -contains $Name
 }
 
+# Tells real "running" from a zombie state-DB entry. The rule (only where the
+# engine runs on this very host) has ONE home, shared with ensure-containers.
+. (Join-Path $LibDir "container-pid.ps1")
 function Test-ContainerPidAlive {
     param([string]$Name)
-    # Docker has no zombie state-DB issue (centralised daemon manages
-    # state honestly). Always treat docker containers' "running" as
-    # truthful. Same for any runtime where the container PID lives in
-    # a VM (Docker Desktop on macOS/Windows, Podman Machine).
-    if ($runtime -ne "podman") { return $true }
-    if (-not $IsLinux) { return $true }
-    $pidStr = & $runtime inspect $Name --format "{{.State.Pid}}" 2>$null
-    if (-not $pidStr -or $pidStr -eq "0") { return $false }
-    return Test-Path "/proc/$pidStr"
+    $pidStr = (& $runtime inspect $Name --format "{{.State.Pid}}" 2>$null | Out-String).Trim()
+    return Test-VcoContainerPidAlive -Runtime $runtime -ContainerPid $pidStr -Container $Name
 }
 
 function Find-VcoZombies {

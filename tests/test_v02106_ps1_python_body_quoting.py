@@ -88,6 +88,11 @@ MIGRATED_BODIES: dict[str, list[str]] = {
     "user-prompt-submit-reminder.ps1": ["scanSrc"],
 }
 
+#: v0.2.113: migrated from a program PIPED to ``python -``. On Windows such an
+#: interpreter outlived a killed hook, waiting for the rest of its program.
+PIPED_BEFORE = ("post-bash-context-record.ps1", "post-edit-outcome.ps1", "py-compile-check.ps1")
+PIPED_PROGRAM_RE = re.compile(r"\|\s*&\s*\$\w+\s+-(?:\s|$|\))")
+
 #: post-bash-context-record.ps1 passes its body INLINE to -Body (no
 #: variable), so it is extracted from the invocation itself.
 INLINE_BODY_FILES = ("post-bash-context-record.ps1",)
@@ -200,6 +205,15 @@ def test_migrated_hooks_invoke_the_one_helper_and_keep_no_dash_c():
             f"{name} no longer runs its Python body through "
             "_lib/run-python-program.ps1"
         )
+
+
+def test_no_shipped_ps1_pipes_a_program_into_an_interpreter():
+    for path in sorted(TEMPLATES.rglob("*.ps1")):
+        code = [ln for ln in path.read_text(encoding="utf-8-sig").splitlines()
+                if not ln.lstrip().startswith("#")]
+        assert not [ln for ln in code if PIPED_PROGRAM_RE.search(ln)], path.name
+    for name in PIPED_BEFORE:
+        assert "Invoke-VcoPythonProgram" in _read_ps1(name), name
 
 
 def test_the_helper_is_declared_ps1_only_in_both_gates():

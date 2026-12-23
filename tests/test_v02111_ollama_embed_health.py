@@ -399,7 +399,7 @@ def test_hub_cli_probes_the_markers_failing_model_and_consumes_the_marker(
     code_model = "unclemusclez/jina-embeddings-v2-base-code:latest"
     vct = tmp_path / "vct"
     op.request_ollama_heal(Http500(CRASH), vct_root=vct, model=code_model)
-    row = SimpleNamespace(scheme="http", host="127.0.0.1", port=11435)
+    row = SimpleNamespace(scheme="http", host="127.0.0.1", port=11435, mode="vco_managed")
     monkeypatch.setattr("vco_lib.service_endpoints.load_rows", lambda _db: {"local_models": row})
     monkeypatch.setattr(
         "vco_lib.containers.resolve", lambda **_k: SimpleNamespace(runtime="podman")

@@ -41,8 +41,9 @@ export function kgReviewerModelHint(info: Pick<KgReviewerModelInfo, 'env_overrid
     'After each commit a background reviewer updates the KG nodes under knowledge/ ' +
     '(never docs or code), reverts any edit that breaks its rules, and commits only ' +
     'its own nodes as "kg-sync: <hash> <subject>". This model is used on every ' +
-    'project. If it is unavailable, only a comparable gateway model (Kimi K3.1 Pro, GLM-5.4) ' +
-    'may stand in - never a flash model - otherwise the review is skipped. ' +
+    'project. If it is unavailable, a gateway model stands in (Kimi K3.1 Pro, then GLM-5.4, ' +
+    'then DeepSeek V4.1 Flash); with none available the commit waits for the next ' +
+    "commit's review. " +
     `${info.env_override_key} in the environment overrides this choice.`
   );
 }

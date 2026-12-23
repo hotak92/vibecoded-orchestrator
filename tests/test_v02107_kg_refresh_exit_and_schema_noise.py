@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.107 — what a KG ``--all`` reports that is not a failure.
 
-* A knowledge node with no title is a property of the user's FILE. As a run
+* A knowledge node with no text is a property of the user's FILE. As a run
   error it made ``generate-kg-summary.py --all`` exit 1 after every sync, so
   ``kg_node_formats_refresh_failed`` was re-raised each time and no retry could
   clear it. It is a named skip now (exit 0); a backend failure is still exit 1.
@@ -32,7 +32,8 @@ if str(REPO_ROOT) not in sys.path:
 from tests import test_v02103_nodeformats_merge as NF  # noqa: E402
 from tests import test_wiring_w8_shared_chunk_plan as W8  # noqa: E402
 
-UNTITLED = "---\ntype: concept\n---\n\nprose with neither a title nor a heading.\n"
+EMPTY = "---\ntype: concept\n---\n\n"
+UNTITLED = "---\ntype: concept\n---\n\n" + "prose with neither a title nor a heading.\n" * 20
 
 
 def _bulk(monkeypatch, capsys, kdir: Path, mod=None):
@@ -47,53 +48,68 @@ def _bulk(monkeypatch, capsys, kdir: Path, mod=None):
     return ei.value.code, capsys.readouterr().out
 
 
-# ── a title-less node is a named skip ───────────────────────────────────────
+# ── a node without text is a named skip; one without a title is not ─────────
 
 
-def test_a_node_without_a_title_is_a_named_skip_and_the_run_exits_zero(
+def test_a_node_without_text_is_a_named_skip_and_the_run_exits_zero(
     tmp_path, monkeypatch, capsys,
 ):
     kdir = NF._seed_project(tmp_path / "proj", n=2)
-    (kdir / "concepts" / "untitled.md").write_text(UNTITLED, encoding="utf-8")
+    (kdir / "concepts" / "empty.md").write_text(EMPTY, encoding="utf-8")
 
     code, out = _bulk(monkeypatch, capsys, kdir)
 
     assert code == 0, out
-    assert "generated: 2" in out and "errors: 0" in out and "no title: 1" in out, out
-    assert "SKIP  knowledge/concepts/untitled.md (no title" in out, out
+    assert "generated: 2" in out and "errors: 0" in out and "no text: 1" in out, out
+    assert "SKIP  knowledge/concepts/empty.md (no text" in out, out
     assert "ERROR" not in out, out
     # named once more after the tally, so a long log still shows which files
-    assert "Skipped 1 node(s) without a title" in out
-    assert "knowledge/concepts/untitled.md" in out.split("Skipped 1 node(s)")[1]
+    assert "Skipped 1 node(s) without any text" in out
+    assert "knowledge/concepts/empty.md" in out.split("Skipped 1 node(s)")[1]
     sidecar = json.loads((kdir / ".node_formats.json").read_text(encoding="utf-8"))
-    assert "knowledge/concepts/untitled.md" not in sidecar
+    assert "knowledge/concepts/empty.md" not in sidecar
     assert len(sidecar) == 2
 
 
-def test_only_title_less_nodes_still_exits_zero(tmp_path, monkeypatch, capsys):
+def test_a_node_without_a_title_is_summarized_under_its_file_name(tmp_path, monkeypatch, capsys):
+    """The Weaviate sync stores such a node under its file name; skipping it here
+    left ~80 real notes of one project without a summary."""
     kdir = tmp_path / "proj" / "knowledge"
     (kdir / "concepts").mkdir(parents=True)
-    (kdir / "concepts" / "untitled.md").write_text(UNTITLED, encoding="utf-8")
+    note = kdir / "concepts" / "tyre-findings.md"
+    note.write_text(UNTITLED, encoding="utf-8")
+    code, out = _bulk(monkeypatch, capsys, kdir)
+    assert code == 0 and "generated: 1" in out and "no text" not in out, out
+    entry = json.loads((kdir / ".node_formats.json").read_text(encoding="utf-8"))["knowledge/concepts/tyre-findings.md"]
+    sync = NF._load_sync(tmp_path / "proj", monkeypatch)
+    assert entry["title"] == sync.parse_markdown_node(UNTITLED, note)["title"] == "tyre-findings"
+    assert entry["summary"]
+
+
+def test_only_empty_nodes_still_exits_zero(tmp_path, monkeypatch, capsys):
+    kdir = tmp_path / "proj" / "knowledge"
+    (kdir / "concepts").mkdir(parents=True)
+    (kdir / "concepts" / "empty.md").write_text(EMPTY, encoding="utf-8")
     code, out = _bulk(monkeypatch, capsys, kdir)
     assert code == 0, out
-    assert "generated: 0" in out and "no title: 1" in out
+    assert "generated: 0" in out and "no text: 1" in out
 
 
-def test_the_tally_line_is_unchanged_when_every_node_has_a_title(
+def test_the_tally_line_is_unchanged_when_every_node_has_text(
     tmp_path, monkeypatch, capsys,
 ):
     kdir = NF._seed_project(tmp_path / "proj", n=1)
     code, out = _bulk(monkeypatch, capsys, kdir)
     assert code == 0, out
-    assert "no title" not in out
+    assert "no text" not in out
     assert "errors: 0, archived: 0" in out
 
 
 def test_a_backend_failure_is_still_exit_one(tmp_path, monkeypatch, capsys):
     """Leave-alone: a tier that failed is owed work, and exit 1 is how the
-    sync learns it — also with a title-less node in the same run."""
+    sync learns it — also with an empty node in the same run."""
     kdir = NF._seed_project(tmp_path / "proj", n=2)
-    (kdir / "concepts" / "untitled.md").write_text(UNTITLED, encoding="utf-8")
+    (kdir / "concepts" / "empty.md").write_text(EMPTY, encoding="utf-8")
     mod = NF._load_generator()
     mod._sb.reset_backend_cache()
     mod._sb._BACKEND_CACHE["choice"] = "cli"
@@ -108,20 +124,20 @@ def test_a_backend_failure_is_still_exit_one(tmp_path, monkeypatch, capsys):
     code, out = _bulk(monkeypatch, capsys, kdir, mod)
 
     assert code == 1, out
-    assert "errors: 2" in out and "no title: 1" in out, out
+    assert "errors: 2" in out and "no text: 1" in out, out
     assert "ERROR knowledge/concepts/node-0.md" in out
 
 
-def test_the_sync_records_no_refresh_failure_for_a_title_less_node(
+def test_the_sync_records_no_refresh_failure_for_an_empty_node(
     tmp_path, monkeypatch,
 ):
     """Real order: kg-sync's post-walk refresh runs the REAL generator over a
-    tree holding a title-less node. Before, its exit 1 re-raised
+    tree holding an empty node. Before, its exit 1 re-raised
     ``kg_node_formats_refresh_failed`` after every sync."""
     root = tmp_path / "proj"
     kdir = NF._seed_project(root, 1)
-    (kdir / "concepts" / "untitled.md").write_text(UNTITLED, encoding="utf-8")
-    # every node with a title already has its entry: the run needs no backend
+    (kdir / "concepts" / "empty.md").write_text(EMPTY, encoding="utf-8")
+    # every node with text already has its entry: the run needs no backend
     gen = NF._load_generator()
     NF._stub_ladder(monkeypatch, gen)
     monkeypatch.setattr(gen, "get_chunks_from_weaviate", lambda *_a, **_k: [])
@@ -136,7 +152,7 @@ def test_the_sync_records_no_refresh_failure_for_a_title_less_node(
     monkeypatch.setattr(pex, "resolve_install_root", lambda *a, **k: REPO_ROOT)
     # the child must reach a selectable backend to get past the "no backend"
     # exit; `cli` is selected when a `claude` binary is on PATH — give it a
-    # stub that is never called (every titled node is already cached).
+    # stub that is never called (every other node is already cached).
     bindir = tmp_path / "bin"
     bindir.mkdir()
     stub = bindir / "claude"
@@ -150,7 +166,7 @@ def test_the_sync_records_no_refresh_failure_for_a_title_less_node(
     out = buf.getvalue()
     if "no summary backend" in out:
         pytest.skip("no selectable summary backend in this environment")
-    assert "no title: 1" in out, out
+    assert "no text: 1" in out, out
     cids = [e["condition_id"] for e in NF._deferred_entries(root)]
     assert "kg_node_formats_refresh_failed" not in cids, (cids, out[-1500:])
 

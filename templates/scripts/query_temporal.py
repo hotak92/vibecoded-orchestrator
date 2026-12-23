@@ -32,7 +32,7 @@ def parse_frontmatter(file_path: Path) -> Optional[dict]:
     Returns:
         Dictionary of frontmatter fields, or None if no frontmatter
     """
-    content = file_path.read_text()
+    content = file_path.read_text(encoding="utf-8")
 
     if not content.strip().startswith('---'):
         return None

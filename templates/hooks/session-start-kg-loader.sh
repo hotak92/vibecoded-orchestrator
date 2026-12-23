@@ -113,6 +113,9 @@ fi
 # (--ensure-precreated). A lane it cannot remove is recorded and logged to
 # .claude/logs/scratch-sweep.log, and `vco doctor` names it. Needs the VCO
 # venv (vco_lib); without one it is skipped. Never on the per-tool-call path.
+# v0.2.113: `--logs` also prunes VCO's own old per-run logs, trims its ledgers
+# and removes killed writers' temp files (vco_lib/log_sweep.py; knob
+# VCO_LOG_TTL_HOURS) in that same detached process.
 # PARITY: session-start-kg-loader.ps1 detaches the same command.
 # shellcheck source=_lib/resolve-vco-venv.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/resolve-vco-venv.sh" ] && . "$SCRIPT_DIR/_lib/resolve-vco-venv.sh"
@@ -120,7 +123,7 @@ if command -v resolve_vco_venv_python >/dev/null 2>&1; then
     resolve_vco_venv_python "$SCRIPT_DIR" || true
     if [ -n "${VCO_VENV_PYTHON:-}" ]; then
         ( "$VCO_VENV_PYTHON" -m vco_lib.scratch_dir sweep --project "$PROJECT_DIR" \
-            --ensure-precreated </dev/null >/dev/null 2>&1 & )
+            --ensure-precreated --logs </dev/null >/dev/null 2>&1 & )
         # v0.2.105: which Claude account this project's gateway chats are
         # billed to — printed ONLY once a second account exists (the one home
         # is vco_lib.gateway_accounts session-line; names and states only).

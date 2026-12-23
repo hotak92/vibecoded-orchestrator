@@ -17,6 +17,7 @@ Test names say which side they assert:
 
 from __future__ import annotations
 
+import os
 import json
 import sqlite3
 import sys
@@ -182,11 +183,11 @@ class TestCheckPathOverlap(unittest.TestCase):
         self.assertEqual(hits[0].project_id, "p1")
 
     def test_inside_another_project_act(self):
-        hits = pm.check_path_overlap("/w/two/deep", self.ROWS, platform="linux")
+        hits = pm.check_path_overlap("/w/two/deep", self.ROWS)
         self.assertIn("inside", [h.relation for h in hits])
 
     def test_contains_another_project_act(self):
-        hits = pm.check_path_overlap("/w", self.ROWS, platform="linux")
+        hits = pm.check_path_overlap("/w", self.ROWS)
         self.assertTrue(all(h.relation == "contains" for h in hits))
         self.assertEqual(len(hits), 3)
 
@@ -895,7 +896,7 @@ class TestHarnessState(unittest.TestCase):
         (self.home / ".claude" / "projects" / slug / "memory").mkdir(parents=True)
         report = pm.harness_state_report(self.src, self.dst, home=self.home)
         self.assertTrue(report["old_present"])
-        self.assertIn("cp -rn", report["memory_copy_command"])
+        self.assertIn("robocopy" if os.name == "nt" else "cp -rn", report["memory_copy_command"])
         self.assertNotIn(
             "mv ",
             report["memory_copy_command"],
@@ -915,7 +916,7 @@ class TestHarnessState(unittest.TestCase):
 
         self.assertEqual(
             pm.harness_slug("/home/x/VCO_dev"),
-            claude_session_dir_for(Path("/home/x/VCO_dev")).name,
+            claude_session_dir_for(Path("/home/x/VCO_dev").resolve()).name,
             "re-deriving the slug here would be a second home for a rule that "
             "has already drifted once",
         )
@@ -1044,7 +1045,7 @@ class TestDeferralWiring(unittest.TestCase):
     def test_dismiss_command_is_rooted_at_the_new_folder(self):
         """M-4: an old-rooted command dismisses in the ledger nobody reads."""
         cmd = pm._dismiss_command(Path("/new/root"), "some_cid")
-        self.assertIn("/new/root", cmd)
+        self.assertIn(str(Path("/new/root")), cmd)
         self.assertIn("dismiss-deferral", cmd)
 
 

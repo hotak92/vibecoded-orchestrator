@@ -45,6 +45,10 @@ from pathlib import Path
 
 import pytest
 
+#: On Windows a bundle run asks the CLI its version (the hooks' exec form needs
+#: 2.1.139 or newer).
+pytestmark = pytest.mark.usefixtures("fake_claude_cli")
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

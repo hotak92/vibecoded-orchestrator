@@ -8,6 +8,11 @@
     type RlScoringDefault,
   } from '$lib/rl-scoring-default';
   import RlScoringSwitch from '$lib/components/RlScoringSwitch.svelte';
+  import LoadError from '$lib/components/LoadError.svelte';
+  import TelemetryConsent from '$lib/preferences/TelemetryConsent.svelte';
+  import { goto } from '$app/navigation';
+  import { toast } from '$lib/stores/toast';
+  import type { TelemetryStatus } from '$lib/types/project-state';
 
   let { onClose }: { onClose: () => void } = $props();
 
@@ -25,26 +30,14 @@
     description: string;
     enabled: boolean;
     command: string;
-    min_tier: string;
     port: number | null;
     configurable: boolean;
     settings: Record<string, McpSetting>;
   }
 
-  interface FeatureFlags {
-    tier: string;
-    can_auto_update: boolean;
-    has_curated_agents: boolean;
-    has_mao: boolean;
-  }
-
   interface OrchestratorConfig {
     install_path: string;
-    tier: string;
-    auto_update_enabled: boolean;
     rl_retrieval_enabled: boolean;
-    telemetry_enabled: boolean;
-    telemetry_anonymous_usage: boolean;
     mcp_servers: McpServer[];
   }
 
@@ -56,7 +49,14 @@
   // v0.2.106 (owner 2026-11-12): RL scoring's served "nothing chosen" default
   // (on only with a trained model bundled for the active profile).
   let rlDefault = $state<RlScoringDefault | null | undefined>(undefined);
-  let features = $state<FeatureFlags | null>(null);
+  // The one automatic-update-check preference (Preferences → Updates shows the
+  // same one). `null` = not read: the switch is then disabled, never a guess.
+  let autoCheck = $state<boolean | null>(null);
+  let autoCheckSaving = $state(false);
+  // Privacy tab: `telemetry_status`, read when the tab is first opened.
+  let telemetry = $state<TelemetryStatus | null>(null);
+  let telemetryError = $state<string | null>(null);
+  let telemetryLoading = $state(false);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let editingMcp = $state<string | null>(null);
@@ -64,12 +64,14 @@
 
   async function loadConfig() {
     loading = true;
+    error = null;
     try {
-      // P0-5 (v0.2.54): the backend resolves the tier from the cached
-      // license state (tier_cache) — no frontend-supplied apps list.
-      const [cfg, flags, lock, rlDef] = await Promise.all([
+      const [cfg, auto, lock, rlDef] = await Promise.all([
         invoke<OrchestratorConfig>('get_orchestrator_config'),
-        invoke<FeatureFlags>('get_feature_flags'),
+        invoke<boolean>('get_auto_check_enabled').catch((e) => {
+          console.warn('[McpDashboard] get_auto_check_enabled read failed:', e);
+          return null;
+        }),
         invoke<string | null>('rl_scoring_lock').catch((e) => {
           console.warn('[McpDashboard] rl_scoring_lock read failed:', e);
           return undefined;
@@ -80,13 +82,51 @@
         }),
       ]);
       config = cfg;
-      features = flags;
+      autoCheck = auto;
       rlLock = lock;
       rlDefault = rlDef;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadTelemetry() {
+    telemetryLoading = true;
+    try {
+      telemetry = await invoke<TelemetryStatus>('telemetry_status');
+      telemetryError = null;
+    } catch (e) {
+      telemetryError = e instanceof Error ? e.message : String(e);
+    } finally {
+      telemetryLoading = false;
+    }
+  }
+
+  function openPrivacyTab() {
+    activeTab = 'telemetry';
+    if (!telemetry && !telemetryLoading) void loadTelemetry();
+  }
+
+  function openPreferences(section: string) {
+    onClose();
+    void goto(`/preferences?section=${section}`);
+  }
+
+  async function toggleAutoCheck(e: Event) {
+    const box = e.currentTarget as HTMLInputElement;
+    const next = box.checked;
+    autoCheckSaving = true;
+    try {
+      await invoke('set_auto_check_enabled', { enabled: next });
+      autoCheck = next;
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      autoCheckSaving = false;
+      // A failed write leaves the switch as it was: show that, not the click.
+      box.checked = autoCheck ?? false;
     }
   }
 
@@ -128,28 +168,10 @@
   // per-project RL toggle. While the RL scoring lock holds it renders the
   // truth — unchecked, disabled, with the reason (see $lib/rl-scoring-default).
   const rlSwitch = $derived(
-    config && features
+    config
       ? rlScoringSwitchView(config.rl_retrieval_enabled, rlLock)
       : null,
   );
-
-  function tierLabel(tier: string): string {
-    if (tier === 'free') return 'Free';
-    if (tier === 'pro') return 'Pro';
-    if (tier === 'mao') return 'MAO';
-    if (tier === 'enterprise') return 'Enterprise';
-    if (tier === 'admin') return 'Admin';
-    return tier;
-  }
-
-  function tierColor(tier: string): string {
-    if (tier === 'free') return 'var(--color-teal)';
-    if (tier === 'pro') return 'var(--color-purple)';
-    if (tier === 'mao') return 'var(--color-pink)';
-    if (tier === 'enterprise') return 'var(--color-pink)';
-    if (tier === 'admin') return 'var(--color-pink)';
-    return 'var(--color-mid)';
-  }
 
   function isContainerService(cmd: string): boolean {
     return cmd.startsWith('container:');
@@ -164,11 +186,6 @@
   {#snippet header()}
     <div class="dashboard-header-row">
       <h2>Orchestrator Dashboard</h2>
-      {#if features}
-        <span class="tier-badge" style="--tier-color: {tierColor(features.tier)}">
-          {tierLabel(features.tier)}
-        </span>
-      {/if}
       <button class="close-btn" onclick={onClose} aria-label="Close">&times;</button>
     </div>
     <!-- Tabs (rendered in header so they stay pinned above the scrolling body) -->
@@ -179,7 +196,7 @@
       <button class="tab" class:active={activeTab === 'features'} onclick={() => activeTab = 'features'}>
         Features
       </button>
-      <button class="tab" class:active={activeTab === 'telemetry'} onclick={() => activeTab = 'telemetry'}>
+      <button class="tab" class:active={activeTab === 'telemetry'} onclick={openPrivacyTab}>
         Privacy
       </button>
     </div>
@@ -187,7 +204,10 @@
   {#snippet body()}
     {#if loading}
       <div class="spinner"></div>
-    {:else if config && features}
+    {:else if !config}
+      <!-- A failed first load: the error and a Retry, never an empty dialog. -->
+      <LoadError what="the dashboard" message={error ?? 'No answer from the launcher.'} onRetry={() => void loadConfig()} />
+    {:else}
       <div class="dashboard-body-inner">
 
         {#if error}
@@ -278,21 +298,27 @@
         <!-- Tab: Features -->
         {:else if activeTab === 'features'}
           <div class="features-list">
-            <!-- Auto-update -->
+            <!-- Automatic update check: the preference both update checks read
+                 (Preferences → Updates shows the same switch). -->
             <div class="feature-row">
               <div class="feature-info">
-                <h3>Auto-update</h3>
-                <p>Automatically check and install orchestrator updates</p>
+                <h3>Check for updates automatically</h3>
+                <p>
+                  Hourly while the launcher is open, plus a daily background check. Updates are
+                  installed only when you choose to.
+                  <button class="link-btn" onclick={() => openPreferences('update-options')}>Update settings</button>
+                </p>
+                {#if autoCheck === null}
+                  <p class="rl-locked-notice">This setting could not be read.</p>
+                {/if}
               </div>
               <label class="toggle-switch">
-                <input type="checkbox" checked={config.auto_update_enabled}
-                  disabled={!features.can_auto_update}
-                  onchange={(e) => updateSetting('auto_update_enabled', String((e.target as HTMLInputElement).checked))} />
+                <input type="checkbox" data-testid="auto-check-switch" checked={autoCheck ?? false}
+                  aria-label="Check for updates automatically"
+                  disabled={autoCheck === null || autoCheckSaving}
+                  onchange={toggleAutoCheck} />
                 <span class="toggle-slider"></span>
               </label>
-              {#if !features.can_auto_update}
-                <span class="upgrade-hint">Pro</span>
-              {/if}
             </div>
 
             <!-- RL Retrieval -->
@@ -321,33 +347,20 @@
         <!-- Tab: Telemetry -->
         {:else if activeTab === 'telemetry'}
           <div class="features-list">
-            <div class="telemetry-intro">
-              <p>We collect minimal, anonymous data to improve the product. No code, file contents, or personal information is ever collected.</p>
-            </div>
-
-            <div class="feature-row">
-              <div class="feature-info">
-                <h3>Telemetry</h3>
-                <p>License validation + product version (required for paid tiers)</p>
-              </div>
-              <label class="toggle-switch">
-                <input type="checkbox" checked={config.telemetry_enabled}
-                  onchange={(e) => updateSetting('telemetry_enabled', String((e.target as HTMLInputElement).checked))} />
-                <span class="toggle-slider"></span>
-              </label>
-            </div>
-
-            <div class="feature-row">
-              <div class="feature-info">
-                <h3>Anonymous usage analytics</h3>
-                <p>Feature usage counts and performance metrics (no code or content)</p>
-              </div>
-              <label class="toggle-switch">
-                <input type="checkbox" checked={config.telemetry_anonymous_usage}
-                  onchange={(e) => updateSetting('telemetry_anonymous_usage', String((e.target as HTMLInputElement).checked))} />
-                <span class="toggle-slider"></span>
-              </label>
-            </div>
+            <p class="telemetry-intro">
+              What VCO may send off this computer. Nothing is uploaded unless both switches are on.
+              They are the same switches as in
+              <button class="link-btn" onclick={() => openPreferences('privacy')}>Preferences → Privacy</button>.
+            </p>
+            {#if telemetryError}
+              <LoadError what="the telemetry settings" message={telemetryError} busy={telemetryLoading}
+                onRetry={() => void loadTelemetry()} />
+            {:else if telemetryLoading && !telemetry}
+              <div class="spinner"></div>
+            {/if}
+            {#if telemetry}
+              <TelemetryConsent bind:status={telemetry} />
+            {/if}
           </div>
         {/if}
       </div>
@@ -368,17 +381,6 @@
     font-size: 24px; cursor: pointer; padding: 0 4px;
   }
   .close-btn:hover { color: var(--color-text); }
-  .tier-badge {
-    padding: 4px 12px;
-    border-radius: 12px;
-    font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    color: var(--tier-color);
-    border: 1px solid var(--tier-color);
-    opacity: 0.9;
-  }
   .dashboard-body-inner { padding-top: 4px; }
 
   /* Tabs (sit at the bottom of the dialog header). */
@@ -523,18 +525,18 @@
   .feature-info p { font-size: 12px; color: var(--color-muted); }
   .rl-locked-notice { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--color-purple, #7b5fff); }
   .rl-opt-in { margin-top: 4px; font-size: 0.85em; opacity: 0.85; }
-  .upgrade-hint {
-    font-size: 11px;
-    color: var(--color-purple);
-    background: rgba(123, 95, 255, 0.1);
-    padding: 2px 8px;
-    border-radius: 4px;
-    white-space: nowrap;
+  .link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--color-teal);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
   }
 
   /* Telemetry */
-  .telemetry-intro { margin-bottom: 8px; }
-  .telemetry-intro p { font-size: 13px; color: var(--color-mid); line-height: 1.6; }
+  .telemetry-intro { margin: 0; font-size: 13px; color: var(--color-mid); line-height: 1.6; }
 
   /* Error */
   .error-box {

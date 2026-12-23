@@ -2065,7 +2065,7 @@ def _settings_path(args: argparse.Namespace) -> Path:
 def _emit(payload: Dict[str, Any]) -> None:
     """Print exactly one JSON object on stdout. stdout is a machine
     contract here — nothing else may be written to it."""
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
 
 

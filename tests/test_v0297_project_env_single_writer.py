@@ -42,11 +42,11 @@ _RUST_FRESH_TEMPLATE = (
     "# treated as \"use default\". Created by vco 2026-05-06.\n"
     "\n"
     "# === Service URLs (launcher-resolved; edit only if you know what you're doing) ===\n"
-    "# WEAVIATE_URL=http://localhost:8081\n"
+    "# WEAVIATE_URL=http://127.0.0.1:8081\n"
     "# WEAVIATE_PORT=8081\n"
-    "# OLLAMA_URL=http://localhost:11435\n"
+    "# OLLAMA_URL=http://127.0.0.1:11435\n"
     "# OLLAMA_PORT=11435\n"
-    "# CODE_EMBED_URL=http://localhost:11440\n"
+    "# CODE_EMBED_URL=http://127.0.0.1:11440\n"
     "\n"
     "# === Per-project Weaviate collections ===\n"
     "# Resolved by the launcher when the project is registered. Don't\n"
@@ -121,7 +121,7 @@ def test_fresh_project_gets_scaffold_and_block(tmp_path: Path) -> None:
     assert block.rstrip().endswith(ENV_TEMPLATE_END)
     assert _assignments(text, "KG_COLLECTION") == ["Acme_KnowledgeGraph"]
     assert _assignments(text, "PROJECT_NAME") == ["Acme"]
-    assert _assignments(text, "WEAVIATE_URL") == ["http://localhost:18081"]
+    assert _assignments(text, "WEAVIATE_URL") == ["http://127.0.0.1:18081"]
     assert _assignments(text, "OPENAI_API_KEY") == []
 
 
@@ -273,7 +273,7 @@ def test_strip_removes_the_block_whole_and_leaves_the_users_own_lines(tmp_path: 
     db = _db(tmp_path, folder)
     user_lines = (
         "# my header\nUSER_API_KEY=secret123\nKG_COLLECTION=Old_KG\n"
-        "# OLLAMA_URL=http://localhost:11435\nexport PROJECT_NAME=Mine\n"
+        "# OLLAMA_URL=http://127.0.0.1:11435\nexport PROJECT_NAME=Mine\n"
     )
     (folder / ".env").write_text(user_lines, encoding="utf-8")
     assert _cli("apply", db, folder).returncode == 0

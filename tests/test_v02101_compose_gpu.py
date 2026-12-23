@@ -29,6 +29,7 @@ from vco_lib import containers
 from vco_lib import gpu_verify as gv
 from vco_lib import install_services_up as isu
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import startable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SH = REPO_ROOT / "scripts" / "launch-claude-mcp-stack.sh"
@@ -273,7 +274,7 @@ def test_deferral_entry_only_for_missing_and_recipe_resolves():
     recreated = recipe.split("up -d --force-recreate ", 1)[1].split()[0]
     base = yaml.safe_load((REPO_ROOT / "infrastructure" / "docker-compose.yml").read_text(encoding="utf-8"))
     assert recreated in base["services"], recreated
-    assert "cd /infra" in recipe
+    assert str(Path("/infra")) in recipe and ("cd " in recipe or os.name == "nt")
     assert "python install.py --update" in recipe
     # docker hosts get the toolkit-into-daemon recipe instead of CDI.
     docker_entry = gv.deferral_entry(gv.GPUVerdict(gv.GPU_MISSING, "x"), runtime="docker",
@@ -551,7 +552,7 @@ def test_ps1_wrapper_parity_same_check_same_args(tmp_path: Path):
         f". '{PS1}'; "
         f"$script:VctOwnRoot = '{root}'; $script:VctStackWorkingDir = '{wd}'; "
         f"$script:VctStackLogFile = '{tmp_path / 'log'}'; "
-        f"Invoke-GpuVerify -Python '{fake_py}' -RuntimeBin 'podman' -Reason 'degraded'"
+        f"Invoke-GpuVerify -Python '{startable(fake_py)}' -RuntimeBin 'podman' -Reason 'degraded'"
     )
     proc = subprocess.run(
         [PWSH or "pwsh", *PWSH_BASE_FLAGS, "-NonInteractive", "-Command", ps_cmd],

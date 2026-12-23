@@ -23,8 +23,8 @@ const e = (key: string, label: string, category?: string, related?: string[]): G
 describe('glossary data', () => {
   const all = allEntries();
 
-  it('has the 17 terms, each in a known category', () => {
-    expect(all).toHaveLength(17);
+  it('has the 16 terms, each in a known category', () => {
+    expect(all).toHaveLength(16);
     for (const x of all) expect(GLOSSARY_CATEGORIES).toContain(x.category);
   });
 
@@ -43,8 +43,8 @@ describe('glossary data', () => {
 
 describe('groupGlossary', () => {
   const list = [
-    e('b', 'Beta', 'Plans'),
-    e('a', 'alpha', 'Plans'),
+    e('b', 'Beta', 'Licenses'),
+    e('a', 'alpha', 'Licenses'),
     e('k', 'Kappa', 'Memory and search'),
     e('z', 'Zeta', 'Zzz custom'),
     e('n', 'Nothing'),
@@ -52,13 +52,13 @@ describe('groupGlossary', () => {
 
   it('orders categories as listed, then unknown ones, entries A-Z', () => {
     const g = groupGlossary(list);
-    expect(g.map((x) => x.category)).toEqual(['Memory and search', 'Plans', UNCATEGORISED, 'Zzz custom']);
+    expect(g.map((x) => x.category)).toEqual(['Memory and search', 'Licenses', UNCATEGORISED, 'Zzz custom']);
     expect(g[1].entries.map((x) => x.label)).toEqual(['alpha', 'Beta']);
   });
 
   it('keeps only one letter when asked, dropping empty groups', () => {
     const g = groupGlossary(list, 'A');
-    expect(g).toEqual([{ category: 'Plans', entries: [list[1]] }]);
+    expect(g).toEqual([{ category: 'Licenses', entries: [list[1]] }]);
     expect(groupGlossary(list, 'Q')).toEqual([]);
   });
 
@@ -77,7 +77,7 @@ describe('letters', () => {
 
 describe('relatedEntries', () => {
   it('skips unknown keys and the entry itself', () => {
-    const x = e('kg', 'Knowledge Graph', 'Plans', ['kg', 'no-such-term', 'embedding']);
+    const x = e('kg', 'Knowledge Graph', 'Licenses', ['kg', 'no-such-term', 'embedding']);
     expect(relatedEntries(x).map((r) => r.key)).toEqual(['embedding']);
   });
 });

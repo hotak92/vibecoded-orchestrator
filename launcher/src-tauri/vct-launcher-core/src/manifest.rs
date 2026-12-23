@@ -1616,7 +1616,7 @@ pub struct ContainerInstallBlock {
     pub image: String,
     /// When true, the pulled tag is `manifest.version` (e.g. "0.1.0").
     /// When false, the tag is read from `InstallBlock::r#ref` (allows
-    /// "latest" floating-tag pulls during early Pro-tier beta).
+    /// "latest" floating-tag pulls during a beta).
     #[serde(default = "default_true")]
     pub tag_from_version: bool,
     /// Registry hostname for clarity. Inferred from `image` if absent.
@@ -1679,7 +1679,7 @@ pub enum InstallMethod {
     /// `pull_token_endpoint`).
     ///
     /// Flow (implemented in installer_engine::run_install):
-    ///   1. Validate license tier locally (require Pro or higher).
+    ///   1. Check locally that the license covers the module.
     ///   2. POST current `validate-tier` JWT to `pull_token_endpoint`.
     ///   3. Receive `{ image, tag, pull_token, expires_at }`. Token TTL is
     ///      short (~15 min) — single-use only.
@@ -1688,7 +1688,7 @@ pub enum InstallMethod {
     ///   5. Discard token from memory.
     ///
     /// Anti-piracy: registry is private (no anonymous access). Without a
-    /// validated Pro license the user cannot obtain a pull-token, so they
+    /// validated license the user cannot obtain a pull-token, so they
     /// cannot pull the image at all. Image weights are rotated server-side
     /// (~weekly) — a leaked snapshot degrades vs free-tier within 2 weeks
     /// of stopping refreshes.

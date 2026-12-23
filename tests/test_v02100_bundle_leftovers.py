@@ -308,7 +308,7 @@ class LeftoverPolicyTests(_Base):
 
     def test_tarball_install_is_a_noop_with_one_log_line(self):
         self._install(update_mode=False)
-        shutil.rmtree(self.orch / ".git")
+        (self.orch / ".git").rename(self.orch / "not-git")  # git's files are read-only on Windows
         stray = self.proj / ".claude/hooks/old.sh"
         stray.write_text("#!/bin/sh\necho v1\n", encoding="utf-8")
         logs = []
@@ -465,7 +465,7 @@ class ScriptSubdirectoryTests(_Base):
             self.assertTrue(shipped.is_file(), folder)
             self.assertEqual(shipped.read_text(encoding="utf-8"), "X = 1\n")
             self.assertFalse((folder / ".claude/scripts/__pycache__").exists())
-            self.assertIn(str(Path(".claude/scripts/sub/helper.py")),
+            self.assertIn(Path(".claude/scripts/sub/helper.py").as_posix(),
                           result["actions"]["create"])
 
 
@@ -481,7 +481,7 @@ class KnowledgeKeptAndRunLogTests(_Base):
 
         result = self._install(update_mode=True)
 
-        self.assertEqual(result["knowledge_kept"], [str(Path("knowledge/TAG_HIERARCHY.md"))])
+        self.assertEqual(result["knowledge_kept"], [Path("knowledge/TAG_HIERARCHY.md").as_posix()])
         self.assertTrue(any("knowledge file(s) kept" in n for n in result["notes"]))
         joined = " ".join(result["warnings"])
         self.assertNotIn("UPDATE_DEFERRED", joined)

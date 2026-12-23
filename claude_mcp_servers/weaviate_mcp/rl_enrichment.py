@@ -264,9 +264,8 @@ async def _resolve_claude_session_dir(workspace_path: Path) -> "Path | None":
     * The brief window after a launcher restart when the in-process 5 s
       discovery cache has expired but the new token hasn't been read.
 
-    The fallback path implements the FULL Claude Code slug rule (``/`` +
-    ``_`` + ``.`` → ``-``) rather than the half-rule that was inlined
-    here in v0.2.30 and earlier. That half-rule caused the 97.7%
+    The fallback path applies the same helper rather than the half-rule that
+    was inlined here in v0.2.30 and earlier. That half-rule caused the 97.7%
     orphan-citation rate documented in the v0.2.31 bug report
     (``.claude/context/plans/rl-citation-monitor-bug-report-2026-05-23.md``)
     for any workspace whose absolute path contained underscores.
@@ -296,13 +295,11 @@ async def _resolve_claude_session_dir(workspace_path: Path) -> "Path | None":
             candidate = Path(candidate_str)
             return candidate if candidate.exists() else None
 
-    # Fallback: replicate Claude Code's slug rule locally. Mirrors the
-    # canonical helper in vco_lib.project_config.claude_session_dir_for
-    # (`/` + `_` + `.` → `-`). Inlined here rather than imported so
-    # this MCP keeps working even when vco_lib fails to import (the
-    # `_HAS_PROJECT_CONFIG=False` branch above).
-    slug = str(workspace_path).replace("/", "-").replace("_", "-").replace(".", "-")
-    candidate = Path.home() / ".claude" / "projects" / slug
+    # Fallback: the one home of Claude Code's folder rule. The copy that stood
+    # here kept `\\` and `:`, so no Windows transcript was found (v0.2.113).
+    from vco_lib.project_config import claude_session_dir_for  # noqa: PLC0415
+
+    candidate = claude_session_dir_for(workspace_path)
     return candidate if candidate.exists() else None
 
 def _rl_find_all_transcripts_in_dir(slug_dir: Path) -> "list[Path]":
@@ -672,7 +669,8 @@ async def _rl_scan_off_loop(
 async def _rl_answer_monitor(task_id: str, seq: int, query: str) -> None:
     """
     Background asyncio task: poll the session transcript until Claude's answer
-    after the KG search is available, then POST to rl_server /rl_update.
+    after the KG search is available, score its citation and hand it to the
+    project's reranker (``rl_client.learner_feed``).
 
     V52-N stop conditions (whichever comes first):
       - Answer window accumulates >= ``_RL_MONITOR_ANSWER_THRESHOLD_TOKENS``
@@ -887,6 +885,7 @@ async def _rl_answer_monitor(task_id: str, seq: int, query: str) -> None:
                     task_id[:8], fire_reason, answer_token_count, len(answer),
                 )
                 citation_result: "dict | None" = None
+                pending_path: "Path | None" = None
                 if answer_token_count >= server._RL_MIN_ANSWER_TOKENS_FOR_CITATION:
                     if ctx is not None:
                         # v0.2.73 RL-6: stamp fire_reason + window_tokens onto
@@ -960,95 +959,23 @@ async def _rl_answer_monitor(task_id: str, seq: int, query: str) -> None:
                         task_id[:8], answer_token_count, server._RL_MIN_ANSWER_TOKENS_FOR_CITATION,
                     )
 
-                # v0.2.47 C8: container POST uses the pre-packed payload
-                # shape. Only fires when (a) the container is reachable
-                # (client.enabled), (b) we have the ctx + computed
-                # cosine_sims/literal_cited (i.e. citation write ran),
-                # AND (c) we have at least one trainable signal. Container
-                # is pure-train: MCP supplies everything pre-frozen.
-                #
-                # No RL container wired: the citation event is already
-                # recorded by the writer above; there is nothing to train,
-                # so a silent skip here is correct.
-                #
-                # v0.2.73 Concern-C: the user can GLOBALLY (or per-project)
-                # disable this LIVE per-answer training RPC for performance
-                # without touching local logging — ``_online_training_disabled``
-                # reads the two-level ``RL_ONLINE_TRAINING_DISABLED[_GLOBAL]``
-                # env gate. When disabled we short-circuit the ``/rl_update``
-                # POST here regardless of container reachability; the citation
-                # LOG event (single compute above, Concern-D) is unaffected.
-                # NOTE: this reuses the ONE compute — cosine_sims/literal_cited
-                # come from ``citation_result`` (never re-embedded).
-                _online_off = False
-                try:
-                    from claude_mcp_servers.rl_client.telemetry_writer import (
-                        _online_training_disabled,
+                # The citation also trains the project's reranker model, when
+                # there is one: ``learner_feed`` (shared with the Stop-hook
+                # drain) decides and sends, reusing the compute above. The
+                # citation LOG above never depends on it.
+                if citation_result is not None:
+                    from claude_mcp_servers.rl_client.learner_feed import send_citation
+
+                    # <root>/.claude/state/rl_pending/<file>: the project whose
+                    # queue held the file, so monitor and drain share one
+                    # "already sent" record.
+                    _root = pending_path.parents[3] if pending_path is not None else None
+                    _status = await send_citation(
+                        task_id, ctx, citation_result, project_root=_root,
                     )
-                    _online_off = _online_training_disabled()
-                except Exception as exc:  # noqa: BLE001 — fall open to training
                     server.logger.debug(
-                        "RL monitor %s: online-training gate probe raised (%s); "
-                        "defaulting to enabled", task_id[:8], exc,
+                        "RL monitor %s: reranker update: %s", task_id[:8], _status,
                     )
-                if _online_off:
-                    server.logger.debug(
-                        "RL monitor %s: online RL training disabled "
-                        "(RL_ONLINE_TRAINING_DISABLED[_GLOBAL]); skipping /rl_update",
-                        task_id[:8],
-                    )
-                # v0.2.106 (owner 2026-11-12: per-project online learning is
-                # OPT-IN): the citation goes to the container only for a
-                # project whose RL scoring is on — the same gate the rerank
-                # uses (scoring lock, then the per-project toggle, which
-                # falls closed). Off = no container call at all; the
-                # citation LOG above is unaffected (logs are always kept).
-                _scoring_on = False
-                if not _online_off:
-                    try:
-                        from claude_mcp_servers.rl_client.search_pipeline import (
-                            _resolve_rl_enabled,
-                        )
-                        _scoring_on = _resolve_rl_enabled()
-                    except Exception as exc:  # noqa: BLE001 — cannot confirm: off
-                        server.logger.debug(
-                            "RL monitor %s: RL scoring gate probe raised (%s); "
-                            "skipping /rl_update", task_id[:8], exc,
-                        )
-                client = server._get_rl_client() if (_scoring_on and not _online_off) else None
-                if (
-                    client is not None
-                    and ctx is not None
-                    and citation_result is not None
-                ):
-                    nodes_packed = ctx.get("nodes") or []
-                    query_emb = ctx.get("query_emb") or []
-                    if nodes_packed and query_emb:
-                        try:
-                            resp = await client.rl_update_v3(
-                                task_id=task_id,
-                                nodes_packed=nodes_packed,
-                                query_emb=query_emb,
-                                cosine_sims=citation_result["cosine_sims"],
-                                literal_cited=citation_result["literal_cited"],
-                                cross_encoder_cited=None,
-                                task_type="mcp_interactive",
-                            )
-                            if resp.ok:
-                                server.logger.debug(
-                                    "RL monitor %s: trained on %d nodes (transcript %s)",
-                                    task_id[:8], len(nodes_packed), candidate.name[:8],
-                                )
-                            else:
-                                server.logger.debug(
-                                    "RL monitor %s: rl_update_v3 not ok (%s)",
-                                    task_id[:8], resp.error or resp.skipped or "unknown",
-                                )
-                        except Exception as exc:
-                            server.logger.debug(
-                                "RL monitor %s: rl_update_v3 raised (%s); continuing",
-                                task_id[:8], exc,
-                            )
                 # V52-N: if we fired because the sentinel was set, clear it
                 # so the next PreCompact event can re-arm a fresh flush.
                 # When we fired on natural threshold completion, the sentinel
@@ -1757,12 +1684,11 @@ def _emit_code_retrieval_telemetry(
         # only lazy-imports weaviate_mcp.server at call time).
         #
         # ``rl_enabled=False`` for the capture gate is deliberate, not a
-        # shortcut: the online ``/rl_update_v3`` consumer exists ONLY on the KG
-        # monitor path — the code-citation drain never POSTs training updates
-        # (sole rl_update_v3 caller is ``_rl_answer_monitor``), so a code
+        # shortcut: the reranker learns from KG searches only
+        # (``learner_feed.skip_reason`` leaves code citations out), so a code
         # citation's consumers are exactly the local hub write + the upload
         # queue. Passing a real rl_enabled would re-create the over-capture
-        # NEW-1 fixes for a logging-off Pro user. Flip to the real value if a
+        # NEW-1 fixes for a logging-off user. Flip to the real value if a
         # code online-training consumer ever lands.
         #
         # FALL OPEN preserved: both probes return True on any import/read

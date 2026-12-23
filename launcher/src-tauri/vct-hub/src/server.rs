@@ -180,6 +180,11 @@ pub async fn start_hub_server() -> Result<u16, String> {
     // (loopback default; 0.0.0.0 on user env opt-in OR while a
     // hub-consuming module is installed), never the bind-first
     // sequencing.
+    // A start that a hub up to v0.2.112 finished on its own left its row in
+    // `error`; put it right before the bind and the resume sweep read it.
+    if let Err(e) = launcher_state.0.heal_started_global_module_installs() {
+        tracing::warn!(error = %e, "[vct-hub] could not check for started modules left in error");
+    }
     let bind_ip = resolve_hub_bind_ip(&launcher_state.0);
     let port = bind_port(&launcher_state.0);
     let addr = SocketAddr::from((bind_ip, port));
@@ -643,7 +648,7 @@ pub(crate) enum BindReason {
     /// `VCT_HUB_BIND_ALL` set to any other value — user explicitly keeps
     /// (or forces back) loopback; overrides the module-derived widen.
     UserEnvOptOut,
-    /// No env; ≥1 global (hub-consuming) module install row exists in
+    /// No env; a hub-consuming (global) module is enabled and live in
     /// launcher.db — supervisor-managed widen to 0.0.0.0.
     ModuleWiden,
     /// No env, no hub-consuming module — the conservative loopback
@@ -664,8 +669,8 @@ pub(crate) enum BindReason {
 ///      rationale + the loud exposure log).
 ///   4. otherwise → `127.0.0.1` (conservative default).
 ///
-/// MUST MATCH `vct_launcher_core::db::Db::has_global_module_install`'s
-/// doc contract: the module-derived widen state is the presence of a
+/// MUST MATCH `vct_launcher_core::db::Db::has_live_global_module_install`'s
+/// doc contract: the module-derived widen state is an enabled, live
 /// global install row; only the env can override it.
 pub(crate) fn decide_hub_bind_ip(
     env_value: Option<&str>,
@@ -693,7 +698,8 @@ pub(crate) fn decide_hub_bind_ip(
 ///   * `VCT_HUB_BIND_ALL=1` (or `true`) — explicit user opt-in. Any
 ///     OTHER explicit value keeps/forces loopback and also suppresses
 ///     the module-derived widen below (user env wins both directions).
-///   * ≥1 GLOBAL module install row in launcher.db (v0.2.75 P1a) — a
+///   * ≥1 enabled GLOBAL module row in a live state (`installed` /
+///     `running`; v0.2.75 P1a, narrowed in v0.2.113) — a
 ///     hub-consuming module's container must reach the hub across its
 ///     network namespace via `host.containers.internal`, which NEVER
 ///     resolves to the host's own 127.0.0.1: on Linux (native podman)
@@ -715,7 +721,7 @@ pub(crate) fn decide_hub_bind_ip(
 /// loopback (do NOT widen on a guess) with a warning.
 fn resolve_hub_bind_ip(db: &vct_launcher_core::db::Db) -> std::net::Ipv4Addr {
     let env_value = std::env::var("VCT_HUB_BIND_ALL").ok();
-    let modules_present = match db.has_global_module_install() {
+    let modules_present = match db.has_live_global_module_install() {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(
@@ -1217,34 +1223,32 @@ mod tests {
         );
     }
 
-    /// End-to-end through the persisted state: installing a global
-    /// (hub-consuming) module SETS the widen; the last uninstall CLEARS
-    /// it. This is the "supervisor sets/clears the widen state" contract
-    /// — the state IS the global install row, so every future hub start
-    /// (install.py post-step, SessionStart hook, launcher GUI, CLI) sees
-    /// it via this same resolution.
+    /// The install → start → hub-restart order, through the persisted state
+    /// every hub start re-reads: nothing to serve while the module installs;
+    /// `installed` (written before the container start, which restarts a
+    /// loopback hub) widens; a failed install does not; an uninstall narrows.
     #[test]
-    fn bind_widen_state_follows_global_install_rows() {
+    fn bind_widen_state_follows_live_global_install_rows() {
+        use vct_launcher_core::db::models::ModuleStatus;
+        const ID: &str = "vct-rl-reranker";
         let db = vct_launcher_core::db::Db::open_in_memory().unwrap();
+        let bind = || decide_hub_bind_ip(None, db.has_live_global_module_install().unwrap()).0;
 
-        let installed = db.has_global_module_install().unwrap();
-        assert!(!installed);
-        assert_eq!(
-            decide_hub_bind_ip(None, installed).0,
-            Ipv4Addr::LOCALHOST,
-            "no module → loopback"
-        );
-
-        db.insert_global_module_install("i-g", "vct-rl-reranker", "0.2.10", "/g")
+        assert_eq!(bind(), Ipv4Addr::LOCALHOST, "no module → loopback");
+        db.insert_global_module_install("i-g", ID, "0.2.10", "/g")
             .unwrap();
-        let installed = db.has_global_module_install().unwrap();
-        assert!(installed, "install sets the widen state");
-        assert_eq!(decide_hub_bind_ip(None, installed).0, Ipv4Addr::UNSPECIFIED);
-
-        db.delete_global_module_install("vct-rl-reranker").unwrap();
-        let installed = db.has_global_module_install().unwrap();
-        assert!(!installed, "last uninstall clears the widen state");
-        assert_eq!(decide_hub_bind_ip(None, installed).0, Ipv4Addr::LOCALHOST);
+        assert_eq!(bind(), Ipv4Addr::LOCALHOST, "still installing");
+        db.set_global_module_status(ID, ModuleStatus::Installed, None)
+            .unwrap();
+        assert_eq!(bind(), Ipv4Addr::UNSPECIFIED, "about to start");
+        db.set_global_module_status(ID, ModuleStatus::Error, Some("build failed".into()))
+            .unwrap();
+        assert_eq!(bind(), Ipv4Addr::LOCALHOST, "never started");
+        db.set_global_module_status(ID, ModuleStatus::Running, None)
+            .unwrap();
+        assert_eq!(bind(), Ipv4Addr::UNSPECIFIED);
+        db.delete_global_module_install(ID).unwrap();
+        assert_eq!(bind(), Ipv4Addr::LOCALHOST, "last uninstall narrows");
     }
 
     /// Comment-drift gate (v0.2.75 P1a task 1a): the module_supervisor's

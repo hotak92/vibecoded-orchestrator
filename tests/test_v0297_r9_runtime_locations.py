@@ -331,9 +331,13 @@ def test_which_prefers_path_and_falls_back_to_the_table(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(on_path))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv(tsd.ENV_OVERRIDE, "~/bin")
-    assert tsd.which("vct-r9-tool") == str(home / "bin" / "vct-r9-tool")
+
+    def found() -> Path:
+        return Path(str(tsd.which("vct-r9-tool"))).with_suffix("")  # .EXE on Windows
+
+    assert found() == home / "bin" / "vct-r9-tool"
     _stub(on_path / "vct-r9-tool")
-    assert tsd.which("vct-r9-tool") == str(on_path / "vct-r9-tool"), "PATH keeps winning"
+    assert found() == on_path / "vct-r9-tool", "PATH keeps winning"
 
 
 @posix_only
@@ -395,6 +399,27 @@ def test_run_spawns_a_tool_found_only_in_the_table(tmp_path, monkeypatch):
     res = tsd.run(["vct-r9-echo"], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0 and res.stdout.startswith("ran:")
     assert str(home / "bin") in res.stdout
+
+
+def test_windows_starts_the_program_that_was_found(tmp_path, monkeypatch):
+    """v0.2.113: ``CreateProcess`` looks in System32 before PATH, so the bare
+    name started another docker than the one ``which`` had answered with."""
+    found, windows = tmp_path / "bin" / "docker.exe", tmp_path / "Windows"
+    for exe in (found, windows / "System32" / "docker.exe", tmp_path / "bin" / "podman.exe"):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"")
+    monkeypatch.setenv("SystemRoot", str(windows))
+    monkeypatch.setenv("PATH", str(found.parent))
+    monkeypatch.setattr(tsd, "os_key", lambda _system=None: "windows")
+    monkeypatch.setattr(tsd.shutil, "which", lambda name, path: (
+        str(Path(path) / f"{name}.exe") if (Path(path) / f"{name}.exe").is_file() else None))
+    started = []
+    monkeypatch.setattr(tsd.subprocess, "run", lambda args, **_kw: started.append(args[0]))
+    tsd.run(["docker", "info"])
+    tsd.run(["podman", "info"])  # nothing shadows it: started by name, as before
+    monkeypatch.setenv("PATH", str(windows / "System32"))
+    tsd.run(["docker", "info"])
+    assert started == [str(found), "podman", "docker"]
 
 
 def _real_table(monkeypatch, *, path: Path, home: Path) -> None:

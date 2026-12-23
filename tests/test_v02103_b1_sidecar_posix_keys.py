@@ -51,7 +51,7 @@ NODE_TEXT = (
     "type: concept\n"
     "---\n"
     "\n"
-    "Body prose of the key test node.\n"
+    + "Body prose of the key test node.\n" * 20
 )
 POSIX_KEY = "knowledge/concepts/node-0.md"
 WIN_KEY = "knowledge\\concepts\\node-0.md"

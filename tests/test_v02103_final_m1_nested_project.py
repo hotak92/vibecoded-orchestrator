@@ -110,7 +110,9 @@ def _run_hook(sibling: str, proj: Path, env: dict) -> subprocess.CompletedProces
 
 
 @pytest.mark.parametrize("via_env", [False, True], ids=["walk", "claude-project-dir"])
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+@pytest.mark.parametrize("sibling", [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), "ps1"])
 def test_nested_project_is_reviewed_and_only_the_reviewer_node_is_committed(
         tmp_path, sibling, via_env):
     """ACT. RED before the fix: "broken install ... kg_reviewer_backend.py is

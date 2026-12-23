@@ -267,7 +267,7 @@ class EditableTransitionTests(unittest.TestCase):
 
         editable, url, _path = read_vco_dist_shape(self.site)
         self.assertIs(editable, True, "end state must be an EDITABLE install")
-        self.assertTrue(url.endswith(str(self.repo)))
+        self.assertTrue(url.endswith(self.repo.as_posix()))
 
         self.assertEqual(
             self._record_package_rows(), [],

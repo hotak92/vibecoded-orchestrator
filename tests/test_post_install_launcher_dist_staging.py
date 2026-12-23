@@ -76,8 +76,9 @@ _STUBS = textwrap.dedent(
     set -uo pipefail
     _json_escape() { printf '%s' "$1"; }
     _log_event() { :; }  # no-op in tests
+    sysctl() { return 1; }  # not Apple Silicon unless uname says so
     """
-)
+) + f'. "{REPO_ROOT / "scripts" / "lib" / "launcher-arch.sh"}"\n'
 
 
 def _run_bash(body: str, *, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -159,8 +160,8 @@ def test_stage_build_output_into_dist_linux(tmp_path: Path):
     body = (
         f'{pre}\n'
         f'OS=linux\n'
-        f'REPO_ROOT="{repo}"\n'
-        f'_stage_built_binary_into_dist "{built}"\n'
+        f'REPO_ROOT="{repo.as_posix()}"\n'
+        f'_stage_built_binary_into_dist "{built.as_posix()}"\n'
     )
     res = _run_bash(body)
     assert res.returncode == 0, res.stderr
@@ -170,7 +171,7 @@ def test_stage_build_output_into_dist_linux(tmp_path: Path):
     assert os.access(staged, os.X_OK), "staged binary must be executable"
     assert staged.read_text() == built.read_text()
     # Echoes the staged path so the caller can re-point LAUNCHER_BIN.
-    assert str(staged) in res.stdout
+    assert staged.as_posix() in res.stdout
 
 
 def test_stage_overwrites_stale_dist_binary(tmp_path: Path):
@@ -188,8 +189,8 @@ def test_stage_overwrites_stale_dist_binary(tmp_path: Path):
 
     pre = _staging_preamble()
     body = (
-        f'{pre}\nOS=linux\nREPO_ROOT="{repo}"\n'
-        f'_stage_built_binary_into_dist "{built}"\n'
+        f'{pre}\nOS=linux\nREPO_ROOT="{repo.as_posix()}"\n'
+        f'_stage_built_binary_into_dist "{built.as_posix()}"\n'
     )
     res = _run_bash(body)
     assert res.returncode == 0, res.stderr
@@ -207,8 +208,8 @@ def test_stage_noop_when_already_dist(tmp_path: Path):
 
     pre = _staging_preamble()
     body = (
-        f'{pre}\nOS=linux\nREPO_ROOT="{repo}"\n'
-        f'_stage_built_binary_into_dist "{dist}"\n'
+        f'{pre}\nOS=linux\nREPO_ROOT="{repo.as_posix()}"\n'
+        f'_stage_built_binary_into_dist "{dist.as_posix()}"\n'
     )
     res = _run_bash(body)
     assert res.returncode == 0, res.stderr
@@ -234,9 +235,9 @@ def test_stage_skips_macos_app_bundle(tmp_path: Path):
 
     pre = _staging_preamble()
     body = (
-        f'{pre}\nOS=macos\nREPO_ROOT="{repo}"\n'
+        f'{pre}\nOS=macos\nREPO_ROOT="{repo.as_posix()}"\n'
         'uname() { echo arm64; }\n'
-        f'_stage_built_binary_into_dist "{inner}"\n'
+        f'_stage_built_binary_into_dist "{inner.as_posix()}"\n'
     )
     res = _run_bash(body)
     assert res.returncode == 0, res.stderr
@@ -250,7 +251,7 @@ def test_stage_missing_source_fails_soft(tmp_path: Path):
     repo = tmp_path / "repo"
     pre = _staging_preamble()
     body = (
-        f'{pre}\nOS=linux\nREPO_ROOT="{repo}"\n'
+        f'{pre}\nOS=linux\nREPO_ROOT="{repo.as_posix()}"\n'
         f'if _stage_built_binary_into_dist "{repo}/nope/vct-launcher-temp"; then '
         f'echo STAGED; else echo NOSTAGE; fi\n'
     )

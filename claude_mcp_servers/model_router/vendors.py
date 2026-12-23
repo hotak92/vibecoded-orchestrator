@@ -8,7 +8,7 @@ subscription route, and the QwenCloud Token Plan route (owner order
 2026-09-21; the pay-as-you-go QwenCloud endpoint is deliberately absent until
 its model list is extracted and proven — see the ``qwen`` row) — and the Kimi
 Code subscription route (owner order 2026-10-07; since the owner ruling of
-2026-11-10, K3.1 Pro only — it replaces K3). That last row was written from
+2026-11-10, K3.1 Pro instead of K3; since 2026-12-23 K3.2 Flash beside it). That last row was written from
 the vendor's docs and then probed live (endpoint, auth, model list, 2026-10-07;
 the K3.1 Pro id and its thinking-only rule, 2026-11-10); every field cites its
 source, and the row says in place which claim still waits on a live probe. OpenRouter, the
@@ -92,6 +92,12 @@ def context_overflow_maximum(
         return None
     maximum = int(match.group(1))
     return maximum if maximum > 0 else None
+
+
+def is_plan_refusal(vendor: "Vendor", body: bytes) -> bool:
+    """Does this 403 say the vendor's PLAN does not cover the model?"""
+    text = body.decode("utf-8", "replace").lower()
+    return any(marker.lower() in text for marker in vendor.plan_refusal_markers)
 
 
 @dataclass(frozen=True)
@@ -313,6 +319,12 @@ class Vendor:
     #: tuple means "relay verbatim", the behaviour every unlisted vendor had
     #: before the translation existed.
     context_overflow_markers: tuple[str, ...] = ()
+    #: Substrings (any case) of a 403 body that mean "the PLAN does not cover
+    #: this model" — ended, or never included it — and not "bad key". Only a
+    #: shape that was captured or documented belongs here; EMPTY means the
+    #: vendor's 403 is classified as before. Read through
+    #: :func:`is_plan_refusal`; what follows is :mod:`model_router.plan_holds`.
+    plan_refusal_markers: tuple[str, ...] = ()
 
 
 ANTHROPIC_FAMILY = AnthropicFamily(
@@ -519,6 +531,10 @@ VENDORS: Mapping[str, Vendor] = {
         # compatible-mode shape. Matched on the MESSAGE substring so the
         # envelope can vary without re-learning the shape.
         context_overflow_markers=("Range of input length should be",),
+        # Live 2026-12-23: with the Token Plan ended, every model answered
+        # HTTP 403 with this code and "Access to model denied. Please make
+        # sure you are eligible for using the model." Matched on the CODE.
+        plan_refusal_markers=("AccessDenied.Unpurchased",),
         # Live capture 2026-10-03 (parity audit gap 3; fixtures
         # tests/fixtures/model_router/qwen-deepseek-stream.body,
         # qwen-max-stream.body): message_start reports a small non-zero
@@ -632,7 +648,8 @@ VENDORS: Mapping[str, Vendor] = {
         alias_trap=True,
         forward_verified_only=True,
         # OWNER RULING 2026-11-10: "Kimi K3.1 Pro REPLACES K3 in VCO" — the
-        # gateway forwards ``k3.1-pro`` ONLY, and ``k3`` is no longer offered
+        # gateway forwards ``k3.1-pro`` (and, since 2026-12-23, ``k3.2-flash``,
+        # below), and ``k3`` is no longer offered
         # (it replaced the 2026-10-07 ruling "only need K3"). The vendor
         # serves six ids (models page 2026-11-10, "目前提供 6 个模型"; the
         # live list carries the same six): ``k3.1-pro`` is the one offered
@@ -648,7 +665,12 @@ VENDORS: Mapping[str, Vendor] = {
         # endpoint echoes any name (see alias_trap). The docs also advise a
         # NEW session rather than switching a K3 conversation to K3.1 Pro
         # (cache and reasoning-chain effects) — guidance, not a gateway rule.
-        verified_ids=("k3.1-pro",),
+        # OWNER RULING 2026-12-23: ``k3.2-flash`` (released 2026-12-21/22, a
+        # smaller and cheaper model) is offered BESIDE k3.1-pro, not instead
+        # of it. Live the same day: listed with context_length 1048576 and
+        # image input; effort low -> 200 [thinking, text]; thinking disabled
+        # -> 400. The other five ids stay withheld.
+        verified_ids=("k3.1-pro", "k3.2-flash"),
         # No static_ids: a standard-discovery row's keyless / fetch-failed
         # fallback is the shipped snapshot (``static_catalog.json``, family
         # ``kimi``: the ids the live list carried on 2026-11-10), served

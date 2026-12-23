@@ -64,6 +64,10 @@ pub fn router() -> Router<LauncherDbHandle> {
         .route("/projects/{project_id}", get(get_project))
         .route("/projects/{project_id}/env", get(project_env))
         .route(
+            "/projects/{project_id}/env/presence",
+            get(project_env_presence),
+        )
+        .route(
             "/projects/{project_id}/codegraph-builds",
             post(register_codegraph_build),
         )
@@ -876,6 +880,45 @@ async fn project_env(
     Path(project_id): Path<String>,
     Query(q): Query<ProjectEnvQuery>,
 ) -> impl IntoResponse {
+    env_answer(h, project_id, q, EnvAnswer::Values).await
+}
+
+/// `GET /projects/{id}/env/presence?key=NAME` (v0.2.113): does `/env?key=NAME`
+/// hold a value for this project? Answers `{"key": NAME, "present": bool}` and
+/// NEVER the value, so a client that only asks "is this key set?" does not
+/// have to receive it. `present` is false for a value `/env` serves blank (a
+/// module's); a blank user secret is not served at all: 404 `key_not_active`.
+///
+/// The resolution, the active-flag gates and every error envelope are
+/// `/env?key=`'s own (one function, [`env_answer`]): 404 `key_not_active` /
+/// `key_paused` / `project_not_found`, 503 `keychain_*`, 400 `invalid_key`
+/// when `key` is missing or blank. Same per-project token as `/env`
+/// (`auth::per_project_token_route`).
+async fn project_env_presence(
+    State(h): State<LauncherDbHandle>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ProjectEnvQuery>,
+) -> impl IntoResponse {
+    // Without a key `/env` answers the WHOLE env; this route has no such form.
+    let q = ProjectEnvQuery {
+        key: Some(q.key.unwrap_or_default()),
+    };
+    env_answer(h, project_id, q, EnvAnswer::Presence).await
+}
+
+/// What a keyed hit carries back: the value, or only that there is one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvAnswer {
+    Values,
+    Presence,
+}
+
+async fn env_answer(
+    h: LauncherDbHandle,
+    project_id: String,
+    q: ProjectEnvQuery,
+    answer: EnvAnswer,
+) -> axum::response::Response {
     let project = match h.0.get_project(&project_id) {
         Ok(Some(p)) => p,
         Ok(None) => {
@@ -1033,6 +1076,27 @@ async fn project_env(
             if !active.iter().any(|m| m.id == manifest.id) {
                 active.push(manifest);
             }
+        }
+    }
+    // A module registered in `~/.claude.json` that the launcher did not
+    // install: the settings editor offers its settings, so they are delivered
+    // here, where its server is on. Settings only, like a machine-wide
+    // install: its secrets are the ones its own registration carries. The
+    // file is read only when a stored setting names a module not yet active.
+    let stored_for_others =
+        h.0.modules_with_stored_settings(&project.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|id| !active.iter().any(|m| &m.id == id));
+    let registered = if stored_for_others {
+        vct_launcher_core::registered_modules::registered_modules(&h.0)
+    } else {
+        Vec::new()
+    };
+    for r in &registered {
+        if r.project_ids.contains(&project.id) && !active.iter().any(|m| m.id == r.manifest.id) {
+            active.push(&r.manifest);
+            settings_only_ids.push(&r.manifest.id);
         }
     }
     // A bundled module is installed for every project: its secrets are
@@ -1453,6 +1517,10 @@ async fn project_env(
             );
         }
         return match env.get(want) {
+            Some(v) if answer == EnvAnswer::Presence => {
+                let present = v.as_str().is_some_and(|s| !s.trim().is_empty());
+                Json(serde_json::json!({ "key": want, "present": present })).into_response()
+            }
             Some(v) => {
                 let mut single = serde_json::Map::new();
                 single.insert(want.to_string(), v.clone());
@@ -2113,6 +2181,47 @@ mod tests {
             "{}",
             after
         );
+    }
+
+    /// A module registered in `~/.claude.json` that the launcher did not
+    /// install gets the settings saved for it, only where its server is on,
+    /// and never a secret.
+    #[tokio::test]
+    async fn project_env_delivers_a_registered_modules_setting() {
+        let _kc_lock = h1_lock();
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let guard = vct_launcher_core::test_env::state_dir_guard();
+        vct_launcher_core::registered_modules::for_tests::register(
+            guard.path(),
+            "vct-team",
+            &["/tmp/reg-off"],
+        );
+        let (base, h) = spawn_modules_api_hub().await;
+        seed_project(&h.0, "p-reg-on", "On", "/tmp/reg-on");
+        seed_project(&h.0, "p-reg-off", "Off", "/tmp/reg-off");
+        let get = |pid: &str| {
+            let url = format!("{}/projects/{}/env?key=NOTICES", base, pid);
+            async move { reqwest::get(url).await.unwrap() }
+        };
+        assert_eq!(get("p-reg-on").await.status(), 404, "nothing was saved yet");
+        for pid in ["p-reg-on", "p-reg-off"] {
+            h.0.set_setting(pid, "vct-team", "NOTICES", &serde_json::json!(false))
+                .unwrap();
+        }
+        let body: serde_json::Value = get("p-reg-on").await.json().await.unwrap();
+        assert_eq!(body["NOTICES"], "false", "{body}");
+        assert_eq!(get("p-reg-off").await.status(), 404, "switched off there");
+        vct_launcher_core::secrets::set(
+            vct_launcher_core::secrets::SecretScope::PerProject {
+                project_id: "p-reg-on",
+            },
+            "vct-team",
+            "TEAM_KEY",
+            "sb_secret_synthetic",
+        )
+        .unwrap();
+        let url = format!("{}/projects/p-reg-on/env?key=TEAM_KEY", base);
+        assert_eq!(reqwest::get(url).await.unwrap().status(), 404);
     }
 
     /// R7b F23, per kind: `/env` serves the settings of a module installed
@@ -3341,6 +3450,74 @@ mod tests {
         assert_eq!(
             body.get("EXAMPLE_API_TOKEN").and_then(|v| v.as_str()),
             Some("synthetic-not-a-real-secret")
+        );
+    }
+
+    /// v0.2.113: the presence route answers by name for a stored key — the
+    /// value is nowhere in the response — and shares `/env`'s refusals.
+    #[tokio::test]
+    async fn hub_env_presence_answers_by_name_and_never_carries_the_value() {
+        let _home = vct_launcher_core::test_env::state_dir_guard();
+        let _kc_lock = h1_lock();
+        let _mock = vct_launcher_core::secrets::for_tests::MockGuard::new();
+        let (base, h) = spawn_modules_api_hub().await;
+        seed_project(&h.0, "pr-1", "Presence Project", "/tmp/pr-1");
+        for (key, value) in [
+            ("EXAMPLE_API_TOKEN", "synthetic-not-a-real-secret"),
+            ("BLANK_TOKEN", "  "),
+            ("PAUSED_TOKEN", "synthetic-paused-value"),
+        ] {
+            vct_launcher_core::secrets::set(
+                vct_launcher_core::secrets::SecretScope::PerProject { project_id: "pr-1" },
+                "user",
+                key,
+                value,
+            )
+            .unwrap();
+            h.0.mark_secret_active("per_project", "pr-1", "user", key)
+                .unwrap();
+        }
+        h.0.mark_secret_inactive("per_project", "pr-1", "user", "PAUSED_TOKEN")
+            .unwrap();
+
+        let ask = |query: &str| {
+            let url = format!("{}/projects/pr-1/env/presence{}", base, query);
+            async move {
+                let resp = reqwest::get(url).await.expect("hub reachable");
+                (resp.status().as_u16(), resp.text().await.expect("body"))
+            }
+        };
+        let (status, body) = ask("?key=EXAMPLE_API_TOKEN").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains("synthetic"), "the value leaked: {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"key": "EXAMPLE_API_TOKEN", "present": true})
+        );
+
+        let (status, body) = ask("?key=BLANK_TOKEN").await;
+        // `/env` does not serve a blank user secret, so neither does this.
+        assert_eq!(
+            (status, body.contains("key_not_active")),
+            (404, true),
+            "{body}"
+        );
+
+        let (status, body) = ask("?key=PAUSED_TOKEN").await;
+        assert_eq!((status, body.contains("key_paused")), (404, true), "{body}");
+        let (status, body) = ask("?key=NEVER_STORED").await;
+        assert_eq!(
+            (status, body.contains("key_not_active")),
+            (404, true),
+            "{body}"
+        );
+        // No whole-env form: without a key nothing is listed.
+        let (status, body) = ask("").await;
+        assert_eq!(
+            (status, body.contains("invalid_key")),
+            (400, true),
+            "{body}"
         );
     }
 

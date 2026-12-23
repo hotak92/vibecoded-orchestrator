@@ -92,8 +92,7 @@ def sb(state_dir: Path):
 
 def _pin_probes(monkeypatch, mod, *, cli=False, ollama=False) -> None:
     monkeypatch.setattr(mod, "cli_available", lambda: cli)
-    monkeypatch.setattr(mod, "zai_available", lambda: False)
-    monkeypatch.setattr(mod, "qwen_available", lambda: False)
+    monkeypatch.setattr(mod, "_vendor_available", lambda _v: False)
     monkeypatch.setattr(mod, "ollama_available", lambda: ollama)
     monkeypatch.setattr(mod, "openai_available", lambda: False)
     monkeypatch.setattr(mod, "api_available", lambda: False)
@@ -316,7 +315,7 @@ class TestOtherStrikes:
 def _write_node(root: Path, rel: str, body: str) -> str:
     node = root / rel
     node.parent.mkdir(parents=True, exist_ok=True)
-    text = f"---\ntitle: {Path(rel).stem}\n---\n\n{body}"
+    text = f"---\ntitle: {Path(rel).stem}\n---\n\n{body * 100}"
     node.write_text(text, encoding="utf-8")
     return text
 
@@ -367,6 +366,18 @@ class TestScanPending:
         assert pending.code_stale == ["src/a.py::mod.func_e"]
         assert pending.total == 3
 
+    def test_what_the_generator_never_summarizes_is_not_missing(self, degraded_project):
+        """Archived nodes and files without text have no summary by design."""
+        for rel, text in {
+            "archive/old.md": "old text " * 100,
+            "concepts/done.md": "---\ntitle: D\nstatus: archived\n---\n\n" + "text " * 200,
+            "concepts/blank.md": "---\ntype: concept\n---\n\n",
+        }.items():
+            node = degraded_project / "knowledge" / rel
+            node.parent.mkdir(parents=True, exist_ok=True)
+            node.write_text(text, encoding="utf-8")
+        assert sh.scan_pending(degraded_project, preferred="cli").kg_missing == ["knowledge/concepts/c.md"]
+
     def test_hash_parity_with_the_generator(self):
         """The scan's hash must BE the sidecar's scheme (declared C-tier
         mirror) — drift here means frozen rows read as pending (or vice
@@ -378,7 +389,7 @@ class TestScanPending:
     def test_missing_project_is_all_missing(self, tmp_path):
         root = tmp_path / "fresh"
         (root / "knowledge").mkdir(parents=True)
-        _write_node(root, "knowledge/n.md", "body")
+        _write_node(root, "knowledge/n.md", "a body")
         pending = sh.scan_pending(root)
         assert pending.kg_missing == ["knowledge/n.md"]
         assert pending.code_stale == []
@@ -532,21 +543,20 @@ class TestDegradationNotice:
             self, sb, monkeypatch, degraded_project):
         """A tier id the user never sees anywhere else is not a name: the
         entry says the MODEL and the PROVIDER, the model from the ONE tier
-        table (`SUMMARY_TIER_MODELS`, else the gateway's cheap rung)."""
+        table (the KG commit reviewer's rungs)."""
         rows = {
             "zai": SimpleNamespace(vendor_id="zai", display_name="Z.ai",
                                    display_suffix=""),
             "qwen": SimpleNamespace(vendor_id="qwen", display_name="QwenCloud",
                                     display_suffix=""),
         }
-        ladder = (SimpleNamespace(to_vendor_id="zai", to_model_id="glm-5.3-flash"),)
         monkeypatch.setattr(
             sh._sb, "_load_gateway_registry",
-            lambda: (rows, ladder, "2023-06-01", None))
+            lambda: (rows, "2023-06-01", None))
         assert sh.tier_display_name("qwen") == \
             "DeepSeek V4.1 Flash (QwenCloud) [`qwen`]"
         assert sh.tier_display_name("zai") == \
-            "GLM-5.3-Flash (Z.ai) [`zai`]"
+            "GLM-5.4 (Z.ai) [`zai`]"
         assert sh.tier_display_name("cli") == "Claude Sonnet (Claude Code) [`cli`]"
         # The raw ids stay (KG_SUMMARY_BACKEND uses them) — even with no
         # model resolvable.
@@ -606,7 +616,7 @@ class TestBackfill:
             calls.append((list(argv), dict(env)))
             if argv[1].endswith("generate-kg-summary.py"):
                 node = Path(argv[2])
-                rel = str(node.relative_to(root))
+                rel = node.relative_to(root).as_posix()
                 sidecar = root / "knowledge" / ".node_formats.json"
                 formats = json.loads(sidecar.read_text(encoding="utf-8"))
                 formats[rel] = {**formats.get(rel, {}),
@@ -642,7 +652,7 @@ class TestBackfill:
         # Exactly the pending KG nodes, forced, with the project env.
         kg_calls = [c for c in calls
                     if c[0][1].endswith("generate-kg-summary.py")]
-        assert sorted(str(Path(c[0][2]).relative_to(degraded_project))
+        assert sorted(Path(c[0][2]).relative_to(degraded_project).as_posix()
                       for c in kg_calls) == [
             "knowledge/concepts/a.md", "knowledge/concepts/c.md"]
         assert all(c[0][3] == "--force" for c in kg_calls)

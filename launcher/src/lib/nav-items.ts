@@ -17,11 +17,6 @@ export interface NavItem extends AdvancedFlagged {
   sub: string;
   /** Returns true when the route is "active" for this entry. */
   match: (path: string) => boolean;
-  /** Requires an active Pro/MAO/admin license. Free-tier users still see it,
-   *  greyed out with a "Pro" badge, and clicking it routes to /store instead
-   *  of the gated page, so the upgrade path is discoverable before the
-   *  section's full UI lands. */
-  proOnly?: boolean;
   /** v0.2.100: count badge fed by a store. Only 'moduleUpdates' exists: the
    *  number of installed modules the 24h poll found behind the catalog. */
   badge?: 'moduleUpdates';
@@ -140,7 +135,6 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
           advanced: true,
           sub: 'Send and receive team messages',
           match: (p) => p.startsWith('/coordination'),
-          proOnly: true,
         },
         {
           href: '/hub',
@@ -148,7 +142,6 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
           advanced: true,
           sub: 'Cross-tool data and apps',
           match: (p) => p.startsWith('/hub'),
-          proOnly: true,
         },
       ],
     },
@@ -264,29 +257,6 @@ export function buildNavGroups({ moduleNavItems, isAdmin }: NavGroupsInput): Nav
   }
 
   return groups;
-}
-
-export interface NavLink {
-  href: string;
-  locked: boolean;
-  title: string;
-}
-
-/** Where an entry links and what its tooltip says.
- *
- *  `hasPro` gates the LINK only: a free user clicking a proOnly entry is sent
- *  to /store. Reaching the route another way (typed URL, bookmark, back
- *  button) lands on the route's own deny screen
- *  (`routes/{coordination,hub}/+layout.svelte`), and every Tauri command those
- *  pages invoke re-checks the tier server-side through
- *  `dashboard::require_tier` (v0.2.91, P2-B4). */
-export function navLinkFor(item: NavItem, hasPro: boolean): NavLink {
-  const locked = item.proOnly === true && !hasPro;
-  return {
-    href: locked ? '/store' : item.href,
-    locked,
-    title: locked ? `${item.label} is a Pro feature. Click to activate Pro.` : item.sub,
-  };
 }
 
 /** Wording for the Modules count badge (tooltip and screen-reader label). */

@@ -23,6 +23,7 @@
   // and is told in the confirm text.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
 
   let { projectId }: { projectId: string } = $props();
@@ -40,15 +41,17 @@
 
   let rows = $state<ProjectMcpServer[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let toggling = $state<string | null>(null);
   let unregistering = $state<string | null>(null);
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       rows = await invoke<ProjectMcpServer[]>('list_project_mcp_servers', { projectId });
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -126,6 +129,8 @@
 
   {#if loading}
     <p class="ps-empty">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's MCP servers" message={loadError} onRetry={() => void load()} />
   {:else if rows.length === 0}
     <p class="ps-empty">
       No MCP servers registered for this project. Registered entries appear

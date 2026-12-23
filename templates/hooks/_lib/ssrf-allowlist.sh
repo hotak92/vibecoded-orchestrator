@@ -65,6 +65,7 @@ vco_ssrf_run() {
     errfile="$(mktemp 2>/dev/null)" || errfile=""
     out="$(printf '%s' "$url" | PYTHONPATH="$pypath" "$py" -m vco_lib.ssrf_url verdict \
         2>"${errfile:-/dev/null}")" || rc=$?
+    out="${out//$'\r'/}"  # Python on Windows (Git Bash) ends its lines with CR LF
     if [[ $rc -eq 0 && -n "$out" ]]; then
         _vco_ssrf_verdict="${out%%$'\n'*}"
         [[ "$out" == *$'\n'* ]] && _vco_ssrf_pairs="${out#*$'\n'}"

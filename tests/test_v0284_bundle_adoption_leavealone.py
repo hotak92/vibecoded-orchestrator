@@ -83,7 +83,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             proj2, orchestrator_root=self.orch, update_mode=False,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result["actions"]["skip-existing"])
         self.assertNotIn(rel, result["actions"]["adopt"])
         self.assertEqual(target.read_text(encoding="utf-8"), "PRE-EXISTING USER FILE\n")
@@ -121,7 +121,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
             result = project_init.install_project_bundle(
                 self.proj, orchestrator_root=self.orch, update_mode=True,
             )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result["actions"]["keep-regenerated"])
         self.assertNotIn(rel, result["actions"]["adopt"])
         # Local kept, not refreshed.
@@ -147,7 +147,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "agents" / "planner.md")
+        rel = (Path(".claude") / "agents" / "planner.md").as_posix()
         self.assertIn(rel, result["actions"]["skip-disabled"])
         self.assertNotIn(rel, result["actions"]["adopt"])
         # Enabled-side file was NOT created (disable choice honored).
@@ -192,7 +192,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
             result = project_init.install_project_bundle(
                 self.proj, orchestrator_root=self.orch, update_mode=True,
             )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         # Fell back to preserve, NOT adopt.
         self.assertIn(rel, result["actions"]["preserve"])
         self.assertNotIn(rel, result["actions"]["adopt"])
@@ -228,7 +228,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
             )
         finally:
             os.chmod(backups, 0o700)
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result["actions"]["preserve"])
         self.assertNotIn(rel, result["actions"]["adopt"])
         self.assertEqual(self._foo().read_text(encoding="utf-8"), old)
@@ -259,7 +259,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path("knowledge") / "TAG_HIERARCHY.md")
+        rel = (Path("knowledge") / "TAG_HIERARCHY.md").as_posix()
         self.assertIn(rel, result["actions"]["preserve"])
         self.assertNotIn(rel, result["actions"]["adopt"])
         # User's KG content is INTACT on disk (not overwritten, not backed up
@@ -295,7 +295,7 @@ class AdoptionLeaveAloneTests(unittest.TestCase):
         self.assertTrue(installed.exists())
         # Drop its manifest entry so we hit the heal branches (not overwrite).
         m = json.loads((self.proj / ".claude" / ".vco-manifest.json").read_text())
-        rel = str(Path(".claude") / "agents" / "healme.md")
+        rel = (Path(".claude") / "agents" / "healme.md").as_posix()
         m["files"].pop(rel, None)
         (self.proj / ".claude" / ".vco-manifest.json").write_text(json.dumps(m, indent=2))
         # Move the orchestrator so the installed file references a STALE root

@@ -482,6 +482,47 @@ def strip_env_assignments(tokens: List[str]) -> List[str]:
     return tokens[i:]
 
 
+#: Options of ``env`` whose value is the next word (it is not the command).
+ENV_VALUE_OPTS: frozenset[str] = frozenset({"-u", "--unset", "-C", "--chdir"})
+
+
+def env_split_string(tokens: List[str]) -> Optional[Tuple[int, int, List[str]]]:
+    """``env -S 'A=1 make -j' x``: where the ``-S`` option of the ``env`` at
+    ``tokens[0]`` stands (``tokens[start:end]``) and the words it means."""
+    i = 1
+    while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+        tok, end, text = tokens[i], i + 1, None
+        short = re.match(r"-[iv0]*S", tok)
+        if tok.startswith("--split-string="):
+            text = tok.partition("=")[2]
+        elif short and len(tok) > short.end():
+            text = tok[short.end():]
+        elif (short or tok == "--split-string") and end < len(tokens):
+            text, end = tokens[end], end + 1
+        if text is not None:
+            try:
+                return i, end, shlex.split(text)
+            except ValueError:
+                return i, end, text.split()
+        i += 2 if tok in ENV_VALUE_OPTS else 1
+    return None
+
+
+def _peel_env(tokens: List[str]) -> List[str]:
+    """What the ``env`` at ``tokens[0]`` runs: past its options with their
+    values, and its assignments."""
+    out = list(tokens)
+    for _ in range(4):
+        split = env_split_string(out)
+        if split is None:
+            break
+        out[split[0]:split[1]] = split[2]
+    i = 1
+    while i < len(out) and out[i].startswith("-"):
+        i += 2 if out[i] in ENV_VALUE_OPTS else 1
+    return strip_env_assignments(out[i:])
+
+
 def peel_wrapper_verbs(tokens: List[str]) -> List[str]:
     """Strip leading wrapper verbs (``sudo``, ``nice -n 10``, ``time``,
     ``env``, etc.) until we land on a non-wrapper verb.
@@ -502,6 +543,9 @@ def peel_wrapper_verbs(tokens: List[str]) -> List[str]:
         verb_basename = os.path.basename(out[0]).lower()
         if verb_basename not in WRAPPER_VERBS:
             return out
+        if verb_basename == "env":
+            out = _peel_env(out)
+            continue
         # Peel the wrapper. Walk forward, skipping flags + a single
         # numeric arg (for `nice -n 10`, `taskset 1`, etc.).
         i = 1

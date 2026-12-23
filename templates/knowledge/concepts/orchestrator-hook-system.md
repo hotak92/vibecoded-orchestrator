@@ -210,7 +210,8 @@ Context nearing limit
 
 **stop-failure-notify.sh**
 - Sends urgent desktop notification (different urgency level than normal stop).
-- Appends failure record to `~/.claude/metrics/failures.jsonl`.
+- Appends a failure record to `failures.jsonl` in the metrics directory (default `~/.vct/metrics`).
+- A subagent that dies on a provider error is recorded as stopped and unfinished; `agent-alerts-deliver` tells the chat, and again after a compaction or in a new session, until the agent answers again or the printed command takes it off the list.
 
 ## Hook Source Layout
 

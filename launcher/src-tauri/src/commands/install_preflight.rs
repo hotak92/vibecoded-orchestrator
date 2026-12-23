@@ -394,48 +394,49 @@ mod tests {
         use super::*;
         use std::path::{Path, PathBuf};
 
-        /// A fake runtime binary on the stub lookup PATH. POSIX reuses the
-        /// shared `fake_runtime_support::fake_runtime` (shell grammar);
-        /// Windows gets a local `.cmd` twin answering the same probe
-        /// grammar the Python resolver drives (`version` / `--version` /
-        /// `info` / `compose version` → exit 0, everything else → 1).
-        /// These stubs were the only thing keeping this module unix-only
-        /// (R12-bis N4(b)): the Err/Ok contract itself is OS-neutral.
+        /// A fake runtime binary on the stub lookup PATH that answers the
+        /// probes the Python resolver drives (`version` / `--version` /
+        /// `info` / `compose version` → exit 0, everything else → 1). POSIX
+        /// reuses the shared `fake_runtime_support::fake_runtime`.
         #[cfg(unix)]
         fn fake_runtime(dir: &Path, name: &str) {
             crate::commands::storage_ux::fake_runtime_support::fake_runtime(dir, name, &[]);
         }
 
+        /// On Windows the fake is a real `.exe`, as `podman.exe` and
+        /// `docker.exe` are: the resolver starts the runtime by its bare name,
+        /// and `CreateProcess` completes a bare name with `.exe` only, so a
+        /// `.cmd` stub is found on PATH but never starts. Compiled by the
+        /// `rustc` beside the cargo that built this test.
         #[cfg(windows)]
         fn fake_runtime(dir: &Path, name: &str) {
-            // Found by the Python child's `shutil.which` via PATHEXT
-            // (.CMD is on the default PATHEXT); CreateProcess runs .cmd
-            // through cmd.exe, so `exit /b` codes propagate.
-            //
-            // Quoting (v0.2.97 follow-up): the stub's path may live
-            // under a %TEMP% containing spaces. Every spawner on the
-            // chain passes an ARG VECTOR, never a pre-built string —
-            // Rust std (>=1.77.2) applies the BatBadBut cmd.exe
-            // quoting rules when the program is a .bat/.cmd, and
-            // Python's list2cmdline quotes spaced paths — so the path
-            // itself arrives correctly quoted either way. The residual
-            // risk was INSIDE the script: `%1` KEEPS the caller's
-            // surrounding quotes, which would make `if "%1"=="info"`
-            // compare `"info"` against `info` and miss (stub answers 1
-            // → the Ok legs fail spuriously). `%~1`/`%~2` strip the
-            // surrounding quotes, so the probe grammar matches under
-            // either caller quoting. The script references no paths of
-            // its own — only these literals — so nothing else in it
-            // needs quoting.
-            let script = concat!(
-                "@echo off\r\n",
-                "if \"%~1 %~2\"==\"compose version\" exit /b 0\r\n",
-                "if \"%~1\"==\"info\" exit /b 0\r\n",
-                "if \"%~1\"==\"--version\" exit /b 0\r\n",
-                "if \"%~1\"==\"version\" exit /b 0\r\n",
-                "exit /b 1\r\n",
+            let source = dir.join("fake_runtime.rs");
+            std::fs::write(
+                &source,
+                r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let answers = matches!(
+        words.as_slice(),
+        ["version", ..] | ["--version", ..] | ["info", ..] | ["compose", "version", ..]
+    );
+    std::process::exit(if answers { 0 } else { 1 });
+}
+"#,
+            )
+            .unwrap();
+            let rustc = Path::new(env!("CARGO")).with_file_name("rustc.exe");
+            let built = std::process::Command::new(&rustc)
+                .arg("-o")
+                .arg(dir.join(format!("{name}.exe")))
+                .arg(&source)
+                .output()
+                .unwrap_or_else(|e| panic!("cannot run {}: {e}", rustc.display()));
+            assert!(
+                built.status.success(),
+                "the fake runtime did not compile: {}",
+                String::from_utf8_lossy(&built.stderr)
             );
-            std::fs::write(dir.join(format!("{name}.cmd")), script).unwrap();
         }
 
         /// A vco_lib-capable interpreter for the Ok legs: the resolver's

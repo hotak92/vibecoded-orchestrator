@@ -7,7 +7,8 @@ The OS+arch -> dist subdir mapping (`linux-x64` / `macos-arm64` /
 `macos-x64` / `windows-x64`) is encoded in FOUR places that can silently
 drift apart:
 
-  1. scripts/post-install-launcher.sh::_canonical_dist_subdir   (bash, POSIX-only)
+  1. scripts/post-install-launcher.sh::_canonical_dist_subdir   (bash, POSIX-only;
+     macOS leg: scripts/lib/launcher-arch.sh, shared by every shell script)
   2. install.py::_launcher_binary_relative_path                  (python)
   3. launcher/src-tauri/src/commands/restart.rs::launcher_binary_relative_path (rust)
   4. launcher/src-tauri/src/commands/installer.rs::launcher_dist_subdir        (rust)
@@ -91,7 +92,9 @@ def _extract_function(name: str) -> str:
     return "\n".join(lines[start : end + 1])
 
 
-_STUBS = "set -uo pipefail\n"
+_ARCH_LIB = REPO_ROOT / "scripts" / "lib" / "launcher-arch.sh"
+# sysctl answers like an Intel Mac / Linux: `uname -m` alone decides here.
+_STUBS = f'set -uo pipefail\n. "{_ARCH_LIB.as_posix()}"\nsysctl() {{ return 1; }}\n'
 
 
 def _bash_canonical_subdir(os_name: str, machine: str) -> str | None:

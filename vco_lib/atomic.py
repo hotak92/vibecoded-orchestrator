@@ -104,6 +104,7 @@ modularity — so the deferral emitter (``vco_lib.deferral_emit``) and
 from __future__ import annotations
 
 import atexit
+import collections
 import contextlib
 import errno
 import functools
@@ -374,6 +375,22 @@ def warn_symlink_redirect(target, redirect) -> None:
     )
 
 
+def new_temp_in(folder: Path, *, prefix: str, suffix: str) -> tuple[int, str]:
+    """``tempfile.mkstemp`` in *folder*, which also ENDS in a folder this user
+    may not write to: ``PermissionError``, on every system.
+
+    On Windows ``mkstemp`` takes a refused file for a name already in use and
+    tries the next one, ``os.TMP_MAX`` (2**31 - 1) times: the write hung for
+    hours (found 2026-12-23). A hundred random names are more than enough.
+    """
+    if os.name == "nt":
+        tempfile.TMP_MAX = min(tempfile.TMP_MAX, 100)
+    try:
+        return tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=str(folder))
+    except FileExistsError as exc:
+        raise PermissionError(errno.EACCES, "cannot create a file in this folder", str(folder)) from exc
+
+
 def atomic_write_bytes(
     path: Path,
     data: bytes,
@@ -428,10 +445,8 @@ def atomic_write_bytes(
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
     sweep_stale_tmp(target, tmp_prefix=tmp_prefix)
-    fd, tmp_path_str = tempfile.mkstemp(
-        prefix=tmp_prefix if tmp_prefix is not None else target.name + ".",
-        suffix=".tmp",
-        dir=str(parent),
+    fd, tmp_path_str = new_temp_in(
+        parent, prefix=tmp_prefix if tmp_prefix is not None else target.name + ".", suffix=".tmp",
     )
     tmp_path = Path(tmp_path_str)
     _LIVE_TEMPS.add(tmp_path_str)
@@ -551,9 +566,7 @@ def atomic_text_stream(
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
     sweep_stale_tmp(target)
-    fd, tmp_path_str = tempfile.mkstemp(
-        prefix=target.name + ".", suffix=".tmp", dir=str(parent),
-    )
+    fd, tmp_path_str = new_temp_in(parent, prefix=target.name + ".", suffix=".tmp")
     tmp_path = Path(tmp_path_str)
     _LIVE_TEMPS.add(tmp_path_str)
     try:
@@ -715,8 +728,8 @@ def rotate_tail_lines(
         if not path.is_file() or path.stat().st_size <= max_bytes:
             return False
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-        tail = "".join(lines[-keep_lines:] if len(lines) > keep_lines else lines)
+            # Only the kept lines are ever in memory: the log may be large.
+            tail = "".join(collections.deque(fh, maxlen=keep_lines))
         if in_place:
             with path.open("r+", encoding="utf-8", errors="replace") as fh:
                 fh.seek(0)

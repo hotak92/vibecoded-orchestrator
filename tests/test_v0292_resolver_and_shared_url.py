@@ -12,7 +12,7 @@ The ``.ps1`` sibling already tested ``-PathType Leaf``; the ``.sh`` now tests
 ``-f`` before ``-x``.
 
 **One home for the code-embed base URL.**  The three-step order (explicit →
-``CODE_EMBED_SERVICE_URL`` → ``http://localhost:<CODE_EMBED_PORT|11440>``) was
+``CODE_EMBED_SERVICE_URL`` → ``http://127.0.0.1:<CODE_EMBED_PORT|11440>``) was
 inlined in ``vco_lib/embedding_service.py`` twice and in
 ``vco_lib/codegraph_resync.py`` once, beside the shared
 ``vco_lib.code_embed_image.service_base_url``.  The copies had already
@@ -30,6 +30,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.common.windows_shell import native_path
 
 REPO = Path(__file__).resolve().parents[1]
 VENV_LIB_SH = REPO / "templates" / "hooks" / "_lib" / "resolve-vco-venv.sh"
@@ -53,9 +55,9 @@ def _resolve_sh(vct_venv: Path, script_dir: Path | None = None) -> str:
     env = os.environ.copy()
     env["VCT_VENV"] = str(vct_venv)
     env.pop("VCT_INSTALL_ROOT", None)
-    return subprocess.run(
+    return native_path(subprocess.run(
         [bash, "-c", script], capture_output=True, text=True, env=env, timeout=60
-    ).stdout
+    ).stdout)
 
 
 def test_a_venv_directory_is_not_accepted_as_the_interpreter(tmp_path):
@@ -133,9 +135,9 @@ def _resolve_sh_install_root(install_root: Path) -> str:
     env = os.environ.copy()
     env.pop("VCT_VENV", None)
     env["VCT_INSTALL_ROOT"] = str(install_root)
-    return subprocess.run(
+    return native_path(subprocess.run(
         [bash, "-c", script], capture_output=True, text=True, env=env, timeout=60
-    ).stdout
+    ).stdout)
 
 
 def test_the_install_root_probe_applies_the_same_is_it_a_file_rule(tmp_path):
@@ -173,7 +175,7 @@ def moved_port(monkeypatch):
     monkeypatch.delenv("CODE_EMBED_SERVICE_URL", raising=False)
     monkeypatch.delenv("CODE_EMBED_URL", raising=False)
     monkeypatch.setenv("CODE_EMBED_PORT", "12345")
-    return "http://localhost:12345"
+    return "http://127.0.0.1:12345"
 
 
 def test_shared_resolver_is_the_reference(moved_port):
@@ -186,7 +188,7 @@ def test_shared_resolver_is_the_reference(moved_port):
 def test_codegraph_resync_health_probe_uses_the_shared_resolver(moved_port, monkeypatch):
     """Driven: the URL the health probe actually opens.
 
-    Intercepting ``urlopen`` in the module under test means a re-inlined copy
+    Intercepting ``open_url`` in the module under test means a re-inlined copy
     (which would still say 11440 when only CODE_EMBED_PORT moved) fails here.
     """
     from vco_lib import codegraph_resync
@@ -206,7 +208,7 @@ def test_codegraph_resync_health_probe_uses_the_shared_resolver(moved_port, monk
         seen.append(url)
         return _Resp()
 
-    monkeypatch.setattr(codegraph_resync.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(codegraph_resync, "open_url", _fake_urlopen)
     assert codegraph_resync.code_embed_service_healthy() is True
     assert seen == [f"{moved_port}/health"], seen
 
@@ -269,7 +271,7 @@ def test_an_explicit_url_still_wins_at_every_site(monkeypatch):
             return False
 
     monkeypatch.setattr(
-        codegraph_resync.urllib.request, "urlopen",
+        codegraph_resync, "open_url",
         lambda url, timeout=None: (seen.append(url), _Resp())[1],
     )
     codegraph_resync.code_embed_service_healthy("http://explicit:2")
@@ -281,7 +283,7 @@ def test_no_module_re_inlines_the_resolution_order():
 
     The driven tests above are the wiring proof. This only stops a FOURTH copy
     appearing: outside ``code_embed_image`` itself, no module may build the
-    localhost URL from ``CODE_EMBED_PORT`` by hand.
+    loopback URL from ``CODE_EMBED_PORT`` by hand.
     """
     import ast
 
@@ -302,7 +304,7 @@ def test_no_module_re_inlines_the_resolution_order():
         for num, line in enumerate(source.splitlines(), 1):
             if num in prose or line.lstrip().startswith("#"):
                 continue
-            if "CODE_EMBED_PORT" in line and "localhost" in line:
+            if "CODE_EMBED_PORT" in line and ("localhost" in line or "127.0.0.1" in line):
                 offenders.append(f"{path.relative_to(REPO)}:{num}: {line.strip()}")
     assert not offenders, (
         "these build the code-embed base URL inline instead of calling "

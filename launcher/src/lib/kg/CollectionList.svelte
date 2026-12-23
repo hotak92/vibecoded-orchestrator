@@ -6,6 +6,7 @@
   // read stay listed (disabled) so the user knows they exist.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type { KgCollectionAccess } from '$lib/types/project-state';
   import { formatCount, formatCountAge } from '$lib/kg/count-display';
@@ -26,6 +27,7 @@
 
   let collections = $state<KgCollectionAccess[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   // v0.2.105 lazy-load counts: counts for this project's own/shared/
   // granted collections are fetched live; everything else shows the last
   // cached value ("—" when never counted). "Refresh counts" live-counts
@@ -36,6 +38,7 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       collections = await invoke<KgCollectionAccess[]>('kg_list_collections', { projectId });
       if (!selected || !collections.some((c) => c.name === selected && c.access !== 'none')) {
@@ -43,7 +46,7 @@
         if (first) onBrowse(first);
       }
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -64,13 +67,16 @@
   onMount(load);
 </script>
 
+{#if loadError !== null}
+  <LoadError what="the knowledge-graph collections" message={loadError} busy={loading} onRetry={() => void load()} />
+{/if}
 <div class="cl-bar">
   <label class="cl-pick">
     <span>Collection</span>
     {#if loading && collections.length === 0}
       <select disabled><option>Loading…</option></select>
     {:else if collections.length === 0}
-      <select disabled><option>No Weaviate collections found</option></select>
+      <select disabled><option>{loadError !== null ? 'Not loaded' : 'No Weaviate collections found'}</option></select>
     {:else}
       <select
         value={selected ?? ''}

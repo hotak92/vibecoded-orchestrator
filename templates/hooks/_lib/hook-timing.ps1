@@ -10,7 +10,7 @@
 #   * "hook_no_end" -- a start marker <metrics dir>/hook_runs/
 #     <hook>.<budget-s>.<pid>.<start-ms>.run older than its budget plus 2 s:
 #     the harness killed that run (or it crashed). Logged by the NEXT
-#     instrumented run, which claims the marker atomically by renaming it.
+#     instrumented run, which claims the marker for itself first.
 # Fields: hook, os, elapsed/age ms, budget, pid, free RAM in MiB (from .NET's
 # GC memory info where the runtime has it -- PowerShell 7; null on Windows
 # PowerShell 5.1, where every other source costs a WMI query) and the count
@@ -134,10 +134,15 @@ function Start-VcoHookTiming {
             $h = $Matches[1]; $b = [long]$Matches[2]; $p = [long]$Matches[3]; $ms = [long]$Matches[4]
             $age = $script:VhtT0 - $ms
             if ($age -gt ($b * 1000 + 2000)) {
-                # Atomic rename is the claim: File.Delete does not throw on a
-                # missing file, so concurrent sweepers would double-log.
+                # Opening the marker for this process alone is the claim, then
+                # the rename. A rename alone let two sweepers win on Windows:
+                # both had the file open before either one renamed it.
                 $claim = '{0}.{1}.{2}.claim' -f $m, $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8))
-                try { [System.IO.File]::Move($m, $claim) } catch { continue }
+                $own = $null
+                try {
+                    $own = [System.IO.File]::Open($m, 'Open', 'Read', 'Delete')
+                    [System.IO.File]::Move($m, $claim)
+                } catch { continue } finally { if ($own) { $own.Dispose() } }
                 try { [System.IO.File]::Delete($claim) } catch { }
                 Write-VhtLog ('{{"ts":"{0}","event":"hook_no_end","hook":"{1}","os":"{2}","age_ms":{3},"budget_s":{4},"pid":{5},"free_mb":{6},"running":{7}}}' -f `
                     [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture), $h, (Get-VhtOs), $age, $b, $p, (Get-VhtFreeMb), $running)

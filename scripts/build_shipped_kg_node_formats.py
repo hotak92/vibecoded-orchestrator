@@ -61,6 +61,7 @@ _CARRY_FIELDS = (
     "title",
     "description",
     "summary",
+    "omitted",
     "generated_at",
     "backend",
     "model",
@@ -227,7 +228,11 @@ def main() -> int:
             dropped_stale.append(key)
             continue
 
-        if not (entry.get("description") and entry.get("summary")):
+        # A text the entry records as omitted (vco_lib/summary_length.py) is
+        # complete without it.
+        omitted = entry.get("omitted") or {}
+        if not all(entry.get(level) or level in omitted
+                   for level in ("description", "summary")):
             n_missing += 1
             missing_keys.append(key)
             continue

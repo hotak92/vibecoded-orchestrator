@@ -15,7 +15,8 @@ the turn. For each ENABLED extra path of the calling project it:
 1. reads the path's repo ``HEAD`` and compares it with ``last_indexed_commit``
    (served by the hub in ``/config``) — the ONE staleness rule,
    :func:`extra_path_is_stale`, shared with the panel's "stale" badge;
-2. when behind, and not attempted within ``--min-interval`` seconds (per-path
+2. when behind, or when the folder's ``.vcoignore`` is not the one its rows
+   were built with, and not attempted within ``--min-interval`` seconds (per-path
    throttle, stamped BEFORE the run so a failing path is not retried every
    turn), runs the analyzer with the SAME argv the Sync button uses
    (:func:`build_extra_sync_argv`), into the project's own collection prefix,
@@ -60,6 +61,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from vco_lib import codegraph_ignore_file as _ignore_file
 from vco_lib import codegraph_root_lock as _root_lock
 from vco_lib.codegraph_analyzer_outcome import (
     says_analysis_skipped,
@@ -449,7 +451,8 @@ class AnalyzerResult:
     deleted_entities: int = 0
     #: v0.2.107 (CGWRITE-11): the analyzer's walk tally line (UTC start/end,
     #: phase seconds, embeds / stamped / skipped / rows written / xref reads);
-    #: "" when the run printed no final report.
+    #: "" when the run printed no final report. Followed by the files the run
+    #: could not read cleanly, when there are any.
     tally: str = ""
 
 
@@ -512,7 +515,7 @@ def run_analyzer(
         True, "ok", int(final.get("files_analyzed", 0) or 0), entities, duration_ms,
         deleted_files=int(final.get("deleted_files", 0) or 0),
         deleted_entities=int(final.get("deleted_file_entities", 0) or 0),
-        tally=str(final.get("tally") or ""),
+        tally="; ".join(str(final[k]) for k in ("tally", "source_problems") if final.get(k)),
     )
 
 
@@ -674,6 +677,11 @@ def refresh_extras(
             log(f"skip path={path}: {refusal}")
             continue
         head = deps.git_head(path)
+        rules = _ignore_file.rules_for(path)
+        if rules.problem:
+            log(f"{_ignore_file.IGNORE_FILE} of path={path} is not used: {rules.problem}; "
+                "the rules its rows were last built with stay in force")
+        rules_changed = _ignore_file.change_pending(path, prefix)
         snapshot: Optional[AnalyzerFileSnapshot] = None
         if head is None:
             # A non-git extra has no commit diff. The analyzer's own file list
@@ -687,14 +695,14 @@ def refresh_extras(
                     else "root_missing")
                 log(f"path-reconcile: root/listing unavailable path={path}: {exc}")
                 continue
-            if not _non_git_changed(state_dir, path, snapshot.fingerprint):
+            if not rules_changed and not _non_git_changed(state_dir, path, snapshot.fingerprint):
                 outcomes[path] = "no_git_head"
                 try:
                     _reconcile(path, snapshot)
                 except Exception as exc:  # noqa: BLE001 — reconcile never fails refresh
                     log(f"path-reconcile: ERROR path={path}: {exc!r}")
                 continue
-        elif not extra_path_is_stale(head, last):
+        elif not rules_changed and not extra_path_is_stale(head, last):
             outcomes[path] = "up_to_date"
             try:
                 _reconcile(path, None)

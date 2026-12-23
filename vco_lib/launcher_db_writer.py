@@ -4,7 +4,7 @@
 
 WHY a separate module from ``vco_lib.launcher_db_reader``:
 ``launcher_db_reader`` is deliberately READ-ONLY — every one of its
-connections uses the ``file:<path>?mode=ro&immutable=1`` URI so a resolver
+connections uses the ``file:<path>?mode=ro`` URI so a resolver
 running inside a hook / MCP / script can never acquire a writer lock or
 mutate launcher state it doesn't own. Keeping the WRITE path in its own
 module preserves that guarantee at the import boundary: a module that only
@@ -12,7 +12,7 @@ needs to read cannot accidentally reach a writer by importing the reader.
 
 Canonical home (v0.2.77 Part 7a cluster D convergence) for the
 ``app_state`` accessors that install.py used to inline:
-  - ``read_app_state_key``  — readonly (mode=ro&immutable=1), None on miss.
+  - ``read_app_state_key``  — readonly (mode=ro, sees the WAL), None on miss.
   - ``write_app_state_key`` — INSERT ... ON CONFLICT upsert.
 
 Both take an EXPLICIT ``db_path`` (no discovery here) so the module is pure
@@ -41,22 +41,22 @@ def read_app_state_key(db_path: Path, key: str) -> Optional[str]:
     is missing, or any error occurs (soft-fail: callers use None as
     "unknown / first run").
 
-    Uses the sqlite3 URI form ``file:<path>?mode=ro&immutable=1`` — the same
-    readonly pattern as :func:`vco_lib.launcher_db_reader._open_db_readonly`.
-    The ro+immutable URI does NOT acquire a writer lock and never blocks
-    regardless of what the launcher is doing (pre-v0.2.53 this used
-    ``sqlite3.connect(timeout=5.0)`` which could block for up to 5s on
-    Windows when the launcher held a write lock).
+    Opens through :func:`vco_lib.launcher_db_reader._open_db_readonly`
+    (``mode=ro``), the connection every other launcher.db reader uses, so it
+    returns what is COMMITTED — the rows still in ``launcher.db-wal``
+    included. launcher.db is a WAL database: a reader takes no writer lock and
+    neither blocks nor is blocked by a writer. (``immutable=1``, used until
+    v0.2.113, tells SQLite to ignore the WAL, so a value the launcher or the
+    hub had just written read back as the previous one.)
     """
     if not db_path.is_file():
         return None
     try:
-        # v0.2.96 L-11: built by `launcher_db_reader.sqlite_ro_uri`, the ONE
-        # home — a hand-interpolated path containing ?/#/% truncates at the
-        # first ? and the open fails shut.
-        from vco_lib.launcher_db_reader import sqlite_ro_uri
-        uri = sqlite_ro_uri(db_path, immutable=True)
-        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        from vco_lib.launcher_db_reader import _open_db_readonly
+
+        conn = _open_db_readonly(db_path)
+        if conn is None:
+            return None
         try:
             row = conn.execute(
                 "SELECT value FROM app_state WHERE key = ?", (key,)

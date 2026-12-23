@@ -22,8 +22,10 @@ if (Test-Path $VctUpdateLockfile) {
         $LockData = Get-Content $VctUpdateLockfile -Raw | ConvertFrom-Json
         $DeadlineStr = $LockData.expected_completion_by
         if ($DeadlineStr) {
-            # PowerShell parses ISO-8601 with `Z` suffix natively.
-            $Deadline = [datetime]::Parse($DeadlineStr).ToUniversalTime()
+            # PowerShell 7 hands a UTC date over already; as text again it would
+            # lose its `Z` and a fresh lock would look old east of Greenwich.
+            $Deadline = if ($DeadlineStr -is [datetime]) { $DeadlineStr.ToUniversalTime() }
+                        else { [datetime]::Parse($DeadlineStr).ToUniversalTime() }
             $NowUtc = [datetime]::UtcNow
             if ($NowUtc -lt $Deadline) {
                 [Console]::Error.WriteLine("[ensure-containers] orchestrator update in progress; skipping container startup until update completes")
@@ -62,7 +64,8 @@ if (Test-Path $VctUpdateLockfile) {
 #   container, so nobody triggered runc cleanup; the container exists in
 #   podman's DB but its PID does not exist. `podman restart` then fails
 #   with "container with given ID already exists: OCI runtime error".
-#   We probe State.Pid via Get-Process; if dead, run `runc delete --force`;
+#   We probe State.Pid against /proc/<pid> - only where the engine runs on
+#   this very host (_lib/container-pid.ps1); if dead, run `runc delete --force`;
 #   a VCO-managed container is then removed and re-created by
 #   `python -m vco_lib.service_lifecycle up --recreate` - ONLY after the
 #   data-identity guard proved compose mounts its live data (v0.2.100; a
@@ -98,12 +101,12 @@ $ComposeDirRefusal = $VcoComposeDir.Refusal
 # Resolve orchestrator root (used to locate the GPU-safe wrapper script).
 $OrchRoot = $env:VCT_ORCHESTRATOR_ROOT
 if (-not $OrchRoot) {
-    $candidate = Join-Path $RepoRoot "scripts\launch-claude-mcp-stack.sh"
+    $candidate = Join-Path $RepoRoot "scripts\launch-claude-mcp-stack.ps1"
     if (Test-Path $candidate) { $OrchRoot = $RepoRoot }
 }
 $WrapperScript = ""
 if ($OrchRoot) {
-    $candidate = Join-Path $OrchRoot "scripts\launch-claude-mcp-stack.sh"
+    $candidate = Join-Path $OrchRoot "scripts\launch-claude-mcp-stack.ps1"
     if (Test-Path $candidate) { $WrapperScript = $candidate }
 }
 
@@ -112,7 +115,7 @@ if ($OrchRoot) {
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip — never fall back to an inline copy.
 $LibDir = Join-Path $PSScriptRoot "_lib"
@@ -178,7 +181,7 @@ $VcoRtRc = $null
 # printed the stderr tail.
 $VcoRtErr = Join-Path ([System.IO.Path]::GetTempPath()) "vco-containers-resolve.$PID.err"
 try {
-    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json 2>$VcoRtErr
+    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json --shared 2>$VcoRtErr
     $VcoRtRc = $LASTEXITCODE
     if ($VcoRtRc -in 0, 3, 4) { $VcoRt = ($VcoRtJson | Out-String) | ConvertFrom-Json }
 } catch { $VcoRt = $null }
@@ -449,22 +452,9 @@ function Test-VcoReservedPorts {
     }
 }
 
-# ---------------------------------------------------------------------------
-# Test-PidAlive :: $true if PID is a live process, $false otherwise.
-# Windows: Get-Process. Cross-platform PowerShell on Linux/macOS also
-# supports Get-Process; that's the canonical liveness probe here.
-# ---------------------------------------------------------------------------
-function Test-PidAlive {
-    param([Parameter(Mandatory=$true)] $TargetPid)
-    if (-not $TargetPid) { return $false }
-    if ($TargetPid -eq 0 -or $TargetPid -eq "0") { return $false }
-    try {
-        $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-        return $null -ne $p
-    } catch {
-        return $false
-    }
-}
+# May this host call a "running" container dead? ONE home, shared with
+# verify-container-ports: Test-VcoContainerPidAlive.
+. (Join-Path $LibDir "container-pid.ps1")
 
 # ---------------------------------------------------------------------------
 # Get-RuncRoot :: probe likely runc-state directories. Windows podman runs
@@ -553,16 +543,15 @@ function Invoke-ComposeUpServices {
     }
     if (-not $ComposeCmd -or -not $ComposeDir -or -not (Test-Path $ComposeDir)) { return 2 }
     $wantsGpu = @($Services | Where-Object { Test-IsGpuService -Service $_ }).Count -gt 0
-    $bash = $null
-    if ($wantsGpu -and $WrapperScript -and (Test-Path $WrapperScript)) {
-        # The wrapper is bash; on Windows we need WSL/Git-Bash.
-        $bash = Get-Command bash -ErrorAction SilentlyContinue
-    }
+    # v0.2.113: the PowerShell wrapper. This used to start the .sh one with
+    # `bash`, which on a Windows machine with WSL is WSL's: it cannot open the
+    # script's path, so the GPU services never came up from this hook.
+    $useWrapper = $wantsGpu -and $WrapperScript -and (Test-Path $WrapperScript)
     $pyArgs = @('-m', 'vco_lib.service_lifecycle', 'up', '--shell', '--services', ($Services -join ' '),
                 '--recreate', (@($script:ZombieServices) -join ' '), '--compose-dir', $ComposeDir,
                 '--compose-cmd', $ComposeCmd, '--runtime', $Runtime)
     if ($Build) { $pyArgs += '--build' }
-    if ($bash) { $pyArgs += '--guard-only' }
+    if ($useWrapper) { $pyArgs += '--guard-only' }
     $rc = 1
     try {
         $lines = @(& $RunPy @pyArgs)
@@ -580,15 +569,16 @@ function Invoke-ComposeUpServices {
             [Console]::Out.WriteLine($line)
         }
     }
-    if ($bash) {
+    if ($useWrapper) {
         if ($script:UpCleared.Count -eq 0) { return 0 }
         if (-not $env:VCT_STACK_WORKING_DIR) { $env:VCT_STACK_WORKING_DIR = $ComposeDir }
         $env:VCT_STACK_BUILD = if ($Build) { '1' } else { '' }
-        & $bash.Source $WrapperScript up @($script:UpCleared) | ForEach-Object { [Console]::Out.WriteLine($_) }
+        $wrapperHost = Get-VcoPowerShellHost  # _lib/powershell-host.ps1, through session-lock.ps1
+        & $wrapperHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $WrapperScript up @($script:UpCleared) | ForEach-Object { [Console]::Out.WriteLine($_) }
         $wrapperRc = $LASTEXITCODE
         Remove-Item Env:VCT_STACK_BUILD -ErrorAction SilentlyContinue
         if ($wrapperRc -eq 0) {
-            [Console]::Out.WriteLine("Ran launch-claude-mcp-stack.sh wrapper for: $($script:UpCleared -join ' ')")
+            [Console]::Out.WriteLine("Ran launch-claude-mcp-stack.ps1 wrapper for: $($script:UpCleared -join ' ')")
             return 0
         }
         [Console]::Error.WriteLine("ensure-containers: wrapper invocation failed for: $($script:UpCleared -join ' ')")
@@ -637,12 +627,10 @@ function Invoke-ZombieAction {
     # v0.2.50 audit F6 (2026-06-08): the zombie state-DB-desync failure
     # mode is Podman-specific (rootless conmon vanishes without writing
     # the exit event). On Docker the centralised daemon manages State.*
-    # honestly; the PID-alive cross-check at the caller can fire
-    # spuriously (Docker PIDs live in a VM on macOS/Windows; even on
-    # Linux Docker the host-side State.Pid is semantically different
-    # from podman's). Running runc delete + `docker rm --force` on a
+    # honestly. Running runc delete + `docker rm --force` on a
     # healthy Docker container produces noisy unnecessary recreate
-    # cycles. Mirror verify-container-ports.ps1::Test-ContainerPidAlive.
+    # cycles. The caller's check (_lib/container-pid.ps1) already never
+    # reports a Docker container dead; this is the second gate.
     if ($Runtime -ne "podman") { return }
     switch ($Action) {
         'recreate' {
@@ -689,12 +677,6 @@ $script:ZombieRecreated = @()
 # unconditional `--build` on a session-start hook would rebuild a 6 GB CUDA
 # image every time any container went away.
 $needsCodeEmbedBuild = $false
-# v0.2.50 audit F6 (2026-06-08): zombie detection (running status with
-# dead PID per Get-Process) is Podman-specific. On Docker the State.Pid
-# value carries different host-side semantics (containerd PID, VM PID on
-# macOS/Windows). Skip the PID-alive cross-check for non-podman runtimes
-# and trust Docker's State.Status.
-$ZombieDetectionEnabled = ($Runtime -eq "podman")
 foreach ($policy in @($VcoLc.containers)) {
     $container = [string]$policy.container
     $service = [string]$policy.service
@@ -708,16 +690,13 @@ foreach ($policy in @($VcoLc.containers)) {
     } catch { $status = "missing" }
 
     if ($status -eq "running" -or $status -eq "stopping") {
-        if (-not $ZombieDetectionEnabled) {
-            # Docker / rootful runtime: trust State.Status.
-            continue
-        }
-        $containerPid = "0"
+        $containerPid = ""
         try {
             $containerPid = (& $Runtime inspect $container --format '{{.State.Pid}}' 2>$null | Out-String).Trim()
         } catch { }
-        # A live `stopping` container is left to finish its teardown.
-        if (Test-PidAlive -TargetPid $containerPid) { continue }
+        # A live `stopping` container is left to finish its teardown, and so
+        # is any container whose PID this host cannot judge.
+        if (Test-VcoContainerPidAlive -Runtime $Runtime -ContainerPid $containerPid -Container $container) { continue }
         Write-RecoveryLog -Container $container -Action "detected" -Reason "$status status with dead pid=$containerPid"
         Invoke-ZombieAction -Name $container -Service $service -Action ([string]$policy.on_zombie)
         continue

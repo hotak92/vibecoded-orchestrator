@@ -41,6 +41,7 @@ current files, so neither an always-pass nor an always-fail helper survives).
 """
 from __future__ import annotations
 
+import os
 import json
 import re
 import subprocess
@@ -154,7 +155,7 @@ def spy_spawn(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, bool]]:
     return calls
 
 
-def _write_hub(tmp_path: Path, name: str = "vct-hub") -> Path:
+def _write_hub(tmp_path: Path, name: str = "vct-hub.exe" if os.name == "nt" else "vct-hub") -> Path:
     exe = tmp_path / name
     exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     exe.chmod(0o755)

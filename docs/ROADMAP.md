@@ -18,9 +18,6 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
 ## Planned fixes
 
 ### Install and update
-- **macOS on Intel — best-effort support.** An x64 build leg on GitHub's Intel macOS runner, an architecture-aware
-  binary pick in the start scripts (`uname -m`), platform markers for dependencies with no macOS x86_64 wheel, npm/pnpm
-  picked by the lockfile that exists, documented Podman version, and an install test on a real Intel Mac.
 - **Installer findings from a fresh macOS install:** the KG search tier hides every result when all scores fall under
   a fixed threshold (per-model thresholds, and say how many were hidden); the auto-start agent fails for an install
   inside `~/Documents` (macOS privacy) — warn before installing there; a third-party Homebrew tap is added without
@@ -62,10 +59,8 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
 - The "N code files edited this turn" reminder also lists files that were only read.
 
 ### Agents and lanes
-- Gateway implementer lanes cannot work on code that lives in **nested repositories or submodules** when the project
-  root itself has no commits: the worktree is made of the empty root, and a lane reservation refuses a repo that is
-  not an enabled code folder. Fix: detect nested repos and submodules and offer to add them as code folders; ship a
-  `glm-inplace` agent (like the existing Kimi and Qwen in-place agents); document the code-folder step.
+- Isolated lanes reach **nested repositories** through a lane reservation (v0.2.113). Code in a **submodule**
+  cannot be reserved: the agent has to run `git submodule update --init` in its worktree of the project.
 - A subagent worktree was created **inside** another lane's worktree when the coordinator's working directory was in
   it, so the new branch started from that lane's unfinished work. Always base lane worktrees on the main checkout.
 - An `Agent` call without `subagent_type` silently runs the general-purpose agent: add a guard or a clear doc line.
@@ -82,8 +77,7 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
   country), depending on the models the user enables.
 - The `soc2_compliance` permission name in the license validator must not read as a certification.
 - README: the hook count contradicts itself (the truth: 51 hook scripts, each with a `.sh` and a `.ps1`, 46 registered
-  in `settings.json`, the rest through the async dispatcher or unwired) and the "Tiers" section still describes a Pro
-  tier — VCO is fully free. RL wording: the reranker is used only once it proves better than plain search.
+  in `settings.json`, the rest through the async dispatcher or unwired). RL wording: the reranker is used only once it proves better than plain search.
 
 ## Open decisions (owner)
 

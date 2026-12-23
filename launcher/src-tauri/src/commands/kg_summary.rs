@@ -23,8 +23,9 @@
 //!   3. Otherwise: walk `<project>/knowledge/**/*.md` and shell out to
 //!      `<venv-python> generate-kg-summary.py <file>` for each. Stream
 //!      progress to the GUI banner as we go.
-//!   4. The summariser has a built-in fallback chain (claude CLI → the local
-//!      model server, tier id `ollama` → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
+//!   4. The summariser has a built-in fallback chain (claude CLI → the KG
+//!      commit reviewer's cloud rungs → the local model server, tier id
+//!      `ollama` → OpenAI with consent → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
 //!      script logs `KG-summary: no backend available` to stdout and
 //!      exits 0; we detect that on the FIRST node, transition the row to
 //!      `skipped` with an actionable error_message, and stop early (no
@@ -81,6 +82,20 @@ const UNCHANGED_MARKER: &str = "unchanged (hash match)";
 /// `generate-kg-summary.py`'s `ARCHIVED_SKIP_MARKER` / its
 /// "archived, skipping" per-node line.
 const ARCHIVED_MARKER: &str = "archived, skipping";
+
+/// Substring the summariser writes to stdout for a note too short to
+/// summarize: its entry records that its own text is shown, no model is
+/// called. Exit 0; counts toward `nodes_unchanged`. Must match
+/// `generate-kg-summary.py`'s `OWN_TEXT_MARKER`.
+const OWN_TEXT_MARKER: &str = "short note, shown as it is";
+
+/// True when a successful run's output says the node needed no summary:
+/// archived, too short to summarize, or unchanged.
+fn needed_no_summary(output: &str) -> bool {
+    [ARCHIVED_MARKER, OWN_TEXT_MARKER, UNCHANGED_MARKER]
+        .iter()
+        .any(|marker| output.contains(marker))
+}
 
 /// Tauri-event payload + DTO for `get_kg_summary_status`.
 ///
@@ -1291,17 +1306,16 @@ async fn invoke_summariser_once(
 
     match exit_status {
         Ok(s) if s.success() => {
-            // Four "success" sub-paths to disambiguate. Order matters:
+            // Five "success" sub-paths to disambiguate. Order matters:
             //   1. "no backend available" — exit 0 but nothing was written.
             //   2. "archived, skipping" — exit 0, node skipped (its sidecar
             //      entry, if any, was dropped); counted as skipped below.
-            //   3. "unchanged (hash match)" — exit 0, cheap no-op.
-            //   4. otherwise — entry was written.
+            //   3. "short note, shown as it is" — exit 0, no model call.
+            //   4. "unchanged (hash match)" — exit 0, cheap no-op.
+            //   5. otherwise — entry was written.
             if combined_text.contains(NO_BACKEND_MARKER) {
                 NodeOutcome::NoBackend { log }
-            } else if combined_text.contains(ARCHIVED_MARKER) {
-                NodeOutcome::Unchanged { log }
-            } else if combined_text.contains(UNCHANGED_MARKER) {
+            } else if needed_no_summary(&combined_text) {
                 NodeOutcome::Unchanged { log }
             } else {
                 let backend = parse_backend_from_stdout(&stdout_buf).unwrap_or_default();
@@ -2074,6 +2088,18 @@ mod tests {
     fn unchanged_marker_string_matches_script_log_line() {
         let canonical = "  Foo Title: unchanged (hash match), skipping";
         assert!(canonical.contains(UNCHANGED_MARKER));
+    }
+
+    #[test]
+    fn a_node_that_needed_no_summary_is_counted_as_unchanged() {
+        for line in [
+            "  Foo Title: archived, skipping (frontmatter status='archived')",
+            "  Foo Title: short note, shown as it is (no model call)",
+            "  Foo Title: unchanged (hash match), skipping",
+        ] {
+            assert!(needed_no_summary(line), "{line}");
+        }
+        assert!(!needed_no_summary("  Saved knowledge/foo.md via cli"));
     }
 
     #[test]

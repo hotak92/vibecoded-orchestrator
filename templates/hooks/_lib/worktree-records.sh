@@ -21,7 +21,8 @@
 #                              launch_session, launch_transcript}
 #                             A lane-reservation launch (v0.2.102 W6-AA,
 #                             vco_lib/lane_reservation.py) adds reservation_id,
-#                             repo, branch, base_ref, base_sha, branch_created;
+#                             repo, branch, base_ref, base_sha, branch_created,
+#                             lanes_parent (the directory the lane was made in);
 #                             its `toplevel` is the TARGET repo R, so the reap
 #                             below runs `git -C R`, never against the project.
 #   subagent-stop-reconcile   NEVER removes a worktree (v0.2.107 REAP-INTERIM):
@@ -60,7 +61,8 @@ wtrec_valid_name() {
 # wtrec_write PROJECT_ROOT NAME MODE PATH BASE TOPLEVEL [EXTRA_JSON]
 # EXTRA_JSON (v0.2.102 W6-AA): an optional one-line JSON object of STRING
 # fields merged into the record — a lane reservation's binding
-# (reservation_id, repo, branch, base_ref, base_sha, branch_created). The
+# (reservation_id, repo, branch, base_ref, base_sha, branch_created,
+# lanes_parent). The
 # fixed fields above always win over an extra key of the same name.
 # LAUNCH_SESSION / LAUNCH_TRANSCRIPT (v0.2.111, optional 8th/9th arguments):
 # the WorktreeCreate payload's session_id and transcript_path — the session
@@ -443,25 +445,35 @@ wtrec_changed_files() {
     done
 }
 
-# _wtrec_rmdir_lanes_parent TOPLEVEL PATH — after the reap removed a lane
-# reservation's worktree, remove its now-EMPTY parent `<R>.vco-lanes/`
-# (vco_lib/lane_reservation.py's path convention: sibling of R's toplevel).
+# _wtrec_rmdir_lanes_parent TOPLEVEL PATH [LANES_PARENT] — after the reap
+# removed a lane reservation's worktree, remove the now-EMPTY directory it was
+# made in: the record's LANES_PARENT (vco_lib/lane_reservation.py), or for a
+# record without one `<R>.vco-lanes/` beside R's toplevel. It counts only when
+# it IS the worktree's parent and is `<name>.vco-lanes` or, for a lane of a
+# repository inside the project, a directory directly in one, which then goes
+# too once empty.
 # rmdir only: never recursive, so a directory still holding another lane's
-# worktree or any stray file is left exactly as it is. Only that exact
-# directory is ever touched. MUST MATCH Remove-WtrecLanesParent in the .ps1.
+# worktree or any stray file is left exactly as it is. Nothing else
+# is ever touched. MUST MATCH Remove-WtrecLanesParent in the .ps1.
 # Both paths are normalised LEXICALLY first (_wtrec_lexnorm: `.`, `..`,
 # repeated and trailing separators; no symlink resolution), the same way the
 # .ps1 normalises them with GetFullPath + TrimEnd (v0.2.102 W6-LOWS, R3 AA-5).
 _wtrec_rmdir_lanes_parent() {
-    local top="$1" path="$2" parent lanes
+    local top="$1" path="$2" lanes="${3:-}" parent
     [ -n "$top" ] && [ -n "$path" ] || return 0
     top="$(_wtrec_lexnorm "$top")"
     path="$(_wtrec_lexnorm "$path")"
     parent="$(dirname "$path")"
-    lanes="$(dirname "$top")/$(basename "$top").vco-lanes"
+    [ -n "$lanes" ] || lanes="$(dirname "$top")/$(basename "$top").vco-lanes"
     lanes="$(_wtrec_lexnorm "$lanes")"
     [ "$parent" = "$lanes" ] || return 0
-    rmdir "$lanes" 2>/dev/null || true
+    case "$lanes" in
+        *?.vco-lanes) rmdir "$lanes" 2>/dev/null || true ;;
+        *?.vco-lanes/*)
+            parent="$(dirname "$lanes")"
+            case "$parent" in *?.vco-lanes) ;; *) return 0 ;; esac
+            rmdir "$lanes" 2>/dev/null && rmdir "$parent" 2>/dev/null || true ;;
+    esac
 }
 
 # _wtrec_lexnorm PATH — print PATH made absolute (against $PWD) and normalised
@@ -797,7 +809,7 @@ _wtrec_reap_rec() {
             return 0
         fi
         _wtrec_out removed already_gone
-        [ "$mode" = "reservation" ] && _wtrec_rmdir_lanes_parent "$top" "$path"
+        [ "$mode" = "reservation" ] && _wtrec_rmdir_lanes_parent "$top" "$path" "$(wtrec_get "$rec" lanes_parent)"
         return 0
     fi
     listed="$(git -C "$top" worktree list --porcelain 2>/dev/null)"
@@ -810,7 +822,7 @@ _wtrec_reap_rec() {
         _wtrec_out kept head_moved_or_commits
         return 0
     fi
-    if ! st="$(git -C "$path" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"; then
+    if ! st="$(git -C "$path" -c core.quotepath=off status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"; then
         _wtrec_out kept status_unreadable
         return 0
     fi
@@ -856,7 +868,7 @@ _wtrec_reap_rec() {
             else
                 _wtrec_out removed clean_branch_kept
             fi
-            _wtrec_rmdir_lanes_parent "$top" "$path"
+            _wtrec_rmdir_lanes_parent "$top" "$path" "$(wtrec_get "$rec" lanes_parent)"
             return 0
         fi
         _wtrec_out removed clean
@@ -1017,7 +1029,7 @@ _wtrec_reap_merged() {
                 || ! git -C "$main" branch -d "$br" >/dev/null 2>&1; then
             reason=merged_branch_kept
         fi
-        _wtrec_rmdir_lanes_parent "$top" "$path"
+        _wtrec_rmdir_lanes_parent "$top" "$path" "$(wtrec_get "$rec" lanes_parent)"
     fi
     printf '%s\t%s\t%s\n' removed "$reason" "$path"
     wtrec_set "$rec" removed "$reason"

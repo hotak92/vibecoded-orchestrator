@@ -126,8 +126,8 @@ $script:VcoDetachedErrLogMaxBytes = 262144
 # "" when the path is unusable - the caller then falls back to /dev/null.
 function Get-VcoDetachedErrLog {
     try {
-        $home_ = [System.Environment]::GetFolderPath('UserProfile')
-        if (-not $home_) { $home_ = $env:USERPROFILE }
+        $home_ = $env:USERPROFILE  # what Python's Path.home() reads on Windows
+        if (-not $home_) { $home_ = [System.Environment]::GetFolderPath('UserProfile') }
         if (-not $home_) { $home_ = $env:HOME }
         $stateRoot = if ($env:VCT_STATE_DIR) { $env:VCT_STATE_DIR }
                      elseif ($home_) { Join-Path $home_ ".vct" }

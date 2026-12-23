@@ -28,24 +28,20 @@ class _FakeResp:
         self.objects = objects
 
 
-def _filter_target(flt):
-    """Best-effort extract the leaf property name a weaviate Filter targets.
+def _filter_leaf(flt):
+    """Best-effort ``(property, value)`` of the leaf a weaviate Filter targets.
 
     Handles a single _FilterValue (``.target``) and a compound _Filters
-    (``.filters`` — return the FIRST leaf's target, which for our queries is
-    the discriminating property). Returns "" when it can't tell."""
-    if flt is None:
-        return ""
+    (``.filters`` — return the FIRST leaf, which for our queries is
+    the discriminating property). Returns ("", None) when it can't tell."""
     tgt = getattr(flt, "target", None)
     if isinstance(tgt, str):
-        return tgt
-    subs = getattr(flt, "filters", None)
-    if subs:
-        for s in subs:
-            t = _filter_target(s)
-            if t:
-                return t
-    return ""
+        return tgt, getattr(flt, "value", None)
+    for sub in getattr(flt, "filters", None) or ():
+        leaf = _filter_leaf(sub)
+        if leaf[0]:
+            return leaf
+    return "", None
 
 
 class _FakeQuery:
@@ -61,8 +57,7 @@ class _FakeQuery:
         # full_name / path). Return an object only when its own property
         # actually satisfies the queried predicate — so the SAME seeded row
         # can be absent as a caller yet present for the language probe.
-        prop = _filter_target(k.get("filters"))
-        val = getattr(k.get("filters"), "value", None)
+        prop, val = _filter_leaf(k.get("filters"))
         matched = []
         for obj in self._objects:
             props = getattr(obj, "properties", {}) or {}
@@ -108,7 +103,7 @@ class QueryCodeStructureHintTests(unittest.TestCase):
     def _run(self, srv, query_type, target, by_name, filter_aware=False):
         client = _FakeClient(by_name, filter_aware=filter_aware)
         with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
-             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+             mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
             return json.loads(srv.query_code_structure(query_type, target, project=""))
 
     def test_class_not_found_has_actionable_hint(self):

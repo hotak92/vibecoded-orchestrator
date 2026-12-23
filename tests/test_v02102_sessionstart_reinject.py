@@ -56,7 +56,9 @@ WINDOWS = REPO / "templates" / "settings.json.windows.template"
 TPLS = [LINUX, WINDOWS]
 HAVE_PWSH = shutil.which("pwsh") is not None
 PWSH = shutil.which("pwsh") or "pwsh"
-_SHELLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(
+_SHELLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(
     not HAVE_PWSH, reason="pwsh not installed"))]
 needs_bash = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("bash") is None, reason="bash hook")

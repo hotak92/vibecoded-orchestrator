@@ -177,7 +177,9 @@ def test_scanner_is_fast_on_40k_lines(cmd: str) -> None:
 
 # --- the hooks ----------------------------------------------------------------
 
-_SHELLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(PWSH is None, reason="pwsh not installed"))]
+_SHELLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(PWSH is None, reason="pwsh not installed"))]
 
 #: The real scanner with its verdict forced to "pass": only the raw net and the
 #: data classifier decide, which isolates the property "the raw patterns always

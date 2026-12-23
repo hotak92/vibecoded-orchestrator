@@ -172,7 +172,7 @@ def test_write_capable_agents_carry_worktree_isolation() -> None:
         data = yaml.safe_load(fm)
         if not isinstance(data, dict) or not data.get("name"):
             continue
-        rel = str(path.relative_to(templates_dir))[: -len(".md")]
+        rel = path.relative_to(templates_dir).as_posix()[: -len(".md")]
         if "tools" not in data:
             violators.append(
                 f"{rel}: frontmatter has no tools key (inherits ALL tools, "
@@ -196,7 +196,7 @@ def test_write_capable_agents_carry_worktree_isolation() -> None:
     def _agent_path(rel: str) -> Path:
         return templates_dir / f"{rel}.md"
 
-    live = {str(p.relative_to(templates_dir))[: -len(".md")] for p in AGENT_DEFS}
+    live = {p.relative_to(templates_dir).as_posix()[: -len(".md")] for p in AGENT_DEFS}
     stale = sorted(set(ISOLATION_EXEMPT) - live)
     assert not stale, f"ISOLATION_EXEMPT names non-existent agents: {stale}"
 

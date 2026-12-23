@@ -1,4 +1,4 @@
-# Pro User Flow — Activate / Deactivate / Transfer
+# License Key Flow — Activate / Deactivate / Transfer
 
 ## Activation (first machine)
 
@@ -28,7 +28,7 @@ same machine is a no-op (returns `machine_count` unchanged).
 
 ## Activation cap (4th machine)
 
-Each Pro variant has `Activation limit = 3` set in LS. The 4th unique
+Each paid variant has `Activation limit = 3` set in LS. The 4th unique
 `machine_id_hash` returns LS HTTP 422; the edge function maps this to
 `{error: "instance_limit", message: ...}` (HTTP 200 with payload). The
 validator returns `tier=free` with a message instructing the user to free up
@@ -44,7 +44,7 @@ User signs in to **vibecodedtools.it/account**. The dashboard lists all
 After deactivation, the freed slot is available; the user can activate a
 new machine immediately.
 
-## Transfer (move Pro to a new machine)
+## Transfer (move a license to a new machine)
 
 There is no special "transfer" operation — it's deactivate-old +
 activate-new:

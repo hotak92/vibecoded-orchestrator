@@ -224,6 +224,7 @@ from vco_lib import infra_declarations as _infra
 from vco_lib import jsonc_edit, settings_refusal
 from vco_lib import service_endpoints as _service_endpoints
 from vco_lib.atomic import atomic_rewrite_text
+from vco_lib.console_text import read_stdin_utf8
 # v0.2.92 W18 — the tri-state probe result. Imported from `weaviate_helpers`
 # because that module is `vco_lib`'s dependency-free leaf (stdlib only), which
 # is what makes it a safe home for a type every other module needs; the type
@@ -1859,7 +1860,7 @@ def project_env_from_db(
         weaviate_url_override: Pin the WEAVIATE_URL value. Unpinned, it is
             this machine's Weaviate as
             :func:`vco_lib.service_endpoints.machine_weaviate_url` resolves
-            it — the ``service_endpoints`` row, else ``localhost:8081`` — the
+            it — the ``service_endpoints`` row, else ``127.0.0.1:8081`` — the
             same answer the hub's ``/config`` serves. The launcher pins it
             with its own Rust resolution of the same row.
         ollama_url_override: Same shape, for LOCAL_MODELS_URL.
@@ -3828,15 +3829,19 @@ def strip_env_keys_holding(
 ) -> tuple[list[str], list[str]]:
     """The evidence-rule strip (v0.2.97 review R6): of ``keys``, remove from
     one JSON surface's env block only those whose value EQUALS ``expected``
-    (what VCO projects for this project); a key holding anything else is the
+    (what VCO projects for this project; ``localhost`` and 127.0.0.1 are one
+    address there); a key holding anything else is the
     user's and stays. Returns ``(removed, left)`` — sorted key names; ``left``
     are the ``keys`` present with a different value (or none expected).
     Same file discipline and refusals as :func:`strip_env_keys`.
     """
+    from vco_lib.loopback_address import same_service_address  # noqa: PLC0415
+
     wanted = set(keys)
     return _strip_json_env(
         project_folder, surface,
-        lambda key, value: key in wanted and key in expected and value == expected[key],
+        lambda key, value: (key in wanted and key in expected
+                            and same_service_address(value, expected[key])),
         report=wanted,
     )
 
@@ -4207,7 +4212,7 @@ def _cli_write_env_block(args: argparse.Namespace) -> int:
     4 refused or failed (a refused file is left byte-identical).
     """
     try:
-        request = json.loads(sys.stdin.read() or "{}")
+        request = json.loads(read_stdin_utf8() or "{}")
         values = request.get("set", {}) if isinstance(request, dict) else None
         owned = request.get("owned_keys", []) if isinstance(request, dict) else None
         if not isinstance(values, dict) or not isinstance(owned, list):
@@ -4324,7 +4329,7 @@ def _cli_from_db(args: argparse.Namespace) -> int:
         "project_root": str(bundle["project_root"]),
         "canonical_env": bundle["canonical_env"],
     }
-    print(json.dumps(out, indent=2, ensure_ascii=False))
+    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -4367,7 +4372,7 @@ def _cli_reproject_all(args: argparse.Namespace) -> int:
         "refused": len(refused),
         "outcomes": outcomes,
     }
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(json.dumps(summary, indent=2))
     return 0
 
 
@@ -4443,7 +4448,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reproj = sub.add_parser(
         "reproject-all",
         help="re-project EVERY registered project's canonical env "
-             "(migrates VCT_CODE_GRAPH_ACCESS_LIST slug→name form)",
+             "(migrates VCT_CODE_GRAPH_ACCESS_LIST slug->name form)",
     )
     p_reproj.add_argument(
         "--db-path", default=None,

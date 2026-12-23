@@ -22,6 +22,7 @@
       "Read(./.env)",
       "Read(./.env.*)",
       "Read(./secrets/**)",
+      "Read(~/.vct-secrets/**)",
       "Edit(./.env)",
       "Edit(./.env.*)",
       "Bash(rm -rf /)",
@@ -136,6 +137,16 @@
         ]
       },
       {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/agent-alerts-deliver.sh\" session-start",
+            "timeout": 600
+          }
+        ]
+      },
+      {
         "matcher": "resume|clear|compact",
         "hooks": [
           {
@@ -218,7 +229,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/prompt-context-inject.sh\"",
-            "timeout": 10
+            "timeout": 30
           },
           {
             "type": "command",
@@ -311,7 +322,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/pre-bash-context-inject.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },
@@ -351,7 +362,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/pre-edit-context-inject.sh\"",
-            "timeout": 10,
+            "timeout": 30,
             "if": "Edit(*)"
           }
         ]
@@ -362,7 +373,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/pre-write-context-inject.sh\"",
-            "timeout": 10,
+            "timeout": 30,
             "if": "Write(*)"
           }
         ]
@@ -373,7 +384,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/grep-context-inject.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },
@@ -383,7 +394,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/agent-brief-kg-inject.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },
@@ -463,7 +474,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/stop-failure-notify.sh\"",
-            "timeout": 5,
+            "timeout": 60,
             "async": true
           }
         ]
@@ -527,7 +538,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/read-context-inject.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },

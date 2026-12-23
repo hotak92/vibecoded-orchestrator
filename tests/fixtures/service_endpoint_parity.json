@@ -8,6 +8,8 @@
     "project_init and install.py resolve through). The render is a (C)-tier mirror: the hub answers /config on every",
     "hook call and cannot spawn a Python per request. A new case goes HERE, never in one side's tests.",
     "render_cases: a row (unset fields at the DDL defaults) -> url / port / grpc_port. Every row must satisfy the schema.",
+    "v0.2.113: VCO's own service (vco_managed, or no row) is rendered at 127.0.0.1 where the row says localhost: localhost",
+    "is ::1 first, VCO listens on 127.0.0.1, and on Windows every connection waited 2 s. An adopted row keeps its host.",
     "absent_row_cases: no row -> the compiled default.",
     "ignored_input_cases: every retired input is PUT IN PLACE for real by both languages (env vars, app_state keys in",
     "the same launcher.db, a services.toml, a vct-config.toml where each language's old reader looked) and the answer",
@@ -47,9 +49,15 @@
     }
   },
   "render_cases": [
+    {"name": "weaviate, an adopted container on VCO's own port keeps the name the user gave it", "service": "weaviate",
+     "row": {"mode": "adopted_container", "port": 8081, "grpc_port": 50052, "container_name": "their_weaviate"},
+     "expect_url": "http://localhost:8081", "expect_port": 8081, "expect_grpc_port": 50052},
+    {"name": "local models, VCO-managed on port 80: 127.0.0.1 without a port", "service": "local_models",
+     "row": {"mode": "vco_managed", "host": "localhost", "port": 80},
+     "expect_url": "http://127.0.0.1", "expect_port": 80},
     {"name": "weaviate, VCO-managed on the canonical ports", "service": "weaviate",
      "row": {"mode": "vco_managed", "port": 8081, "grpc_port": 50052},
-     "expect_url": "http://localhost:8081", "expect_port": 8081, "expect_grpc_port": 50052},
+     "expect_url": "http://127.0.0.1:8081", "expect_port": 8081, "expect_grpc_port": 50052},
     {"name": "weaviate, VCO-managed copy on an alternate port via 127.0.0.1", "service": "weaviate",
      "row": {"mode": "vco_managed", "host": "127.0.0.1", "port": 18082, "grpc_port": 50053},
      "expect_url": "http://127.0.0.1:18082", "expect_port": 18082, "expect_grpc_port": 50053},
@@ -80,11 +88,11 @@
   ],
   "absent_row_cases": [
     {"name": "weaviate, no row", "service": "weaviate",
-     "expect_url": "http://localhost:8081", "expect_port": 8081, "expect_grpc_port": 50052},
+     "expect_url": "http://127.0.0.1:8081", "expect_port": 8081, "expect_grpc_port": 50052},
     {"name": "ollama, no row", "service": "local_models",
-     "expect_url": "http://localhost:11435", "expect_port": 11435},
+     "expect_url": "http://127.0.0.1:11435", "expect_port": 11435},
     {"name": "code_embed, no row", "service": "code_embed",
-     "expect_url": "http://localhost:11440", "expect_port": 11440}
+     "expect_url": "http://127.0.0.1:11440", "expect_port": 11440}
   ],
   "ignored_input_cases": [
     {"name": "weaviate: the row beats every retired input", "service": "weaviate",
@@ -102,7 +110,7 @@
      "app_state": {"weaviate.port_override": "18083"},
      "services_toml": [{"name": "weaviate", "mode": "adopt", "external_url": "http://adopted.invalid:8090/v1/meta"}],
      "vct_config_toml": "weaviate_url = \"http://config.invalid:7\"\n",
-     "expect_url": "http://localhost:8081", "expect_port": 8081, "expect_grpc_port": 50052},
+     "expect_url": "http://127.0.0.1:8081", "expect_port": 8081, "expect_grpc_port": 50052},
     {"name": "ollama: the row beats every retired input", "service": "local_models",
      "row": {"mode": "adopted_external", "port": 11434},
      "env": {"VCT_OLLAMA_URL": "http://statement.invalid:1", "OLLAMA_URL": "http://transport.invalid:2",
@@ -117,7 +125,7 @@
      "app_state": {"ollama.port_override": "21435"},
      "services_toml": [{"name": "local_models", "mode": "parallel", "parallel_port": 21436}],
      "vct_config_toml": null,
-     "expect_url": "http://localhost:11435", "expect_port": 11435},
+     "expect_url": "http://127.0.0.1:11435", "expect_port": 11435},
     {"name": "code_embed: the row beats every retired input", "service": "code_embed",
      "row": {"mode": "vco_managed", "port": 21440},
      "env": {"CODE_EMBED_URL": "http://transport.invalid:1", "CODE_EMBED_PORT": "3",
@@ -125,7 +133,7 @@
      "app_state": {"code_embed.port_override": "21441"},
      "services_toml": [{"name": "code_embed", "mode": "parallel", "parallel_port": 21442}],
      "vct_config_toml": null,
-     "expect_url": "http://localhost:21440", "expect_port": 21440}
+     "expect_url": "http://127.0.0.1:21440", "expect_port": 21440}
   ],
   "plan_cases": [
     {"name": "no rows: VCO's own stack, canonical containers",

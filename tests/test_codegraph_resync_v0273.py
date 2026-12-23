@@ -103,6 +103,9 @@ def test_two_spawns_never_share_a_log_file(monkeypatch, tmp_path):
     now gets its own file. RED-PROOF: the one-second stamp made these two
     names equal."""
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct-state"))
+    # v0.2.113: the Windows clock does not tick between close calls (19 of 50
+    # names were distinct on a real machine)
+    monkeypatch.setattr(cr.time, "time_ns", lambda: 1_700_000_000_123_456_789)
     paths = [cr._resync_log_path("MyProj") for _ in range(50)]
     assert all(p is not None for p in paths)
     names = {str(p.name) for p in paths if p is not None}
@@ -147,7 +150,7 @@ def test_resume_command_is_shlex_quoted(monkeypatch, tmp_path):
         import shlex
 
         parts = shlex.split(cmd)
-        assert str(repo) in parts
+        assert repo.as_posix() in parts  # `/` on Windows too: every shell there takes it
         # v0.2.104 (G5): the printed command is the resync DRIVER.
         i = parts.index("--project")
         assert parts[i + 1] == "MyProj"
@@ -787,7 +790,7 @@ def test_hub_registration_body_includes_repo_root(monkeypatch, tmp_path):
             status = 200
         return _R()
 
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(cr, "open_url", _fake_urlopen)
     cr._register_spawn_with_hub("MyProj", 4321, repo_root="/abs/repo/root")
     import json as _json
     assert captured["url"].endswith("/codegraph-builds")  # plural path (C-3)
@@ -852,7 +855,7 @@ def test_hub_registration_retries_once_with_the_on_disk_token(
     _seed_stale_pin(monkeypatch, tmp_path)
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub(_FRESH_DISK_TOKEN_V0291, seen),
     )
 
@@ -869,7 +872,7 @@ def test_hub_registration_strict_pin_keeps_the_soft_no_op(monkeypatch, tmp_path)
     monkeypatch.setenv("VCT_HUB_TOKEN_STRICT", "1")
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub(_FRESH_DISK_TOKEN_V0291, seen),
     )
 
@@ -883,7 +886,7 @@ def test_hub_registration_retry_also_refused_stays_soft(monkeypatch, tmp_path):
     _seed_stale_pin(monkeypatch, tmp_path)
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub("a-third-token-nobody-has", seen),
     )
 
@@ -898,7 +901,7 @@ def test_hub_registration_identical_tokens_make_one_request(monkeypatch, tmp_pat
     monkeypatch.setenv("VCT_HUB_TOKEN", _FRESH_DISK_TOKEN_V0291)
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub(_FRESH_DISK_TOKEN_V0291, seen),
     )
 
@@ -921,7 +924,7 @@ def test_hub_registration_non_credential_error_is_not_retried(monkeypatch, tmp_p
             url=req.full_url, code=500, msg="Server Error", hdrs=None, fp=None
         )
 
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(cr, "open_url", _fake_urlopen)
     cr._register_spawn_with_hub("MyProj", 4321, repo_root=str(tmp_path))  # no raise
 
     assert len(seen) == 1

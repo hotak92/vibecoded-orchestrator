@@ -55,8 +55,8 @@ if (-not $fp.EndsWith('.py')) { exit 0 }
 # is vco_lib.edit_post_check.write_status (the ONE home: atomic write,
 # path-hash + per-agent key), imported from the orchestrator root resolved
 # by the SAME ladder every hook uses. Unresolved root or a failed write ->
-# one stderr line; the check result is still reported. The code goes in on
-# stdin and the values as argv (never interpolated into the source, never
+# one stderr line; the check result is still reported. The code goes in as
+# a temporary file and the values as argv (never interpolated into the source, never
 # an empty argv item, which Windows PowerShell 5.1 drops).
 # MUST MATCH py-compile-check.sh.
 $ProjectRoot = if ($env:CLAUDE_PROJECT_DIR) {
@@ -114,7 +114,12 @@ $pyArgs = @(
     "session=$PccSession", "agent=$PccAgent"
 )
 $compileOut = ""
-try { $compileOut = ($pyCode | & $PY - @pyArgs) -join " " } catch { }
+# As a file, never through `python -`: an interpreter still reading its program
+# from a pipe outlived a killed hook on Windows (v0.2.113).
+try {
+    . (Join-Path $PSScriptRoot "_lib/run-python-program.ps1")
+    $compileOut = (Invoke-VcoPythonProgram -Python $PY -Body $pyCode -Arguments $pyArgs) -join " "
+} catch { }
 if ($compileOut -like 'ERR:*') {
     $msg = $compileOut.Substring(4).Trim()
     if (-not $msg) { $msg = "py_compile failed" }

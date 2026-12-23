@@ -72,8 +72,8 @@ $ErrorActionPreference = 'Stop'
 # Python does. Falls back only if that returns empty. Same helper shape as
 # ``_lib\metrics-dir.ps1::Get-VcoMetricsUserHome``.
 function Get-RlClientUserHome {
-    $userHome = [System.Environment]::GetFolderPath('UserProfile')
-    if (-not $userHome) { $userHome = $env:USERPROFILE }
+    $userHome = $env:USERPROFILE  # what Python's Path.home() reads on Windows
+    if (-not $userHome) { $userHome = [System.Environment]::GetFolderPath('UserProfile') }
     if (-not $userHome) { $userHome = $env:HOME }
     if (-not $userHome) { $userHome = $HOME }
     return $userHome

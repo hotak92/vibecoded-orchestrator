@@ -22,7 +22,7 @@
 # (everything after its fast path).
 
 function Invoke-AgentAlertsPendingDelivery {
-    param([string]$ScriptDir, [string]$ProjectRoot, [string]$StateDir)
+    param([string]$ScriptDir, [string]$ProjectRoot, [string]$StateDir, [bool]$SessionStart = $false)
 
     if (-not $env:CLAUDE_PROJECT_DIR) {
         $ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
@@ -48,9 +48,10 @@ function Invoke-AgentAlertsPendingDelivery {
         $VenvPy = Resolve-VcoVenvPython -ScriptDir $ScriptDir
     }
     if (-not $VenvPy -or -not (Test-Path $VenvPy)) {
-        $adMsg = "[Subagent alerts] Alerts your subagents hit are pending in $StateDir/agent_alerts_*.jsonl* but cannot be read: the VCO venv is not resolvable (a broken VCO install - repair it with the orchestrator update). Read those files directly."
+        $adMsg = "[Subagent alerts] Alerts your subagents hit are pending in $StateDir (agent_alerts_*.jsonl*, agent_stopped.jsonl) but cannot be read: the VCO venv is not resolvable (a broken VCO install - repair it with the orchestrator update). Read those files directly."
         [Console]::Error.WriteLine("agent-alerts-deliver: $adMsg")
         $adEvent = if ($HookStdin -match '"UserPromptSubmit"') { "UserPromptSubmit" } else { "PostToolUse" }
+        if ($SessionStart) { $adEvent = "SessionStart" }
         $emitLib = Join-Path $ScriptDir "_lib/emit-context.ps1"
         if (Test-Path $emitLib) { . $emitLib }
         if (Get-Command Emit-AdditionalContext -ErrorAction SilentlyContinue) {

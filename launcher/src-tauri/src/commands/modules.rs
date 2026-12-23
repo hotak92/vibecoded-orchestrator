@@ -78,10 +78,6 @@ pub struct ModuleCatalogEntry {
     /// Optional dashboard route for subcomponents (e.g. "/kg", "/codegraph").
     #[serde(default)]
     pub cta_route: String,
-    /// For `kind == "coming_soon"`: the tier this will ship under
-    /// (e.g. "pro", "mao"). Empty for everything else.
-    #[serde(default)]
-    pub coming_soon_tier: String,
     /// For `kind == "coming_soon"`: optional target shipping window
     /// (e.g. "Q3 2026"). Empty when no public commitment exists.
     #[serde(default)]
@@ -170,7 +166,6 @@ impl ModuleCatalogEntry {
             kind: "available".into(),
             parent_id: String::new(),
             cta_route: String::new(),
-            coming_soon_tier: String::new(),
             coming_soon_target: String::new(),
             // Defaults for entries with no L0 row; `from_l0` fills the
             // deprecation fields from the L0 catalog. See struct doc comment.
@@ -220,7 +215,6 @@ impl ModuleCatalogEntry {
             kind: kind.into(),
             parent_id: String::new(),
             cta_route: String::new(),
-            coming_soon_tier: String::new(),
             coming_soon_target: String::new(),
             deprecated: l0.deprecated,
             deprecation_message: l0.deprecation_message.clone(),
@@ -365,7 +359,6 @@ fn builtin_catalog_entries(_db: &Db) -> Vec<ModuleCatalogEntry> {
         kind: "bundled".into(),
         parent_id: String::new(),
         cta_route: String::new(),
-        coming_soon_tier: String::new(),
         coming_soon_target: String::new(),
         deprecated: false,
         deprecation_message: String::new(),
@@ -430,7 +423,6 @@ fn builtin_catalog_entries(_db: &Db) -> Vec<ModuleCatalogEntry> {
         kind: "bundled".into(),
         parent_id: String::new(),
         cta_route: String::new(),
-        coming_soon_tier: String::new(),
         coming_soon_target: String::new(),
         deprecated: false,
         deprecation_message: String::new(),
@@ -463,7 +455,6 @@ fn builtin_catalog_entries(_db: &Db) -> Vec<ModuleCatalogEntry> {
             kind: "subcomponent".into(),
             parent_id: "orchestrator".into(),
             cta_route: route.into(),
-            coming_soon_tier: String::new(),
             coming_soon_target: String::new(),
             deprecated: false,
             deprecation_message: String::new(),
@@ -703,14 +694,12 @@ pub(crate) fn list_module_catalog_impl_with_l0(
                     let preserved_kind = modules[existing_idx].kind.clone();
                     let preserved_parent_id = modules[existing_idx].parent_id.clone();
                     let preserved_cta_route = modules[existing_idx].cta_route.clone();
-                    let preserved_coming_soon_tier = modules[existing_idx].coming_soon_tier.clone();
                     let preserved_coming_soon_target =
                         modules[existing_idx].coming_soon_target.clone();
                     modules[existing_idx] = ModuleCatalogEntry {
                         kind: preserved_kind,
                         parent_id: preserved_parent_id,
                         cta_route: preserved_cta_route,
-                        coming_soon_tier: preserved_coming_soon_tier,
                         coming_soon_target: preserved_coming_soon_target,
                         ..live
                     };
@@ -932,7 +921,6 @@ fn synthetic_legacy_entry(legacy: &InstalledLegacyEntry) -> ModuleCatalogEntry {
         kind: "installed".into(),
         parent_id: String::new(),
         cta_route: String::new(),
-        coming_soon_tier: String::new(),
         coming_soon_target: String::new(),
         deprecated: false,
         deprecation_message: String::new(),
@@ -1816,8 +1804,9 @@ pub(crate) fn preflight_install(
     // 4. License gate
     if !is_module_licensed(&manifest, db) {
         return Err(format!(
-            "module {} requires a license (variant_ids: {:?} or orchestrator tier >= {})",
-            module_id, manifest.license.variant_ids, manifest.license.min_orchestrator_tier
+            "{} is an optional paid module and needs a license: enter its license code with \
+             \"Activate license\" in the top bar, then try again.",
+            manifest.name
         ));
     }
 
@@ -2448,7 +2437,7 @@ pub async fn install_module_for_project(
                             // clear failure state instead of "installed but no
                             // container" silent-fail.
                             if is_global {
-                                let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                                let _ = db.set_global_module_last_error(&module_id, &e);
                             } else {
                                 let _ = db.set_module_last_error(&project_id, &module_id, Some(&e));
                             }
@@ -2627,8 +2616,9 @@ pub(crate) fn preflight_update(
     //    between install and update).
     if !is_module_licensed(&manifest, db) {
         return Err(format!(
-            "module {} requires a license (variant_ids: {:?} or orchestrator tier >= {})",
-            module_id, manifest.license.variant_ids, manifest.license.min_orchestrator_tier
+            "{} is an optional paid module and needs a license: enter its license code with \
+             \"Activate license\" in the top bar, then try again.",
+            manifest.name
         ));
     }
 
@@ -3201,7 +3191,7 @@ async fn uninstall_global_module(
 
     db.delete_global_module_install(&module_id)?;
 
-    // v0.2.75 P1a: the hub's bind-widen state IS the set of global
+    // v0.2.75 P1a: the hub's bind-widen state IS the set of live global
     // install rows (vct-hub server.rs::resolve_hub_bind_ip). Deleting
     // the last one just CLEARED it — the hub narrows back to the
     // loopback-only bind on its next start. Deliberately no immediate
@@ -3209,7 +3199,7 @@ async fn uninstall_global_module(
     // other consumer (resolvers, hooks, MCPs), and the widened bind
     // stays bearer-token gated in the meantime. Log it so the security
     // posture change is visible.
-    match db.has_global_module_install() {
+    match db.has_live_global_module_install() {
         Ok(false) => {
             tracing::info!(
                 "[uninstall] '{}' was the last hub-consuming (global) module — the \
@@ -5773,7 +5763,6 @@ mod tests {
             kind: "available".into(),
             parent_id: String::new(),
             cta_route: String::new(),
-            coming_soon_tier: String::new(),
             coming_soon_target: String::new(),
             deprecated: false,
             deprecation_message: String::new(),

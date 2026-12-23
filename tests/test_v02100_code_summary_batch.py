@@ -201,7 +201,7 @@ def gen(monkeypatch, tmp_path):
     sb.reset_backend_cache()
     sb.reset_breaker(persisted=True)
     lines: list = []
-    sb.set_logger(lines.append)
+    monkeypatch.setattr(sb, "_log", lines.append)  # undone: the module is shared
     monkeypatch.setattr(mod, "log", lines.append)
     mod._test_log = lines
     # Only the CLI tier exists: the ladder must not wander to a real Ollama.
@@ -211,7 +211,7 @@ def gen(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "_collection_prefix", lambda name: "Proj")
     monkeypatch.setattr(
         mod, "_fetch_chunk_bodies",
-        lambda client, prefix, base, full_name: [(1, "part one body"), (2, "part two body")])
+        lambda client, prefix, base, full_name: [(1, "part one body " * 30), (2, "part two body " * 30)])
     return mod
 
 

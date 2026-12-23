@@ -62,7 +62,7 @@ class PendingState(Enum):
     UNKNOWN = "unknown"
 
 
-def _recorded_mode(folder: Path, db_path: Optional[Path]) -> tuple[bool, Optional[str]]:
+def recorded_mode(folder: Path, db_path: Optional[Path]) -> tuple[bool, Optional[str]]:
     """``(could_ask, mode)``. No launcher.db, or the folder not registered, is
     an ANSWER (no choice recorded); an unreadable DB is ``could_ask=False``."""
     from vco_lib import module_gated_delivery as _mgd
@@ -104,7 +104,7 @@ def pending_state(folder: Path, *, db_path: Optional[Path] = None) -> PendingSta
         return PendingState.UNKNOWN
     if rc == 0 and out:
         return PendingState.NOT_PENDING
-    could_ask, mode = _recorded_mode(folder, db_path)
+    could_ask, mode = recorded_mode(folder, db_path)
     if not could_ask:
         return PendingState.UNKNOWN
     return PendingState.NOT_PENDING if mode else PendingState.PENDING
@@ -122,8 +122,8 @@ def _entry(folder: Path) -> Any:
             "the project folder itself, without isolation (VCO's worktree-guard "
             "hook returns the folder). A bundle update run from the command line does "
             "not create the repository; the VCO launcher does, on this project's "
-            "next Update bundle: a local-only repository (no remote, nothing "
-            "committed). If the folder already holds other git repositories, the "
+            "next Update bundle: a local-only repository (no remote; VCO "
+            "commits only the knowledge notes to it). If the folder already holds other git repositories, the "
             "launcher's project page asks you how to set one up instead."
         ),
         why_deferred=(
@@ -165,7 +165,11 @@ def reconcile(folder: Path, *, db_path: Optional[Path] = None, log: Any = None) 
 def reconcile_into_result(folder: Path, result: dict, *, log: Any = None) -> None:
     """The bundle install's call: reconcile and record the outcome in its
     ``result`` (key ``local_git_repo_pending``). Soft-fails to a warning —
-    this check never fails a bundle run."""
+    this check never fails a bundle run. A repository the launcher DID create
+    gets VCO's first commit here (key ``local_repo_first_commit``)."""
+    from vco_lib import local_repo_first_commit
+
+    local_repo_first_commit.run_into_result(folder, result)
     try:
         result["local_git_repo_pending"] = reconcile(folder, log=log)
     except Exception as exc:  # noqa: BLE001 — best-effort report

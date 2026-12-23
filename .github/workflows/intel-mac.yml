@@ -1,0 +1,173 @@
+# Intel Macs (macOS x86_64), best effort since v0.2.113: what an install needs
+# there, checked on a real one.
+#
+#   requirements: the Python requirements install in a fresh venv with the
+#     flags install.py uses, nothing compiled from source, and VCO's packages
+#     and servers import. Python 3.12 is the newest with a torch wheel for
+#     this platform; on 3.13 torch and sentence-transformers are left out.
+#   scripts: the launcher pickers choose this Mac's binary under /bin/bash
+#     (3.2, what Finder runs), and a small set of platform tests passes.
+#
+# The launcher build itself, and an install from the zip it ends up in, are in
+# build-macos-x64.yml. Runner labels: https://github.com/actions/runner-images
+name: Intel Mac (best effort)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "requirements.txt"
+      - "requirements-dev.txt"
+      - "pyproject.toml"
+      - "claude_mcp_servers/pyproject.toml"
+      - "install.py"
+      - "start-launcher.command"
+      - "scripts/lib/**"
+      - "scripts/post-install-launcher.sh"
+      - "install.sh"
+      - "vco_lib/intel_mac*.py"
+      - "vco_lib/compose_prereq.py"
+      - "vco_lib/launcher_acquire.py"
+      - "tests/test_v02113_intel_mac*"
+      - ".github/workflows/intel-mac.yml"
+  push:
+    branches: ["release/**"]
+    paths:
+      - "requirements.txt"
+      - "requirements-dev.txt"
+      - "pyproject.toml"
+      - "claude_mcp_servers/pyproject.toml"
+      - "install.py"
+      - "start-launcher.command"
+      - "scripts/lib/**"
+      - "scripts/post-install-launcher.sh"
+      - "install.sh"
+      - "vco_lib/intel_mac*.py"
+      - "vco_lib/compose_prereq.py"
+      - "vco_lib/launcher_acquire.py"
+      - "tests/test_v02113_intel_mac*"
+      - ".github/workflows/intel-mac.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# Same key as ci.yml (see the comment there); pinned by
+# tests/test_ci_concurrency_dedupe.py.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && format('branch-{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) || format('event-{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  intel:
+    name: Intel Mac (Python ${{ matrix.python }})
+    if: ${{ github.repository == 'hotak92/vibecoded-orchestrator' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    env:
+      PY_VERSION: ${{ matrix.python }}
+    steps:
+      - name: Private state dir, no reachable Weaviate
+        shell: bash
+        run: |
+          echo "VCT_STATE_DIR=${RUNNER_TEMP}/vct" >> "$GITHUB_ENV"
+          echo "WEAVIATE_URL=http://127.0.0.1:9" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the requirements in a fresh venv, as install.py does
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "x86_64"
+          python -m venv "$RUNNER_TEMP/venv"
+          py="$RUNNER_TEMP/venv/bin/python"
+          "$py" -m pip install --upgrade pip
+          "$py" -m pip install --timeout 60 --retries 5 --prefer-binary \
+            -r requirements.txt 2>&1 | tee "$RUNNER_TEMP/pip.log"
+          if grep -E "Building wheel for|Running setup.py" "$RUNNER_TEMP/pip.log"; then
+            echo "::error::a requirement has no macOS x86_64 wheel and was compiled from source"
+            exit 1
+          fi
+          "$py" -m pip install --timeout 60 --retries 5 --prefer-binary -e ".[codegraph-ts]"
+          "$py" -m pip install --timeout 60 --retries 5 --prefer-binary -e claude_mcp_servers
+          "$py" -m pip install --timeout 60 --retries 5 --prefer-binary -r requirements-dev.txt
+          "$py" -m pip check
+          "$py" -m pip freeze
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: The packages and the servers import
+        shell: bash
+        run: |
+          python - <<'PY'
+          import importlib, importlib.util, os
+          if os.environ["PY_VERSION"] == "3.12":
+              import numpy, torch
+              import sentence_transformers  # noqa: F401
+              assert torch.__version__.split("+")[0] == "2.2.2", torch.__version__
+              # A numpy 2 beside this torch fails exactly here.
+              assert float(torch.from_numpy(numpy.ones(3)).sum()) == 3.0
+          else:
+              assert importlib.util.find_spec("torch") is None
+          for name in ("vco_lib", "vco_lib.embedding_service", "vco_lib.doctor",
+                       "weaviate_mcp.server", "weaviate_mcp.chunking",
+                       "claude_mcp_servers.code_embedding_service.server"):
+              importlib.import_module(name)
+              print("imports:", name)
+
+          from vco_lib import code_embed_serving, host_probe
+          from vco_lib.embedding_selection import select_code_model_for_host
+          vram, vendor = host_probe.selected_gpu_specs()
+          model = select_code_model_for_host(
+              vram, host_probe.probe_system_ram_gb(), host_probe.probe_cpu_cores(), vendor)
+          print("hardware ladder:", vram, vendor, "->", model)
+          assert code_embed_serving.code_serving_backend(model) == code_embed_serving.CODE_SERVED_BY_OLLAMA
+          PY
+
+      - name: The start script refuses the Apple Silicon binary of the clone
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x launcher/dist/macos-arm64/vct-launcher
+          rc=0
+          /bin/bash start-launcher.command < /dev/null > start.log 2>&1 || rc=$?
+          cat start.log
+          test "$rc" -eq 1
+          grep -q "This is an Intel Mac" start.log
+
+      - name: The installer's own view of this machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python install.py --bootstrap --json > "$RUNNER_TEMP/bootstrap.json"
+          python - "$RUNNER_TEMP/bootstrap.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert d["paths"]["launcher_dist_subdir"] == "macos-x64", d["paths"]
+          podman = d["package_manager_advice"]["install_podman"]
+          print("install_podman:", podman)
+          assert "brew install podman" not in podman  # that formula is arm64-only
+          PY
+
+      - name: Platform tests
+        shell: bash
+        run: |
+          python -m pytest -q \
+            tests/test_v02113_intel_mac_requirements.py \
+            tests/test_v02113_intel_mac_launcher_pick.py \
+            tests/test_v02113_intel_mac_launcher_refresh.py \
+            tests/test_v02113_intel_mac_podman.py \
+            tests/test_v02102_shortcut_discovery.py \
+            tests/test_macos_linux_zip_download_filter.py \
+            tests/test_macos_arm64_no_experimental_refs.py \
+            tests/test_launcher_dist_subdir_parity.py \
+            tests/test_post_install_launcher_dist_staging.py \
+            tests/test_v54_track_c_update_hardening.py \
+            tests/test_stage_release_archive.py \
+            tests/test_v02111_native_runtime.py

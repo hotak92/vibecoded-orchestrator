@@ -324,7 +324,7 @@ class _Ctx:
 def _git_diff_run(changed: List[str]):  # noqa: ANN202
     def run(argv, **kw):  # noqa: ANN001,ANN003,ANN202
         assert argv[:3] == ["git", "diff", "--name-only"], argv
-        return subprocess.CompletedProcess(argv, 0, stdout="\n".join(changed) + "\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="".join(f"{c}\0" for c in changed), stderr="")
     return run
 
 

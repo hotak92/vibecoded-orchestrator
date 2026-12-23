@@ -306,7 +306,7 @@ def test_dot_cycle_not_started_when_show_dots_is_none(install_module, capsys):
     import threading
     threads_before = set(threading.enumerate())
     install_module._run_logged_subprocess(
-        ["/bin/true"],
+        [sys.executable, "-c", ""],
         step="test/N", phase_label="quick noop",
         timeout=10,
         on_failure="raise",
@@ -337,7 +337,7 @@ def test_dot_cycle_skipped_when_stdout_not_tty(install_module):
     # Use a very short show_dots_after_seconds so we'd see a thread
     # if the TTY gate failed.
     install_module._run_logged_subprocess(
-        ["/bin/true"],
+        [sys.executable, "-c", ""],
         step="test/CI", phase_label="non-tty noop",
         timeout=10,
         on_failure="raise",
@@ -372,7 +372,7 @@ def test_dot_cycle_starts_when_show_dots_and_tty(install_module, monkeypatch):
     threads_before = set(threading.enumerate())
     # Subprocess sleeps long enough for the dot-cycle to fire ≥1 tick.
     install_module._run_logged_subprocess(
-        ["/bin/sh", "-c", "sleep 1.5; exit 0"],
+        [sys.executable, "-c", "import time; time.sleep(1.5)"],
         step="test/anim", phase_label="animated noop",
         timeout=10,
         on_failure="raise",
@@ -412,7 +412,7 @@ def test_dot_cycle_thread_stops_after_subprocess_exits(install_module,
     monkeypatch.setattr(sys, "stdout", fake_stdout)
 
     install_module._run_logged_subprocess(
-        ["/bin/sh", "-c", "sleep 0.5; exit 0"],
+        [sys.executable, "-c", "import time; time.sleep(0.5)"],
         step="test/cleanup", phase_label="cleanup noop",
         timeout=10,
         on_failure="raise",

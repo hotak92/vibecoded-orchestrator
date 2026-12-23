@@ -30,7 +30,8 @@ Mechanism (one interpreter, one home):
   retrieval events keep flowing, partitioned per surface);
 * CG leg  — ``query_code_graph.main()`` in-process, ``structure callers
   <symbol> --hook-format`` (EXACT symbol lookup — the redesign issues no
-  semantic code-graph queries from injection surfaces), with
+  semantic code-graph queries from injection surfaces), one leg per symbol
+  but one client and one read for all of them (``--with-symbols``), with
   ``--indexed-revision`` on revision-stamped policies and ``--source-file``
   for the same-language identity check;
 * dedupe  — the SAME per-agent files and key format as ``_lib/seen-store.sh``
@@ -64,9 +65,9 @@ the prompt wrappers also check it before spawning anything).
 Env seams (tests + Wave 2):
 * ``VCO_ROUTER_KG_SCRIPT`` — path to the KG producer (default: sibling
   ``rl_kg_search.py``);
-* ``VCO_CG_SCRIPT`` — path to ``query_code_graph.py`` (default:
-  ``$CLAUDE_PROJECT_DIR/.claude/scripts/query_code_graph.py``, else this
-  checkout's ``templates/scripts/query_code_graph.py``);
+* ``VCO_CG_SCRIPT`` — path to ``query_code_graph.py`` (default: this
+  checkout's ``templates/scripts/query_code_graph.py`` — not the project's
+  copy, which is as old as its last bundle update);
 * ``VCO_INJECT_BUDGET_S`` (default 6) — whole-run inner bound (fits under
   the smallest shipped surface timeout; injection is the deliberately
   bounded, silence-safe class per the 2026-10-06 owner ruling); counted
@@ -154,6 +155,7 @@ from vco_lib.inject_intent import (  # noqa: E402
     turn_budget_chars,
 )
 from vco_lib.atomic import claim_by_rename  # noqa: E402
+from vco_lib.console_text import read_stdin_utf8  # noqa: E402
 from vco_lib.env_values import env_float, env_int  # noqa: E402
 from vco_lib.hook_agent_key import agent_state_key, sanitize_agent_id  # noqa: E402
 from vco_lib.prompt_edit_nudge import nudge_block as _prompt_nudge_block  # noqa: E402
@@ -167,10 +169,6 @@ _BASH_PROFILE_BY_INTENT = {
     INTENT_EDIT: "bash_edit",
     INTENT_SEARCH: "bash_search",
 }
-#: The pre-Bash code-graph profiles — the values of the table above (no
-#: second list to keep in sync). They are the surfaces that pass
-#: ``--strict-bare-name`` (v0.2.110 INJECT 2, see :func:`_cg_argv`).
-_BASH_CG_PROFILES = frozenset(_BASH_PROFILE_BY_INTENT.values())
 
 # (Wave-3: the dotted-extension FILENAME guard and the command-text symbol
 # recovery moved INTO the classifier — inject_intent._recover_clean_symbol /
@@ -709,7 +707,7 @@ def _resolve_rev(rev: str, cwd: str) -> str:
     try:
         r = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--verify", f"{rev}^{{commit}}"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -1043,34 +1041,26 @@ def _resolve_kg_script() -> Path:
     return _HERE / "rl_kg_search.py"
 
 
-def _resolve_cg_script(project_root: str) -> Optional[Path]:
+def _resolve_cg_script() -> Optional[Path]:
     env = (os.environ.get("VCO_CG_SCRIPT") or "").strip()
     if env:
         p = Path(env)
         return p if p.is_file() else None
-    if project_root:
-        p = Path(project_root) / ".claude" / "scripts" / "query_code_graph.py"
-        if p.is_file():
-            return p
     p = _ORCH_ROOT / "templates" / "scripts" / "query_code_graph.py"
     return p if p.is_file() else None
 
 
-def _cg_argv(symbol: str, source_file: str, policy, profile: str) -> List[str]:
-    argv = ["structure", "callers", symbol, "--hook-format"]
+def _cg_argv(symbol: str, source_file: str, policy, together: List[str]) -> List[str]:
+    """``together``: every symbol this run still has to look up. The first
+    leg's process-wide read answers all of them (v0.2.113 A-034)."""
+    argv = ["structure", "callers", symbol, "--hook-format",
+            "--with-symbols", ",".join(together)]
     if policy.revision_stamp:
         argv.append("--indexed-revision")
     if source_file:
         argv += ["--source-file", source_file]
         if policy.exclude_self_file:
             argv += ["--exclude-file", source_file]
-    # v0.2.110 INJECT 2: the pre-Bash surface lifts its key from a command
-    # word or from a read file's first public symbol, both often generic
-    # (`run`, `say`). A bare leaf-name match must be specific there — in the
-    # named source file, or the single entity of that name in the project's
-    # own repo. The Read / Edit / Grep-tool surfaces keep the tolerant retry.
-    if profile in _BASH_CG_PROFILES:
-        argv.append("--strict-bare-name")
     return argv
 
 
@@ -1129,7 +1119,7 @@ def _run_legs(plan: _Plan, sid: str, prompt_id: str, project_root: str,
     # worker thread), never here in the main thread. A cold producer import
     # (weaviate-client, grpc, pydantic: 4.7-11.6 s measured cold) used to run
     # BEFORE the join deadline existed, so a cold Write took import + legs
-    # and overran the 10 s PreToolUse registration. Inside the leg it is
+    # and overran the then 10 s PreToolUse registration. Inside the leg it is
     # bounded by the same deadline as the query itself.
     if kg_key:
         kg_script = _resolve_kg_script()
@@ -1165,13 +1155,14 @@ def _run_legs(plan: _Plan, sid: str, prompt_id: str, project_root: str,
                       file=sys.stderr)
 
     if cg_keys:
-        cg_script = _resolve_cg_script(project_root)
+        cg_script = _resolve_cg_script()
         if cg_script is not None:
             try:
                 cg_module = None
                 cg_module_lock = threading.Lock()
+                together = [symbol for _key, symbol, _file in cg_keys.values()]
                 for index, (key, symbol, source_file) in cg_keys.items():
-                    argv = _cg_argv(symbol, source_file, policy, plan.cg_profile)
+                    argv = _cg_argv(symbol, source_file, policy, together)
                     warm_cg[index] = {"script": str(cg_script),
                                       "argv": [str(a) for a in argv]}
 
@@ -1502,7 +1493,7 @@ def _warm_legs_main() -> int:
     held_events: List[Dict] = []
     _install_warm_hold_interceptor(held, held_events)
     try:
-        spec = json.loads(sys.stdin.read() or "{}")
+        spec = json.loads(read_stdin_utf8() or "{}")
     except (json.JSONDecodeError, UnicodeDecodeError):
         return 0
     if not isinstance(spec, dict):
@@ -1511,6 +1502,7 @@ def _warm_legs_main() -> int:
     legs_spec = spec.get("legs")
     if not project_root or not isinstance(legs_spec, dict):
         return 0
+    modules: Dict[str, object] = {}  # one load each: symbols share one read
     for name, leg in legs_spec.items():
         if not isinstance(leg, dict):
             continue
@@ -1522,7 +1514,8 @@ def _warm_legs_main() -> int:
         if cache_get(project_root, key) is not None:
             continue  # a sibling warmer (or the interactive run) filled it
         try:
-            mod = _hds._load_cg_module(script)
+            mod = modules.get(str(script)) or _hds._load_cg_module(script)
+            modules[str(script)] = mod
         except BaseException:  # noqa: BLE001 — a warmer never raises
             continue
         _hds._pin_argv(mod, [str(a) for a in argv])
@@ -2054,7 +2047,7 @@ def _emit_prompt_nudge(payload: Dict, sid: str, project_root: str,
 def _run_deadline_anchor() -> float:
     """The monotonic instant the run's budget is counted from (v0.2.104 E-2).
 
-    The harness timeout (10 s for every injection registration) runs from
+    The harness timeout (30 s for every injection registration) runs from
     the moment it spawned the WRAPPER, not from when this function body
     starts: interpreter start-up, the module imports and the wrapper's own
     pre-spawn work all spend it. So the anchor is the EARLIEST trustworthy
@@ -2115,7 +2108,7 @@ def _flush_and_exit(rc: int) -> None:
 # citation amendment, the budget charge, the warmer spawn, interpreter exit —
 # had no bound, and one of them (the amendment's scan of the shared
 # rl_pending backlog) took ~90 s on a busy project: injection hooks hit the
-# harness's 10 s timeout on 65-92 % of their runs. The watchdog below is the
+# harness's then 10 s timeout on 65-92 % of their runs. The watchdog below is the
 # run's last word: at the hard deadline the process ends with exit 0 and
 # whatever it has already EMITTED (a block is emitted whole or not at all —
 # :data:`_EMIT_LOCK`), i.e. it degrades to "no injection", never to a hook the
@@ -2127,8 +2120,10 @@ def _flush_and_exit(rc: int) -> None:
 #: Seconds from the run's anchor (:func:`_run_deadline_anchor` — the wrapper's
 #: start when it exported ``VCO_HOOK_STARTED_AT``) to the hard exit. Above the
 #: 6 s leg budget (owner ruling 2026-10-06, sized for cold producer imports on
-#: slow hardware) and 3 s under the 10 s registration of every injection
-#: surface. A larger ``VCO_INJECT_BUDGET_S`` does not move it: the hard
+#: slow hardware) and far under the 30 s registration of every injection
+#: surface (raised from 10 s in v0.2.113: on a busy machine the interpreter
+#: may only reach the watchdog after 8-10 s, and was killed before it could
+#: end the run itself). A larger ``VCO_INJECT_BUDGET_S`` does not move it: the hard
 #: deadline wins.
 HARD_DEADLINE_ENV = "VCO_INJECT_HARD_DEADLINE_S"
 HARD_DEADLINE_DEFAULT_S = 7.0
@@ -2205,7 +2200,7 @@ def _main(argv: List[str]) -> int:
         return 0
 
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(read_stdin_utf8() or "{}")
         if not isinstance(payload, dict):
             payload = {}
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -2334,12 +2329,12 @@ def _main(argv: List[str]) -> int:
 
     # Inner bounds (env-tunable). OWNER RULING 2026-10-06: interactive
     # per-tool-call injection is the DELIBERATELY-BOUNDED, silence-safe
-    # class (all its settings timeouts sit at 10 s since the wave-2 review's
-    # SF-1) — but the ORDERING must hold with headroom: budget + startup +
+    # class (all its settings timeouts sit at 30 s since v0.2.113) — but the
+    # ORDERING must hold with headroom: budget + startup +
     # emit must fit under the harness timeout on SLOW hardware too, or the
     # hook is killed mid-run and the injection is lost (the §9 always-killed
     # root cause). The plan-faithful 6/4 defaults leave ~4 s for interpreter
-    # startup + producer imports + emit under the 10 s registrations (an
+    # startup + producer imports + emit under the then 10 s registrations (an
     # earlier 8/6 pairing left only ~2 s — measured cold producer imports of
     # 4.7-11.6 s on THIS high-end machine say 2 s is not enough headroom for
     # third-party hardware). A cold run that still exceeds the harness

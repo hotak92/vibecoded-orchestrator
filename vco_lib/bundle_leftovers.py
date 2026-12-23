@@ -189,7 +189,7 @@ def _historical_template_paths(root: Path) -> Optional[set]:
 
     rc, out, _err = _git_meta.run_git(
         root,
-        ["log", "--all", "--format=", "--name-only", "--",
+        ["-c", "core.quotepath=off", "log", "--all", "--format=", "--name-only", "--",
          "templates/hooks", "templates/scripts", "templates/agents", "templates/skills",
          # v0.2.101: the specialisations docs kind. `templates/packs` is NOT a
          # pathspec: a pack member's template path embeds the pack name, which

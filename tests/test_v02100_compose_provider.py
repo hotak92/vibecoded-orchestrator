@@ -470,11 +470,11 @@ def test_overlay_follows_the_parsing_engine_not_the_runtime_name():
 
 def test_amd_overlay_prefers_the_short_name_then_the_legacy_one(tmp_path: Path):
     p = _prov(cp.ENGINE_PODMAN_COMPOSE, form="standalone")
-    assert cp.overlay_for_provider(p, "amd", tmp_path) is None
+    assert cp.overlay_for_provider(p, "amd", tmp_path, amd_backend="rocm") is None
     (tmp_path / "podman-compose.amd-rocm.yml").write_text("x")
-    assert cp.overlay_for_provider(p, "amd", tmp_path) == "podman-compose.amd-rocm.yml"
+    assert cp.overlay_for_provider(p, "amd", tmp_path, amd_backend="rocm") == "podman-compose.amd-rocm.yml"
     (tmp_path / "podman-compose.rocm.yml").write_text("x")
-    assert cp.overlay_for_provider(p, "amd", tmp_path) == "podman-compose.rocm.yml"
+    assert cp.overlay_for_provider(p, "amd", tmp_path, amd_backend="rocm") == "podman-compose.rocm.yml"
 
 
 def test_unknown_engine_falls_back_to_the_form_rule():

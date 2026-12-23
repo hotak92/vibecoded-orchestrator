@@ -2408,22 +2408,16 @@ pub fn run() {
                 });
             }
 
-            // v0.2.52 V52-AD: RL reranker auto-enable boot probe. When
-            // `rl_events` count has crossed 500 AND the global toggle
-            // is still `false` (the install-time default), emit
-            // `vct-rl-auto-enable-available` so the renderer can prompt
-            // the user to navigate to /preferences/modules. Soft-fail:
-            // a missing rl_events table (pre-migration-025 DB) just
-            // skips the emit. The user can always navigate manually.
-            // v0.2.106 (review W5 M1): on the blocking pool, not the setup
-            // thread — the decision may ask for the bundled-weights default,
-            // a Python spawn on a cold cache.
+            // The dashboard's old telemetry switches changed nothing: carry a
+            // saved OFF to the real switch, once. Blocking pool: it may start
+            // Python.
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     use tauri::Manager;
-                    let db_ref = handle.state::<crate::db::Db>();
-                    commands::module_enabled::probe_rl_auto_enable_at_boot(&db_ref, &handle);
+                    commands::dashboard::honour_legacy_telemetry_off_at_boot(
+                        &handle.state::<crate::db::Db>(),
+                    );
                 });
             }
 
@@ -3043,6 +3037,7 @@ pub fn run() {
             commands::projects_v2::get_project_v2,
             commands::projects_v2::get_project_by_slug,
             commands::projects_v2::create_project_v2,
+            commands::project_scan::scan_projects_under_root,
             commands::projects_v2::update_project_v2,
             // Piece 4 (v0.2.60): regenerate-or-defer modal command pair +
             // the INERT §7 hard-cut driver. probe_stale_derived_collections
@@ -3401,6 +3396,7 @@ pub fn run() {
             commands::codegraph_parsers::codegraph_parser_offers,
             commands::codegraph_parsers::codegraph_parsers_decline,
             commands::codegraph_parsers::codegraph_parsers_install,
+            commands::codegraph_ignore_file::codegraph_ignore_file_status,
             commands::gateway_usage::model_gateway_usage_windows,
             commands::gateway_accounts::gateway_accounts_list,
             commands::gateway_accounts::gateway_accounts_add,
@@ -3474,6 +3470,8 @@ pub fn run() {
             commands::module_enabled::module_is_global_enabled,
             commands::module_enabled::module_effective_enabled,
             commands::module_enabled::rl_events_count,
+            commands::module_enabled::rl_auto_enable_available,
+            commands::module_enabled::rl_auto_enable_dismiss,
             // v0.2.100 W5R-02: the RL scoring lock every RL scoring control renders.
             commands::module_enabled::rl_scoring_lock,
             commands::module_enabled::rl_scoring_default,
@@ -3581,6 +3579,7 @@ pub fn run() {
             commands::codegraph_settings::get_project_codegraph_index_dot_claude,
             commands::codegraph_settings::set_project_codegraph_index_dot_claude,
             // Coordination tab
+            commands::coordination::coordination_available,
             commands::coordination::coordination_get_config,
             commands::coordination::coordination_set_config,
             commands::coordination::coordination_test_connection,
@@ -3896,7 +3895,6 @@ pub fn run() {
             commands::network_bind_host::set_network_bind_host,
             commands::local_models_gpu_verdict::get_local_models_gpu_verdict,
             // Dashboard: tier, features, MCP management
-            commands::dashboard::get_feature_flags,
             commands::dashboard::get_orchestrator_config,
             commands::dashboard::update_orchestrator_setting,
             commands::dashboard::get_mcp_servers,

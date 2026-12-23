@@ -451,14 +451,22 @@ pub struct ProjectEnvSettings {
 impl ProjectEnvSettings {
     /// Construct a defaults-only settings struct for a project name. Used
     /// by tests and by callers that lack a `Db` handle. All ports / URLs
-    /// land at canonical localhost values.
+    /// land at the canonical loopback values.
     #[allow(dead_code)]
     pub fn with_defaults(project_name: &str) -> Self {
         let kg_basename = sanitize_kg_collection(project_name);
         Self {
             active_embedding: DEFAULT_ACTIVE_EMBEDDING.to_string(),
-            weaviate_url: format!("http://localhost:{}", DEFAULT_WEAVIATE_PORT),
-            ollama_url: format!("http://localhost:{}", DEFAULT_OLLAMA_PORT),
+            weaviate_url: format!(
+                "http://{}:{}",
+                endpoints::CONNECT_LOOPBACK,
+                DEFAULT_WEAVIATE_PORT
+            ),
+            ollama_url: format!(
+                "http://{}:{}",
+                endpoints::CONNECT_LOOPBACK,
+                DEFAULT_OLLAMA_PORT
+            ),
             weaviate_port: DEFAULT_WEAVIATE_PORT,
             ollama_port: DEFAULT_OLLAMA_PORT,
             code_embed_port: DEFAULT_CODE_EMBED_PORT,
@@ -508,7 +516,7 @@ pub fn resolve_code_embed_port(db: &Db) -> u16 {
 pub fn populate(db: &Db, project_name: &str, project_id: Option<&str>) -> ProjectEnvSettings {
     // v0.2.97: the Weaviate URL comes from the ONE resolver the hub's
     // `/config` also calls (`service_endpoints::machine_weaviate_url`: the
-    // launcher.db `service_endpoints` row, else `http://localhost:8081`). The
+    // launcher.db `service_endpoints` row, else `http://127.0.0.1:8081`). The
     // port is the one that URL addresses, so `WEAVIATE_PORT` cannot disagree
     // with it.
     let weaviate_url = endpoints::machine_weaviate_url(db);
@@ -627,7 +635,7 @@ pub fn populate(db: &Db, project_name: &str, project_id: Option<&str>) -> Projec
     ProjectEnvSettings {
         active_embedding,
         weaviate_url,
-        ollama_url: format!("http://localhost:{}", ollama_port),
+        ollama_url: endpoints::machine_local_models_url(db),
         weaviate_port,
         ollama_port,
         code_embed_port,
@@ -888,8 +896,8 @@ mod tests {
             s.shared_kg_collection,
             "VibeCodedOrchestrator_KnowledgeGraph"
         );
-        assert_eq!(s.weaviate_url, "http://localhost:8081");
-        assert_eq!(s.ollama_url, "http://localhost:11435");
+        assert_eq!(s.weaviate_url, "http://127.0.0.1:8081");
+        assert_eq!(s.ollama_url, "http://127.0.0.1:11435");
         assert_eq!(s.code_embed_port, 11440);
         assert_eq!(s.active_embedding, "qwen3");
         assert!(!s.use_gpu);
@@ -980,11 +988,15 @@ mod tests {
         db.service_endpoint_seed_for_tests(&ServiceEndpointRow::new(
             "local_models",
             EndpointMode::AdoptedExternal,
-            "localhost",
+            "gpu.lan",
             21435,
         ))
         .unwrap();
-        assert_eq!(populate(&db, "Acme", None).ollama_port, 21435);
+        let s = populate(&db, "Acme", None);
+        assert_eq!(s.ollama_port, 21435);
+        // The host of an adopted server on another machine was dropped here
+        // before v0.2.113 (always `localhost`).
+        assert_eq!(s.ollama_url, "http://gpu.lan:21435");
     }
 
     #[test]

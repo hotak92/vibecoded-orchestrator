@@ -68,6 +68,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from vco_lib.codegraph_guards import symbol_leaf
+
 __all__ = [
     "normalize_reference_targets",
     "read_cross_reference",
@@ -106,14 +108,15 @@ NON_PROJECT_BASE_CLASSES = frozenset({
 
 
 def build_short_name_index(full_names: Iterable[str]) -> Dict[str, List[str]]:
-    """``short name -> [full names]``, keyed on the last dotted segment.
+    """``short name -> [full names]``, keyed on the symbol leaf
+    (:func:`vco_lib.codegraph_guards.symbol_leaf`: overloads share it).
 
     Used for both functions and classes: a call/base written as ``helper`` has
     to find ``pkg.mod.helper``.
     """
     index: Dict[str, List[str]] = {}
     for full_name in full_names:
-        index.setdefault(full_name.rsplit(".", 1)[-1], []).append(full_name)
+        index.setdefault(symbol_leaf(full_name), []).append(full_name)
     return index
 
 
@@ -135,7 +138,10 @@ def resolve_call_target(
     ``project_source`` each cached row was walked from.
 
     Resolution order — exact ``full_name`` → unique short name → short name
-    preferring the caller's own module prefix. v0.2.105 (#512C) narrows the
+    preferring the innermost scope around the caller (its class or enclosing
+    function, then outwards to its module; v0.2.113 — one level only before,
+    so a nested function's call to a module function could reach another
+    file's same-named one). v0.2.105 (#512C) narrows the
     short-name candidates to the caller's own ``project_source`` first: a
     bare ``combine()`` must reach the function in the CALLER's tree, not a
     same-named stranger an extra code folder's mirror contributed (which is
@@ -157,15 +163,12 @@ def resolve_call_target(
     if len(candidates) == 1:
         return function_cache.get(candidates[0])
     if len(candidates) > 1:
-        module_prefix = (
-            caller_full_name.rsplit(".", 1)[0]
-            if "." in caller_full_name else ""
-        )
-        same_module = [
-            c for c in candidates if c.startswith(module_prefix + ".")
-        ]
-        if same_module:
-            return function_cache.get(same_module[0])
+        scope = caller_full_name
+        while "." in scope:
+            scope = scope.rsplit(".", 1)[0]
+            same_scope = [c for c in candidates if c.startswith(scope + ".")]
+            if same_scope:
+                return function_cache.get(same_scope[0])
         return function_cache.get(candidates[0])
     return None
 

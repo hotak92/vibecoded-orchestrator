@@ -38,14 +38,18 @@ choice and this module does not override it.
 
 from __future__ import annotations
 
+import re
 import shlex
 import sys
-from pathlib import Path
-from typing import Sequence, Union
+from pathlib import Path, PurePath
+from typing import Optional, Sequence, Union
 
 #: Characters that force quoting on Windows. cmd.exe splits on space and tab;
 #: the rest are redirection / grouping metacharacters PowerShell also honours.
 _WIN_NEEDS_QUOTES = set(' \t&()[]{}^=;!\'+,`~|<>"')
+
+
+_DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
 
 
 def is_windows() -> bool:
@@ -84,14 +88,93 @@ def quote(value: Union[str, Path]) -> str:
     return '"' + text.replace('"', '""') + '"'
 
 
+def quoted(value: Union[str, Path]) -> str:
+    """``value`` as an always-quoted argument that every shell reads the same.
+
+    Windows: double quotes, and a path with ``/``. ``cmd.exe``, PowerShell and
+    Git Bash (the shell of Claude Code's Bash tool) all pass ``"C:/x y"`` on
+    unchanged, while ``'C:\\\\x'`` keeps its quotes in ``cmd.exe``. Elsewhere:
+    the single-quoted form.
+    """
+    if not is_windows():
+        return repr(str(value))
+    text = value.as_posix() if isinstance(value, PurePath) else str(value)
+    if re.match(r"[A-Za-z]:\\|\\\\", text):  # a folder that was handed over as text
+        text = text.replace("\\", "/")
+    return '"' + text.replace('"', '""') + '"'
+
+
+def python_literal_folder(project_folder: Optional[Path]) -> str:
+    """The folder as a string SAFE to interpolate into a ``python -c "…"`` line.
+
+    The emitted drop commands live inside a shell DOUBLE-quoted ``python -c``
+    payload whose Python string literals are SINGLE-quoted. A path containing
+    either quote character would break one of those two layers and hand the
+    user a command that does not run (or, worse, runs differently than it
+    reads). Such a path yields ``""`` instead, which the guard reads as "no
+    folder" and falls back to its launcher.db-only check — a degradation in the
+    conservative direction (the guard only ever gets LESS permissive from the
+    settings veto, so losing it cannot authorise a drop that would otherwise be
+    refused).
+    """
+    if project_folder is None:
+        return ""
+    # `/` on Windows: Git Bash (the shell of Claude Code's Bash tool) halves the
+    # literal's doubled backslashes, Python then reads escapes, and the guard
+    # looked for the settings pin in a folder that does not exist.
+    raw = project_folder.as_posix()
+    if '"' in raw or "'" in raw:
+        return ""
+    return raw
+
+
+def drop_refusal(class_name: str, project_folder: str) -> str:
+    """Why a printed drop command's guard refused: the project
+    folder is gone (its settings, which may name the collection, cannot be
+    read), or one of the reasons the guard itself checks."""
+    if project_folder and not Path(project_folder).is_dir():
+        return (f"(the project folder {project_folder} does not exist, so its settings cannot be "
+                f"checked; if the project is gone for good, run this again with f=''): {class_name}")
+    return ("(live binding of a project, or a settings.json pin of this project, "
+            f"or launcher.db unreadable): {class_name}")
+
+
 def command_line(argv: "Sequence[Union[str, Path]]") -> str:
     """One printed command line from ``argv``, every part through :func:`quote`.
 
     The ONE join for "show the user the argv we would spawn": POSIX gets the
     ``shlex`` form, Windows the double-quoted form ``cmd.exe`` reads (a
-    ``shlex``-quoted ``'C:\\…\\python.exe'`` names a file nobody has).
+    ``shlex``-quoted ``'C:\\…\\python.exe'`` names a file nobody has). A Windows
+    path is printed with ``/``: ``cmd.exe`` and PowerShell take it, and Git Bash
+    drops the backslashes of an unquoted ``C:\\…`` (v0.2.113). The programs shown
+    this way are Python and git, which take both forms.
     """
-    return " ".join(quote(part) for part in argv)
+    parts = [str(part) for part in argv]
+    if is_windows():
+        parts = [p.replace("\\", "/") if _DRIVE_PATH.match(p) else p for p in parts]
+    return " ".join(quote(part) for part in parts)
+
+
+def powershell_line(argv: "Sequence[Union[str, Path]]") -> str:
+    """``argv`` as one PowerShell command: every part single-quoted (literal;
+    an embedded apostrophe doubled), behind the call operator a quoted program
+    path needs."""
+    return "& " + " ".join("'" + str(part).replace("'", "''") + "'" for part in argv)
+
+
+def agent_command_lines(argv: "Sequence[Union[str, Path]]") -> str:
+    """The command an AGENT is told to run, ready for its shell tool.
+
+    :func:`command_line` renders for a person's terminal. On Windows that form
+    fits neither tool an agent has: Git Bash eats the backslashes of an
+    unquoted ``C:\\…`` path and PowerShell does not call a quoted program
+    without ``&``. So Windows gets one line for each, under a
+    comment naming the tool: a line is copied whole.
+    """
+    bash = shlex.join(str(part) for part in argv)
+    if not is_windows():
+        return bash
+    return steps("# Bash tool", bash, "# PowerShell tool", powershell_line(argv))
 
 
 def steps(*commands: str) -> str:

@@ -34,7 +34,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional, List
+from typing import Any, Optional, List
 
 try:
     import weaviate  # noqa: F401 — availability check; connect() goes through vco_lib.weaviate_helpers.connect_v4
@@ -184,8 +184,9 @@ try:
         _dedup_objects_by_full_name,
         _format_code_result_by_rank,
         _format_code_result_by_tier,
+        _filter_cross_project_access,
         _format_code_result_ref,
-        _self_project_chunk_fetcher,
+        _row_project_fetcher,
         make_code_collapse_fn,
         make_code_tier_fn,
     )
@@ -222,6 +223,7 @@ from vco_lib.codegraph_references import (  # noqa: E402 — must follow the
     normalize_reference_targets,
     read_cross_reference,
 )
+from vco_lib.codegraph_guards import occurrence_number, strip_occurrence  # noqa: E402
 # v0.2.102 W6-O: hide stored `imports` edges of a language the source module
 # cannot import (written by a pre-W6-O, language-blind resolver).
 from vco_lib.codegraph_imports import filter_compatible_import_rows  # noqa: E402
@@ -284,12 +286,13 @@ except Exception:
     def _code_graph_collections_to_query(  # type: ignore[no-redef]
         self_project: str,
         bases=None,
+        peers=None,  # noqa: ARG001 — self-only, see below
     ):
         bases_t = tuple(bases) if bases is not None else (
             "CodeFunction", "CodeClass", "CodeModule", "CodeAPI", "CodeInteraction",
         )
         if not self_project:
-            return [(b, "") for b in bases_t]
+            return []
         # Self-only fan-out (no access matrix). The PREFIX still comes from the
         # one shared home — no inline copy of the rule lives here.
         prefix = _code_sanitize_collection_prefix(self_project)
@@ -309,7 +312,7 @@ except Exception:
 # `vco_lib.codegraph_references` import above is: this script already requires
 # `weaviate_mcp.server`, which imports vco_lib at module scope.
 from vco_lib.paths import claude_user_dir  # noqa: E402 — see import discipline above
-# v0.2.96: the no-config branch below used to HARDCODE `http://localhost:8081`,
+# v0.2.96: the no-config branch below used to HARDCODE `http://127.0.0.1:8081`,
 # reading neither `WEAVIATE_URL` nor `WEAVIATE_PORT`. Every other shipped
 # script read at least the former, so on an install whose Weaviate is not on
 # the canonical port this CLI was the one that silently queried the wrong
@@ -326,20 +329,26 @@ from vco_lib.weaviate_helpers import weaviate_url_default  # noqa: E402 — see 
 from vco_lib.codegraph_lookup import (  # noqa: E402 — the ONE code-graph identity home (v0.2.102 L5)
     code_identity_rows,
     confirmed_entity_rows,
+    overload_rows,
     pick_canonical_chunk,
+    source_ref_filter,
 )
+from vco_lib.kg_node_access import access_ask  # noqa: E402
+from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read, shared with the MCP (v0.2.113)
 from vco_lib.codegraph_config_query import (  # noqa: E402 — config_users / config_of, shared with the MCP (v0.2.105)
     CONFIG_QUERY_TYPES,
     format_config_result,
     run_config_query,
 )
 from vco_lib import codegraph_bounded_read as _bounded_read  # noqa: E402 — bounded reads, shared with the MCP (v0.2.107 CG-1)
+from vco_lib.inject_intent import language_for_path  # noqa: E402 — the one extension table
+from vco_lib import weaviate_exact_match as _exact_match  # noqa: E402 — bounded, confirmed reads
 from vco_lib.weaviate_exact_match import names_same_path  # noqa: E402 — the ONE tolerant path-identity home (v0.2.102 L4)
 
 CONFIG_PATH = claude_user_dir() / "workflow" / "config" / "mcp-config.json"
 
 # v0.2.100 WP-18B: GRPC_PORT and the local model server URL used to be the
-# literals 50052 / http://localhost:11435 on every branch, whatever the env
+# literals 50052 / http://127.0.0.1:11435 on every branch, whatever the env
 # said, and `connect()` ignored all three values and dialled
 # localhost:8081/50052. Each knob now resolves the same way WEAVIATE_URL does:
 # the projected env (`GRPC_PORT`; `LOCAL_MODELS_URL` — written from the service_endpoints rows by
@@ -364,7 +373,7 @@ def _env_grpc_port() -> Optional[int]:
 
 _config: dict = {}
 if not (_env_str("WEAVIATE_URL") or _env_str("WEAVIATE_PORT")) and CONFIG_PATH.exists():
-    _config = json.loads(CONFIG_PATH.read_text())
+    _config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     WEAVIATE_URL = _config["weaviate"]["url"]
 else:
     WEAVIATE_URL = weaviate_url_default()
@@ -587,9 +596,14 @@ def _reference_code_text(props: dict) -> str:
 class CodeGraphQuery:
     """Query interface for code graph."""
 
-    def __init__(self, project: Optional[str] = None):
+    def __init__(self, project: Optional[str] = None,
+                 peers: Optional[List[str]] = None):
+        """``project`` is the graph every single-project read uses. ``peers``
+        are the granted projects ``search`` adds to it; ``None`` reads
+        ``VCT_CODE_GRAPH_ACCESS_LIST``."""
         self.project = project
-        self.client = None
+        self.peers = peers
+        self.client: Any = None  # set by connect()
 
     def _coll(self, base: str) -> str:
         """Get per-project collection name."""
@@ -697,7 +711,7 @@ class CodeGraphQuery:
                 # "run"/"main") — `LIKE *.run` matches half the codebase and
                 # anchors the rerank to an arbitrary entity. All failure
                 # paths still resolve to None (pure semantic ordering).
-                leaf = re.split(r"::|\.", anchor)[-1]
+                leaf = re.split(r"::|\.", strip_occurrence(anchor))[-1]
                 _generic = {"run", "main", "init", "new", "get", "set"}
                 if len(leaf) >= 4 and leaf.lower() not in _generic:
                     attempts.append(Filter.by_property("full_name").like(f"*.{leaf}"))
@@ -737,13 +751,11 @@ class CodeGraphQuery:
     def search_by_concept(self, query: str, collection: str = "CodeFunction", limit: int = 5, detail: str = "auto", hook_format: bool = False, anchor: str = None, exclude_file: str = None, transcript: str = None):
         """Semantic search for code by concept.
 
-        P1-D (2026-05-08): when ``self.project`` is set, fan out across
-        self + every peer in ``VCT_CODE_GRAPH_ACCESS_LIST``. Each
+        P1-D (2026-05-08): fan out across ``self.project`` + every granted
+        peer (``self.peers``). Each
         per-collection query over-fetches ``2*limit`` candidates (the
         shared-pipeline pool, matching the MCP); results are merged and
-        ranked by the shared pipeline before truncation. When
-        ``self.project`` is unset (cross-tenant "search all projects"
-        path), behaviour is unchanged: a single bare-collection query.
+        ranked by the shared pipeline before truncation.
 
         v0.2.72 (P1/P2/P4 CLI parity): ranking runs through the SHARED
         ``run_code_retrieval_pipeline`` (weaviate_mcp.code_ranking) with the
@@ -860,12 +872,11 @@ class CodeGraphQuery:
         try:
 
             # Build per-(collection_name, project_filter_value) fan-out
-            # list. Self comes first; peers appear in
-            # VCT_CODE_GRAPH_ACCESS_LIST order. The helper handles
-            # dedupe + the cross-tenant fallback.
+            # list. Self comes first; peers in grant order, deduplicated.
             pairs = _code_graph_collections_to_query(
                 self_project=self.project or "",
                 bases=(collection,),
+                peers=self.peers,
             )
 
             # Header emit MOVED to AFTER `top` is built — see below.
@@ -1042,19 +1053,26 @@ class CodeGraphQuery:
             # preserved through the pipeline (it never strips caller keys).
             top = [(c.get("_d", 1.0), c.get("_src", ""), c) for c in survivors]
 
-            # Sibling fetcher: closes over self.client + self.project so
-            # the shared helper stays Weaviate-agnostic. Only invoked for
-            # top-2 ranks in auto mode by `_format_code_result_by_rank`.
-            # Note: siblings come from the SELF project only — peer
-            # projects don't expose their full source files for the
-            # sibling enrichment path. This matches the MCP behaviour
-            # where _project_collection scopes the sibling lookup.
-            def _sibling_fetcher(file_path: str, hit_start_line: int, max_total: int, exclude_full_name: str) -> list[dict]:
+            # What another project's rows must also be asked for, and the rows
+            # it lets this one see (raises when that cannot be known: the
+            # fetchers below then show no neighbour).
+            def _access_ask(coll_obj, project: str) -> list:
+                return [] if project == (self.project or "") else access_ask(coll_obj)
+
+            def _neighbours(rows, project: str) -> list:
+                return _filter_cross_project_access(
+                    list(rows), is_self=project == (self.project or ""))
+
+            # Sibling fetcher: closes over self.client so the shared helper
+            # stays Weaviate-agnostic. Only invoked for top-2 ranks in auto
+            # mode by `_format_code_result_by_rank`. `project` is the one the
+            # hit comes from, as in the MCP.
+            def _sibling_fetcher(file_path: str, hit_start_line: int, max_total: int, exclude_full_name: str, *, project: str) -> list[dict]:
                 if not file_path or max_total <= 1:
                     return []
                 try:
-                    fn_coll = self.client.collections.get(self._coll("CodeFunction"))
-                    cls_coll = self.client.collections.get(self._coll("CodeClass"))
+                    fn_coll = self.client.collections.get(_collection_name("CodeFunction", project))
+                    cls_coll = self.client.collections.get(_collection_name("CodeClass", project))
                 except Exception:
                     return []
                 collected = []  # (start_line, c_name, properties)
@@ -1071,12 +1089,13 @@ class CodeGraphQuery:
                         # already only uses up to `max_total - 1` results.
                         SIBLING_FETCH_LIMIT = 64
                         sib_rows = confirmed_entity_rows(
-                            coll_obj, filter_cls=Filter, project=self.project or "",
+                            coll_obj, filter_cls=Filter, project=project,
                             file_path=file_path,
                             max_matches=SIBLING_FETCH_LIMIT,
-                            return_properties=list(_bounded_read.SIBLING_PROPERTIES),
+                            return_properties=[*_bounded_read.SIBLING_PROPERTIES,
+                                               *_access_ask(coll_obj, project)],
                         )
-                        for obj in sib_rows:
+                        for obj in _neighbours(sib_rows, project):
                             sp = obj.properties or {}
                             if sp.get("full_name") == exclude_full_name:
                                 continue
@@ -1147,13 +1166,12 @@ class CodeGraphQuery:
                     proj_part = f" | project={self.project}" if self.project else ""
                     print(f"CODE: no-results | collection={collection}{proj_part} | query='{query}'")
 
-            # Code-chunk fetcher: closes over self.client + self._coll so the
-            # shared tier formatter stays Weaviate-agnostic. Mirrors the MCP's
+            # Code-chunk fetcher: closes over self.client so the shared tier formatter stays Weaviate-agnostic. Mirrors the MCP's
             # `_fetch_code_chunks` closure (keys on full_name — code's node
             # identity; CodeFunction + CodeClass are the only chunked code
             # collections). Returns [] on any failure or for a single-chunk
             # entity; only invoked for the three_chunks / full tiers.
-            def _code_chunk_fetcher(full_name: str, hit_chunk: int, total: int, max_chunks: int, file_path: str = "") -> list[dict]:
+            def _code_chunk_fetcher(full_name: str, hit_chunk: int, total: int, max_chunks: int, file_path: str = "", *, project: str) -> list[dict]:
                 # C-8 (v0.2.75 P2b): `file_path` scopes the fetch to the winning
                 # row's source file — two same-`full_name` entities in different
                 # files cannot interleave chunk bodies. Empty preserves the
@@ -1164,19 +1182,20 @@ class CodeGraphQuery:
                 collected_chunks: list[tuple[int, dict]] = []
                 for base in ("CodeFunction", "CodeClass"):
                     try:
-                        coll_obj = self.client.collections.get(self._coll(base))
+                        coll_obj = self.client.collections.get(_collection_name(base, project))
                         # v0.2.102 L5: EXACT-confirmed rows through the ONE
                         # shared home (`confirmed_entity_rows`) — MUST MATCH
                         # the MCP's `_fetch_code_chunks`, which calls the same
                         # helper (CLI≡MCP parity; a token-superset sibling can
                         # interleave chunk bodies on neither surface).
                         resp_rows = confirmed_entity_rows(
-                            coll_obj, filter_cls=Filter, project=self.project or "",
+                            coll_obj, filter_cls=Filter, project=project,
                             full_name=full_name, file_path=file_path,
                             max_matches=max(total, max_chunks) + 4,
-                            return_properties=_bounded_read.chunk_properties(base),
+                            return_properties=[*_bounded_read.chunk_properties(base),
+                                               *_access_ask(coll_obj, project)],
                         )
-                        for obj in resp_rows:
+                        for obj in _neighbours(resp_rows, project):
                             cp = obj.properties or {}
                             cn = cp.get("chunk_num", 0) or 0
                             try:
@@ -1211,11 +1230,7 @@ class CodeGraphQuery:
                         tier,
                         score=score,
                         distance=distance,
-                        # F5: peer rows must not assemble chunks from the SELF
-                        # project's collections — the shared gate (imported
-                        # from weaviate_mcp.server, same as the MCP loop)
-                        # returns None so the tier degrades to single_chunk.
-                        chunk_fetcher=_self_project_chunk_fetcher(
+                        chunk_fetcher=_row_project_fetcher(
                             cand, self.project, _code_chunk_fetcher,
                         ),
                     )
@@ -1227,7 +1242,9 @@ class CodeGraphQuery:
                         detail=detail,
                         score=score,
                         distance=distance,
-                        sibling_fetcher=_sibling_fetcher,
+                        sibling_fetcher=_row_project_fetcher(
+                            cand, self.project, _sibling_fetcher,
+                        ),
                     )
                 # Source-project annotation for fan-out clarity. Empty
                 # for self-only queries (the pre-P1-D shape).
@@ -1584,9 +1601,7 @@ class CodeGraphQuery:
     def query_structure(self, query_type: str, target: str,
                         hook_format: bool = False,
                         indexed_revision: bool = False,
-                        source_file: Optional[str] = None,
-                        exclude_file: Optional[str] = None,
-                        strict_bare_name: bool = False):
+                        source_file: Optional[str] = None):
         """Structural query (dependencies, callers, etc.).
 
         v0.2.101 WP-B2: ``hook_format`` emits the compact CODE:-row block
@@ -1598,14 +1613,7 @@ class CodeGraphQuery:
         same-language identity check (cross-language only on an exact
         full_name equality — kills the WP-03b wrong-language hit class).
         All three default off: interactive CLI behaviour is unchanged.
-        ``strict_bare_name`` (v0.2.110 INJECT 2, the pre-Bash surface):
-        a bare leaf-name match is emitted only when specific — see
-        :func:`strict_bare_name_rows` — and only the target's own identity
-        counts as a ``full_name`` hit (:func:`strict_identity_rows`): a
-        token-superset sibling the tokenized read returned is another
-        entity, not the target. In hook format the matched rows are
-        also ranked own-repo-first before the row cut (INJECT 1b,
-        :func:`rank_target_rows_by_root`).
+        ``callers`` in hook format is not here: :meth:`hook_callers`.
         """
         stamp = None
         if hook_format and indexed_revision:
@@ -1702,26 +1710,11 @@ class CodeGraphQuery:
                 # MATCHING rows rather than candidates, which is also what
                 # makes the truncation signal below meaningful.
                 coll = self.client.collections.get(self._coll("CodeFunction"))
-                # v0.2.110 INJECT 1b/2: the comparison forms of the project's
-                # OWN repo root, resolved once per query (a handful of stats,
-                # no hub round-trip). None = the root cannot be named, and
-                # both consumers below then leave the row order alone.
-                own_forms = (
-                    own_source_forms(_calling_project_root()) if hook_format else None
-                )
                 # The target's own row(s). `full_name` is NOT unique: a chunked
                 # function is N rows, and (live data) the same qualified name
                 # legitimately exists in several files. Collect every uuid —
                 # the call edge below is confirmed against the whole set.
                 TARGET_ROWS_LIMIT = 32
-                # v0.2.101 WP-B2: the hook-format row renders def <file>:<line>
-                # and the same-language identity check, so those properties
-                # join the fetch. Interactive runs keep the old single-prop
-                # fetch (zero functionality change).
-                target_props = (
-                    ["full_name", "name", "file_path", "start_line", "language"]
-                    if hook_format else ["full_name"]
-                )
                 # v0.2.102 L5: exact-then-tolerant identity through the ONE
                 # shared home — a token-superset sibling (`foo.bar` →
                 # `foo.bar_baz`) can no longer stand in for the target.
@@ -1730,53 +1723,13 @@ class CodeGraphQuery:
                 # the callee's own source root.
                 response = SimpleNamespace(objects=_caller_target_rows(
                     coll, target, "", filter_cls=Filter,
-                    base_props=target_props,
+                    base_props=["full_name", "file_path", "start_line", "chunk_num"],
                     tolerant_limit=TARGET_ROWS_LIMIT,
                 ))
 
-                if hook_format and strict_bare_name:
-                    # v0.2.110 INJECT 2, fix round 1: that read is EXACT
-                    # THEN TOLERANT. On an exact miss it returns whatever the
-                    # tokenized `full_name` filter matched (`run` answered by
-                    # `mod.run_all`), and a non-empty answer used to skip the
-                    # strict filter below entirely. On the pre-Bash surface
-                    # only the target's own identity counts as found; a
-                    # tolerant-only answer reads as a miss and takes the
-                    # bare-name retry, where the strict filter applies.
-                    response = SimpleNamespace(objects=strict_identity_rows(
-                        response.objects, target))
-
-                if not response.objects and hook_format:
-                    # WP-B2 leaf-name fallback: injection surfaces extract
-                    # enclosing symbols as BARE leaf names (`bar`, not
-                    # `mod::Foo::bar`), so an exact full_name miss retries on
-                    # `name`. Interactive callers keep full_name-exact-only
-                    # (behaviour unchanged).
-                    response = SimpleNamespace(objects=_caller_target_rows(
-                        coll, target, "", filter_cls=Filter, prop="name",
-                        base_props=target_props,
-                        tolerant_limit=TARGET_ROWS_LIMIT,
-                    ))
-                    if response.objects and strict_bare_name:
-                        # v0.2.110 INJECT 2: on the pre-Bash surface a bare
-                        # leaf-name match must be specific (the named source
-                        # file, or the single own-repo entity of that name).
-                        response = SimpleNamespace(objects=strict_bare_name_rows(
-                            response.objects, source_file, own_forms,
-                            leaf=_caller_match_terms(target)[-1]))
-
                 if not response.objects:
-                    if hook_format:
-                        return
                     print(f"❌ Function '{target}' not found")
                     return
-
-                if hook_format:
-                    # v0.2.110 INJECT 1b: rank own-repo rows ahead of extra
-                    # code-folder rows BEFORE the HOOK_FORMAT_MAX_ROWS cut
-                    # (unstamped rows rank with the own repo). Ordering only.
-                    response = SimpleNamespace(objects=rank_target_rows_by_root(
-                        response.objects, own_forms))
 
                 target_uuids = {str(obj.uuid) for obj in response.objects}
                 # v0.2.105 (#512C): the roots the callee lives in. Empty (no
@@ -1869,141 +1822,14 @@ class CodeGraphQuery:
                     ordered_callers, len(caller_response.objects),
                     scan_limit, CALLERS_FETCH_LIMIT)
 
-                if hook_format:
-                    # WP-B2 injection block: one CODE: row per matched target
-                    # ENTITY (<= 5), callers <= 5 each, edge-confirmed callers
-                    # first, symbol+file:line ONLY. The language identity
-                    # filter and the revision stamp are applied by the shared
-                    # pure helpers (hermetically tested).
-                    #
-                    # v0.2.102 W6-K (item 9): the callers list is computed PER
-                    # DISTINCT matched full_name, never shared across rows.
-                    # The identity lookup above is exact-then-TOLERANT, so a
-                    # bare-leaf target ("prompt") can resolve to several
-                    # DIFFERENT functions — pre-fix, the ONE callers list
-                    # built from the requested target's name terms was
-                    # stamped on every row (live v0.2.101 symptom: five
-                    # different functions each carrying the same
-                    # "callers: ... (+43)" line). A group whose terms equal
-                    # the requested target's reuses the already-fetched
-                    # caller_response (the common exact-match case costs
-                    # exactly what it did before); every other group runs its
-                    # own contains_any fetch, corroborated against ITS rows'
-                    # uuids. Chunked rows of one function collapse to a
-                    # single entity (the canonical chunk's def line), which
-                    # is what "one row per matched entity" always meant.
-                    #
-                    # v0.2.105 (#512C): each entity's caller list is also
-                    # scoped to THAT entity's source root(s), so a mirror row
-                    # from an extra code folder is never listed under it, and
-                    # qualified matches are listed first.
-                    def _hook_caller_items(
-                        terms, uuids, entity_name, entity_roots, preloaded=None,
-                    ):
-                        resp = preloaded
-                        if resp is None:
-                            # Fix round M5: base fetch first; the ×N
-                            # over-fetch only when the page proves the
-                            # collection mixed (full page + out-of-scope
-                            # rows), so the latency-budgeted hook path pays
-                            # it only in graphs that actually hold an extra
-                            # code folder's rows.
-                            resp = _structure_fetch_objects(
-                                coll, "query_structure.callers.hook",
-                                filters=Filter.by_property("call_names").contains_any(
-                                    terms
-                                ),
-                                limit=_caller_scan_limit(
-                                    CALLERS_FETCH_LIMIT, False),
-                                return_properties=[
-                                    "full_name", "signature", "file_path", "start_line",
-                                    "chunk_num", "project_source",
-                                ],
-                                return_references=_structure_reference("calls"),
-                            )
-                            if _caller_page_proves_mixed(
-                                    resp.objects, entity_roots,
-                                    CALLERS_FETCH_LIMIT):
-                                resp = _structure_fetch_objects(
-                                    coll, "query_structure.callers.hook_mixed",
-                                    filters=Filter.by_property("call_names").contains_any(
-                                        terms
-                                    ),
-                                    limit=_caller_scan_limit(
-                                        CALLERS_FETCH_LIMIT, True),
-                                    return_properties=[
-                                        "full_name", "signature", "file_path", "start_line",
-                                        "chunk_num", "project_source",
-                                    ],
-                                    return_references=_structure_reference("calls"),
-                                )
-                        group_confirmed = set()
-                        for obj in resp.objects:
-                            for ref in read_cross_reference(obj, "calls"):
-                                if str(getattr(ref, "uuid", "")) in uuids:
-                                    group_confirmed.add(
-                                        (obj.properties or {}).get("full_name") or ""
-                                    )
-                                    break
-                        ordered = _order_caller_rows(
-                            [
-                                row for row in _dedup_objects_by_full_name(
-                                    resp.objects)
-                                if _keep_caller_in_scope(row, entity_roots)
-                            ],
-                            entity_name, group_confirmed,
-                        )
-                        items = [
-                            {
-                                "full_name": (c.properties or {}).get("full_name") or "",
-                                "file": (c.properties or {}).get("file_path") or "",
-                                "line": (c.properties or {}).get("start_line"),
-                            }
-                            for c in ordered
-                        ]
-                        if exclude_file:
-                            # §2.1 Edit row: self-file callers are context the
-                            # model already has (it is editing that file).
-                            items = [
-                                c for c in items
-                                if not _same_source_file(c.get("file") or "", exclude_file)
-                            ]
-                        return items
-
-                    target_terms = _caller_match_terms(target)
-                    groups: "dict[str, list]" = {}
-                    for row in response.objects[:HOOK_FORMAT_MAX_ROWS]:
-                        fn = (row.properties or {}).get("full_name") or target
-                        groups.setdefault(fn, []).append(row)
-                    entities = []
-                    for fn, fn_rows in groups.items():
-                        terms = _caller_match_terms(fn)
-                        entity_roots = _caller_scope_roots(fn_rows)
-                        if terms == target_terms and entity_roots == target_roots:
-                            items = _hook_caller_items(
-                                terms, target_uuids, fn, entity_roots,
-                                preloaded=caller_response)
-                        else:
-                            items = _hook_caller_items(
-                                terms, {str(r.uuid) for r in fn_rows},
-                                fn, entity_roots)
-                        canonical = pick_canonical_chunk(fn_rows)
-                        p = (canonical.properties or {}) if canonical is not None else {}
-                        entities.append({
-                            "full_name": fn,
-                            "kind": "function",
-                            "language": p.get("language") or "",
-                            "file": p.get("file_path") or "",
-                            "line": p.get("start_line"),
-                            "rel": "callers",
-                            "callers": items,
-                        })
-                    entities = filter_same_language(entities, target, source_file)
-                    block = format_structure_hook_block(
-                        query_type, target, entities, revision_stamp=stamp)
-                    if block:
-                        print(block, end="")
-                    return
+                overloads = overload_rows(response.objects)
+                if len(overloads) > 1 and strip_occurrence(target) == target:
+                    print(f"\n🔗 '{target}' names {len(overloads)} functions; the code "
+                          "graph does not record which one a call picks:")
+                    for row in overloads:
+                        p = row.properties or {}
+                        print(f"   - {p.get('full_name')}  "
+                              f"({p.get('file_path')}:{p.get('start_line')})")
 
                 print(f"\n🔗 Callers of function '{target}':")
                 print(f"   Found {len(callers)} callers:\n")
@@ -2039,7 +1865,7 @@ class CodeGraphQuery:
                 # chunk (the MCP's own selection) — the methods list lives on
                 # chunk 0, and a tokenized `limit=1` could hand back a
                 # sibling class or a non-canonical chunk.
-                methods_obj = pick_canonical_chunk(_structure_identity_rows(
+                overloads = overload_rows(_structure_identity_rows(
                     coll, "full_name", target, "query_structure.methods",
                     tolerant_limit=8,
                     return_properties=[
@@ -2047,27 +1873,25 @@ class CodeGraphQuery:
                         "methods", "chunk_num",
                     ],
                 ))
-                response = SimpleNamespace(
-                    objects=[methods_obj] if methods_obj is not None else []
-                )
 
-                if not response.objects:
+                if not overloads:
                     if hook_format:
                         return
                     print(f"❌ Class '{target}' not found")
                     return
 
-                methods = response.objects[0].properties.get("methods", [])
+                classes = [(row.properties or {},
+                            (row.properties or {}).get("methods") or [])
+                           for row in overloads]
 
                 if hook_format:
-                    p = response.objects[0].properties or {}
                     entities = [{
                         "full_name": p.get("full_name") or target, "kind": "class",
                         "language": p.get("language") or "",
                         "file": p.get("file_path") or "",
                         "line": p.get("start_line"), "rel": "methods",
                         "items": [str(m) for m in methods],
-                    }]
+                    } for p, methods in classes]
                     block = format_structure_hook_block(
                         query_type, target,
                         filter_same_language(entities, target, source_file),
@@ -2076,18 +1900,20 @@ class CodeGraphQuery:
                         print(block, end="")
                     return
 
-                print(f"\n🔗 Methods in class '{target}':")
-                print(f"   {len(methods)} methods:\n")
+                for p, methods in classes:
+                    name = p.get("full_name") if len(classes) > 1 else target
+                    print(f"\n🔗 Methods in class '{name}':")
+                    print(f"   {len(methods)} methods:\n")
 
-                for method in methods:
-                    print(f"   - {method}")
+                    for method in methods:
+                        print(f"   - {method}")
 
             elif query_type == "extends":
                 # Find base classes
                 coll = self.client.collections.get(self._coll("CodeClass"))
                 # v0.2.102 L5: exact-then-tolerant identity + canonical chunk
                 # (the `extends` references live on chunk 0).
-                extends_obj = pick_canonical_chunk(_structure_identity_rows(
+                overloads = overload_rows(_structure_identity_rows(
                     coll, "full_name", target, "query_structure.extends",
                     tolerant_limit=8,
                     return_properties=[
@@ -2095,11 +1921,8 @@ class CodeGraphQuery:
                     ],
                     return_references=_structure_reference("extends"),
                 ))
-                response = SimpleNamespace(
-                    objects=[extends_obj] if extends_obj is not None else []
-                )
 
-                if not response.objects:
+                if not overloads:
                     if hook_format:
                         return
                     print(f"❌ Class '{target}' not found")
@@ -2112,22 +1935,19 @@ class CodeGraphQuery:
                 # dependencies branch above, same shared home). The dedup
                 # collapses the analyzer's duplicate beacons (live data: 506
                 # `extends` beacons for one base class).
-                extends = dedup_ref_targets(
-                    normalize_reference_targets(
-                        (response.objects[0].references or {}).get("extends")
-                    ),
+                classes = [(row.properties or {}, dedup_ref_targets(
+                    normalize_reference_targets((row.references or {}).get("extends")),
                     ("full_name", "name"),
-                )
+                )) for row in overloads]
 
                 if hook_format:
-                    p = response.objects[0].properties or {}
                     entities = [{
                         "full_name": p.get("full_name") or target, "kind": "class",
                         "language": p.get("language") or "",
                         "file": p.get("file_path") or "",
                         "line": p.get("start_line"), "rel": "extends",
                         "items": [str(b.properties.get("full_name") or "") for b in extends],
-                    }]
+                    } for p, extends in classes]
                     block = format_structure_hook_block(
                         query_type, target,
                         filter_same_language(entities, target, source_file),
@@ -2136,30 +1956,32 @@ class CodeGraphQuery:
                         print(block, end="")
                     return
 
-                print(f"\n🔗 Base classes of '{target}':")
-                print(f"   Extends {len(extends)} classes:\n")
+                for p, extends in classes:
+                    name = p.get("full_name") if len(classes) > 1 else target
+                    print(f"\n🔗 Base classes of '{name}':")
+                    print(f"   Extends {len(extends)} classes:\n")
 
-                for base in extends:
-                    print(f"   - {base.properties.get('full_name')}")
+                    for base in extends:
+                        print(f"   - {base.properties.get('full_name')}")
 
             elif query_type == "interactions":
                 # Find outbound cross-service interactions for a function or module
                 interactions_coll = self.client.collections.get(self._coll("CodeInteraction"))
                 func_coll = self.client.collections.get(self._coll("CodeFunction"))
                 # v0.2.102 L5: exact-then-tolerant identity (ONE shared home).
-                func_resp = SimpleNamespace(objects=_structure_identity_rows(
+                overloads = overload_rows(_structure_identity_rows(
                     func_coll, "full_name", target, "query_structure.interactions.function",
-                    tolerant_limit=1, return_properties=["full_name", "chunk_num"],
+                    tolerant_limit=1,
+                    return_properties=["full_name", "file_path", "chunk_num"],
                 ))
                 # v0.2.46 V46-D: emit truncation signal (Pattern B). The
                 # `limit=50` is an intentional top-N cap, but previously
                 # the user had no way to know when the cap was hit.
                 INTERACTIONS_FETCH_LIMIT = 50
-                if func_resp.objects:
-                    source_uuid = str(func_resp.objects[0].uuid)
+                if overloads:
                     ix_resp = _structure_fetch_objects(
                         interactions_coll, "query_structure.interactions.function_rows",
-                        filters=Filter.by_ref("source_function").by_id().equal(source_uuid),
+                        filters=source_ref_filter(Filter, "source_function", overloads),
                         limit=INTERACTIONS_FETCH_LIMIT,
                         return_properties=[
                             "interaction_type", "direction", "protocol", "endpoint",
@@ -2248,6 +2070,167 @@ class CodeGraphQuery:
                 # injection router never caches it as "no callers".
                 raise
 
+    def hook_callers(self, symbols: List[str], *, source_file: Optional[str] = None,
+                     exclude_file: Optional[str] = None,
+                     stamp: Optional[str] = None) -> "dict[str, str]":
+        """The ``CODE:`` block ("" = nothing to inject) of each of *symbols*,
+        from as few reads as possible (v0.2.113 A-034): one for the
+        definitions, one for the callers of all of them.
+
+        Every read is bounded by :data:`HOOK_MAX_PAGES`. A failed read raises
+        (HR-1: the router must not cache it as "no callers").
+        """
+        coll = self.client.collections.get(self._coll("CodeFunction"))
+        own_forms = own_source_forms(_calling_project_root())
+        # A name with no letter or digit (`_`) is no search term.
+        wanted = {sym: leaf for sym in symbols
+                  if _exact_match.word_tokens(leaf := _caller_match_terms(sym)[-1])}
+        targets: "dict[str, list]" = {sym: [] for sym in symbols}
+
+        def resolve(rows, complete: bool, in_file: bool) -> None:
+            for sym, leaf in wanted.items():
+                if not targets[sym]:
+                    targets[sym] = hook_target_rows(
+                        rows, sym, leaf, source_file, own_forms,
+                        only_in_file=in_file, complete=complete)
+
+        # The file the surface is about names the definition exactly, so it is
+        # asked first: a common name then costs the rows of one file, not of
+        # every file (A-035).
+        file_name = posixpath.basename(str(source_file or "").replace("\\", "/"))
+        if wanted and language_for_path(file_name):
+            resolve(*self._hook_definitions(coll, wanted.values(), file_name), in_file=True)
+        missing = [leaf for sym, leaf in wanted.items() if not targets[sym]]
+        if missing:
+            resolve(*self._hook_definitions(coll, missing), in_file=False)
+
+        # One entry per distinct function, never one caller list shared by
+        # several (v0.2.102 W6-K): chunk rows of one function collapse.
+        entities: "dict[str, dict[str, list]]" = {}
+        left_out: "dict[str, set]" = {sym: set() for sym in symbols}
+        for sym, rows in targets.items():
+            groups = entities.setdefault(sym, {})
+            rows = sorted(rows, key=lambda r: occurrence_number(
+                str((r.properties or {}).get("full_name") or "")))
+            for row in rank_target_rows_by_root(rows, own_forms):
+                # The cap counts functions: the chunk rows of one overload
+                # must not push the next one out.
+                name = (row.properties or {}).get("full_name") or sym
+                if name in groups or len(groups) < HOOK_FORMAT_MAX_ROWS:
+                    groups.setdefault(name, []).append(row)
+                else:
+                    left_out[sym].add(name)
+        functions = {fn: rows for groups in entities.values() for fn, rows in groups.items()}
+        callers = self._hook_callers_of(coll, functions) if functions else {}
+
+        blocks = {}
+        for sym, groups in entities.items():
+            found = []
+            for fn, rows in groups.items():
+                canonical = pick_canonical_chunk(rows)
+                p = (canonical.properties or {}) if canonical is not None else {}
+                found.append({
+                    "full_name": fn, "kind": "function",
+                    "language": p.get("language") or "",
+                    "file": p.get("file_path") or "", "line": p.get("start_line"),
+                    "rel": "callers",
+                    # §2.1 Edit row: self-file callers are context the model
+                    # already has (it is editing that file).
+                    "callers": [c for c in callers.get(fn, []) if not (
+                        exclude_file and _same_source_file(c["file"], exclude_file))],
+                })
+            blocks[sym] = format_structure_hook_block(
+                "callers", sym, filter_same_language(found, sym, source_file),
+                revision_stamp=stamp if found else None,
+                left_out=len(left_out[sym]))
+        return blocks
+
+    @staticmethod
+    def _hook_definitions(coll, leaves, file_name: str = "") -> "tuple[list, bool]":
+        """``(rows, complete)``: the functions NAMED one of *leaves*, in files
+        called *file_name* when given. The filter is tokenized, so the exact
+        name is confirmed here; ``complete`` is False when the page bound cut
+        the read short."""
+        leaves = sorted(set(leaves))
+        flt = Filter.by_property("name").contains_any(leaves)
+        if file_name:
+            flt = flt & Filter.by_property("file_path").equal(file_name)
+        seen = 0
+
+        def named(row) -> bool:
+            nonlocal seen
+            seen += 1
+            return _row_leaf(row) in leaves
+
+        page = _exact_match.PAGE_SIZE
+        rows = _bounded_read.rows_or_empty(
+            _exact_match.fetch_matching_rows, coll, "query_structure.hook_definitions",
+            flt, named, accept_object=True, page_size=page, max_pages=HOOK_MAX_PAGES,
+            return_properties=["full_name", "name", "file_path", "start_line",
+                               "language", "chunk_num", "project_source"],
+        )
+        return rows, seen < page * HOOK_MAX_PAGES
+
+    @staticmethod
+    def _hook_callers_of(coll, functions: "dict[str, list]") -> "dict[str, list]":
+        """``{full_name: [{full_name, file, line}, …]}`` for *functions*
+        (``{full_name: its rows}``), edge-confirmed callers first and only from
+        the function's own source root (v0.2.105 #512C)."""
+        CALLERS_LIMIT = 50
+        roots = {fn: _caller_scope_roots(rows) for fn, rows in functions.items()}
+        all_roots = set().union(*roots.values()) if all(roots.values()) else set()
+
+        def read(names: List[str]) -> "tuple[list, bool]":
+            """Callers of any of *names*. A further page is read only while a
+            full page also held rows of another root (a mirror's rows must not
+            hide the real callers)."""
+            terms = sorted({t for fn in names for t in _caller_match_terms(fn)})
+            leaves = {_caller_match_terms(fn)[-1] for fn in names}
+            limit = _caller_scan_limit(CALLERS_LIMIT, False) * min(len(leaves), 5)
+            rows: list = []
+            for page in range(HOOK_MAX_PAGES):
+                got = _structure_fetch_objects(
+                    coll, "query_structure.callers.hook",
+                    filters=Filter.by_property("call_names").contains_any(terms),
+                    limit=limit, **({"offset": page * limit} if page else {}),
+                    return_properties=["full_name", "signature", "file_path",
+                                       "start_line", "chunk_num", "project_source",
+                                       "call_names"],
+                    return_references=_structure_reference("calls"),
+                ).objects
+                rows.extend(got)
+                if not _caller_page_proves_mixed(got, all_roots, limit):
+                    return rows, len(got) < limit
+            return rows, False
+
+        def of(fn: str, rows: list) -> list:
+            leaf = _caller_match_terms(fn)[-1]
+            # An edge names one overload, whichever the name resolved to: it
+            # confirms the caller for all of them.
+            uuids = {str(r.uuid) for other, rs in functions.items() for r in rs
+                     if strip_occurrence(other) == strip_occurrence(fn)}
+            mine = [r for r in rows if any(
+                _caller_match_terms(str(n))[-1] == leaf
+                for n in (r.properties or {}).get("call_names") or ())]
+            confirmed = {
+                (r.properties or {}).get("full_name") or "" for r in mine
+                if any(str(getattr(ref, "uuid", "")) in uuids
+                       for ref in read_cross_reference(r, "calls"))}
+            ordered = _order_caller_rows(
+                [r for r in _dedup_objects_by_full_name(mine)
+                 if _keep_caller_in_scope(r, roots[fn])], fn, confirmed)
+            return [{"full_name": (r.properties or {}).get("full_name") or "",
+                     "file": (r.properties or {}).get("file_path") or "",
+                     "line": (r.properties or {}).get("start_line")} for r in ordered]
+
+        rows, complete = read(list(functions))
+        out = {fn: of(fn, rows) for fn in functions}
+        if not complete and len(functions) > 1:
+            # A much-called name filled the shared read: a function left with
+            # no caller is asked about alone before "none" is claimed.
+            out.update({fn: of(fn, read([fn])[0]) for fn, got in out.items() if not got})
+        return out
+
     def close(self):
         """Close Weaviate connection."""
         if self.client:
@@ -2265,6 +2248,10 @@ class CodeGraphQuery:
 #: formatter caps are the last line of defence, not the only one.
 HOOK_FORMAT_MAX_ROWS = 5
 HOOK_FORMAT_MAX_ITEMS = 5
+#: Pages one injection read may take (v0.2.113 A-034). A tokenized filter on a
+#: common name matches a large part of a big graph; a hook reads 3 pages and
+#: injects nothing it could not settle.
+HOOK_MAX_PAGES = 3
 
 #: v0.2.110 INJECT 1b — the sort rank of a matched entity row that comes
 #: from an EXTRA CODE FOLDER (its ``project_source`` shares no form with the
@@ -2316,18 +2303,44 @@ def rank_target_rows_by_root(rows: List, own_forms: Optional[frozenset]) -> List
     )
 
 
+def hook_target_rows(rows: List, symbol: str, leaf: str,
+                     source_file: Optional[str], own_forms: Optional[frozenset],
+                     *, only_in_file: bool, complete: bool) -> List:
+    """The rows that ARE the function *symbol* names on an injection surface
+    (v0.2.113 A-035), or ``[]``.
+
+    A qualified symbol is itself, in either separator spelling
+    (:func:`strict_identity_rows`), or the one function whose qualified name
+    ends with it (``Client.send``). A bare one must be specific
+    (:func:`strict_bare_name_rows`): in the file the surface is about, or the
+    only function of that name in the project's own repo. ``only_in_file``
+    asks just the first; ``complete=False`` (the read was cut short) means
+    "the only one" cannot be known.
+    """
+    exact = strict_identity_rows(rows, symbol)
+    if exact and not only_in_file:
+        return exact
+    key = _full_name_key(symbol)
+    if "." in key:
+        rows = [r for r in rows if any(
+            ("." + name).endswith("." + key) for name in _row_name_keys(r))]
+    if only_in_file:
+        rows = [r for r in rows if _same_named_source_file(r, source_file or "")]
+    elif not complete:
+        return []
+    return strict_bare_name_rows(rows, source_file, own_forms, leaf=leaf)
+
+
 def strict_bare_name_rows(rows: List, source_file: Optional[str],
                           own_forms: Optional[frozenset],
                           leaf: str = "") -> List:
-    """The rows a BARE leaf-name match may emit on the pre-Bash surface
-    (``--strict-bare-name``, v0.2.110 INJECT 2).
+    """The rows a BARE leaf-name match may emit on an injection surface
+    (v0.2.110 INJECT 2 on pre-Bash, every surface since v0.2.113).
 
-    The hook-format callers branch retries on the bare ``name`` when the
-    exact ``full_name`` misses. Injection surfaces extract bare leaf names,
-    so that retry is what makes a Read of ``foo.py`` resolve its own
-    ``bar``; but a leaf taken from a COMMAND word or from a file's first
-    public symbol is often generic (``run``, ``say``, ``fin``), and the
-    retry resolved it to a crowd of same-named functions from every root.
+    Injection surfaces extract bare leaf names, from a command word or from a
+    file's own definitions, and a leaf is often generic (``run``, ``say``,
+    ``fin``): matched by name alone it is a crowd of same-named functions from
+    every root.
     A bare match must therefore be SPECIFIC:
 
     * a row in the ``--source-file`` the surface named — the file the model
@@ -2344,11 +2357,11 @@ def strict_bare_name_rows(rows: List, source_file: Optional[str],
     qualified match. With no own root known, the entity count falls back to
     every row (stamped or not).
 
-    ``leaf`` (fix round 1): the bare ``name`` this retry asked for. The
-    ``name`` read is the SAME tokenized Weaviate read as ``full_name``, so
-    its rows can carry a longer leaf (``run`` answered by ``run_all``); a
-    row whose own ``name`` is not ``leaf`` is not the named entity and is
-    dropped first. Empty keeps every row (direct callers)."""
+    ``leaf`` (fix round 1): the bare ``name`` asked for. The ``name`` read is
+    a tokenized Weaviate read, so its rows can carry a longer leaf (``run``
+    answered by ``run_all``); a row whose own ``name`` is not ``leaf`` is not
+    the named entity and is dropped first. Empty keeps every row (direct
+    callers)."""
     if not rows:
         return []
     if leaf:
@@ -2367,8 +2380,10 @@ def strict_bare_name_rows(rows: List, source_file: Optional[str],
                     return own_in_file
             return in_file
     pool = rows if own_forms is None else [r for r in rows if _row_is_own_repo(r, own_forms)]
+    # Overloads (`x`, `x#2`) are one name to the reader, not a crowd.
     distinct = {
-        str((row.properties or {}).get("full_name") or "") for row in pool
+        strip_occurrence(str((row.properties or {}).get("full_name") or ""))
+        for row in pool
     }
     return list(pool) if len(distinct) == 1 else []
 
@@ -2388,24 +2403,26 @@ def _full_name_key(full_name: str) -> str:
     return str(full_name or "").replace("::", ".")
 
 
-def strict_identity_rows(rows: List, target: str) -> List:
-    """Of the rows a ``full_name`` read returned, those that ARE ``target``
-    (``--strict-bare-name``, fix round 1, review finding 2).
+def _row_name_keys(row) -> "tuple[str, str]":
+    """The names a row answers to: its own, and without the overload number."""
+    key = _full_name_key((row.properties or {}).get("full_name"))
+    return key, strip_occurrence(key)
 
-    The read is exact-then-tolerant: when no row's ``full_name`` equals the
-    target, Weaviate's word tokenization still answers with every row whose
+
+def strict_identity_rows(rows: List, target: str) -> List:
+    """Of the rows a tokenized read returned, those that ARE ``target``
+    (v0.2.110 INJECT 2, fix round 1, review finding 2).
+
+    Weaviate's word tokenization answers with every row whose
     tokens are a SUPERSET of the target's — ``run`` gets ``mod.run_all``,
     ``mod.run`` gets ``a.mod.run``. Those are other entities. A strict
     caller keeps a row only when its ``full_name`` is the target itself, in
-    either qualifier spelling. Order is preserved; the input is not
-    touched."""
+    either qualifier spelling, or a same-named twin of it (`mod.run#2`).
+    Order is preserved; the input is not touched."""
     wanted = _full_name_key(target)
     if not wanted:
         return []
-    return [
-        row for row in rows
-        if _full_name_key((row.properties or {}).get("full_name")) == wanted
-    ]
+    return [row for row in rows if wanted in _row_name_keys(row)]
 
 
 def _row_leaf(row) -> str:
@@ -2476,6 +2493,7 @@ def format_structure_hook_block(
     revision_stamp: Optional[str] = None,
     max_rows: int = HOOK_FORMAT_MAX_ROWS,
     max_items: int = HOOK_FORMAT_MAX_ITEMS,
+    left_out: int = 0,
 ) -> str:
     """Render the ``--hook-format`` structure block.
 
@@ -2486,14 +2504,17 @@ def format_structure_hook_block(
     ``def`` is emitted only when file AND line are known; ``items`` are
     ``<full_name>@<file>:<line>`` for dict entries (callers) or bare strings
     (imports/methods/extends). Truncation is HONEST: a capped list carries a
-    ``(+N)`` marker (Pattern B). An optional first line ``CODE-REV: <stamp>``
+    ``(+N)`` marker (Pattern B), and the last row says how many same-named
+    entities the row cap dropped (``left_out``: those the caller already cut). An optional first line ``CODE-REV: <stamp>``
     carries the indexed-revision stamp — the router compares it to the ref
     being read (``git show <rev>``) and stays SILENT on mismatch.
     """
     lines: List[str] = []
     if revision_stamp:
         lines.append(f"CODE-REV: {revision_stamp}")
-    for ent in entities[:max_rows]:
+    shown = entities[:max_rows]
+    left_out += len(entities) - len(shown)
+    for ent in shown:
         full_name = ent.get("full_name") or target
         kind = ent.get("kind") or "entity"
         parts = [f"CODE: {full_name}", kind]
@@ -2516,6 +2537,8 @@ def format_structure_hook_block(
         if more > 0:
             items_str += f" (+{more})"
         parts.append(f"{rel}: {items_str}")
+        if left_out and ent is shown[-1]:
+            parts.append(f"+{left_out} more of this name")
         if file_:
             parts.append(f"src={file_}")
         lines.append(" | ".join(parts))
@@ -2548,15 +2571,14 @@ def filter_same_language(
     disables the filter — a bare CLI run keeps today's behaviour."""
     if not source_file:
         return list(entities)
-    from vco_lib.inject_intent import language_for_path
-
     want = language_for_path(source_file)
     if not want:
         return list(entities)
     out: List[dict] = []
     for ent in entities:
         lang = str(ent.get("language") or "").strip().lower()
-        if lang == want or ent.get("full_name") == target:
+        name = str(ent.get("full_name") or "")
+        if lang == want or target in (name, strip_occurrence(name)):
             out.append(ent)
     return out
 
@@ -2590,7 +2612,7 @@ def compute_indexed_revision(project_root: str) -> str:
         # ruling on shipped timeouts.
         r = subprocess.run(
             ["git", "-C", project_root, "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
@@ -2629,6 +2651,58 @@ def _calling_project_root():
     return _Path.cwd()
 
 
+def _readable_scope(requested: Optional[str], command: str = "search") -> "tuple[str, List[str]]":
+    """``(project, peers)`` this run may read for its ``--project`` argument.
+
+    Without one: the calling project plus the peers that granted it access
+    (used by ``search``). With one: that project alone, if it is the calling
+    project or such a peer; else ``CodeGraphNotGranted``. The rule is shared
+    with the MCP (``vco_lib.codegraph_access``).
+
+    The calling project comes from vct-hub (v0.2.21 Step 18), then the
+    projected env, then what the project's own settings / binding say (a plain
+    terminal has no projected env, and the hub may be down).
+    """
+    root = Path(_calling_project_root())
+    config = None
+    own = ""
+    try:
+        from vco_lib.project_config import resolve as _vco_resolve  # type: ignore[import-not-found]
+
+        config = _vco_resolve(root)
+        # v0.2.70 Bug C1a: use the canonical binding-row prefix
+        # (code_graph_collection_prefix), NOT the slug alias
+        # code_graph_project. The slug sanitises to a nonexistent
+        # `<Slug>_CodeFunction` (e.g. Orchestrator_root_CodeFunction) so the
+        # CLI returned no-results / crashed `structure` since v0.2.21.
+        # Mirrors server.py:2293-2294 (W3) and post-file-edit.sh:445; keep
+        # code_graph_project as a secondary fallback for legacy resolver
+        # shapes that populate only the slug. MUST MATCH those siblings.
+        own = config.code_graph_collection_prefix or config.code_graph_project or ""
+    except Exception:  # noqa: BLE001 — hub down / unregistered folder
+        config = None
+    if not own:
+        own = os.getenv("CODE_GRAPH_PROJECT") or os.getenv("PROJECT_NAME") or ""
+    if not own:
+        from vco_lib.codegraph_project_prefix import resolve_codegraph_prefix
+
+        own = resolve_codegraph_prefix(root)
+    readable = _codegraph_access.readable_projects(
+        own, _codegraph_access.granted_peer_names(config, settings_folder=root),
+        _code_sanitize_collection_prefix,
+    )
+    chosen = _codegraph_access.select_projects(
+        requested, readable, _code_sanitize_collection_prefix)
+    if len(chosen) == 1 and chosen[0].is_self:
+        chosen = readable
+    own_missing = _codegraph_access.own_project_missing(
+        requested, chosen,
+        first_only="" if command == "search" else "This command reads")
+    if own_missing:
+        print(f"⚠️  {own_missing}", file=sys.stderr)
+    return chosen[0].name, [p.name for p in chosen[1:]]
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The CLI parser (extracted from main() in v0.2.101 so the argv
     contract is testable without a Weaviate connection; main() below is its
@@ -2651,7 +2725,8 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument('--limit', '-l', type=int, default=5,
                               help='Maximum results (default: 5)')
     search_parser.add_argument('--project', '-p', type=str,
-                              help='Filter by project name')
+                              help='Code graph to read: this project (default) or one '
+                                    'that granted it access')
     search_parser.add_argument('--detail', type=str, default='auto',
                               choices=['auto', 'titles', 'full'],
                               help=("Verbosity per result. 'auto' (default) = score-tiered "
@@ -2688,7 +2763,8 @@ def build_parser() -> argparse.ArgumentParser:
     similar_parser.add_argument('--limit', '-l', type=int, default=5,
                                help='Maximum results (default: 5)')
     similar_parser.add_argument('--project', '-p', type=str,
-                               help='Filter by project name')
+                               help='Code graph to read: this project (default) or one '
+                                    'that granted it access')
 
     # Structural queries
     structure_parser = subparsers.add_parser('structure', help='Structural queries')
@@ -2698,7 +2774,8 @@ def build_parser() -> argparse.ArgumentParser:
                                  help='Query type')
     structure_parser.add_argument('target', type=str, help='Target entity')
     structure_parser.add_argument('--project', '-p', type=str,
-                                 help='Filter by project name')
+                                 help='Code graph to read: this project (default) or one '
+                                    'that granted it access')
     # v0.2.101 WP-B2 — the injection surface's exact-symbol lookup:
     structure_parser.add_argument('--hook-format', action='store_true',
                                  help=("Emit the compact CODE:-row block for injection "
@@ -2720,19 +2797,34 @@ def build_parser() -> argparse.ArgumentParser:
                                        "file is this path — the Edit surface passes the "
                                        "edited file so self-file callers are not "
                                        "re-injected (§2.1 'self-file excluded')."))
-    # v0.2.110 INJECT 2 — the pre-Bash surface passes this: a bare leaf-name
-    # match must be specific (in --source-file, or the only entity of that
-    # name in the project's own repo) instead of a crowd of same-named
-    # functions from every root.
-    structure_parser.add_argument('--strict-bare-name', action='store_true',
-                                 help=("(--hook-format, callers) emit a bare leaf-name "
-                                       "match only when it is specific: a row in "
-                                       "--source-file (that exact file), or the single "
-                                       "entity of that name in the project's own repo. "
-                                       "An exact full_name hit is unaffected; a "
-                                       "longer name the tokenized read returned in its "
-                                       "place is not a hit."))
+    # v0.2.113 (A-034): the router looks up each symbol of one hook call in its
+    # own leg; the first leg reads for all of them.
+    structure_parser.add_argument('--with-symbols', type=str, default='',
+                                 help=("(--hook-format, callers) comma-separated symbols "
+                                       "of the same hook call, target included: one read "
+                                       "answers all, later runs in this process reuse it."))
     return parser
+
+
+#: ``{(symbols, source_file, exclude_file, stamped): blocks}`` of the hook
+#: batches this process has read; ``None`` when that read failed.
+_HOOK_BATCHES: "dict[tuple, Optional[dict]]" = {}
+
+
+def _hook_batch_of(args) -> tuple:
+    symbols = [s for s in args.with_symbols.split(",") if s]
+    if args.target not in symbols:
+        symbols = [args.target]
+    return (tuple(dict.fromkeys(symbols)), args.source_file, args.exclude_file,
+            args.indexed_revision)
+
+
+def _print_hook_block(batch: tuple, target: str) -> int:
+    blocks = _HOOK_BATCHES[batch]
+    if blocks is None:
+        return 1  # HR-1: never "no callers" for a read that failed
+    print(blocks.get(target, ""), end="")
+    return 0
 
 
 def main(argv=None):
@@ -2744,36 +2836,17 @@ def main(argv=None):
         parser.print_help()
         return 1
 
-    # Resolve project: explicit --project wins; otherwise route through
-    # the launcher's vct-hub for the canonical per-project value, falling
-    # back to CODE_GRAPH_PROJECT / PROJECT_NAME env vars when the hub is
-    # unreachable (v0.2.21 Step 18 caller migration). Without this, the
-    # CLI always queries unprefixed `CodeFunction` etc., which never
-    # exist in multi-project Weaviate setups — every project ships its
-    # own `<Project>_CodeFunction` collection. Pre-2026-05-08 the CLI
-    # was effectively dead unless the user remembered to pass --project.
-    effective_project = getattr(args, 'project', None)
-    if not effective_project:
-        try:
-            from vco_lib.project_config import resolve as _vco_resolve  # type: ignore[import-not-found]
-            _cfg = _vco_resolve(_calling_project_root())
-            # v0.2.70 Bug C1a: use the canonical binding-row prefix
-            # (code_graph_collection_prefix), NOT the slug alias
-            # code_graph_project. The slug sanitises to a nonexistent
-            # `<Slug>_CodeFunction` (e.g. Orchestrator_root_CodeFunction) so the
-            # CLI returned no-results / crashed `structure` since v0.2.21.
-            # Mirrors server.py:2293-2294 (W3) and post-file-edit.sh:445; keep
-            # code_graph_project as a secondary fallback for legacy resolver
-            # shapes that populate only the slug. MUST MATCH those siblings.
-            effective_project = (
-                _cfg.code_graph_collection_prefix
-                or _cfg.code_graph_project
-                or None
-            )
-        except Exception:
-            effective_project = None
-    if not effective_project:
-        effective_project = os.getenv("CODE_GRAPH_PROJECT") or os.getenv("PROJECT_NAME") or None
+    batch = (_hook_batch_of(args) if args.command == 'structure' and args.hook_format
+             and args.query_type == 'callers' else None)
+    if batch in _HOOK_BATCHES:
+        return _print_hook_block(batch, args.target)
+
+    try:
+        effective_project, peers = _readable_scope(
+            getattr(args, 'project', None), args.command)
+    except _codegraph_access.CodeGraphNotGranted as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
 
     # The query embedding must be in the space THIS graph is indexed in.
     global _embedding_codegraph_prefix, _cached_embedding_service
@@ -2783,13 +2856,23 @@ def main(argv=None):
         _embedding_codegraph_prefix, _cached_embedding_service = effective_project, None
 
     # Create query interface
-    querier = CodeGraphQuery(project=effective_project)
+    querier = CodeGraphQuery(project=effective_project, peers=peers)
 
     # Connect to Weaviate
     if not querier.connect():
+        if batch is not None:
+            _HOOK_BATCHES[batch] = None
         return 1
 
     try:
+        if batch is not None:
+            _HOOK_BATCHES[batch] = None  # a failure answers the whole batch
+            symbols, source_file, exclude_file, stamped = batch
+            _HOOK_BATCHES[batch] = querier.hook_callers(
+                list(symbols), source_file=source_file, exclude_file=exclude_file,
+                stamp=compute_indexed_revision(str(_calling_project_root())) if stamped else None)
+            return _print_hook_block(batch, args.target)
+
         # Execute command
         if args.command == 'search':
             querier.search_by_concept(args.query, args.collection, args.limit, args.detail,
@@ -2805,8 +2888,6 @@ def main(argv=None):
                 hook_format=getattr(args, 'hook_format', False),
                 indexed_revision=getattr(args, 'indexed_revision', False),
                 source_file=getattr(args, 'source_file', None),
-                exclude_file=getattr(args, 'exclude_file', None),
-                strict_bare_name=getattr(args, 'strict_bare_name', False),
             )
 
         return 0

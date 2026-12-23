@@ -49,7 +49,7 @@ export VCT_SECRETS_DIR="$TMP/store"
 # miss-path probe soft-fails identically on every machine.
 export VCT_STATE_DIR="$TMP/empty-state"
 mkdir -p "$VCT_STATE_DIR"
-unset VCT_HUB_TOKEN VCT_HUB_PORT VCT_HUB_TOKEN_STRICT 2>/dev/null || true
+unset VCT_HUB_TOKEN VCT_HUB_PORT VCT_HUB_TOKEN_STRICT CLAUDECODE 2>/dev/null || true
 
 PASS=0
 FAIL=0
@@ -136,6 +136,13 @@ assert_not_echoed() {
 }
 
 # ---------- GAP 1: credential-shaped NAME is refused ----------
+
+# The mode a file shows after `chmod`. Git Bash on Windows shows 644 whatever
+# was set: there the check has nothing to read, and answers "as asked".
+mode_is() {
+    case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+    [ "$(stat -c '%a' "$2")" = "$1" ]
+}
 
 # Every known shape is refused at `set`, nothing lands, nothing is logged, and
 # the message never quotes the input.
@@ -313,7 +320,7 @@ t_set_shared_lands_in_shared_namespace() {
         || { printf '    --shared did not write shared/\n' >&2; return 1; }
     [ -e "$VCT_SECRETS_DIR/projects/shared/SHARED_KEY" ] \
         && { printf '    --shared wrote projects/shared/ too\n' >&2; return 1; }
-    [ "$(stat -c '%a' "$VCT_SECRETS_DIR/shared/SHARED_KEY")" = "600" ] || return 1
+    mode_is 600 "$VCT_SECRETS_DIR/shared/SHARED_KEY" || return 1
     # The success message names the real path (the old one said "shared/K" for
     # a write that had landed elsewhere).
     grep -qF -- "$VCT_SECRETS_DIR/shared/SHARED_KEY" "$TMP/e" \
@@ -439,7 +446,7 @@ t_doctor_fix_shared_scope_moves_atomically() {
     [ -f "$root/shared/ORPHAN" ] || { printf '    not moved\n' >&2; return 1; }
     [ "$(cat "$root/shared/ORPHAN")" = "orphan-value" ] || { printf '    value changed\n' >&2; return 1; }
     [ -e "$root/projects/shared/ORPHAN" ] && { printf '    left a second copy behind\n' >&2; return 1; }
-    [ "$(stat -c '%a' "$root/shared/ORPHAN")" = "600" ] || return 1
+    mode_is 600 "$root/shared/ORPHAN" || return 1
     grep -q '"op":"promote-shared"' "$root/audit.log" || { printf '    move not audited\n' >&2; return 1; }
     if grep -q "orphan-value" "$TMP/mf2.err" "$root/audit.log"; then
         printf '    value leaked\n' >&2; return 1
@@ -499,6 +506,8 @@ t_doctor_detects_credential_shaped_filenames() {
 t_runs_through_a_symlink() {
     local bin="$TMP/symbin"; rm -rf "$bin"; mkdir -p "$bin"
     ln -s "$(cd "$(dirname "$VCT")" && pwd)/$(basename "$VCT")" "$bin/vct"
+    # Git Bash without the right to create links makes a copy instead.
+    [ -L "$bin/vct" ] || { printf '    no symbolic links here; not checked\n'; return 0; }
     local root="$TMP/symstore"; rm -rf "$root"
     VCT_SECRETS_DIR="$root" "$bin/vct" version >"$TMP/sv.out" 2>"$TMP/sv.err" \
         || { printf '    symlinked invocation failed: %s\n' "$(cat "$TMP/sv.err")" >&2; return 1; }

@@ -364,7 +364,7 @@ class DeliveryTests(_Bundle):
         parked = self.parked() / "kimi-reviewer.md"
         self.assertTrue(parked.is_file(), "the copy must be parked, not deleted")
         self.assertEqual(parked.read_bytes(), original)
-        self.assertIn(str(Path(".claude") / "agents" / "kimi-reviewer.md"),
+        self.assertIn((Path(".claude") / "agents" / "kimi-reviewer.md").as_posix(),
                       result.get("provider_agents_parked", []))
         manifest = self.manifest()
         self.assertEqual(
@@ -373,7 +373,7 @@ class DeliveryTests(_Bundle):
              ".claude/agents/kimi-reviewer.md": "kimi"})
         # The parked definition is no longer a manifest FILE entry (it is not
         # at the enabled path) but it is still recorded as this switch's.
-        self.assertNotIn(str(Path(".claude") / "agents" / "kimi-reviewer.md"),
+        self.assertNotIn((Path(".claude") / "agents" / "kimi-reviewer.md").as_posix(),
                          manifest["files"])
 
     def test_a_modified_copy_is_left_in_place_and_reported(self) -> None:
@@ -396,7 +396,7 @@ class DeliveryTests(_Bundle):
         self.assertEqual(edited.read_text(encoding="utf-8"), "my own reviewer\n")
         self.assertFalse((self.parked() / "kimi-reviewer.md").exists())
         # Still recognised (a re-enable adopts it through the ordinary path).
-        self.assertIn(str(Path(".claude") / "agents" / "kimi-reviewer.md"),
+        self.assertIn((Path(".claude") / "agents" / "kimi-reviewer.md").as_posix(),
                       self.manifest()["files"])
         # The UNMODIFIED sibling is still parked, and the warning names the
         # edited file.
@@ -419,7 +419,7 @@ class DeliveryTests(_Bundle):
         self.assertEqual((self.agents() / "kimi-reviewer.md").read_bytes(),
                          original)
         self.assertFalse((self.parked() / "kimi-reviewer.md").exists())
-        self.assertIn(str(Path(".claude") / "agents" / "kimi-reviewer.md"),
+        self.assertIn((Path(".claude") / "agents" / "kimi-reviewer.md").as_posix(),
                       result.get("provider_agents_restored", []))
         self.assertNotIn("provider_parked_agents", self.manifest())
 

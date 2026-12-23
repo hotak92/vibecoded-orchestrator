@@ -340,77 +340,37 @@ def kg_collections_to_search(
 def code_graph_collections_to_query(
     self_project: str,
     bases: Optional[Iterable[str]] = None,
-    env_var: str = "VCT_CODE_GRAPH_ACCESS_LIST",
+    peers: Optional[Iterable[str]] = None,
 ) -> list[tuple[str, str]]:
-    """Return the list of (collection_name, project_filter_value) pairs
-    for a code-graph fan-out across self + every peer in
-    ``VCT_CODE_GRAPH_ACCESS_LIST``.
+    """The ``(collection_name, project_filter_value)`` pairs of a code-graph
+    fan-out across self + every granted peer.
 
-    The second tuple element is the value to pass to a
-    ``Filter.by_property("project").equal(...)`` clause when querying the
-    collection — Weaviate stores the un-sanitized project name in the
-    ``project`` property, while the collection NAME uses the sanitized
-    prefix. The MCP server's ``search_code_graph`` builds the same shape
-    (``coll_meta``) — this helper centralises the construction.
+    The second element is the value for a
+    ``Filter.by_property("project").equal(...)`` clause: Weaviate stores the
+    un-sanitized project name in the ``project`` property, while the collection
+    NAME uses the sanitized prefix. Which projects are readable is decided in
+    :mod:`vco_lib.codegraph_access`, shared with the MCP server.
 
     Parameters
     ----------
     self_project
-        The current project name. When empty / falsy, returns
-        ``[("", "")]`` — i.e. the bare-collections, no-filter,
-        cross-tenant fallback path used by the MCP when the caller
-        explicitly asks for "search all projects".
+        The project to read. Empty: only the granted peers. Never the
+        unprefixed ``Code*`` classes (v0.2.113).
     bases
-        Iterable of code-graph base names (``CodeFunction``,
-        ``CodeClass``, …). When ``None``, defaults to
-        ``CODE_GRAPH_BASES`` (all 5 collections).
-    env_var
-        Name of the access-list env var. Defaults to
-        ``VCT_CODE_GRAPH_ACCESS_LIST``; overridable for tests.
-
-    Returns
-    -------
-    list[tuple[str, str]]
-        Each pair is ``(collection_name, project_filter_value)``.
-        ``collection_name`` is what to pass to
-        ``client.collections.get(...)``.
-        ``project_filter_value`` is empty ``""`` to skip the filter
-        (cross-tenant search) or the un-sanitized project name to apply
-        the per-project filter.
-
-    Notes
-    -----
-    Mirrors the prefix-list construction in
-    ``weaviate_mcp.server.search_code_graph`` (lines 2917-2950 as of
-    e1ba0fb). Tested side-by-side against ``test_kg_access_list.py``
-    semantics for KG and against the new
-    ``test_code_graph_access_list.py`` for code graph.
+        Iterable of code-graph base names (``CodeFunction``, ``CodeClass``, …).
+        ``None``: ``CODE_GRAPH_BASES`` (all 5 collections).
+    peers
+        The granted projects, by name. ``None``: ``VCT_CODE_GRAPH_ACCESS_LIST``.
     """
+    from vco_lib.codegraph_access import granted_peer_names, readable_projects
+
     bases_t = tuple(bases) if bases is not None else CODE_GRAPH_BASES
-
-    if not self_project:
-        # Cross-tenant fallback: bare collection names, no filter.
-        return [(base, "") for base in bases_t]
-
-    # v0.2.74 BLOCKER-1 / v0.2.77 7a-bis: code-graph fan-out uses the
-    # underscore-PRESERVING sanitizer (matches the analyzer's write class),
-    # NOT the diagrams/KG dropping rule. Mirror of the `_code_sanitize_*`
-    # loop in `server.search_code_graph`.
-    self_prefix = code_sanitize_collection_prefix(self_project)
-    seen_prefixes: set[str] = {self_prefix}
-    prefixes: list[tuple[str, str]] = [(self_prefix, self_project)]
-    for peer in parse_csv_env(env_var):
-        peer_prefix = code_sanitize_collection_prefix(peer)
-        if not peer_prefix or peer_prefix in seen_prefixes:
-            continue
-        seen_prefixes.add(peer_prefix)
-        prefixes.append((peer_prefix, peer))
-
-    out: list[tuple[str, str]] = []
-    for prefix, project_filter in prefixes:
-        for base in bases_t:
-            out.append((f"{prefix}_{base}", project_filter))
-    return out
+    names = granted_peer_names(None) if peers is None else peers
+    return [
+        (f"{p.prefix}_{base}", p.name)
+        for p in readable_projects(self_project, names, code_sanitize_collection_prefix)
+        for base in bases_t
+    ]
 
 
 # Public API — what callers import. Kept short on purpose; the

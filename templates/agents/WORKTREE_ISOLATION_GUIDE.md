@@ -73,7 +73,7 @@ replaces Claude Code's built-in git logic for every isolated launch, so it handl
 | Project folder | What the agent gets | Isolation |
 |---|---|---|
 | Git repository with at least one commit | a detached worktree of `HEAD` under `.claude/worktrees/` | on |
-| Git repository with **no commits yet** (just `git init`-ed) | a detached worktree of a **snapshot commit** of the current working tree (built through a throwaway index; your index, refs and HEAD are not touched, `.gitignore` is honoured, the commit is on no branch) | on |
+| Git repository with **no commits yet** (just `git init`-ed), or whose HEAD holds only `knowledge/` and `.gitignore` (VCO's first commit in a repository it created) while the folder has other files | a detached worktree of a **snapshot commit** of the current working tree (built through a throwaway index; your index, refs and HEAD are not touched, `.gitignore` is honoured, the commit is on no branch) | on |
 | Folder that is **not a git repository** | the folder itself; the agent edits your files directly | **off** |
 
 In the last two cases the agent receives a notice when it starts (through the `SubagentStart` hook
@@ -84,6 +84,23 @@ the main checkout:
 ```bash
 git -C <worktree> add -A && git -C <worktree> diff --binary --cached <snapshot-sha> | git -C <project> apply
 ```
+
+### Projects whose code lives in repositories inside the folder
+
+A worktree carries one repository. When the project folder holds other git repositories (`code/api/.git`), an
+isolated agent's worktree of the project does not contain their code. Reserve a worktree in the inner repository
+instead, then launch one isolated agent with the printed id in its brief:
+
+```bash
+python -m vco_lib.lane_reservation reserve --project <project> --repo <project>/code/api --base HEAD --branch <new-branch>
+```
+
+The worktree is made outside the project (`<project>.vco-lanes/code__api/<branch>-<id>`) and cleaned up like any other.
+If the agent is launched without a reservation, `worktree-guard` tells it and the coordinator which repositories are
+missing and prints this command filled in. So no agent needs a variant that works in place: every
+`isolation: worktree` agent, the gateway ones included, can work on an inner repository. A **submodule** is
+refused, as are a linked worktree and a repository with its git data elsewhere: for a submodule, launch an ordinary
+isolated agent and have it run `git submodule update --init <path>` in its worktree of the project.
 
 ### Cleanup when the agent finishes
 
@@ -103,7 +120,7 @@ names the worktree it worked in. Remove a kept worktree yourself after merging o
 `git worktree remove <path>`.
 
 - The worktrees are created detached, so there is no branch to delete.
-- A **snapshot** worktree (repository with no commits yet) is removed the same way. Its snapshot commit is
+- A **snapshot** worktree (repository with no commits yet, or only VCO's notes commit) is removed the same way. Its snapshot commit is
   on no branch or tag once the worktree is gone, and git's normal garbage collection deletes it later.
 - An agent that ran **in place** (folder not a git repository) is never touched: there is no worktree,
   only your folder.

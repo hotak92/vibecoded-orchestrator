@@ -146,7 +146,8 @@ if [ -n "$VENV" ] && [ -f "$VENV" ]; then
     # v0.2.102 W6-PCHK: the fields travel as key=value argv items, never
     # interpolated into the Python source (a quote in a file path used to
     # break the snippet). The row itself, the poller and the sweep live in
-    # vco_lib/edit_post_check.py (MUST MATCH the .ps1 sibling's call).
+    # vco_lib/edit_post_check.py (MUST MATCH the .ps1 sibling's call, which
+    # runs the program from a temporary file: no `python -`).
     "$VENV" -c "
 import os, sys
 # v0.2.94: pin the project root the hook already resolved for THIS child.

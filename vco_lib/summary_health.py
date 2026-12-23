@@ -55,6 +55,9 @@ Sidecar shapes (read-only here; the generators own the writes):
   code ``<root>/.claude/.code_formats.json`` — keyed
        ``file_path::full_name``, entry carries ``backend`` +
        ``content_hash`` taken from the Weaviate row.
+  An entry whose text is deliberately absent (source too short, or no shorter
+  answer) says so in ``omitted`` and is never pending
+  (``vco_lib.summary_length``).
   Both also carry ``model`` since v0.2.112 (additive: older entries lack
   it and stay current — the pending scan reads backend and hash only).
 """
@@ -79,6 +82,7 @@ if __package__ in (None, ""):  # direct-script execution fallback
 from vco_lib import deferral_emit, python_exe
 from vco_lib.deferral_report import DeferralEntry
 from vco_lib.node_formats_keys import canonicalize_keys, sidecar_key
+from vco_lib.summary_length import MIN_NOTE_CHARS, shows_own_text
 
 #: The ONE condition id this module emits / resolves. Declared in
 #: ``vco_lib/deferral_conditions.toml`` (class action_required,
@@ -93,6 +97,7 @@ PREFERRED_TIER = "cli"
 #: own spelling (``DeepSeek``, not ``Deepseek``). Presentation only.
 _FAMILY_LABELS = {
     "claude": "Claude", "deepseek": "DeepSeek", "glm": "GLM", "qwen": "Qwen",
+    "k3.1": "Kimi K3.1",
 }
 
 #: Prefix of the ONE summary line ``summary-recheck`` prints. MUST MATCH
@@ -146,7 +151,8 @@ class PendingSet:
     #: KG nodes whose sidecar names a non-preferred backend AND whose
     #: content hash is CURRENT — the frozen rows ordinary runs skip.
     kg_stale: list = field(default_factory=list)
-    #: KG nodes with no usable summary entry at all.
+    #: KG nodes with no usable summary entry at all (archived, empty and very
+    #: short ones have none by design and are not listed).
     kg_missing: list = field(default_factory=list)
     #: Code sidecar entry keys naming a non-preferred backend.
     code_stale: list = field(default_factory=list)
@@ -162,6 +168,21 @@ def _load_json(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _is_summarized(node_path: Path) -> bool:
+    """Does the generator write a summary for this node at all? Not for an
+    archived one, nor for a file whose text below its frontmatter is too short
+    to summarize (or absent)."""
+    from vco_lib.kg_node_status import (  # noqa: PLC0415
+        is_archived_content, split_frontmatter)
+
+    try:
+        text = node_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True  # the ordinary run will surface it
+    body = split_frontmatter(text)[1]
+    return len(body.strip()) >= MIN_NOTE_CHARS and not is_archived_content(node_path, text)[0]
 
 
 def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> PendingSet:
@@ -187,7 +208,8 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
             if not isinstance(entry, dict) or not (
                 entry.get("summary") or entry.get("description")
             ):
-                pending.kg_missing.append(rel)
+                if not shows_own_text(entry) and _is_summarized(node_path):
+                    pending.kg_missing.append(rel)
                 continue
             if entry.get("backend") == preferred:
                 continue
@@ -200,7 +222,8 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
                 pending.kg_stale.append(rel)
     code_formats = _load_json(project_root / CODE_SIDECAR_RELPATH)
     for key, entry in code_formats.items():
-        if isinstance(entry, dict) and entry.get("backend") != preferred:
+        if (isinstance(entry, dict) and entry.get("backend") != preferred
+                and not shows_own_text(entry, ("one_liner",))):
             pending.code_stale.append(key)
     pending.code_stale.sort()
     return pending
@@ -235,16 +258,15 @@ def tier_display_name(tier: str) -> str:
 
     v0.2.112: the entry named the raw tier id (``'qwen'``), which a user
     meets nowhere but ``KG_SUMMARY_BACKEND``. The MODEL is never a second
-    table here: it is :func:`summary_backends.tier_model` — the one
-    tier -> model rule (``SUMMARY_TIER_MODELS`` override, else the
-    gateway's cheap rung; each other tier the constant its own call uses).
+    table here: it is :func:`summary_backends.tier_model` (the KG commit
+    reviewer's rungs; each other tier the constant its own call uses).
     The provider name is the gateway registry's own vendor display name.
     Anything unresolvable degrades to the raw id — the raw id always stays,
     because ``KG_SUMMARY_BACKEND`` takes it.
     """
     model, provider = _sb.tier_model(tier), ""
     try:
-        if tier in _sb.CLOUD_VENDOR_TIERS:
+        if tier in _sb.cloud_vendor_rungs():
             vendors = _sb._load_gateway_registry()[0]
             vendor = vendors.get(tier)
             if vendor is not None:

@@ -194,6 +194,7 @@ from vco_lib import kg_prune_result
 from vco_lib import kg_reviewer_pending as _pending
 from vco_lib.kg_reviewer_model import config
 from vco_lib.knowledge_residue import content_signature_of_file_bytes
+from vco_lib.paths import msys_drive_path_to_windows
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
@@ -231,6 +232,7 @@ __all__ = [
     "is_reviewer_commit_subject",
     "commit_subject",
     "lock_reason",
+    "header_fields",
     "text_lock_reason",
 ]
 
@@ -275,6 +277,12 @@ def _read_bytes(path: Path) -> Optional[bytes]:
         return path.read_bytes()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return None
+    except PermissionError:
+        # Windows' answer for a directory (a repository inside the project
+        # that is not ignored: git lists it as one untracked entry).
+        if path.is_dir():
+            return None
+        raise
 
 
 def _lf_text(data: bytes) -> str:
@@ -330,6 +338,8 @@ def path_key(raw: Union[str, Path], root: Path) -> Path:
     DIRECTORY resolved — but the last component NOT, so a write naming a
     symlink stays keyed on the link (the symlink rule needs to see it)."""
     p = Path(raw)
+    if os.name == "nt":  # Git Bash's name of the same file, /c/Users/...
+        p = Path(msys_drive_path_to_windows(p.as_posix()) or p)
     p = p if p.is_absolute() else root / p
     p = Path(os.path.abspath(p))
     return Path(os.path.realpath(p.parent)) / p.name
@@ -411,8 +421,13 @@ class Snapshot:
                         f"{self.start_head}:./{rel}")
             if blob.returncode == 0:
                 return True, blob.stdout
-        ignored = _git(self.root, "check-ignore", "-q", "--", rel).returncode == 0
-        if ignored:
+        # 1 = git says "not ignored"; 0 = ignored; anything else = it cannot
+        # say (no repository here). And git never looks into a repository
+        # inside this one. In both cases the file may well have existed.
+        if (_git(self.root, "check-ignore", "-q", "--", rel).returncode != 1
+                or any((self.root / parent / ".git").exists()
+                       for parent in PurePosixPath(rel).parents
+                       if parent.name)):
             return False, None
         return True, None  # untracked, not ignored, not dirty -> did not exist
 
@@ -735,6 +750,70 @@ def _parse_fm(block: str) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+_HEADER_LINE = re.compile(r"(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?$")
+
+
+def header_fields(block: str) -> dict:
+    """The frontmatter fields :func:`lock_reason` reads.
+
+    The parsed YAML when it parses. A header that does not (``tags: [#a]``,
+    an unquoted ``title: a: b`` — both common in hand-written nodes) is read
+    line by line for ``type``, ``status`` (also an indented one, as
+    ``metadata.status``) and ``tags``, so a locked node stays locked whatever
+    is wrong elsewhere in its header."""
+    fm = _parse_fm(block)
+    if fm is not None:
+        return fm
+    out: Dict[str, object] = {}
+    tags: List[str] = []
+    in_tags = False
+    for line in block.splitlines():
+        if in_tags and line.strip().startswith("- "):
+            tags.append(line.strip()[2:])
+            continue
+        m = _HEADER_LINE.match(line)
+        if m is None:
+            continue
+        indent, key, value = m.group(1), m.group(2).lower(), m.group(3) or ""
+        in_tags = key == "tags"
+        if in_tags:
+            tags += value.strip().strip("[]").split(",")
+            continue
+        value = re.sub(r"(?:^|\s)#.*$", "", value).strip().strip("\"'")
+        if not indent:
+            out.setdefault(key, value)
+        elif key == "status":
+            out["metadata"] = {"status": value}
+    out["tags"] = [t.strip().strip("\"'") for t in tags if t.strip()]
+    return out
+
+
+def _broken_header_violation(pre: str, post: str, mutable: Set[str]
+                             ) -> Optional[str]:
+    """Why an edit of a header that was ALREADY unparseable breaks the rule
+    (``None`` = allowed). Parsed keys cannot be compared, so the text is:
+    every line must be the same, except one line per ``mutable`` key, which
+    must be a plain ``key: value`` on its own."""
+    def _split(block: str) -> "Tuple[List[str], List[str]]":
+        fixed: List[str] = []
+        free: List[str] = []
+        for line in block.splitlines():
+            key = line.split(":", 1)[0] if ":" in line else ""
+            (free if key in mutable else fixed).append(line.rstrip())
+        return fixed, free
+
+    fixed_pre, _free = _split(pre)
+    fixed_post, free = _split(post)
+    parsed = [_parse_fm(line) for line in free]
+    keys = [k for d in parsed for k in (d or {})]
+    if (fixed_pre != fixed_post or len(keys) != len(set(keys))
+            or any(d is None or any(isinstance(v, (dict, list))
+                                    for v in d.values()) for d in parsed)):
+        return ("rewrote the node's YAML frontmatter (it was already "
+                f"unparseable; only {', '.join(sorted(mutable))} may change)")
+    return None
+
+
 def _as_list(value: object) -> List[str]:
     if isinstance(value, str):
         return [v.strip() for v in value.replace("#", "").split(",") if v.strip()]
@@ -772,7 +851,7 @@ def text_lock_reason(text: str) -> Optional[str]:
     one entry point for a caller holding a file's text (the reviewer's
     archive requests, the document summary node and its backlinks)."""
     block, body = _split_frontmatter(text.replace("\r\n", "\n"))
-    return lock_reason(_parse_fm(block) if block is not None else None, body)
+    return lock_reason(header_fields(block) if block is not None else None, body)
 
 
 def _clip(text: str, width: int = 80) -> str:
@@ -1176,9 +1255,15 @@ def edit_violation(pre: str, post: str,
         if fm_post_raw is None:
             return "removed the node's YAML frontmatter"
         fm_post = _parse_fm(fm_post_raw)
-        if fm_post is None:
+        if fm_pre is None:
+            # Broken before this run: not the reviewer's doing, so not a
+            # reason to revert its body text (field: 33 of 33 such reverts).
+            reason = _broken_header_violation(fm_pre_raw, fm_post_raw, mutable)
+            if reason:
+                return reason
+        elif fm_post is None:
             return "made the node's YAML frontmatter unparseable"
-        if fm_pre is not None:
+        else:
             a = {k: v for k, v in fm_pre.items() if k not in mutable}
             b = {k: v for k, v in fm_post.items() if k not in mutable}
             if a != b:
@@ -1186,7 +1271,8 @@ def edit_violation(pre: str, post: str,
                                  if a.get(k) != b.get(k))
                 return ("rewrote the node's YAML frontmatter (keys: "
                         f"{', '.join(changed)})")
-    locked = lock_reason(fm_pre, body_pre)
+    locked = lock_reason(
+        header_fields(fm_pre_raw) if fm_pre_raw is not None else None, body_pre)
     if locked is None:
         sections = replaceable or []
         if sections:
@@ -2050,6 +2136,11 @@ def commit_block_reason(snap: Snapshot, paths: List[str],
         return "index.lock exists (another git process is running)"
     head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD")
     now = head.stdout.decode().strip() if head.returncode == 0 else None
+    if now is None:
+        # The first commit is not the reviewer's to make: VCO makes it in a
+        # repository it created (vco_lib.local_repo_first_commit), the user
+        # in any other.
+        return _pending.NO_FIRST_COMMIT
     if now != snap.start_head:
         moved = f"HEAD moved since the review started ({snap.start_head} -> {now})"
         changed = head_changed_paths(snap, now) if now else None
@@ -2104,7 +2195,8 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
                             reviewer_bytes: Dict[str, bytes],
                             short: str, subject: str, model: str,
                             attributed: bool, log: Log,
-                            retry_deadline: Optional[float] = None
+                            retry_deadline: Optional[float] = None,
+                            repo: str = ""
                             ) -> Optional[str]:
     """Commit exactly ``kept`` -- each path only while it still holds the
     reviewer's bytes (``reviewer_bytes``) -- plus the reviewer's OWN
@@ -2117,7 +2209,10 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
     review touching it skipped too") ends by itself. A ledgered path whose
     bytes changed is the user's: it is never committed here. Every path this
     call leaves uncommitted is recorded in the ledger with the sha the run
-    proved, and the committed ones are dropped from it."""
+    proved, and the committed ones are dropped from it.
+
+    ``repo`` names the reviewed commit's repository when it is one inside
+    the project (the commit made here is always the project's)."""
     root = snap.root
     proofs: Dict[str, str] = {}
     paths: List[str] = []
@@ -2142,6 +2237,8 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
     # the user's edit under the reviewer's name. Entries whose file now
     # equals HEAD (committed or reverted by anybody) are dropped first.
     try:
+        if snap.start_head is not None:
+            _pending.first_commit_exists(root)
         _pending.prune_settled(root, root, lambda rel: _head_bytes(root, rel))
         own: Set[str] = _pending.verified_own(
             root, lambda rel: snap.pre_bytes(rel)[1])
@@ -2167,6 +2264,11 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
         proofs[p] = _sha(cur)
     if not paths:
         log("reviewer wrote nothing to commit - no commit")
+        return None
+    if _git(root, "rev-parse", "--git-dir").returncode != 0:
+        log("not committed (the project folder is in no git repository): "
+            + ", ".join(paths))
+        _pending.clear_paths(root, paths)  # never committable: never alerted
         return None
     block = commit_block_reason(snap, paths, attributed, own_leftover=own)
     window = _retry_window(retry_deadline)
@@ -2208,7 +2310,7 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
             return None
     message = (f"{commit_subject(short, subject)}\n\n"
                f"KG nodes written by the post-commit KG reviewer ({model}) "
-               f"for {short}.\n")
+               f"for {short}{' of ' + repo if repo else ''}.\n")
     try:
         proc = _git(root, "commit", "--only", "-q", "-m", message, "--", *paths,
                     timeout=300)

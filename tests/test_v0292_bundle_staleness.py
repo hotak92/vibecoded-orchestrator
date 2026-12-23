@@ -79,7 +79,7 @@ def _tree_digest(root: Path) -> str:
         if path.is_file():
             manifest.append(
                 (
-                    str(path.relative_to(root)),
+                    path.relative_to(root).as_posix(),
                     hashlib.sha256(path.read_bytes()).hexdigest(),
                 )
             )

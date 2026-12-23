@@ -42,7 +42,7 @@ import install  # type: ignore  # noqa: E402
 from vco_lib.deferral_report import DeferralReport  # noqa: E402
 from vco_lib.service_endpoints import urls_from_rows  # noqa: E402
 
-# No rows: the compiled defaults (http://localhost:8081 / :11435 / :11440, gRPC 50052).
+# No rows: the compiled defaults (http://127.0.0.1:8081 / :11435 / :11440, gRPC 50052).
 _DEFAULT_URLS = urls_from_rows({})
 
 
@@ -131,8 +131,8 @@ class FilterEnvTests(unittest.TestCase):
     def test_secrets_are_dropped(self):
         """Critical security test — GITHUB_TOKEN MUST NOT survive the filter."""
         candidate = {
-            "WEAVIATE_URL": "http://localhost:8081",
-            "LOCAL_MODELS_URL": "http://localhost:11435",
+            "WEAVIATE_URL": "http://127.0.0.1:8081",
+            "LOCAL_MODELS_URL": "http://127.0.0.1:11435",
             "GITHUB_TOKEN": "ghp_super_secret_xxx",
             "OPENAI_API_KEY": "sk-xyz",  # vco-secret-scan: test-placeholder
         }
@@ -153,7 +153,7 @@ class FilterEnvTests(unittest.TestCase):
     def test_per_project_keys_are_dropped(self):
         """Per-project keys belong in .claude/settings.json env, not the global file."""
         candidate = {
-            "WEAVIATE_URL": "http://localhost:8081",
+            "WEAVIATE_URL": "http://127.0.0.1:8081",
             "KG_COLLECTION": "FooProj_KG",
             "PROJECT_NAME": "Foo",
             "DEVELOPMENT_COLLECTION": "FooDev",
@@ -304,15 +304,15 @@ class BuildEntriesTests(unittest.TestCase):
                 "server.py" if not _IS_WINDOWS else "server.py"
             ))
             # Allowlisted env keys present:
-            self.assertEqual(entry["env"]["WEAVIATE_URL"], "http://localhost:8081")
-            self.assertEqual(entry["env"]["LOCAL_MODELS_URL"], "http://localhost:11435")
+            self.assertEqual(entry["env"]["WEAVIATE_URL"], "http://127.0.0.1:8081")
+            self.assertEqual(entry["env"]["LOCAL_MODELS_URL"], "http://127.0.0.1:11435")
             self.assertEqual(entry["env"]["GRPC_PORT"], "50052")
             # v0.2.103: ACTIVE_EMBEDDING is NOT written here any more — a
             # global copy in ~/.claude.json overrode the launcher's embedding
             # profile projected into .claude/settings.json env.
             active_embedding_present = "ACTIVE_EMBEDDING" in entry["env"]
             self.assertFalse(active_embedding_present)
-            self.assertEqual(entry["env"]["CODE_EMBED_SERVICE_URL"], "http://localhost:11440")
+            self.assertEqual(entry["env"]["CODE_EMBED_SERVICE_URL"], "http://127.0.0.1:11440")
             # Per-project keys MUST be absent (Claude Code's
             # ~/.claude.json mcpServers.*.env wins against
             # .claude/settings.json env, so any per-project-varying
@@ -409,7 +409,7 @@ class PythonFallbackWriterTests(unittest.TestCase):
             # Belt-and-braces variant: pass through the public filter
             # explicitly and assert no secret survives.
             candidate = {
-                "WEAVIATE_URL": "http://localhost:8081",
+                "WEAVIATE_URL": "http://127.0.0.1:8081",
                 "GITHUB_TOKEN": "ghp_xxx_should_never_appear_on_disk",
             }
             safe, dropped = install._filter_env_for_global_json(candidate)
@@ -542,7 +542,7 @@ class RegisterMcpsOrchestrationTests(unittest.TestCase):
                 "weaviate-kg": {"type": "stdio", "command": "/old/python",
                                 "args": ["server.py"],
                                 "env": {"ACTIVE_EMBEDDING": "qwen3",
-                                        "WEAVIATE_URL": "http://localhost:8081"}},
+                                        "WEAVIATE_URL": "http://127.0.0.1:8081"}},
             }}), encoding="utf-8")
             self._run_with_overrides(
                 root, fake_home,
@@ -578,10 +578,10 @@ class RegisterMcpsOrchestrationTests(unittest.TestCase):
                     "type": "stdio", "command": str(root / ".venv" / "bin" / "python"),
                     "args": [str(server_py)],
                     "env": {"WEAVIATE_URL": "http://localhost:8081",
-                            "LOCAL_MODELS_URL": "http://localhost:11435",
+                            "LOCAL_MODELS_URL": "http://127.0.0.1:11435",
                             "GRPC_PORT": "50052",
                             "PYTHONPATH": str(root / "claude_mcp_servers"),
-                            "CODE_EMBED_SERVICE_URL": "http://localhost:11440",
+                            "CODE_EMBED_SERVICE_URL": "http://127.0.0.1:11440",
                             "ACTIVE_EMBEDDING": "qwen3"},
                 },
                 "mine": {"command": "/opt/mine/serve", "args": [], "env": {"X_MODE": "1"}},

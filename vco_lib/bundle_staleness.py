@@ -489,8 +489,9 @@ UNKNOWN_REASON_REMEDIES: tuple[tuple[str, str], ...] = (
      "never bundled — install one: python -m vco_lib.project_init "
      "install-bundle --folder <project-folder>"),
     ("manifest_unparseable",
-     "repair <project-folder>/.claude/.vco-manifest.json, or re-install the "
-     "bundle with --update --force"),
+     "the bundle's record is damaged — write it again (a file you changed is "
+     "backed up first): python -m vco_lib.project_init install-bundle "
+     "--folder <project-folder> --update"),
     (REASON_SELF_CHECK_FAILED,
      "the last bundle update did NOT land (locked/unwritable file?) — re-run "
      "it and read its warnings"),

@@ -48,7 +48,7 @@ def _orch_and_project(tmp_path: Path):
     (orch / "claude_mcp_servers" / "scripts").mkdir(parents=True)
     vb = orch / ".venv" / "bin"
     vb.mkdir(parents=True)
-    os.symlink(shutil.which("python3") or sys.executable, vb / "python")
+    os.symlink(sys.executable, vb / "python")
     proj = tmp_path / "proj_a"
     (proj / ".claude" / "state").mkdir(parents=True)
     (proj / ".claude" / "logs").mkdir(parents=True)
@@ -201,7 +201,9 @@ def test_subagent_hook_ps1_runs_the_root_script_with_the_project_identity(tmp_pa
         env=_hook_env(orch, proj), cwd=str(orch), timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
-    assert f"cpd={proj}" in proc.stdout, (proc.stdout, proc.stderr[-1500:])
+    # Read as JSON: a Windows path has its backslashes doubled in the raw text.
+    brief = json.loads(proc.stdout)["hookSpecificOutput"]["updatedInput"]["prompt"]
+    assert f"cpd={proj}" in brief, (proc.stdout, proc.stderr[-1500:])
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +332,7 @@ def test_code_graph_cli_uses_the_calling_projects_prefix_from_another_cwd(tmp_pa
     seen = {}
 
     class _Q:
-        def __init__(self, project=None):
+        def __init__(self, project=None, peers=None):
             seen["project"] = project
 
         def connect(self):

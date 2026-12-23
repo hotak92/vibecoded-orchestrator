@@ -19,7 +19,7 @@ This module is the one home for that:
 * **Detection** (:func:`project_languages`) — the code graph's OWN language
   rules: the extension table :data:`vco_lib.inject_intent.EXT_TO_LANG`
   (parity-pinned to the analyzer's ``_EXT_TO_DISPATCH_NAME``) and the walk's
-  ignore set :data:`vco_lib.codegraph_row_classify.CODEGRAPH_IGNORE_PARTS`
+  ignore rules of the walk (:func:`vco_lib.codegraph_source_filter.exclusion_reason`)
   (``.claude/`` too, except in the orchestrator root, as the analyzer does).
   Re-run at every project startup, cached by a cheap signature: the mtimes of
   the project's directories (adding, removing or renaming a file changes its
@@ -256,22 +256,17 @@ def save_state(state: Dict, path: Optional[Path] = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _ignore_set(root: Path) -> "frozenset[str]":
-    from vco_lib.codegraph_row_classify import CODEGRAPH_IGNORE_PARTS
-    from vco_lib.paths import looks_like_orchestrator_root
-
-    if looks_like_orchestrator_root(root):
-        return CODEGRAPH_IGNORE_PARTS
-    return CODEGRAPH_IGNORE_PARTS | frozenset({".claude"})
-
-
 def scan_project(root: Path) -> Tuple[Set[str], List[Tuple[str, int]]]:
     """Walk ``root`` with the code graph's rules. Returns (languages found,
     ``[(relative dir, mtime_ns)]`` for every directory walked)."""
-    from vco_lib.codegraph_row_classify import CODEGRAPH_SKIP_SUFFIXES
+    from vco_lib.codegraph_ignore_file import rules_for
+    from vco_lib.codegraph_row_classify import CODEGRAPH_SKIP_SUFFIXES, ignore_dirs
+    from vco_lib.codegraph_source_filter import exclusion_reason
     from vco_lib.inject_intent import language_for_path
+    from vco_lib.paths import looks_like_orchestrator_root
 
-    ignore = _ignore_set(root)
+    ignore = ignore_dirs(index_dot_claude=looks_like_orchestrator_root(root))
+    rules = rules_for(root)
     languages: Set[str] = set()
     dirs: List[Tuple[str, int]] = []
     for current, dirnames, filenames in os.walk(root):
@@ -281,27 +276,31 @@ def scan_project(root: Path) -> Tuple[Set[str], List[Tuple[str, int]]]:
             dirs.append((rel, os.stat(current).st_mtime_ns))
         except OSError:
             continue
+        above = tuple(rel.split("/")) if rel else ()
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in ignore and not (rel == ".claude" and d == "state")
+            if exclusion_reason((*above, d), ignore, rules) is None
+            or rules.may_hold_brought_back((*above, d))
         )
         for name in filenames:
-            if name.startswith("vite.config") or name.endswith(tuple(CODEGRAPH_SKIP_SUFFIXES)):
-                continue
             lang = language_for_path(name)
-            if lang:
+            if lang and lang not in languages and exclusion_reason(
+                    (*above, name), ignore, rules, CODEGRAPH_SKIP_SUFFIXES) is None:
                 languages.add(lang)
     return languages, dirs
 
 
-def _signature(entries: Iterable[Tuple[str, int]]) -> str:
-    h = hashlib.sha256()
+def dirs_signature(root: Path, entries: Iterable[Tuple[str, int]]) -> str:
+    """Over the walked directories and the project's own ignore rules."""
+    from vco_lib.codegraph_ignore_file import rules_for
+
+    h = hashlib.sha256(rules_for(root).text.encode("utf-8", "surrogateescape"))
     for rel, mtime in entries:
         h.update(f"{rel}\0{mtime}\n".encode("utf-8", "surrogateescape"))
     return h.hexdigest()
 
 
-def _cached_signature_matches(root: Path, cached: Dict) -> bool:
+def cached_signature_matches(root: Path, cached: Dict) -> bool:
     dirs = cached.get("dirs")
     if not isinstance(dirs, list) or not dirs or not cached.get("signature"):
         return False
@@ -311,7 +310,7 @@ def _cached_signature_matches(root: Path, cached: Dict) -> bool:
             entries.append((rel, os.stat(root / rel if rel else root).st_mtime_ns))
         except OSError:
             return False
-    return _signature(entries) == cached["signature"]
+    return dirs_signature(root, entries) == cached["signature"]
 
 
 def project_languages(root: Path, state: Dict) -> List[str]:
@@ -319,14 +318,14 @@ def project_languages(root: Path, state: Dict) -> List[str]:
     matches, else by a fresh scan (stored back into ``state``)."""
     key = str(root.resolve())
     cached = state["projects"].get(key)
-    if isinstance(cached, dict) and _cached_signature_matches(root, cached):
+    if isinstance(cached, dict) and cached_signature_matches(root, cached):
         return sorted(cached.get("languages") or [])
     languages, dirs = scan_project(root)
     entry: Dict = {"languages": sorted(languages),
                    "scanned_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if len(dirs) <= MAX_CACHED_DIRS:
         entry["dirs"] = [rel for rel, _ in dirs]
-        entry["signature"] = _signature(dirs)
+        entry["signature"] = dirs_signature(root, dirs)
     state["projects"][key] = entry
     return sorted(languages)
 

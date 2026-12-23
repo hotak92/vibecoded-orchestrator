@@ -505,7 +505,7 @@ def test_ps1_a_runtime_txt_pin_whose_runtime_is_down_starts_nothing(tmp_path: Pa
     assert str(pin) in lines[0] and "starting nothing" in lines[0] and "Fix: start docker" in lines[0]
 
 
-@pytest.mark.skipif(_BASH is None or os.name == "nt", reason="bash-script runtime stubs need a POSIX bash")
+@pytest.mark.skipif(_BASH is None, reason="the runtime stubs are bash scripts")
 def test_ps1_an_env_pin_whose_runtime_is_down_starts_nothing(tmp_path: Path):
     answer, refused, out = _find_runtime(
         tmp_path, {"podman": _PODMAN_DOWN, "docker": _DOCKER_UP}, VCT_CONTAINER_RUNTIME="podman")
@@ -514,7 +514,7 @@ def test_ps1_an_env_pin_whose_runtime_is_down_starts_nothing(tmp_path: Path):
     assert "unset VCT_CONTAINER_RUNTIME" in out
 
 
-@pytest.mark.skipif(_BASH is None or os.name == "nt", reason="bash-script runtime stubs need a POSIX bash")
+@pytest.mark.skipif(_BASH is None, reason="the runtime stubs are bash scripts")
 def test_ps1_a_down_runtime_txt_is_still_the_pin(tmp_path: Path):
     """A second, differently-recorded runtime.txt is never consulted once the
     first names a runtime (formerly Bug B's fall-through)."""

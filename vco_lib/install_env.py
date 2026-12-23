@@ -78,11 +78,11 @@ def orchestrator_env_template_keys(
         "SHARED_KG_OPT_OUT": "false",
         "SHARED_KG_READ_DISABLED": "false",
         "ACTIVE_EMBEDDING": active_embedding or environ.get("ACTIVE_EMBEDDING", "qwen3"),
-        "WEAVIATE_URL": f"http://localhost:{weaviate_port}",
+        "WEAVIATE_URL": f"http://127.0.0.1:{weaviate_port}",
         "WEAVIATE_PORT": weaviate_port,
-        "LOCAL_MODELS_URL": f"http://localhost:{ollama_port}",
+        "LOCAL_MODELS_URL": f"http://127.0.0.1:{ollama_port}",
         "LOCAL_MODELS_PORT": ollama_port,
-        "CODE_EMBED_URL": f"http://localhost:{code_embed_port}",
+        "CODE_EMBED_URL": f"http://127.0.0.1:{code_embed_port}",
         "CODE_EMBED_PORT": code_embed_port,
     })
     return keys
@@ -134,7 +134,7 @@ def render_install_env_tail(
         f"CODE_EMBED_BACKEND={embed_config['code_backend']}",
         f"CODE_EMBED_MODEL={embed_config['code_model']}",
         f"CODE_EMBED_DIMS={embed_config['code_dims']}",
-        f"CODE_EMBED_SERVICE_URL=http://localhost:{code_embed_port}",
+        f"CODE_EMBED_SERVICE_URL=http://127.0.0.1:{code_embed_port}",
         # v0.2.77 5c task 2: hardware-derived in-flight cap (honour-explicit).
         *concurrency_lines,
         # v0.2.50 audit F1: NVIDIA hosts opt into the CUDA code-embed image;

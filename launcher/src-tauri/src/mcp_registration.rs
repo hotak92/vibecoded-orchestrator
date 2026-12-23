@@ -15,7 +15,7 @@
 //! MCP entries (`weaviate-kg`, `playwright` — Ollama was dropped in v0.2.11,
 //! `search` was deleted and the diagram wrappers `mermaid`/`excalidraw`
 //! retired from default shipping in v0.2.101, then deleted outright in
-//! v0.2.102; `vct-coordination` is Pro-tier and intentionally omitted
+//! v0.2.102; `vct-coordination` is an optional module and intentionally omitted
 //! here) and writes them via `register_mcp` above.
 //! Same function is
 //! invoked both from the launcher's `install_orchestrator()` Tauri command
@@ -34,11 +34,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use vct_launcher_core::services::service_endpoints::CONNECT_LOOPBACK;
+
 // The lock / read / atomic-write primitives below used to live in this file.
 // They moved to `crate::json_file` when a second user-owned-JSON call-site
 // appeared (`commands::artifact_tool`, which edits `~/.claude/settings.json`);
 // extracting was the alternative to a second copy drifting from this one.
 use crate::json_file::{acquire_lock, atomic_write_json, read_json_or_empty, BackupPolicy};
+use vct_launcher_core::registered_modules::disabled_mcps;
 use vct_launcher_core::services::install_root::path_sits_inside;
 use vct_launcher_core::services::stale_mcp::{looks_absolute_path, stale_mcp_path};
 
@@ -47,24 +50,13 @@ use vct_launcher_core::services::stale_mcp::{looks_absolute_path, stale_mcp_path
 /// target is "the bytes from just before the write that broke it".
 const CLAUDE_JSON_BACKUP: BackupPolicy = BackupPolicy::EveryWrite { ext: "bak" };
 
-/// `~/.claude.json` — the user's home as the ONE Rust home resolver answers
-/// it (`vct_launcher_core::paths::user_home_dir`), plus the file name.
-///
-/// The resolver is the one seam that steers this path on EVERY OS. The home
-/// directory comes from `directories` (the known-folder API on Windows),
-/// which ignores `HOME` / `USERPROFILE` — so on Windows a test that fakes
-/// `$HOME` still reads and writes the developer's REAL file (measured: the
-/// launcher crate's unit tests rewrote it). A test isolates itself with the
+/// `~/.claude.json`: `vct_launcher_core` holds the one path (the hub reads
+/// the file too). A test isolates itself with the
 /// `vct_launcher_core::test_env` guards (`state_dir_guard`, `home_guard`),
 /// the only sanctioned way to set the test home
 /// (`tests/state_dir_env_lint.rs` bans a hand-rolled `set_var` /
-/// `remove_var` of it). Never build this path from a home directory here or
-/// anywhere else: this function and the resolver are its two homes.
-pub fn user_claude_json() -> PathBuf {
-    vct_launcher_core::paths::user_home_dir()
-        .map(|home| home.join(".claude.json"))
-        .unwrap_or_else(|| PathBuf::from(".claude.json"))
-}
+/// `remove_var` of it).
+pub use vct_launcher_core::registered_modules::{project_key_for_claude_json, user_claude_json};
 
 /// Resolve the project-scoped `.mcp.json` path for a given project folder.
 ///
@@ -143,21 +135,6 @@ pub fn deregister_mcp(target: &Path, mcp_name: &str) -> Result<(), String> {
 // `projects[<path>].disabledMcpServers`, and this module (the owner of
 // `~/.claude.json` writes) is the ONE home for it.
 
-/// The `~/.claude.json` `projects` map key for a project folder.
-///
-/// Claude Code keys the map by the path the session was OPENED in — the
-/// literal, as-entered folder path, not a symlink-resolved/canonicalized
-/// one (confirmed against Claude Code's own `disabledMcpServers` write on
-/// this machine, which sits under the literal project path). Keying by
-/// `fs::canonicalize` produced a physical path Claude Code never reads
-/// whenever the folder is reached through a symlink, silently voiding the
-/// per-project opt-out — so the key is the stored path AS GIVEN, and this
-/// ONE function is used by the writer and every reader so the two sides
-/// cannot drift apart.
-pub fn project_key_for_claude_json(project_folder: &Path) -> String {
-    project_folder.to_string_lossy().to_string()
-}
-
 /// Record a project's per-project MCP opt-out list in `~/.claude.json`.
 ///
 /// `disabled` is the COMPLETE desired list for the project (not a delta):
@@ -182,19 +159,6 @@ pub fn set_project_disabled_mcps(
     edit_project_disabled_mcps(claude_json, project_folder, |_| Some(disabled.to_vec()))
 }
 
-/// The project's current `disabledMcpServers` names in a parsed `~/.claude.json`.
-fn current_disabled_mcps(root: &serde_json::Value, project_folder: &Path) -> Vec<String> {
-    root.get("projects")
-        .and_then(|p| p.get(project_key_for_claude_json(project_folder)))
-        .and_then(|e| e.get("disabledMcpServers"))
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_string)
-        .collect()
-}
-
 /// The ONE writer of `projects[<key>].disabledMcpServers`: under the sidecar
 /// lock, read the file, hand the CURRENT list to `decide`, and write the list
 /// it returns (`None` = write nothing). Reading and deciding under the same
@@ -206,7 +170,7 @@ fn edit_project_disabled_mcps(
 ) -> Result<(), String> {
     let _lock = acquire_lock(claude_json, 5000)?;
     let mut root = read_json_or_empty(claude_json)?;
-    let Some(desired) = decide(current_disabled_mcps(&root, project_folder)) else {
+    let Some(desired) = decide(disabled_mcps(&root, project_folder)) else {
         return Ok(());
     };
     let root_obj = root
@@ -347,7 +311,7 @@ pub const DEFAULT_CODE_EMBED_PORT: u16 = 11440;
 
 /// Where the registered MCPs reach the core services. Built by
 /// [`machine_service_ports`] from the launcher.db `service_endpoints` rows;
-/// the default is the compiled defaults on localhost.
+/// the default is the compiled defaults on this machine.
 ///
 /// v0.2.97: carries the rendered URLs too — the row's HOST, not only its
 /// port. Before, the entries were `http://localhost:<port>`, so an adopted
@@ -370,9 +334,9 @@ impl Default for ServicePorts {
             ollama_port: DEFAULT_OLLAMA_PORT,
             grpc_port: DEFAULT_GRPC_PORT,
             code_embed_port: DEFAULT_CODE_EMBED_PORT,
-            weaviate_url: format!("http://localhost:{}", DEFAULT_WEAVIATE_PORT),
-            ollama_url: format!("http://localhost:{}", DEFAULT_OLLAMA_PORT),
-            code_embed_url: format!("http://localhost:{}", DEFAULT_CODE_EMBED_PORT),
+            weaviate_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_WEAVIATE_PORT}"),
+            ollama_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_OLLAMA_PORT}"),
+            code_embed_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_CODE_EMBED_PORT}"),
         }
     }
 }
@@ -1480,7 +1444,7 @@ mod tests {
         let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
         // Note: Ollama MCP was dropped from the default install in v0.2.11
         // (see install.py:_check_ollama_mcp_remnants); we explicitly do NOT
-        // include it here. vct-coordination is Pro-tier and likewise excluded.
+        // include it here. vct-coordination is an optional module and likewise excluded.
         // v0.2.101: `search` (module deleted) and the diagram wrapper MCPs
         // (`mermaid`/`excalidraw`, registration retired) were removed from the
         // builder. F-1 (v0.2.73): playwright stays — default-enabled.
@@ -1502,7 +1466,7 @@ mod tests {
                     .unwrap()
                     .ends_with("weaviate_mcp\\server.py")
         );
-        assert_eq!(weaviate["env"]["WEAVIATE_URL"], "http://localhost:8081");
+        assert_eq!(weaviate["env"]["WEAVIATE_URL"], "http://127.0.0.1:8081");
         assert_eq!(weaviate["env"]["GRPC_PORT"], "50052");
         assert!(
             weaviate["env"].get("KG_COLLECTION").is_none(),
@@ -2314,9 +2278,14 @@ mod tests {
         plant_stale_identity_manifest(&install_root, "orchestrator");
         // Rebase absolute-looking fixture paths beneath a fresh temp dir. The
         // old install roots are therefore guaranteed absent on every host.
+        // In this system's separators, as an install there writes them.
         let rebase = |value: &str| {
             tmp.path()
-                .join(value.trim_start_matches(['/', '\\']))
+                .join(
+                    value
+                        .trim_start_matches('/')
+                        .replace('/', std::path::MAIN_SEPARATOR_STR),
+                )
                 .to_string_lossy()
                 .into_owned()
         };
@@ -2337,6 +2306,15 @@ mod tests {
         scan_stale_mcp_entries(&install_root, Some(&target))
     }
 
+    /// The reported path is the entry's own, ending in the components `rel`.
+    fn assert_stale_path(entry: &StaleMcpEntry, rel: &str) {
+        assert!(
+            Path::new(&entry.stale_path).ends_with(rel),
+            "{} does not end with {rel}",
+            entry.stale_path
+        );
+    }
+
     #[test]
     fn removed_clone_via_claude_mcp_servers_path_is_stale() {
         let stale = scan_entry(
@@ -2345,9 +2323,10 @@ mod tests {
             &[],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/claude_mcp_servers/custom_mcp/server.py"));
+        assert_stale_path(
+            &stale[0],
+            "removed-vco/claude_mcp_servers/custom_mcp/server.py",
+        );
     }
 
     #[test]
@@ -2358,9 +2337,7 @@ mod tests {
             &["/removed-vco/claude_mcp_servers/custom_mcp/server.py"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2371,9 +2348,7 @@ mod tests {
             &["-m", "claude_mcp_servers.wrappers.example_proxy"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2384,9 +2359,7 @@ mod tests {
             &["serve.py"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2407,9 +2380,7 @@ mod tests {
             &["/removed-vco/claude_mcp_servers/search_mcp/wrapper.sh"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]

@@ -85,8 +85,9 @@ ENV_RELEASE_TAG = "VCO_INSTALL_RELEASE_TAG"
 #: Kill switch: set to a truthy value to skip the whole step.
 ENV_SKIP = "VCO_SKIP_GIT_BOOTSTRAP"
 
-#: The three targets the release ships, in stage-release-archive.sh order.
-CANONICAL_TARGETS = ("linux-x64", "windows-x64", "macos-arm64")
+#: The targets the release ships, in stage-release-archive.sh order (macos-x64
+#: is best effort, v0.2.113: never committed to git, so only a zip has it).
+CANONICAL_TARGETS = ("linux-x64", "windows-x64", "macos-arm64", "macos-x64")
 
 #: Roots the archive always drops from the tracked tree (see the staging
 #: script's EXCLUDES). Kept out of the checkout set so an update never
@@ -292,29 +293,27 @@ def _tracked_divergences(root: Path, timeout: float) -> list[str]:
     Compared with ``git status --porcelain --untracked-files=no`` (untracked
     archive additions such as ``vct-cli`` / ``vct-config.toml`` are ignored;
     skip-worktree'd excluded paths are not reported). Read through the RAW
-    byte runner: porcelain lines are ``XY<space>path`` where a leading space
+    byte runner: porcelain entries are ``XY<space>path`` (NUL-separated, so a
+    non-ASCII path is not quoted) where a leading space
     is part of the status code, and :func:`git_meta.run_git`'s whole-blob
     ``.strip()`` would shear it off. On a git failure the caller must treat
     the result as "cannot confirm" (a divergence), never as "clean".
     """
     rc, out_bytes, err_bytes = git_meta.run_git_binary(
-        root, ["status", "--porcelain", "--untracked-files=no"], timeout=int(timeout)
+        root, ["status", "--porcelain", "-z", "--untracked-files=no"], timeout=int(timeout)
     )
     if rc is None or rc != 0:
         reason = (err_bytes or b"").decode("utf-8", errors="replace").strip()
         return [f"<git status failed: {reason or 'could not run'}>"]
     paths: list[str] = []
-    for line in out_bytes.decode("utf-8", errors="replace").splitlines():
-        if len(line) < 4:
+    entries = iter(out_bytes.decode("utf-8", errors="replace").split("\0"))
+    for entry in entries:
+        if len(entry) < 4:
             continue
-        code, path = line[:2], line[3:].strip()
-        if code == "??":
-            continue
-        if " -> " in path:  # rename: the live path is the RHS
-            path = path.split(" -> ", 1)[1]
-        if path.startswith('"') and path.endswith('"') and len(path) >= 2:
-            path = path[1:-1]
-        if path:
+        code, path = entry[:2], entry[3:]
+        if "R" in code or "C" in code:
+            next(entries, None)  # `-z` puts the OLD path in its own entry
+        if code != "??":
             paths.append(path)
     return paths
 

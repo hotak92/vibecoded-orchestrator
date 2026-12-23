@@ -60,7 +60,8 @@ def test_store_falls_back_to_the_file_store_under_the_one_slot_name(stores: Path
     where = openai_key.store_openai_api_key(CANARY)
     assert where == "file_store"
     assert _stored(stores).read_text().strip() == CANARY
-    assert _stored(stores).stat().st_mode & 0o077 == 0, "the file store keeps 0600"
+    if sys.platform != "win32":  # no such bits there
+        assert _stored(stores).stat().st_mode & 0o077 == 0, "the file store keeps 0600"
 
 
 def test_store_prefers_the_keychain_when_the_hub_takes_it(stores: Path) -> None:

@@ -151,3 +151,40 @@ def test_extraction_block_handles_zip():
     # Legacy paths must remain for backward-compat.
     assert 'asset_kind="appimage"' in src, "Legacy .appimage path removed"
     assert 'asset_kind="dmg"' in src, "Legacy .dmg path removed"
+
+
+# ── v0.2.113: a Mac only ever downloads its own architecture ─────────────
+
+
+def _with_intel_zip() -> list[dict]:
+    """The Intel zip listed FIRST: the order of a release's assets is not ours."""
+    name = "vibecoded-orchestrator-v0.2.53-macos-x64.zip"
+    return [{"name": name, "browser_download_url": "https://example.com/macos-x64.zip"},
+            {"name": name + ".sha256",
+             "browser_download_url": "https://example.com/macos-x64.zip.sha256"},
+            *_zip_only_release()]
+
+
+def test_intel_mac_picks_the_x64_zip(tmp_path):
+    r = _run_pick("macos", "x86_64", _with_intel_zip(), tmp_path)
+    assert r["name"] == "vibecoded-orchestrator-v0.2.53-macos-x64.zip"
+    assert r["sha256_url"] == "https://example.com/macos-x64.zip.sha256"
+
+
+def test_intel_mac_never_gets_the_apple_silicon_asset(tmp_path):
+    """No Intel asset in the release -> none, so the shim builds from source."""
+    assert _run_pick("macos", "x86_64", _zip_only_release(), tmp_path)["name"] == ""
+    legacy = [a for a in _legacy_release() if "x64" not in a["name"]]
+    assert _run_pick("macos", "x86_64", legacy, tmp_path)["name"] == ""
+
+
+def test_apple_silicon_never_gets_the_intel_asset(tmp_path):
+    r = _run_pick("macos", "arm64", _with_intel_zip(), tmp_path)
+    assert r["name"] == "vibecoded-orchestrator-v0.2.53-macos-arm64.zip"
+    only_intel = _with_intel_zip()[:2]
+    assert _run_pick("macos", "arm64", only_intel, tmp_path)["name"] == ""
+
+
+def test_legacy_dmg_intel_mac(tmp_path):
+    r = _run_pick("macos", "x86_64", _legacy_release(), tmp_path)
+    assert r["name"] == "vct-launcher-0.2.0-macos-x64.dmg"

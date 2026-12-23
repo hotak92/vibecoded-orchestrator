@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import native_path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOKS = REPO_ROOT / "templates" / "hooks"
@@ -180,13 +181,13 @@ def test_unexecuted_hooks_use_the_helper(hook, sandbox):
     block = _sh_resolution_block(sh_text)
     assert block.count("vco_project_root") == 1, block
     var = re.search(r'(\w+)="\$\(vco_project_root\)"', block).group(1)
-    script = (f'set -- ""; BASH_SOURCE_DIR="{HOOKS}"\n'
-              + block.replace('$(dirname "${BASH_SOURCE[0]}")', f'"{HOOKS}"')
-                     .replace("$SCRIPT_DIR", str(HOOKS))
+    script = (f'set -- ""; BASH_SOURCE_DIR="{HOOKS.as_posix()}"\n'
+              + block.replace('$(dirname "${BASH_SOURCE[0]}")', f'"{HOOKS.as_posix()}"')
+                     .replace("$SCRIPT_DIR", HOOKS.as_posix())
               + f'\nprintf "%s" "${var}"\n')
     out = subprocess.run([BASH, "-c", script], cwd=sandbox / "proj" / "a" / "b",
                          env=_env(sandbox, None), capture_output=True, text=True, timeout=30)
-    assert os.path.realpath(out.stdout) == os.path.realpath(sandbox / "proj"), out.stderr
+    assert os.path.realpath(native_path(out.stdout)) == os.path.realpath(sandbox / "proj"), out.stderr
 
     if PWSH:
         ps_text = (HOOKS / f"{hook}.ps1").read_text(encoding="utf-8-sig")

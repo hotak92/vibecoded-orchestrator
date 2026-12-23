@@ -17,22 +17,42 @@
 #   so on stderr; callers add their own louder channel (the model envelope,
 #   a desktop notification).
 #
+# vco_agent_alerts_payload <script_dir> <project_root> <stopped|finished>
+#   (v0.2.113) hands the hook payload on stdin to that subcommand: the record
+#   of a subagent that died on a provider error (vco_lib/agent_stopped.py).
+#   Same contract: 1 and a stderr line when it could not be done.
+#
 # Sourced, never executed. MUST MATCH _lib/agent-alerts.ps1.
+
+# Sets _VCO_ALERTS_PY to the VCO venv python; 1 when it is not resolvable.
+_vco_agent_alerts_python() {
+    if ! command -v resolve_vco_venv_python >/dev/null 2>&1; then
+        # shellcheck source=resolve-vco-venv.sh disable=SC1091
+        [ -f "$1/_lib/resolve-vco-venv.sh" ] && . "$1/_lib/resolve-vco-venv.sh"
+    fi
+    VCO_VENV_PYTHON=""
+    if command -v resolve_vco_venv_python >/dev/null 2>&1; then
+        resolve_vco_venv_python "$1"
+    fi
+    _VCO_ALERTS_PY="${VCO_VENV_PYTHON:-}"
+    [ -n "$_VCO_ALERTS_PY" ] && [ -x "$_VCO_ALERTS_PY" ]
+}
+
+vco_agent_alerts_payload() {
+    if ! _vco_agent_alerts_python "$1"; then
+        echo "agent-alerts: VCO venv not resolvable - a stopped subagent's record was NOT updated ($3; broken VCO install, repair it with the orchestrator update)" >&2
+        return 1
+    fi
+    "$_VCO_ALERTS_PY" -m vco_lib.agent_alerts "$3" --project-root "$2" >/dev/null
+}
 
 vco_agent_alert_append() {
     local sdir="${1:-}" proot="${2:-}" sid="${3:-}" agent="${4:-}" atype="${5:-}"
     local kind="${6:-}" msg="${7:-}" file="${8:-}" venv row
     [ -n "$agent" ] || return 0
-    if ! command -v resolve_vco_venv_python >/dev/null 2>&1; then
-        # shellcheck source=resolve-vco-venv.sh disable=SC1091
-        [ -f "$sdir/_lib/resolve-vco-venv.sh" ] && . "$sdir/_lib/resolve-vco-venv.sh"
-    fi
-    VCO_VENV_PYTHON=""
-    if command -v resolve_vco_venv_python >/dev/null 2>&1; then
-        resolve_vco_venv_python "$sdir"
-    fi
-    venv="${VCO_VENV_PYTHON:-}"
-    if [ -z "$venv" ] || [ ! -x "$venv" ]; then
+    if _vco_agent_alerts_python "$sdir"; then
+        venv="$_VCO_ALERTS_PY"
+    else
         echo "agent-alerts: VCO venv not resolvable - this subagent alert was NOT filed for the parent (broken VCO install; repair it with the orchestrator update): $msg" >&2
         return 1
     fi

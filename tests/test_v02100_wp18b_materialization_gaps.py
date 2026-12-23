@@ -12,7 +12,7 @@ renderer (survey ``V02100-TEMPLATE-MATERIALIZATION-SURVEY`` gaps (b), (e)).
    their old copies are handled by the orphan/leftover path, not this gate.
 2. The Python MCP-registration fallback carries the rows' URLs (host + scheme
    + port), pinned to the Rust registrar by a shared case table; a stale
-   ``http://localhost:<port>`` entry is corrected by the next registration.
+   ``http://127.0.0.1:<port>`` entry is corrected by the next registration.
 3. ``query_code_graph.py`` reads WEAVIATE_URL / GRPC_PORT / LOCAL_MODELS_URL and
    connects through them.
 4. The pre-tool-use SSRF allowlist follows the projected env (both shells).
@@ -133,7 +133,7 @@ def test_update_replaces_the_v0299_agent_render(tmp_path: Path) -> None:
         assert text == (orch / "templates" / "agents" / "free" / f"{name}.md").read_text(encoding="utf-8")
     actions = result["actions"]
     for name in V0299_SHIPPED_AGENTS:
-        rel = str(Path(".claude") / "agents" / f"{name}.md")
+        rel = (Path(".claude") / "agents" / f"{name}.md").as_posix()
         assert rel not in actions["preserve"], name
         if name == "tester":
             assert rel in actions["adopt"]
@@ -187,7 +187,7 @@ def test_python_fallback_entries_follow_the_rows(case, tmp_path: Path) -> None:
 
 def test_next_registration_corrects_a_stale_localhost_entry(tmp_path: Path) -> None:
     """A ``~/.claude.json`` entry the old fallback wrote with
-    ``http://localhost:<port>`` is overwritten by the next ``_register_mcps``
+    ``http://127.0.0.1:<port>`` is overwritten by the next ``_register_mcps``
     (every install / ``--update`` runs it) with the rows' URLs."""
     sys.path.insert(0, str(REPO))
     import install  # type: ignore
@@ -204,7 +204,7 @@ def test_next_registration_corrects_a_stale_localhost_entry(tmp_path: Path) -> N
     home.mkdir()
     stale = {"mcpServers": {"weaviate-kg": {"type": "stdio", "command": str(venv_py), "args": [],
                                             "env": {"LOCAL_MODELS_URL": "http://localhost:11434",
-                                                    "WEAVIATE_URL": "http://localhost:8081"}},
+                                                    "WEAVIATE_URL": "http://127.0.0.1:8081"}},
                             "user-own": {"command": "x"}}}
     (home / ".claude.json").write_text(json.dumps(stale), encoding="utf-8")
     case = _URL_TABLE["cases"][2]
@@ -280,7 +280,7 @@ def test_query_code_graph_env_outranks_config_per_knob(monkeypatch, tmp_path: Pa
         sys.modules.pop("query_code_graph", None)
     mod = _import_qcg(monkeypatch, tmp_path / "b", {})
     try:
-        assert (mod.GRPC_PORT, mod.OLLAMA_URL) == (50052, "http://localhost:11435")
+        assert (mod.GRPC_PORT, mod.OLLAMA_URL) == (50052, "http://127.0.0.1:11435")
     finally:
         sys.modules.pop("query_code_graph", None)
 
@@ -325,7 +325,7 @@ def test_connect_v4_scheme_case_and_ipv6_host(monkeypatch, url, host, port, secu
     monkeypatch.delenv("GRPC_PORT", raising=False)
     assert wh.connect_v4(url) == "client"
     assert (seen["http_host"], seen["http_port"], seen["http_secure"]) == (host, port, secure)
-    assert seen["grpc_host"] == host
+    assert seen["grpc_host"] == ("127.0.0.1" if host == "localhost" else host)
 
 
 # ─── 4. SSRF allowlist ──────────────────────────────────────────────────
@@ -360,7 +360,7 @@ _SHELLS = [pytest.param(["bash", str(HOOKS / "pre-tool-use.sh")], id="sh")]
 if shutil.which("pwsh"):
     _SHELLS.append(pytest.param(["pwsh", *PWSH_BASE_FLAGS, "-File", str(HOOKS / "pre-tool-use.ps1")], id="ps1"))
 
-_MOVED = {"WEAVIATE_URL": "http://127.0.0.1:18081", "LOCAL_MODELS_URL": "http://localhost:21435",
+_MOVED = {"WEAVIATE_URL": "http://127.0.0.1:18081", "LOCAL_MODELS_URL": "http://127.0.0.1:21435",
           "VCT_HUB_PORT": "17777"}
 
 

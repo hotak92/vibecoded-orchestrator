@@ -371,6 +371,7 @@ try:
         CODEGRAPH_SKIP_SUFFIXES as _VCO_CODEGRAPH_SKIP_SUFFIXES,
         TRANSIENT_STATE_MARKER as _VCO_TRANSIENT_STATE_MARKER,
         classify_row,
+        ignore_dirs as _default_ignore_dirs,
         is_deleted_primary_row,
         path_is_ignored,  # noqa: F401 — re-exported (parity test asserts identity)
         path_reachable_on_disk,
@@ -427,7 +428,8 @@ try:
     # skip fires there and whose end-of-walk flush is the analyzer's.
     from vco_lib import codegraph_lang as _codegraph_lang
     from vco_lib import codegraph_config_refs as _cfg_refs  # v0.2.105: config-file links
-    from vco_lib.codegraph_lang.config import CONFIG_GLOBS, CONFIG_NAME_SKIP_SUFFIXES
+    from vco_lib.codegraph_lang.config import (
+        CONFIG_DISPATCH_KEY, CONFIG_FORMATS, CONFIG_GLOBS, CONFIG_NAME_SKIP_SUFFIXES)
     from vco_lib.codegraph_lang._shared import (
         prune_policy_skipped_files as _prune_policy_skipped_files,
     )
@@ -476,15 +478,19 @@ try:
         prune_file_rows as _prune_file_rows, prune_git_deleted_files as _prune_git_deleted_files,
         filter_changed_files as _filter_changed_files_impl,
     )
+    from vco_lib.codegraph_lookup import confirmed_entity_rows as _confirmed_entity_rows
     from vco_lib.codegraph_rust_modules import single_file_scope as _single_file_scope
     # v0.2.105: the source-exclusion decision (walk + single-file) lives in ONE
     # vco_lib home; the walk now judges only the path BELOW its root.
     from vco_lib.codegraph_source_filter import (  # noqa: F401 — two re-exports (tests)
+        CODE_EXT_TO_LANG,
         classify_finder_files as _classify_finder_files_impl,
         is_under_transient_state as _is_under_transient_state,
         keep_source_file as _keep_source_file,
         path_is_excluded as _path_is_excluded,
     )
+    from vco_lib import codegraph_ignore_file as _ign  # v0.2.113: the project's .vcoignore
+    from vco_lib import codegraph_source_text as _source_text
     from vco_lib import codegraph_walk_diagnosis as _walk_diag  # v0.2.105: empty-walk verdict
     # v0.2.91 dogfood fix: the orchestrator-root heuristic behind the
     # `--index-dot-claude` default has TWO callers now (here and the deferral
@@ -558,126 +564,15 @@ def _collection_name(base: str, project_name: str) -> str:
     return f"{prefix}_{base}"
 
 
-# ---------------------------------------------------------------------------
-# File-walk ignore directories (v0.2.16 — addendum D)
-# ---------------------------------------------------------------------------
-# Centralised set of directory names that the file-walk should always
-# skip. Previously each `_find_*_files` method had its own near-duplicate
-# inline set; new entries (notably ``"worktrees"``) had to be added in
-# 11 places. Factoring to a module-level frozenset means there's one
-# place to add a new entry. Language-specific extras are still
-# permitted via `_ignore_dirs_for(language)` below.
-#
-# The ``"worktrees"`` entry is the v0.2.16 reason for this refactor:
-# `.claude/worktrees/agent-<hex>/` directories are git worktree clones
-# of the main repo and are exact byte copies of main-repo source. The
-# analyzer would walk them, attempt to re-analyze the same symbols,
-# and trip the (now-fixed by replace()) 422 collision storm — even
-# with replace(), walking worktrees is wasted work and produces
-# duplicate-effort metrics. Skipping them upfront is the cleanest fix.
-_COMMON_IGNORE_DIRS: frozenset = frozenset({
-    # Version-control internals
-    '.git', '.svn', '.hg',
-    # Python virtualenv variants
-    '.venv', 'venv', 'env', '.env',
-    'virtualenv', '.tox', 'site-packages',
-    # Python build / cache artefacts
-    '__pycache__', '.pytest_cache',
-    # Generic build outputs
-    'build', 'dist',
-    'out',                  # generic build output (alongside 'build', 'dist')
-    # JS/TS dependency cache
-    'node_modules',
-    # v0.2.16 — git-worktree clones under .claude/worktrees/agent-*/
-    'worktrees',
-    # v0.2.72 (P5) — top-level `.wt/` git-worktree container. The
-    # release process creates per-track worktrees under `<repo>/.wt/
-    # v0272-<track>/` (see knowledge/concepts/parallel-pr-coordination-
-    # gotchas). These are exact byte copies of the main-repo source;
-    # walking them re-analyzes the same symbols (wasted work + duplicate
-    # -effort metrics) and, worse, injects the worktree copy's functions
-    # as retrieval "context" noise. `.wt` complements the existing
-    # `worktrees` entry (which only covered `.claude/worktrees/`).
-    '.wt',
-    # v0.2.52 (V52-O.1) — JS/TS framework codegen + cache dirs. SvelteKit
-    # in particular produces a `.svelte-kit/output/` tree full of Rollup
-    # chunks that look like JS source to the analyzer; in real-world
-    # measurements 93% of CodeFunction rows on a SvelteKit project came
-    # from chunk-*.js files. Adding the framework codegen + cache dirs
-    # here prevents this entire pollution class.
-    '.svelte-kit',          # SvelteKit codegen (output/, generated/)
-    '.next',                # Next.js
-    '.nuxt',                # Nuxt
-    '.cache',               # generic framework cache
-    '.parcel-cache',        # Parcel
-    '.turbo',               # Turborepo
-    '.angular',             # Angular cache
-})
-
-
-# Language-specific extensions of `_COMMON_IGNORE_DIRS`. Anything in the
-# language extras is merged with the common set when `_find_*_files`
-# calls `_ignore_dirs_for(language)`. Keep entries minimal and
-# justify each one (most languages just inherit the common set).
-_LANGUAGE_IGNORE_DIRS_EXTRAS: Dict[str, frozenset] = {
-    # Go modules vendored into ./vendor/
-    'go':     frozenset({'vendor'}),
-    # Rust build output
-    'rust':   frozenset({'target'}),
-    # Gradle + Maven outputs
-    'java':   frozenset({'.gradle', 'target'}),
-    # Ruby vendored gems + bundler cache
-    'ruby':   frozenset({'vendor', '.bundle'}),
-    # .NET / VS workspace artefacts
-    'csharp': frozenset({'obj', 'bin', '.vs'}),
-    # JS / TS test-coverage reports + vendored third-party deps.
-    # v0.2.72 (P5): `vendor` — some JS/TS projects vendor third-party
-    # libraries into `<pkg>/vendor/` (the live example, a vendored diagram
-    # editor, left in v0.2.102; the class of noise stays). Those
-    # are minified/third-party sources, not first-party code; indexing
-    # them injects thousands of vendor functions as retrieval noise.
-    # (Go/Ruby already skip `vendor` via their own extras above.)
-    'js':     frozenset({'coverage', 'vendor'}),
-    'ts':     frozenset({'coverage', 'vendor'}),
-    # Languages with no extras (placeholder — explicit is better than
-    # implicit when the analyzer learns a new language family later)
-    'shell':  frozenset(),
-    'lua':    frozenset(),
-    'cpp':    frozenset(),
-    'python': frozenset(),
-    'proto':  frozenset(),
-}
-
-
-# v0.2.75 (P1b-2): the ONE derived ignore-set — the union of the common set
-# and EVERY language's extras. Applied by the walk (below), mirrored by the
-# resync prune/probe (vco_lib/codegraph_row_classify.py::
-# CODEGRAPH_IGNORE_PARTS — value-compared by
-# tests/test_codegraph_row_classify_parity.py) and sibling to the Rust
-# language-detection list (codegraph.rs::ignored_dirs(); documented delta in
-# the same parity test).
-#
-# WHY the union replaced per-language application: the extras being
-# per-language made the WALK and the prune/probe disagree per row class —
-# a `.py` under `coverage/` was walked (python's set lacked `coverage`)
-# while the resync prune deleted its rows (delete/recreate churn), and a
-# stale row under `target/` was counted owed forever because no walk ever
-# descends there (immortal convergence loop). Deliberate trade-off: dirs
-# like `bin/` / `vendor/` are now excluded for EVERY language — first-party
-# scripts in a top-level `bin/` stop being indexed, accepted against the
-# immortal-row class this kills. `_LANGUAGE_IGNORE_DIRS_EXTRAS` stays as the
-# documented DEFINITION of which ecosystem contributed each entry.
-_ALL_IGNORE_PARTS: frozenset = _COMMON_IGNORE_DIRS | frozenset().union(
-    *_LANGUAGE_IGNORE_DIRS_EXTRAS.values()
-)
+# Folder names left out by default: ONE set for every language, in
+# vco_lib.codegraph_row_classify (v0.2.113; the tables that had to match it are gone).
+_COMMON_IGNORE_DIRS = _ALL_IGNORE_PARTS = _VCO_CODEGRAPH_IGNORE_PARTS
 
 
 def _ignore_dirs_for(language: str, index_dot_claude: bool = False) -> frozenset:
     """Return the directory-skip set (v0.2.75: language-independent).
 
-    Returns :data:`_ALL_IGNORE_PARTS` — the union of the common set and
-    every language's extras — for EVERY language (see the union constant's
-    comment for why per-language application was retired). The ``language``
+    Returns :data:`_ALL_IGNORE_PARTS` for EVERY language. The ``language``
     parameter is kept for call-site compatibility and future re-scoping.
 
     ``index_dot_claude`` (v0.2.72, P5) gates the ``.claude`` directory:
@@ -699,10 +594,7 @@ def _ignore_dirs_for(language: str, index_dot_claude: bool = False) -> frozenset
     default in ``_resolve_index_dot_claude``).
     """
     del language  # v0.2.75: one union set for every language (see above)
-    dirs = _ALL_IGNORE_PARTS
-    if not index_dot_claude:
-        dirs = dirs | frozenset({'.claude'})
-    return dirs
+    return _default_ignore_dirs(index_dot_claude=index_dot_claude)
 
 
 
@@ -851,33 +743,8 @@ def _canonical_lang_id(label: Optional[str]) -> str:
 # `_dispatch_name_for_file`). A file whose extension is absent from this
 # table is silently a no-op in single-file mode (matches the directory
 # walk, which would never have discovered it either).
-_EXT_TO_DISPATCH_NAME: Dict[str, str] = {
-    ".py":     "python",
-    ".lua":    "lua",
-    ".cpp":    "cpp",
-    ".cc":     "cpp",
-    ".cxx":    "cpp",
-    ".c":      "cpp",   # _find_cpp_files globs *.c into the cpp dispatch
-    ".h":      "cpp",
-    ".hpp":    "cpp",
-    ".js":     "javascript",
-    ".mjs":    "javascript",
-    ".jsx":    "javascript",
-    ".ts":     "typescript",
-    ".tsx":    "typescript",
-    ".go":     "go",
-    ".rs":     "rust",
-    ".java":   "java",
-    ".rb":     "ruby",
-    ".sh":     "shell",
-    ".bash":   "shell",
-    ".cs":     "csharp",
-    ".proto":  "proto",
-    ".svelte": "svelte",
-    ".ps1":    "powershell",
-    ".psm1":   "powershell",
-    ".tweakers": "config", ".ini": "config", ".json": "config",  # codegraph_lang.config
-}
+_EXT_TO_DISPATCH_NAME: Dict[str, str] = {  # the ONE home + config files
+    **CODE_EXT_TO_LANG, **dict.fromkeys(CONFIG_FORMATS, CONFIG_DISPATCH_KEY)}
 
 
 # v0.2.72 (P5 + pre-gate audit F8): name-suffix skip sets for JS/TS build
@@ -895,13 +762,8 @@ _TS_SKIP_SUFFIXES: tuple = (
 
 # ---------------------------------------------------------------------------
 # v0.2.75 (P1b) / X-1 v0.2.76: the classifier constants are now the SAME
-# objects as the imported ``vco_lib.codegraph_row_classify`` module's — the
-# classifier functions (imported at module top) read the vco_lib copies, so we
-# re-export those here for any other consumer in this file and lock the WALK's
-# own derived ignore-set against them. The walk's ``_ALL_IGNORE_PARTS`` (built
-# from this file's per-language tables) MUST equal the shared classifier set;
-# a divergent walk-table edit fails LOUDLY here rather than silently letting
-# the walk and the classifier disagree about which dirs are ignored.
+# objects as the imported ``vco_lib.codegraph_row_classify`` module's,
+# re-exported here for any other consumer in this file.
 # ---------------------------------------------------------------------------
 CODEGRAPH_IGNORE_PARTS: frozenset = _VCO_CODEGRAPH_IGNORE_PARTS
 CODEGRAPH_SKIP_SUFFIXES: tuple = tuple(_VCO_CODEGRAPH_SKIP_SUFFIXES)
@@ -909,16 +771,6 @@ CODEGRAPH_SKIP_SUFFIXES: tuple = tuple(_VCO_CODEGRAPH_SKIP_SUFFIXES)
 #: and vco_lib/codegraph_row_classify.py::TRANSIENT_STATE_MARKER.
 TRANSIENT_STATE_MARKER: str = _VCO_TRANSIENT_STATE_MARKER
 
-# Loud lock: the walk's own derived ignore-set must equal the shared
-# classifier set (they used to be pinned byte-for-byte via the deleted mirror
-# + the parity test's value-compare; now the values ARE shared and this
-# assertion guards the walk-table derivation instead).
-assert _ALL_IGNORE_PARTS == CODEGRAPH_IGNORE_PARTS, (
-    "analyze_code_graph walk ignore-set (_ALL_IGNORE_PARTS) diverged from "
-    "vco_lib.codegraph_row_classify.CODEGRAPH_IGNORE_PARTS — the walk and the "
-    "classifier would disagree. Reconcile the per-language ignore tables with "
-    "the shared set."
-)
 assert tuple(_JS_SKIP_SUFFIXES + _TS_SKIP_SUFFIXES) == CODEGRAPH_SKIP_SUFFIXES, (
     "analyze_code_graph skip-suffixes diverged from "
     "vco_lib.codegraph_row_classify.CODEGRAPH_SKIP_SUFFIXES."
@@ -979,7 +831,7 @@ _FINDER_SPECS: Dict[str, Tuple[str, Tuple[str, ...], Optional[Tuple[str, ...]]]]
 _DISPATCH_OF_SPEC: Dict[str, str] = {"js": "javascript", "ts": "typescript"}
 
 
-def _dispatch_name_for_file(file_path: Path) -> str:
+def _dispatch_name_for_file(file_path: Path, *, brought_back: bool = False) -> str:
     """Return the `lang_dispatch` name for ``file_path``'s extension.
 
     Parity contract: the values returned here MUST equal the first
@@ -1002,11 +854,8 @@ def _dispatch_name_for_file(file_path: Path) -> str:
     # files have a code extension but are deliberately excluded from the
     # directory walk; single-file mode must agree so an edit to one is a
     # no-op rather than an inconsistent index.
-    if any(name.endswith(s) for s in _JS_SKIP_SUFFIXES):
-        return ""
-    if any(name.endswith(s) for s in _TS_SKIP_SUFFIXES):
-        return ""
-    if name.startswith("vite.config") or name.endswith(CONFIG_NAME_SKIP_SUFFIXES):
+    if not brought_back and (name.startswith("vite.config") or name.endswith(
+            _JS_SKIP_SUFFIXES + _TS_SKIP_SUFFIXES + CONFIG_NAME_SKIP_SUFFIXES)):
         return ""
     return _EXT_TO_DISPATCH_NAME.get(file_path.suffix.lower(), "")
 
@@ -1433,6 +1282,7 @@ class CodeGraphAnalyzer:
         # intact. Set by main() from `--force-rewalk` / its env transport.
         # Full rationale: `vco_lib/codegraph_extractor_generation.py`.
         self.force_rewalk: bool = False
+        self.rewalk_selective: bool = False  # v0.2.113: write only the files that gain rows
 
     def connect(self):
         """Connect through the SAME resolver every other writer uses (v0.2.94).
@@ -2303,18 +2153,13 @@ class CodeGraphAnalyzer:
         # imperative code never produced an API without its handler, so this is
         # purely defensive — never fabricate an edge).
         #
-        # ── v0.2.92 (Defect B): disambiguate same-named symbols in ONE file ──
-        # `full_name` is `{file_stem}.{symbol}` in every producer, so two
-        # same-named symbols in one file shared a deterministic UUID and the
-        # later write silently overwrote the earlier (11 × `secrets.drop`; the
-        # systemd/launchd/Windows impls of `boot.register` collapsed onto one
-        # row each). Occurrence 1 keeps the BARE key, so every UUID stored today
-        # is still written by this walk — a PURE ADD that orphans nothing and
-        # engages no delete path. Rule + key-space rationale: the identity
-        # banner in `vco_lib/codegraph_guards`.
-        _dup_ids = _guards.assign_duplicate_identity_suffixes(
-            [(e.kind, e.identity_key()) for e in fx.entities]
-        )
+        # ── v0.2.92 (Defect B) + v0.2.113: same-named symbols in ONE file ──
+        # `full_name` is `{file_stem}.{symbol}` in most producers, so twins
+        # (nested `Config`s, overloads, per-OS variants) shared an identity. A
+        # twin's unique name is its uuid key AND its stored `full_name` — what
+        # every reader keys a symbol on; a symbol without a twin keeps today's
+        # id. The ONE rule: `_guards.file_entity_identities`.
+        _dup_ids = _guards.file_entity_identities(fx.entities)
         _n_dup = sum(1 for s in _dup_ids if s is not None)
         if _n_dup:
             self._identity_collisions = getattr(self, "_identity_collisions", 0) + _n_dup
@@ -2323,10 +2168,13 @@ class CodeGraphAnalyzer:
         written_by_full_name: Dict[str, str] = {}
         written: List[Tuple[Any, str]] = []  # (entity, uuid) for the config links
         for _i, entity in enumerate(fx.entities):
+            _own_name = entity.full_name  # what a producer's handler link names
             if _dup_ids[_i] is not None:
                 # Copy before mutating: producers may reuse an extras dict.
                 entity.extras = dict(entity.extras)
                 entity.extras["_identity_key"] = _dup_ids[_i]
+                if entity.full_name:
+                    entity.full_name = _dup_ids[_i]
             entity.references = dict(entity.references)
             # Reference shape is KIND-SPECIFIC and byte-identity-critical:
             #   * CLASS / FUNCTION → references={"module": module_uuid} (every
@@ -2344,8 +2192,8 @@ class CodeGraphAnalyzer:
                     entity.references["handler"] = handler_uuid
             written_uuid = self.store_entity(entity)
             written.append((entity, written_uuid))
-            if entity.full_name:
-                written_by_full_name[entity.full_name] = written_uuid
+            if _own_name:
+                written_by_full_name[_own_name] = written_uuid
             if entity.kind == KIND_CLASS and entity.full_name:
                 self.class_cache[entity.full_name] = written_uuid
             elif entity.kind == KIND_FUNCTION and entity.full_name:
@@ -3447,6 +3295,7 @@ class CodeGraphAnalyzer:
         # process must never leak into this run's stats. v0.2.103 (plan 24):
         # the per-collection ledger resets with it (remedy names REAL classes).
         _reset_prune_ledgers(self)  # + the unlisted-class record (v0.2.107 CG-2)
+        self._source_problems = {}  # v0.2.113: files not read cleanly (codegraph_source_text)
         self._policy_skipped = {}  # S16-3: per-run policy-skip record (flushed per walk)
         # v0.2.100 (--as-extra-path): repo_path IS an extra path → only rows PROVABLY
         # stamped with it are ever judged/deleted (source_is_owned strict).
@@ -3597,7 +3446,7 @@ class CodeGraphAnalyzer:
                 ):
                     per_lang_files.append(entry)
         else:
-            source_roots = [repo_path] + canonical_extras
+            source_roots = _ign.hold([repo_path] + canonical_extras)  # one reading of each .vcoignore
             # v0.2.73 (per-root .claude gate): the resolved `index_dot_claude`
             # applies to the PRIMARY repo only; every `--extra-path` root walks
             # with `.claude` EXCLUDED (maintainer decision: an extra's `.claude/`
@@ -3651,6 +3500,9 @@ class CodeGraphAnalyzer:
                             files = self._union_stale_into_changed(
                                 source_root, all_files, files, self._root_stamp(source_root, is_extra_root),
                             )
+                            files = _ign.with_unignored(  # files a changed .vcoignore no longer leaves out
+                                self.project_name, source_root, all_files, files,
+                                _ignore_dirs_for(lang_name, self.index_dot_claude))
                             files = _cfg_refs.requeue_on_config_change(  # a config edit relinks code
                                 self, source_root, lang_name, all_files, files, since_commit)
                             stats['incremental_unchanged_files'] += len(all_files) - len(files)
@@ -3801,6 +3653,10 @@ class CodeGraphAnalyzer:
                 file=sys.stderr,
             )
 
+        stats['source_problems'] = _source_text.summary_line(self._source_problems)
+        if stats['source_problems']:
+            print(f"   ⚠️  {stats['source_problems']}")
+
         # v0.2.92 (Defect B): ONE accounting line per walk, never per
         # occurrence — one project measured ~4,000 of these.
         if int(getattr(self, "_identity_collisions", 0)):
@@ -3873,6 +3729,7 @@ class CodeGraphAnalyzer:
 
         # v0.2.111: every unscoped walk ends with the path-set orphan reconcile.
         stats.update(_path_rec.reconcile_walked_roots(self, source_roots, current_paths_by_root, lang))
+        _ign.record_walk(self.project_name, source_roots, stats, lang)
 
         # v0.2.16 (1.4 / addendum H): --prune-stale pass.
         # Walk every per-project code-graph collection and delete any
@@ -4167,7 +4024,10 @@ class CodeGraphAnalyzer:
             )
             return []
 
-        dispatch_name = _dispatch_name_for_file(resolved)
+        rel_parts = resolved.relative_to(repo_root).parts
+        rules = _ign.rules_for(repo_root)
+        dispatch_name = _dispatch_name_for_file(  # a `!` line may name a bundled file
+            resolved, brought_back=rules.decide(rel_parts)[1] == len(rel_parts))
         if not dispatch_name:
             # Unrecognised / deliberately-skipped extension. The directory
             # walk would not have indexed it either → silent no-op.
@@ -4198,8 +4058,7 @@ class CodeGraphAnalyzer:
             ignore_lang, getattr(self, "index_dot_claude", False),
         )
         ignore_dirs = ignore_dirs | frozenset({'.wt', 'vendor'})
-        rel_parts = resolved.relative_to(repo_root).parts
-        if _path_is_excluded(rel_parts, ignore_dirs):
+        if _path_is_excluded(rel_parts, ignore_dirs, rules):
             print(
                 f"ℹ️  Single-file analyze: {resolved} is under an ignored "
                 "directory or .claude/state/ — skipping (the directory walk "
@@ -4216,7 +4075,7 @@ class CodeGraphAnalyzer:
             if lang_name == dispatch_name:
                 # RESOLVED root (relativize against the gated operand); + Rust module dependents (W6-G).
                 return [(lang_name, analyze_fn, _single_file_scope(resolved, repo_root, lambda p: _path_is_excluded(
-                    p.relative_to(repo_root).parts, ignore_dirs)), repo_root)]
+                    p.relative_to(repo_root).parts, ignore_dirs, rules)), repo_root)]
 
         # dispatch_name not present in lang_dispatch (shouldn't happen —
         # the map is kept in lock-step). Defensive no-op.
@@ -4505,11 +4364,10 @@ class CodeGraphAnalyzer:
                     lambda d=description: generate_embedding(d)
                 ),
             )
-            try:
-                self.store_entity(entity)
-                count += 1
-            except Exception as exc:  # non-fatal: skip this row, keep going
-                logger.debug(f"store_entity failed for an interaction: {exc}")
+            # A failed write fails the FILE, like any other row's: swallowed, it
+            # read as success and the end-of-walk reconcile deleted the old rows.
+            self.store_entity(entity)
+            count += 1
         return count
 
     def _count_stale_rows_in_collection(self, coll) -> Optional[int]:
@@ -4708,7 +4566,7 @@ class CodeGraphAnalyzer:
                     path_prop,
                     _is_orphan,
                     extra_props=[_EMBED_REVISION_PROP, "project_source"],
-                    log_prefix="orphan-clear",
+                    log_prefix="orphan-clear", note_left_out=True,
                 )
                 orphans_cleared += deleted
                 orphan_failures += failures
@@ -4994,7 +4852,7 @@ class CodeGraphAnalyzer:
         the only copy. Outside a walk (direct callers: no root is known) any
         row counts, as before. Every owned match must be current to skip.
         """
-        if getattr(self, "force_rewalk", False):
+        if getattr(self, "force_rewalk", False) and not getattr(self, "rewalk_selective", False):
             return None
         try:
             stale_files = self._get_stale_file_set()
@@ -5275,18 +5133,15 @@ class CodeGraphAnalyzer:
         if not full_name or total_chunks <= 1:
             return fallback
         try:
-            flt = Filter.by_property("full_name").equal(full_name)
-            fp = canonical_props.get("file_path") or ""
-            if fp:
-                flt = flt & Filter.by_property("file_path").equal(fp)
-            if self.project_name:
-                flt = flt & Filter.by_property("project").equal(self.project_name)
-            resp = self.functions_collection.query.fetch_objects(
-                filters=flt, limit=max(total_chunks + 4, 8),
-                return_properties=["function_body", "chunk_num"],
+            # Exact, confirmed rows only: the tokenized `full_name` read also
+            # returns a same-named twin's chunks (`x#2` for `x`).
+            objs = _confirmed_entity_rows(
+                self.functions_collection, filter_cls=Filter, project=self.project_name or "",
+                full_name=full_name, file_path=canonical_props.get("file_path") or "",
+                return_properties=["function_body", "chunk_num", "full_name", "file_path", "project"],
             )
             rows: List[tuple] = []
-            for obj in resp.objects:
+            for obj in objs:
                 p = obj.properties or {}
                 try:
                     cn = int(p.get("chunk_num") or 0)
@@ -5546,7 +5401,7 @@ class CodeGraphAnalyzer:
                 _guards.walk_count("xref_reads")
                 canonical = self.functions_collection.query.fetch_object_by_id(
                     func_uuid,
-                    return_properties=["function_body", "total_chunks", "language"],
+                    return_properties=["function_body", "total_chunks", "language", "file_path"],
                 )
                 body = canonical.properties.get("function_body", "") if canonical is not None else ""
                 if not body:
@@ -6592,7 +6447,11 @@ def main():
     # v0.2.92: CLI flag OR its env transport (ONE resolver, in vco_lib).
     analyzer.force_rewalk = _extractor_gen.resolve_force_rewalk(args.force_rewalk) or _cem_plan.rewalk or args.revision_heal  # a fill visits every row
     analyzer.revision_heal = bool(args.revision_heal)  # the listed files all own owed rows
-    if analyzer.force_rewalk:
+    analyzer.rewalk_selective = bool(analyzer.force_rewalk and not (_cem_plan.rewalk or args.revision_heal)
+                                     and _extractor_gen.selective_rewalk(repo_path))
+    if analyzer.rewalk_selective:
+        print("🔁 Selective re-walk: every file is extracted, only files that gain symbols are written.")
+    elif analyzer.force_rewalk:
         print("🔁 Force re-walk: re-extracting every file in scope (per-entity "
               "content-hash gating unchanged — unchanged rows do NOT re-embed).")
 
@@ -6763,6 +6622,7 @@ def main():
                 # v0.2.92: non-zero => N entities embedded UN-CHUNKED because
                 # their chunk plan could not be computed => retrieval degraded.
                 "chunk_plan_failures": stats.get("chunk_plan_failures", 0),
+                "source_problems": stats.get("source_problems", ""),
                 "language": args.language or "",
                 "prune_stale": bool(args.prune_stale),
                 "tally": _tally_line,  # CGWRITE-11 (logged by the catch-up / extras refresh)
@@ -6813,7 +6673,7 @@ def main():
             repo_path, force_rewalk=getattr(analyzer, "force_rewalk", False), project=project_name,
             only_file=args.only_file, only_files_from=args.only_files_from,
             language=args.language, insert_errors=stats.get("insert_errors", 0), failing_rows=stats.get("insert_error_rows"),
-            files_analyzed=stats.get("files_analyzed", 0),
+            files_analyzed=stats.get("files_analyzed", 0), selective=analyzer.rewalk_selective,
         )
         if _stamped:
             print(f"   Extractor generation: recorded {_stamped}")
@@ -6921,7 +6781,7 @@ def main():
         # v0.2.91 wave-3 fix (MAJOR-1): the NARROW paired clear, at the only
         # point that proves the walk actually happened. v0.2.95 F1 adds the
         # chunker re-sync's code-graph half, recorded in the WALKED project (v0.2.107; an extra folder: nowhere).
-        _deferral_op("record_successful_walk", deferral_root, args.force_recreate, bool(_stamped), None if args.as_extra_path else repo_path, classes_created=getattr(analyzer, "collections_created", ()), scoped=bool(args.only_file or args.only_files_from or args.language or args.incremental or args.since_commit))
+        _deferral_op("record_successful_walk", deferral_root, args.force_recreate, bool(_stamped) and not analyzer.rewalk_selective, None if args.as_extra_path else repo_path, classes_created=getattr(analyzer, "collections_created", ()), scoped=bool(args.only_file or args.only_files_from or args.language or args.incremental or args.since_commit), files_failed=stats.get("files_skipped", 0))
         return 0
 
     finally:

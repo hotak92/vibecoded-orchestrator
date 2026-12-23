@@ -310,12 +310,32 @@ def _is_bare(program: str) -> bool:
     return not (os.sep in program or (os.altsep and os.altsep in program))
 
 
+def _windows_starts_another(name: str, hit: str, cwd: Any = None) -> bool:
+    """Would ``CreateProcess`` start something else than *hit* for the bare
+    *name*? It looks in the program's own folder, the current one, ``System32``
+    and the Windows folder BEFORE ``PATH``, and only for an ``.exe``. In a venv
+    the program is the base ``python.exe``; *cwd* is the folder the child gets.
+    Any other program of that name in one of them counts: starting *hit* by its
+    path is right in every case."""
+    if not hit.lower().endswith(".exe"):
+        return True
+    windows = os.environ.get("SystemRoot") or r"C:\Windows"
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    for folder in (os.path.dirname(sys.executable), os.path.dirname(base), os.getcwd(),
+                   os.fsdecode(cwd or "."), os.path.join(windows, "System32"), windows):
+        first = os.path.join(folder, name if name.lower().endswith(".exe") else name + ".exe")
+        if os.path.isfile(first) and path_key(first, windows=True) != path_key(hit, windows=True):
+            return True
+    return False
+
+
 def run(argv: Sequence[str], **kw: Any) -> "subprocess.CompletedProcess[Any]":
     """:func:`subprocess.run` that spawns what :func:`which` finds: a bare
     ``argv[0]`` whose hit is in a table directory missing from PATH runs by
     its absolute path, and (unless the caller passed ``env``) that directory
-    is placed on the child's PATH per its placement. Everything else is
-    unchanged."""
+    is placed on the child's PATH per its placement. On Windows a hit on PATH
+    runs by its absolute path too when the bare name would start another
+    program. Everything else is unchanged."""
     args = list(argv)
     if args and isinstance(args[0], str) and _is_bare(args[0]):
         current = _path_of(None)
@@ -330,6 +350,8 @@ def run(argv: Sequence[str], **kw: Any) -> "subprocess.CompletedProcess[Any]":
                 child["PATH"] = _placed(current, [hit_dir] if first else [],
                                         [] if first else [hit_dir])
                 kw["env"] = child
+        elif hit and os_key() == "windows" and _windows_starts_another(args[0], hit[1], kw.get("cwd")):
+            args[0] = hit[1]
     return subprocess.run(args, **kw)
 
 

@@ -35,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import dist_binary_repair  # noqa: E402
+from tests.common.unreadable import unwritable  # noqa: E402
 from vco_lib.dist_binary_repair import (  # noqa: E402
     RepairOutcome,
     dist_dirty_paths,
@@ -198,7 +199,7 @@ class DistBinaryRepairTests(unittest.TestCase):
 
         import vco_lib.dist_binary_repair as dbr
 
-        src = inspect.getsource(dbr.restore_paths_from_head)
+        src = inspect.getsource(dbr._restore_one)
         self.assertIn('["checkout", "HEAD", "--", rel]', src)
         self.assertNotIn('["checkout", "--", rel]', src)
 
@@ -250,16 +251,11 @@ class DistBinaryRepairTests(unittest.TestCase):
         Skipped when running as root (root ignores the permission bits, so the
         checkout succeeds and there is nothing to assert).
         """
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            self.skipTest("running as root: permission bits do not block writes")
         (self.repo / BIN_REL).write_bytes(b"STALE-LAUNCHER")
         dist_dir = self.repo / DIST_REL
-        mode = dist_dir.stat().st_mode
-        os.chmod(dist_dir, 0o500)  # r-x: no create/replace inside
-        try:
-            outcome = repair_dist_binaries(self.repo, DIST_REL)
-        finally:
-            os.chmod(dist_dir, mode)
+        said: list = []
+        with unwritable(dist_dir):  # no create/replace inside
+            outcome = repair_dist_binaries(self.repo, DIST_REL, log=lambda *a: said.append(a))
         # Neither leg can write in a read-only dir; the module must report the
         # failure rather than claim success.
         self.assertEqual(outcome.dirty, (BIN_REL,))
@@ -267,7 +263,59 @@ class DistBinaryRepairTests(unittest.TestCase):
         self.assertEqual(outcome.failed, (BIN_REL,))
         self.assertFalse(outcome.handoff_needed)
         # And it must not have corrupted the on-disk file.
+        self.assertTrue((self.repo / BIN_REL).is_file(), said)
         self.assertEqual((self.repo / BIN_REL).read_bytes(), b"STALE-LAUNCHER")
+
+    def _checkout_that(self, breaks_the_file) -> tuple[RepairOutcome, list[str]]:
+        """Run the repair with a ``git checkout`` that fails after it has
+        already dealt with the old file, as git does (it deletes first)."""
+        import vco_lib.dist_binary_repair as dbr
+
+        target = self.repo / BIN_REL
+        target.write_bytes(b"STALE-LAUNCHER")
+        real = dbr.git_meta.run_git
+
+        def run_git(root, args, **kw):
+            if args[0] != "checkout":
+                return real(root, args, **kw)
+            breaks_the_file(target)
+            return 128, "", "error: unable to create file: Permission denied"
+
+        with mock.patch.object(dbr.git_meta, "run_git", run_git):
+            outcome = repair_dist_binaries(self.repo, DIST_REL)
+        return outcome, sorted(p.name for p in target.parent.iterdir())
+
+    def test_a_failed_checkout_gives_the_launcher_binary_back(self) -> None:
+        for name, breaks in (("deleted", Path.unlink), ("half written", lambda p: p.write_bytes(b"HE"))):
+            with self.subTest(name):
+                outcome, _files = self._checkout_that(breaks)
+                self.assertEqual((self.repo / BIN_REL).read_bytes(), b"STALE-LAUNCHER")
+                self.assertEqual(outcome.staged, (BIN_REL,), "the staging leg still runs")
+
+    def test_the_copy_made_for_the_repair_does_not_stay(self) -> None:
+        _outcome, files = self._checkout_that(lambda _p: None)
+        self.assertFalse([f for f in files if ".old-" in f], files)
+        (self.repo / BIN_REL).write_bytes(b"STALE-LAUNCHER")
+        self.assertEqual(repair_dist_binaries(self.repo, DIST_REL).restored, (BIN_REL,))
+        left = [p.name for p in (self.repo / DIST_REL).iterdir() if ".old-" in p.name]
+        self.assertEqual(left, [])
+
+    def test_a_copy_held_open_for_a_moment_is_still_removed(self) -> None:
+        import vco_lib.dist_binary_repair as dbr
+
+        (self.repo / BIN_REL).write_bytes(b"STALE-LAUNCHER")
+        real, refused = Path.unlink, []
+
+        def unlink(path, *a, **kw):
+            if ".old-" in path.name and len(refused) < 2:
+                refused.append(path)
+                raise PermissionError(13, "in use")
+            return real(path, *a, **kw)
+
+        with mock.patch.object(Path, "unlink", unlink), mock.patch.object(dbr.time, "sleep"):
+            self.assertEqual(repair_dist_binaries(self.repo, DIST_REL).restored, (BIN_REL,))
+        self.assertEqual(len(refused), 2)
+        self.assertEqual([p.name for p in (self.repo / DIST_REL).iterdir() if ".old-" in p.name], [])
 
     def test_repair_never_touches_a_dirty_source_file(self) -> None:
         """LEAVE-ALONE leg: the whole point of the dist-scoped pathspec."""

@@ -333,7 +333,7 @@ class TestInstallBundleStandaloneWriteEnv(unittest.TestCase):
         # conftest state-redirect leaves the resolver with no DB.
         result = self._run()
         for name in MODULE_GATEWAY_AGENT_FILES:
-            dest = str(Path(".claude") / "agents" / name)
+            dest = (Path(".claude") / "agents" / name).as_posix()
             self.assertNotIn(dest, result["actions"]["create"])
             self.assertFalse((self.project / ".claude" / "agents" / name).exists())
 

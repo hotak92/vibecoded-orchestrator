@@ -31,6 +31,10 @@ import pytest
 from tests.common.launcher_db_fixture import make_launcher_db
 from vco_lib import codegraph_project_prefix as cpp
 
+#: On Windows a bundle run asks the CLI its version (the hooks' exec form needs
+#: 2.1.139 or newer).
+pytestmark = pytest.mark.usefixtures("fake_claude_cli")
+
 SLUG = "orchestrator-root"
 PREFIX = "VibeCodedOrchestrator"
 ZOMBIE = "Orchestrator_root"

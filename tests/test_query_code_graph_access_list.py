@@ -158,22 +158,19 @@ class QueryCodeGraphAccessListTests(IsolatedTestCase):
             "Expected fan-out across self → peers in env-order",
         )
 
-    def test_no_project_uses_bare_collection(self) -> None:
-        """When ``self.project`` is None (cross-tenant search), the CLI
-        uses the bare collection name and does NOT consult the access
-        list. This mirrors the MCP server's behaviour: empty project
-        means "search everything", not "search self + peers"."""
+    def test_given_peers_replace_the_env_list(self) -> None:
+        """``main()`` passes the resolved grants; a run on ONE named project
+        passes none, whatever the env lists."""
         qcg = _fresh_query_code_graph({
             "VCT_CODE_GRAPH_ACCESS_LIST": "Beta,Gamma",
         })
-        contents = {"CodeFunction": [_FakeObj("foo")]}
-        client = _FakeClient(contents)
-        querier = qcg.CodeGraphQuery(project=None)
+        client = _FakeClient({"Beta_CodeFunction": [_FakeObj("foo")]})
+        querier = qcg.CodeGraphQuery(project="Beta", peers=[])
         querier.client = client
         with mock.patch.object(qcg, "generate_code_embedding", return_value=[0.0] * 2048), \
              mock.patch.object(qcg, "_active_code_vector_slot", return_value="codesage_embed"):
             querier.search_by_concept("foo", collection="CodeFunction", limit=5)
-        self.assertEqual(client.collections.requested, ["CodeFunction"])
+        self.assertEqual(client.collections.requested, ["Beta_CodeFunction"])
 
     def test_results_merged_and_sorted_by_distance(self) -> None:
         """Multi-collection fan-out merges results across collections

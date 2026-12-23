@@ -70,6 +70,18 @@
 
 set -euo pipefail
 
+# The project's folder as the hub stores it. Under Git Bash `pwd` and git say
+# `/c/Users/...`, a name only that shell knows; vct_windows_tools.sh replaces this.
+native_path() { printf '%s' "$1"; }
+
+# Windows (Git Bash): a real Python and jq without CR (the file says why).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # shellcheck source=vct_windows_tools.sh disable=SC1091
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vct_windows_tools.sh"
+        ;;
+esac
+
 # Resolver protocol version this client understands. MUST stay in
 # lock-step with `RESOLVER_PROTOCOL_VERSION` in vco_lib/project_config.py
 # and the ps1 sibling. When the hub reports a HIGHER value, we emit one
@@ -336,16 +348,14 @@ hub_port() {
     local port_file="$state_dir/hub.port"
     if [[ -f "$port_file" ]]; then
         local p
-        # A read failure (perm-denied) leaves $p empty and `tr` writes to
-        # stderr; suppress that and detect the failure via the readability
-        # test so we can emit our own single warning instead.
-        if [[ ! -r "$port_file" ]]; then
+        # The READ decides, not `-r`: a file another program holds locked
+        # (Windows) passes `-r` and still cannot be read.
+        if ! p=$(cat -- "$port_file" 2>/dev/null); then
             _emit_port_warning "hub_port_unreadable" \
                 "hub.port is not readable; using default 7700"
             printf '7700\n'
             return 0
         fi
-        p=$(cat -- "$port_file" 2>/dev/null)
         _hub_port_value "$p" && return 0
         if [[ -n "${p//[$' \t\n\v\f\r']/}" ]]; then
             _emit_port_warning "hub_port_invalid" \
@@ -387,26 +397,26 @@ hub_token() {
         printf '%s' "$VCT_HUB_TOKEN"
         return 0
     fi
-    local state_dir="${VCT_STATE_DIR:-$HOME/.vct}"
+    local state_dir="${VCT_STATE_DIR:-$HOME/.vct}" token
     # Prefer the per-project token file when a project id is known and the
     # scoped file exists + is readable. An unreadable per-project file
     # falls through to the global token (compat), not a hard failure.
     if [[ -n "$project_id" ]]; then
         local proj_file="$state_dir/hub.token.$project_id"
-        if [[ -f "$proj_file" && -r "$proj_file" ]]; then
-            tr -d '[:space:]' < "$proj_file" 2>/dev/null
+        if [[ -f "$proj_file" ]] && token=$(cat -- "$proj_file" 2>/dev/null); then
+            printf '%s' "$token" | tr -d '[:space:]'
             return 0
         fi
     fi
     local token_file="$state_dir/hub.token"
     if [[ -f "$token_file" ]]; then
-        if [[ ! -r "$token_file" ]]; then
+        if ! token=$(cat -- "$token_file" 2>/dev/null); then
             _emit_warning "hub_token_unreadable" \
                 "hub.token is not readable; treating as no token"
             printf ''
             return 0
         fi
-        tr -d '[:space:]' < "$token_file" 2>/dev/null
+        printf '%s' "$token" | tr -d '[:space:]'
         return 0
     fi
     printf ''
@@ -508,7 +518,7 @@ _hub_curl() {
     # echoes "<status>\t<body>"; returns 1 when curl itself fails.
     local url="$1" token="$2"
     local body status
-    if ! body=$(curl --silent --show-error --max-time 5 \
+    if ! body=$(curl --silent --show-error --noproxy '*' --max-time 5 \
                      --header @- \
                      --output - --write-out '\n%{http_code}' "$url" \
                      <<<"Authorization: Bearer ${token}" 2>&1); then
@@ -688,6 +698,7 @@ _maybe_warn_schema_version() {
 looks_like_path() {
     case "$1" in
         /*|./*|../*) return 0 ;;
+        [A-Za-z]:[\\/]*) return 0 ;;  # C:\Users\... under Git Bash
         *) [[ "$1" == */* ]] && return 0 ;;
     esac
     return 1
@@ -701,7 +712,7 @@ resolve_project_id() {
     fi
     local result status body rc
     set +e
-    result=$(hub_get "projects/by-path?path=$(url_encode "$arg")")
+    result=$(hub_get "projects/by-path?path=$(url_encode "$(native_path "$arg")")")
     rc=$?
     set -e
     if [[ $rc -eq 2 ]]; then

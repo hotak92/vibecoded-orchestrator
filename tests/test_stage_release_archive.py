@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(
     reason="needs bash + git",
 )
 
-TARGETS = {"linux-x64": "", "windows-x64": ".exe", "macos-arm64": ""}
+TARGETS = {"linux-x64": "", "windows-x64": ".exe", "macos-arm64": "", "macos-x64": ""}
 BINARIES = ("vct-launcher", "vct-hub", "vct-updater")
 
 # What an install from the extracted tree needs (install.py imports vco_lib;
@@ -251,16 +251,25 @@ def test_smoke_probe_rejects_the_v0_2_108_layout(tmp_path: Path) -> None:
 def test_smoke_probe_passes_on_the_real_staged_tree(tmp_path: Path, fake_claude_cli: object) -> None:
     """GREEN proof on the REAL tree: stage this repo's HEAD, zip-free extract
     path, and run the real ``install.py --bootstrap --json`` from it."""
+    import install
+
+    # The bootstrap looks for THIS host's binaries, so the zip is this host's.
+    target, launcher = install._launcher_binary_relative_path()
     out = tmp_path / "out"
-    res = _stage(REPO_ROOT, out, "linux-x64", "--archive-base", "real")
+    extra: list[str] = []
+    if target == "macos-x64":  # never committed: any files do for this probe
+        for b in BINARIES:
+            _write(tmp_path / "bin" / b, mode=0o755)
+        extra = ["--bin-dir", str(tmp_path / "bin")]
+    res = _stage(REPO_ROOT, out, target, "--archive-base", "real", *extra)
     assert res.returncode == 0, res.stderr
     root = out / "real"
-    probe = _smoke("probe", str(root), "linux-x64",
+    probe = _smoke("probe", str(root), target,
                    env={"PYTHON": sys.executable, "WEAVIATE_URL": "http://127.0.0.1:9"})
     assert probe.returncode == 0, probe.stdout + probe.stderr
     env = json.loads((root / "bootstrap-pre.json").read_text(encoding="utf-8"))
     assert env["paths"]["launcher_binary_exists"] is True
-    assert env["paths"]["launcher_binary"].endswith("launcher/dist/linux-x64/vct-launcher")
+    assert Path(env["paths"]["launcher_binary"]).parts[-4:] == ("launcher", "dist", target, launcher)
 
 
 def test_smoke_probe_fails_when_the_bootstrap_cannot_import(tmp_path: Path) -> None:
@@ -311,7 +320,7 @@ def test_failed_bootstrap_probe_is_surfaced_not_fatal(tmp_path: Path, shim: str)
     _stub_python(bin_dir)
     home = tmp_path / "home"
     home.mkdir()
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "CI": "1",
+    env = {"PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]), "HOME": str(home), "CI": "1",
            "VCT_NON_INTERACTIVE": "1"}
     if shim.endswith(".ps1"):
         cmd = [shutil.which("pwsh") or "pwsh", *PWSH_BASE_FLAGS, "-File", shim,

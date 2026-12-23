@@ -11,6 +11,7 @@
     BADGE_LABEL,
     BADGE_TITLE,
   } from './secret-ref-status';
+  import { migrationFailureText } from './secret-migration';
   import type { ProjectSecretRef } from '$lib/types/project-state';
 
   let { projectId }: { projectId: string } = $props();
@@ -130,14 +131,9 @@
    * V47-C followup: trigger the keychain migration for secret-shaped keys
    * present in the project's .env file. The launcher invokes the
    * `migrate_env_secrets_from_dotenv` Tauri command which forwards the
-   * keys to vct-hub's `/api/v1/secrets/migrate` endpoint.
-   *
-   * If the command isn't yet registered in this build (V47-G-final ships
-   * the Svelte surface ahead of the Rust command on some platforms), we
-   * fall back to a deep-link to the CLI guidance — the underlying hub
-   * endpoint already exists from V47-C, so power users can invoke it via
-   * `python install.py --update --apply-deferred` even without the GUI
-   * wrapper.
+   * keys to vct-hub's `/api/v1/secrets/migrate` endpoint. A failure shows
+   * its own cause: `res.error` when the hub refused, the command's error
+   * when it rejected (an unreadable .env, a rewrite that failed).
    */
   async function migrateFromDotEnv() {
     if (migrating) return;
@@ -164,18 +160,9 @@
         toast.error(res.error || 'Migration failed; see status panel for details.');
       }
     } catch (e) {
-      // Command not registered yet (Tauri build doesn't have this yet) —
-      // surface the CLI fallback path so the user isn't stuck.
-      const msg = e instanceof Error ? e.message : String(e);
-      lastMigration = {
-        ok: false,
-        migrated: [],
-        failed: [],
-        error: `Tauri command unavailable in this build: ${msg}. ` +
-               `Run \`python install.py --update --apply-deferred\` from a ` +
-               `terminal at the project root to perform the migration.`,
-      };
-      toast.error('Migration command not available — see panel for CLI fallback.');
+      const error = migrationFailureText(e);
+      lastMigration = { ok: false, migrated: [], failed: [], error };
+      toast.error(`Migration failed: ${error}`);
     } finally {
       migrating = false;
     }

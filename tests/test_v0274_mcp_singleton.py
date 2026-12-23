@@ -221,6 +221,24 @@ def test_peer_is_orphaned_init_and_dead_parent():
     assert _peer_is_orphaned(_os.getpid()) is False
 
 
+def test_a_folder_named_proc_on_windows_is_not_linux_proc(monkeypatch):
+    """v0.2.113: on Windows ``/proc`` is ``\\proc`` of the current drive. When
+    such a folder exists, a live parent must still count as alive: a wrong
+    answer stops another session's knowledge server."""
+    import sys as _sys
+    from types import SimpleNamespace
+
+    from vco_lib import mcp_singleton
+
+    monkeypatch.setattr(mcp_singleton.sys, "platform", "win32")
+    monkeypatch.setattr(mcp_singleton.os.path, "isdir", lambda _p: True)
+    monkeypatch.setattr(mcp_singleton.os.path, "exists", lambda _p: False)
+    monkeypatch.setitem(_sys.modules, "psutil", SimpleNamespace(
+        pid_exists=lambda _pid: True,
+        Process=lambda _pid: SimpleNamespace(name=lambda: "claude.exe")))
+    assert mcp_singleton._peer_is_orphaned(4242) is False
+
+
 # ─── M-1: cmdline matcher must not match editors/pagers/grep ────────────────
 
 
@@ -289,8 +307,8 @@ def test_backstop_raises_on_drift(srv, monkeypatch, tmp_path):
         srv._assert_workspace_unchanged("hybrid_search")
     msg = str(ei.value)
     # Names BOTH paths + the restart remediation.
-    assert str(ws_load.resolve()) in msg
-    assert str(ws_live.resolve()) in msg
+    assert repr(str(ws_load.resolve())) in msg
+    assert repr(str(ws_live.resolve())) in msg
     assert "RESTART" in msg or "restart" in msg
 
 

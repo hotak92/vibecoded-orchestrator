@@ -42,15 +42,19 @@
 # python3 is missing — handles flat string arrays only (no nested
 # objects / escaped quotes) which is fine for the v1 schema.
 
+# macOS: the metadata.json of this Mac's own architecture, never the other's
+# (on an Intel Mac the tracked arm64 one lists binaries that cannot run there).
+# shellcheck source=launcher-arch.sh
+. "$(dirname "${BASH_SOURCE[0]}")/launcher-arch.sh"
+
 launcher_metadata_path() {
     local repo_root="$1"
     local os="$2"
     case "$os" in
         macos)
-            for d in macos-arm64 macos-x64 experimental_macOS; do
-                local p="$repo_root/launcher/dist/$d/metadata.json"
-                if [ -f "$p" ]; then printf '%s\n' "$p"; return 0; fi
-            done
+            local p
+            p="$repo_root/launcher/dist/$(launcher_mac_dist_subdir)/metadata.json"
+            if [ -f "$p" ]; then printf '%s\n' "$p"; return 0; fi
             ;;
         linux)
             local p="$repo_root/launcher/dist/linux-x64/metadata.json"

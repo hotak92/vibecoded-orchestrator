@@ -1,5 +1,7 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
+# v0.2.113: the .sh sibling looks for a real python3 and jq under Git Bash
+# (vct_windows_tools.sh); this file parses JSON with PowerShell and needs neither.
 #
 # vct_access_check.ps1 — KG access matrix gate client (v0.2.49 Phase 8).
 #
@@ -348,8 +350,12 @@ function Invoke-AccessRequest {
 $response = $null
 $statusCode = 0
 $responseBody = ''
+# This machine is never asked through a proxy. An empty WebProxy means "direct";
+# it works in Windows PowerShell 5.1, which has no -NoProxy.
+$DirectSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }
 try {
     $response = Invoke-WebRequest `
+        -WebSession $DirectSession `
         -Uri $Url `
         -Method GET `
         -Headers @{ 'Authorization' = "Bearer $Token" } `

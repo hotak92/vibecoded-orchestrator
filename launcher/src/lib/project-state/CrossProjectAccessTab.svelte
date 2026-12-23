@@ -27,6 +27,7 @@
 
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
@@ -45,10 +46,13 @@
   // ─── State ──────────────────────────────────────────────────────
   let kgCollections = $state<KgCollectionAccess[]>([]);
   let kgLoading = $state(true);
+  let kgError = $state<unknown>(null);
   let cgMatrix = $state<CodegraphAccessMatrix | null>(null);
   let cgLoading = $state(true);
+  let cgError = $state<unknown>(null);
   let allProjects = $state<ProjectView[]>([]);
   let projectsLoading = $state(true);
+  let projectsError = $state<unknown>(null);
   // v0.2.44 V44-C: cache this project's primary KG binding collection name
   // so we can render the orchestrator-root structural row as non-editable.
   // null when the snapshot hasn't loaded yet or the project has no primary
@@ -64,10 +68,11 @@
   // ─── Load ────────────────────────────────────────────────────────
   async function loadKg() {
     kgLoading = true;
+    kgError = null;
     try {
       kgCollections = await invoke<KgCollectionAccess[]>('kg_list_collections', { projectId });
     } catch (e) {
-      toast.error(e);
+      kgError = e;
     } finally {
       kgLoading = false;
     }
@@ -75,10 +80,11 @@
 
   async function loadCg() {
     cgLoading = true;
+    cgError = null;
     try {
       cgMatrix = await invoke<CodegraphAccessMatrix>('codegraph_list_access', { projectId });
     } catch (e) {
-      toast.error(e);
+      cgError = e;
     } finally {
       cgLoading = false;
     }
@@ -86,10 +92,11 @@
 
   async function loadProjects() {
     projectsLoading = true;
+    projectsError = null;
     try {
       allProjects = await invoke<ProjectView[]>('list_projects_v2');
     } catch (e) {
-      toast.error(e);
+      projectsError = e;
     } finally {
       projectsLoading = false;
     }
@@ -328,6 +335,9 @@
 
     {#if kgLoading || projectsLoading}
       <p class="ps-empty">Loading collections…</p>
+    {:else if kgError !== null || projectsError !== null}
+      <LoadError what="the knowledge-graph access list" message={kgError ?? projectsError}
+        onRetry={() => { void loadKg(); void loadProjects(); }} />
     {:else if kgCollections.length === 0}
       <p class="ps-empty">
         No KG collections found in Weaviate. Has Weaviate been started?
@@ -418,6 +428,9 @@
 
     {#if cgLoading || projectsLoading}
       <p class="ps-empty">Loading grants…</p>
+    {:else if cgError !== null || projectsError !== null}
+      <LoadError what="the code-graph access list" message={cgError ?? projectsError}
+        onRetry={() => { void loadCg(); void loadProjects(); }} />
     {:else if !cgMatrix}
       <p class="ps-empty">No matrix data available.</p>
     {:else}

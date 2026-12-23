@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from vco_lib.codegraph_entities import (
     CodeEntity,
@@ -36,9 +36,9 @@ from vco_lib.codegraph_rust_modules import rust_effective_file_hash, rust_file_i
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     run_pure_extractor,
     scan_to_declaration_terminator,
+    strip_comments,
 )
 
 _RUST_USE_RE = re.compile(r'\buse\s+([^;]+);')
@@ -373,8 +373,7 @@ def extract_rust_file(
     file_hash = rust_effective_file_hash(content, file_path, repo_root)
     relative_path = file_path.relative_to(repo_root).as_posix()
 
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "rust")
 
     # Types + functions: tree-sitter first (v0.2.102), regex fallback.
     # Records the storage loops below consume, whichever path produced them:
@@ -394,12 +393,15 @@ def extract_rust_file(
     # from the same parse when it ran (test-gated items excluded); the
     # comment-stripped regex otherwise (a test-only file keeps its imports).
     imports = defs.imports if defs is not None else regex_rust_imports(content_clean)
+    #: The `impl` / `trait` type a function belongs to (names same-named twins).
+    owners: Dict[Tuple[str, int], Optional[str]] = {}
     if test_only_file:
         types, funcs = [], []
     elif defs is not None:
         note_path("rust", "tree-sitter")
         types = [(c.name, c.start_line, c.end_line, defs.methods_of(c.name)) for c in defs.classes]
         funcs = [(f.name, f.params, f.start_line, f.end_line, f.is_async) for f in defs.functions]
+        owners = {(f.name, f.start_line): f.container for f in defs.functions}
     else:
         note_path("rust", "regex")
         types, funcs = _regex_rust_definitions(content_clean, source_lines)
@@ -469,6 +471,7 @@ def extract_rust_file(
             name=fname, full_name=full_name,
             body=body, signature=signature, doc="",
             start_line=start_line, end_line=end_line,
+            owner=owners.get((fname, start_line)),
             is_async=is_async, project=helpers.project_name,
             deferred_embed=(
                 lambda sig=signature, fb=body:

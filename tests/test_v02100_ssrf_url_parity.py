@@ -50,9 +50,11 @@ _SH_TOOLS = ("cat", "head", "grep", "dirname", "tr", "date", "mktemp", "tail", "
 HAVE_PWSH = shutil.which("pwsh") is not None
 #: Absolute, so a child run with the no-Python PATH still starts.
 _BASH = shutil.which("bash") or "bash"
-_SHELLS = [pytest.param("sh", id="sh")]
-if HAVE_PWSH:
-    _SHELLS.append(pytest.param("ps1", id="ps1"))
+_SHELLS = [pytest.param("sh", id="sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
+           pytest.param("ps1", id="ps1",
+                        marks=pytest.mark.skipif(not HAVE_PWSH, reason="pwsh not installed"))]
 
 
 def _cases(env_name: str) -> list:

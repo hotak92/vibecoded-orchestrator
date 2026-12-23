@@ -5,8 +5,8 @@
 // The switch is the `VCT_TELEMETRY` line of the orchestrator's `.env`; the
 // launcher command `telemetry_set_master` changes it through its one writer
 // (`python -m vco_lib.telemetry_switch set`), and the Stop hook that uploads
-// reads that same line. Used by Preferences (Privacy, Local data collection —
-// `TelemetryMasterSwitch.svelte`) and the Telemetry page.
+// reads that same line. Used by `TelemetryConsent.svelte` (Preferences → Privacy
+// and Local data collection, and the dashboard's Privacy tab) and the Telemetry page.
 import { invoke } from '$lib/tauri';
 import type { TelemetryMaster } from '$lib/types/project-state';
 

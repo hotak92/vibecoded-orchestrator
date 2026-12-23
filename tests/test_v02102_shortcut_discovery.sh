@@ -30,6 +30,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 LAUNCHER_SH="$ROOT/scripts/post-install-launcher.sh"
+ARCH_LIB="$ROOT/scripts/lib/launcher-arch.sh"
 
 PASS=0
 FAIL=0
@@ -83,12 +84,15 @@ run_find_binary() {
     {
         printf 'set -uo pipefail\n'
         printf 'REPO_ROOT="%s"\nOS="%s"\nHOME="%s"\n' "$repo" "$os" "$repo/home"
+        printf '. "%s"\n' "$ARCH_LIB"
         printf 'uname() { echo "%s"; }\n' "$arch"
+        # hw.optional.arm64 exists on Apple Silicon only.
+        printf 'sysctl() { [ "%s" = arm64 ] && echo 1; }\n' "$arch"
         printf '_log_event() { :; }\n'
         printf '_json_escape() { printf %%s "$1"; }\n'
         printf '_metadata_candidates_for_os() { return 0; }\n'
         printf '%s\n' "$fresh_stub"
-        for a in candidates_dist candidates_dist_mac candidates_local \
+        for a in candidates_dist candidates_local \
                  candidates_system candidates_system_mac; do
             extract_arr "$a"
         done
@@ -104,13 +108,14 @@ run_find_binary() {
     bash "$repo/harness.sh" 2>&1
 }
 
-# Plant a fake executable binary at $1 with mtime $2 (touch -d format).
+# Plant a fake executable binary at $1 with mtime $2 ("YYYY-MM-DD hh:mm").
 plant_bin() {
     local path="$1" when="$2"
     mkdir -p "$(dirname "$path")"
     printf '#!/bin/sh\necho fake\n' > "$path"
     chmod +x "$path"
-    touch -d "$when" "$path"
+    # BSD touch (macOS) has no `-d "YYYY-MM-DD hh:mm"`; -t YYYYMMDDhhmm is POSIX.
+    touch -t "$(printf '%s' "$when" | tr -d ' :-')" "$path"
 }
 
 # ---------------------------------------------------------------------------
@@ -188,6 +193,24 @@ check "arm6-macos-ignores-linux-dist (reason)"  "bundled dist binary, freshness 
 rm -rf "$T"
 
 # ---------------------------------------------------------------------------
+# Arm 6b (v0.2.113, Intel Mac): the clone's tracked arm64 binary is newer and
+# "fresh", and must still never be chosen there: the macos-x64 one is.
+# ---------------------------------------------------------------------------
+T=$(mktemp -d)
+plant_bin "$T/repo/launcher/dist/macos-x64/vct-launcher" "2026-06-13 12:00"
+plant_bin "$T/repo/launcher/dist/macos-arm64/vct-launcher" "2026-10-01 12:00"
+RES=$(run_find_binary macos "$T/repo" fresh x86_64)
+check "arm6b-intel-mac-picks-x64 (stdout)"  "$T/repo/launcher/dist/macos-x64/vct-launcher" "$(printf '%s\n' "$RES" | grep '^OUT:')"
+rm -rf "$T"
+
+# Arm 6c: only the arm64 binary there -> nothing usable (download / build).
+T=$(mktemp -d)
+plant_bin "$T/repo/launcher/dist/macos-arm64/vct-launcher" "2026-10-01 12:00"
+RES=$(run_find_binary macos "$T/repo" fresh x86_64)
+check "arm6c-intel-mac-refuses-arm64 (rc)"  "RC:1" "$(printf '%s\n' "$RES" | grep '^RC:')"
+rm -rf "$T"
+
+# ---------------------------------------------------------------------------
 # Arm 7 (cross-arch, Linux): the mirror — a NEWER committed mac dist must
 # never be chosen on a Linux host.
 # ---------------------------------------------------------------------------
@@ -209,8 +232,8 @@ T=$(mktemp -d)
 plant_bin "$T/repo/launcher/dist/linux-x64/vct-launcher" "2026-10-01 12:00"     # fresh but x86_64
 plant_bin "$T/repo/launcher/src-tauri/target/release/vct-launcher" "2026-06-13 12:00" # older but native
 RES=$(run_find_binary linux "$T/repo" fresh aarch64)
-check "arm8-aarch64-linux-ignores-x64-dist (stdout)"  "$T/repo/launcher/src-tauri/target/release/vct-launcher" "$(printf '%s\n' "$RES" | grep '^OUT:')"
-check "arm8-aarch64-linux-ignores-x64-dist (reason)"  "no fresh bundled dist binary available" "$(printf '%s\n' "$RES" | grep 'Selected')"
+check "arm8-aarch64-linux-ignores-x64-dist (stdout)"  "$T/repo/launcher/src-tauri/target/release/vct-launcher" "$RES"
+check "arm8-aarch64-linux-ignores-x64-dist (reason)"  "no fresh bundled dist binary available" "$RES"
 rm -rf "$T"
 
 # ---------------------------------------------------------------------------

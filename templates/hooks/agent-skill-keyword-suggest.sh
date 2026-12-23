@@ -38,12 +38,15 @@ fi
 if [ -f "$SCRIPT_DIR/_lib/find-python.sh" ]; then
     # shellcheck source=_lib/find-python.sh disable=SC1091
     . "$SCRIPT_DIR/_lib/find-python.sh"
+    HAVE_FIND_PY=1
 fi
 # Hardening (Wave-1 integration review): if _lib/find-python.sh is missing
 # (partial install, manual hook copy without the _lib/ siblings) $PY stays
 # unset and the hook would silently no-op even when `python3` is on PATH.
-# Fall back to a direct `command -v` probe so we degrade gracefully.
-if [ -z "${PY:-}" ]; then
+# Fall back to a direct `command -v` probe so we degrade gracefully. Only then:
+# when the lib ran and found nothing, what is left on PATH is the Microsoft
+# Store stub it rejected.
+if [ -z "${PY:-}" ] && [ -z "${HAVE_FIND_PY:-}" ]; then
     PY="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || command -v py 2>/dev/null || true)"
 fi
 [ -z "${PY:-}" ] && exit 0  # No Python interpreter found anywhere → silent no-op.

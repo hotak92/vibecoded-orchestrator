@@ -122,5 +122,5 @@ From `OrchestratorUpdateProgressModal.svelte`:
 - ❌ Redrawing the logo by hand → use the real PNG.
 - ❌ A single static spinner with no depth → VCO loaders layer pulse + fill + shimmer.
 - ❌ Generic "Loading..." text → surface the REAL services/stages
-  (Weaviate :8081, Ollama :11435, code-embed :11440, vct-hub :7700, KG sync).
+  (Weaviate :8081, local models :11435, code-embed :11440, vct-hub :7700, KG sync).
 - ❌ Flat backgrounds → always add layered radial-gradient depth on the navy base.

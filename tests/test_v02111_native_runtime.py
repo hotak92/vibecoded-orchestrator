@@ -10,6 +10,7 @@ this interpreter.
 """
 from __future__ import annotations
 
+import os
 import hashlib
 import io
 import json
@@ -276,7 +277,8 @@ def test_safe_extract_extracts_clean_archives(tmp_path):
     assert (staging2 / "lib" / "libggml.dylib").is_symlink()
     assert (staging2 / "lib" / "libggml.dylib").read_bytes() == b"lib"
     assert (staging2 / "lib" / "copy.dylib").read_bytes() == b"lib"
-    assert stat.S_IMODE((staging2 / "bin" / "llama-server").stat().st_mode) == 0o755  # no setuid, no o+w
+    if os.name == "posix":  # Windows files have no mode bits
+        assert stat.S_IMODE((staging2 / "bin" / "llama-server").stat().st_mode) == 0o755  # no setuid, no o+w
 
 
 def test_safe_extract_accepts_the_pinned_macos_dylib_symlink_chain(tmp_path):

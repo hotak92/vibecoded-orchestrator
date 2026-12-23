@@ -4,10 +4,10 @@ This doc covers the macOS install walkthrough, first-launch user experience, aut
 
 ## TL;DR
 
-- **Apple Silicon (M1/M2/M3/M4) only.** Intel x86_64 builds are not shipped yet (best-effort support planned for v0.2.110) — see "Why no Intel build yet?" below.
+- **Apple Silicon (M1/M2/M3/M4) is the supported Mac. Intel Macs are best effort** (since v0.2.113) — see "Intel Macs" below.
 - Binaries are **ad-hoc codesigned** (`codesign --force --deep --sign -`) but NOT signed with an Apple Developer ID. Gatekeeper warns on first launch; you bypass it once and the binary runs normally afterwards.
 - Full Developer ID + notarization is **deferred** to a follow-up patch once Apple credentials are provisioned. Until then, you'll see the "can't be verified by Apple" dialog the first time.
-- The dist binary lives at [`launcher/dist/macos-arm64/vct-launcher`](../launcher/dist/macos-arm64/). `launcher/dist/experimental_macOS/` is retained as a legacy fallback in the binary-discovery search order (`start-launcher.command` and `scripts/post-install-launcher.sh` check it after `macos-arm64/`); releases only populate `macos-arm64/`.
+- The dist binary lives at [`launcher/dist/macos-arm64/vct-launcher`](../launcher/dist/macos-arm64/). `launcher/dist/experimental_macOS/` is retained as a legacy fallback in the binary-discovery search order on Apple Silicon (`start-launcher.command` and `scripts/post-install-launcher.sh` check it after `macos-arm64/`). An Intel Mac uses `launcher/dist/macos-x64/` only; that folder is not in git.
 
 ## Install walkthrough
 
@@ -34,7 +34,7 @@ On `install.py` exit 0 and unless `--no-auto-launch` was passed, the shim then r
 
 ### Podman prereq
 
-`podman` itself is auto-installed via `brew install podman` only if Homebrew is present; the daemon (Podman Machine) is NOT auto-initialized — initializing carries platform-specific assumptions about disk space and CPU/memory allocation that should be an explicit user choice. Initialize before re-running the installer:
+`podman` itself is auto-installed via `brew install podman` only if Homebrew is present; the daemon (Podman Machine) is NOT auto-initialized — initializing carries platform-specific assumptions about disk space and CPU/memory allocation that should be an explicit user choice. Initialize before re-running the installer (on an Intel Mac Homebrew has no Podman: see "Intel Macs" below):
 
 ```bash
 brew install podman podman-compose   # if not already on PATH
@@ -55,7 +55,7 @@ The bootstrap prepass detects `podman.machine_running == false` and surfaces thi
 | Target | Status | Why |
 |---|---|---|
 | `aarch64-apple-darwin` (Apple Silicon) | **Shipped** | GitHub-hosted `macos-latest` runner produces this natively. |
-| `x86_64-apple-darwin` (Intel) | **Not shipped yet — best-effort support planned for v0.2.110** | Needs an x64 build leg on GitHub's Intel macOS runner image, an architecture-aware binary pick in the start scripts (`uname -m`), a platform marker for dependencies without macOS x86_64 wheels, and an install test on an Intel Mac. See [ROADMAP.md](ROADMAP.md). |
+| `x86_64-apple-darwin` (Intel) | **Best effort** (since v0.2.113) | Built on GitHub's `macos-15-intel` runner in a job of its own; a release whose Intel build failed ships without that zip. See "Intel Macs" below. |
 
 ## First launch (Gatekeeper bypass)
 
@@ -186,7 +186,7 @@ LaunchAgents do NOT inherit your shell's `PATH`. The plist sets a baseline of `/
 
 If neither Podman nor Docker Desktop is installed, install one:
 
-- Podman (recommended, open-source): `brew install podman podman-compose && podman machine init && podman machine start`
+- Podman (recommended, open-source): `brew install podman podman-compose && podman machine init && podman machine start` (Apple Silicon; for an Intel Mac see "Intel Macs" below)
 - Docker Desktop: download from <https://www.docker.com/products/docker-desktop/>.
 
 ### "GPU passthrough doesn't work"
@@ -224,24 +224,42 @@ rm -rf "$HOME/.vct"
 #    Manual edit if needed: ~/.claude.json (mcpServers section).
 ```
 
-## Why no Intel build yet?
+## Intel Macs
 
-Until now CI produced and smoke-tested only the Apple Silicon binary. GitHub does offer an Intel macOS runner image
-(`macos-15-intel`), so a natively built and tested Intel binary is possible: best-effort Intel support is planned for
-v0.2.110 (an x64 build leg, an architecture-aware binary pick in the start scripts, platform markers for dependencies
-without macOS x86_64 wheels, and an install test on a real Intel Mac). Until it ships, Intel is not supported.
+Best effort: CI builds the Intel launcher and installs from its zip on a real Intel Mac, but a failure there does not hold
+back a release, and an Intel problem may stay open longer than one on a supported platform.
 
-If you have an Intel Mac and need a build, the build script `scripts/build-bundled-launcher.sh` runs identically on Intel Darwin — you can build locally:
+**The launcher.** When the release has `vibecoded-orchestrator-<version>-macos-x64.zip`, use it like the Apple Silicon zip,
+or install from a git clone: the installer downloads the Intel launcher, hub and updater from that zip (checked against its
+`.sha256`) into `launcher/dist/macos-x64/`, and every update does the same. A clone also carries the Apple Silicon binaries;
+VCO never starts those on an Intel Mac. If a release has no Intel zip, the installer builds the launcher from source, and an
+update keeps the launcher you have and says so. To build it yourself:
 
 ```bash
-git clone https://github.com/hotak92/vibecoded-orchestrator
-cd vibecoded-orchestrator
-# Install Rust toolchain + Node 20+ + pnpm first.
+# Needs the Rust toolchain (https://rustup.rs) and Node.js 20+ (npm).
 bash scripts/build-bundled-launcher.sh
-# Binary lands at launcher/dist/macos-x64/vct-launcher.
-codesign --force --deep --sign - launcher/dist/macos-x64/vct-launcher
-# Then allow it via System Settings → Privacy & Security (Method 1 above).
+# Lands in launcher/dist/macos-x64/. If macOS blocks it: System Settings → Privacy & Security (Method 1 above).
 ```
+
+**Python.** Any Python 3.11+ works. The last PyTorch with a macOS x86_64 wheel is
+[2.2.2](https://pypi.org/project/torch/2.2.2/#files), for Python up to 3.12, so on 3.13 and newer `torch` and
+`sentence-transformers` are not installed. Nothing VCO runs outside its containers uses them. Code search uses a model
+served by the local model server, picked for the machine's CPU and RAM.
+
+**Podman.** Podman 6 does not run on Intel Macs: its
+[release notes](https://github.com/podman-container-tools/podman/blob/main/RELEASE_NOTES.md) say for 6.0.0 "Support for
+running on Intel Macs has been removed." The [5.8.x releases](https://github.com/podman-container-tools/podman/releases) still carry
+`podman-installer-macos-amd64.pkg`: install the newest 5.8.x one, then run `podman machine init` and
+`podman machine start`. The Podman maintainers describe Intel Macs on 5.x as best effort too. `brew install podman` cannot
+work: the [Homebrew formula](https://formulae.brew.sh/formula/podman) requires Apple Silicon, and `podman-compose` from
+Homebrew depends on it. Install `podman-compose` with Python instead:
+
+```bash
+python3 -m venv ~/.podman-compose && ~/.podman-compose/bin/pip install podman-compose
+mkdir -p ~/.local/bin && ln -sf ~/.podman-compose/bin/podman-compose ~/.local/bin/podman-compose
+```
+
+Not tested on an Intel Mac by CI: the containers themselves (`podman machine` with the VCO services).
 
 ## Related references
 

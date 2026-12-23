@@ -281,7 +281,7 @@ def test_document_summary_does_not_call_ollama_when_off(monkeypatch):
 
     asked: list = []
     monkeypatch.setattr(sb, "call_llm", lambda prompt, **kw: asked.append(prompt) or "s")
-    assert pd.generate_document_summary(None, "T", "c") == "s" and asked
+    assert pd.generate_document_summary(None, "T", "A long document. " * 60) == "s" and asked
     src = (REPO_ROOT / "templates" / "scripts" / "process_documents.py").read_text()
     body = src[src.index("def generate_document_summary"):src.index("def find_relevant_nodes")]
     assert "requests" not in body and "call_ollama" not in body

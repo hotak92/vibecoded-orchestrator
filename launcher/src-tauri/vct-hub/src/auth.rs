@@ -313,7 +313,8 @@ fn is_exempt_path(path: &str) -> bool {
 /// path by accident.
 pub(crate) fn per_project_token_route(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("/api/v1/projects/")?;
-    // rest like "{project_id}/env", "{project_id}/config" or
+    // rest like "{project_id}/env", "{project_id}/env/presence",
+    // "{project_id}/config" or
     // "{project_id}/codegraph/analyzed" (optional trailing slash). Split
     // and tolerate a trailing empty segment.
     let mut parts: Vec<&str> = rest.split('/').collect();
@@ -329,7 +330,7 @@ pub(crate) fn per_project_token_route(path: &str) -> Option<&str> {
     }
     let scoped = matches!(
         parts.as_slice()[1..],
-        ["env"] | ["config"] | ["codegraph", "analyzed"]
+        ["env"] | ["env", "presence"] | ["config"] | ["codegraph", "analyzed"]
     );
     if scoped {
         Some(project_id)
@@ -1135,6 +1136,15 @@ mod tests {
         // Non-matching leaves / shapes.
         assert_eq!(per_project_token_route("/api/v1/projects/p1"), None);
         assert_eq!(per_project_token_route("/api/v1/projects/p1/env/sub"), None);
+        // v0.2.113: the name-level twin of `/env`, held to the same boundary.
+        assert_eq!(
+            per_project_token_route("/api/v1/projects/p1/env/presence"),
+            Some("p1")
+        );
+        assert_eq!(
+            per_project_token_route("/api/v1/projects/p1/env/presence/x"),
+            None
+        );
         assert_eq!(per_project_token_route("/api/v1/projects"), None);
         assert_eq!(per_project_token_route("/api/v1/projects//env"), None);
         assert_eq!(
