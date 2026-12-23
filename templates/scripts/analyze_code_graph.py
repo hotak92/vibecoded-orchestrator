@@ -6673,7 +6673,7 @@ def main():
             repo_path, force_rewalk=getattr(analyzer, "force_rewalk", False), project=project_name,
             only_file=args.only_file, only_files_from=args.only_files_from,
             language=args.language, insert_errors=stats.get("insert_errors", 0), failing_rows=stats.get("insert_error_rows"),
-            files_analyzed=stats.get("files_analyzed", 0),
+            files_analyzed=stats.get("files_analyzed", 0), selective=analyzer.rewalk_selective,
         )
         if _stamped:
             print(f"   Extractor generation: recorded {_stamped}")
@@ -6781,7 +6781,7 @@ def main():
         # v0.2.91 wave-3 fix (MAJOR-1): the NARROW paired clear, at the only
         # point that proves the walk actually happened. v0.2.95 F1 adds the
         # chunker re-sync's code-graph half, recorded in the WALKED project (v0.2.107; an extra folder: nowhere).
-        _deferral_op("record_successful_walk", deferral_root, args.force_recreate, bool(_stamped), None if args.as_extra_path else repo_path, classes_created=getattr(analyzer, "collections_created", ()), scoped=bool(args.only_file or args.only_files_from or args.language or args.incremental or args.since_commit))
+        _deferral_op("record_successful_walk", deferral_root, args.force_recreate, bool(_stamped) and not analyzer.rewalk_selective, None if args.as_extra_path else repo_path, classes_created=getattr(analyzer, "collections_created", ()), scoped=bool(args.only_file or args.only_files_from or args.language or args.incremental or args.since_commit))
         return 0
 
     finally:

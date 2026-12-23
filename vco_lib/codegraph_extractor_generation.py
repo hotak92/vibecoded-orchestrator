@@ -239,6 +239,11 @@ EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
 #: hashed or embedded must NOT be listed.
 SELECTIVE_REWALK_BUMPS: "frozenset[str]" = frozenset({"0.2.113"})
 
+#: How the stamp's note starts after a forced walk that planned every row
+#: again, and after a selective one, which did not.
+FULL_WALK_NOTE = "force-rewalk completed"
+SELECTIVE_WALK_NOTE = "selective re-walk completed"
+
 #: Releases DELIBERATELY not added to the ladder, each with the evidence that
 #: decided it. A release must appear in EXACTLY ONE of these two structures —
 #: that is the conscious decision the delivery gate forces at every tag.
@@ -825,12 +830,18 @@ def selective_rewalk(
     names a known generation and every rung newer than it is one of
     :data:`SELECTIVE_REWALK_BUMPS`. A current stamp means the user asked for
     the forced walk, and an unknown one that nothing is proven: both walk in
-    full."""
+    full. So does a folder that still owes the re-chunk of a chunker crossing
+    (its older forced walk finished before the crossing): only a walk that
+    plans every row again pays that."""
     have = parse_semver(read_stamp_generation(folder) or "")
     if have is None:
         return False
     owed = [b for b in bumps if (parse_semver(b) or (0, 0, 0)) > have]
-    return bool(owed) and all(b in SELECTIVE_REWALK_BUMPS for b in owed)
+    if not owed or any(b not in SELECTIVE_REWALK_BUMPS for b in owed):
+        return False
+    from vco_lib.chunker_revision import codegraph_rechunk_owed
+
+    return codegraph_rechunk_owed(folder) is False
 
 
 def extraction_gains(fx: object) -> bool:
@@ -1064,9 +1075,14 @@ def stamp_after_walk(
     files_analyzed: int = 0,
     project: str = "",
     failing_rows: "Optional[Sequence[dict]]" = None,
+    selective: bool = False,
     emit=None,
 ) -> Optional[str]:
     """Write the completion stamp iff this run certifies it. Soft-fail always.
+
+    ``selective`` (:func:`selective_rewalk`): the stamp says so in its note,
+    because such a walk did not plan every row again and is no evidence that
+    it did (``chunker_revision.completed_walk_evidence``).
 
     Returns the generation recorded, or ``None`` when nothing was written (not
     certified, held back, or the write failed). The analyzer calls this AFTER
@@ -1089,6 +1105,7 @@ def stamp_after_walk(
     A clean walk rewrites the stamp from scratch, dropping both records.
     """
     say = emit if emit is not None else (lambda line: print(line, flush=True))
+    walked = SELECTIVE_WALK_NOTE if selective else FULL_WALK_NOTE
     try:
         if not walk_certifies_generation(
             force_rewalk,
@@ -1101,9 +1118,7 @@ def stamp_after_walk(
             return None
         errors = int(insert_errors or 0)
         if errors <= 0:
-            if write_stamp(
-                repo_path, CURRENT_EXTRACTOR_GENERATION, note="force-rewalk completed"
-            ):
+            if write_stamp(repo_path, CURRENT_EXTRACTOR_GENERATION, note=walked):
                 return CURRENT_EXTRACTOR_GENERATION
             return None
         rows = list(failing_rows or [])
@@ -1146,7 +1161,7 @@ def stamp_after_walk(
             if write_stamp(
                 repo_path,
                 CURRENT_EXTRACTOR_GENERATION,
-                note="force-rewalk completed with an accepted failing set",
+                note=f"{walked} with an accepted failing set",
                 extra={ACCEPTED_FAILING_SET_KEY: record},
             ):
                 say(

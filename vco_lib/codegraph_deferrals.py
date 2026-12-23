@@ -188,7 +188,8 @@ def record_successful_walk(
       v0.2.106: ALSO after a COMPLETED whole-repo ``--force-rewalk``
       (``whole_repo_rewalk`` — the analyzer passes the truthy result of
       ``codegraph_extractor_generation.stamp_after_walk``, which records only
-      a clean whole-repo force walk). That walk bypasses the per-file gate and
+      a clean whole-repo force walk — and never for a SELECTIVE one, v0.2.113,
+      which skips the files that gain nothing). That walk bypasses the per-file gate and
       re-plans every entity with the CURRENT chunker; an entity whose chunks
       changed gets new chunk hashes and re-embeds, one whose chunks did not is
       hash-skipped — the same re-chunk the drop-and-rebuild buys, without

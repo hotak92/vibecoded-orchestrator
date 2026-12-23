@@ -241,8 +241,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one waited in a queue and timed out without being sent, and the process could not end. Each request now has its own
   thread. No timeout changed.
 - **Existing code graphs get the missing entries with the ordinary update.** The update runs one background walk that reads
-  every file but writes only the files that gain something, and embeds only what is new. It is not the full forced walk
-  earlier releases needed. Nothing has to be run by hand.
+  every file but writes only the files that gain something. What it costs, once: an embedding for each new entry and for
+  each entry that got a new name, and a one-line description and a summary for those entries from the model that writes
+  your code summaries. A project of 3 355 files and 104 485 entries had 795 files written and 3 691 entries embedded. It
+  is not the full forced walk earlier releases needed, except where a re-chunk from an earlier update is still owed: then
+  the walk is a full one and pays that too. Nothing has to be run by hand.
 - **The code graph now finds `requests.get("https://…")` in Python.** Only the form without a method name was matched, so
   most literal HTTP calls were missing: `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request` on
   requests, httpx and session or client objects.

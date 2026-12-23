@@ -45,7 +45,7 @@ from vco_lib import codegraph_deferrals as cd  # noqa: E402
 from vco_lib import codegraph_extractor_generation as ceg  # noqa: E402
 from vco_lib import deferral_retry  # noqa: E402
 from vco_lib import doctor  # noqa: E402
-from vco_lib.deferral_emit import emit  # noqa: E402
+from vco_lib.deferral_emit import emit, resolve_conditions  # noqa: E402
 from vco_lib.deferral_report import DeferralEntry, DeferralReport  # noqa: E402
 
 CID = "chunker_preset_overhaul_pending"
@@ -666,3 +666,44 @@ class TestSessionStartHeal:
         with mock.patch("vco_lib.deferral_probes.record_probe_resolution") as rec:
             assert cr.heal_stuck_resync(tmp_path) is True
         rec.assert_called_once_with(tmp_path, CID, "chunker_resync_still_owed")
+
+
+# ── v0.2.113: a selective re-walk is not a re-chunk ─────────────────────────
+
+
+class TestSelectiveWalkIsNoReChunk:
+    """A graph stamped by a forced walk that finished BEFORE the chunker
+    crossing still owes its re-chunk on the update whose own rung could be
+    walked selectively."""
+
+    def _armed(self, tmp_path: Path, walked_at: str) -> tuple[Path, Path]:
+        orchestrator = tmp_path / "orchestrator"
+        orchestrator.mkdir()
+        project = _project(tmp_path)
+        _seed_entry(project)
+        cr.record_resync_half(project, "kg")
+        _walked(project, walked_at, generation="0.2.106")
+        _crossed(project)
+        return orchestrator, project
+
+    def test_the_owed_rechunk_makes_the_updates_walk_a_full_one(self, tmp_path):
+        orchestrator, project = self._armed(tmp_path, "2026-11-13T11:00:00Z")
+        assert ceg.selective_rewalk(project) is False
+        proc = _forced_walk(tmp_path, project, orchestrator, "--force-rewalk")
+        assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
+        assert "Force re-walk" in proc.stdout and "Selective" not in proc.stdout
+        assert cr.resync_still_owed(project) is False
+
+    def test_a_selective_walk_neither_records_nor_proves_the_rechunk(self, tmp_path):
+        """Whatever let it run (here: the crossing came while it walked)."""
+        orchestrator, project = self._armed(tmp_path, "2026-11-13T11:00:00Z")
+        assert resolve_conditions(project, (CID,)) == 1  # nothing known to be owed yet
+        assert ceg.selective_rewalk(project) is True
+        proc = _forced_walk(tmp_path, project, orchestrator, "--force-rewalk")
+        assert proc.returncode == 0, (proc.stdout[-2000:], proc.stderr[-2000:])
+        assert "Selective re-walk" in proc.stdout
+        assert ceg.read_stamp_generation(project) == ceg.CURRENT_EXTRACTOR_GENERATION
+        _seed_entry(project)
+        assert cr.read_resync_stamps(project) == {"kg": cr.current_revision()}
+        assert cr.completed_walk_evidence(project) is False
+        assert cr.resync_still_owed(project) is True
