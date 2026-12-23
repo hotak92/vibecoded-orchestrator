@@ -7134,13 +7134,11 @@ def _format_legacy_kg_command(
         _pf = remedy_shell.python_literal_folder(project_folder)
         lines.append(
             "python -c \"from vco_lib.project_init import _delete_class, "
-            "_legacy_kg_drop_revalidated; "
+            "_legacy_kg_drop_revalidated; from vco_lib.remedy_shell import drop_refusal; "
             f"n={old!r}; f={_pf!r}; "
             f"(_delete_class(n, weaviate_url={weaviate_url!r}) "
             "or print('dropped ' + n)) if _legacy_kg_drop_revalidated(n, f) "
-            "else print('REFUSED (live KG binding of a project, or a "
-            "settings.json pin of this project, or launcher.db unreadable): ' "
-            "+ n)\""
+            "else print('REFUSED ' + drop_refusal(n, f))\""
         )
         lines.append("")
     lines.append(
@@ -7198,14 +7196,12 @@ def _format_legacy_codegraph_command(
         _pf = remedy_shell.python_literal_folder(project_folder)
         lines.append(
             "python -c \"from vco_lib.project_init import _delete_class, "
-            "_legacy_codegraph_drop_revalidated; "
+            "_legacy_codegraph_drop_revalidated; from vco_lib.remedy_shell import drop_refusal; "
             f"n={old!r}; f={_pf!r}; "
             f"(_delete_class(n, weaviate_url={weaviate_url!r}) "
             "or print('dropped ' + n)) if "
             "_legacy_codegraph_drop_revalidated(n, f) "
-            "else print('REFUSED (live code-graph binding of a project, or a "
-            "settings.json pin of this project, or launcher.db unreadable): ' "
-            "+ n)\""
+            "else print('REFUSED ' + drop_refusal(n, f))\""
         )
         lines.append("")
     lines.append(

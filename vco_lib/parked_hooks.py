@@ -881,7 +881,6 @@ def _cmd_carried(args: Any) -> int:
     bytes — so the answer is about the DB the caller holds. Read-only:
     nothing is written anywhere; the launcher writes the rows."""
     import json
-    import sys
 
     from vco_lib.bundle_settings_io import settings_template_path
     from vco_lib.python_exe import resolve_install_root

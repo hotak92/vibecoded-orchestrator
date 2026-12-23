@@ -596,6 +596,22 @@ class EmittedCommandCarriesTheFolderTests(_Case):
             self.assertFalse(project_init._legacy_codegraph_drop_revalidated(
                 "Nobody_CodeFunction", gone))
 
+    def test_the_refusal_names_the_folder_that_is_gone(self):
+        """v0.2.113: it blamed a live binding, a settings pin or launcher.db."""
+        self.seed_registered()
+        gone = self.proj / "gone"
+        for render, cands in (
+                (project_init._format_legacy_kg_command, self.KG_CANDS),
+                (project_init._format_legacy_codegraph_command, self.CODE_CANDS)):
+            printed: list[str] = []
+            with self.pin(), mock.patch.object(project_init, "_delete_class") as delete:
+                exec(compile(self._payloads(render(REG_NAME, URL, cands, project_folder=gone))[0],
+                             "<emitted>", "exec"),
+                     {"__builtins__": __builtins__, "print": printed.append})
+            delete.assert_not_called()
+            self.assertIn(f"the project folder {gone.as_posix()} does not exist", printed[0])
+            self.assertNotIn("binding", printed[0])
+
     def test_running_the_emitted_payload_still_drops_a_genuine_orphan(self):
         """ACT side of the same end-to-end: the remediation must still work."""
         self.seed_registered()

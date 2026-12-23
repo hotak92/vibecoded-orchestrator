@@ -86,7 +86,6 @@ from __future__ import annotations
 
 import errno
 import os
-import re
 import sys
 import threading
 import time
@@ -1843,6 +1842,24 @@ def resolve_field(
 # ─── Public: claude_session_dir_for() — slug rule (v0.2.31) ─────────────
 
 
+#: Claude Code cuts a longer folder name here and appends a hash.
+_SESSION_DIR_NAME_MAX = 200
+
+
+def _session_dir_hash(units: "list[int]") -> str:
+    """Claude Code's hash of a path: ``h = h * 31 + unit`` as a signed 32-bit
+    number, its absolute value in base 36."""
+    h = 0
+    for unit in units:
+        h = (h * 31 + unit) & 0xFFFFFFFF
+    h = abs(h - (1 << 32) if h >= 1 << 31 else h)
+    out = ""
+    while h:
+        h, digit = divmod(h, 36)
+        out = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + out
+    return out or "0"
+
+
 def claude_session_dir_for(workspace_path: Path) -> Path:
     """Compute Claude Code's session-jsonl directory for a workspace.
 
@@ -1850,16 +1867,13 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
     ``~/.claude/projects/<slug>/``, where ``<slug>`` is derived from the
     workspace's absolute path by replacing certain characters with ``-``.
 
-    Verified rule (against ``~/.claude/projects/`` listings on Linux as
-    of 2026-05-23, against Claude Code 2.1.143):
-
-    * ``/`` → ``-``  (path separator)
-    * ``_`` → ``-``  (e.g. ``VCO_dev`` → ``VCO-dev``)
-    * ``.`` → ``-``  (e.g. ``.claude/worktrees`` → ``-claude-worktrees``)
-    * ``\\`` and ``:`` → ``-``  (v0.2.113, listed on Windows: the folder of
-      ``C:\\Users\\u`` is ``C--Users-u``). Before that no Windows project had
-      its transcripts found.
-    * a space → ``-``  (v0.2.113, checked against a transcript's own ``cwd``)
+    The rule is Claude Code's own, read from its CLI bundle (2.1.312) and
+    checked against 105 real folders: every UTF-16 unit that is not an ASCII
+    letter or digit becomes ``-``; a name over 200 characters is cut there and
+    gets ``-`` plus a base-36 hash of the whole path. MUST MATCH
+    ``claude_session_dir_for`` in ``vct-hub/src/config_api.rs`` (same table in
+    both test suites). Until v0.2.113 only ``/ _ .`` were mapped, so no
+    Windows project had its transcripts found.
 
     This function is THE source of truth for the slug rule on the
     Python side: MCPs and other consumers should call this helper (or
@@ -1871,19 +1885,6 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
     paths contained underscores. This
     helper exists so the rule lives in exactly one place.
 
-    The spec requires AT MINIMUM ``/`` + ``_`` → ``-`` to fix the
-    observed v0.2.31 bug. We also include ``.`` because empirical
-    inspection of ``~/.claude/projects/`` shows Claude Code applies
-    that substitution too (worktree paths under ``.claude/`` would
-    otherwise look at ``-home-…-.claude-…`` which doesn't exist on
-    disk — Claude writes them under ``…--claude-…``).
-
-    Open questions for future verification (worth confirming when
-    Anthropic ever documents this contract):
-
-    * Unicode — likely passed through verbatim or NFKC-normalised,
-      not currently exercised by any test fixture.
-
     :param workspace_path: Absolute path to the workspace root. Not
         canonicalised here — callers that want symlink resolution
         should pass ``workspace_path.resolve()``.
@@ -1893,7 +1894,11 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
         care must check ``.exists()`` themselves.
     """
     text = str(workspace_path).removeprefix("\\\\?\\")
-    slug = re.sub(r"[/\\:_. ]", "-", text)
+    data = text.encode("utf-16-le", "surrogatepass")
+    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+    slug = "".join(chr(u) if u < 128 and chr(u).isalnum() else "-" for u in units)
+    if len(slug) > _SESSION_DIR_NAME_MAX:
+        slug = f"{slug[:_SESSION_DIR_NAME_MAX]}-{_session_dir_hash(units)}"
     return Path.home() / ".claude" / "projects" / slug
 
 

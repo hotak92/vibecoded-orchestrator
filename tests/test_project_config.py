@@ -899,6 +899,19 @@ class ClaudeSessionDirSlugTest(unittest.TestCase):
             result = claude_session_dir_for(PureWindowsPath(path))
             self.assertEqual((result.parent.name, result.name), ("projects", slug))
 
+    def test_claude_codes_own_rule(self) -> None:
+        """v0.2.113: names computed with the CLI's own function under node. Same
+        table as the Rust ``claude_session_dir_follows_claude_codes_own_rule``."""
+        for tail, slug in (
+            ("a@b+(c) & d,e", "a-b--c----d-e"),
+            ("caff\u00e8\U0001f600", "caff---"),
+            ("x" * 192, "x" * 192),
+            ("x" * 193, "x" * 192 + "-f3o52b"),
+            ("\u00e9_y" * 80, "--y" * 64 + "-f6o9rv"),
+        ):
+            self.assertEqual(claude_session_dir_for(PurePosixPath("/home/u/" + tail)).name,
+                             "-home-u-" + slug)
+
     def test_handles_dots(self) -> None:
         # Verified empirically against ~/.claude/projects/: paths under
         # `.claude/` are stored with `.` → `-` substitution (worktree
