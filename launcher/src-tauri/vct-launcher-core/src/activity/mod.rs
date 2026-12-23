@@ -25,9 +25,11 @@
 //! — both pure, with the clock passed in, so they are unit-tested without
 //! sleeping. [`Registry`] wraps them in a lock and owns the emitter.
 //! [`tray_view`] holds the pure decisions the tray makes from a snapshot.
+//! [`panel_state`] decides when the tray's panel window shows and hides.
 //!
 //! How to wire an operation: `launcher/docs/ACTIVITY.md`.
 
+pub mod panel_state;
 pub mod tray_view;
 pub mod update_all;
 

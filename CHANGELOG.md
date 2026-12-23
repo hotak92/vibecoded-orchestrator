@@ -70,6 +70,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line printed inside that interval is now kept and shown when the interval has passed, and the last line is always
   shown when the output ends. A `pip install` that prints "Collecting torch" and at once "Downloading torch-2.11.0
   (2.4 GB)" shows the download while it runs.
+- The first left click on the tray icon after the launcher starts opens the activity panel. It used to show a white
+  rectangle that closed at once, and the panel opened only from the second click. The panel window is now created
+  hidden a few seconds after the launcher starts (on Windows), has the panel's own dark background, and is shown only
+  when its page has loaded; a click that comes earlier opens it as soon as that is the case. A double click on the
+  tray icon leaves the panel open instead of opening and closing it.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

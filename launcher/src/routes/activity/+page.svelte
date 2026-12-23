@@ -55,6 +55,12 @@
     // Recent items that expired while it was hidden.
     const onFocus = () => void refreshActivity();
     window.addEventListener('focus', onFocus);
+    // The window stays hidden until this report: shown earlier it is a
+    // blank rectangle (`panel_state.rs`). A lost report only delays the
+    // first opening - the launcher shows the panel anyway after a timeout.
+    if (tauriAvailable()) {
+      void invoke('activity_panel_ready').catch((err) => console.error('activity_panel_ready', err));
+    }
     return () => window.removeEventListener('focus', onFocus);
   });
 </script>

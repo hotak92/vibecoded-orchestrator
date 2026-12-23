@@ -13,6 +13,7 @@ This page is for whoever wires a new operation into it.
 | Registry | `launcher/src-tauri/vct-launcher-core/src/activity/mod.rs` | State machine (`queued → running → done / warning / failed`), 1 hour of recent items, throttled emit, the drop guard. Process-wide, no `AppHandle` needed. |
 | Update all | `…/activity/update_all.rs` | The Update all run as one activity: the pure run state and the tracker the command and the per-project steps report through. |
 | Tray decisions | `…/activity/tray_view.rs` | Pure functions: dot colour, tooltip, menu label, panel position, click toggle. |
+| Panel show/hide | `…/activity/panel_state.rs` | Pure state machine: the panel is shown once its page reports itself loaded (`activity_panel_ready`), a focus loss right after a show is checked again, the second click of a double click keeps it open. |
 | Bridge + panel window | `launcher/src-tauri/src/activity_panel.rs` | Registry → `activity://changed` event and tray; commands; the frameless panel window. |
 | Tray | `launcher/src-tauri/src/tray.rs` | Left click = panel, right click = menu, `apply_activity` sets dot / tooltip / "Activity (…)" label. |
 | Store | `launcher/src/lib/stores/activity.ts` | `activity` (Svelte readable of the snapshot), `refreshActivity()`. |

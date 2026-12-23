@@ -7,23 +7,24 @@
 //! on the tray icon opens.
 //!
 //! This file only ACTS. Every decision — which dot, which tooltip, where
-//! the panel goes, what a click does — is a pure function in
-//! `vct_launcher_core::activity::tray_view`, unit-tested there (this
-//! crate's test binary does not run on Windows).
+//! the panel goes — is a pure function in
+//! `vct_launcher_core::activity::tray_view`, and when the panel shows and
+//! hides is the state machine in `vct_launcher_core::activity::panel_state`;
+//! both are unit-tested there (this crate's test binary does not run on
+//! Windows).
 //!
 //! One consumer task owns every tray update: the registry's emitter and
 //! [`refresh`] only hand the latest snapshot to a `watch` channel, so a
 //! caller deep in the installer never waits on the main thread and two
 //! updates can never be applied out of order.
 
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow};
 use tokio::sync::watch;
-use vct_launcher_core::activity::tray_view::{
-    panel_position, panel_toggle, PanelToggle, ScreenRect,
-};
+use vct_launcher_core::activity::panel_state::{PanelAction, PanelState, READY_TIMEOUT_MS};
+use vct_launcher_core::activity::tray_view::{panel_position, ScreenRect};
 use vct_launcher_core::activity::{self, ActivitySnapshot};
 
 /// The ONE registry → GUI event: the full snapshot, at most 4 per second.
@@ -45,8 +46,23 @@ const PANEL_HEIGHT: f64 = 480.0;
 /// Gap between the panel and the tray icon / the work-area edges (logical).
 const PANEL_MARGIN: f64 = 8.0;
 
-/// When the panel last hid itself on losing focus (unix ms).
-static LAST_BLUR_HIDE_MS: AtomicI64 = AtomicI64::new(i64::MIN);
+/// What the window shows before its page has drawn: the page's own
+/// background (`--color-bg3` in `launcher/src/app.css`, locked by
+/// `the_panel_background_matches_the_page`), never the webview's white.
+const PANEL_BACKGROUND: tauri::utils::config::Color = tauri::utils::config::Color(13, 23, 53, 255);
+
+/// How long after the launcher starts the panel window is created (hidden)
+/// on Windows, so the first click finds its page loaded.
+const PREWARM_DELAY: Duration = Duration::from_secs(4);
+
+/// When the panel shows and hides (see `panel_state`).
+static PANEL: Mutex<PanelState> = Mutex::new(PanelState::new());
+
+fn with_panel<T>(f: impl FnOnce(&mut PanelState) -> T) -> T {
+    f(&mut PANEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
 
 /// Where the tray icon was when it last reported an event. Kept so the
 /// tray MENU item can open the panel at the icon too (a menu event carries
@@ -77,6 +93,19 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
             tx.send_replace(snapshot.clone());
         }
     });
+    // Windows only: there the left click on the tray icon opens the panel,
+    // and a click should find it ready. Elsewhere the window is created the
+    // first time the menu item asks for it.
+    if cfg!(windows) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(PREWARM_DELAY);
+            if let Err(e) = panel_window(&app) {
+                // Not fatal: the first click creates it (or reports why not).
+                tracing::warn!("[vct] activity: panel not created ahead of use: {}", e);
+            }
+        });
+    }
 }
 
 /// Re-applies the current state to the tray. For changes that do not come
@@ -171,6 +200,20 @@ pub async fn activity_panel_hide(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// The panel's page has mounted: from here on the window can be shown
+/// without a blank frame, and a show that was waiting for it happens now.
+/// Only the panel window's own report counts.
+#[tauri::command]
+pub async fn activity_panel_ready(window: tauri::Window) -> Result<(), String> {
+    if window.label() != PANEL_LABEL {
+        return Err("only the activity panel reports itself ready".to_string());
+    }
+    let app = window.app_handle();
+    let action = with_panel(|panel| panel.page_ready(now_ms()));
+    act(app, action);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The panel window
 // ---------------------------------------------------------------------------
@@ -248,9 +291,12 @@ fn panel_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, Stri
     config.decorations = false;
     config.always_on_top = true;
     config.skip_taskbar = true;
-    // Shown only once it has been moved to its place.
+    // Shown only once its page has loaded and it has been moved to its
+    // place; it takes the focus then (`show_panel`), not at creation, when
+    // it would take it from the window the user is working in.
     config.visible = false;
-    config.focus = true;
+    config.focus = false;
+    config.background_color = Some(PANEL_BACKGROUND);
     tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())
         .map_err(|e| format!("create the activity panel window: {e}"))
@@ -318,32 +364,82 @@ fn hide_panel<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Left click on the tray icon: open the panel, or close it if it is open
-/// (or was just closed by this very click — see `panel_toggle`).
-///
-/// Runs off the calling thread: tray events arrive on the main thread, and
-/// creating a webview window from there deadlocks on Windows.
-pub(crate) fn toggle_from_tray_click<R: Runtime>(app: &AppHandle<R>) {
+fn panel_is_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(PANEL_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+/// Runs `then` on its own thread after `delay_ms`.
+fn after<R: Runtime>(
+    app: &AppHandle<R>,
+    delay_ms: i64,
+    then: impl FnOnce(&AppHandle<R>) + Send + 'static,
+) {
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let visible = app
-            .get_webview_window(PANEL_LABEL)
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false);
-        let last_hide = LAST_BLUR_HIDE_MS.load(Ordering::SeqCst);
-        let since_blur_hide = (last_hide != i64::MIN).then(|| now_ms().saturating_sub(last_hide));
-        match panel_toggle(visible, since_blur_hide) {
-            PanelToggle::Show => show_panel(&app),
-            PanelToggle::Hide => hide_panel(&app),
-            PanelToggle::Nothing => {}
-        }
+    let delay = Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0));
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        then(&app);
     });
+}
+
+/// Does what the panel state machine decided. Safe on any thread: the two
+/// legs that can create the window run off the calling one (tray and menu
+/// events arrive on the main thread, and creating a webview window from
+/// there deadlocks on Windows).
+fn act<R: Runtime>(app: &AppHandle<R>, action: PanelAction) {
+    match action {
+        PanelAction::Nothing => {}
+        PanelAction::Hide => hide_panel(app),
+        PanelAction::Show => {
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || show_panel(&app));
+        }
+        PanelAction::ShowWhenReady => {
+            let creator = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = panel_window(&creator) {
+                    // No window, so no page will ever report: stop waiting.
+                    // `show_panel` then fails the same way and falls back
+                    // to the launcher window.
+                    tracing::error!("[vct] activity: {}", e);
+                    let action = with_panel(|panel| panel.ready_timeout(now_ms()));
+                    act(&creator, action);
+                }
+            });
+            after(app, READY_TIMEOUT_MS, |app| {
+                let action = with_panel(|panel| panel.ready_timeout(now_ms()));
+                if action == PanelAction::Show {
+                    tracing::warn!(
+                        "[vct] activity: the panel page did not report itself loaded in {} ms; showing it as it is",
+                        READY_TIMEOUT_MS
+                    );
+                }
+                act(app, action);
+            });
+        }
+        PanelAction::RecheckFocusIn(delay_ms) => after(app, delay_ms, |app| {
+            let visible = panel_is_visible(app);
+            let action = with_panel(|panel| panel.focus_recheck(now_ms(), visible));
+            act(app, action);
+        }),
+    }
+}
+
+/// Left click on the tray icon: open the panel, or close it if it is open
+/// (or was just closed by this very click). The second click of a double
+/// click leaves it open — see `PanelState::tray_click`.
+pub(crate) fn toggle_from_tray_click<R: Runtime>(app: &AppHandle<R>) {
+    let visible = panel_is_visible(app);
+    let action = with_panel(|panel| panel.tray_click(now_ms(), visible));
+    act(app, action);
 }
 
 /// The tray menu's "Activity" item: always opens the panel.
 pub(crate) fn open_from_menu<R: Runtime>(app: &AppHandle<R>) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || show_panel(&app));
+    let action = with_panel(|panel| panel.menu_open(now_ms()));
+    act(app, action);
 }
 
 /// Window events of the panel: it closes itself when it loses focus (a
@@ -351,11 +447,11 @@ pub(crate) fn open_from_menu<R: Runtime>(app: &AppHandle<R>) {
 /// instead of destroying it, so the next opening is instant.
 pub(crate) fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     match event {
+        tauri::WindowEvent::Focused(true) => with_panel(PanelState::focus_gained),
         tauri::WindowEvent::Focused(false) => {
-            if window.is_visible().unwrap_or(false) {
-                LAST_BLUR_HIDE_MS.store(now_ms(), Ordering::SeqCst);
-                let _ = window.hide();
-            }
+            let visible = window.is_visible().unwrap_or(false);
+            let action = with_panel(|panel| panel.blurred(now_ms(), visible));
+            act(window.app_handle(), action);
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
@@ -478,6 +574,31 @@ mod tests {
             lib_rs.contains(".with_denylist(&[activity_panel::PANEL_LABEL])"),
             "lib.rs must exclude the activity panel from tauri-plugin-window-state"
         );
+    }
+
+    /// The window's colour before the page draws is the page's own
+    /// background token, so the two cannot drift apart.
+    #[test]
+    fn the_panel_background_matches_the_page() {
+        let css = include_str!("../../src/app.css");
+        let hex = format!(
+            "--color-bg3: #{:02X}{:02X}{:02X};",
+            PANEL_BACKGROUND.0, PANEL_BACKGROUND.1, PANEL_BACKGROUND.2
+        );
+        assert!(css.contains(&hex), "app.css must declare {hex}");
+        assert_eq!(PANEL_BACKGROUND.3, 255, "opaque");
+        let page = include_str!("../../src/routes/activity/+page.svelte");
+        assert!(page.contains("background: var(--color-bg3);"));
+    }
+
+    /// The show waits for the page's report, so the page must send it and
+    /// the command must be registered.
+    #[test]
+    fn the_panel_page_reports_itself_ready() {
+        let page = include_str!("../../src/routes/activity/+page.svelte");
+        assert!(page.contains("invoke('activity_panel_ready')"));
+        let lib_rs = include_str!("lib.rs");
+        assert!(lib_rs.contains("activity_panel::activity_panel_ready,"));
     }
 
     #[test]
