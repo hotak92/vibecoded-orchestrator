@@ -229,6 +229,9 @@ pub mod project_identity;
 pub mod project_codegraph_extras;
 pub mod project_env_settings;
 pub mod projects_v2;
+// "Add several projects": the read-only, bounded search for project folders
+// under a parent folder. Adding them goes through `create_project_v2`.
+pub mod project_scan;
 // Defect B (v0.2.68): detached async project-setup task. Owns the
 // `tokio::spawn` + `project_setups` row lifecycle + `project://setup-progress`
 // events for the heavy phase `create_project_v2` no longer awaits inline.

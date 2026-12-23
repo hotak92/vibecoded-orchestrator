@@ -3043,6 +3043,7 @@ pub fn run() {
             commands::projects_v2::get_project_v2,
             commands::projects_v2::get_project_by_slug,
             commands::projects_v2::create_project_v2,
+            commands::project_scan::scan_projects_under_root,
             commands::projects_v2::update_project_v2,
             // Piece 4 (v0.2.60): regenerate-or-defer modal command pair +
             // the INERT §7 hard-cut driver. probe_stale_derived_collections

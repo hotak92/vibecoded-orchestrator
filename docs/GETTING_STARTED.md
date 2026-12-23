@@ -291,6 +291,18 @@ It also queues a background code graph analysis of the target project.
 
 Alternatively, use the VCT Launcher GUI: it runs the same configuration wizard visually and writes both env files (`.claude/settings.json` env + `.claude/env`) in lockstep so the CLI, VS Code extension, and Claude Desktop app all see the same MCP environment. The launcher does not write `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux.
 
+### Add several projects at once
+
+On the launcher's **Projects** page, **+ Add several…** adds the projects you already have in one folder:
+
+1. Choose the parent folder (for example `~/code` or `C:\code`). VCO looks for projects in it, up to three levels down. The search only reads: nothing is added or changed.
+2. Tick the projects you want. A folder is recognised by git, `.claude/`, `CLAUDE.md`, a `knowledge/` folder, a `.env`, a virtual environment, or a build file such as `package.json`, `pyproject.toml`, `Cargo.toml` or a `.sln`. Everything VCO can add is ticked at the start, except git worktrees of another repository. A folder you cannot write to is listed with the reason and cannot be ticked.
+3. Decide on **Safe add** (one choice for all of them) and press **Add**.
+
+Each folder is added exactly as with **+ Add Project**, one after the other: the next one starts when the setup of the previous one has ended. The list shows the state of each project. If one fails, its reason is shown and the others go on; when only its setup failed, **Retry setup** in the final report runs it again. **Stop after this project**, closing the window or leaving the page lets the current project finish and starts no other. The code-graph and knowledge-graph work described below is queued as usual, so only a few projects are indexed at the same time.
+
+Not listed: projects already in VCO, copies of VCO itself, hidden folders, `node_modules`, virtual environments, VCO's own worktrees (`*.vco-lanes`), and anything behind a symbolic link or junction. The search does not look inside a project it has found, and it stops at 200 projects or 5,000 folders and says so. When two folders have the same name, the second is named after its parent too (`client-b-api`), because projects with the same name would share one knowledge graph.
+
 ### Background tasks the launcher fans out on Add project
 
 The `create_project_v2` Tauri command returns the moment bundle install finishes; three background tasks then run in parallel so a project with pre-existing content lands fully indexed without you running CLI commands by hand:

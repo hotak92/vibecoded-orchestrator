@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
   code graph update applies a change without embedding the rest again. A file that cannot be used changes nothing and
   says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
+- **Add several projects at once.** Projects → **+ Add several…** finds the projects inside a folder you choose; you tick
+  the ones you want and VCO adds them one after the other, each exactly as **+ Add Project** does, with one Safe add
+  choice for all. A project that fails is shown with its reason and the others go on; you can stop after the current one.
+  Folders already in VCO and copies of VCO itself are not offered, and two folders with the same name get different
+  project names, so they do not share a knowledge graph. The search only reads and does not follow links.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Changed
