@@ -413,7 +413,7 @@ class TestStateSchemaCompat:
             f"the 3 old stamps + this call must deny as the 4th: {reason}"
         )
         entry = _entry(tmp_path, cmd)
-        assert len(entry["stamps"]) == 4
+        assert len(entry["stamps"]) == 3  # the denied call adds none
         assert entry["ids"] == {"toolu_new": 1000.0}
 
 

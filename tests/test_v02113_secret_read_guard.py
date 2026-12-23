@@ -217,7 +217,7 @@ ENV_SEARCH = [
     # a search that leaves out something else prints all the rest
     ("bash", "env | grep -v HOME"), ("bash", "env | sort -r | grep -v ZZZ"),
     ("bash", 'printenv | grep -v "^_"'), ("bash", "env | grep -vi home | head -50"),
-    ("bash", "env | grep --invert-match PATH"), ("bash", "env | grep -v TOKEN"),
+    ("bash", "env | grep -v HOME | grep ."), ("bash", "env | grep --invert-match PATH"), ("bash", "env | grep -v TOKEN"),
     ("bash", "env | grep -v 'key\\|token\\|secret\\|pass'"),
     ("powershell", "gci env: | Where-Object Name -notmatch 'HOME'"),
     ("powershell", "gci env: | Out-String -Stream | sls HOME -NotMatch"),
@@ -414,7 +414,7 @@ HIDDEN_ENV_PS = [f"$env:X = & {R1} . k; gci env: | Select-Object Name", f"$env:X
 DUMPED_ENV = [
     "env", "env | sort", "env | sort | head", "printenv", "printenv | cat", "set", "export", "export -p", "declare -x",
     "cd /p && env", "make; env >&2", "env | tee env.txt", "env | grep .", "env | grep '='", "env | cut -d= -f2",
-    "env | grep -v HOME | grep .", "env | awk '{print $0}'", "env | sed 's/A/B/'",
+    "env | awk '{print $0}'", "env | sed 's/A/B/'",
     "sudo env", "sudo printenv", "timeout 5 env", "env A=1", "env -0",
     "bash -c env", "bash -lc 'env | sort'", "(env)", "{ env; } | sort", "echo \"$(env)\"", "E=$(env); echo \"$E\"",
     "python -c 'import os; print(os.environ)'", "python3 -c 'import os, json; print(json.dumps(dict(os.environ)))'",
