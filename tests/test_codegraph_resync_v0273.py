@@ -790,7 +790,7 @@ def test_hub_registration_body_includes_repo_root(monkeypatch, tmp_path):
             status = 200
         return _R()
 
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(cr, "open_url", _fake_urlopen)
     cr._register_spawn_with_hub("MyProj", 4321, repo_root="/abs/repo/root")
     import json as _json
     assert captured["url"].endswith("/codegraph-builds")  # plural path (C-3)
@@ -855,7 +855,7 @@ def test_hub_registration_retries_once_with_the_on_disk_token(
     _seed_stale_pin(monkeypatch, tmp_path)
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub(_FRESH_DISK_TOKEN_V0291, seen),
     )
 
@@ -872,7 +872,7 @@ def test_hub_registration_strict_pin_keeps_the_soft_no_op(monkeypatch, tmp_path)
     monkeypatch.setenv("VCT_HUB_TOKEN_STRICT", "1")
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub(_FRESH_DISK_TOKEN_V0291, seen),
     )
 
@@ -886,7 +886,7 @@ def test_hub_registration_retry_also_refused_stays_soft(monkeypatch, tmp_path):
     _seed_stale_pin(monkeypatch, tmp_path)
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub("a-third-token-nobody-has", seen),
     )
 
@@ -901,7 +901,7 @@ def test_hub_registration_identical_tokens_make_one_request(monkeypatch, tmp_pat
     monkeypatch.setenv("VCT_HUB_TOKEN", _FRESH_DISK_TOKEN_V0291)
     seen: list = []
     monkeypatch.setattr(
-        cr.urllib.request, "urlopen",
+        cr, "open_url",
         _stale_token_hub(_FRESH_DISK_TOKEN_V0291, seen),
     )
 
@@ -924,7 +924,7 @@ def test_hub_registration_non_credential_error_is_not_retried(monkeypatch, tmp_p
             url=req.full_url, code=500, msg="Server Error", hdrs=None, fp=None
         )
 
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(cr, "open_url", _fake_urlopen)
     cr._register_spawn_with_hub("MyProj", 4321, repo_root=str(tmp_path))  # no raise
 
     assert len(seen) == 1
