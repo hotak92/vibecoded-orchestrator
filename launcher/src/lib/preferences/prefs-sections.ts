@@ -78,7 +78,7 @@ const GROUPS: readonly PrefsSectionGroup[] = [
       { id: 'chat-model-context', label: 'Chat-model context windows', keywords: ['1m', 'compact', 'gateway'] },
       { id: 'claude-accounts', label: 'Claude accounts', keywords: ['login', 'organisation', 'gateway'] },
       { id: 'ollama-unloading', label: 'Local model unloading', keywords: ['keep alive', 'idle', 'memory'] },
-      { id: 'subscription-usage', label: 'Subscription usage', keywords: ['quota', 'who answered'] },
+      { id: 'subscription-usage', label: 'Subscription usage', keywords: ['quota'] },
       { id: 'artifact-tool', label: 'Artifact tool', keywords: ['settings.json'] },
     ],
   },
