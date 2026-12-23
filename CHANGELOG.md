@@ -66,10 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The local git repository VCO creates for a project without one gets a first commit**, holding only
   `knowledge/**/*.md` and the `.gitignore` VCO wrote; until now it stayed empty, so the notes had no history and the KG
   commit reviewer had nowhere to commit. Existing empty ones get it on the next bundle update. Only a repository VCO
-  recorded as its own creation, with no commit, remote or staged file, is touched. Isolated agents still start from a
+  recorded as its own creation, with no commit, remote or staged file, is touched; a run that was cut short never
+  unstages a file you staged yourself. Isolated agents still start from a
   snapshot of the whole project until you commit your code.
 - **No Pro tier in the launcher or the docs.** Every page and command of VCO works without a license; only an optional paid
-  module asks for one. Coordination and transcription say "coming soon" until their module is present.
+  module asks for one. Coordination and transcription say "coming soon" until their module is present; a license alone
+  does not open the coordination page.
 - `vct get` inside Claude Code needs `--trusted`, also when its output is not a terminal.
 
 ### Fixed
@@ -196,7 +198,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/.vct-secrets` given to `cat`, `head`, `grep` or `Get-Content`, a dump of the hub's `/env`, or an `echo` of a variable
   that captured one. The message shows what to run instead (`exec_with_secrets`, `vct exec`). Capturing a value in a
   variable, or piping it into the program that needs it, works as before. Searching the environment for a token is now
-  also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell.
+  also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell. The same holds for the answer of
+  `git credential fill` or of git's credential helper run by hand, for reading every file of the store in a loop or
+  through `find -exec`, `xargs` or `mapfile`, and for PowerShell's `gci <store> | gc`. `git push` is not affected.
 - **A very long command no longer holds up the command check.** The check runs before every command. On a command of
   many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
   grows with the length.
@@ -251,7 +255,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild and said "the bundled image is missing"; it now shows the engine's own error and builds nothing.
 - **Switching the knowledge-graph embedding model no longer risks an early switch to the new, half-filled vectors.**
   When VCO's database could not be read during the re-embedding, the first 20 notes were taken for the whole
-  collection, and searches missed most notes. The end of the collection is checked as well now.
+  collection, and searches missed most notes. The end of the collection is checked as well now. After such a failed
+  read a running search server asks again within a minute instead of keeping the first answer until it restarts.
 - **The Python licence check keeps your tier when it gets no verdict.** A rate limit, a blocked or missing page, or a
   Wi-Fi sign-in page was read as "free" and saved. As in the launcher, only the licence server's own answer counts now.
 - **macOS: no more false "Another session is starting the service, skipping" at every session start.** macOS has no
@@ -267,7 +272,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **VCO no longer re-creates healthy containers at every session start on macOS and Windows with podman.** There the
   containers run inside the podman machine, and the session hooks looked for their process on the host, did not find it
   and called every container dead. A container is now called dead only when podman runs on this very Linux machine and
-  its process is gone; the launcher's Services page follows the same rule.
+  its process is gone; the launcher's Services page follows the same rule. An older podman, or one reached through a
+  socket, does not say where it runs; it counts as this machine when it reports this machine's name and kernel.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
@@ -324,7 +330,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If you had switched the dead one off, the real one is switched off once at the next start; a dead switch left on turns
   nothing on.
 - **The dashboard's update switch works.** "Auto-update" did nothing and asked for a Pro tier. It is now the switch of the
-  automatic update check, the same one as in Preferences → Updates.
+  automatic update check, the same one as in Preferences → Updates. The old switch's saved value is not carried over: it
+  was off unless you turned it on, so it does not show a choice. To stop the checks, switch them off here.
 - **A page that cannot load says so.** Services, dashboard, storage, projects and the other pages and tabs of the launcher
   stayed on "Loading…" or looked empty when their first read failed. They now show the error and a Retry button.
 - **The offer to enable the RL reranker appears, and stays dismissed.** It was announced once at start, often before the
