@@ -46,8 +46,9 @@ flagging for early adopters and the next iteration.
       Code signing is on the post-0.2.0 backlog.
 
 - [ ] **Apple Developer enrollment / notarization pending** — the macOS `.dmg` is built unattended in
-      CI without notarization. Intel Mac users must build from source for v0.2.x; a Universal binary
-      is on the post-0.2.0 backlog.
+      CI without notarization. Intel Macs are best effort since v0.2.113: a release carries their
+      `-macos-x64.zip` when that build succeeded, and they build from source otherwise
+      ([docs/macos-install.md](docs/macos-install.md#intel-macs)).
 
 - [ ] **Linux .desktop double-click requires per-file-manager config** — documented in
       [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#linux-desktop-file-doesnt-open-on-double-click).

@@ -22,6 +22,7 @@ Download the latest archive for your OS from
 
 - Linux x64: `vibecoded-orchestrator-<version>-linux-x64.zip`
 - macOS arm64: `vibecoded-orchestrator-<version>-macos-arm64.zip`
+- macOS Intel (best effort, not in every release): `vibecoded-orchestrator-<version>-macos-x64.zip`
 - Windows x64: `vibecoded-orchestrator-<version>-windows-x64.zip`
 
 The zip holds the whole orchestrator (the same tree as a clone, with the

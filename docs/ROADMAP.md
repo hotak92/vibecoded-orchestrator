@@ -18,9 +18,6 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
 ## Planned fixes
 
 ### Install and update
-- **macOS on Intel — best-effort support.** An x64 build leg on GitHub's Intel macOS runner, an architecture-aware
-  binary pick in the start scripts (`uname -m`), platform markers for dependencies with no macOS x86_64 wheel, npm/pnpm
-  picked by the lockfile that exists, documented Podman version, and an install test on a real Intel Mac.
 - **Installer findings from a fresh macOS install:** the KG search tier hides every result when all scores fall under
   a fixed threshold (per-model thresholds, and say how many were hidden); the auto-start agent fails for an install
   inside `~/Documents` (macOS privacy) — warn before installing there; a third-party Homebrew tap is added without

@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Folders already in VCO and copies of VCO itself are not offered, and two folders with the same name get different
   project names, so they do not share a knowledge graph. The search only reads and does not follow links.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+- **Intel Macs, best effort.** A release now also builds the launcher, hub and updater for Intel Macs, on a real Intel
+  runner, installs from that zip there, and attaches `vibecoded-orchestrator-<version>-macos-x64.zip`. Nothing else in the
+  release waits for it: if that build fails, the release ships without the zip and an Intel Mac builds the launcher from
+  source. Install and update download the Intel binaries from the zip (checked against its SHA-256) into
+  `launcher/dist/macos-x64/`, because git carries the Apple Silicon ones only. A new CI job installs the Python
+  requirements and runs the platform tests on an Intel Mac. What works and what does not is in
+  `docs/macos-install.md`, "Intel Macs".
+- `scripts/trainability_check.py --export DIR` judges a training export without reading any database.
 
 ### Changed
 
@@ -129,6 +137,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs since v0.2.111: llama.cpp's model server.
 - **Opening a project costs less work.** Three start-up checks each asked podman or docker the same questions at the
   same moment. They now share one answer for a minute; a failed or old answer is never reused.
+- **The installer can resolve its Python requirements on an Intel Mac.** The last PyTorch with a wheel for it is 2.2.2,
+  so `torch>=2.11` could never install. Intel Macs get torch 2.2.2 with numpy 1 on Python 3.11 and 3.12, and neither torch
+  nor sentence-transformers on 3.13 and newer (nothing VCO runs outside its containers uses them). Every other platform
+  resolves exactly as before.
+- **An Intel Mac no longer starts, or downloads, the Apple Silicon launcher.** `start-launcher.command`, the first-install
+  helper and the release download pick this Mac's own architecture; when there is no binary for it they say so and build
+  from source.
+- **The launcher builds on a machine that has pnpm.** `build-bundled-launcher.sh`, the first-install helper and
+  `first-install.bat` preferred pnpm whenever it was installed, and the last two installed it globally when it was not,
+  although the repository has only npm's lockfile (`ERR_PNPM_NO_LOCKFILE`). The lockfile that exists now decides.
+- **Podman hints on an Intel Mac name something that works.** Podman 6 dropped Intel Macs and Homebrew's formula needs
+  Apple Silicon; the installer now points to the 5.8.x installer package and gives a `podman-compose` command without
+  Homebrew.
+- **The RL corpus check judges what is actually trained.** `scripts/trainability_check.py` refused every corpus in which no
+  single project held 95 % of the searches, although one model is trained on all of them. Each project and embedding
+  profile is now counted on its own, and is adequate from 300 paired and 50 citing searches (the serving gate's own
+  minimums); the largest share is printed as information. The check no longer reads the live `launcher.db` unless
+  `--allow-live-db` is given.
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

@@ -151,6 +151,7 @@ Each release on [GitHub Releases](https://github.com/hotak92/vibecoded-orchestra
 | **Windows 10/11 (x64)**             | `vibecoded-orchestrator-<version>-windows-x64.zip`    | Unsigned — SmartScreen → "More info" → "Run anyway" on first run. Code signing on backlog. |
 | **Linux (x64)**                     | `vibecoded-orchestrator-<version>-linux-x64.zip`      | |
 | **macOS (Apple Silicon)**           | `vibecoded-orchestrator-<version>-macos-arm64.zip`    | Tier-2. Ad-hoc codesigned, not notarized — Gatekeeper warns once. See [docs/macos-install.md](docs/macos-install.md). |
+| **macOS (Intel)**                   | `vibecoded-orchestrator-<version>-macos-x64.zip`      | Best effort: missing when that build failed (the installer then builds from source). See [Intel Macs](docs/macos-install.md#intel-macs). |
 
 ## Requirements
 
@@ -165,7 +166,6 @@ Each release on [GitHub Releases](https://github.com/hotak92/vibecoded-orchestra
 - **The standalone Claude Code CLI** (`npm install -g @anthropic-ai/claude-code`) — VCO uses it to summarize new KG nodes when present, falls back to a local model otherwise.
 
 **Auto-installed when needed:**
-- `pnpm` (via `npm install -g`, falls back to plain `npm`).
 - Tauri Linux build deps (apt only) — needed only when building the launcher from source.
 - GPU drivers — detected, not installed; the install prints download URLs if missing.
 

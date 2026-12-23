@@ -73,8 +73,8 @@ if "%FOUND%"=="" (
     echo If you already did, the launcher binary may not have been built yet.
     echo Build it manually:
     echo   cd launcher
-    echo   pnpm install
-    echo   pnpm tauri build
+    echo   npm ci
+    echo   npx tauri build --no-bundle
     echo.
     pause
     exit /b 1

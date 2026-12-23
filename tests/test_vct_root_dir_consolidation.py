@@ -296,15 +296,6 @@ def test_no_inline_reconstructions_outside_paths_module():
         # — an intentional architectural duplication for MCP isolation,
         # not drift.
         repo_root / "claude_mcp_servers" / "_lib" / "update_gate.py",
-        # v0.2.53: defensive fallback exception. trainability_check.py's
-        # primary path uses vco_lib.paths.launcher_db_path() (the canonical
-        # resolver). The Path.home() / ".vct" reconstruction is INSIDE the
-        # `except ImportError` defensive fallback for the partial-install
-        # case (vco_lib not importable). The fallback exactly mirrors
-        # launcher_db_reader._discover_db_path, which is intentional —
-        # this is a diagnostic operator script that must work even on a
-        # half-broken install. Documented exception.
-        repo_root / "scripts" / "trainability_check.py",
         # ── v0.2.92 (review m20): pre-existing occurrences the widened
         # patterns now reach. Each is allowlisted with its reason; none of
         # these source files is edited here (they belong to other lanes).

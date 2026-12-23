@@ -16,8 +16,11 @@ launcher/dist/
 │   └── vct-launcher                (~30 MB, dynamically links system webkit2gtk-4.1)
 ├── windows-x64/
 │   └── vct-launcher.exe            (populated when Windows path is validated)
-└── experimental_macOS/
-    └── vct-launcher.app            (when populated, experimental — see notes)
+├── macos-arm64/
+│   └── vct-launcher                (Apple Silicon)
+├── macos-x64/                      (Intel Macs; never committed — filled from the
+│                                    release's -macos-x64.zip or by a local build)
+└── experimental_macOS/             (pre-v0.2.13 slot, legacy fallback)
 ```
 
 ## How `post-install-launcher.sh` uses this
@@ -25,12 +28,12 @@ launcher/dist/
 Discovery order (highest priority first):
 
 1. **`launcher/src-tauri/target/release/vct-launcher{,-temp}`** — locally built
-   binary (developers running `pnpm tauri build` directly).
+   binary (developers running `npx tauri build` directly).
 2. **`launcher/dist/<os-arch>/vct-launcher{,.exe}`** — bundled prebuilt (this
    directory). Default for end users.
 3. **GitHub Releases asset** for the user's OS/arch. Used when the bundled
    binary is missing or when an update is available.
-4. **Build from source** (`pnpm tauri build`). Last resort; needs Node + Rust +
+4. **Build from source** (`npm ci`, `npx tauri build`). Last resort; needs Node + Rust +
    webkit2gtk-dev + ~5–15 min.
 
 ## Runtime requirements (on top of the bundled binary)
@@ -140,9 +143,9 @@ your username.
 `cargo build --release` produces a binary that loads its frontend from
 `http://localhost:1420` (the Vite dev server) — that binary will hang
 with "Could not connect to localhost: Connection refused" when run
-without `pnpm tauri dev` running in another terminal.
+without `npx tauri dev` running in another terminal.
 
-`pnpm tauri build --no-bundle` is the only command that produces a
+`npx tauri build --no-bundle` is the only command that produces a
 **release binary that embeds the static frontend** (built via `npm run
 build` into `launcher/build/`) and serves it via `tauri://localhost/`
 at runtime. The `--no-bundle` flag skips installer-bundle generation
@@ -169,9 +172,9 @@ If you'd rather invoke the underlying commands directly:
 ```bash
 # Linux x64 (run on a Linux x64 host or in a Linux container)
 cd launcher
-pnpm install
+npm ci
 export RUSTFLAGS="--remap-path-prefix=$HOME=<home> --remap-path-prefix=$HOME/.cargo=<cargo>"
-pnpm tauri build --no-bundle
+npx tauri build --no-bundle
 cp src-tauri/target/release/vct-launcher dist/linux-x64/vct-launcher
 chmod +x dist/linux-x64/vct-launcher
 # Verify zero leaks:
@@ -182,7 +185,7 @@ strings dist/linux-x64/vct-launcher | grep -q "tauri://localhost" && echo OK
 # Windows x64 (run on Windows or via a Windows CI runner)
 cd launcher
 $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=<home> --remap-path-prefix=$env:USERPROFILE\.cargo=<cargo>"
-pnpm tauri build --no-bundle
+npx tauri build --no-bundle
 copy src-tauri\target\release\vct-launcher.exe dist\windows-x64\
 # Verify zero leaks (PowerShell):
 strings.exe dist\windows-x64\vct-launcher.exe | Select-String "^C:\\Users\\[^\\]+\\" | Measure-Object   # Count must be 0
@@ -190,7 +193,7 @@ strings.exe dist\windows-x64\vct-launcher.exe | Select-String "^C:\\Users\\[^\\]
 # macOS arm64 (run on Apple Silicon)
 cd launcher
 export RUSTFLAGS="--remap-path-prefix=$HOME=<home> --remap-path-prefix=$HOME/.cargo=<cargo>"
-pnpm tauri build --no-bundle
+npx tauri build --no-bundle
 cp -R src-tauri/target/release/bundle/macos/vct-launcher.app dist/experimental_macOS/
 xattr -cr dist/experimental_macOS/vct-launcher.app
 # Verify zero leaks:

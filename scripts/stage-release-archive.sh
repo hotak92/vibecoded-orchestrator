@@ -12,13 +12,14 @@
 # `--bootstrap` probe) and the path a `git clone` has them at. With --zip it
 # also writes <out-dir>/<archive-base>.zip.
 #
-# Callers: .github/workflows/release.yml (build job, the published asset) and
+# Callers: .github/workflows/release.yml (build job, the published asset),
+# .github/workflows/build-macos-x64.yml (the best-effort Intel zip) and
 # .github/workflows/install-smoke-release-zip.yml (PR CI: stages the same
 # layout from the checkout and installs from the extracted zip). Locked by
 # tests/test_stage_release_archive.py.
 #
 # Usage:
-#   scripts/stage-release-archive.sh --target <linux-x64|windows-x64|macos-arm64>
+#   scripts/stage-release-archive.sh --target <linux-x64|windows-x64|macos-arm64|macos-x64>
 #       --out-dir <dir>
 #       [--archive-base <name>] (default: vibecoded-orchestrator-<version>-<target>,
 #                                <version> read from launcher/src-tauri/Cargo.toml
@@ -70,10 +71,10 @@ die() { echo "::error::stage-release-archive: $*" >&2; exit 1; }
 
 [ -n "$TARGET" ] && [ -n "$OUT_DIR" ] || usage
 
-ALL_TARGETS=(linux-x64 windows-x64 macos-arm64)
+ALL_TARGETS=(linux-x64 windows-x64 macos-arm64 macos-x64)
 case "$TARGET" in
     windows-x64) EXE=".exe" ;;
-    linux-x64|macos-arm64) EXE="" ;;
+    linux-x64|macos-arm64|macos-x64) EXE="" ;;
     *) echo "stage-release-archive: unknown --target '$TARGET' (expected: ${ALL_TARGETS[*]})" >&2; exit 2 ;;
 esac
 
@@ -104,7 +105,7 @@ REQUIRED_BINARIES=("vct-launcher$EXE" "vct-hub$EXE" "vct-updater$EXE")
 #                          code graph would index all of it on every user's
 #                          machine.
 #   .github/               CI workflow definitions; they run on GitHub only.
-#   launcher/dist/<other>/ the committed binaries of the OTHER two targets:
+#   launcher/dist/<other>/ the committed binaries of the OTHER targets:
 #                          the wrong OS for this zip (≈40-55 MB each), and the
 #                          by-name binary lookups in the launcher download
 #                          paths must find exactly one vct-launcher.

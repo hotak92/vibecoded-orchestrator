@@ -47,8 +47,8 @@ pick_python() {
 exe_suffix() {
     case "$1" in
         windows-x64) echo ".exe" ;;
-        linux-x64|macos-arm64) echo "" ;;
-        *) die "unknown target '$1' (expected linux-x64, windows-x64 or macos-arm64)" ;;
+        linux-x64|macos-arm64|macos-x64) echo "" ;;
+        *) die "unknown target '$1' (expected linux-x64, windows-x64, macos-arm64 or macos-x64)" ;;
     esac
 }
 
