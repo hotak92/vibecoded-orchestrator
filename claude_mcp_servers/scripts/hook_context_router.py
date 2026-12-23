@@ -30,7 +30,8 @@ Mechanism (one interpreter, one home):
   retrieval events keep flowing, partitioned per surface);
 * CG leg  — ``query_code_graph.main()`` in-process, ``structure callers
   <symbol> --hook-format`` (EXACT symbol lookup — the redesign issues no
-  semantic code-graph queries from injection surfaces), with
+  semantic code-graph queries from injection surfaces), one leg per symbol
+  but one client and one read for all of them (``--with-symbols``), with
   ``--indexed-revision`` on revision-stamped policies and ``--source-file``
   for the same-language identity check;
 * dedupe  — the SAME per-agent files and key format as ``_lib/seen-store.sh``
@@ -64,9 +65,9 @@ the prompt wrappers also check it before spawning anything).
 Env seams (tests + Wave 2):
 * ``VCO_ROUTER_KG_SCRIPT`` — path to the KG producer (default: sibling
   ``rl_kg_search.py``);
-* ``VCO_CG_SCRIPT`` — path to ``query_code_graph.py`` (default:
-  ``$CLAUDE_PROJECT_DIR/.claude/scripts/query_code_graph.py``, else this
-  checkout's ``templates/scripts/query_code_graph.py``);
+* ``VCO_CG_SCRIPT`` — path to ``query_code_graph.py`` (default: this
+  checkout's ``templates/scripts/query_code_graph.py`` — not the project's
+  copy, which is as old as its last bundle update);
 * ``VCO_INJECT_BUDGET_S`` (default 6) — whole-run inner bound (fits under
   the smallest shipped surface timeout; injection is the deliberately
   bounded, silence-safe class per the 2026-10-06 owner ruling); counted
@@ -167,10 +168,6 @@ _BASH_PROFILE_BY_INTENT = {
     INTENT_EDIT: "bash_edit",
     INTENT_SEARCH: "bash_search",
 }
-#: The pre-Bash code-graph profiles — the values of the table above (no
-#: second list to keep in sync). They are the surfaces that pass
-#: ``--strict-bare-name`` (v0.2.110 INJECT 2, see :func:`_cg_argv`).
-_BASH_CG_PROFILES = frozenset(_BASH_PROFILE_BY_INTENT.values())
 
 # (Wave-3: the dotted-extension FILENAME guard and the command-text symbol
 # recovery moved INTO the classifier — inject_intent._recover_clean_symbol /
@@ -1043,34 +1040,26 @@ def _resolve_kg_script() -> Path:
     return _HERE / "rl_kg_search.py"
 
 
-def _resolve_cg_script(project_root: str) -> Optional[Path]:
+def _resolve_cg_script() -> Optional[Path]:
     env = (os.environ.get("VCO_CG_SCRIPT") or "").strip()
     if env:
         p = Path(env)
         return p if p.is_file() else None
-    if project_root:
-        p = Path(project_root) / ".claude" / "scripts" / "query_code_graph.py"
-        if p.is_file():
-            return p
     p = _ORCH_ROOT / "templates" / "scripts" / "query_code_graph.py"
     return p if p.is_file() else None
 
 
-def _cg_argv(symbol: str, source_file: str, policy, profile: str) -> List[str]:
-    argv = ["structure", "callers", symbol, "--hook-format"]
+def _cg_argv(symbol: str, source_file: str, policy, together: List[str]) -> List[str]:
+    """``together``: every symbol this run still has to look up. The first
+    leg's process-wide read answers all of them (v0.2.113 A-034)."""
+    argv = ["structure", "callers", symbol, "--hook-format",
+            "--with-symbols", ",".join(together)]
     if policy.revision_stamp:
         argv.append("--indexed-revision")
     if source_file:
         argv += ["--source-file", source_file]
         if policy.exclude_self_file:
             argv += ["--exclude-file", source_file]
-    # v0.2.110 INJECT 2: the pre-Bash surface lifts its key from a command
-    # word or from a read file's first public symbol, both often generic
-    # (`run`, `say`). A bare leaf-name match must be specific there — in the
-    # named source file, or the single entity of that name in the project's
-    # own repo. The Read / Edit / Grep-tool surfaces keep the tolerant retry.
-    if profile in _BASH_CG_PROFILES:
-        argv.append("--strict-bare-name")
     return argv
 
 
@@ -1165,13 +1154,14 @@ def _run_legs(plan: _Plan, sid: str, prompt_id: str, project_root: str,
                       file=sys.stderr)
 
     if cg_keys:
-        cg_script = _resolve_cg_script(project_root)
+        cg_script = _resolve_cg_script()
         if cg_script is not None:
             try:
                 cg_module = None
                 cg_module_lock = threading.Lock()
+                together = [symbol for _key, symbol, _file in cg_keys.values()]
                 for index, (key, symbol, source_file) in cg_keys.items():
-                    argv = _cg_argv(symbol, source_file, policy, plan.cg_profile)
+                    argv = _cg_argv(symbol, source_file, policy, together)
                     warm_cg[index] = {"script": str(cg_script),
                                       "argv": [str(a) for a in argv]}
 
@@ -1511,6 +1501,7 @@ def _warm_legs_main() -> int:
     legs_spec = spec.get("legs")
     if not project_root or not isinstance(legs_spec, dict):
         return 0
+    modules: Dict[str, object] = {}  # one load each: symbols share one read
     for name, leg in legs_spec.items():
         if not isinstance(leg, dict):
             continue
@@ -1522,7 +1513,8 @@ def _warm_legs_main() -> int:
         if cache_get(project_root, key) is not None:
             continue  # a sibling warmer (or the interactive run) filled it
         try:
-            mod = _hds._load_cg_module(script)
+            mod = modules.get(str(script)) or _hds._load_cg_module(script)
+            modules[str(script)] = mod
         except BaseException:  # noqa: BLE001 — a warmer never raises
             continue
         _hds._pin_argv(mod, [str(a) for a in argv])

@@ -336,6 +336,8 @@ from vco_lib.codegraph_config_query import (  # noqa: E402 — config_users / co
     run_config_query,
 )
 from vco_lib import codegraph_bounded_read as _bounded_read  # noqa: E402 — bounded reads, shared with the MCP (v0.2.107 CG-1)
+from vco_lib.inject_intent import language_for_path  # noqa: E402 — the one extension table
+from vco_lib import weaviate_exact_match as _exact_match  # noqa: E402 — bounded, confirmed reads
 from vco_lib.weaviate_exact_match import names_same_path  # noqa: E402 — the ONE tolerant path-identity home (v0.2.102 L4)
 
 CONFIG_PATH = claude_user_dir() / "workflow" / "config" / "mcp-config.json"
@@ -1588,9 +1590,7 @@ class CodeGraphQuery:
     def query_structure(self, query_type: str, target: str,
                         hook_format: bool = False,
                         indexed_revision: bool = False,
-                        source_file: Optional[str] = None,
-                        exclude_file: Optional[str] = None,
-                        strict_bare_name: bool = False):
+                        source_file: Optional[str] = None):
         """Structural query (dependencies, callers, etc.).
 
         v0.2.101 WP-B2: ``hook_format`` emits the compact CODE:-row block
@@ -1602,14 +1602,7 @@ class CodeGraphQuery:
         same-language identity check (cross-language only on an exact
         full_name equality — kills the WP-03b wrong-language hit class).
         All three default off: interactive CLI behaviour is unchanged.
-        ``strict_bare_name`` (v0.2.110 INJECT 2, the pre-Bash surface):
-        a bare leaf-name match is emitted only when specific — see
-        :func:`strict_bare_name_rows` — and only the target's own identity
-        counts as a ``full_name`` hit (:func:`strict_identity_rows`): a
-        token-superset sibling the tokenized read returned is another
-        entity, not the target. In hook format the matched rows are
-        also ranked own-repo-first before the row cut (INJECT 1b,
-        :func:`rank_target_rows_by_root`).
+        ``callers`` in hook format is not here: :meth:`hook_callers`.
         """
         stamp = None
         if hook_format and indexed_revision:
@@ -1706,26 +1699,11 @@ class CodeGraphQuery:
                 # MATCHING rows rather than candidates, which is also what
                 # makes the truncation signal below meaningful.
                 coll = self.client.collections.get(self._coll("CodeFunction"))
-                # v0.2.110 INJECT 1b/2: the comparison forms of the project's
-                # OWN repo root, resolved once per query (a handful of stats,
-                # no hub round-trip). None = the root cannot be named, and
-                # both consumers below then leave the row order alone.
-                own_forms = (
-                    own_source_forms(_calling_project_root()) if hook_format else None
-                )
                 # The target's own row(s). `full_name` is NOT unique: a chunked
                 # function is N rows, and (live data) the same qualified name
                 # legitimately exists in several files. Collect every uuid —
                 # the call edge below is confirmed against the whole set.
                 TARGET_ROWS_LIMIT = 32
-                # v0.2.101 WP-B2: the hook-format row renders def <file>:<line>
-                # and the same-language identity check, so those properties
-                # join the fetch. Interactive runs keep the old single-prop
-                # fetch (zero functionality change).
-                target_props = (
-                    ["full_name", "name", "file_path", "start_line", "language"]
-                    if hook_format else ["full_name"]
-                )
                 # v0.2.102 L5: exact-then-tolerant identity through the ONE
                 # shared home — a token-superset sibling (`foo.bar` →
                 # `foo.bar_baz`) can no longer stand in for the target.
@@ -1734,53 +1712,13 @@ class CodeGraphQuery:
                 # the callee's own source root.
                 response = SimpleNamespace(objects=_caller_target_rows(
                     coll, target, "", filter_cls=Filter,
-                    base_props=target_props,
+                    base_props=["full_name"],
                     tolerant_limit=TARGET_ROWS_LIMIT,
                 ))
 
-                if hook_format and strict_bare_name:
-                    # v0.2.110 INJECT 2, fix round 1: that read is EXACT
-                    # THEN TOLERANT. On an exact miss it returns whatever the
-                    # tokenized `full_name` filter matched (`run` answered by
-                    # `mod.run_all`), and a non-empty answer used to skip the
-                    # strict filter below entirely. On the pre-Bash surface
-                    # only the target's own identity counts as found; a
-                    # tolerant-only answer reads as a miss and takes the
-                    # bare-name retry, where the strict filter applies.
-                    response = SimpleNamespace(objects=strict_identity_rows(
-                        response.objects, target))
-
-                if not response.objects and hook_format:
-                    # WP-B2 leaf-name fallback: injection surfaces extract
-                    # enclosing symbols as BARE leaf names (`bar`, not
-                    # `mod::Foo::bar`), so an exact full_name miss retries on
-                    # `name`. Interactive callers keep full_name-exact-only
-                    # (behaviour unchanged).
-                    response = SimpleNamespace(objects=_caller_target_rows(
-                        coll, target, "", filter_cls=Filter, prop="name",
-                        base_props=target_props,
-                        tolerant_limit=TARGET_ROWS_LIMIT,
-                    ))
-                    if response.objects and strict_bare_name:
-                        # v0.2.110 INJECT 2: on the pre-Bash surface a bare
-                        # leaf-name match must be specific (the named source
-                        # file, or the single own-repo entity of that name).
-                        response = SimpleNamespace(objects=strict_bare_name_rows(
-                            response.objects, source_file, own_forms,
-                            leaf=_caller_match_terms(target)[-1]))
-
                 if not response.objects:
-                    if hook_format:
-                        return
                     print(f"❌ Function '{target}' not found")
                     return
-
-                if hook_format:
-                    # v0.2.110 INJECT 1b: rank own-repo rows ahead of extra
-                    # code-folder rows BEFORE the HOOK_FORMAT_MAX_ROWS cut
-                    # (unstamped rows rank with the own repo). Ordering only.
-                    response = SimpleNamespace(objects=rank_target_rows_by_root(
-                        response.objects, own_forms))
 
                 target_uuids = {str(obj.uuid) for obj in response.objects}
                 # v0.2.105 (#512C): the roots the callee lives in. Empty (no
@@ -1872,142 +1810,6 @@ class CodeGraphQuery:
                 truncated = _callers_answer_truncated(
                     ordered_callers, len(caller_response.objects),
                     scan_limit, CALLERS_FETCH_LIMIT)
-
-                if hook_format:
-                    # WP-B2 injection block: one CODE: row per matched target
-                    # ENTITY (<= 5), callers <= 5 each, edge-confirmed callers
-                    # first, symbol+file:line ONLY. The language identity
-                    # filter and the revision stamp are applied by the shared
-                    # pure helpers (hermetically tested).
-                    #
-                    # v0.2.102 W6-K (item 9): the callers list is computed PER
-                    # DISTINCT matched full_name, never shared across rows.
-                    # The identity lookup above is exact-then-TOLERANT, so a
-                    # bare-leaf target ("prompt") can resolve to several
-                    # DIFFERENT functions — pre-fix, the ONE callers list
-                    # built from the requested target's name terms was
-                    # stamped on every row (live v0.2.101 symptom: five
-                    # different functions each carrying the same
-                    # "callers: ... (+43)" line). A group whose terms equal
-                    # the requested target's reuses the already-fetched
-                    # caller_response (the common exact-match case costs
-                    # exactly what it did before); every other group runs its
-                    # own contains_any fetch, corroborated against ITS rows'
-                    # uuids. Chunked rows of one function collapse to a
-                    # single entity (the canonical chunk's def line), which
-                    # is what "one row per matched entity" always meant.
-                    #
-                    # v0.2.105 (#512C): each entity's caller list is also
-                    # scoped to THAT entity's source root(s), so a mirror row
-                    # from an extra code folder is never listed under it, and
-                    # qualified matches are listed first.
-                    def _hook_caller_items(
-                        terms, uuids, entity_name, entity_roots, preloaded=None,
-                    ):
-                        resp = preloaded
-                        if resp is None:
-                            # Fix round M5: base fetch first; the ×N
-                            # over-fetch only when the page proves the
-                            # collection mixed (full page + out-of-scope
-                            # rows), so the latency-budgeted hook path pays
-                            # it only in graphs that actually hold an extra
-                            # code folder's rows.
-                            resp = _structure_fetch_objects(
-                                coll, "query_structure.callers.hook",
-                                filters=Filter.by_property("call_names").contains_any(
-                                    terms
-                                ),
-                                limit=_caller_scan_limit(
-                                    CALLERS_FETCH_LIMIT, False),
-                                return_properties=[
-                                    "full_name", "signature", "file_path", "start_line",
-                                    "chunk_num", "project_source",
-                                ],
-                                return_references=_structure_reference("calls"),
-                            )
-                            if _caller_page_proves_mixed(
-                                    resp.objects, entity_roots,
-                                    CALLERS_FETCH_LIMIT):
-                                resp = _structure_fetch_objects(
-                                    coll, "query_structure.callers.hook_mixed",
-                                    filters=Filter.by_property("call_names").contains_any(
-                                        terms
-                                    ),
-                                    limit=_caller_scan_limit(
-                                        CALLERS_FETCH_LIMIT, True),
-                                    return_properties=[
-                                        "full_name", "signature", "file_path", "start_line",
-                                        "chunk_num", "project_source",
-                                    ],
-                                    return_references=_structure_reference("calls"),
-                                )
-                        group_confirmed = set()
-                        for obj in resp.objects:
-                            for ref in read_cross_reference(obj, "calls"):
-                                if str(getattr(ref, "uuid", "")) in uuids:
-                                    group_confirmed.add(
-                                        (obj.properties or {}).get("full_name") or ""
-                                    )
-                                    break
-                        ordered = _order_caller_rows(
-                            [
-                                row for row in _dedup_objects_by_full_name(
-                                    resp.objects)
-                                if _keep_caller_in_scope(row, entity_roots)
-                            ],
-                            entity_name, group_confirmed,
-                        )
-                        items = [
-                            {
-                                "full_name": (c.properties or {}).get("full_name") or "",
-                                "file": (c.properties or {}).get("file_path") or "",
-                                "line": (c.properties or {}).get("start_line"),
-                            }
-                            for c in ordered
-                        ]
-                        if exclude_file:
-                            # §2.1 Edit row: self-file callers are context the
-                            # model already has (it is editing that file).
-                            items = [
-                                c for c in items
-                                if not _same_source_file(c.get("file") or "", exclude_file)
-                            ]
-                        return items
-
-                    target_terms = _caller_match_terms(target)
-                    groups: "dict[str, list]" = {}
-                    for row in response.objects[:HOOK_FORMAT_MAX_ROWS]:
-                        fn = (row.properties or {}).get("full_name") or target
-                        groups.setdefault(fn, []).append(row)
-                    entities = []
-                    for fn, fn_rows in groups.items():
-                        terms = _caller_match_terms(fn)
-                        entity_roots = _caller_scope_roots(fn_rows)
-                        if terms == target_terms and entity_roots == target_roots:
-                            items = _hook_caller_items(
-                                terms, target_uuids, fn, entity_roots,
-                                preloaded=caller_response)
-                        else:
-                            items = _hook_caller_items(
-                                terms, {str(r.uuid) for r in fn_rows},
-                                fn, entity_roots)
-                        canonical = pick_canonical_chunk(fn_rows)
-                        p = (canonical.properties or {}) if canonical is not None else {}
-                        entities.append({
-                            "full_name": fn,
-                            "kind": "function",
-                            "language": p.get("language") or "",
-                            "file": p.get("file_path") or "",
-                            "line": p.get("start_line"),
-                            "rel": "callers",
-                            "callers": items,
-                        })
-                    entities = filter_same_language(entities, target, source_file)
-                    block = format_structure_hook_block(
-                        query_type, target, entities, revision_stamp=stamp)
-                    if block:
-                        print(block, end="")
-                    return
 
                 print(f"\n🔗 Callers of function '{target}':")
                 print(f"   Found {len(callers)} callers:\n")
@@ -2252,6 +2054,153 @@ class CodeGraphQuery:
                 # injection router never caches it as "no callers".
                 raise
 
+    def hook_callers(self, symbols: List[str], *, source_file: Optional[str] = None,
+                     exclude_file: Optional[str] = None,
+                     stamp: Optional[str] = None) -> "dict[str, str]":
+        """The ``CODE:`` block ("" = nothing to inject) of each of *symbols*,
+        from as few reads as possible (v0.2.113 A-034): one for the
+        definitions, one for the callers of all of them.
+
+        Every read is bounded by :data:`HOOK_MAX_PAGES`. A failed read raises
+        (HR-1: the router must not cache it as "no callers").
+        """
+        coll = self.client.collections.get(self._coll("CodeFunction"))
+        own_forms = own_source_forms(_calling_project_root())
+        # A name with no letter or digit (`_`) is no search term.
+        wanted = {sym: leaf for sym in symbols
+                  if _exact_match.word_tokens(leaf := _caller_match_terms(sym)[-1])}
+        targets: "dict[str, list]" = {sym: [] for sym in symbols}
+
+        def resolve(rows, complete: bool, in_file: bool) -> None:
+            for sym, leaf in wanted.items():
+                if not targets[sym]:
+                    targets[sym] = hook_target_rows(
+                        rows, sym, leaf, source_file, own_forms,
+                        only_in_file=in_file, complete=complete)
+
+        # The file the surface is about names the definition exactly, so it is
+        # asked first: a common name then costs the rows of one file, not of
+        # every file (A-035).
+        file_name = posixpath.basename(str(source_file or "").replace("\\", "/"))
+        if wanted and language_for_path(file_name):
+            resolve(*self._hook_definitions(coll, wanted.values(), file_name), in_file=True)
+        missing = [leaf for sym, leaf in wanted.items() if not targets[sym]]
+        if missing:
+            resolve(*self._hook_definitions(coll, missing), in_file=False)
+
+        # One entry per distinct function, never one caller list shared by
+        # several (v0.2.102 W6-K): chunk rows of one function collapse.
+        entities: "dict[str, dict[str, list]]" = {}
+        for sym, rows in targets.items():
+            groups = entities.setdefault(sym, {})
+            for row in rank_target_rows_by_root(rows, own_forms)[:HOOK_FORMAT_MAX_ROWS]:
+                groups.setdefault((row.properties or {}).get("full_name") or sym, []).append(row)
+        functions = {fn: rows for groups in entities.values() for fn, rows in groups.items()}
+        callers = self._hook_callers_of(coll, functions) if functions else {}
+
+        blocks = {}
+        for sym, groups in entities.items():
+            found = []
+            for fn, rows in groups.items():
+                canonical = pick_canonical_chunk(rows)
+                p = (canonical.properties or {}) if canonical is not None else {}
+                found.append({
+                    "full_name": fn, "kind": "function",
+                    "language": p.get("language") or "",
+                    "file": p.get("file_path") or "", "line": p.get("start_line"),
+                    "rel": "callers",
+                    # §2.1 Edit row: self-file callers are context the model
+                    # already has (it is editing that file).
+                    "callers": [c for c in callers.get(fn, []) if not (
+                        exclude_file and _same_source_file(c["file"], exclude_file))],
+                })
+            blocks[sym] = format_structure_hook_block(
+                "callers", sym, filter_same_language(found, sym, source_file),
+                revision_stamp=stamp if found else None)
+        return blocks
+
+    @staticmethod
+    def _hook_definitions(coll, leaves, file_name: str = "") -> "tuple[list, bool]":
+        """``(rows, complete)``: the functions NAMED one of *leaves*, in files
+        called *file_name* when given. The filter is tokenized, so the exact
+        name is confirmed here; ``complete`` is False when the page bound cut
+        the read short."""
+        leaves = sorted(set(leaves))
+        flt = Filter.by_property("name").contains_any(leaves)
+        if file_name:
+            flt = flt & Filter.by_property("file_path").equal(file_name)
+        seen = 0
+
+        def named(row) -> bool:
+            nonlocal seen
+            seen += 1
+            return _row_leaf(row) in leaves
+
+        page = _exact_match.PAGE_SIZE
+        rows = _bounded_read.rows_or_empty(
+            _exact_match.fetch_matching_rows, coll, "query_structure.hook_definitions",
+            flt, named, accept_object=True, page_size=page, max_pages=HOOK_MAX_PAGES,
+            return_properties=["full_name", "name", "file_path", "start_line",
+                               "language", "chunk_num", "project_source"],
+        )
+        return rows, seen < page * HOOK_MAX_PAGES
+
+    @staticmethod
+    def _hook_callers_of(coll, functions: "dict[str, list]") -> "dict[str, list]":
+        """``{full_name: [{full_name, file, line}, …]}`` for *functions*
+        (``{full_name: its rows}``), edge-confirmed callers first and only from
+        the function's own source root (v0.2.105 #512C)."""
+        CALLERS_LIMIT = 50
+        roots = {fn: _caller_scope_roots(rows) for fn, rows in functions.items()}
+        all_roots = set().union(*roots.values()) if all(roots.values()) else set()
+
+        def read(names: List[str]) -> "tuple[list, bool]":
+            """Callers of any of *names*. A further page is read only while a
+            full page also held rows of another root (a mirror's rows must not
+            hide the real callers)."""
+            terms = sorted({t for fn in names for t in _caller_match_terms(fn)})
+            limit = _caller_scan_limit(CALLERS_LIMIT, False) * min(len(names), 5)
+            rows: list = []
+            for page in range(HOOK_MAX_PAGES):
+                got = _structure_fetch_objects(
+                    coll, "query_structure.callers.hook",
+                    filters=Filter.by_property("call_names").contains_any(terms),
+                    limit=limit, **({"offset": page * limit} if page else {}),
+                    return_properties=["full_name", "signature", "file_path",
+                                       "start_line", "chunk_num", "project_source",
+                                       "call_names"],
+                    return_references=_structure_reference("calls"),
+                ).objects
+                rows.extend(got)
+                if not _caller_page_proves_mixed(got, all_roots, limit):
+                    return rows, len(got) < limit
+            return rows, False
+
+        def of(fn: str, rows: list) -> list:
+            leaf = _caller_match_terms(fn)[-1]
+            uuids = {str(r.uuid) for r in functions[fn]}
+            mine = [r for r in rows if any(
+                _caller_match_terms(str(n))[-1] == leaf
+                for n in (r.properties or {}).get("call_names") or ())]
+            confirmed = {
+                (r.properties or {}).get("full_name") or "" for r in mine
+                if any(str(getattr(ref, "uuid", "")) in uuids
+                       for ref in read_cross_reference(r, "calls"))}
+            ordered = _order_caller_rows(
+                [r for r in _dedup_objects_by_full_name(mine)
+                 if _keep_caller_in_scope(r, roots[fn])], fn, confirmed)
+            return [{"full_name": (r.properties or {}).get("full_name") or "",
+                     "file": (r.properties or {}).get("file_path") or "",
+                     "line": (r.properties or {}).get("start_line")} for r in ordered]
+
+        rows, complete = read(list(functions))
+        out = {fn: of(fn, rows) for fn in functions}
+        if not complete and len(functions) > 1:
+            # A much-called name filled the shared read: a function left with
+            # no caller is asked about alone before "none" is claimed.
+            out.update({fn: of(fn, read([fn])[0]) for fn, got in out.items() if not got})
+        return out
+
     def close(self):
         """Close Weaviate connection."""
         if self.client:
@@ -2269,6 +2218,10 @@ class CodeGraphQuery:
 #: formatter caps are the last line of defence, not the only one.
 HOOK_FORMAT_MAX_ROWS = 5
 HOOK_FORMAT_MAX_ITEMS = 5
+#: Pages one injection read may take (v0.2.113 A-034). A tokenized filter on a
+#: common name matches a large part of a big graph; a hook reads 3 pages and
+#: injects nothing it could not settle.
+HOOK_MAX_PAGES = 3
 
 #: v0.2.110 INJECT 1b — the sort rank of a matched entity row that comes
 #: from an EXTRA CODE FOLDER (its ``project_source`` shares no form with the
@@ -2320,18 +2273,44 @@ def rank_target_rows_by_root(rows: List, own_forms: Optional[frozenset]) -> List
     )
 
 
+def hook_target_rows(rows: List, symbol: str, leaf: str,
+                     source_file: Optional[str], own_forms: Optional[frozenset],
+                     *, only_in_file: bool, complete: bool) -> List:
+    """The rows that ARE the function *symbol* names on an injection surface
+    (v0.2.113 A-035), or ``[]``.
+
+    A qualified symbol is itself, in either separator spelling
+    (:func:`strict_identity_rows`), or the one function whose qualified name
+    ends with it (``Client.send``). A bare one must be specific
+    (:func:`strict_bare_name_rows`): in the file the surface is about, or the
+    only function of that name in the project's own repo. ``only_in_file``
+    asks just the first; ``complete=False`` (the read was cut short) means
+    "the only one" cannot be known.
+    """
+    exact = strict_identity_rows(rows, symbol)
+    if exact and not only_in_file:
+        return exact
+    key = _full_name_key(symbol)
+    if "." in key:
+        rows = [r for r in rows if ("." + _full_name_key(
+            (r.properties or {}).get("full_name"))).endswith("." + key)]
+    if only_in_file:
+        rows = [r for r in rows if _same_named_source_file(r, source_file or "")]
+    elif not complete:
+        return []
+    return strict_bare_name_rows(rows, source_file, own_forms, leaf=leaf)
+
+
 def strict_bare_name_rows(rows: List, source_file: Optional[str],
                           own_forms: Optional[frozenset],
                           leaf: str = "") -> List:
-    """The rows a BARE leaf-name match may emit on the pre-Bash surface
-    (``--strict-bare-name``, v0.2.110 INJECT 2).
+    """The rows a BARE leaf-name match may emit on an injection surface
+    (v0.2.110 INJECT 2 on pre-Bash, every surface since v0.2.113).
 
-    The hook-format callers branch retries on the bare ``name`` when the
-    exact ``full_name`` misses. Injection surfaces extract bare leaf names,
-    so that retry is what makes a Read of ``foo.py`` resolve its own
-    ``bar``; but a leaf taken from a COMMAND word or from a file's first
-    public symbol is often generic (``run``, ``say``, ``fin``), and the
-    retry resolved it to a crowd of same-named functions from every root.
+    Injection surfaces extract bare leaf names, from a command word or from a
+    file's own definitions, and a leaf is often generic (``run``, ``say``,
+    ``fin``): matched by name alone it is a crowd of same-named functions from
+    every root.
     A bare match must therefore be SPECIFIC:
 
     * a row in the ``--source-file`` the surface named — the file the model
@@ -2348,11 +2327,11 @@ def strict_bare_name_rows(rows: List, source_file: Optional[str],
     qualified match. With no own root known, the entity count falls back to
     every row (stamped or not).
 
-    ``leaf`` (fix round 1): the bare ``name`` this retry asked for. The
-    ``name`` read is the SAME tokenized Weaviate read as ``full_name``, so
-    its rows can carry a longer leaf (``run`` answered by ``run_all``); a
-    row whose own ``name`` is not ``leaf`` is not the named entity and is
-    dropped first. Empty keeps every row (direct callers)."""
+    ``leaf`` (fix round 1): the bare ``name`` asked for. The ``name`` read is
+    a tokenized Weaviate read, so its rows can carry a longer leaf (``run``
+    answered by ``run_all``); a row whose own ``name`` is not ``leaf`` is not
+    the named entity and is dropped first. Empty keeps every row (direct
+    callers)."""
     if not rows:
         return []
     if leaf:
@@ -2393,11 +2372,10 @@ def _full_name_key(full_name: str) -> str:
 
 
 def strict_identity_rows(rows: List, target: str) -> List:
-    """Of the rows a ``full_name`` read returned, those that ARE ``target``
-    (``--strict-bare-name``, fix round 1, review finding 2).
+    """Of the rows a tokenized read returned, those that ARE ``target``
+    (v0.2.110 INJECT 2, fix round 1, review finding 2).
 
-    The read is exact-then-tolerant: when no row's ``full_name`` equals the
-    target, Weaviate's word tokenization still answers with every row whose
+    Weaviate's word tokenization answers with every row whose
     tokens are a SUPERSET of the target's — ``run`` gets ``mod.run_all``,
     ``mod.run`` gets ``a.mod.run``. Those are other entities. A strict
     caller keeps a row only when its ``full_name`` is the target itself, in
@@ -2552,8 +2530,6 @@ def filter_same_language(
     disables the filter — a bare CLI run keeps today's behaviour."""
     if not source_file:
         return list(entities)
-    from vco_lib.inject_intent import language_for_path
-
     want = language_for_path(source_file)
     if not want:
         return list(entities)
@@ -2774,19 +2750,34 @@ def build_parser() -> argparse.ArgumentParser:
                                        "file is this path — the Edit surface passes the "
                                        "edited file so self-file callers are not "
                                        "re-injected (§2.1 'self-file excluded')."))
-    # v0.2.110 INJECT 2 — the pre-Bash surface passes this: a bare leaf-name
-    # match must be specific (in --source-file, or the only entity of that
-    # name in the project's own repo) instead of a crowd of same-named
-    # functions from every root.
-    structure_parser.add_argument('--strict-bare-name', action='store_true',
-                                 help=("(--hook-format, callers) emit a bare leaf-name "
-                                       "match only when it is specific: a row in "
-                                       "--source-file (that exact file), or the single "
-                                       "entity of that name in the project's own repo. "
-                                       "An exact full_name hit is unaffected; a "
-                                       "longer name the tokenized read returned in its "
-                                       "place is not a hit."))
+    # v0.2.113 (A-034): the router looks up each symbol of one hook call in its
+    # own leg; the first leg reads for all of them.
+    structure_parser.add_argument('--with-symbols', type=str, default='',
+                                 help=("(--hook-format, callers) comma-separated symbols "
+                                       "of the same hook call, target included: one read "
+                                       "answers all, later runs in this process reuse it."))
     return parser
+
+
+#: ``{(symbols, source_file, exclude_file, stamped): blocks}`` of the hook
+#: batches this process has read; ``None`` when that read failed.
+_HOOK_BATCHES: "dict[tuple, Optional[dict]]" = {}
+
+
+def _hook_batch_of(args) -> tuple:
+    symbols = [s for s in args.with_symbols.split(",") if s]
+    if args.target not in symbols:
+        symbols = [args.target]
+    return (tuple(dict.fromkeys(symbols)), args.source_file, args.exclude_file,
+            args.indexed_revision)
+
+
+def _print_hook_block(batch: tuple, target: str) -> int:
+    blocks = _HOOK_BATCHES[batch]
+    if blocks is None:
+        return 1  # HR-1: never "no callers" for a read that failed
+    print(blocks.get(target, ""), end="")
+    return 0
 
 
 def main(argv=None):
@@ -2797,6 +2788,11 @@ def main(argv=None):
     if not args.command:
         parser.print_help()
         return 1
+
+    batch = (_hook_batch_of(args) if args.command == 'structure' and args.hook_format
+             and args.query_type == 'callers' else None)
+    if batch in _HOOK_BATCHES:
+        return _print_hook_block(batch, args.target)
 
     try:
         effective_project, peers = _readable_scope(getattr(args, 'project', None))
@@ -2816,9 +2812,19 @@ def main(argv=None):
 
     # Connect to Weaviate
     if not querier.connect():
+        if batch is not None:
+            _HOOK_BATCHES[batch] = None
         return 1
 
     try:
+        if batch is not None:
+            _HOOK_BATCHES[batch] = None  # a failure answers the whole batch
+            symbols, source_file, exclude_file, stamped = batch
+            _HOOK_BATCHES[batch] = querier.hook_callers(
+                list(symbols), source_file=source_file, exclude_file=exclude_file,
+                stamp=compute_indexed_revision(str(_calling_project_root())) if stamped else None)
+            return _print_hook_block(batch, args.target)
+
         # Execute command
         if args.command == 'search':
             querier.search_by_concept(args.query, args.collection, args.limit, args.detail,
@@ -2834,8 +2840,6 @@ def main(argv=None):
                 hook_format=getattr(args, 'hook_format', False),
                 indexed_revision=getattr(args, 'indexed_revision', False),
                 source_file=getattr(args, 'source_file', None),
-                exclude_file=getattr(args, 'exclude_file', None),
-                strict_bare_name=getattr(args, 'strict_bare_name', False),
             )
 
         return 0

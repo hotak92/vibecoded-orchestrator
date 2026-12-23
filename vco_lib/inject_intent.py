@@ -63,7 +63,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 # parsers").
 from vco_lib.bash_command_walk import (
     peel_wrapper_verbs,
-    split_chain,
+    split_chain_ops,
     strip_env_assignments,
     tokenize,
 )
@@ -378,6 +378,19 @@ def _is_shell_word(cand: str, *, declared: bool = False) -> bool:
     return cand.startswith("-") or (not declared and cand in SHELL_WORD_STOPLIST)
 
 
+def is_lookup_symbol(name: str) -> bool:
+    """May ``name`` be looked up in the code graph by an injection surface?
+
+    v0.2.113 (A-035): ``main`` and dunders (``__init__``) exist in most files,
+    and what calls "main" by that bare word calls some other file's ``main``;
+    their callers are noise whichever definition was meant. A QUALIFIED name
+    (``Client.__init__``, ``cli::main``) says which one, and may."""
+    if "." in name or "::" in name:
+        return True
+    return bool(name.strip("_")) and name != "main" and not (
+        name.startswith("__") and name.endswith("__"))
+
+
 def _recover_clean_symbol(tokens: Sequence[str]) -> str:
     """The first identifier-SHAPED clean symbol among the tokens, or "".
 
@@ -394,7 +407,7 @@ def _recover_clean_symbol(tokens: Sequence[str]) -> str:
         if "/" in tok or language_for_path(tok) or _DOT_EXT_TOKEN_RE.search(tok):
             continue
         cand = clean_identifier(extract_symbol(tok))
-        if cand and not _is_shell_word(cand):
+        if cand and not _is_shell_word(cand) and is_lookup_symbol(cand):
             return cand
     return ""
 
@@ -712,7 +725,8 @@ def search_symbol_for_pattern(pattern: str) -> str:
     ``sort`` instead of querying its callers. The ONE exception is the word
     a declaration names (:func:`_declared_name`): ``def find``, ``class
     test`` and ``fn sort`` are searches for a function that is really
-    called that, and they yield ``find``, ``test`` and ``sort``."""
+    called that, and they yield ``find``, ``test`` and ``sort``. The answer
+    passes :func:`is_lookup_symbol`: ``def main`` alone yields ""."""
     if not pattern or not pattern_gate(pattern):
         return ""
     declared = _declared_name(pattern)
@@ -738,7 +752,7 @@ def search_symbol_for_pattern(pattern: str) -> str:
                 if not _is_shell_word(cand, declared=(w == declared)):
                     sym = cand
                     break
-    return sym
+    return sym if is_lookup_symbol(sym) else ""
 
 
 def _classify_search(tokens: Sequence[str], cwd: str,
@@ -809,12 +823,12 @@ def classify_bash(command: str, cwd: str = "", tool_name: str = BASH_TOOL) -> Ba
     stripped, heredoc_bodies = strip_heredocs(command)
     stripped = _strip_sinks(stripped)
 
-    segments: List[List[str]] = []
+    segments: List[Tuple[Optional[str], List[str]]] = []
     for line in stripped.splitlines():
         toks = tokenize(line)
         if toks is None:
             continue  # malformed quoting on this line — skip (soft-fail)
-        segments.extend(split_chain(toks))
+        segments.extend(split_chain_ops(toks))
     if not segments:
         return BashIntent()
 
@@ -828,12 +842,24 @@ def classify_bash(command: str, cwd: str = "", tool_name: str = BASH_TOOL) -> Ba
     # cd was seen — sticky): later relative targets stay as written rather
     # than being re-rooted on a guess.
     seg_cwd: Optional[str] = cwd or ""
-    for seg in segments:
+    pipe_reads_file = False
+    for op, seg in segments:
+        if op != "|":
+            pipe_reads_file = False
         seg = peel_wrapper_verbs(strip_env_assignments(seg))
         if seg and os.path.basename(seg[0]).lower() == "cd" and seg_cwd is not None:
             seg_cwd = _resolve_cd_dir(seg, seg_cwd)
         s_intent, s_targets, s_symbols, s_revs, s_kind = _classify_segment(
             seg, cwd, seg_cwd or "")
+        # v0.2.113 (A-035): `pytest | grep validate_token` filters a program's
+        # OUTPUT: the word is a line the user wants to see, not code being
+        # looked for. `cat f | grep x` (the pipe carries a file's text) and
+        # `… | xargs grep x` (grep opens the files) do search code.
+        if (op == "|" and s_intent == INTENT_SEARCH and not s_targets
+                and not pipe_reads_file
+                and os.path.basename(seg[0]).lower() in _SEARCH_VERBS):
+            continue
+        pipe_reads_file = pipe_reads_file or bool(s_targets)
         if _INTENT_STRENGTH[s_intent] > _INTENT_STRENGTH[intent]:
             intent = s_intent
         for t in s_targets:
@@ -1060,7 +1086,8 @@ def edit_enclosing_symbols(file_path: str, old_string: str) -> List[str]:
     regexes = _DEF_TABLE.get(language_for_path(file_path))
     if not regexes:
         return []
-    return _enclosing_names(text.split("\n"), match_line, regexes)
+    return [name for name in _enclosing_names(text.split("\n"), match_line, regexes)
+            if is_lookup_symbol(name)]
 
 
 #: top-level (pub) symbol patterns per language for the Read/Write surfaces
@@ -1099,7 +1126,7 @@ def file_pub_symbols(file_path: str, content: Optional[str] = None) -> List[str]
 
     ``content`` (the PostToolUse ``tool_response`` text) is preferred over
     re-reading disk; Read-tool line-number prefixes are stripped first.
-    File order, deduped, max 5."""
+    File order, deduped, :func:`is_lookup_symbol` only, max 5."""
     text = _read_content(file_path, content)
     if text is None:
         return []
@@ -1113,7 +1140,7 @@ def file_pub_symbols(file_path: str, content: Optional[str] = None) -> List[str]
             m = rx.match(line)
             if m:
                 name = m.group(1).split("::")[-1]
-                if name and name not in out:
+                if name and name not in out and is_lookup_symbol(name):
                     out.append(name)
                 break
         if len(out) >= 5:

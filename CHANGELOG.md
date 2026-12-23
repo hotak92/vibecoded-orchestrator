@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was lost the next time the note was edited, synced or stored again, so every project could read it. It is now carried
   over, and if it cannot be read the old rows are kept and the sync reports a failure. Setting it now covers all parts
   of a long note; before, only the part you clicked. Restrictions already lost have to be set again.
+- **The code context added by the hooks names the right function.** A bare name such as `main` or `run` was answered with
+  same-named functions of unrelated files, each with up to 50 callers. A symbol now means the function in the file being
+  read or edited, or the only one of that name in your project; otherwise nothing is added. `main` and names like
+  `__init__` are looked up only when written with their class or module, a `grep` that filters another program's output
+  no longer triggers a lookup, and `run_all` is no longer listed as a call of `run`.
+- **Those lookups cost Weaviate much less.** Reading a file with five functions took 5 connections and 25 queries, and a
+  common name could page through a large part of the code graph. It is now 1 connection and 2 queries, with a limit of 3
+  pages per query. The hooks use the orchestrator's own copy of the lookup script, so projects get this without a bundle
+  update.
 - **A module that failed to install no longer opens the hub to your network.** The hub listens on all interfaces only
   while a module whose container needs it is enabled and installed. Any leftover install entry used to be enough, also
   one in error whose container never existed; then the hub now stays on 127.0.0.1 from its next start.
