@@ -41,7 +41,7 @@ from __future__ import annotations
 import shlex
 import sys
 from pathlib import Path, PurePath
-from typing import Sequence, Union
+from typing import Optional, Sequence, Union
 
 #: Characters that force quoting on Windows. cmd.exe splits on space and tab;
 #: the rest are redirection / grouping metacharacters PowerShell also honours.
@@ -96,6 +96,30 @@ def quoted(value: Union[str, Path]) -> str:
         return repr(str(value))
     text = value.as_posix() if isinstance(value, PurePath) else str(value)
     return '"' + text.replace('"', '""') + '"'
+
+
+def python_literal_folder(project_folder: Optional[Path]) -> str:
+    """The folder as a string SAFE to interpolate into a ``python -c "…"`` line.
+
+    The emitted drop commands live inside a shell DOUBLE-quoted ``python -c``
+    payload whose Python string literals are SINGLE-quoted. A path containing
+    either quote character would break one of those two layers and hand the
+    user a command that does not run (or, worse, runs differently than it
+    reads). Such a path yields ``""`` instead, which the guard reads as "no
+    folder" and falls back to its launcher.db-only check — a degradation in the
+    conservative direction (the guard only ever gets LESS permissive from the
+    settings veto, so losing it cannot authorise a drop that would otherwise be
+    refused).
+    """
+    if project_folder is None:
+        return ""
+    # `/` on Windows: Git Bash (the shell of Claude Code's Bash tool) halves the
+    # literal's doubled backslashes, Python then reads escapes, and the guard
+    # looked for the settings pin in a folder that does not exist.
+    raw = project_folder.as_posix()
+    if '"' in raw or "'" in raw:
+        return ""
+    return raw
 
 
 def command_line(argv: "Sequence[Union[str, Path]]") -> str:

@@ -41,7 +41,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from vco_lib import remedy_shell
 
 __all__ = [
     "RECORD_FILENAME",
@@ -275,6 +274,8 @@ def render_drift_entry_text(
     Pure — no I/O, no emission — so all three variants are unit-testable
     without a deferral sink.
     """
+    from vco_lib import remedy_shell  # lazy: the module's own imports stay stdlib
+
     old_classes = ", ".join(f"{old_prefix}{s}" for s in code_suffixes)
     changed = (
         f"The code-graph collection prefix for project {project_name!r} "

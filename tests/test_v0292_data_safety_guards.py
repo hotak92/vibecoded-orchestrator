@@ -70,7 +70,7 @@ from tests.common.launcher_db_fixture import (  # noqa: E402
     create_foreign_schema_launcher_db,
     seed_launcher_db,
 )
-from vco_lib import launcher_db_reader, project_identity, project_init  # noqa: E402
+from vco_lib import launcher_db_reader, project_identity, project_init, remedy_shell  # noqa: E402
 
 URL = "http://localhost:8081"
 
@@ -626,7 +626,7 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         no guard at all.
         """
         weird = Path("/tmp/it's a \"project\"")
-        self.assertEqual(project_init._embeddable_project_folder(weird), "")
+        self.assertEqual(remedy_shell.python_literal_folder(weird), "")
         cmd = project_init._format_legacy_kg_command(
             REG_NAME, URL, self.KG_CANDS, project_folder=weird)
         for payload in self._payloads(cmd):

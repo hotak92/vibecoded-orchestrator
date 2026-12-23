@@ -155,7 +155,9 @@ vco_hook_timing_end() {
     [ -n "${_VHT_MARKER:-}" ] || return 0
     local marker="$_VHT_MARKER" threshold elapsed
     _VHT_MARKER=""
-    rm -f "$marker" 2>/dev/null
+    # `|| true`: this runs in the EXIT trap, where under a hook's `set -e` a
+    # failing command replaces the hook's own exit code.
+    rm -f "$marker" 2>/dev/null || true
     _vht_now_ms
     elapsed=$(( _VHT_NOW - _VHT_T0 ))
     threshold="${VCO_HOOK_TIMING_LOG_MS:-}"

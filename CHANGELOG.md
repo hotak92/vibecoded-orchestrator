@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files written for the old folder, backed each one up and said it was changed.
 - Windows: a folder named `proc` at the top of the drive made VCO believe that every other Claude Code session was gone,
   and it stopped their knowledge server.
+- A hook that ended well could report a failure when its small timing marker could not be deleted, for example a file held
+  open on Windows. The hook now keeps its own result.
 - Windows: two code-graph runs started at the same moment could write to one log file, and the second could be taken for
   skipped. A damaged file of the search-ranking model could not be replaced, because VCO still had it open.
 - The bundle's record of installed files uses `/` on every system, so a project shared between Windows and Linux has one

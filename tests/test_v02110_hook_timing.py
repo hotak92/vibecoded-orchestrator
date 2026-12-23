@@ -371,3 +371,12 @@ def test_log_rotates_once_at_cap_and_keeps_below_cap(flavour, tmp_path):
     assert not (metrics / "hook_timing.jsonl.2").exists()
     fresh2 = _lines(tmp_path)
     assert len(fresh2) == 1 and fresh2[0]["hook"] == "rot-hook"
+
+
+def test_a_marker_that_cannot_be_removed_keeps_the_hooks_exit_code(tmp_path):
+    """v0.2.113: under ``set -e`` a failing ``rm`` in the EXIT trap made a
+    successful hook exit 127 (or 1, for a file Windows holds open)."""
+    done = _sh(tmp_path, "rm() { return 1; }\nvco_hook_timing_begin probe 10\n"
+                         "set -euo pipefail\nexit 0")
+    assert _markers(tmp_path), "the marker was made and stayed"
+    assert done.returncode == 0, done.stderr

@@ -153,6 +153,7 @@ FIXTURE_PROJECT_NAMES: frozenset[str] = frozenset({
     "ProjA",
     "Quux",
     "VibeCodedOrchestrator2",  # v0.2.106 raft-guard test: a second install-root class
+    "W6Proj",
 })
 
 #: Class-name families VCO mints per project. A fixture-shaped class is a

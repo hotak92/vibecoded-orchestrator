@@ -63,13 +63,14 @@ ORPHAN_TMP_AGE_S = 24 * 3600.0
 #: ``templates/scripts/sync_knowledge_graph.py::_details_log_path``;
 #: ``vco_lib/child_process.py::_open_log`` (the two stems install.py passes);
 #: the deferral-retry driver up to v0.2.106 (its files stay behind);
-#: ``vco_lib/codegraph_resync.py::_resync_log_path`` (no ns/pid before
+#: ``vco_lib/codegraph_resync.py::_resync_log_path`` (random part since
+#: v0.2.113; no ns/pid before
 #: v0.2.105); ``vco_lib/owed_work.py`` (worker and per-job);
 #: ``claude_mcp_servers/weaviate_mcp/query_logger.py`` (one per day).
 RUN_LOGS: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
     (("logs",), re.compile(r"(?:kg-sync|shared-kg-seed)-\d{8}T\d{6}(?:-\d{6})?Z\.log")),
     (("logs",), re.compile(r"deferral-retry-\d{8}-\d{6}\.log")),
-    (("logs",), re.compile(r"resync-[A-Za-z0-9_.-]+-\d{8}-\d{6}(?:-\d{9}-(?P<pid>\d+))?\.log")),
+    (("logs",), re.compile(r"resync-[A-Za-z0-9_.-]+-\d{8}-\d{6}(?:-\d{9}-(?P<pid>\d+)(?:-[0-9a-f]{6})?)?\.log")),
     (("logs",), re.compile(r"owed-work-worker-\d{8}-\d{6}-(?P<pid>\d+)\.log")),
     (("logs",), re.compile(r"owed-work-(?!worker-).+-(?P<pid>\d+)-\d{8}-\d{6}\.log")),
     (("logs", "weaviate_mcp"),

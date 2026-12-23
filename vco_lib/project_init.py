@@ -6987,30 +6987,6 @@ def _legacy_codegraph_drop_revalidated(
     return not _keep_token_hit(class_name, prefix, keep_set)
 
 
-def _embeddable_project_folder(project_folder: Optional[Path]) -> str:
-    """The folder as a string SAFE to interpolate into a ``python -c "…"`` line.
-
-    The emitted drop commands live inside a shell DOUBLE-quoted ``python -c``
-    payload whose Python string literals are SINGLE-quoted. A path containing
-    either quote character would break one of those two layers and hand the
-    user a command that does not run (or, worse, runs differently than it
-    reads). Such a path yields ``""`` instead, which the guard reads as "no
-    folder" and falls back to its launcher.db-only check — a degradation in the
-    conservative direction (the guard only ever gets LESS permissive from the
-    settings veto, so losing it cannot authorise a drop that would otherwise be
-    refused).
-    """
-    if project_folder is None:
-        return ""
-    # `/` on Windows: Git Bash (the shell of Claude Code's Bash tool) halves the
-    # literal's doubled backslashes, Python then reads escapes, and the guard
-    # looked for the settings pin in a folder that does not exist.
-    raw = project_folder.as_posix()
-    if '"' in raw or "'" in raw:
-        return ""
-    return raw
-
-
 def _format_legacy_kg_detected(candidates: list[dict]) -> str:
     """Render the bullet-list detected block for the KG deferral."""
     lines = []
@@ -7155,7 +7131,7 @@ def _format_legacy_kg_command(
         # v0.2.92 F-2: the folder is interpolated so the RUN-TIME guard also
         # re-reads this project's own `.claude/settings.json` env pins, not
         # just launcher.db. `''` (no folder known) keeps the DB-only behaviour.
-        _pf = _embeddable_project_folder(project_folder)
+        _pf = remedy_shell.python_literal_folder(project_folder)
         lines.append(
             "python -c \"from vco_lib.project_init import _delete_class, "
             "_legacy_kg_drop_revalidated; "
@@ -7219,7 +7195,7 @@ def _format_legacy_codegraph_command(
         lines.append(
             f"# Drop {old}  ({c.get('object_count', '?')} objects)"
         )
-        _pf = _embeddable_project_folder(project_folder)
+        _pf = remedy_shell.python_literal_folder(project_folder)
         lines.append(
             "python -c \"from vco_lib.project_init import _delete_class, "
             "_legacy_codegraph_drop_revalidated; "

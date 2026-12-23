@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import time
@@ -13,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.common.child_env import child_env
+from tests.common.launcher_db_fixture import make_launcher_db
 from vco_lib import child_process, embedding_fidelity, log_sweep, scratch_dir, wait_guard
 
 REPO = Path(__file__).resolve().parents[1]
@@ -98,11 +98,8 @@ def test_a_log_another_registered_project_names_stays(box, tmp_path) -> None:
     named = _old(state / "logs" / "deferral-retry-20260827-000002.log")
     unnamed = _old(state / "logs" / "deferral-retry-20260827-000003.log")
     ledger.write_text(f"see `{named.name}`.\n", encoding="utf-8")
-    db = sqlite3.connect(state / "launcher.db")
-    db.execute("CREATE TABLE projects (id TEXT, name TEXT, slug TEXT, folder_path TEXT)")
-    db.execute("INSERT INTO projects VALUES ('1', 'o', 'o', ?)", (str(other),))
-    db.commit()
-    db.close()
+    make_launcher_db(state / "launcher.db", projects=[
+        {"project_id": "1", "name": "o", "slug": "o", "folder_path": str(other)}])
     _sweep(box)
     assert named.exists() and not unnamed.exists()
 
