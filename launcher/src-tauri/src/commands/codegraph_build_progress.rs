@@ -41,6 +41,11 @@ pub(crate) const ACTIVITY_KIND: &str = "code_graph_build";
 /// Activity title.
 pub(crate) const ACTIVITY_TITLE: &str = "Code graph";
 
+/// How long a build may wait for the embed-admission lane before it is
+/// listed as queued instead of running: a lane that is free is taken at
+/// once, and that must not flicker through "queued".
+pub(crate) const QUEUED_AFTER: Duration = Duration::from_millis(300);
+
 /// Line 1 for a build phase that comes BEFORE the analyzer's own progress
 /// (`current_phase` of the `running` events `run_build_task` emits).
 pub(crate) fn phase_step(phase: &str) -> String {

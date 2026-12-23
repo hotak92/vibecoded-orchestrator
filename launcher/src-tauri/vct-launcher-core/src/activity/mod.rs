@@ -439,6 +439,58 @@ impl Book {
         true
     }
 
+    /// Removes a QUEUED activity that will not run after all (the run that
+    /// scheduled it stopped before its turn, or found nothing to do for
+    /// it). It leaves no trace: nothing happened. A running or finished
+    /// activity is left alone — only work that never started can be
+    /// withdrawn.
+    pub fn withdraw(&mut self, id: &str) -> bool {
+        match self.position(id) {
+            Some(i) if self.items[i].status == ActivityStatus::Queued => {
+                self.items.remove(i);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A RUNNING activity has to wait for its turn (a build that reached a
+    /// lane other work holds): it is listed as queued, from now, without
+    /// its progress, until [`Book::resume`]. Its start time is kept.
+    /// Anything that is not running is left alone.
+    pub fn requeue(&mut self, id: &str, now_ms: i64) -> bool {
+        let Some(i) = self.position(id) else {
+            return false;
+        };
+        let item = &mut self.items[i];
+        if item.status != ActivityStatus::Running {
+            return false;
+        }
+        item.status = ActivityStatus::Queued;
+        item.queued_at_ms = now_ms;
+        item.line1 = None;
+        item.line2 = None;
+        item.done = None;
+        item.total = None;
+        true
+    }
+
+    /// The turn of a QUEUED activity came: it is running again, with the
+    /// start time it had before [`Book::requeue`] (now, when it never ran).
+    /// Anything that is not queued is left alone.
+    pub fn resume(&mut self, id: &str, now_ms: i64) -> bool {
+        let Some(i) = self.position(id) else {
+            return false;
+        };
+        let item = &mut self.items[i];
+        if item.status != ActivityStatus::Queued {
+            return false;
+        }
+        item.status = ActivityStatus::Running;
+        item.started_at_ms = Some(item.started_at_ms.unwrap_or(now_ms));
+        true
+    }
+
     /// The user looked at the panel: failures and warnings are no longer
     /// "unseen".
     pub fn mark_seen(&mut self) -> bool {
@@ -706,6 +758,21 @@ impl Registry {
         self.apply(|book, now| book.queue(spec, now))
     }
 
+    /// See [`Book::withdraw`].
+    pub fn withdraw(&self, id: &str) -> bool {
+        self.apply(|book, _| book.withdraw(id))
+    }
+
+    /// See [`Book::requeue`].
+    pub fn requeue(&self, id: &str) -> bool {
+        self.apply(|book, now| book.requeue(id, now))
+    }
+
+    /// See [`Book::resume`].
+    pub fn resume(&self, id: &str) -> bool {
+        self.apply(|book, now| book.resume(id, now))
+    }
+
     /// See [`Book::start`].
     pub fn start(&self, spec: ActivitySpec) -> bool {
         self.apply(|book, now| book.start(spec, now))
@@ -780,6 +847,59 @@ pub fn set_emitter(emitter: impl Fn(&ActivitySnapshot) + Send + Sync + 'static) 
 /// Registers an operation that waits for its turn. See [`Book::queue`].
 pub fn queue(spec: ActivitySpec) -> bool {
     global().queue(spec)
+}
+
+/// Removes a queued operation that will not run. See [`Book::withdraw`].
+pub fn withdraw(id: &str) -> bool {
+    global().withdraw(id)
+}
+
+/// A running operation waits for its turn. See [`Book::requeue`].
+pub fn requeue(id: &str) -> bool {
+    global().requeue(id)
+}
+
+/// The turn of a waiting operation came. See [`Book::resume`].
+pub fn resume(id: &str) -> bool {
+    global().resume(id)
+}
+
+/// Runs `wait` (a future that resolves when the operation `id` may go on:
+/// a permit, a lock) and lists the operation as QUEUED for as long as the
+/// wait really lasts: a wait that is over within `grace` changes nothing,
+/// so work that gets its turn at once never flickers through "queued".
+pub async fn queued_while<F: std::future::Future>(
+    id: &str,
+    grace: std::time::Duration,
+    wait: F,
+) -> F::Output {
+    queued_while_in(global(), id, grace, wait).await
+}
+
+/// [`queued_while`] on `registry` (tests).
+pub async fn queued_while_in<F: std::future::Future>(
+    registry: &Registry,
+    id: &str,
+    grace: std::time::Duration,
+    wait: F,
+) -> F::Output {
+    let mut wait = std::pin::pin!(wait);
+    tokio::select! {
+        biased;
+        out = &mut wait => return out,
+        _ = tokio::time::sleep(grace) => {}
+    }
+    // Resumed when this scope ends — also when the waiting task is dropped.
+    struct Resume<'a>(&'a Registry, &'a str, bool);
+    impl Drop for Resume<'_> {
+        fn drop(&mut self) {
+            if self.2 {
+                self.0.resume(self.1);
+            }
+        }
+    }
+    let _resume = Resume(registry, id, registry.requeue(id));
+    wait.await
 }
 
 /// Marks an operation running (queued before or not). See [`Book::start`].
@@ -943,6 +1063,101 @@ mod tests {
     }
 
     // ─── the state machine ──────────────────────────────────────────────
+
+    #[test]
+    fn only_a_queued_activity_can_be_withdrawn_and_it_leaves_no_trace() {
+        let mut book = Book::new();
+        book.queue(spec("waiting"), 1_000);
+        book.start(spec("running"), 1_000);
+        book.start(spec("done"), 1_000);
+        book.finish("done", None, 2_000);
+
+        assert!(book.withdraw("waiting"));
+        assert!(book.get("waiting").is_none(), "not in Recent either");
+        assert!(!book.withdraw("waiting"));
+        assert!(!book.withdraw("running"));
+        assert!(!book.withdraw("done"));
+        assert!(!book.withdraw("unknown"));
+        assert_eq!(status_of(&book, "running"), Some(ActivityStatus::Running));
+        assert_eq!(status_of(&book, "done"), Some(ActivityStatus::Done));
+    }
+
+    #[test]
+    fn a_running_activity_that_waits_is_queued_and_resumes_with_its_start_time() {
+        let mut book = Book::new();
+        book.start(spec("build"), 1_000);
+        book.progress("build", Progress::step("scanning").of(1, 4));
+
+        assert!(book.requeue("build", 3_000));
+        let a = book.get("build").unwrap();
+        assert_eq!(a.status, ActivityStatus::Queued);
+        assert_eq!((a.queued_at_ms, a.started_at_ms), (3_000, Some(1_000)));
+        assert_eq!((a.line1.clone(), a.done, a.total), (None, None, None));
+        assert!(!book.requeue("build", 3_500), "already waiting");
+        assert!(
+            !book.progress("build", Progress::step("late")),
+            "a waiting activity takes no progress"
+        );
+
+        assert!(book.resume("build", 9_000));
+        let a = book.get("build").unwrap();
+        assert_eq!(a.status, ActivityStatus::Running);
+        assert_eq!(a.started_at_ms, Some(1_000), "the operation's own start");
+        assert!(!book.resume("build", 9_500), "already running");
+
+        // Queued from the start: resuming is its first start.
+        book.queue(spec("fresh"), 100);
+        assert!(book.resume("fresh", 700));
+        assert_eq!(book.get("fresh").unwrap().started_at_ms, Some(700));
+        // A finished or unknown activity is neither requeued nor resumed.
+        book.finish("build", None, 10_000);
+        assert!(!book.requeue("build", 11_000));
+        assert!(!book.resume("build", 11_000));
+        assert!(!book.requeue("unknown", 1));
+    }
+
+    #[tokio::test]
+    async fn a_real_wait_lists_the_activity_as_queued_and_a_short_one_does_not() {
+        use std::time::Duration;
+        let registry = Registry::new();
+        registry.start(spec("build"));
+
+        // Its turn comes at once: never queued.
+        let seen = queued_while_in(&registry, "build", Duration::from_secs(60), async {
+            registry.get("build").unwrap().status
+        })
+        .await;
+        assert_eq!(seen, ActivityStatus::Running);
+
+        // A wait that outlasts the grace: queued during it, running after.
+        let during = queued_while_in(&registry, "build", Duration::from_millis(20), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            registry.get("build").unwrap().status
+        })
+        .await;
+        assert_eq!(during, ActivityStatus::Queued);
+        assert_eq!(
+            registry.get("build").unwrap().status,
+            ActivityStatus::Running
+        );
+
+        // A wait that is dropped (its task was cancelled) still resumes.
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(150),
+            queued_while_in(
+                &registry,
+                "build",
+                Duration::from_millis(10),
+                std::future::pending::<()>(),
+            ),
+        )
+        .await;
+        assert!(dropped.is_err());
+        assert_eq!(
+            registry.get("build").unwrap().status,
+            ActivityStatus::Running
+        );
+    }
 
     #[test]
     fn queued_then_running_then_done() {

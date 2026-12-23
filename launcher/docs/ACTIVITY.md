@@ -51,6 +51,10 @@ impl Progress {
 }
 
 pub fn queue(spec: ActivitySpec) -> bool;                // waiting for its turn
+pub fn withdraw(id: &str) -> bool;                       // a queued one that will not run: removed
+pub fn requeue(id: &str) -> bool;                        // a running one has to wait: queued again
+pub fn resume(id: &str) -> bool;                         // its turn came: running, same start time
+pub async fn queued_while(id, grace, wait) -> F::Output; // queued for as long as `wait` really lasts
 pub fn start(spec: ActivitySpec) -> bool;                // running (queued before or not)
 pub fn start_at(spec: ActivitySpec, started_at_ms: i64) -> bool; // found already running
 pub fn progress(id: &str, progress: Progress) -> bool;   // replaces the previous report
@@ -104,7 +108,27 @@ activity::finish(&id, &result);   // Ok → done, Err(e) → failed with e's tex
 ```
 
 For work that waits behind other work, call `activity::queue(spec)` when it
-is scheduled and `activity::start(spec)` (same id) when it begins.
+is scheduled and `activity::start(spec)` (same id) when it begins. A queued
+activity that will not run after all is removed with `withdraw(id)` (it never
+started, so it is not listed as finished). An operation that is already
+running and then has to wait for a lane wraps the wait in
+`queued_while(id, grace, wait)`: it is listed as queued only if the wait
+lasts longer than `grace`, and is running again when the wait ends or is
+dropped.
+
+What is queued today:
+
+- **Update all**: every chosen project that has not started yet
+  (`update_bundle:<project id>`, queued by `RunHandle::queue` in
+  `activity/update_all.rs`). A project the run passes over or never reaches
+  is withdrawn.
+- **Code-graph build**: while it waits for the embed-admission lane (other
+  indexing is running), `commands/codegraph.rs`.
+
+Not in the registry: the owed-work queue (jobs the machine still owes after
+an install or an update). The launcher reads it only on demand, through a
+Python status command, for Preferences > Services, which is where it is
+shown.
 
 Make sure every path ends the activity. An activity that is never finished
 stays "running" in the panel. Two ways:
@@ -173,8 +197,9 @@ the future is "now"; an id that is already running keeps the start it has.
 ## Operations wired today
 
 Every `kind` and `id` in the code (`grep -rn "ActivitySpec::new"` under
-`launcher/src-tauri`). Nothing calls `queue` yet: every operation below goes
-straight to `running`.
+`launcher/src-tauri`). Update all queues its projects and a code-graph build
+is queued while it waits for other indexing (see "What is queued today"
+above); every other operation goes straight to `running`.
 
 | Operation | `kind` | `id` | Title | Where |
 |---|---|---|---|---|

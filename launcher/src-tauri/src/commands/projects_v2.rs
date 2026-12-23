@@ -3367,6 +3367,20 @@ pub(crate) fn bundle_update_activity_id(project_id: &str) -> String {
     format!("update_bundle:{project_id}")
 }
 
+/// One project's bundle update as an activity: what `update_project_v2`
+/// starts, and what Update all lists as queued until that project's turn.
+fn bundle_update_activity_spec(
+    project_id: &str,
+    project_name: &str,
+) -> vct_launcher_core::activity::ActivitySpec {
+    vct_launcher_core::activity::ActivitySpec::new(
+        bundle_update_activity_id(project_id),
+        "update_bundle",
+        project_name,
+        "Update bundle",
+    )
+}
+
 /// Report that `project_id`'s bundle update reached `step`: on the project's
 /// own activity, and on the Update all activity's second line when that run
 /// is the one updating this project (a no-op otherwise).
@@ -3435,12 +3449,7 @@ pub async fn update_project_v2(
 
     let mut warnings: Vec<String> = Vec::new();
     let activity_id = bundle_update_activity_id(&row.id);
-    vct_launcher_core::activity::start(vct_launcher_core::activity::ActivitySpec::new(
-        &activity_id,
-        "update_bundle",
-        &row.name,
-        "Update bundle",
-    ));
+    vct_launcher_core::activity::start(bundle_update_activity_spec(&row.id, &row.name));
     report_bundle_step(&row.id, BundleUpdateStep::Collections);
 
     // 2. Bootstrap collections (idempotent — existing classes left alone).
@@ -3967,6 +3976,19 @@ pub async fn update_all_projects(
             run.project_finished(row_name, result);
         }
     };
+    // The chosen projects are the run's queue: each one's own activity is
+    // listed as queued until `update_project_v2` starts it; one the run
+    // passes over (`run_not_run`) or never reaches is withdrawn.
+    if let Some(run) = &run_activity {
+        for row in &projects {
+            run.queue(bundle_update_activity_spec(&row.id, &row.name));
+        }
+    }
+    let run_not_run = |row_id: &str| {
+        if let Some(run) = &run_activity {
+            run.not_run(&bundle_update_activity_id(row_id));
+        }
+    };
 
     // v0.2.101 (12b): resolve the orchestrator root once for the root-skip
     // gate. `None` (standalone binary, no clone discoverable) disables the
@@ -3983,6 +4005,7 @@ pub async fn update_all_projects(
                 UPDATE_ALL_PROGRESS_EVENT,
                 build_progress_finished(&row.id, &row.name, index, total, "skipped", 0),
             );
+            run_not_run(&row.id);
             run_finished(&row.name, ProjectResult::NotReached);
             entries.push(UpdateAllProjectEntry {
                 project_id: row.id.clone(),
@@ -4022,6 +4045,7 @@ pub async fn update_all_projects(
                     UPDATE_ALL_PROGRESS_EVENT,
                     build_progress_finished(&row.id, &row.name, index, total, "skipped", 0),
                 );
+                run_not_run(&row.id);
                 run_finished(&row.name, ProjectResult::AlreadyCurrent);
                 entries.push(root_current_skip_entry(&row.id, &row.name));
                 total_skipped += 1;

@@ -1161,7 +1161,14 @@ async fn run_build_task_reporting(
     );
     let _admission = {
         let db = app.state::<Db>();
-        crate::commands::embed_admission::acquire_update_all_admission(&db).await
+        // While the build really waits for the lane it is listed as QUEUED
+        // (panel, tray count); a permit that is free at once changes nothing.
+        vct_launcher_core::activity::queued_while(
+            &crate::commands::codegraph_build_progress::activity_id(&project_id),
+            crate::commands::codegraph_build_progress::QUEUED_AFTER,
+            crate::commands::embed_admission::acquire_update_all_admission(&db),
+        )
+        .await
     };
 
     // v0.2.89 BUG 1 (Windows field audit): route the spawn through

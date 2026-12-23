@@ -14,6 +14,14 @@
 //! - the end: done, done with a warning (some projects failed, others were
 //!   updated) or failed (no project was updated).
 //!
+//! The chosen projects that have not started yet are the run's QUEUE: the
+//! command registers each one's own activity as queued
+//! ([`RunHandle::queue`]), the project's update turns it into a running one
+//! when its turn comes, and whatever is still queued when the run passes
+//! over a project or ends is withdrawn ([`RunHandle::not_run`], the end of
+//! the run) — so the panel lists what is waiting and never keeps a project
+//! that will not be updated.
+//!
 //! [`UpdateAllRun`] is the pure state; [`Tracker`] holds the one live run
 //! and writes it to an activity registry. The launcher's command owns a
 //! [`RunHandle`]; the per-project update reports its steps through
@@ -216,6 +224,7 @@ impl Tracker {
         Some(RunHandle {
             tracker: self,
             guard: Some(guard),
+            queued: Mutex::new(Vec::new()),
         })
     }
 
@@ -253,9 +262,44 @@ impl Tracker {
 pub struct RunHandle<'a> {
     tracker: &'a Tracker,
     guard: Option<ActivityGuard>,
+    /// Ids of the per-project activities this run queued.
+    queued: Mutex<Vec<String>>,
 }
 
 impl RunHandle<'_> {
+    /// A chosen project waits for its turn: its own activity (`spec`) is
+    /// listed as queued. An id that is already queued or running (a single
+    /// "Update bundle" still in progress) is left alone and is not this
+    /// run's to withdraw.
+    pub fn queue(&self, spec: ActivitySpec) {
+        let id = spec.id.clone();
+        if self.tracker.registry.queue(spec) {
+            self.queued
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(id);
+        }
+    }
+
+    /// The run passed over a project without updating it (not reached, or
+    /// nothing to do): its queued activity is withdrawn.
+    pub fn not_run(&self, activity_id: &str) {
+        let mut queued = self.queued.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = queued.iter().position(|id| id == activity_id) {
+            queued.remove(i);
+            self.tracker.registry.withdraw(activity_id);
+        }
+    }
+
+    /// Withdraws what this run queued and never started. Only a QUEUED
+    /// activity is withdrawn, so one that ran is untouched.
+    fn withdraw_queued(&self) {
+        let queued = std::mem::take(&mut *self.queued.lock().unwrap_or_else(|e| e.into_inner()));
+        for id in queued {
+            self.tracker.registry.withdraw(&id);
+        }
+    }
+
     pub fn project_started(&self, project_id: &str, project_name: &str) {
         self.tracker
             .update(|run| run.project_started(project_id, project_name));
@@ -269,6 +313,7 @@ impl RunHandle<'_> {
     /// The run is over: end the activity as done, done with a warning or
     /// failed, from what its projects did. Returns that outcome.
     pub fn finish(mut self) -> RunOutcome {
+        self.withdraw_queued();
         let outcome = self
             .tracker
             .live()
@@ -289,8 +334,10 @@ impl RunHandle<'_> {
 impl Drop for RunHandle<'_> {
     fn drop(&mut self) {
         // The guard (if `finish` did not take it) ends the activity as
-        // interrupted when it drops with this handle.
+        // interrupted when it drops with this handle; nothing it queued
+        // stays listed as waiting for a run that is gone.
         if self.guard.is_some() {
+            self.withdraw_queued();
             self.tracker.live().take();
         }
     }
@@ -465,6 +512,89 @@ mod tests {
         let a = registry.get(ACTIVITY_ID).unwrap();
         assert_eq!(a.status, ActivityStatus::Failed);
         assert_eq!(a.error.as_deref(), Some("1 of 1 project failed: Alpha"));
+    }
+
+    fn project(id: &str, name: &str) -> ActivitySpec {
+        ActivitySpec::new(
+            format!("update_bundle:{id}"),
+            "update_bundle",
+            name,
+            "Update bundle",
+        )
+    }
+
+    fn queued_ids(registry: &Registry) -> Vec<String> {
+        registry
+            .snapshot()
+            .queued
+            .into_iter()
+            .map(|a| a.id)
+            .collect()
+    }
+
+    #[test]
+    fn the_projects_not_started_yet_are_the_queue_of_the_run() {
+        let (registry, tracker) = tracker();
+        let run = tracker.begin(3).unwrap();
+        for (id, name) in [("p1", "Alpha"), ("p2", "Beta"), ("p3", "Gamma")] {
+            run.queue(project(id, name));
+        }
+        assert_eq!(
+            queued_ids(&registry),
+            ["update_bundle:p1", "update_bundle:p2", "update_bundle:p3"]
+        );
+        assert_eq!(
+            registry.snapshot().counts_label.as_deref(),
+            Some("1 running, 3 queued")
+        );
+
+        // The project's own update starts its activity: it leaves the queue.
+        registry.start(project("p1", "Alpha"));
+        assert_eq!(
+            queued_ids(&registry),
+            ["update_bundle:p2", "update_bundle:p3"]
+        );
+        registry.finish_ok("update_bundle:p1");
+
+        // Passed over (already current): withdrawn, not shown as done.
+        run.not_run("update_bundle:p2");
+        assert_eq!(queued_ids(&registry), ["update_bundle:p3"]);
+        assert!(registry.get("update_bundle:p2").is_none());
+
+        // The run ends with a project never started: nothing stays queued,
+        // and what ran keeps its result.
+        run.finish();
+        assert!(queued_ids(&registry).is_empty());
+        assert!(registry.get("update_bundle:p3").is_none());
+        assert_eq!(
+            registry.get("update_bundle:p1").unwrap().status,
+            ActivityStatus::Done
+        );
+    }
+
+    #[test]
+    fn a_dropped_run_leaves_nothing_queued() {
+        let (registry, tracker) = tracker();
+        {
+            let run = tracker.begin(2).unwrap();
+            run.queue(project("p1", "Alpha"));
+            run.queue(project("p2", "Beta"));
+        }
+        assert!(queued_ids(&registry).is_empty());
+    }
+
+    #[test]
+    fn a_project_already_being_updated_is_not_the_runs_to_queue_or_withdraw() {
+        let (registry, tracker) = tracker();
+        registry.start(project("p1", "Alpha"));
+        let run = tracker.begin(1).unwrap();
+        run.queue(project("p1", "Alpha"));
+        run.not_run("update_bundle:p1");
+        run.finish();
+        assert_eq!(
+            registry.get("update_bundle:p1").unwrap().status,
+            ActivityStatus::Running
+        );
     }
 
     #[test]
