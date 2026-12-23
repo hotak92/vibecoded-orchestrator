@@ -135,8 +135,8 @@
           {#if row.changedOutside && row.state !== 'off-all'}
             <small class="ml-warn">
               {row.state === 'on'
-                ? 'Turned on outside the launcher. Changing another server here turns it off again.'
-                : 'Turned off outside the launcher. Changing another server here turns it on again.'}
+                ? 'The launcher had it off, but the setting Claude Code reads has it on.'
+                : 'Turned off outside the launcher.'}
             </small>
           {/if}
         </div>

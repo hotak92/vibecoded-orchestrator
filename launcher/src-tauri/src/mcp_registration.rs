@@ -143,50 +143,74 @@ pub fn deregister_mcp(target: &Path, mcp_name: &str) -> Result<(), String> {
 // `projects[<path>].disabledMcpServers`, and this module (the owner of
 // `~/.claude.json` writes) is the ONE home for it.
 
-/// The `~/.claude.json` `projects` map key for a project folder.
+/// The `~/.claude.json` `projects` key to CREATE for a project folder.
 ///
-/// Claude Code keys the map by the path the session was OPENED in — the
-/// literal, as-entered folder path, not a symlink-resolved/canonicalized
-/// one (confirmed against Claude Code's own `disabledMcpServers` write on
-/// this machine, which sits under the literal project path). Keying by
-/// `fs::canonicalize` produced a physical path Claude Code never reads
-/// whenever the folder is reached through a symlink, silently voiding the
-/// per-project opt-out — so the key is the stored path AS GIVEN, and this
-/// ONE function is used by the writer and every reader so the two sides
-/// cannot drift apart.
+/// Claude Code keys the map by the path the session was OPENED in: the
+/// literal, as-entered folder path, not a symlink-resolved/canonicalized one.
+/// Keying by `fs::canonicalize` produced a physical path Claude Code never
+/// reads whenever the folder is reached through a symlink. On Windows it
+/// writes that path with forward slashes, whatever the launcher stored.
+///
+/// Only for creating an entry: an existing one may be spelled differently, so
+/// readers and writers find it through [`matching_project_keys`].
 pub fn project_key_for_claude_json(project_folder: &Path) -> String {
-    project_folder.to_string_lossy().to_string()
+    let path = project_folder.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
 }
 
-/// Record a project's per-project MCP opt-out list in `~/.claude.json`.
-///
-/// `disabled` is the COMPLETE desired list for the project (not a delta):
-/// the caller recomputes it from the launcher DB on every toggle, so the
-/// write is idempotent and a re-enabled name can never linger as a stale
-/// opt-out. An empty list REMOVES the `disabledMcpServers` key rather than
-/// writing `[]` (Claude Code treats the two identically; omitting keeps the
-/// user's file minimal).
-///
-/// Same discipline as [`register_mcp`]: sidecar lock, read, mutate ONLY
-/// `projects[<key>].disabledMcpServers`, atomic write. Every other key —
-/// `mcpServers`, other projects' entries, and unrelated top-level keys —
-/// is left exactly as it was. When `disabled` is empty AND neither the
-/// `projects` map nor the project's entry exists, nothing is written at all
-/// (there is no stale opt-out to remove, and creating empty containers
-/// would be noise in the user's file).
-pub fn set_project_disabled_mcps(
-    claude_json: &Path,
+/// True iff `key` names `folder`. POSIX: exact match. Windows: separators and
+/// letter case are ignored (Claude Code writes both `c:/x` and `C:/x`).
+fn is_key_of_folder(key: &str, folder: &str, windows: bool) -> bool {
+    if !windows {
+        return key == folder;
+    }
+    let norm = |p: &str| p.replace('\\', "/").to_lowercase();
+    norm(key) == norm(folder)
+}
+
+/// True iff Claude Code never reads this key: on Windows, one spelled with
+/// backslashes. Older launcher versions wrote those.
+fn is_leftover_key(key: &str, windows: bool) -> bool {
+    windows && key.contains('\\')
+}
+
+/// The keys a folder needs for a choice to hold however it is opened. On
+/// Windows Claude Code looks up the drive letter as the session was opened
+/// (`c:/x` from VS Code, `C:/x` from a terminal), so that is both; with one
+/// alone the launcher would say "off" while the other kind runs the server.
+fn keys_to_create(key: &str, windows: bool) -> Vec<String> {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(drive), Some(':')) if windows && drive.is_ascii_alphabetic() => vec![
+            format!("{}{}", drive.to_ascii_lowercase(), &key[1..]),
+            format!("{}{}", drive.to_ascii_uppercase(), &key[1..]),
+        ],
+        _ => vec![key.to_string()],
+    }
+}
+
+/// Every key of the `projects` map that names this folder: the ONE home of
+/// the matching, for the reader and the writer.
+fn matching_project_keys(
+    projects: &serde_json::Map<String, serde_json::Value>,
     project_folder: &Path,
-    disabled: &[String],
-) -> Result<(), String> {
-    edit_project_disabled_mcps(claude_json, project_folder, |_| Some(disabled.to_vec()))
+) -> Vec<String> {
+    let folder = project_folder.to_string_lossy();
+    projects
+        .keys()
+        .filter(|key| is_key_of_folder(key, &folder, cfg!(windows)))
+        .cloned()
+        .collect()
 }
 
-/// The project's current `disabledMcpServers` names in a parsed `~/.claude.json`.
-fn current_disabled_mcps(root: &serde_json::Value, project_folder: &Path) -> Vec<String> {
-    root.get("projects")
-        .and_then(|p| p.get(project_key_for_claude_json(project_folder)))
-        .and_then(|e| e.get("disabledMcpServers"))
+/// The `disabledMcpServers` names of one `projects` entry.
+fn disabled_names(entry: &serde_json::Value) -> Vec<String> {
+    entry
+        .get("disabledMcpServers")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
@@ -195,34 +219,75 @@ fn current_disabled_mcps(root: &serde_json::Value, project_folder: &Path) -> Vec
         .collect()
 }
 
-/// The ONE writer of `projects[<key>].disabledMcpServers`: under the sidecar
-/// lock, read the file, hand the CURRENT list to `decide`, and write the list
-/// it returns (`None` = write nothing). Reading and deciding under the same
-/// lock hold means a recompute never works from a list read before the lock.
+/// The names turned off for a project in a parsed `~/.claude.json`: the union
+/// over every spelling of the folder that Claude Code reads. A leftover
+/// backslash key is not part of it, because a name found only there is a
+/// server Claude Code still runs.
+pub(crate) fn current_disabled_mcps(
+    root: &serde_json::Value,
+    project_folder: &Path,
+) -> Vec<String> {
+    let Some(projects) = root.get("projects").and_then(|p| p.as_object()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = matching_project_keys(projects, project_folder)
+        .iter()
+        .filter(|key| !is_leftover_key(key, cfg!(windows)))
+        .flat_map(|key| disabled_names(&projects[key.as_str()]))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Turn ONE MCP server off (or back on) for a project in `~/.claude.json`.
+///
+/// A delta on `projects[<key>].disabledMcpServers`: only `name` is added or
+/// removed, so a server the user turned off in Claude Code itself keeps its
+/// state. It reaches every spelling of the folder ([`matching_project_keys`]);
+/// off is not recorded on a leftover backslash key, whose copy of the name is
+/// dropped instead. Off also creates the entries Claude Code
+/// would look up and does not have yet ([`keys_to_create`]). Nothing is written when nothing changes.
+pub fn set_project_mcp_disabled(
+    claude_json: &Path,
+    project_folder: &Path,
+    name: &str,
+    disabled: bool,
+) -> Result<(), String> {
+    edit_project_disabled_mcps(claude_json, project_folder, disabled, |leftover, names| {
+        if !disabled || leftover {
+            names.retain(|n| n != name);
+        } else if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    })
+}
+
+/// The ONE writer of `projects[<key>].disabledMcpServers`.
+///
+/// Same discipline as [`register_mcp`]: sidecar lock, read, mutate, atomic
+/// write; reading and deciding happen under the same lock hold, so an edit
+/// never works from a list read before the lock. `edit` gets the names of each
+/// entry of the folder in turn (its flag: is this a leftover key?) and changes
+/// them in place. With `create`, the entries of [`keys_to_create`] that
+/// are missing are added first. An emptied list REMOVES the key rather than writing `[]` (Claude
+/// Code treats the two identically). Every other key is left exactly as it
+/// was, and the file is not written when no list changed.
 fn edit_project_disabled_mcps(
     claude_json: &Path,
     project_folder: &Path,
-    decide: impl FnOnce(Vec<String>) -> Option<Vec<String>>,
+    create: bool,
+    mut edit: impl FnMut(bool, &mut Vec<String>),
 ) -> Result<(), String> {
     let _lock = acquire_lock(claude_json, 5000)?;
     let mut root = read_json_or_empty(claude_json)?;
-    let Some(desired) = decide(current_disabled_mcps(&root, project_folder)) else {
-        return Ok(());
-    };
     let root_obj = root
         .as_object_mut()
         .ok_or("target file root is not a JSON object")?;
-
-    let mut list: Vec<String> = desired;
-    list.sort();
-    list.dedup();
-
-    let projects_missing = !root_obj.contains_key("projects");
-    if projects_missing && list.is_empty() {
-        // Nothing to record and nothing to remove — leave the file untouched.
-        return Ok(());
-    }
-    if projects_missing {
+    if !root_obj.contains_key("projects") {
+        if !create {
+            return Ok(());
+        }
         root_obj.insert("projects".into(), serde_json::json!({}));
     }
     let projects = root_obj
@@ -230,45 +295,53 @@ fn edit_project_disabled_mcps(
         .and_then(|v| v.as_object_mut())
         .ok_or("projects is not an object")?;
 
-    let project_key = project_key_for_claude_json(project_folder);
-    let entry_exists = projects.contains_key(&project_key);
-    if !entry_exists && list.is_empty() {
-        // No project entry, so no opt-out to clear. (The `projects` container
-        // may have just been created above only when list was non-empty, so
-        // this branch implies the container was already present.)
-        return Ok(());
-    }
-
-    #[allow(clippy::map_entry)]
-    if !entry_exists {
-        projects.insert(
-            project_key,
-            serde_json::json!({ "disabledMcpServers": list }),
-        );
-    } else {
-        // `shift_remove`, never `remove` (preserve_order; see `deregister_mcp`).
-        let entry = projects
-            .get_mut(&project_key)
-            .and_then(|v| v.as_object_mut())
-            .ok_or("projects entry is not an object")?;
-        if list.is_empty() {
-            entry.shift_remove("disabledMcpServers");
-        } else {
-            entry.insert("disabledMcpServers".into(), serde_json::json!(list));
+    if create {
+        for key in keys_to_create(&project_key_for_claude_json(project_folder), cfg!(windows)) {
+            if !projects.contains_key(&key) {
+                projects.insert(key, serde_json::json!({}));
+            }
         }
     }
+    let keys = matching_project_keys(projects, project_folder);
 
-    atomic_write_json(claude_json, &root, CLAUDE_JSON_BACKUP)?;
+    let mut changed = false;
+    for key in keys {
+        let entry = projects
+            .get_mut(&key)
+            .filter(|v| v.is_object())
+            .ok_or("projects entry is not an object")?;
+        let before = disabled_names(entry);
+        let mut names = before.clone();
+        edit(is_leftover_key(&key, cfg!(windows)), &mut names);
+        if names == before {
+            continue;
+        }
+        changed = true;
+        if names.is_empty() {
+            // `shift_remove`, never `remove` (preserve_order; see `deregister_mcp`).
+            if let Some(obj) = entry.as_object_mut() {
+                obj.shift_remove("disabledMcpServers");
+                // An entry that held nothing else was created by an "off".
+                if obj.is_empty() {
+                    projects.shift_remove(&key);
+                }
+            }
+        } else {
+            entry["disabledMcpServers"] = serde_json::json!(names);
+        }
+    }
+    if changed {
+        atomic_write_json(claude_json, &root, CLAUDE_JSON_BACKUP)?;
+    }
     Ok(())
 }
 
 /// "Remove project" (v0.2.106): take the names VCO disabled for a project
-/// out of its `projects[<key>].disabledMcpServers` and leave every other
-/// name — one the user disabled through Claude Code itself stays. Returns
-/// the names removed (sorted). The list is read and rewritten through
-/// [`edit_project_disabled_mcps`], the ONE writer of that key, under one
-/// lock hold (an emptied list removes the key); nothing is written when no
-/// name of `vco_names` is present. `vco_names` is the launcher DB's opt-out list for the project.
+/// out of its `disabledMcpServers`, in every spelling of the folder, and leave
+/// every other name — one the user disabled through Claude Code itself stays.
+/// Returns the names removed (sorted). Goes through
+/// [`edit_project_disabled_mcps`], the ONE writer of that key. `vco_names` is
+/// the launcher DB's opt-out list for the project.
 pub fn remove_project_disabled_mcps(
     claude_json: &Path,
     project_folder: &Path,
@@ -277,14 +350,15 @@ pub fn remove_project_disabled_mcps(
     if vco_names.is_empty() || !claude_json.exists() {
         return Ok(Vec::new());
     }
-    // Read and rewrite under ONE lock hold (v0.2.106 fix round 1): a list
-    // read before the lock could revert a name added in between.
     let mut gone: Vec<String> = Vec::new();
-    edit_project_disabled_mcps(claude_json, project_folder, |current| {
-        let (removed, kept): (Vec<String>, Vec<String>) =
-            current.into_iter().partition(|n| vco_names.contains(n));
-        gone = removed;
-        (!gone.is_empty()).then_some(kept)
+    edit_project_disabled_mcps(claude_json, project_folder, false, |_, names| {
+        names.retain(|n| {
+            let vcos = vco_names.contains(n);
+            if vcos {
+                gone.push(n.clone());
+            }
+            !vcos
+        });
     })?;
     gone.sort();
     gone.dedup();
@@ -2568,7 +2642,14 @@ mod tests {
     }
 
     #[test]
-    fn set_project_disabled_mcps_records_names_and_leaves_the_rest_untouched() {
+    fn a_windows_folder_gets_both_drive_letter_keys() {
+        assert_eq!(keys_to_create("C:/w/x", true), ["c:/w/x", "C:/w/x"]);
+        assert_eq!(keys_to_create("//host/x", true), ["//host/x"]);
+        assert_eq!(keys_to_create("/w/x", false), ["/w/x"]);
+    }
+
+    #[test]
+    fn set_project_mcp_disabled_records_names_and_leaves_the_rest_untouched() {
         let target = tmp_target();
         let folder = std::env::temp_dir().join("vct-proj-a");
         fs::create_dir_all(&folder).unwrap();
@@ -2584,16 +2665,13 @@ mod tests {
         )
         .unwrap();
 
-        set_project_disabled_mcps(
-            &target,
-            &folder,
-            &["playwright".to_string(), "weaviate-kg".to_string()],
-        )
-        .unwrap();
+        for name in ["playwright", "weaviate-kg"] {
+            set_project_mcp_disabled(&target, &folder, name, true).unwrap();
+        }
 
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-        // New project entry carries the sorted, deduped list.
+        // New project entry carries the names.
         assert_eq!(
             project_entry(&json, &folder).unwrap()["disabledMcpServers"],
             serde_json::json!(["playwright", "weaviate-kg"]),
@@ -2621,7 +2699,7 @@ mod tests {
     /// `project_key_for_claude_json` resolves the symlink → this fails.
     #[cfg(unix)] // symlink creation needs privileges on Windows; std::os::unix::fs::symlink
     #[test]
-    fn set_project_disabled_mcps_keys_by_the_as_opened_symlinked_path() {
+    fn set_project_mcp_disabled_keys_by_the_as_opened_symlinked_path() {
         let target = tmp_target();
         let base = std::env::temp_dir().join("vct-proj-keyed");
         let real = base.join("real-project");
@@ -2630,7 +2708,7 @@ mod tests {
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        set_project_disabled_mcps(&target, &link, &["mermaid".to_string()]).unwrap();
+        set_project_mcp_disabled(&target, &link, "mermaid", true).unwrap();
 
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
@@ -2652,39 +2730,80 @@ mod tests {
         fs::remove_file(&target).ok();
     }
 
+    /// Turning off a name that is already off writes nothing at all.
     #[test]
-    fn set_project_disabled_mcps_dedupes_and_sorts() {
+    fn set_project_mcp_disabled_twice_leaves_the_file_alone() {
         let target = tmp_target();
-        let folder = std::env::temp_dir().join("vct-proj-dedupe");
-        fs::create_dir_all(&folder).unwrap();
+        let folder = std::env::temp_dir().join("vct-proj-twice");
+        set_project_mcp_disabled(&target, &folder, "b", true).unwrap();
+        // Compact form: any rewrite would pretty-print it.
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        fs::write(&target, json.to_string()).unwrap();
+        set_project_mcp_disabled(&target, &folder, "b", true).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), json.to_string());
+        fs::remove_file(&target).ok();
+    }
 
-        set_project_disabled_mcps(
+    #[test]
+    fn project_keys_match_loosely_on_windows_and_exactly_elsewhere() {
+        let stored = r"C:\Work\my-shop";
+        for key in ["c:/Work/my-shop", "C:/work/my-shop", stored] {
+            assert!(is_key_of_folder(key, stored, true), "{key}");
+        }
+        for key in ["C:/Work/my-shop-2", "C:/Work", "D:/Work/my-shop"] {
+            assert!(!is_key_of_folder(key, stored, true), "{key}");
+        }
+        assert!(is_key_of_folder("/w/my-shop", "/w/my-shop", false));
+        assert!(!is_key_of_folder("/w/My-Shop", "/w/my-shop", false));
+        assert!(!is_key_of_folder("/w/a/b", r"/w/a\b", false));
+
+        assert!(is_leftover_key(stored, true));
+        assert!(!is_leftover_key("c:/Work/my-shop", true));
+        assert!(!is_leftover_key(r"/w/a\b", false));
+    }
+
+    /// "Remove project" cleans every spelling, the leftover one included.
+    #[cfg(windows)]
+    #[test]
+    fn remove_project_disabled_mcps_cleans_every_spelling_on_windows() {
+        let target = tmp_target();
+        let off = |names: &[&str]| serde_json::json!({ "disabledMcpServers": names });
+        let file = serde_json::json!({ "projects": {
+            "c:/work/my-shop": off(&["playwright", "users-own"]),
+            "C:/work/my-shop": off(&["playwright"]),
+            r"C:\work\my-shop": off(&["playwright"]),
+            "C:/work/travel-app": off(&["playwright"]),
+        }});
+        fs::write(&target, file.to_string()).unwrap();
+        let gone = remove_project_disabled_mcps(
             &target,
-            &folder,
-            &["b".to_string(), "a".to_string(), "b".to_string()],
+            Path::new(r"C:\work\my-shop"),
+            &["playwright".to_string()],
         )
         .unwrap();
-
+        assert_eq!(gone, ["playwright"]);
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert_eq!(
-            project_entry(&json, &folder).unwrap()["disabledMcpServers"],
-            serde_json::json!(["a", "b"]),
+            json,
+            serde_json::json!({ "projects": {
+                "c:/work/my-shop": off(&["users-own"]),
+                "C:/work/my-shop": {},
+                r"C:\work\my-shop": {},
+                "C:/work/travel-app": off(&["playwright"]),
+            }})
         );
-
         fs::remove_file(&target).ok();
-        fs::remove_dir_all(&folder).ok();
     }
 
     /// Re-enabling a server must DELETE the name, never leave a stale opt-out.
-    /// Red-proof: an early `if disabled.is_empty() { return }` (before the
-    /// mutation) leaves the old entry in place → this fails.
     #[test]
-    fn set_project_disabled_mcps_empty_removes_the_key() {
+    fn set_project_mcp_disabled_empty_removes_the_key() {
         let target = tmp_target();
         let folder = std::env::temp_dir().join("vct-proj-reenable");
         fs::create_dir_all(&folder).unwrap();
-        set_project_disabled_mcps(&target, &folder, &["playwright".to_string()]).unwrap();
+        set_project_mcp_disabled(&target, &folder, "playwright", true).unwrap();
         // The project entry exists with the name…
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
@@ -2693,8 +2812,8 @@ mod tests {
             serde_json::json!(["playwright"]),
         );
 
-        // …then re-enable (empty desired list) must REMOVE the key.
-        set_project_disabled_mcps(&target, &folder, &[]).unwrap();
+        // …then re-enabling the last name must REMOVE the key.
+        set_project_mcp_disabled(&target, &folder, "playwright", false).unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert!(
@@ -2717,8 +2836,9 @@ mod tests {
         let target = tmp_target();
         let folder = std::env::temp_dir().join("vct-proj-remove-mcps");
         fs::create_dir_all(&folder).unwrap();
-        set_project_disabled_mcps(&target, &folder, &["playwright".into(), "users-own".into()])
-            .unwrap();
+        for name in ["playwright", "users-own"] {
+            set_project_mcp_disabled(&target, &folder, name, true).unwrap();
+        }
         let gone =
             remove_project_disabled_mcps(&target, &folder, &["playwright".to_string()]).unwrap();
         assert_eq!(gone, vec!["playwright".to_string()]);
@@ -2756,7 +2876,7 @@ mod tests {
         let target = tmp_target();
         let folder = std::env::temp_dir().join("vct-proj-remove-mcps-lock");
         fs::create_dir_all(&folder).unwrap();
-        set_project_disabled_mcps(&target, &folder, &["playwright".into()]).unwrap();
+        set_project_mcp_disabled(&target, &folder, "playwright", true).unwrap();
         let held = acquire_lock(&target, 5000).unwrap();
         let (t, f) = (target.clone(), folder.clone());
         let worker = std::thread::spawn(move || {
@@ -2780,15 +2900,15 @@ mod tests {
         fs::remove_dir_all(&folder).ok();
     }
 
-    /// An empty list with nothing to remove must not create `projects` (or the
+    /// Turning on a server that is not off must not create `projects` (or the
     /// file) — no noise in the user's file.
     #[test]
-    fn set_project_disabled_mcps_empty_is_a_noop_when_nothing_to_clear() {
+    fn set_project_mcp_disabled_empty_is_a_noop_when_nothing_to_clear() {
         let target = tmp_target();
         let folder = std::env::temp_dir().join("vct-proj-noop");
         fs::create_dir_all(&folder).unwrap();
 
-        set_project_disabled_mcps(&target, &folder, &[]).unwrap();
+        set_project_mcp_disabled(&target, &folder, "playwright", false).unwrap();
 
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap_or_else(|_| "{}".to_string()))
