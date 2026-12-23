@@ -1483,6 +1483,35 @@ _MQ_LIBS: Dict[str, str] = {
 _WS_LIBS = {"websocket", "websocket-client", "websockets", "socket.io-client", "ws"}
 
 
+#: ``requests.get("https://…")``, ``session.post(…)``, ``httpx.request("PUT",
+#: "https://…")``, Ruby ``HTTParty.get(…)``: a method call on an HTTP client.
+#: Unlike the bare ``fetch("…")`` form it takes only a whole URL:
+#: ``session.get("user_id")`` and ``client.get("some-key")`` are dictionary and
+#: cache reads.
+_HTTP_METHOD_CALL = re.compile(
+    r'(?:requests|httpx|aiohttp|http|client|session|axios|got|Faraday|HTTParty)'
+    r'\s*\.\s*(?P<method>get|post|put|patch|delete|head|options|request|stream|ws_connect)'
+    r'\s*\(\s*'
+    r'(?:(?:method\s*=\s*)?["\'](?P<verb>[A-Za-z]+)["\']\s*,\s*)?'
+    r'(?:url\s*=\s*)?'
+    r'(?P<quote>["\'`])(?P<url>(?:https?|wss?)://(?:(?!\$\{)[^"\'`<>\s]){3,})(?P=quote)'
+)
+
+
+def _http_method_calls(content: str, language: str) -> List[Tuple[str, str]]:
+    """``[(HTTP verb, URL)]`` of the method calls on an HTTP client."""
+    calls = []
+    for m in _HTTP_METHOD_CALL.finditer(content):
+        line = content[content.rfind("\n", 0, m.start()) + 1:m.start()]
+        if language == "Python" and line.lstrip().startswith("#"):
+            continue  # the other languages arrive comment-stripped
+        method = m.group("method").upper()
+        if method in ("REQUEST", "STREAM", "WS_CONNECT"):
+            method = (m.group("verb") or "GET").upper()
+        calls.append((method, m.group("url")))
+    return calls
+
+
 def _strip_triple_quoted(content: str) -> str:
     """Remove Python/JS triple-quoted strings to avoid extracting URLs from docstrings."""
     content = re.sub(r'""".*?"""', '""', content, flags=re.DOTALL)
@@ -1549,13 +1578,15 @@ def _extract_external_calls(
             r')',
             re.MULTILINE,
         )
-        for m in literal_url.finditer(c):
-            raw = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        found = [(verb, url, None) for verb, url in _http_method_calls(c, language)]
+        found += [("", (m.group(1) or m.group(2) or m.group(3) or "").strip(), m)
+                  for m in literal_url.finditer(c)]
+        for method, raw, m in found:
             if not raw or raw.startswith("$"):
                 continue
-            # Infer HTTP method from context
-            ctx = c[max(0, m.start() - 60):m.start() + len(raw) + 10].lower()
-            method = "GET"
+            # No verb in the call itself: infer it from the context
+            ctx = c[max(0, m.start() - 60):m.start() + len(raw) + 10].lower() if m else ""
+            method = method or "GET"
             for verb in ("post", "put", "patch", "delete"):
                 if verb in ctx:
                     method = verb.upper()
@@ -1717,6 +1748,10 @@ def _extract_external_calls(
         key = (r["interaction_type"], r["protocol"], r["endpoint"])
         if key not in seen:
             seen.add(key)
+            # A row's identity is its endpoint; the same one under another
+            # protocol (GET and POST) is a second row, not an overwrite.
+            if any(k[2] == r["endpoint"] for k in seen - {key}):
+                r["source"] = f"{r['interaction_type']}:{r['protocol']}"
             deduped.append(r)
 
     return deduped

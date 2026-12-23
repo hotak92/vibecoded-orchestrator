@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The code graph now finds `requests.get("https://…")` in Python.** Only the form without a method name was matched, so
+  most literal HTTP calls were missing: `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request` on
+  requests, httpx and session or client objects. A file gains them the next time it is indexed after a change.
 - **Switching the code-graph embedding model has the same protection.** While VCO's database cannot be read, searches
   move to the new vectors only when every code collection holds them to its end.
 - **A long fine-tune of the search reranker is no longer killed after a restart of the hub.** The hub waited 30 minutes

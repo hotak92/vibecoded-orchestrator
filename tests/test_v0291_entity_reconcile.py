@@ -1268,3 +1268,27 @@ def test_end_to_end_stuck_deferral_clears_after_a_reconciling_walk(
     assert not DeferralReport.read(repo).has_condition(
         "codegraph_embed_resync_pending"
     ), "the immortal entry must clear once the walk can actually converge"
+
+
+def test_a_changed_file_gains_its_http_calls_on_the_next_walk(
+    analyzer_mod, tmp_path, monkeypatch
+):
+    """v0.2.113: ``requests.get("https://…")`` was not extracted. An existing
+    graph gains the row when the file is next indexed, by an ordinary walk."""
+    from vco_lib.codegraph_lang import python as py
+
+    _stub_embeddings(analyzer_mod, monkeypatch)
+    repo = _make_repo(tmp_path)
+    source = ("import requests\n\n\ndef main():\n"
+              "    return requests.get('https://api.example.com/v1/items')\n")
+    (repo / "install.py").write_text(source, encoding="utf-8")
+    analyzer = _wire(analyzer_mod)
+    with monkeypatch.context() as old_release:
+        old_release.setattr(py, "_extract_external_calls", lambda *a, **k: [])
+        analyzer.analyze_repository(repo)
+    assert not analyzer.interactions_collection.store
+
+    (repo / "install.py").write_text(source + "\n# edited\n", encoding="utf-8")
+    analyzer.analyze_repository(repo)
+    rows = list(analyzer.interactions_collection.store.values())
+    assert [(r["protocol"], r["endpoint"]) for r in rows] == [("GET", "/v1/items")]
