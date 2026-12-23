@@ -157,9 +157,10 @@ pub async fn codegraph_parser_offers(
         return Ok(ParserOfferReport::default());
     }
     let args = cli_args("offer", &[], &project_paths);
-    let value = tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, true, OFFER_TIMEOUT))
-        .await
-        .map_err(|e| format!("parser offer task failed: {}", e))??;
+    let value =
+        tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, true, OFFER_TIMEOUT))
+            .await
+            .map_err(|e| format!("parser offer task failed: {}", e))??;
     serde_json::from_value::<ParserOfferReport>(value)
         .map_err(|e| format!("unexpected codegraph_parsers offer payload: {}", e))
 }
@@ -197,10 +198,11 @@ pub async fn codegraph_parsers_install(
         return Err("a parser install is already running".to_string());
     };
     let args = cli_args("install", &ids, &[]);
-    let value =
-        tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, false, INSTALL_TIMEOUT))
-            .await
-            .map_err(|e| format!("parser install task failed: {}", e))??;
+    let value = tauri::async_runtime::spawn_blocking(move || {
+        run_json(MODULE, &args, false, INSTALL_TIMEOUT)
+    })
+    .await
+    .map_err(|e| format!("parser install task failed: {}", e))??;
     let report = serde_json::from_value::<ParserInstallReport>(value)
         .map_err(|e| format!("unexpected codegraph_parsers install payload: {}", e))?;
     if report.ok {

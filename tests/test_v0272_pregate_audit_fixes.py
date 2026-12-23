@@ -849,9 +849,9 @@ def test_f8_walkers_and_dispatch_share_one_suffix_home(analyzer_mod):
     assert "_TS_SKIP_SUFFIXES)" in src, "TS skip suffixes must feed _FINDER_SPECS"
     # The shared walker consumes them as `name_skip_suffixes`.
     assert "name_skip_suffixes" in src
-    # The single-file dispatch guard reads the SAME constants (one home).
-    assert "for s in _JS_SKIP_SUFFIXES" in src
-    assert "for s in _TS_SKIP_SUFFIXES" in src
+    # The single-file dispatch skips every name the walkers skip.
+    for suffix in analyzer_mod._JS_SKIP_SUFFIXES + analyzer_mod._TS_SKIP_SUFFIXES:
+        assert analyzer_mod._dispatch_name_for_file(Path(f"src/x{suffix}")) == "", suffix
     # Behavioural anchor (survives any future re-expression): .d.ts is skipped.
     assert ".d.ts" in analyzer_mod._TS_SKIP_SUFFIXES
 

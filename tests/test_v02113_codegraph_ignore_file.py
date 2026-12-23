@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,7 +60,6 @@ def _git(root: Path, *args: str) -> str:
 # ── the syntax ──────────────────────────────────────────────────────────────
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="git for Windows folds case; the POSIX run compares the syntax")
 def test_the_syntax_agrees_with_git(tmp_path: Path) -> None:
     """Every pattern form, one at a time, against ``git check-ignore``."""
     paths = ["a.py", "src/a.py", "src/deep/a.py", "src/a.pyc", "lib/x/src/a.py", "docs/a b.py",
@@ -150,11 +148,18 @@ def test_a_broken_file_keeps_the_last_applied_rules(
     assert capsys.readouterr().err.count("is not used") == 1
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs mode bits and a normal user")
-def test_an_unreadable_file_keeps_the_last_applied_rules(tmp_path: Path) -> None:
+def test_an_unreadable_file_keeps_the_last_applied_rules(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ign._record(tmp_path, "Proj", "gen/")
     (tmp_path / ".vcoignore").write_text("other/\n", encoding="utf-8")
-    (tmp_path / ".vcoignore").chmod(0)
+    real = Path.open
+
+    def denied(self: Path, *a, **kw):
+        if self.name == ".vcoignore":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", denied)
     assert ign.rules_for(tmp_path).text == "gen/" and "cannot be read" in ign.rules_for(tmp_path).problem
 
 
