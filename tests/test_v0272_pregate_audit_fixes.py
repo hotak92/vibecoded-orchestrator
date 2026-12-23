@@ -782,9 +782,12 @@ class _F7Coll:
 
 def test_f7_two_chunk_body_reassembles_and_parses(analyzer_mod):
     analyzer = _bare_analyzer(analyzer_mod)
+    # Every stored row names its entity; the reader keeps only the rows that do.
+    row = {"full_name": "m.f", "file_path": "src/m.py", "project": analyzer.project_name or ""}
     analyzer.functions_collection = _F7Coll([
-        {"chunk_num": 1, "function_body": "[chunk 2/2]\n\n    b = 2\n    g()"},
-        {"chunk_num": 0, "function_body": "[chunk 1/2]\n\ndef f():\n    a = 1"},
+        {**row, "chunk_num": 1, "function_body": "[chunk 2/2]\n\n    b = 2\n    g()"},
+        {**row, "chunk_num": 0, "function_body": "[chunk 1/2]\n\ndef f():\n    a = 1"},
+        {**row, "full_name": "m.f#2", "chunk_num": 1, "function_body": "[chunk 2/2]\n\n    twin()"},
     ])
     body = analyzer._assemble_full_body_from_chunks(
         "m.f", {"file_path": "src/m.py"}, 2, fallback="FALLBACK",
@@ -796,6 +799,7 @@ def test_f7_two_chunk_body_reassembles_and_parses(analyzer_mod):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     }
     assert "g" in call_names, "call_names from the tail chunk must be extractable"
+    assert "twin()" not in body, "a same-named twin's chunk must not mix in"
 
 
 def test_f7_fetch_error_falls_back_to_chunk_zero_body(analyzer_mod):
