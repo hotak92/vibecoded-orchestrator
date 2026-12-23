@@ -24,7 +24,8 @@ The catch-up closes that gap WITHOUT installing git hooks into user repos:
    ``.vcoignore`` is not the one the graph was built with
    (:func:`vco_lib.codegraph_ignore_file.change_pending`): then one incremental
    walk removes the rows of the files it now leaves out and adds the files it
-   no longer does;
+   no longer does. A project without a commit gets a full walk for that, and
+   for nothing else;
 3. behind, and the recorded commit is an ANCESTOR of HEAD → the files in
    ``git diff --name-only <recorded>..HEAD`` are filtered (code extension, no
    transient ``.claude/state`` scratch, existing files only) and analyzed in
@@ -561,7 +562,8 @@ def catchup(
     path reconciliation when it is due. Returns the catch-up outcome (one of
     ``up_to_date``, ``no_git_head``, ``no_config``, ``not_bound``,
     ``worktree_session``, ``diff_failed``, ``busy``, ``backoff``,
-    ``analyzer_failed``, ``record_failed``, ``recorded``). Never raises."""
+    ``analyzer_failed``, ``record_failed``, ``recorded``, ``rules_applied`` = a
+    changed ``.vcoignore`` in a project without git). Never raises."""
     if deps is None:
         from vco_lib import project_config
 
@@ -610,14 +612,15 @@ def catchup(
 
     def _advance() -> str:
         head = deps.git_head(root)
-        if not head:
-            log(f"skip project={root}: no git HEAD (not a repo, no commits, or git missing)")
-            return "no_git_head"
         rules = _ignore_file.rules_for(root)
         if rules.problem:
             log(f"{_ignore_file.IGNORE_FILE} of project={root} is not used: {rules.problem}; "
                 "the rules the graph was last built with stay in force")
         rules_changed = _ignore_file.change_pending(root, prefix)
+        if not head and not rules_changed:
+            log(f"skip project={root}: no git HEAD (not a repo, no commits, or git missing)")
+            _clear_backoff(state_dir, project_id)
+            return "no_git_head"
         if recorded and recorded == head and not rules_changed:
             # Nothing to converge, so any earlier failure chain is over: drop the
             # backoff state (review LOW) so the NEXT real difference starts fresh.
@@ -649,6 +652,32 @@ def catchup(
 
         def _result(ok: bool, label: str) -> str:
             return _recorded() if ok else _failed("record_failed", label)
+
+        def _rules_note() -> None:
+            note = _ignore_file.last_note(root, prefix) if rules_changed else ""
+            if note:
+                log(f"{_ignore_file.IGNORE_FILE} of project={root}: {note}")
+
+        if not head:
+            # v0.2.113: without a commit there is no diff and nothing to record,
+            # but changed ignore rules are applied here too: one full walk, in
+            # which every unchanged file is skipped by its hash.
+            res = _run_walk(
+                root, prefix, "no git HEAD", None, full=True, lock_root=lock_root,
+                analyzer=analyzer, python=python, state_dir=state_dir, log=log,
+                timeout=timeout, deps=deps, label="ignore_file",
+            )
+            if res.reason == "busy":
+                return "busy"
+            _rules_note()
+            if not res.ok or _ignore_file.change_pending(root, prefix):
+                log(f"ignore_file: FAILED project={project_id} without git: "
+                    f"{res.reason}; the changed rules stay to be applied")
+                return _failed("analyzer_failed", "ignore_file")
+            log(f"ignore_file: applied project={project_id} without git: "
+                f"files={res.files_analyzed} ms={res.duration_ms} {res.tally}")
+            _clear_backoff(state_dir, project_id)
+            return "rules_applied"
 
         if not recorded:
             log(
@@ -738,9 +767,7 @@ def catchup(
             )
             if res.reason == "busy":
                 return "busy"
-            note = _ignore_file.last_note(root, prefix) if rules_changed else ""
-            if note:
-                log(f"{_ignore_file.IGNORE_FILE} of project={root}: {note}")
+            _rules_note()
             if not res.ok:
                 log(
                     f"{label}: FAILED project={project_id} {recorded[:12]}..{head[:12]}: "

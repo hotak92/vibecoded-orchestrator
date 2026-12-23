@@ -16,9 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the worktree lacks, with the exact command; the answer is kept until a folder of the project changes.
 - **`.vcoignore`: choose what the code graph leaves out.** A file in the project folder (or in an added code folder),
   in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
-  code graph update applies a change without embedding the rest again; a file it brings back that cannot be stored is
-  tried three times, alone. A file that cannot be used changes nothing and
-  says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
+  code graph update applies a change, also in a project without git, without embedding the rest again; a file it brings
+  back that cannot be stored is tried three times, alone. A file that cannot be used changes nothing and says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
 - **Add several projects at once.** Projects → **+ Add several…** finds the projects inside a folder you choose; you tick
   the ones you want and VCO adds them one after the other, each exactly as **+ Add Project** does, with one Safe add
   choice for all. A project that fails is shown with its reason and the others go on; you can stop after the current one.
@@ -233,8 +232,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexing it. It now uses the indexer's own list.
 - **UTF-16 and other non-UTF-8 source files are indexed properly.** A script saved as UTF-16 (the default of Windows
   PowerShell 5.1 when it writes a file) had no functions in the code graph, a Latin-1 file lost its accented letters, and
-  a Python file with a byte-order mark was skipped. A file that cannot be read as text is now counted and named at the
-  end of the run (`Files not read cleanly`).
+  a Python file with a byte-order mark was skipped. A file that cannot be read cleanly is now counted and named at
+  the end of the run (`Files not read cleanly`). One that is not text at all (binary data under a source extension) is
+  left out, and entries it had are removed.
 - **Python functions defined inside other functions, or under `if`, `try` or `with`, are in the code graph.** They were left
   out without a word. A route handler nested in an app factory is linked to its endpoint too.
 - **Python methods have callers and callees.** The calls made inside a method were never read, because an indented body

@@ -278,15 +278,18 @@ def _again(amod_, old):
     return a
 
 
-@pytest.mark.parametrize("incremental", [True, False], ids=["incremental", "full"])
+@pytest.mark.parametrize("incremental, git", [(True, True), (False, True), (False, False)],
+                         ids=["incremental", "full", "full-without-git"])
 def test_the_next_walk_applies_a_changed_file_and_leaves_the_rest(
-        incremental: bool, amod, no_embed, tmp_path: Path) -> None:  # noqa: F811
+        incremental: bool, git: bool, amod, no_embed, tmp_path: Path) -> None:  # noqa: F811
     root = (tmp_path / "p").resolve()
     _write(root, "src/a.py", "gen/b.py", "vendor/ours/c.py")
-    _git(tmp_path, "init", "-q", str(root))
-    _git(root, "add", "-A", "-f")
-    _git(root, "commit", "-q", "-m", "all of it is committed")
-    head = _git(root, "rev-parse", "HEAD")
+    head = ""
+    if git:
+        _git(tmp_path, "init", "-q", str(root))
+        _git(root, "add", "-A", "-f")
+        _git(root, "commit", "-q", "-m", "all of it is committed")
+        head = _git(root, "rev-parse", "HEAD")
     a = _analyzer(amod)
     a.analyze_repository(root)
     assert _files(a) == {"src/a.py", "gen/b.py"}
@@ -465,6 +468,33 @@ def test_catchup_walks_when_only_the_ignore_file_changed(tmp_path: Path) -> None
     # Applied: back to nothing to do.
     ign._record(root, "Acme", "gen/")
     assert _drive(tmp_path, rec)[0] == "up_to_date"
+
+
+def test_catchup_applies_a_change_in_a_project_without_git(tmp_path: Path) -> None:
+    rec = _Recorder(A, [], recorded=None)
+    rec.git_head = lambda _root: None  # type: ignore[method-assign]
+    out, _lines, root = _drive(tmp_path, rec, create_files=["src/a.py"])
+    assert out == "no_git_head" and rec.runs == []
+    (root / ".vcoignore").write_text("gen/\n", encoding="utf-8")
+    # The fake analyzer applied nothing: asked again, then it backs off.
+    assert _drive(tmp_path, rec)[0] == "analyzer_failed"
+    argv = rec.runs[0]["argv"]
+    assert "--incremental" not in argv and "--since-commit" not in argv
+    for _ in range(4):
+        out, _lines, _ = _drive(tmp_path, rec)
+    assert out == "backoff" and len(rec.runs) == 3 and rec.records == []
+    ign._record(root, "Acme", "gen/")
+    assert _drive(tmp_path, rec)[0] == "no_git_head"
+    (root / ".vcoignore").write_text("other/\n", encoding="utf-8")
+    real = rec.run_analyzer
+
+    def applies(*a, **kw):
+        ign._record(root, "Acme", "other/")
+        return real(*a, **kw)
+
+    rec.run_analyzer = applies  # type: ignore[method-assign]
+    assert _drive(tmp_path, rec)[0] == "rules_applied" and len(rec.runs) == 4
+    assert _drive(tmp_path, rec)[0] == "no_git_head" and len(rec.runs) == 4
 
 
 def test_catchup_logs_what_the_walk_could_not_finish(tmp_path: Path) -> None:
