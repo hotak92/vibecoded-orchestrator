@@ -85,7 +85,7 @@ from vco_lib.kg_reviewer_guard import (
     CURRENT_STATE_HEADING_PREFIX,
     STATUS_HEADING_PREFIX,
     ReplaceableSection,
-    _parse_fm,
+    header_fields,
     _split_frontmatter,
     lock_reason,
     proven_sections,
@@ -384,7 +384,7 @@ def citing_nodes(project_root: Path, sha: str,
                 continue
             if node_locked is None:
                 fm_block, body = _split_frontmatter(text)
-                fm = _parse_fm(fm_block) if fm_block is not None else None
+                fm = header_fields(fm_block) if fm_block is not None else None
                 node_locked = lock_reason(fm, body) is not None
                 locked[rel_node] = node_locked
             found[rel].append(rel_node)
@@ -746,7 +746,9 @@ not configuration. Edits elsewhere are blocked and reverted.
    node you created earlier in this run - and the log names the node to
    extend. A distinct subtopic with its own content is allowed. A new
    node must open with YAML frontmatter carrying title, type, tags, created,
-   updated and status (ISO dates) - one without it is reverted.
+   updated and status (ISO dates) - one without it, or whose YAML does not
+   parse, is reverted: put a title that contains ": " or "#" in double
+   quotes, and write tags without "#" (tags: [kg, hooks]).
 6. Write only facts the diff or the sources you read state explicitly. Do not
    infer provenance, motivation, history, ownership or status. Never write a
    CLI flag, option name, default value, number or sample output/log that you

@@ -231,6 +231,7 @@ __all__ = [
     "is_reviewer_commit_subject",
     "commit_subject",
     "lock_reason",
+    "header_fields",
     "text_lock_reason",
 ]
 
@@ -735,6 +736,70 @@ def _parse_fm(block: str) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+_HEADER_LINE = re.compile(r"(\s*)([A-Za-z_][\w-]*)\s*:(?:\s+(.*))?$")
+
+
+def header_fields(block: str) -> dict:
+    """The frontmatter fields :func:`lock_reason` reads.
+
+    The parsed YAML when it parses. A header that does not (``tags: [#a]``,
+    an unquoted ``title: a: b`` — both common in hand-written nodes) is read
+    line by line for ``type``, ``status`` (also an indented one, as
+    ``metadata.status``) and ``tags``, so a locked node stays locked whatever
+    is wrong elsewhere in its header."""
+    fm = _parse_fm(block)
+    if fm is not None:
+        return fm
+    out: Dict[str, object] = {}
+    tags: List[str] = []
+    in_tags = False
+    for line in block.splitlines():
+        if in_tags and line.strip().startswith("- "):
+            tags.append(line.strip()[2:])
+            continue
+        m = _HEADER_LINE.match(line)
+        if m is None:
+            continue
+        indent, key, value = m.group(1), m.group(2).lower(), m.group(3) or ""
+        in_tags = key == "tags"
+        if in_tags:
+            tags += value.strip().strip("[]").split(",")
+            continue
+        value = re.sub(r"(?:^|\s)#.*$", "", value).strip().strip("\"'")
+        if not indent:
+            out.setdefault(key, value)
+        elif key == "status":
+            out["metadata"] = {"status": value}
+    out["tags"] = [t.strip().strip("\"'") for t in tags if t.strip()]
+    return out
+
+
+def _broken_header_violation(pre: str, post: str, mutable: Set[str]
+                             ) -> Optional[str]:
+    """Why an edit of a header that was ALREADY unparseable breaks the rule
+    (``None`` = allowed). Parsed keys cannot be compared, so the text is:
+    every line must be the same, except one line per ``mutable`` key, which
+    must be a plain ``key: value`` on its own."""
+    def _split(block: str) -> "Tuple[List[str], List[str]]":
+        fixed: List[str] = []
+        free: List[str] = []
+        for line in block.splitlines():
+            key = line.split(":", 1)[0] if ":" in line else ""
+            (free if key in mutable else fixed).append(line.rstrip())
+        return fixed, free
+
+    fixed_pre, _free = _split(pre)
+    fixed_post, free = _split(post)
+    parsed = [_parse_fm(line) for line in free]
+    keys = [k for d in parsed for k in (d or {})]
+    if (fixed_pre != fixed_post or len(keys) != len(set(keys))
+            or any(d is None or any(isinstance(v, (dict, list))
+                                    for v in d.values()) for d in parsed)):
+        return ("rewrote the node's YAML frontmatter (it was already "
+                f"unparseable; only {', '.join(sorted(mutable))} may change)")
+    return None
+
+
 def _as_list(value: object) -> List[str]:
     if isinstance(value, str):
         return [v.strip() for v in value.replace("#", "").split(",") if v.strip()]
@@ -772,7 +837,7 @@ def text_lock_reason(text: str) -> Optional[str]:
     one entry point for a caller holding a file's text (the reviewer's
     archive requests, the document summary node and its backlinks)."""
     block, body = _split_frontmatter(text.replace("\r\n", "\n"))
-    return lock_reason(_parse_fm(block) if block is not None else None, body)
+    return lock_reason(header_fields(block) if block is not None else None, body)
 
 
 def _clip(text: str, width: int = 80) -> str:
@@ -1176,9 +1241,15 @@ def edit_violation(pre: str, post: str,
         if fm_post_raw is None:
             return "removed the node's YAML frontmatter"
         fm_post = _parse_fm(fm_post_raw)
-        if fm_post is None:
+        if fm_pre is None:
+            # Broken before this run: not the reviewer's doing, so not a
+            # reason to revert its body text (field: 33 of 33 such reverts).
+            reason = _broken_header_violation(fm_pre_raw, fm_post_raw, mutable)
+            if reason:
+                return reason
+        elif fm_post is None:
             return "made the node's YAML frontmatter unparseable"
-        if fm_pre is not None:
+        else:
             a = {k: v for k, v in fm_pre.items() if k not in mutable}
             b = {k: v for k, v in fm_post.items() if k not in mutable}
             if a != b:
@@ -1186,7 +1257,8 @@ def edit_violation(pre: str, post: str,
                                  if a.get(k) != b.get(k))
                 return ("rewrote the node's YAML frontmatter (keys: "
                         f"{', '.join(changed)})")
-    locked = lock_reason(fm_pre, body_pre)
+    locked = lock_reason(
+        header_fields(fm_pre_raw) if fm_pre_raw is not None else None, body_pre)
     if locked is None:
         sections = replaceable or []
         if sections:
