@@ -86,7 +86,7 @@ def pull(repo: Path, *, held: bool = True) -> str:
     res = git(repo, "pull", "--no-rebase", "--no-edit", "--autostash", ua.UPDATE_REMOTE, "main")
     hook.unlink(missing_ok=True)
     out = res.stdout + res.stderr
-    assert "Merge made by" in out
+    assert git(repo, "merge-base", "--is-ancestor", f"{ua.UPDATE_REMOTE}/main", "HEAD")
     return out
 
 
@@ -117,8 +117,8 @@ def ledger(repo: Path) -> bool:
 
 def test_the_measured_state_is_a_kept_stash_without_unmerged_files(clone):
     dirty(clone)
-    out = pull(clone)
-    assert "Applying autostash resulted in conflicts" in out
+    pull(clone)  # exited 0; what it prints about the stash varies by git version
+    assert git(clone, "stash", "list", "--format=%gs").stdout.strip() == ua.AUTOSTASH_SUBJECT
     assert git(clone, "diff", "--name-only", "--diff-filter=U").stdout == ""
     assert (clone / "gone.txt").exists() and len(stashes(clone)) == 1
 

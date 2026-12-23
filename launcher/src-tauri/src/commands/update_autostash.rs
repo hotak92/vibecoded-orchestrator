@@ -110,7 +110,32 @@ impl Watch {
     }
 }
 
-/// The commit git named in "Created autostash: <abbreviated id>".
+/// `output` without what git reports about the autostash itself, so a
+/// classifier reads only why the operation failed. The ONE matcher of that
+/// text, and only a filter: whether the changes came back is decided from the
+/// stash. Wordings: git 2.43 ("Applying autostash resulted in
+/// conflicts.") and git 2.56 ("could not apply autostash; ...", or two lines of
+/// which the second starts "resulted in conflicts.").
+pub(crate) fn without_autostash_report(output: &str) -> String {
+    const STARTS: &[&str] = &[
+        "Created autostash:",
+        "Applied autostash.",
+        "Applying autostash resulted in conflicts",
+        "Autostash exists;",
+        "error: could not apply autostash",
+        "Your local changes are stashed, however applying them",
+        "resulted in conflicts.",
+    ];
+    output
+        .lines()
+        .filter(|line| !STARTS.iter().any(|s| line.trim_start().starts_with(s)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The commit git named in "Created autostash: <abbreviated id>" (the same in
+/// git 2.43 and 2.56). A hint that makes the match exact; without it the entry
+/// is found from the stash tip recorded before.
 fn created_autostash(output: &str) -> Option<&str> {
     let id = output
         .split_once("Created autostash: ")?
@@ -380,7 +405,7 @@ pub(crate) async fn report(repo: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use serde_json::json;
@@ -394,6 +419,19 @@ mod tests {
         merge_upstream, pull_to_upstream, rebase_onto_upstream, PrePullRenames,
         UpdatePipelineError, UpdatePipelineOptions,
     };
+
+    /// Git's own words about an autostash: 2.43 (failed, any reason), 2.56
+    /// (could not apply), 2.56 (conflict), and the ones both print.
+    pub(crate) const AUTOSTASH_REPORTS: &[&str] = &[
+        "Created autostash: 0375d18\nApplied autostash.",
+        "Applying autostash resulted in conflicts.\nYour changes are safe in the stash.\n\
+         You can run \"git stash pop\" or \"git stash drop\" at any time.",
+        "error: could not apply autostash; your changes are safe in the stash",
+        "Your local changes are stashed, however applying them\nresulted in conflicts.  You can \
+         either resolve the conflicts\nand then discard the stash with \"git stash drop\", or, if \
+         you\ndo not want to resolve them now, run \"git reset --hard\" and\napply the local \
+         changes later by running \"git stash pop\".",
+    ];
 
     const EDITED: &str = "vco_lib/foo.py";
     const GONE: &str = "src/gone.txt";
@@ -716,5 +754,93 @@ mod tests {
         assert_eq!(super::created_autostash(out), Some("0375d18"));
         assert_eq!(super::created_autostash("Already up to date.\n"), None);
         assert_eq!(super::created_autostash("Created autostash: --all\n"), None);
+    }
+
+    /// Run `f` with a `git` that hides what the real one says about the
+    /// autostash (`says` replaces it), as another git version would.
+    #[cfg(unix)]
+    fn with_other_wording<F: std::future::Future>(dir: &Path, says: &str, f: F) -> F::Output {
+        use std::os::unix::fs::PermissionsExt;
+        let real = vct_launcher_core::paths::which_on_path("git").expect("git");
+        let bin = dir.join("fake-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("says"), says).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in pull|rebase) ;; *) exec '{real}' \"$@\" ;; esac\n\
+             '{real}' \"$@\" >'{bin}/out' 2>'{bin}/err'; rc=$?\n\
+             grep -vi stash '{bin}/out'\ngrep -vi stash '{bin}/err' >&2\n\
+             cat '{bin}/says' >&2\nexit $rc\n",
+            real = real.display(),
+            bin = bin.display(),
+        );
+        std::fs::write(bin.join("git"), script).unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut dirs = vec![bin];
+        dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let path = std::env::join_paths(dirs).unwrap();
+        vct_launcher_core::paths::with_lookup_path(Some(&path), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(f)
+        })
+    }
+
+    /// The outcome comes from the stash and the index, whatever git prints:
+    /// the 2.56 wordings, or not a word about the autostash.
+    #[cfg(unix)]
+    #[test]
+    fn the_outcome_does_not_depend_on_gits_wording() {
+        for says in ["", AUTOSTASH_REPORTS[2], AUTOSTASH_REPORTS[3]] {
+            let (tmp, local) = clone_with_wip();
+            hook_once(&local, "post-merge", TAKE_LOCK);
+            let done = with_other_wording(tmp.path(), says, pull_ff(&local));
+            assert!(done.is_ok(), "pull: {says}");
+            assert_wip_is_back(&local);
+
+            let (tmp, local) = clone_with_wip();
+            hook_once(&local, "post-merge", TAKE_LOCK);
+            let done = with_other_wording(
+                tmp.path(),
+                says,
+                merge_upstream(&local, "test_autostash", None),
+            );
+            assert!(done.is_ok(), "merge: {says}");
+            assert_wip_is_back(&local);
+
+            let (tmp, local) = clone_with_wip();
+            hook_once(&local, "post-merge", COMMIT_OVER_EDIT);
+            let done = with_other_wording(tmp.path(), says, pull_ff(&local));
+            assert_pop_conflict(&local, done.err());
+        }
+    }
+
+    /// Someone commits the edited file while the pull is finishing, so the
+    /// user's edit really conflicts although the pre-check saw no overlap.
+    const COMMIT_OVER_EDIT: &str =
+        "printf 'def upstream(): pass\\n' > vco_lib/foo.py; git add vco_lib/foo.py; git commit -qm race";
+
+    fn assert_pop_conflict(local: &Path, error: Option<UpdatePipelineError>) {
+        match error {
+            Some(UpdatePipelineError::AutostashPopConflict { conflicted, .. }) => {
+                assert_eq!(conflicted, vec![EDITED.to_string()]);
+            }
+            other => panic!(
+                "expected the autostash-pop condition, got {:?}; status:\n{}",
+                other.map(|e| crate::commands::update_failure::from_pipeline_error(e)
+                    .0
+                    .to_json()),
+                out(local, &["status", "-sb"])
+            ),
+        }
+        assert_eq!(stashes(local).len(), 1, "kept until the user chose");
+    }
+
+    #[tokio::test]
+    async fn a_real_conflict_reaches_the_pop_modal_from_the_pull() {
+        let (_tmp, local) = clone_with_wip();
+        hook_once(&local, "post-merge", COMMIT_OVER_EDIT);
+        assert_pop_conflict(&local, pull_ff(&local).await.err());
     }
 }

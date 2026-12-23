@@ -5,8 +5,8 @@
 ``git pull --autostash`` (and ``git rebase --autostash``) puts the user's
 uncommitted changes in a commit, merges, then applies that commit again. When
 the re-apply fails, git KEEPS the commit as a stash entry whose reflog subject
-is exactly ``autostash``, prints "Applying autostash resulted in conflicts." —
-and exits 0. That text is printed for ANY failure, not only for a conflict:
+is exactly ``autostash``, prints a line whose wording depends on the git
+version (2.43 calls every failure a conflict) and exits 0. Two states:
 
 * a real conflict leaves unmerged index entries — the launcher's autostash-pop
   modal resolves those;

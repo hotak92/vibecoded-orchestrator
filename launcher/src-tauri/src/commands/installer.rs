@@ -14999,8 +14999,7 @@ MemAvailable:   23456789 kB
 
         #[test]
         fn is_merge_or_rebase_conflict_detects_dirty_tree_refusals_v0271() {
-            // v0.2.71: dirty-tree refusals + autostash-pop must now be treated
-            // as conflicts so they route to the conflict modal + UPDATE_DEFERRED
+            // v0.2.71: dirty-tree refusals must be treated as conflicts so they route to the conflict modal + UPDATE_DEFERRED
             // recovery instead of a bare-error dead-end (the .gitignore case).
             // Real stderr samples from git 2.34+.
             assert!(is_merge_or_rebase_conflict(
@@ -15014,12 +15013,6 @@ MemAvailable:   23456789 kB
             ));
             assert!(is_merge_or_rebase_conflict(
                 "error: Cannot merge with local modifications; please commit or stash them."
-            ));
-            assert!(is_merge_or_rebase_conflict(
-                "Applying autostash resulted in conflicts."
-            ));
-            assert!(is_merge_or_rebase_conflict(
-                "error: could not apply autostash, the stash entry is kept"
             ));
         }
 

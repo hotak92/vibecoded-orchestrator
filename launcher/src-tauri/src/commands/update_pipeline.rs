@@ -924,7 +924,7 @@ async fn reconcile_and_pull(
             // paths below (raw error), never a wrong action.
         }
 
-        if is_merge_or_rebase_conflict(&combined) {
+        if matches!(settled, Settled::Conflict { .. }) || is_merge_or_rebase_conflict(&combined) {
             let conflict_op = if auto_merge_committed_divergence {
                 "merge"
             } else {
@@ -1033,9 +1033,8 @@ async fn reconcile_and_pull(
     // v0.2.58 (review BLOCKER-1): the `--autostash` pull can SUCCEED (exit 0)
     // yet leave the tree broken. `git pull --no-rebase/--rebase --autostash`
     // stashes local tracked changes, merges/rebases, then POPS the stash. If
-    // the pop conflicts, git prints "Applying autostash resulted in
-    // conflicts." and leaves `UU` markers + a dangling autostash — but STILL
-    // EXITS 0. The `!pull.status.success()` block above therefore does NOT
+    // the pop conflicts, git leaves `UU` markers + a dangling autostash — but
+    // STILL EXITS 0. The `!pull.status.success()` block above therefore does NOT
     // catch it, and proceeding would run install.py + restart on a
     // silently-broken tree (the original B1 hazard).
     //
@@ -1043,8 +1042,7 @@ async fn reconcile_and_pull(
     // no overlap, but upstream pushed a commit touching a locally-modified
     // file in the window before the pull's own fetch. (It also covers the
     // pre-existing `--rebase --autostash` arm, which had the same latent
-    // hole.) Detect it on the SUCCESS path — unmerged files present and/or
-    // the autostash-conflict marker in stdout — and route to the conflict
+    // hole.) Detect it on the SUCCESS path, from the unmerged files, and route to the conflict
     // modal + resume sentinel exactly like the non-zero conflict branch,
     // instead of silently continuing. Best-effort; never auto-proceed on a
     // tree we can't confirm clean.
@@ -1062,54 +1060,36 @@ async fn reconcile_and_pull(
             String::from_utf8_lossy(&pull.stdout),
             String::from_utf8_lossy(&pull.stderr)
         );
-        let autostash_pop_failed = pull_combined.contains("autostash resulted in conflicts")
-            || pull_combined.contains("Applying autostash");
         let unmerged = collect_conflicted_files(&install_path).await;
         // v0.2.88 (NIT-12): a pop/conflict modal needs unmerged entries; git
-        // prints the marker without any, and a "0 file(s)" modal has nothing
+        // can fail to re-apply without any, and a "0 file(s)" modal has nothing
         // to resolve. v0.2.113: that shape is NOT a clean pop — nothing was
         // applied — and was settled above, from the stash; when the changes
         // could not go back, `local_changes_note` says so.
         if !unmerged.is_empty() {
-            // v0.2.88 (DEFECT 2 / FIELD DEFECT): distinguish "the merge/rebase
-            // itself conflicted" from "the merge SUCCEEDED but the --autostash
-            // POP of the local WIP stash conflicted". In the pop-conflict case,
-            // git prints "Merge made by the 'ort' strategy" (or fast-forward)
-            // BEFORE "Applying autostash resulted in conflicts. Your changes are
-            // safe in the stash." Labeling this as a merge failure is the field
-            // bug — the update's merge is DONE; only the local-WIP restore
-            // clashed (a user hand-edited a tracked file this release touched).
-            // Emit the DISTINCT `orchestrator_autostash_pop_conflict` event so
-            // the modal can say so honestly and offer keep-updated / keep-local.
-            let merge_succeeded = pull_combined.contains("Merge made by")
-                || pull_combined.contains("Fast-forward")
-                || pull_combined.contains("Successfully rebased");
+            // v0.2.88 (DEFECT 2 / FIELD DEFECT): "the merge/rebase itself
+            // conflicted" is not "the merge LANDED and the user's set-aside
+            // changes conflict with it". Labeling the second as a merge failure
+            // is the field bug: the update's merge is done. Emit the DISTINCT
+            // `orchestrator_autostash_pop_conflict` event so the modal can say
+            // so and offer keep-updated / keep-local. Decided from state, not
+            // from git's text, which changed between git versions.
             let kept_entry = match &settled {
                 Settled::Conflict { sha, .. } => Some(sha.as_str()),
                 _ => None,
             };
             let pop_conflict_after_success =
-                kept_entry.is_some() || (autostash_pop_failed && merge_succeeded);
+                kept_entry.is_some() || operation_concluded(&install_path);
 
             tracing::warn!(
-                "[vct] {}: pull exited 0 but the working tree has \
-                 {} unmerged file(s){} — {}. Routing to the {} modal.",
+                "[vct] {}: pull exited 0 but the working tree has {} unmerged file(s) — {}.",
                 surface,
                 unmerged.len(),
-                if autostash_pop_failed {
-                    " + autostash-conflict marker"
-                } else {
-                    ""
-                },
                 if pop_conflict_after_success {
-                    "the merge SUCCEEDED, only the autostash pop conflicted"
+                    "the merge SUCCEEDED, only the user's set-aside changes conflict; routing to \
+                     the autostash-pop modal"
                 } else {
-                    "an --autostash pop conflict (TOCTOU race)"
-                },
-                if pop_conflict_after_success {
-                    "autostash-pop"
-                } else {
-                    "conflict"
+                    "a merge/rebase is still in progress; routing to the conflict modal"
                 },
             );
             // Restore the running binary + hub (we renamed/stopped pre-pull)
@@ -1362,6 +1342,13 @@ async fn stopped_on_conflict(
     }
 }
 
+/// No merge or rebase is in progress: what a pull/merge/rebase started has
+/// landed, so unmerged files left by it can only be the user's own set-aside
+/// changes.
+fn operation_concluded(install_path: &Path) -> bool {
+    crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(install_path).is_none()
+}
+
 /// After a merge/rebase that EXITED 0: is the tree usable? `Ok` carries what
 /// the user must be told about local changes still in the stash. Only a real
 /// conflict leaves unmerged entries: of the user's changes with what landed
@@ -1375,18 +1362,22 @@ async fn after_success(
     settled: Settled,
     output: &str,
 ) -> Result<Option<String>, UpdatePipelineError> {
-    if let Settled::Conflict { sha, files } = settled {
+    let unmerged = collect_conflicted_files(install_path).await;
+    let kept_entry = match &settled {
+        Settled::Conflict { sha, .. } => Some(sha.as_str()),
+        _ => None,
+    };
+    if kept_entry.is_some() || (!unmerged.is_empty() && operation_concluded(install_path)) {
         return Err(stopped_on_pop_conflict(
             install_path,
             surface,
             branch,
             head_before,
-            Some(&sha),
-            files,
+            kept_entry,
+            unmerged,
             output,
         ));
     }
-    let unmerged = collect_conflicted_files(install_path).await;
     if !unmerged.is_empty() {
         return Err(
             stopped_on_conflict(install_path, surface, operation, branch, unmerged, output).await,
@@ -1488,7 +1479,7 @@ pub(crate) async fn merge_upstream(
             .await;
             return Err(UpdatePipelineError::MergeInProgress { payload });
         }
-        if is_merge_or_rebase_conflict(&combined) {
+        if matches!(settled, Settled::Conflict { .. }) || is_merge_or_rebase_conflict(&combined) {
             let conflicted = collect_conflicted_files(install_path).await;
             return Err(stopped_on_conflict(
                 install_path,
@@ -1586,7 +1577,7 @@ pub(crate) async fn rebase_onto_upstream(
         .await;
 
     if !rebase.status.success() {
-        if is_merge_or_rebase_conflict(&combined) {
+        if matches!(settled, Settled::Conflict { .. }) || is_merge_or_rebase_conflict(&combined) {
             let conflicted = collect_conflicted_files(install_path).await;
             return Err(stopped_on_conflict(
                 install_path,
