@@ -589,6 +589,41 @@ def test_a_fill_in_progress_is_not_a_finished_switch(monkeypatch, filled, served
     assert rec is not None and rec.model == served
 
 
+def test_a_failed_tail_read_is_asked_again(monkeypatch):
+    """v0.2.113: one failed read of the collection's end kept searches on the
+    old slot for the life of the process."""
+    both = {"qwen3_embed": (1024, 20), "arctic2_embed": (1024, 20)}
+    tail = {"answers": False, "reads": 0}
+
+    def sample(_name, _url, _limit, *, after=None):
+        if after is None:
+            return both, 20
+        tail["reads"] += 1
+        return (both, 20) if tail["answers"] else ({}, 0)
+
+    clock = [1000.0]
+    monkeypatch.setattr(kem.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(esf, "sample_slot_population", sample)
+    monkeypatch.setattr(kem, "read_fill", lambda _c: None)
+    kem._LIVE_CACHE.clear()
+
+    def served():
+        rec = kem._live_record_cached(COLL, ARCTIC)
+        assert rec is not None
+        return rec.model
+
+    assert served() == QWEN3
+    failed_reads = tail["reads"]
+    assert served() == QWEN3 and tail["reads"] == failed_reads, "not on every search"
+    tail["answers"] = True
+    clock[0] += kem._RECORD_TTL_SECS + 1
+    assert served() == ARCTIC
+    proven = tail["reads"]
+    clock[0] += 10_000
+    assert served() == ARCTIC and tail["reads"] == proven, "a proven answer is kept"
+    kem._LIVE_CACHE.clear()
+
+
 def test_inline_fallback_labels_the_vector_with_the_model_that_made_it(monkeypatch):
     """F2 (W6-I review): with no EmbeddingService in hand, the inline leg of
     the MCP's `_get_all_kg_embeddings` stored the vector
