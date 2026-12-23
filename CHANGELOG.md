@@ -46,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   actions, which folders left and which `.vcoignore` line brings each one back; the note goes away by itself.
 - **+ Add Project refuses a name that would share another project's knowledge graph or code graph**, and suggests a free
   one. Collections are named after the project, so two projects called "api", or two names without a Latin first letter
-  (`2048`, `文`), silently wrote into the same one. **+ Add several…** follows the same rule: it compares with the
+  (`2048`, `文`), silently wrote into the same one. A folder that is a project already is
+  recognised however its path is written (a trailing `/`, a link, other capitals on Windows). **+ Add several…** follows the same rule: it compares with the
   collections in use, so a project you renamed still counts, and never proposes such a name.
 - **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
   K3.1 Pro, then GLM-5.4, then DeepSeek V4.1 Flash (before: GLM-5.3-Flash, then DeepSeek), then the local model, OpenAI
@@ -151,8 +152,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 - **VCO now cleans up its own logs.** Every knowledge-graph sync, code-graph run and background retry left one file in
   `~/.vct/logs` and nothing ever removed one: one machine had 20 653. Files older than 14 days are now deleted in the
-  background after a session starts, only those VCO wrote itself, never one still in use or one that the pending actions
-  of any of your projects name. The same run shortens the
+  background after a session starts, only those VCO wrote itself, never one still in use or one named in the pending
+  actions of the open project, of VCO itself or of a project the launcher knows. A project set up without the launcher is
+  looked at only while it is the open one. The same run shortens the
   ledgers that only grew (among them `query_enrichment.jsonl`, `model-gateway.log` and `install.jsonl`), and removes
   leftover temporary files and the wait-guard state of finished chats. `VCO_LOG_TTL_HOURS` sets the age; `0` keeps the
   logs.
@@ -241,7 +243,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not parse on its own, so `callers` missed every call made from a method.
 - **An embedding server that never finishes its answers no longer stops a sync.** After four such requests every later
   one waited in a queue and timed out without being sent, and the process could not end. Each request now has its own
-  thread. No timeout changed.
+  thread, and one that is given up closes its connection. No timeout changed.
 - **Existing code graphs get the missing entries with the ordinary update.** The update runs one background walk that reads
   every file but writes only the files that gain something. What it costs, once: an embedding for each new entry and for
   each entry that got a new name, and a one-line description and a summary for those entries from the model that writes
