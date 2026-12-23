@@ -1470,7 +1470,14 @@ def _secret_read_check(cmd: str, shell: str) -> tuple[bool, str]:
             "broken VCO install: re-run the orchestrator's install / update so "
             "the hook runs with the VCO venv, then retry."
         )
-    found = scan(cmd, shell)
+    try:
+        found = scan(cmd, shell)
+    except Exception as exc:  # noqa: BLE001 — a parser crash must not open the gate silently
+        if not _SECRET_READ_CALL.search(cmd):
+            return True, ""
+        return False, ("[secret_read_guard] Refused: this command reads a stored secret and "
+                       f"could not be parsed ({type(exc).__name__}); run the read as its own "
+                       f"short command.\n{_REMEDIATION_HINT}")
     if found is None:
         return True, ""
     return False, f"[{found.rule}] {found.message}\n{_REMEDIATION_HINT}"

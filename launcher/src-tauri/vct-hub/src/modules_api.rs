@@ -886,7 +886,8 @@ async fn project_env(
 /// `GET /projects/{id}/env/presence?key=NAME` (v0.2.113): does `/env?key=NAME`
 /// hold a value for this project? Answers `{"key": NAME, "present": bool}` and
 /// NEVER the value, so a client that only asks "is this key set?" does not
-/// have to receive it. `present` is false for a stored but blank value.
+/// have to receive it. `present` is false for a value `/env` serves blank (a
+/// module's); a blank user secret is not served at all: 404 `key_not_active`.
 ///
 /// The resolution, the active-flag gates and every error envelope are
 /// `/env?key=`'s own (one function, [`env_answer`]): 404 `key_not_active` /
@@ -3434,15 +3435,28 @@ mod tests {
         );
 
         let (status, body) = ask("?key=BLANK_TOKEN").await;
-        assert_eq!((status, body.contains("\"present\":false")), (200, true), "{body}");
+        // `/env` does not serve a blank user secret, so neither does this.
+        assert_eq!(
+            (status, body.contains("key_not_active")),
+            (404, true),
+            "{body}"
+        );
 
         let (status, body) = ask("?key=PAUSED_TOKEN").await;
         assert_eq!((status, body.contains("key_paused")), (404, true), "{body}");
         let (status, body) = ask("?key=NEVER_STORED").await;
-        assert_eq!((status, body.contains("key_not_active")), (404, true), "{body}");
+        assert_eq!(
+            (status, body.contains("key_not_active")),
+            (404, true),
+            "{body}"
+        );
         // No whole-env form: without a key nothing is listed.
         let (status, body) = ask("").await;
-        assert_eq!((status, body.contains("invalid_key")), (400, true), "{body}");
+        assert_eq!(
+            (status, body.contains("invalid_key")),
+            (400, true),
+            "{body}"
+        );
     }
 
     // ─── v0.2.82 WP-4a (G5): hub /env honest keychain states (T19) ───────────

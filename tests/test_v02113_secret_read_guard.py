@@ -346,10 +346,31 @@ def test_a_long_command_is_judged_quickly():
         "vct get --key K | " + "cat | " * 20000 + "wc -c",
         "X=$(vct list); " + "echo \"${X} $(date)\"; " * 15000,
         "vct get " + "$(" * 5000,
+        "vct get --key K | " + "( " * 40000,
+        "vct list; " + "{ " * 40000,
+        "vct list; " + "f() (" * 20000,
     ):
         start = time.monotonic()
         secret_read_guard.scan(cmd)
         assert time.monotonic() - start < 2.0, cmd[:40]
+
+
+def test_a_deeply_nested_powershell_command_is_judged():
+    for opener in ("(", "{"):
+        cmd = f"{R1} . k; " + opener * 40000
+        assert not bash_security.check_command(cmd, shell="powershell")[0]
+
+
+def test_a_parser_crash_refuses_a_secret_read_and_nothing_else(monkeypatch):
+    from vco_lib import secret_read_guard
+
+    def crash(*_a, **_k):
+        raise RecursionError
+
+    monkeypatch.setattr(secret_read_guard, "scan", crash)
+    safe, reason = bash_security.check_command("X=$(vct get --key K)")
+    assert not safe and "could not be parsed" in reason
+    assert bash_security.check_command("ls -la")[0]
 
 
 def test_a_broken_install_refuses_the_read_and_says_so(monkeypatch):

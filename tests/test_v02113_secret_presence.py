@@ -40,7 +40,7 @@ class _Hub:
         hub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):  # noqa: D102 — quiet
+            def log_message(self, format, *args):  # noqa: A002, D102 — quiet
                 pass
 
             def _send(self, status, body):

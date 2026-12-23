@@ -74,9 +74,8 @@ class Finding(NamedTuple):
 MAY_READ_SECRET = re.compile(
     r"vct_secrets_resolve|\bvct\b[\"']?\s+(?:get|exec)\b|\.vct-secrets|VCT_SECRETS_DIR"
     r"|/env\b|agent_secrets", re.IGNORECASE)
-_MAY_GREP_ENV = re.compile(
-    r"(?:\b(?:env|printenv|set|export|declare|typeset)\b|environmentvariables)[^\n]*\|",
-    re.IGNORECASE)
+_ENV_WORD = re.compile(
+    r"\b(?:env|printenv|set|export|declare|typeset)\b|environmentvariables", re.IGNORECASE)
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
 
 #: Stands for a substitution's unknown output inside a word's text.
@@ -192,18 +191,21 @@ class _Bash:
                     self.skip_arithmetic()
                     continue
                 self.i += 1
+                if self.depth >= _MAX_DEPTH:
+                    continue  # too deep to nest: read on, flat
                 if stage.words:  # `name()`: a function; its body follows
-                    self.script(")")
+                    self.group(")")
                     stage = _Stage()
                 else:
-                    stage.group = self.script(")")
+                    stage.group = self.group(")")
             elif self.redirect(stage):
                 pass
             else:
                 word = self.word()
                 if not stage.words and not word.quoted:
                     if word.text == "{":
-                        stage.group = self.script("}")
+                        if self.depth < _MAX_DEPTH:
+                            stage.group = self.group("}")
                         continue
                     if word.text == "}" and closer == "}":
                         break
@@ -212,6 +214,13 @@ class _Bash:
                 stage.words.append(word)
         end_pipe()
         return out
+
+    def group(self, closer: str) -> _Script:
+        self.depth += 1
+        try:
+            return self.script(closer)
+        finally:
+            self.depth -= 1
 
     def skip_arithmetic(self) -> None:
         end = self.s.find("))", self.i)
@@ -414,6 +423,8 @@ def _parse_powershell(text: str, depth: int = 0) -> _Script:
                     break
                 continue
             if op in ("(", "{"):
+                if level >= _MAX_DEPTH:
+                    continue  # too deep to nest: read on, flat
                 body = script(")" if op == "(" else "}", level + 1)
                 stage.words.append(_Word(_SUB, subs=[("paren" if op == "(" else "block", body)]))
             elif op == "|":
@@ -1019,10 +1030,16 @@ def _python_prints_secret(code: str) -> bool:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+def _may_search_env(cmd: str) -> bool:
+    """An environment word with a pipe after it (two searches, so linear)."""
+    m = _ENV_WORD.search(cmd)
+    return m is not None and cmd.find("|", m.end()) >= 0
+
+
 def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:
     """The one question the scanner asks: a :class:`Finding`, or None when the
     command prints no stored secret and searches no environment dump for one."""
-    if not (MAY_READ_SECRET.search(cmd) or _MAY_GREP_ENV.search(cmd)):
+    if not (MAY_READ_SECRET.search(cmd) or _may_search_env(cmd)):
         return None
     walk = _Walk()
     script = _parse_powershell(cmd) if shell == "powershell" else _Bash(cmd).parse()

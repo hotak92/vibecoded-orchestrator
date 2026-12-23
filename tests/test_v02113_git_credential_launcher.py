@@ -40,7 +40,7 @@ def hub():
     state: dict = {"serves": {"root-id"}, "projects": {}, "code": "key_not_active", "status": 404}
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):  # noqa: A002
             pass
 
         def do_GET(self):  # noqa: N802

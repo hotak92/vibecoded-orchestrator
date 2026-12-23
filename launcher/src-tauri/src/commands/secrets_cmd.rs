@@ -4222,10 +4222,16 @@ mod tests {
         assert!(!down.ok);
         assert!(down.migrated.is_empty() && down.failed.is_empty());
         let err = down.error.expect("error present");
-        assert!(err.contains("hub returned 503"), "the cause is shown: {err}");
+        assert!(
+            err.contains("hub returned 503"),
+            "the cause is shown: {err}"
+        );
         assert!(err.contains("Migrate from .env"), "remedy: {err}");
         assert!(err.contains(".env file was not changed"), "{err}");
-        assert!(!err.contains("install.py"), "no command that migrates nothing: {err}");
+        assert!(
+            !err.contains("install.py"),
+            "no command that migrates nothing: {err}"
+        );
     }
 }
 
