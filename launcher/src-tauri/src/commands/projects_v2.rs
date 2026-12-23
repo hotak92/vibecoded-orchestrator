@@ -3367,6 +3367,54 @@ pub(crate) fn bundle_update_activity_id(project_id: &str) -> String {
     format!("update_bundle:{project_id}")
 }
 
+/// How a bundle update ended, for its activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BundleUpdateOutcome {
+    /// Nothing went wrong.
+    Done,
+    /// The project was updated, with something the user should read (amber).
+    Warning(String),
+    /// The update could not be recorded (red).
+    Failed(String),
+}
+
+/// The outcome of a bundle update from its result: the audit write (the one
+/// hard failure after the start), the files the engine could not write
+/// (`errors_count`) and the warnings its steps collected. Pure.
+pub(crate) fn bundle_update_outcome<T>(
+    audited: &Result<T, String>,
+    errors_count: u32,
+    warnings: &[String],
+) -> BundleUpdateOutcome {
+    if let Err(e) = audited {
+        return BundleUpdateOutcome::Failed(e.clone());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if errors_count > 0 {
+        parts.push(format!(
+            "{} {} could not be updated",
+            errors_count,
+            if errors_count == 1 { "file" } else { "files" }
+        ));
+    }
+    if let Some(first) = warnings.iter().map(|w| w.trim()).find(|w| !w.is_empty()) {
+        parts.push(first.to_string());
+        let more = warnings.iter().filter(|w| !w.trim().is_empty()).count() - 1;
+        if more > 0 {
+            parts.push(format!(
+                "and {} more {}",
+                more,
+                if more == 1 { "warning" } else { "warnings" }
+            ));
+        }
+    }
+    if parts.is_empty() {
+        BundleUpdateOutcome::Done
+    } else {
+        BundleUpdateOutcome::Warning(parts.join("; "))
+    }
+}
+
 /// One project's bundle update as an activity: what `update_project_v2`
 /// starts, and what Update all lists as queued until that project's turn.
 fn bundle_update_activity_spec(
@@ -3621,9 +3669,10 @@ pub async fn update_project_v2(
         }
     }
 
-    // The audit row is the update's last step: its outcome ends the activity
-    // (every earlier step soft-fails into `warnings`, so there is no other
-    // exit between `start` and here).
+    // The audit row is the update's last step. Every earlier step soft-fails
+    // into `warnings` and `summary.errors_count`, so what ends the activity
+    // is what the update DID (`bundle_update_outcome`), not only whether the
+    // audit row was written.
     let audited = db.audit(
         "project_update_bundle",
         Some(&row.id),
@@ -3642,7 +3691,11 @@ pub async fn update_project_v2(
             "retry_reports": retry_reports,
         }),
     );
-    job.finish(&audited);
+    match bundle_update_outcome(&audited, summary.errors_count, &warnings) {
+        BundleUpdateOutcome::Done => job.finish_ok(),
+        BundleUpdateOutcome::Warning(text) => job.finish_warn(text),
+        BundleUpdateOutcome::Failed(text) => job.finish_err(text),
+    };
     audited?;
     let _ = db.log_change("projects", "update_bundle", Some(&row.id), Some(&row.id));
 
@@ -12211,6 +12264,47 @@ SHARED_KG_OPT_OUT=false\n"
         assert!(step_body.contains("update_all::global().step(project_id, step.what())"));
     }
 
+    #[test]
+    fn a_bundle_update_ends_with_what_it_did_not_with_the_audit_write() {
+        let ok: Result<(), String> = Ok(());
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &[]),
+            BundleUpdateOutcome::Done
+        );
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &["  ".to_string()]),
+            BundleUpdateOutcome::Done,
+            "a blank warning is no warning"
+        );
+        // Files the engine could not write: a warning, never a green "done".
+        assert_eq!(
+            bundle_update_outcome(&ok, 2, &[]),
+            BundleUpdateOutcome::Warning("2 files could not be updated".into())
+        );
+        assert_eq!(
+            bundle_update_outcome(&ok, 1, &["install-bundle exited with 1".to_string()]),
+            BundleUpdateOutcome::Warning(
+                "1 file could not be updated; install-bundle exited with 1".into()
+            )
+        );
+        // Warnings alone: the first one, and how many more there are.
+        let three = ["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &three),
+            BundleUpdateOutcome::Warning("a; and 2 more warnings".into())
+        );
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &three[..2]),
+            BundleUpdateOutcome::Warning("a; and 1 more warning".into())
+        );
+        // The audit write failed: that is the failure, whatever else happened.
+        let failed: Result<(), String> = Err("database is locked".to_string());
+        assert_eq!(
+            bundle_update_outcome(&failed, 3, &three),
+            BundleUpdateOutcome::Failed("database is locked".into())
+        );
+    }
+
     /// The bundle update reports each step in the order it runs them, and
     /// ends its activity on the one fallible exit after `start` (the audit
     /// write) BEFORE propagating it — an activity never left "running".
@@ -12236,8 +12330,8 @@ SHARED_KG_OPT_OUT=false\n"
             at += found;
         }
         let finish = body[at..]
-            .find("job.finish(&audited);")
-            .expect("the activity is finished with the audit's outcome");
+            .find("match bundle_update_outcome(&audited, summary.errors_count, &warnings) {")
+            .expect("the activity is finished with the update's outcome");
         let propagate = body[at..].find("audited?;").expect("audited?;");
         assert!(finish < propagate);
         // No `?` between the start and the finish: nothing can leave early.
