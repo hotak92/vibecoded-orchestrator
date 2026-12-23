@@ -143,22 +143,27 @@ class PlanRefusalTests(PlanBase):
         self.assertEqual((await self.ask(MAX))[0], 200)
         self.assertEqual((await self.get("/health"))["plan_holds"], [])
 
-    async def test_two_refused_models_mean_the_plan_ended(self) -> None:
+    async def test_two_refused_models_are_named_on_the_usage_card(self) -> None:
         self.up.outside = {("zai_a", "qwen4-max"), ("zai_a", "qwen3.8-flash")}
         await self.ask(MAX)
         _s, body, _h = await self.ask(FLASH)
-        self.assertIn("has ended or does not include its models", body["error"]["message"])
-        self.assertEqual(await self.offered(), [])
+        self.assertIn("does not include 'qwen3.8-flash'", body["error"]["message"])
         row = next(v for v in (await self.get("/usage/windows"))["vendors"] if v["id"] == "qwen")
         self.assertEqual(row["state"], "plan_ended")
-        self.assertIn("plan ended", row["problem"])
-        self.assertTrue((await self.get("/health"))["plan_holds"][0]["plan_ended"])
+        self.assertIn("has ended or does not include qwen3.8-flash, qwen4-max", row["problem"])
 
     async def test_a_model_nobody_refused_is_asked_even_then(self) -> None:
         """Two models outside the plan must not take a working one away."""
         self.up.outside = {("zai_a", "qwen4-max"), ("zai_a", "qwen3.8-flash")}
         await self.ask(MAX)
         await self.ask(FLASH)
+        # Not hidden, not refused at a launch, not answered locally.
+        offered = await self.offered()
+        self.assertTrue(offered)
+        self.assertFalse([i for i in offered if i.startswith((MAX, FLASH))], offered)
+        answer = await self.get(f"/vendor-keys?model={GLM}")
+        self.assertIs(answer["usable"], True)
+        self.assertIsNone(decide("qwen-implementer", GLM, {"ok": True, "payload": answer}))
         self.assertEqual((await self.ask(GLM))[0], 200)
         # Its answer proves the plan is alive: the vendor is offered again.
         self.assertTrue(await self.offered())
@@ -168,7 +173,7 @@ class PlanRefusalTests(PlanBase):
         self.assertIs((await self.get(f"/vendor-keys?model={MAX}"))["usable"], True)
         await self.ask(MAX)
         answer = await self.get(f"/vendor-keys?model={MAX}")
-        self.assertEqual((answer["state"], answer["usable"]), ("plan_ended", False))
+        self.assertEqual((answer["state"], answer["usable"]), ("not_in_plan", False))
         reason = decide("qwen-implementer", MAX, {"ok": True, "payload": answer}) or ""
         self.assertIn("plan has ended or does not include", reason)
         self.assertNotIn("cannot resolve a key", reason)
@@ -209,11 +214,11 @@ class PlanFallbackTests(PlanBase):
         ])
         self.assertTrue([i for i in await self.offered() if i.startswith(MAX)])
 
-    async def test_a_key_whose_plan_ended_cools(self) -> None:
+    async def test_a_key_that_lacks_two_models_still_serves_the_others(self) -> None:
         self.up.outside = {("zai_a", "qwen4-max"), ("zai_a", "qwen3.8-flash")}
         for model in (MAX, FLASH, GLM):
             self.assertEqual((await self.ask(model))[0], 200)
-        self.assertEqual(self.up.seen()[-1], ("zai_b", "glm-5.3"))
+        self.assertEqual(self.up.seen()[-1], ("zai_a", "glm-5.3"))
 
     async def test_no_key_left_tells_the_user(self) -> None:
         self.up.outside = {("zai_a", "qwen4-max"), ("zai_b", "qwen4-max")}
@@ -253,17 +258,20 @@ class PlanEvidenceTests(unittest.TestCase):
 
     def test_a_model_served_in_between_voids_the_evidence(self) -> None:
         holds = PlanHolds(clock=lambda: 1000.0)
-        self.assertFalse(holds.note_refused("v", "k", "a").plan_ended)
+        holds.note_refused("v", "k", "a")
         holds.note_served("v", "k", "working")
-        self.assertFalse(holds.note_refused("v", "k", "b").plan_ended)
-        self.assertTrue(holds.note_refused("v", "k", "c").plan_ended)
+        holds.note_refused("v", "k", "b")
+        self.assertIsNone(holds.plan_ended("v", "k"))
+        holds.note_refused("v", "k", "c")
+        self.assertIsNotNone(holds.plan_ended("v", "k"))
         self.assertIsNotNone(holds.held("v", "k", "a"))  # still held, itself
         self.assertIsNone(holds.held("v", "other", "a"))
 
     def test_the_same_model_twice_is_one_model(self) -> None:
         holds = PlanHolds(clock=lambda: 1000.0)
         holds.note_refused("v", "k", "a")
-        self.assertFalse(holds.note_refused("v", "k", "A").plan_ended)
+        holds.note_refused("v", "k", "A")
+        self.assertIsNone(holds.plan_ended("v", "k"))
 
 
 if __name__ == "__main__":

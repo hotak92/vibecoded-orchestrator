@@ -15,13 +15,13 @@ What is remembered, per ``(vendor id, key NAME)``:
   answered by the gateway (or by the vendor's next key / the fallback ladder)
   without asking the vendor; after that the next request asks again, which is
   how a renewed plan comes back by itself;
-* **the PLAN is called ended** only when at least :data:`PLAN_ENDED_MODELS`
-  different models are held at once and none was served in between. One reply
-  says something about one model only.
+* **the usage card says so** only when at least :data:`PLAN_ENDED_MODELS`
+  different models are held at once and none was served in between, and it
+  names them. Whether the plan ended or never included them is not known.
 
-A model the vendor has not refused is NEVER answered locally, not even while
-the plan looks ended: two models outside the plan must not take a working one
-away from a chat. "Ended" decides the wording, the picker and the usage card.
+ONLY a model that is itself held is answered locally, hidden from the picker or
+refused at an agent launch: a living plan that leaves out two models must not
+take a covered one away.
 
 One plain dict, mutated on the event loop with no ``await`` in between (the
 pattern of ``Gateway._vendor_auth_strikes``). Names and times only.
@@ -38,7 +38,7 @@ from .quota import _utc_iso
 #: enough not to repeat a sure refusal on every request, short enough that a
 #: user who has just renewed is served again within minutes.
 PLAN_RECHECK_S = 600.0
-#: Different models that must be held at once before the PLAN is called ended.
+#: Different models that must be held at once before the usage card says so.
 PLAN_ENDED_MODELS = 2
 
 
@@ -49,7 +49,6 @@ class PlanHold:
 
     model: str
     until: Optional[float]
-    plan_ended: bool = False
 
 
 class PlanHolds:
@@ -72,16 +71,12 @@ class PlanHolds:
             self._held.pop((vendor_id, key_name), None)
         return live
 
-    @staticmethod
-    def _ended(live: dict[str, tuple[float, bool]]) -> bool:
-        return sum(evidence for _until, evidence in live.values()) >= PLAN_ENDED_MODELS
-
     def note_refused(self, vendor_id: str, key_name: str, model: str) -> PlanHold:
         """The vendor refused ``model`` as not covered by this key's plan."""
         until = self._clock() + PLAN_RECHECK_S
         live = {**self._live(vendor_id, key_name), model.lower(): (until, True)}
         self._held[(vendor_id, key_name)] = live
-        return PlanHold(model, until, self._ended(live))
+        return PlanHold(model, until)
 
     def note_served(self, vendor_id: str, key_name: str, model: str) -> None:
         """``model`` answered, so the plan is alive: its own hold ends, and
@@ -96,17 +91,19 @@ class PlanHolds:
         """The hold on ``model``, or ``None`` when the vendor must be asked."""
         live = self._live(vendor_id, key_name)
         entry = live.get(model.lower())
-        return None if entry is None else PlanHold(model, entry[0], self._ended(live))
+        return None if entry is None else PlanHold(model, entry[0])
 
-    def plan_ended(self, vendor_id: str, key_name: str) -> Optional[PlanHold]:
-        """The hold to describe when this key's whole plan looks ended."""
+    def plan_ended(self, vendor_id: str, key_name: str) -> Optional[str]:
+        """The usage card's line when this key's plan looks ended, else ``None``."""
         live = self._live(vendor_id, key_name)
-        if not self._ended(live):
+        if sum(evidence for _until, evidence in live.values()) < PLAN_ENDED_MODELS:
             return None
-        return PlanHold("", min(until for until, _ in live.values()), True)
+        again = _utc_iso(min(until for until, _ in live.values()))
+        return (f"the plan has ended or does not include {', '.join(sorted(live))}; "
+                f"asked again after {again}")
 
     def report(self) -> list[dict]:
-        """``/health``'s rows: vendor, key NAME, held models, plan verdict."""
+        """``/health``'s rows: vendor, key NAME, held models."""
         rows = []
         for vendor_id, key_name in sorted(self._held):
             live = self._live(vendor_id, key_name)
@@ -114,7 +111,6 @@ class PlanHolds:
                 rows.append({
                     "vendor": vendor_id,
                     "key": key_name,
-                    "plan_ended": self._ended(live),
                     "models": {m: _utc_iso(until) for m, (until, _) in sorted(live.items())},
                 })
         return rows
@@ -122,25 +118,16 @@ class PlanHolds:
 
 def plan_message(vendor_display_name: str, hold: PlanHold) -> str:
     """The sentence a user reads: the plan, never the key."""
-    what = (
-        "has ended or does not include its models"
-        if hold.plan_ended
-        else f"has ended or does not include {hold.model!r}"
-    )
     again = (
         f"The gateway asks {vendor_display_name} again after {_utc_iso(hold.until)}, "
         "so it comes back by itself once the plan is renewed. "
         if hold.until is not None else ""
     )
     return (
-        f"Your {vendor_display_name} plan {what}; your key is fine. {again}"
+        f"Your {vendor_display_name} plan has ended or does not include {hold.model!r}; "
+        f"your key is fine. {again}"
         "Pick another model with /model (this request was not billed to Anthropic)"
     )
-
-
-def plan_status(hold: PlanHold) -> str:
-    """The usage card's line beside a vendor whose whole plan looks ended."""
-    return f"plan ended or without these models; asked again after {_utc_iso(hold.until or 0)}"
 
 
 __all__ = [
@@ -149,5 +136,4 @@ __all__ = [
     "PlanHold",
     "PlanHolds",
     "plan_message",
-    "plan_status",
 ]

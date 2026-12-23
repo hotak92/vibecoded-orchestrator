@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.113 — a subagent that died on a provider error leaves a record.
+"""v0.2.113 — a subagent that stopped before it finished leaves a record.
 
 A subagent whose turn ends on an API error (quota, expired plan, a provider
 outage) fires ``StopFailure``, NOT ``SubagentStop`` (measured on Claude Code
@@ -23,12 +23,15 @@ A row is open until one of:
 * someone ran the printed ``done`` command;
 * it is :data:`MAX_AGE_S` old, or :data:`MAX_RECORDS` newer ones exist.
 
-An agent that merely waits, or that the user stopped, fires no ``StopFailure``
-and therefore never gets a row.
+An agent that merely waits fires no ``StopFailure`` and gets no row. The payload's
+``error`` says why the turn ended: a stop by the user is nobody's unfinished
+business (no row), a known provider error is called one, anything else (a turn
+limit, ``unknown``) is given in the harness's own word.
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from datetime import datetime
@@ -46,6 +49,16 @@ from vco_lib.transcript_context import _read_tail
 STOPPED_FILE_NAME = "agent_stopped.jsonl"
 #: ``kind`` of the one-shot alert row that announces a record.
 STOPPED_KIND = "agent_stopped"
+
+#: ``error`` classes that ARE the provider's: the harness's API-error names.
+PROVIDER_ERRORS = frozenset({
+    "rate_limit", "authentication_failed", "oauth_org_not_allowed", "billing_error",
+    "server_error", "overloaded", "api_error", "invalid_request", "model_not_found",
+})
+#: Words in an ``error`` class that mean someone stopped the agent on purpose.
+_STOPPED_ON_PURPOSE = frozenset({
+    "user", "abort", "aborted", "interrupt", "interrupted", "cancelled", "canceled",
+})
 
 MAX_RECORDS = 50
 MAX_AGE_S = 7 * 24 * 3600.0
@@ -148,7 +161,7 @@ def _save(project_root: str, rows: List[Dict[str, Any]]) -> None:
 def record(project_root: str, payload: Dict[str, Any]) -> bool:
     """File the record of a subagent whose turn ended on an API error, from
     the ``StopFailure`` payload. ``False`` only when the write failed; a main
-    chat's failure (no ``agent_id``) is nothing to file."""
+    chat's failure (no ``agent_id``) and a stop on purpose are nothing to file."""
     agent_id = sanitize_agent_id(str(payload.get("agent_id") or ""))
     if not project_root or not agent_id:
         return True
@@ -159,14 +172,21 @@ def record(project_root: str, payload: Dict[str, Any]) -> bool:
         error, detail = error.get("type"), error.get("message")
     else:
         detail = payload.get("error_details") or payload.get("last_assistant_message")
-    reason = ": ".join(p for p in (_one_line(error, 60), _one_line(detail, MAX_REASON_CHARS)) if p)
+    error = _one_line(error, 60) or "unknown"
+    if _STOPPED_ON_PURPOSE & set(re.split(r"[^a-z]+", error.lower())):
+        return True
+    if error in PROVIDER_ERRORS:
+        error = f"provider error {error}"
+    elif error == "unknown":
+        error = "reason not stated"
+    reason = ": ".join(p for p in (error, _one_line(detail, MAX_REASON_CHARS)) if p)
     row = {
         "kind": STOPPED_KIND,
         "session_id": str(payload.get("session_id") or ""),
         "agent_id": agent_id,
         "agent_type": _one_line(payload.get("agent_type") or meta.get("agentType"), 64),
         "task": _one_line(meta.get("description"), MAX_TASK_CHARS),
-        "reason": reason or "unknown error",
+        "reason": reason,
         "worktree": str(meta.get("worktreePath") or ""),
         "transcript": str(transcript or ""),
         "stopped_at": round(time.time(), 3),
@@ -235,9 +255,9 @@ def format_records(project_root: str, rows: List[Dict[str, Any]], session_id: st
 
     shown = rows[::-1][:MAX_SHOWN]
     lines = [
-        "[Stopped agents] These subagents ended on a provider error, so their work is "
-        "UNFINISHED. Continue each one (send a message to its id once the provider "
-        "answers again) or give its task to another agent; its worktree and transcript "
+        "[Stopped agents] These subagents stopped before they finished, so their work is "
+        "UNFINISHED; each line says why. Continue each one (send a message to its id, after "
+        "a provider error once the provider answers again) or give its task to another agent; its worktree and transcript "
         "are kept. An agent that answers again leaves this list by itself."
     ]
     for r in shown:

@@ -18,7 +18,7 @@ reason when the gateway says the model cannot be served:
 * the vendor's key definitely does not resolve (``usable: false`` on the
   vendor route), or
 * the vendor just refused the model because its plan has ended or does not
-  include it (``state: plan_ended``, v0.2.113), or
+  include it (``state: not_in_plan``, v0.2.113), or
 * the gateway's router refuses the id itself (``route: refused`` — the exact
   400 the lane's first request would get).
 
@@ -191,7 +191,7 @@ def decide(agent: str, gateway_model: str, answer: dict) -> Optional[str]:
     if route != "vendor" or body.get("usable") is not False:
         return None
     vendor = body.get("vendor") or "?"
-    if body.get("state") == "plan_ended":
+    if body.get("state") == "not_in_plan":
         return (
             f"Not launched: agent '{agent}' runs on '{gateway_model}', and the "
             f"vendor just refused that model. Gateway said: {problem}"
