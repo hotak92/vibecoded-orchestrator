@@ -38,7 +38,7 @@ def get_git_dates(file_path: Path) -> Tuple[Optional[str], Optional[str]]:
         result = subprocess.run(
             ["git", "log", "--follow", "--diff-filter=A", "--format=%aI", "--", str(file_path)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=True
         )
         created_iso = result.stdout.strip().split('\n')[-1] if result.stdout.strip() else None
@@ -52,7 +52,7 @@ def get_git_dates(file_path: Path) -> Tuple[Optional[str], Optional[str]]:
         result = subprocess.run(
             ["git", "log", "--follow", "-1", "--format=%aI", "--", str(file_path)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=True
         )
         updated_iso = result.stdout.strip()

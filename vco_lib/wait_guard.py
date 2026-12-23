@@ -2034,6 +2034,41 @@ def _state_path(payload: Dict[str, Any], state_root: Optional[Path]) -> Path:
     return _state_dir(state_root) / ("wait_%s.json" % _actor_key(payload))
 
 
+#: State of an actor idle this long holds nothing live: twice the longest
+#: window kept in it (:data:`SLASH_TTL_S`).
+STATE_IDLE_S = 2 * SLASH_TTL_S
+
+
+def sweep_state(directory: Path, *, now: Optional[float] = None) -> int:
+    """Remove the state (and lock) files of actors idle for
+    :data:`STATE_IDLE_S`; called by :mod:`vco_lib.log_sweep`. Returns how many
+    files went. The repeat-window knob can exceed the default, so the window
+    in force is honoured."""
+    cutoff = (time.time() if now is None else now) - max(
+        STATE_IDLE_S, _prune_window(dict(os.environ)))
+    stamps: Dict[str, float] = {}
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if re.fullmatch(r"wait_[A-Za-z0-9_-]+\.json(\.lock)?", entry.name) and (
+                        entry.is_file(follow_symlinks=False)):
+                    stamps[entry.name] = entry.stat(follow_symlinks=False).st_mtime
+    except OSError:
+        return 0
+    removed = 0
+    for name, stamp in stamps.items():
+        # A lock file keeps its creation time, so it goes with its state file.
+        base = name[:-len(".lock")] if name.endswith(".lock") else name
+        if max(stamp, stamps.get(base, stamp)) >= cutoff:
+            continue
+        try:
+            os.unlink(os.path.join(directory, name))
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _payload_cwd(payload: Dict[str, Any]) -> str:
     """The directory a command runs in: the hook input's ``cwd`` (a
     documented common input field), else this process's own."""

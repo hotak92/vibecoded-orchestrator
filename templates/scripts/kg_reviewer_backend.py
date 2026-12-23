@@ -611,7 +611,7 @@ def _project_root(raw: "Optional[str]") -> Path:
     if found is not None:
         return Path(found).resolve()
     proc = subprocess.run(["git", "rev-parse", "--show-toplevel"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     top = proc.stdout.strip()
     return Path(top).resolve() if proc.returncode == 0 and top else Path.cwd()
 

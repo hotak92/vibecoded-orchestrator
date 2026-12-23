@@ -25,7 +25,7 @@
 .PARAMETER NoContainers
     Skip Docker/Podman service setup
 .PARAMETER Gpu
-    Enable GPU support for Ollama + code embeddings
+    Enable GPU support for the local model server (llama.cpp) + code embeddings
 .PARAMETER CpuOnly
     Force CPU-only mode
 .PARAMETER OpenaiKey
@@ -37,11 +37,11 @@
 .PARAMETER Update
     Update mode: skip clone, re-install deps + restart services
 .PARAMETER SkipModels
-    Skip pulling Ollama models (manual later)
+    Skip downloading the local model files (manual later)
 .PARAMETER Quiet
     Minimal output
 .PARAMETER LowResource
-    Lightest mode: Jina V2 (768d) via Ollama. For low-RAM/low-VRAM machines.
+    Lightest mode: Jina V2 (768d) via the local model server (llama.cpp). For low-RAM/low-VRAM machines.
 .PARAMETER NoAgents
     Skip installing Claude agents.
 .PARAMETER WithMaoAgents
@@ -142,7 +142,7 @@ if ($Help) {
     Write-Host "  -Yes             --yes             Non-interactive, accept defaults."
     Write-Host "  -NonInteractive  --non-interactive Refuse auto-installs; fail with hints."
     Write-Host "  -NoContainers    --no-containers   Skip Docker/Podman service setup."
-    Write-Host "  -SkipModels      --skip-models     Skip Ollama model pulls."
+    Write-Host "  -SkipModels      --skip-models     Skip the local model downloads."
     Write-Host "  -NoAutoLaunch    --no-auto-launch  Skip post-install launcher spawn."
     Write-Host "  -NoDesktopIcon   --no-desktop-icon Skip desktop shortcut creation."
     Write-Host "  -Gpu / -CpuOnly / -LowResource     Hardware mode selection."

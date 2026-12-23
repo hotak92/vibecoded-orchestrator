@@ -140,7 +140,7 @@ def read_login(config_dir: Optional[str], *, environ: Optional[dict] = None,
             "-w", "-s", service]
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=timeout_s, check=False,
         )
     except subprocess.TimeoutExpired:

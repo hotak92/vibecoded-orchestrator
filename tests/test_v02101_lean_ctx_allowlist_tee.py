@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -1181,6 +1182,7 @@ def _write_patched_lib(tmp_path: Path, *, gate: str,
         patched = patched.replace(_BIRTH_PLATFORM_LINE, "if ($false) {\n")
     lib = tmp_path / "lean-ctx-tee-s5patched.ps1"
     lib.write_text(patched, encoding="utf-8")
+    shutil.copy(TEE_PS1.with_name("tool-bash.ps1"), tmp_path)
     return lib
 
 

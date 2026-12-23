@@ -55,6 +55,11 @@ HOOK_STDIN=$(cat 2>/dev/null || echo "{}")
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib/find-python.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/find-python.sh" ] && . "$SCRIPT_DIR/_lib/find-python.sh"
+# shellcheck source=_lib/resolve-vco-venv.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/resolve-vco-venv.sh" ] && . "$SCRIPT_DIR/_lib/resolve-vco-venv.sh"
+if command -v resolve_vco_venv_python >/dev/null 2>&1; then
+    resolve_vco_venv_python "$SCRIPT_DIR" || true
+fi
 
 # v0.2.102 W6-C2: a SUBAGENT's compaction must not touch the MAIN chat's
 # snapshot or its last-compact marker. Whether PreCompact fires for a
@@ -85,93 +90,21 @@ fi
     echo ""
 
     echo "## Recently Modified Files (newest first, since the last compaction)"
-    if [ -n "${PY:-}" ]; then
-        VCO_PRECOMPACT_HOOK_STDIN="$HOOK_STDIN" "$PY" - "$PROJECT_DIR" 2>/dev/null <<'PYEOF' || true
-import json, os, sys
-
-project = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
-
-# The N knob (owner 2026-10-11: N=30 to start). One threshold, one home:
-# this embedded listing is the only reader; the .ps1 sibling reads the same
-# env var. A non-positive/unparseable value falls back to 30.
-def _n():
-    raw = (os.environ.get("VCO_SNAPSHOT_FILELIST_N") or "").strip()
-    if raw:
-        try:
-            v = int(raw)
-            if v > 0:
-                return v
-        except ValueError:
-            pass
-    return 30
-
-# The boundary, from existing state (in this order):
-#   1. .claude/context/last-compact-marker  (epoch seconds; written by this
-#      hook after every compaction — still the PREVIOUS compact's time here)
-#   2. the transcript's FIRST-ENTRY timestamp (the chat's start)
-#   3. no boundary: list the N most recent files outright
-marker = os.path.join(project, ".claude", "context", "last-compact-marker")
-boundary = None
-try:
-    with open(marker, "r", encoding="utf-8") as fh:
-        boundary = float(fh.read().strip())
-except Exception:
-    boundary = None
-transcript = ""
-try:
-    payload = json.loads(os.environ.get("VCO_PRECOMPACT_HOOK_STDIN") or "{}")
-    if isinstance(payload, dict):
-        transcript = str(payload.get("transcript_path") or "")
-except Exception:
-    transcript = ""
-if boundary is None and transcript and os.path.isfile(transcript):
-    try:
-        with open(transcript, "r", encoding="utf-8", errors="replace") as fh:
-            first = fh.readline()
-        ts = (json.loads(first) or {}).get("timestamp")
-        if ts:
-            from datetime import datetime, timezone
-            ts = str(ts).replace("Z", "+00:00")
-            dt = datetime.fromisoformat(ts)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            boundary = dt.timestamp()
-    except Exception:
-        boundary = None
-
-EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "node_modules"}
-EXCLUDE_PARTS = (os.path.join(".claude", "worktrees"), os.path.join(".claude", "logs"))
-EXTS = (".py", ".md", ".json", ".yaml")
-rows = []
-for root, dirs, files in os.walk(project):
-    dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
-    if any(p in root for p in EXCLUDE_PARTS):
-        continue
-    for name in files:
-        if not name.endswith(EXTS):
-            continue
-        path = os.path.join(root, name)
-        if os.path.normpath(path) == os.path.normpath(os.path.join(project, ".claude", "context", "pre-compact-snapshot.md")):
-            continue  # never list the snapshot being written
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        if boundary is not None and mtime <= boundary:
-            continue
-        rows.append((mtime, path))
-rows.sort(reverse=True)
-for _, path in rows[:_n()]:
-    print(path)
-PYEOF
-    else
-        # W6-K review F3 (2026-10-11): a python-less machine must not get a
-        # SILENTLY empty section under a heading that promised a file list —
-        # say so explicitly, in the snapshot AND on stderr. The .ps1 sibling
-        # needs no interpreter for its listing (native PowerShell), so this
-        # arm is .sh-only by construction.
-        echo "(file list unavailable: no Python interpreter resolved -- this listing needs one; the git status above is unaffected)"
-        echo "pre-compact-save: no Python interpreter resolved; the Recently Modified Files listing was skipped" >&2
+    # The ONE listing (v0.2.113): vco_lib/recent_files.py decides the boundary
+    # (.claude/context/last-compact-marker, else the chat's start), the count
+    # (VCO_SNAPSHOT_FILELIST_N) and which directories are never entered.
+    # Without the VCO venv, or when it fails, say so: a heading that promised a
+    # file list must not stand over an empty section. MUST MATCH the .ps1.
+    _LIST_WHY=""
+    if [ -z "${VCO_VENV_PYTHON:-}" ]; then
+        _LIST_WHY="no Python interpreter resolved for vco_lib"
+    elif ! printf '%s' "$HOOK_STDIN" | "$VCO_VENV_PYTHON" -m vco_lib.recent_files \
+            --project "$PROJECT_DIR" 2>/dev/null; then
+        _LIST_WHY="vco_lib.recent_files failed"
+    fi
+    if [ -n "$_LIST_WHY" ]; then
+        echo "(file list unavailable: $_LIST_WHY; the git status above is unaffected)"
+        echo "pre-compact-save: $_LIST_WHY; the Recently Modified Files listing was skipped" >&2
     fi
     echo ""
 } > "$SNAPSHOT_FILE"

@@ -1303,7 +1303,7 @@ def _cli_help_text(claude_path: str) -> str:
     for _attempt in range(max(2, CLI_HELP_ATTEMPTS)):
         try:
             result = _sub.run(
-                [claude_path, "--help"], capture_output=True, text=True,
+                [claude_path, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=CLI_HELP_TIMEOUT_S, stdin=_sub.DEVNULL,
             )
         except (_sub.TimeoutExpired, OSError):
@@ -1493,7 +1493,7 @@ def cli_available() -> bool:
              "--no-session-persistence", *cli_isolation_args(claude_path),
              *cli_effort_args(claude_path)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             # v0.2.112: 20 s was sized for Haiku (~1-2 s). The probe now runs
             # Sonnet at medium effort, whose first turn on a cold start is
             # slower; a timeout here would read as "CLI unusable" and move
@@ -1676,7 +1676,7 @@ def call_cli(prompt: str) -> str:
             argv,
             input=full_prompt,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=TIMEOUT,
             env=env,
         )
@@ -2182,7 +2182,7 @@ def _free_vram_mb() -> "int | None":
     try:
         result = _sub.run(
             [smi, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=VRAM_PROBE_TIMEOUT_S,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=VRAM_PROBE_TIMEOUT_S,
             stdin=_sub.DEVNULL,
         )
     except (_sub.TimeoutExpired, OSError):
@@ -2557,7 +2557,7 @@ def _resolve_secret_via_shipped_resolver(key: str) -> str:
 
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=_SHIPPED_RESOLVER_TIMEOUT_S,
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_SHIPPED_RESOLVER_TIMEOUT_S,
         )
     except (OSError, subprocess.SubprocessError):
         return ""

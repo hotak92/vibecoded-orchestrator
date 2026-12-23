@@ -13,10 +13,10 @@
 #      by the hook - no re-quoting of user text at any hop),
 #   2. TTL-sweep *.log / *.cmd older than <ttl-hours> (0 = keep forever;
 #      invalid = 168),
-#   3. run the command in a CHILD PowerShell (N-1: an in-process
-#      ScriptBlock would let a command-text `exit N` kill the wrapper
-#      before the tee write; the .sh sibling's `bash -c` child never had
-#      that hole), tee the FULL raw output to
+#   3. run the command file with the bash that runs the Bash tool
+#      (_lib/tool-bash.ps1; v0.2.113 - it is bash text, and PowerShell read
+#      `CI=1 npm test`, quotes and `$VAR` differently), tee the FULL raw
+#      output to
 #      <raw-dir>/<utc-ts>-<pid>-<sha8>.log (born 0600 on POSIX hosts, dir
 #      0700 - SF-1; owner-only ACL on native Windows - S5), preserve the
 #      exit code,
@@ -132,30 +132,21 @@ function Set-OwnerOnlyAcl([string]$Path, [switch]$Directory) {
 }
 # S5-ACL-END
 
-# N-1 (v0.2.101 review): run the command in a CHILD process, not an
-# in-process ScriptBlock - a command text of the form `exit N` would exit
-# the WHOLE wrapper before the tee write (the .sh sibling's `bash -c` child
-# never had that hole). The trailing guard propagates a native command's
-# non-zero exit code through the child (verified: `bash -c "exit 4"` -> 4).
-$childExe = $null
-try { $childExe = (Get-Process -Id $PID).Path } catch { }
-if (-not $childExe) { $childExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source }
-if (-not $childExe) { $childExe = (Get-Command powershell -ErrorAction SilentlyContinue).Source }
-$childSrc = $CMD + "`nif (`$LASTEXITCODE -ne `$null -and `$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }"
+# The command is Bash-tool text, so bash runs it - always as a child process:
+# a command text of the form `exit N` must not end the wrapper before the tee
+# write (N-1). bash reads the command FILE, so the text never passes PS 5.1's
+# native argument quoting. The hook upstream does not wrap without a bash.
+. (Join-Path $PSScriptRoot "tool-bash.ps1")
+$ToolBash = Get-VcoToolBash
+if (-not $ToolBash) {
+    [Console]::Error.WriteLine("lean-ctx-tee: no bash found to run the command")
+    exit 2
+}
+$CmdFileForBash = $CmdFile.Replace("\", "/")
 
 function Invoke-TeeCommand {
     $global:LASTEXITCODE = 0
-    if ($script:childExe) {
-        # -EncodedCommand, NOT -Command <string>: PS 5.1's legacy native
-        # argument passing can mangle embedded quotes in a re-parsed command
-        # string (the Start-Process/-Command failure class recorded in the
-        # KG). Base64 UTF-16LE is immune on both powershell.exe and pwsh.
-        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script:childSrc))
-        return @(& $script:childExe -NoProfile -NonInteractive -EncodedCommand $enc 2>&1)
-    }
-    # Last-resort fallback (no resolvable PowerShell executable - not
-    # expected on any supported host): in-process ScriptBlock.
-    try { return @(& ([scriptblock]::Create($CMD)) 2>&1) } catch { return @("$_") }
+    return @(& $script:ToolBash $script:CmdFileForBash 2>&1)
 }
 
 if (-not (Test-Path -LiteralPath $RawDir)) {

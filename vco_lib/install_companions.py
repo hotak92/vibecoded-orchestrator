@@ -31,6 +31,7 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
+from vco_lib.console_text import UTF8_PYTHON_FLAGS as _UTF8
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 
@@ -1031,7 +1032,7 @@ def measure_vco_lib_origin(
     try:
         with tempfile.TemporaryDirectory(prefix="vco-origin-") as neutral_cwd:
             result = run(
-                [str(venv_python), "-c", vco_lib_origin_script()],
+                [str(venv_python), *_UTF8, "-c", vco_lib_origin_script()],
                 capture_output=True,
                 **_text_kwargs(),
                 timeout=timeout,

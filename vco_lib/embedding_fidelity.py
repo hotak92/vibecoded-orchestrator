@@ -387,8 +387,16 @@ def _new_summary_rows(
     """
     offset = _read_marker(marker_path)
     rows: list[dict] = []
+    seen_until = ""
     try:
         size = jsonl.stat().st_size
+        if size < offset:
+            # The log sweep trimmed the file (vco_lib.log_sweep), so the
+            # offset means nothing: read it all, and tell the rows already
+            # surfaced by their time — the marker was written at the last read.
+            seen_until = datetime.fromtimestamp(
+                marker_path.stat().st_mtime, timezone.utc).isoformat()
+            offset = 0
     except OSError:
         return [], offset
     if size <= offset:
@@ -410,6 +418,8 @@ def _new_summary_rows(
         except ValueError:
             continue  # foreign/partial row — advance past, never crash
         if isinstance(record, dict) and record.get("kind") == KIND_SHRINK_SUMMARY:
+            if seen_until and str(record.get("timestamp", "")) < seen_until:
+                continue
             rows.append(record)
     return rows, offset + consumed
 

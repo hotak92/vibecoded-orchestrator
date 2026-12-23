@@ -56,7 +56,7 @@ CLI (``python -m vco_lib.scratch_dir``; the shipped wrapper is
 ``.claude/scripts/vco-scratch`` / ``vco-scratch.ps1``)::
 
     path   [--project DIR] [--name LANE]   create + print the scratch dir
-    sweep  [--project DIR] [--ttl-hours N] [--json] [--ensure-precreated]
+    sweep  [--project DIR] [--ttl-hours N] [--json] [--ensure-precreated] [--logs]
     report [--project DIR] [--json]
 
 Exit codes: 0 ok · 1 refused (unsafe root, cannot make private, no project)
@@ -148,18 +148,18 @@ def resolve_ttl_hours(project: "str | Path | None" = None,
     environ = os.environ if env is None else env
     raw: Optional[str] = environ.get(TTL_ENV)
     if raw is None and project is not None:
-        raw = _claude_env_value(Path(project), TTL_ENV)
-    return _parse_ttl(raw)
+        raw = claude_env_value(Path(project), TTL_ENV)
+    return parse_ttl(raw, DEFAULT_TTL_HOURS)
 
 
-def _parse_ttl(raw: Optional[str]) -> int:
+def parse_ttl(raw: Optional[str], default: int) -> int:
+    """A TTL knob's value in hours (shared with :mod:`vco_lib.log_sweep`)."""
     text = (raw or "").strip()
-    if not text.isdigit():
-        return DEFAULT_TTL_HOURS
-    return int(text)
+    return int(text) if text.isdigit() else default
 
 
-def _claude_env_value(project: Path, key: str) -> Optional[str]:
+def claude_env_value(project: Path, key: str) -> Optional[str]:
+    """*key* from ``<project>/.claude/env``, or ``None``."""
     from vco_lib.envfile import parse_env_lines  # noqa: PLC0415
 
     try:
@@ -441,7 +441,7 @@ def record_sweep(project: "str | Path", result: SweepResult,
     a lane could not be removed, append ONE line naming every such lane and
     its reason to :data:`SWEEP_LOG_REL`. Best-effort: a failed write is
     reported on stderr, never raised (the sweep itself already ran)."""
-    from vco_lib.atomic import atomic_write_json, rotate_tail_lines  # noqa: PLC0415
+    from vco_lib.atomic import atomic_write_json  # noqa: PLC0415
 
     project_path = Path(project)
     stamp = time.time() if now is None else now
@@ -453,11 +453,18 @@ def record_sweep(project: "str | Path", result: SweepResult,
         print(f"scratch_dir: cannot record the sweep in {state}: {exc}", file=sys.stderr)
     if not result.errors:
         return
-    log = project_path.joinpath(*SWEEP_LOG_REL)
-    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
     detail = "; ".join(f"{name}: {why}" for name, why in sorted(result.errors.items()))
-    line = (f"{when} scratch sweep could not remove {len(result.errors)} lane(s) "
-            f"under {result.root}: {detail}\n")
+    _append_sweep_log(project_path, f"scratch sweep could not remove {len(result.errors)} "
+                      f"lane(s) under {result.root}: {detail}", stamp)
+
+
+def _append_sweep_log(project: Path, message: str, stamp: float) -> None:
+    """One timestamped line in :data:`SWEEP_LOG_REL`. Best-effort."""
+    from vco_lib.atomic import rotate_tail_lines  # noqa: PLC0415
+
+    log = project.joinpath(*SWEEP_LOG_REL)
+    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
+    line = f"{when} {message}\n"
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a", encoding="utf-8") as fh:
@@ -466,6 +473,18 @@ def record_sweep(project: "str | Path", result: SweepResult,
                           keep_lines=_SWEEP_LOG_KEEP_LINES)
     except OSError as exc:
         print(f"scratch_dir: cannot append to {log}: {exc}", file=sys.stderr)
+
+
+def sweep_logs(project: "str | Path") -> None:
+    """The log sweep of one session start (:mod:`vco_lib.log_sweep`); what it
+    could not remove is one line in :data:`SWEEP_LOG_REL`."""
+    from vco_lib.log_sweep import session_sweep  # noqa: PLC0415
+
+    result = session_sweep(Path(project))
+    if result.errors:
+        shown = "; ".join(f"{path}: {why}" for path, why in sorted(result.errors.items())[:5])
+        _append_sweep_log(Path(project), f"log sweep: {len(result.errors)} problem(s): {shown}",
+                          time.time())
 
 
 def last_sweep(project: "str | Path") -> Optional[dict]:
@@ -602,6 +621,8 @@ def _parser() -> argparse.ArgumentParser:
     p_sweep.add_argument("--json", action="store_true")
     p_sweep.add_argument("--ensure-precreated", action="store_true",
                          help="also (re)create the private lanes in PRECREATED_LANES")
+    p_sweep.add_argument("--logs", action="store_true",
+                         help="also prune VCO's own old logs (vco_lib.log_sweep)")
     p_rep = sub.add_parser("report", help="count, size and oldest lane")
     p_rep.add_argument("--project", default=None)
     p_rep.add_argument("--json", action="store_true")
@@ -631,6 +652,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.ensure_precreated:
                 for problem in ensure_precreated(project):
                     print(f"scratch_dir: cannot pre-create lane {problem}", file=sys.stderr)
+            if args.logs:
+                sweep_logs(project)
             return 0
         rep = report(project)
         print(json.dumps(rep) if args.json else summarize(rep))

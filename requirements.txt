@@ -2,8 +2,8 @@
 # All licenses verified: MIT, Apache 2.0, or BSD-3-Clause
 
 # ─── MCP SDK ───
-# MCP Python SDK (MIT) — required for weaviate-kg, ollama, and search MCP
-# servers. All three import the bundled FastMCP submodule of the official
+# MCP Python SDK (MIT) — required for VCO's Python MCP servers (weaviate-kg).
+# They import the bundled FastMCP submodule of the official
 # Anthropic SDK via `from mcp.server.fastmcp import FastMCP`.
 # (The standalone PyPI `fastmcp` package is NOT a dependency — its only
 # call site, an unused `ToolResult` import in weaviate_mcp/server.py, was

@@ -6154,11 +6154,11 @@ def _regen_node_formats_after_full_sync() -> None:
         # so a re-run over an already-summarised project regenerates nothing.
         # (Standing rule: never re-embed / re-generate hash-unchanged content.)
         proc = subprocess.Popen(
-            [py, str(gen), "--all", "--knowledge-dir", str(KNOWLEDGE_ROOT)],
+            [py, "-X", "utf8", str(gen), "--all", "--knowledge-dir", str(KNOWLEDGE_ROOT)],
             cwd=str(PROJECT_ROOT),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         # v0.2.106 field report: this step sat silent for 28 minutes. The
         # generator DOES print `[i/total] OK …` per node, but `communicate()`

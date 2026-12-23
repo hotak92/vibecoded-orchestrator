@@ -2590,7 +2590,7 @@ def compute_indexed_revision(project_root: str) -> str:
         # ruling on shipped timeouts.
         r = subprocess.run(
             ["git", "-C", project_root, "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"

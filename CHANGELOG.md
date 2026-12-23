@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   All seven (`pre-bash`, `pre-edit`, `pre-write`, `grep`, `read` and `prompt-context-inject`, `agent-brief-kg-inject`)
   now have 30 s, on Linux, macOS and Windows. The hooks still end their own work after 7 s; a fast run is as fast as
   before.
+- **Claude Code links open in VS Code without a question.** Install and update now add `anthropic.claude-code` to
+  `extensions.confirmedUriHandlerExtensionIds` in your VS Code user settings (also Insiders, VSCodium and Cursor when
+  installed). Your other entries and comments stay, and the previous file is kept as a backup. To undo it, remove the
+  entry: VCO adds it once and never puts it back.
 - **A raised hook timeout now reaches every existing project.** An update left some hooks on the timeout an older
   release had written: `pre-vercel-token-guard` stayed at 2 s in projects first set up with v0.2.0-v0.2.79 although VCO
   has shipped 15 s since v0.2.110, and a guard stopped at 2 s checks nothing. "Update bundle" and "Update all" now
@@ -77,11 +81,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matcher, another command or another setting of yours stays.
 - On Windows, an update could not recognise an older VCO registration written in the form used since v0.2.110, so a
   later timeout change would not have reached it.
+- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
+  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+- **VCO now cleans up its own logs.** Every knowledge-graph sync, code-graph run and background retry left one file in
+  `~/.vct/logs` and nothing ever removed one: one machine had 20 653. Files older than 14 days are now deleted in the
+  background after a session starts, only those VCO wrote itself and never one still in use. The same run shortens the
+  ledgers that only grew (among them `query_enrichment.jsonl`, `model-gateway.log` and `install.jsonl`), and removes
+  leftover temporary files and the wait-guard state of finished chats. `VCO_LOG_TTL_HOURS` sets the age; `0` keeps the
+  logs.
+- **The file list saved before a compaction no longer reads the whole project.** On Windows it went through `.git`,
+  `.venv` and `node_modules` before every compaction, and on Linux and macOS through every agent worktree and log. Both
+  now use one list that never opens those folders, nor build output and VCO's own state.
+- **On Windows, compressed Bash output comes from bash again.** With `lean-ctx` installed, an install or test command
+  from the Bash tool was run by PowerShell, so `CI=1 npm test` failed and quotes and variables could change meaning. It
+  now runs in the Git Bash that Claude Code itself uses; when none is found the command runs unchanged, without
+  compression.
+- **Text from other programs is read as UTF-8 everywhere on Windows.** The knowledge-graph summaries sent to and read
+  from the `claude` command, git output and a few hardware checks still used the Windows code page, so accents and
+  arrows were garbled or the output was lost. The update's own checks now also read an install path with an accent in it
+  correctly.
+- **Every `install.py` command VCO prints or documents now works.** `python install.py --update --force` was suggested in
+  four places and stopped with an error, because that option never existed. Each place now names the command that does
+  what it promises: `--desktop-icon-only` for a shortcut that opens an old launcher, and the ordinary bundle update,
+  which backs up your changed files, for a damaged bundle record. There is still no `--force`: it could only mean
+  overwriting files without a backup.
+- Help and documentation that still named Ollama as VCO's model runtime (`install.ps1 -Help` among them) now say what
+  runs since v0.2.111: llama.cpp's model server.
+- **Opening a project costs less work.** Three start-up checks each asked podman or docker the same questions at the
+  same moment. They now share one answer for a minute; a failed or old answer is never reused.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
-- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
-  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
 ### Removed
 

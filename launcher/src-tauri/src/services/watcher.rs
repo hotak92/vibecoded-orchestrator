@@ -21,8 +21,8 @@
 //! (Start / Restart from the GUI or CLI) clears it.
 //!
 //! Logs land at `<install>/state/logs/services-watcher.jsonl` — one
-//! JSON line per event. Append-only, never rotated by the launcher
-//! (operators can rotate with logrotate / cron). The path is resolved
+//! JSON line per event. Append-only; VCO's log sweep
+//! (`vco_lib/log_sweep.py`, at session start) trims it past 2 MB. The path is resolved
 //! lazily so the watcher doesn't crash on first launcher boot when
 //! `state/logs/` may not exist yet (install.py Step 8 owns its creation).
 

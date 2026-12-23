@@ -12,7 +12,7 @@
 #
 # Service endpoints are NOT configured here any more (v0.2.97).
 # ─────────────────────────────────────────────────────────────────────
-# Where Weaviate, Ollama and code-embed are reached is recorded ONCE, in the
+# Where Weaviate, the local model server and code-embed are reached is recorded ONCE, in the
 # launcher DB (`service_endpoints`), and every process reads it from there.
 # `python install.py --update` imported a non-default `weaviate_url` from this
 # file one time (the value below was the shipped default, not a setting), and
