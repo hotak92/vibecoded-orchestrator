@@ -251,7 +251,7 @@ describe('the tab shows the status to everyone and the technical controls with A
       'ariaLabel="Codegraph embedding model"',
       'toggleIndexDotClaude(',
       'onclick={openReanalysisModal}',
-      'onclick={saveFloors}',
+      'data-testid="floors-moved"',
       'Snapshot summary',
     ]) {
       expect(advanced, needle).toContain(needle);

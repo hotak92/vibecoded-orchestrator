@@ -77,6 +77,7 @@
   import ProviderKeys from '$lib/preferences/ProviderKeys.svelte';
   import WeaviateUntracked from '$lib/preferences/WeaviateUntracked.svelte';
   import RetrievalTuningPanel from '$lib/components/RetrievalTuningPanel.svelte';
+  import CodeGraphFloors from '$lib/preferences/CodeGraphFloors.svelte';
   import StorageSettingsCard from '$lib/components/StorageSettingsCard.svelte';
   import GlobalModuleTogglesPanel from '$lib/components/GlobalModuleTogglesPanel.svelte';
   import CoreModuleSettingsPanel from '$lib/components/CoreModuleSettingsPanel.svelte';
@@ -1024,6 +1025,8 @@
   // the .claude/env override. Default = enabled.
   let rlLocalLoggingDisabled = $state(false);
   let rlLocalLoggingSaving = $state(false);
+  // The project the flag above was read for: the box is off until it is the selected one.
+  let rlLocalReadFor = $state<string | null>(null);
 
   // ── GLOBAL RL telemetry opt-outs (v0.2.73 Concern-A/C) ───────────
   // Two machine-GLOBAL master toggles stored in launcher.db app_state and
@@ -1059,12 +1062,14 @@
     if (!projectId) return;
     try {
       const v = await PREF_LOADERS.rlLocal.load({ projectId });
+      if ($selectedProject?.id !== projectId) return; // another project was selected meanwhile
       // Truthy → disabled. Anything else → enabled (the default).
       rlLocalLoggingDisabled =
         v !== null && v !== undefined &&
         ['true', '1', 'yes', 'on'].includes((v || '').toLowerCase());
+      rlLocalReadFor = projectId;
     } catch (e) {
-      // Soft-fail: leave the toggle in its default rendered state.
+      // Soft-fail: the box stays off rather than showing another project's value.
       console.debug('loadRlLocalState failed', e);
     }
   }
@@ -1090,6 +1095,7 @@
       toast.error('Pick a project first');
       return;
     }
+    const projectName = $selectedProject?.name;
     rlLocalLoggingSaving = true;
     const next = !rlLocalLoggingDisabled;
     try {
@@ -1100,11 +1106,11 @@
         key: RL_LOCAL_OFF_KEY,
         value,
       });
-      rlLocalLoggingDisabled = next;
+      if ($selectedProject?.id === projectId) rlLocalLoggingDisabled = next;
       toast.success(
         next
-          ? 'Local retrieval data collection paused for this project'
-          : 'Local retrieval data collection enabled for this project',
+          ? `Local retrieval data collection paused for ${projectName}`
+          : `Local retrieval data collection enabled for ${projectName}`,
       );
     } catch (e) {
       toast.error(e);
@@ -3151,6 +3157,7 @@
         <section class="pr-section">
           <!-- The panel brings its own title and description. -->
           <RetrievalTuningPanel />
+          <CodeGraphFloors />
           <p class="pr-hint">
             Score-driven retrieval tiers used by the pre-edit context hook and the
             <code>hybrid_search</code> / <code>semantic_graph_search</code> MCPs.
@@ -3386,7 +3393,7 @@
                 onclick={() => void recheckSummaryBackend()}
                 disabled={summaryRechecking}
               >
-                {summaryRechecking ? 'Rechecking…' : 'Recheck summary backend now'}
+                {summaryRechecking ? 'Rechecking…' : `Recheck summary backend now for ${$selectedProject?.name ?? 'the orchestrator root'}`}
               </button>
               <p class="pr-hint" style="margin-top: 6px;">
                 Clears the summary-backend breaker and regenerates the
@@ -3723,13 +3730,13 @@
             <label class="pr-rl-toggle"
                    title="When ON, the orchestrator records every KG retrieval event in the launcher database (launcher.db) on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
               <input type="checkbox" checked={!rlLocalLoggingDisabled}
-                disabled={rlLocalLoggingSaving || !$selectedProject}
+                disabled={rlLocalLoggingSaving || !$selectedProject || rlLocalReadFor !== $selectedProject.id}
                 onchange={() => void toggleRlLocalLogging()} />
-              <strong>Collect retrieval data locally</strong>
+              <strong>Collect retrieval data locally: {$selectedProject ? `only for ${$selectedProject.name}` : 'select a project in the top bar'}</strong>
               <small>
                 ON (default): events recorded in the launcher database on this machine.
                 OFF: writes <code>RL_LOCAL_LOGGING_DISABLED=true</code> to
-                <code>.claude/env</code> for this project.
+                <code>.claude/env</code> of {$selectedProject?.name ?? 'the selected project'}.
               </small>
             </label>
           </div>
