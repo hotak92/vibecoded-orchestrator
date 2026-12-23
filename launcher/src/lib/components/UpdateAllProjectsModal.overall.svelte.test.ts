@@ -9,7 +9,7 @@
 
 // @vitest-environment jsdom
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mount, unmount, flushSync, tick } from 'svelte';
 import { writable } from 'svelte/store';
 import { EMPTY_SNAPSHOT, type Activity, type ActivitySnapshot } from '$lib/activity/activity';
@@ -47,6 +47,11 @@ vi.mock('$lib/stores/projects', async () => {
 });
 
 import UpdateAllProjectsModal from './UpdateAllProjectsModal.svelte';
+import {
+  minimizedRunsNow,
+  openRun,
+  resetMinimizedRunsForTests,
+} from '$lib/activity/minimized-runs';
 
 let app: ReturnType<typeof mount> | null = null;
 
@@ -188,5 +193,130 @@ describe('UpdateAllProjectsModal: the run as a whole', () => {
     const rows = document.querySelectorAll('.ua-rows-live .ua-row');
     expect(rows.length).toBe(1);
     expect(rows[0].textContent).toContain('Alpha');
+  });
+});
+
+describe('UpdateAllProjectsModal: run in background', () => {
+  beforeEach(() => {
+    activityStore.set(EMPTY_SNAPSHOT);
+    resetMinimizedRunsForTests();
+    // The test DOM has no top layer: give <dialog> the two methods
+    // DialogRoot drives, with the browser's observable behaviour.
+    const proto = HTMLDialogElement.prototype;
+    proto.showModal = function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    };
+    proto.close = function (this: HTMLDialogElement) {
+      if (!this.hasAttribute('open')) return;
+      this.removeAttribute('open');
+      this.dispatchEvent(new Event('close'));
+    };
+  });
+
+  function dialogOpen(): boolean {
+    return document.querySelector('dialog')?.hasAttribute('open') === true;
+  }
+
+  it('puts the dialog away without ending the run, and brings it back with its rows', async () => {
+    await openRunning(['a', 'b', 'c']);
+    emit('update_all_progress', boundary('started', 'a', 'Alpha', 1));
+    expect(dialogOpen()).toBe(true);
+    expect(minimizedRunsNow()).toEqual([]);
+
+    document.querySelector<HTMLButtonElement>('[data-testid="update-all-minimize"]')!.click();
+    await settle();
+    expect(dialogOpen()).toBe(false);
+    expect(minimizedRunsNow()).toEqual([{ id: 'update_all', label: 'Update all', running: true }]);
+
+    // The run goes on while the dialog is away: its events still land.
+    emit('update_all_progress', boundary('finished', 'a', 'Alpha', 1, 'succeeded'));
+    emit('update_all_progress', boundary('started', 'b', 'Beta', 2));
+
+    // The chip (or the activity panel's row) restores the SAME dialog.
+    expect(openRun('update_all')).toBe('restored');
+    await settle();
+    expect(dialogOpen()).toBe(true);
+    expect(minimizedRunsNow()).toEqual([]);
+    expect(text('progress-line1')).toBe('Updating projects - 1 / 3');
+    expect(text('progress-line2')).toBe('Beta');
+    // One run only: putting the dialog away and back started nothing.
+    expect(h.updateAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('Escape while the run is in flight puts the dialog away instead of closing it', async () => {
+    await openRunning(['a', 'b', 'c']);
+    emit('update_all_progress', boundary('started', 'a', 'Alpha', 1));
+    // What the browser does on Escape (and on a click outside): close().
+    document.querySelector('dialog')!.close();
+    await settle();
+    expect(dialogOpen()).toBe(false);
+    expect(minimizedRunsNow()).toEqual([{ id: 'update_all', label: 'Update all', running: true }]);
+    // Not closed: restoring shows the same run, nothing was reset or restarted.
+    openRun('update_all');
+    await settle();
+    expect(dialogOpen()).toBe(true);
+    expect(text('progress-line2')).toBe('Alpha');
+    expect(h.updateAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('a run that ends while the dialog is away comes back on its report', async () => {
+    let finish!: (report: unknown) => void;
+    h.updateAll.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    app = mount(UpdateAllProjectsModal, {
+      target: document.body,
+      props: { open: true, autoStart: true, projectIds: ['a'] },
+    });
+    await settle();
+    document.querySelector<HTMLButtonElement>('[data-testid="update-all-minimize"]')!.click();
+    await settle();
+
+    finish({ updated: [], total_succeeded: 1, total_failed: 0, total_skipped: 0 });
+    await settle();
+    expect(dialogOpen()).toBe(false);
+    expect(minimizedRunsNow()).toEqual([{ id: 'update_all', label: 'Update all', running: false }]);
+
+    openRun('update_all');
+    await settle();
+    expect(dialogOpen()).toBe(true);
+    expect(document.querySelector('.ua-summary')?.textContent?.replace(/\s+/g, ' ')).toContain(
+      '1 updated',
+    );
+  });
+
+  it('opened while an Update all is already running, it follows that run and starts none', async () => {
+    activityStore.set(
+      runActivity({ line1: 'Updating projects - 2 / 5', line2: 'Gamma - copying files', done: 2, total: 5 }),
+    );
+    app = mount(UpdateAllProjectsModal, { target: document.body, props: { open: true } });
+    await settle();
+    expect(h.updateAll).not.toHaveBeenCalled();
+    expect(text('progress-line1')).toBe('Updating projects - 2 / 5');
+    expect(text('progress-line2')).toBe('Gamma - copying files');
+
+    // The run ends with a warning: the dialog shows what the registry says.
+    activityStore.set({
+      ...EMPTY_SNAPSHOT,
+      seq: 2,
+      recent: [
+        {
+          ...runActivity({}).running[0],
+          status: 'warning',
+          warning: '1 of 5 projects failed: Beta',
+        },
+      ],
+    });
+    await settle();
+    expect(
+      document.querySelector('[data-testid="update-all-attached-note"]')?.textContent,
+    ).toBe('1 of 5 projects failed: Beta');
+    expect(h.updateAll).not.toHaveBeenCalled();
+  });
+
+  it('without a running Update all it still asks before starting one', async () => {
+    app = mount(UpdateAllProjectsModal, { target: document.body, props: { open: true } });
+    await settle();
+    expect(h.updateAll).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="update-all-minimize"]')).toBeNull();
+    expect(document.querySelector('.ua-title')?.textContent).toContain('Update all projects');
   });
 });

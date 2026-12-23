@@ -125,6 +125,45 @@ pub async fn activity_open_launcher(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// The event the main window gets when a row of the panel is clicked. Must
+/// match `ACTIVITY_OPEN_EVENT` in `launcher/src/lib/activity/minimized-runs.ts`.
+pub(crate) const ACTIVITY_OPEN_EVENT: &str = "vct-activity-open";
+
+/// Payload of [`ACTIVITY_OPEN_EVENT`]: the activity whose dialog to show.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct OpenItem {
+    pub id: String,
+}
+
+/// Longest activity id the panel may ask for (ids are
+/// `<kind>:<project id>[:<what>]`).
+const OPEN_ITEM_ID_MAX_CHARS: usize = 200;
+
+/// What a click on the row of activity `id` sends to the main window, or
+/// `None` for an id that cannot be one (empty, oversized, with a control
+/// character). Whether that activity HAS a dialog is the GUI's decision
+/// (`reopenableRun`); an id without one opens the launcher and nothing
+/// else. Pure.
+pub(crate) fn open_item_payload(id: &str) -> Option<OpenItem> {
+    let id = id.trim();
+    let valid = !id.is_empty()
+        && id.chars().count() <= OPEN_ITEM_ID_MAX_CHARS
+        && !id.chars().any(char::is_control);
+    valid.then(|| OpenItem { id: id.to_string() })
+}
+
+/// "Show" / "Details" on a row whose operation has a dialog that can be put
+/// away (Update all, Re-analyze): bring the main window forward, put the
+/// panel away, and tell the main window which activity's dialog to show.
+#[tauri::command]
+pub async fn activity_open_item(app: AppHandle, id: String) -> Result<(), String> {
+    let payload = open_item_payload(&id).ok_or_else(|| "not an activity id".to_string())?;
+    crate::tray::show_main_window(&app);
+    hide_panel(&app);
+    app.emit_to("main", ACTIVITY_OPEN_EVENT, &payload)
+        .map_err(|e| format!("emit {ACTIVITY_OPEN_EVENT}: {e}"))
+}
+
 /// Esc in the panel.
 #[tauri::command]
 pub async fn activity_panel_hide(app: AppHandle) -> Result<(), String> {
@@ -329,6 +368,76 @@ pub(crate) fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tau
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn minimized_runs_ts() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("lib")
+            .join("activity")
+            .join("minimized-runs.ts");
+        std::fs::read_to_string(&path).expect("read activity/minimized-runs.ts")
+    }
+
+    /// C-mirror lock: the open event, and the kinds and ids of the two
+    /// operations whose dialog the panel can show again.
+    #[test]
+    fn the_open_event_and_the_reopenable_kinds_match_the_gui() {
+        use crate::commands::codegraph_build_progress::WalkEntry;
+        use vct_launcher_core::activity::update_all;
+        let ts = minimized_runs_ts();
+        for needle in [
+            format!("export const ACTIVITY_OPEN_EVENT = '{ACTIVITY_OPEN_EVENT}';"),
+            format!(
+                "export const KIND_UPDATE_ALL = '{}';",
+                update_all::ACTIVITY_KIND
+            ),
+            format!(
+                "export const KIND_REANALYZE = '{}';",
+                WalkEntry::Reanalyze.kind()
+            ),
+        ] {
+            assert!(
+                ts.contains(&needle),
+                "minimized-runs.ts must declare {needle}"
+            );
+        }
+        // `reanalyzeActivityId` builds `${KIND_REANALYZE}:${projectId}`.
+        assert_eq!(
+            WalkEntry::Reanalyze.activity_id("p-1"),
+            format!("{}:p-1", WalkEntry::Reanalyze.kind())
+        );
+        assert!(ts.contains("return `${KIND_REANALYZE}:${projectId}`;"));
+    }
+
+    #[test]
+    fn a_row_click_carries_its_activity_id_to_the_main_window() {
+        assert_eq!(
+            open_item_payload(" update_all "),
+            Some(OpenItem {
+                id: "update_all".to_string()
+            })
+        );
+        assert_eq!(
+            open_item_payload("code_graph_reanalyze:p-1")
+                .map(|p| p.id)
+                .as_deref(),
+            Some("code_graph_reanalyze:p-1")
+        );
+    }
+
+    /// Leave-alone legs: nothing is sent for an id that cannot be one.
+    #[test]
+    fn an_impossible_activity_id_opens_nothing() {
+        assert_eq!(open_item_payload(""), None);
+        assert_eq!(open_item_payload("   "), None);
+        assert_eq!(open_item_payload("a\nb"), None);
+        assert_eq!(
+            open_item_payload(&"x".repeat(OPEN_ITEM_ID_MAX_CHARS + 1)),
+            None
+        );
+        assert!(open_item_payload(&"x".repeat(OPEN_ITEM_ID_MAX_CHARS)).is_some());
+    }
 
     /// C-mirror lock: the event name is declared once per language.
     #[test]

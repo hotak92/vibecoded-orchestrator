@@ -32,6 +32,7 @@
   // Always passes --prune-stale (authoritative refresh); --language is
   // optional and scopes the re-walk to one language at a time.
   import CodeGraphReanalysisModal from '$lib/components/CodeGraphReanalysisModal.svelte';
+  import { reanalyzeActivityId, restoreMounted } from '$lib/activity/minimized-runs';
   import ProgressLines from '$lib/components/ProgressLines.svelte';
   import { activity } from '$lib/stores/activity';
 
@@ -127,6 +128,9 @@
   let reanalysisTarget = $state<ReanalysisTarget | null>(null);
 
   function openReanalysisModal() {
+    // A re-analysis dialog of this project that was put away ("Run in
+    // background") comes back instead of a second one being opened.
+    if (restoreMounted(reanalyzeActivityId(projectId))) return;
     // ProjectStateSnapshot doesn't carry the project's display name; the
     // codegraph_binding's collection_prefix is the closest proxy (used for
     // the modal title only — the Tauri command resolves the canonical

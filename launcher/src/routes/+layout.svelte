@@ -60,6 +60,7 @@
   // After an orchestrator update: "N projects still use the previous VCO
   // files" + one-click update of the stale ones (reuses Update all).
   import PostUpdateProjectsPrompt from '$lib/components/PostUpdateProjectsPrompt.svelte';
+  import MinimizedRunsHost from '$lib/components/MinimizedRunsHost.svelte';
   import InstallWizard from '$lib/components/InstallWizard.svelte';
   import McpDashboard from '$lib/components/McpDashboard.svelte';
   import OnboardingWizard from '$lib/components/OnboardingWizard.svelte';
@@ -586,6 +587,9 @@
        launch after an update that relaunched the launcher) when the bundle
        census proves projects stale. Rules: `$lib/post-update-projects.ts`. -->
   <PostUpdateProjectsPrompt />
+  <!-- "Run in background": the chips of dialogs that were put away, and the
+       dialog itself when the page that hosted it was left. -->
+  <MinimizedRunsHost />
   <ChangelogModal bind:open={showChangelog} />
   <ExternalServicesDialog />
   <NoContainerRuntimeDialog />

@@ -22,10 +22,32 @@
   //   />
   //   The modal kicks off the re-analysis on mount; onClose fires after
   //   the user dismisses any final-state UI.
+  //
+  // The dialog does not hold the user while the walk runs: "Run in
+  // background" (and Escape, and a click outside) put it away — the walk
+  // keeps running, stays listed in the tray's activity panel and as a chip
+  // in the main window, and a click on either brings this dialog back with
+  // its live state or its result (`$lib/activity/minimized-runs`).
+  //
+  // When the project's re-analysis is ALREADY running as the dialog mounts
+  // (the page that started it was left and its dialog went with it), the
+  // dialog ATTACHES to that run instead of starting a second one: it shows
+  // the run's two lines from the activity registry, and its outcome.
 
   import { onDestroy, onMount } from 'svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
   import { invoke, listen } from '$lib/tauri';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity, refreshActivity } from '$lib/stores/activity';
+  import { get } from 'svelte/store';
+  import {
+    attachedOutcome,
+    dismissAction,
+    reanalyzeActivityId,
+    registerRun,
+    runIsLive,
+    setMinimized,
+  } from '$lib/activity/minimized-runs';
   import type {
     ReanalysisReport,
     ReanalysisProgress,
@@ -37,6 +59,7 @@
     language = null,
     onClose,
     dropCommand = null,
+    attach = false,
   }: {
     projectId: string;
     projectName: string;
@@ -50,7 +73,53 @@
      *  is an explicit, user-run escalation). Uses the analyzer's real
      *  `--force-recreate` flag. */
     dropCommand?: string | null;
+    /** Never start a walk: follow the one that is (or was) running. Set by
+     *  the layout's host when the dialog is reopened from the activity
+     *  panel after the page that started the walk was left. */
+    attach?: boolean;
   } = $props();
+
+  // ─── minimise / attach ─────────────────────────────────────────────
+  const activityId = $derived(reanalyzeActivityId(projectId));
+  const chipName = $derived(`Re-analyze ${projectName}`);
+  /** The dialog is put away; the walk (or its result) is still held here. */
+  let minimized = $state(false);
+  /** This dialog follows a walk it did not start. */
+  let attached = $state(false);
+  let unregister: (() => void) | null = null;
+
+  const liveActivity = $derived($activity.running.find((a) => a.id === activityId));
+
+  function minimize() {
+    minimized = true;
+    setMinimized(activityId, { label: chipName, running: phase === 'running' });
+  }
+
+  /** Escape, a click outside, or DialogRoot's own close. */
+  function onDismiss() {
+    if (dismissAction(phase === 'running') === 'minimize') minimize();
+    else onClose();
+  }
+
+  // The chip follows the run: it says "finished" once the walk is over.
+  $effect(() => {
+    if (minimized) setMinimized(activityId, { label: chipName, running: phase === 'running' });
+  });
+
+  // An attached dialog learns the outcome from the activity registry.
+  $effect(() => {
+    if (!attached || phase !== 'running') return;
+    const outcome = attachedOutcome(activityId, $activity);
+    if (!outcome) return;
+    if (outcome.status === 'failed') {
+      errorText = outcome.note ?? 'The re-analysis failed.';
+      phase = 'error';
+    } else {
+      progress = 1;
+      message = outcome.note ?? 'Re-analysis finished.';
+      phase = 'complete';
+    }
+  });
 
   let copied = $state(false);
   async function copyDropCommand() {
@@ -79,6 +148,22 @@
 
   // ─── lifecycle ─────────────────────────────────────────────────────
   onMount(async () => {
+    unregister = registerRun(activityId, () => {
+      minimized = false;
+    });
+    // A walk of this project that is already running is followed, never
+    // doubled; so is one the host asks to attach to.
+    await refreshActivity();
+    if (attach || runIsLive(activityId, get(activity))) {
+      attached = true;
+      message = 'Re-analysis in progress…';
+      if (!runIsLive(activityId, get(activity)) && !attachedOutcome(activityId, get(activity))) {
+        // Neither running nor in the last hour's results.
+        message = 'This re-analysis is no longer listed. Its result was shown when it finished.';
+        phase = 'complete';
+      }
+      return;
+    }
     // Subscribe BEFORE invoking the command so we don't miss the first
     // batch's emit (Tauri events are not buffered).
     try {
@@ -117,6 +202,7 @@
   });
 
   onDestroy(() => {
+    unregister?.();
     if (unlisten) {
       try {
         unlisten();
@@ -151,7 +237,7 @@
   );
 </script>
 
-<DialogRoot open={true} width="560px" onClose={onClose}>
+<DialogRoot open={!minimized} width="560px" onClose={onDismiss}>
   {#snippet header()}
     <div class="cgr-header">
       {#if phase === 'error'}
@@ -196,16 +282,29 @@
       </section>
     {:else}
       <section class="cgr-section">
-        <div class="cgr-progress-track" aria-hidden="true">
-          <div
-            class="cgr-progress-fill"
-            style:width={pctText}
-            class:complete={phase === 'complete'}
-          ></div>
-        </div>
-        <p class="cgr-progress-text" aria-live="polite">{message}</p>
-        {#if currentFile && phase === 'running'}
-          <p class="cgr-current-file"><code>{currentFile}</code></p>
+        {#if attached && phase === 'running'}
+          <!-- A walk this dialog did not start: its two lines and bar come
+               from the activity registry (the same the tray panel shows). -->
+          <ProgressLines
+            line1={liveActivity?.line1}
+            line2={liveActivity?.line2}
+            done={liveActivity?.done}
+            total={liveActivity?.total}
+            startedAtMs={liveActivity?.started_at_ms}
+            fallback={message}
+          />
+        {:else}
+          <div class="cgr-progress-track" aria-hidden="true">
+            <div
+              class="cgr-progress-fill"
+              style:width={pctText}
+              class:complete={phase === 'complete'}
+            ></div>
+          </div>
+          <p class="cgr-progress-text" aria-live="polite">{message}</p>
+          {#if currentFile && phase === 'running'}
+            <p class="cgr-current-file"><code>{currentFile}</code></p>
+          {/if}
         {/if}
 
         {#if dropCommand}
@@ -276,6 +375,14 @@
           aria-label="Cancel (disabled)"
         >
           Cancel (idempotent)
+        </button>
+        <button
+          class="cgr-btn cgr-btn-primary"
+          onclick={minimize}
+          data-testid="reanalysis-minimize"
+          title="Hide this dialog. The re-analysis keeps running; it stays in the tray's Activity panel, and its chip in this window brings the dialog back."
+        >
+          Run in background
         </button>
       {:else}
         <button class="cgr-btn cgr-btn-primary" onclick={onClose}>

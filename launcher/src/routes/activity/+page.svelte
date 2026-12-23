@@ -16,6 +16,7 @@
   import { activity, refreshActivity } from '$lib/stores/activity';
   import { activityName, recentLabel, recentNote } from '$lib/activity/activity';
   import { invoke, tauriAvailable } from '$lib/tauri';
+  import { reopenableRun } from '$lib/activity/minimized-runs';
 
   const snap = $derived($activity);
   const idle = $derived(
@@ -28,6 +29,18 @@
       await invoke('activity_open_launcher');
     } catch (e) {
       console.error('activity_open_launcher', e);
+    }
+  }
+
+  // An operation with a dialog that can be put away ("Run in background"):
+  // the launcher comes forward and shows that dialog — live while it runs,
+  // on its result once it ended.
+  async function openItem(id: string) {
+    if (!tauriAvailable()) return;
+    try {
+      await invoke('activity_open_item', { id });
+    } catch (e) {
+      console.error('activity_open_item', e);
     }
   }
 
@@ -72,6 +85,14 @@
             <div class="who">
               <span class="who-subject">{a.subject || a.title}</span>
               {#if a.subject && a.title}<span class="who-title">{a.title}</span>{/if}
+              {#if reopenableRun(a)}
+                <button
+                  type="button"
+                  class="link who-show"
+                  data-testid="activity-show"
+                  title="Show this operation's dialog in the launcher"
+                  onclick={() => openItem(a.id)}>Show</button>
+              {/if}
             </div>
             <ProgressLines
               line1={a.line1}
@@ -123,7 +144,9 @@
               <span class="what">{activityName(a)}</span>
               <span class="proj">
                 {recentLabel(a)}
-                {#if a.status === 'failed'}
+                {#if reopenableRun(a)}
+                  - <button type="button" class="link" data-testid="activity-details" onclick={() => openItem(a.id)}>Details</button>
+                {:else if a.status === 'failed'}
                   - <button type="button" class="link" onclick={openLauncher}>Details</button>
                 {/if}
               </span>

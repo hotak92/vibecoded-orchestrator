@@ -3003,6 +3003,7 @@ pub fn run() {
             activity_panel::activity_snapshot,
             activity_panel::activity_open_launcher,
             activity_panel::activity_panel_hide,
+            activity_panel::activity_open_item,
             commands::app_state_cmd::app_state_get,
             commands::app_state_cmd::app_state_set,
             commands::app_state_cmd::app_state_get_bool,

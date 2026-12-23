@@ -272,6 +272,33 @@ To show an operation's two lines on a page:
 has its own event (the module tile uses `module://install-progress`) passes
 the same five values from there.
 
+## Dialogs that can run in the background
+
+"Re-analyze code graph" (`CodeGraphReanalysisModal.svelte`) and "Update all"
+(`UpdateAllProjectsModal.svelte`) can be put away while they run. The shared
+state and decisions are `src/lib/activity/minimized-runs.ts` (pure, tested in
+`minimized-runs.test.ts`):
+
+- **Minimise**: the "Run in background" button, and Escape or a click
+  outside while the operation runs. The dialog hides (`DialogRoot` closed)
+  but stays mounted with its state; a dismissal never CLOSES it mid-run.
+- **Chip**: `MinimizedRunsHost.svelte` (root layout) shows one chip per
+  minimised dialog, "<what> - in progress" then "<what> - finished".
+- **Reopen**: the chip, the "Show" link on the operation's running row in the
+  tray panel, or "Details" on its Recent row. The panel calls
+  `activity_open_item` (`activity_panel.rs`), which brings the main window
+  forward and emits `vct-activity-open` `{id}`; the host calls `openRun(id)`.
+- **The dialog is gone** (the page that hosted it was left): `openRun` asks
+  the host, which mounts the dialog with `attach`. An attached dialog never
+  starts an operation: it shows the two lines of the running activity and,
+  at the end, the outcome the registry recorded. A dialog opened by its own
+  button while the operation is already running attaches the same way.
+
+Which activities have such a dialog is `reopenableRun` (kinds `update_all`
+and `code_graph_reanalyze`; a Rust test in `activity_panel.rs` keeps the
+names in step). The orchestrator update's own dialog is deliberately not
+one of them: the launcher restarts at the end of that update.
+
 ## Code graph: which button is which activity
 
 Every way the launcher walks a project's code graph is an activity; the id,

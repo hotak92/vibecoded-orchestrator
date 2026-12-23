@@ -27,6 +27,7 @@
     CodeGraphBuildStatus,
   } from '$lib/types/launcher';
   import CodeGraphReanalysisModal from './CodeGraphReanalysisModal.svelte';
+  import { reanalyzeActivityId, restoreMounted } from '$lib/activity/minimized-runs';
   import {
     isPruneFailurePartial as computeIsPruneFailurePartial,
     buildDropRecreateCommand,
@@ -308,7 +309,10 @@
           <button
             type="button"
             class="sb-btn-secondary"
-            onclick={() => (showReanalysis = true)}
+            onclick={() => {
+              // A dialog that was put away comes back; else open one.
+              if (!restoreMounted(reanalyzeActivityId(projectId))) showReanalysis = true;
+            }}
           >
             Drop &amp; rebuild…
           </button>

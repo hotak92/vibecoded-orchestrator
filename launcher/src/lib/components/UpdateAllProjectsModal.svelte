@@ -12,6 +12,19 @@
   // can't interrupt mid-list cleanly because the per-project work
   // (bundle install + schema bootstrap) is non-trivial to roll back.
   // Best we offer is "close this dialog after it finishes".
+  //
+  // The dialog does not hold the user while the run goes: "Run in
+  // background" (and Escape, and a click outside) put it away. The run keeps
+  // going, stays listed in the tray's activity panel and as a chip in the
+  // main window, and a click on either brings this dialog back with its live
+  // rows or its report (`$lib/activity/minimized-runs`). Putting it away is
+  // NOT closing it: `open` stays true, so nothing is reset and no second run
+  // can be started from here.
+  //
+  // When an Update all is ALREADY running as the dialog opens (the page that
+  // started it was left and its dialog went with it), the dialog ATTACHES to
+  // that run instead of offering a second one: it shows the run's lines from
+  // the activity registry and how it ended.
 
   import { invoke, listen } from '$lib/tauri';
   import { projects } from '$lib/stores/projects';
@@ -41,6 +54,13 @@
   import DialogRoot from '$lib/components/DialogRoot.svelte';
   import ProgressLines from '$lib/components/ProgressLines.svelte';
   import { activity } from '$lib/stores/activity';
+  import { get } from 'svelte/store';
+  import {
+    attachedOutcome,
+    registerRun,
+    runIsLive,
+    setMinimized,
+  } from '$lib/activity/minimized-runs';
   import { codeGraphActivityId } from './codegraph-build-banner-logic';
   import RegenerateOrDeferModal, {
     type StaleDerivedArtifact,
@@ -71,11 +91,16 @@
     onFinished,
     projectIds,
     autoStart = false,
+    attach = false,
   }: {
     open: boolean;
     onFinished?: (outcome: UpdateAllOutcome) => void;
     projectIds?: string[];
     autoStart?: boolean;
+    /** Never offer or start a run: follow the one that is (or was) running.
+     *  Set by the layout's host when the dialog is reopened from the
+     *  activity panel after the page that started the run was left. */
+    attach?: boolean;
   } = $props();
 
   // v0.2.71 Track T-C-modal / Gap A: a model-switch (or any schema change with
@@ -104,6 +129,51 @@
   //               each project starts/finishes instead of a static spinner.
   //   "done"    — report received. Per-project rows rendered.
   let phase = $state<'confirm' | 'running' | 'done'>('confirm');
+  /** The dialog is put away; its run (or its report) is still held here. */
+  let minimized = $state(false);
+  /** The dialog follows a run it did not start. */
+  let attached = $state(false);
+  /** How that run ended, for the done phase (it has no per-project report). */
+  let attachedNote = $state<string | null>(null);
+  let unregisterRun: (() => void) | null = null;
+
+  function minimize() {
+    minimized = true;
+    setMinimized(UPDATE_ALL_ACTIVITY_ID, { label: 'Update all', running: phase === 'running' });
+  }
+
+  /** Escape, a click outside, or DialogRoot's own close. */
+  function onDismiss() {
+    if (updateAllModalDismissable(phase)) close();
+    else minimize();
+  }
+
+  // The chip follows the run: it says "finished" once the run is over.
+  $effect(() => {
+    if (minimized) {
+      setMinimized(UPDATE_ALL_ACTIVITY_ID, { label: 'Update all', running: phase === 'running' });
+    }
+  });
+
+  // An attached dialog learns the outcome from the activity registry.
+  $effect(() => {
+    if (!attached || phase !== 'running') return;
+    const outcome = attachedOutcome(UPDATE_ALL_ACTIVITY_ID, $activity);
+    if (!outcome) return;
+    finishAttachedRun(
+      outcome.status === 'failed',
+      outcome.note ?? (outcome.status === 'failed' ? 'Update all failed.' : 'Update all finished.'),
+    );
+  });
+
+  /** The end of a run this dialog FOLLOWED (it did not start it): the done
+   *  phase shows what the activity registry recorded. Through `finishRun`,
+   *  like every other way into `done`, so the host is told. */
+  function finishAttachedRun(failed: boolean, note: string) {
+    if (failed) runError = note;
+    else attachedNote = note;
+    finishRun(failed ? 'errored' : 'completed');
+  }
   let stopOnError = $state(true);
   let report = $state<UpdateAllReport | null>(null);
   let runError = $state<string | null>(null);
@@ -196,6 +266,7 @@
   onDestroy(() => {
     destroyed = true;
     teardownAllListeners();
+    unregisterRun?.();
   });
 
   // Reset state every time the modal opens. Without this, a second
@@ -214,12 +285,39 @@
       probing = false;
       progress = emptyProgressState();
       background = emptyBackgroundActivity();
+      minimized = false;
+      attachedNote = null;
       teardownAllListeners();
-      // Outside the effect's tracking context: the run reads and writes
-      // state this effect must not subscribe to.
-      if (autoStart) queueMicrotask(() => void runUpdateAll());
+      unregisterRun?.();
+      unregisterRun = registerRun(UPDATE_ALL_ACTIVITY_ID, () => {
+        minimized = false;
+      });
+      // A run that is already going is followed, never doubled (`get`: read
+      // once, outside this effect's tracking).
+      const live = runIsLive(UPDATE_ALL_ACTIVITY_ID, get(activity));
+      attached = attach || live;
+      if (attached) {
+        phase = 'running';
+        if (!live && !attachedOutcome(UPDATE_ALL_ACTIVITY_ID, get(activity))) {
+          // Neither running nor in the last hour's results. (A microtask:
+          // the host's callback must not run inside this effect.)
+          queueMicrotask(() =>
+            finishAttachedRun(
+              false,
+              'This run is no longer listed. Its result was shown when it finished.',
+            ),
+          );
+        }
+      } else if (autoStart) {
+        // Outside the effect's tracking context: the run reads and writes
+        // state this effect must not subscribe to.
+        queueMicrotask(() => void runUpdateAll());
+      }
     } else {
       teardownAllListeners();
+      unregisterRun?.();
+      unregisterRun = null;
+      minimized = false;
     }
   });
 
@@ -450,20 +548,19 @@
   }
 </script>
 
-<!-- v0.2.91 decision #26: close-gating. Escape / backdrop are blocked ONLY
-     while the run is in flight — the header's own claim ("can't interrupt
-     mid-list cleanly") was previously contradicted by DialogRoot's defaults,
-     and reopening mid-run was the ordinary way to start a second concurrent
-     run over the same project folders. Terminal states (`done`, whether the
-     run succeeded or errored) stay dismissable: an undismissable modal is
-     the dead end this cycle is removing, not adding. `onClose` is NOT a gate
-     (it is a notification) — see `updateAllModalDismissable`'s doc comment
-     and `OnboardingWizard.svelte:1107` for the reference shape. -->
+<!-- v0.2.91 decision #26: a dismissal (Escape / backdrop) never CLOSES the
+     dialog while the run is in flight — closing and reopening mid-run was
+     the ordinary way to start a second concurrent run over the same project
+     folders. `updateAllModalDismissable` is that decision. Since 2026-12 a
+     dismissal mid-run is not ignored either: it PUTS THE DIALOG AWAY
+     (`onDismiss` → `minimize`). `open` stays true, so nothing is reset and
+     this dialog cannot start a second run; the run stays reachable from the
+     tray's activity panel and the main window's chip. Terminal states
+     (`done`, succeeded or errored) and `confirm` close as before. -->
 <DialogRoot
-  bind:open
+  open={open && !minimized}
   width="640px"
-  closeOnBackdrop={updateAllModalDismissable(phase)}
-  closeOnEscape={updateAllModalDismissable(phase)}
+  onClose={onDismiss}
 >
   {#snippet header()}
     <h3 class="ua-title">
@@ -575,6 +672,13 @@
           <strong>Update-all failed:</strong>
           <pre>{runError}</pre>
         </div>
+      {:else if attachedNote}
+        <p class="ua-summary" data-testid="update-all-attached-note">{attachedNote}</p>
+        <p class="ua-hint">
+          This dialog was reopened for a run it did not start, so it has no
+          per-project report. Each project's result is in the tray's Activity
+          panel (Recent) and on its own page.
+        </p>
       {:else if report}
         <p class="ua-summary">
           <strong>{report.total_succeeded}</strong> updated,
@@ -687,6 +791,14 @@
       </button>
     {:else if phase === 'running'}
       <button class="btn-ghost" disabled>Updating…</button>
+      <button
+        class="btn-primary"
+        onclick={minimize}
+        data-testid="update-all-minimize"
+        title="Hide this dialog. The update keeps running; it stays in the tray's Activity panel, and its chip in this window brings the dialog back."
+      >
+        Run in background
+      </button>
     {:else}
       <button class="btn-primary" onclick={close}>Close</button>
     {/if}

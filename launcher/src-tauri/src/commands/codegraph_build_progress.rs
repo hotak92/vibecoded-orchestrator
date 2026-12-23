@@ -68,8 +68,9 @@ impl WalkEntry {
         Self::ExtrasSync,
     ];
 
-    /// Activity `kind`. MUST MATCH `launcher/src/lib/activity/activity-links.ts`
-    /// for the kinds the panel reopens a dialog for.
+    /// Activity `kind`. MUST MATCH `KIND_REANALYZE` in
+    /// `launcher/src/lib/activity/minimized-runs.ts` (the kinds whose dialog
+    /// the panel can show again).
     pub(crate) fn kind(self) -> &'static str {
         match self {
             Self::Build | Self::DetachedWalk => ACTIVITY_KIND,

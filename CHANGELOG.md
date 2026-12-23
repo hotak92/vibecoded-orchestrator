@@ -37,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it ends with a warning when some projects failed and others were updated.
 
 ### Changed
+- "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
+  background" button hides the dialog (Escape and a click outside it do the same while the operation runs); the
+  operation keeps going, stays listed in the tray's activity panel and as a chip at the bottom right of the launcher
+  window. "Show" on its row in the panel, or a click on the chip, brings the dialog back with its live state, and
+  with its result when the operation ended meanwhile ("Details" on its row under Recent does the same). If you left
+  the page that started it, the dialog that comes back follows the running operation and shows how it ended, without
+  the per-project report of an Update all. The orchestrator's own update dialog is unchanged and stays in front until
+  it is done, because the launcher restarts at its end.
 - A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
   the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
   where the tray icon reports no clicks, the menu is the way to both).
