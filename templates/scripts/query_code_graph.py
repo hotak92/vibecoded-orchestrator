@@ -184,8 +184,9 @@ try:
         _dedup_objects_by_full_name,
         _format_code_result_by_rank,
         _format_code_result_by_tier,
+        _filter_cross_project_access,
         _format_code_result_ref,
-        _self_project_chunk_fetcher,
+        _row_project_fetcher,
         make_code_collapse_fn,
         make_code_tier_fn,
     )
@@ -332,6 +333,7 @@ from vco_lib.codegraph_lookup import (  # noqa: E402 — the ONE code-graph iden
     pick_canonical_chunk,
     source_ref_filter,
 )
+from vco_lib.kg_node_access import access_ask  # noqa: E402
 from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read, shared with the MCP (v0.2.113)
 from vco_lib.codegraph_config_query import (  # noqa: E402 — config_users / config_of, shared with the MCP (v0.2.105)
     CONFIG_QUERY_TYPES,
@@ -1051,19 +1053,26 @@ class CodeGraphQuery:
             # preserved through the pipeline (it never strips caller keys).
             top = [(c.get("_d", 1.0), c.get("_src", ""), c) for c in survivors]
 
-            # Sibling fetcher: closes over self.client + self.project so
-            # the shared helper stays Weaviate-agnostic. Only invoked for
-            # top-2 ranks in auto mode by `_format_code_result_by_rank`.
-            # Note: siblings come from the SELF project only — peer
-            # projects don't expose their full source files for the
-            # sibling enrichment path. This matches the MCP behaviour
-            # where _project_collection scopes the sibling lookup.
-            def _sibling_fetcher(file_path: str, hit_start_line: int, max_total: int, exclude_full_name: str) -> list[dict]:
+            # What another project's rows must also be asked for, and the rows
+            # it lets this one see (raises when that cannot be known: the
+            # fetchers below then show no neighbour).
+            def _access_ask(coll_obj, project: str) -> list:
+                return [] if project == (self.project or "") else access_ask(coll_obj)
+
+            def _neighbours(rows, project: str) -> list:
+                return _filter_cross_project_access(
+                    list(rows), is_self=project == (self.project or ""))
+
+            # Sibling fetcher: closes over self.client so the shared helper
+            # stays Weaviate-agnostic. Only invoked for top-2 ranks in auto
+            # mode by `_format_code_result_by_rank`. `project` is the one the
+            # hit comes from, as in the MCP.
+            def _sibling_fetcher(file_path: str, hit_start_line: int, max_total: int, exclude_full_name: str, *, project: str) -> list[dict]:
                 if not file_path or max_total <= 1:
                     return []
                 try:
-                    fn_coll = self.client.collections.get(self._coll("CodeFunction"))
-                    cls_coll = self.client.collections.get(self._coll("CodeClass"))
+                    fn_coll = self.client.collections.get(_collection_name("CodeFunction", project))
+                    cls_coll = self.client.collections.get(_collection_name("CodeClass", project))
                 except Exception:
                     return []
                 collected = []  # (start_line, c_name, properties)
@@ -1080,12 +1089,13 @@ class CodeGraphQuery:
                         # already only uses up to `max_total - 1` results.
                         SIBLING_FETCH_LIMIT = 64
                         sib_rows = confirmed_entity_rows(
-                            coll_obj, filter_cls=Filter, project=self.project or "",
+                            coll_obj, filter_cls=Filter, project=project,
                             file_path=file_path,
                             max_matches=SIBLING_FETCH_LIMIT,
-                            return_properties=list(_bounded_read.SIBLING_PROPERTIES),
+                            return_properties=[*_bounded_read.SIBLING_PROPERTIES,
+                                               *_access_ask(coll_obj, project)],
                         )
-                        for obj in sib_rows:
+                        for obj in _neighbours(sib_rows, project):
                             sp = obj.properties or {}
                             if sp.get("full_name") == exclude_full_name:
                                 continue
@@ -1156,13 +1166,12 @@ class CodeGraphQuery:
                     proj_part = f" | project={self.project}" if self.project else ""
                     print(f"CODE: no-results | collection={collection}{proj_part} | query='{query}'")
 
-            # Code-chunk fetcher: closes over self.client + self._coll so the
-            # shared tier formatter stays Weaviate-agnostic. Mirrors the MCP's
+            # Code-chunk fetcher: closes over self.client so the shared tier formatter stays Weaviate-agnostic. Mirrors the MCP's
             # `_fetch_code_chunks` closure (keys on full_name — code's node
             # identity; CodeFunction + CodeClass are the only chunked code
             # collections). Returns [] on any failure or for a single-chunk
             # entity; only invoked for the three_chunks / full tiers.
-            def _code_chunk_fetcher(full_name: str, hit_chunk: int, total: int, max_chunks: int, file_path: str = "") -> list[dict]:
+            def _code_chunk_fetcher(full_name: str, hit_chunk: int, total: int, max_chunks: int, file_path: str = "", *, project: str) -> list[dict]:
                 # C-8 (v0.2.75 P2b): `file_path` scopes the fetch to the winning
                 # row's source file — two same-`full_name` entities in different
                 # files cannot interleave chunk bodies. Empty preserves the
@@ -1173,19 +1182,20 @@ class CodeGraphQuery:
                 collected_chunks: list[tuple[int, dict]] = []
                 for base in ("CodeFunction", "CodeClass"):
                     try:
-                        coll_obj = self.client.collections.get(self._coll(base))
+                        coll_obj = self.client.collections.get(_collection_name(base, project))
                         # v0.2.102 L5: EXACT-confirmed rows through the ONE
                         # shared home (`confirmed_entity_rows`) — MUST MATCH
                         # the MCP's `_fetch_code_chunks`, which calls the same
                         # helper (CLI≡MCP parity; a token-superset sibling can
                         # interleave chunk bodies on neither surface).
                         resp_rows = confirmed_entity_rows(
-                            coll_obj, filter_cls=Filter, project=self.project or "",
+                            coll_obj, filter_cls=Filter, project=project,
                             full_name=full_name, file_path=file_path,
                             max_matches=max(total, max_chunks) + 4,
-                            return_properties=_bounded_read.chunk_properties(base),
+                            return_properties=[*_bounded_read.chunk_properties(base),
+                                               *_access_ask(coll_obj, project)],
                         )
-                        for obj in resp_rows:
+                        for obj in _neighbours(resp_rows, project):
                             cp = obj.properties or {}
                             cn = cp.get("chunk_num", 0) or 0
                             try:
@@ -1220,11 +1230,7 @@ class CodeGraphQuery:
                         tier,
                         score=score,
                         distance=distance,
-                        # F5: peer rows must not assemble chunks from the SELF
-                        # project's collections — the shared gate (imported
-                        # from weaviate_mcp.server, same as the MCP loop)
-                        # returns None so the tier degrades to single_chunk.
-                        chunk_fetcher=_self_project_chunk_fetcher(
+                        chunk_fetcher=_row_project_fetcher(
                             cand, self.project, _code_chunk_fetcher,
                         ),
                     )
@@ -1236,7 +1242,9 @@ class CodeGraphQuery:
                         detail=detail,
                         score=score,
                         distance=distance,
-                        sibling_fetcher=_sibling_fetcher,
+                        sibling_fetcher=_row_project_fetcher(
+                            cand, self.project, _sibling_fetcher,
+                        ),
                     )
                 # Source-project annotation for fan-out clarity. Empty
                 # for self-only queries (the pre-P1-D shape).
@@ -2099,6 +2107,7 @@ class CodeGraphQuery:
         # One entry per distinct function, never one caller list shared by
         # several (v0.2.102 W6-K): chunk rows of one function collapse.
         entities: "dict[str, dict[str, list]]" = {}
+        left_out: "dict[str, set]" = {sym: set() for sym in symbols}
         for sym, rows in targets.items():
             groups = entities.setdefault(sym, {})
             rows = sorted(rows, key=lambda r: occurrence_number(
@@ -2109,6 +2118,8 @@ class CodeGraphQuery:
                 name = (row.properties or {}).get("full_name") or sym
                 if name in groups or len(groups) < HOOK_FORMAT_MAX_ROWS:
                     groups.setdefault(name, []).append(row)
+                else:
+                    left_out[sym].add(name)
         functions = {fn: rows for groups in entities.values() for fn, rows in groups.items()}
         callers = self._hook_callers_of(coll, functions) if functions else {}
 
@@ -2130,7 +2141,8 @@ class CodeGraphQuery:
                 })
             blocks[sym] = format_structure_hook_block(
                 "callers", sym, filter_same_language(found, sym, source_file),
-                revision_stamp=stamp if found else None)
+                revision_stamp=stamp if found else None,
+                left_out=len(left_out[sym]))
         return blocks
 
     @staticmethod
@@ -2481,6 +2493,7 @@ def format_structure_hook_block(
     revision_stamp: Optional[str] = None,
     max_rows: int = HOOK_FORMAT_MAX_ROWS,
     max_items: int = HOOK_FORMAT_MAX_ITEMS,
+    left_out: int = 0,
 ) -> str:
     """Render the ``--hook-format`` structure block.
 
@@ -2491,14 +2504,17 @@ def format_structure_hook_block(
     ``def`` is emitted only when file AND line are known; ``items`` are
     ``<full_name>@<file>:<line>`` for dict entries (callers) or bare strings
     (imports/methods/extends). Truncation is HONEST: a capped list carries a
-    ``(+N)`` marker (Pattern B). An optional first line ``CODE-REV: <stamp>``
+    ``(+N)`` marker (Pattern B), and the last row says how many same-named
+    entities the row cap dropped (``left_out``: those the caller already cut). An optional first line ``CODE-REV: <stamp>``
     carries the indexed-revision stamp — the router compares it to the ref
     being read (``git show <rev>``) and stays SILENT on mismatch.
     """
     lines: List[str] = []
     if revision_stamp:
         lines.append(f"CODE-REV: {revision_stamp}")
-    for ent in entities[:max_rows]:
+    shown = entities[:max_rows]
+    left_out += len(entities) - len(shown)
+    for ent in shown:
         full_name = ent.get("full_name") or target
         kind = ent.get("kind") or "entity"
         parts = [f"CODE: {full_name}", kind]
@@ -2521,6 +2537,8 @@ def format_structure_hook_block(
         if more > 0:
             items_str += f" (+{more})"
         parts.append(f"{rel}: {items_str}")
+        if left_out and ent is shown[-1]:
+            parts.append(f"+{left_out} more of this name")
         if file_:
             parts.append(f"src={file_}")
         lines.append(" | ".join(parts))
@@ -2679,8 +2697,7 @@ def _readable_scope(requested: Optional[str], command: str = "search") -> "tuple
         chosen = readable
     own_missing = _codegraph_access.own_project_missing(
         requested, chosen,
-        first_only="Siblings and wider context of a result are read from"
-        if command == "search" else "This command reads")
+        first_only="" if command == "search" else "This command reads")
     if own_missing:
         print(f"⚠️  {own_missing}", file=sys.stderr)
     return chosen[0].name, [p.name for p in chosen[1:]]

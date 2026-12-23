@@ -1822,10 +1822,8 @@ def _format_code_result_by_tier(
     matched_body = _strip_chunk_header_text(properties.get(body_field, "") or "")
 
     # R9 (v0.2.75 P3c): a multi-chunk entity shown at a single chunk is a
-    # TRUNCATED view — signal it so the caller knows the body is partial. This
-    # is the peer-row case (chunk_fetcher gated to None by
-    # _self_project_chunk_fetcher for a cross-project hit) and the explicit
-    # single_chunk tier. Cheap one-liner; omitted for genuinely single-chunk
+    # TRUNCATED view — signal it so the caller knows the body is partial (the
+    # single_chunk tier, or a caller without a chunk_fetcher). Cheap one-liner; omitted for genuinely single-chunk
     # entities (total_chunks <= 1).
     try:
         _total_for_note = int(properties.get("total_chunks") or 1)
@@ -2082,27 +2080,20 @@ def make_code_tier_fn(
     return tier_fn
 
 
-def _self_project_chunk_fetcher(row: dict, effective_project, fetcher):
-    """F5 (pre-gate audit, SEV-3): gate the chunk fetcher to SELF-project rows.
+def _row_project_fetcher(row: dict, effective_project, fetcher):
+    """*fetcher* bound to the project *row* comes from (its ``project=``).
 
-    The chunk fetchers on both surfaces (`_fetch_code_chunks` in the MCP,
-    `_code_chunk_fetcher` in the CLI) query the SELF project's collections.
-    When the winning row is a PEER hit (cross-project fan-out via
-    VCT_CODE_GRAPH_ACCESS_LIST), assembling its three_chunks/full window from
-    the self collections stitches together the WRONG project's chunks (or a
-    same-named entity's). Returning ``None`` here makes the tier renderer
-    degrade to single_chunk — the matched chunk only, which IS the peer's own
-    content.
+    The neighbours of a hit (its other chunks, the code around it in its file)
+    live in the hit's own project: looked up in the searching project, a
+    granted peer's hit was shown with a same-named file's or function's code
+    (v0.2.113). ``row["_src"]`` is the source project's name; without one the
+    row belongs to *effective_project*.
 
     Shared by BOTH render loops (MCP `search_code_graph` + CLI
-    `search_by_concept`) so the two surfaces cannot diverge (the hard
-    invariant). ``row["_src"]`` carries the row's source-project filter value
-    ("" for self/bare-collection rows).
+    `search_by_concept`) so the two surfaces cannot diverge.
     """
     src = (row.get("_src") or "") if isinstance(row, dict) else ""
-    if not src or not effective_project or src == effective_project:
-        return fetcher
-    return None
+    return functools.partial(fetcher, project=src or effective_project or "")
 
 
 def _strip_chunk_header_text(text: str) -> str:
@@ -5918,12 +5909,9 @@ async def search_code_graph(
     if len(scoped) == 1 and scoped[0].is_self:
         # Naming your own project reads like leaving it out: peers included.
         scoped, _ = _code_graph_scope(None)
-    own_missing = _codegraph_access.own_project_missing(
-        project, scoped,
-        first_only="Callees, siblings and wider context of a result are read from")
+    own_missing = _codegraph_access.own_project_missing(project, scoped)
     # Self, or the granted peer the caller named (the first one when this
-    # project is unknown): the project whose collections the expansion / chunk
-    # / sibling reads below use.
+    # project is unknown).
     effective_project = scoped[0].name
     # v0.2.105: the scope table (+ "config", and "all" without config link
     # rows) lives in code_ranking — one home with the ranking it feeds.
@@ -5943,17 +5931,28 @@ async def search_code_graph(
             collections.append(coll_name)
             coll_meta[coll_name] = (base, project_filter)
 
-    # Self-only collection-name resolver kept for the expansion paths
-    # (callers/callees, neighbour fetch). Expansion stays self-scoped on
-    # purpose: chasing call graphs across peer projects would explode the
-    # result set with cross-tenant noise that the user did not ask for —
-    # peer fan-out is opt-in via the seed search above.
-    def _project_collection(base: str) -> str:
-        return f"{scoped[0].prefix}_{base}"
-    # Reverse map for backward-compat at the few remaining call sites
-    # below that look up `_base_for[coll_name]` after fetching by self
-    # collection.
-    _base_for = {_project_collection(b): b for b in base_names}
+    # The neighbours of a result (its chunks, siblings, callees, interactions)
+    # are read from the project the result comes from, never from another one
+    # that happens to hold the same path or name (v0.2.113).
+    prefix_of = {p.name: p.prefix for p in scoped}
+    self_names = {p.name for p in scoped if p.is_self}
+    _asks: dict[str, list[str]] = {}
+
+    def _project_collection(base: str, src: str) -> str:
+        return f"{prefix_of[src]}_{base}"
+
+    def _access_ask(coll, src: str) -> list[str]:
+        """The extra property a peer's rows must carry to be judged by
+        `_neighbours`; raises when that cannot be known."""
+        if src in self_names:
+            return []
+        key = str(coll.name)
+        if key not in _asks:
+            _asks[key] = _kg_node_access.access_ask(coll)
+        return _asks[key]
+
+    def _neighbours(rows, src: str) -> list:
+        return _filter_cross_project_access(list(rows), is_self=src in self_names)
 
     try:
         # v0.2.73 C-5: embed the query via the CLI-mirrored path
@@ -6269,15 +6268,16 @@ async def search_code_graph(
             scope=scope,
         )
 
-        def _fetch_file_siblings(file_path: str, hit_start_line: int, max_total: int, exclude_full_name: str) -> list[dict]:
-            """Fetch up to (max_total - 1) siblings in the same source file,
+        def _fetch_file_siblings(file_path: str, hit_start_line: int, max_total: int, exclude_full_name: str, *, project: str) -> list[dict]:
+            """Fetch up to (max_total - 1) siblings in the same source file of
+            `project` (the one the hit comes from),
             ordered by start_line, centred on hit_start_line. Returns formatted
             metadata-ref dicts (siblings are context, not primary results).
             Returns [] on any failure or if file_path is missing.
 
-            Closes over `client`, `effective_project`, and `_project_collection`
-            from the enclosing search_code_graph call. Passed to the shared
-            `_format_code_result_by_rank` helper as `sibling_fetcher` so the
+            Closes over `client` and `_project_collection` from the enclosing
+            search_code_graph call. Passed (bound to the hit's project) to the
+            shared `_format_code_result_by_rank` helper as `sibling_fetcher` so the
             helper itself stays Weaviate-agnostic.
             """
             if not file_path or max_total <= 1:
@@ -6292,11 +6292,11 @@ async def search_code_graph(
 
             _sib_accept = _wem.exact_row_predicate(
                 paths={"file_path": file_path},
-                same_tokens={"project": effective_project},
+                same_tokens={"project": project},
             )
             try:
-                fn_coll = client.collections.get(_project_collection("CodeFunction"))
-                cls_coll = client.collections.get(_project_collection("CodeClass"))
+                fn_coll = client.collections.get(_project_collection("CodeFunction", project))
+                cls_coll = client.collections.get(_project_collection("CodeClass", project))
             except Exception as exc:
                 logger.debug("search_code_graph: sibling collection unavailable (%s)", exc)
                 return []
@@ -6304,13 +6304,13 @@ async def search_code_graph(
             for coll_obj, c_name in ((fn_coll, "CodeFunction"), (cls_coll, "CodeClass")):
                 try:
                     sib_filter = Filter.by_property("file_path").equal(file_path)
-                    if effective_project:
-                        sib_filter = sib_filter & Filter.by_property("project").equal(effective_project)
+                    sib_filter = sib_filter & Filter.by_property("project").equal(project)
                     sib_rows = _wem.fetch_matching_rows(
                         coll_obj, sib_filter, _sib_accept, max_matches=64,
-                        return_properties=list(_bounded_read.SIBLING_PROPERTIES),
+                        return_properties=[*_bounded_read.SIBLING_PROPERTIES,
+                                           *_access_ask(coll_obj, project)],
                     )
-                    for obj in sib_rows:
+                    for obj in _neighbours(sib_rows, project):
                         sp = obj.properties or {}
                         if sp.get("full_name") == exclude_full_name:
                             continue
@@ -6338,7 +6338,7 @@ async def search_code_graph(
                 siblings.append(ref)
             return siblings
 
-        def _fetch_code_chunks(full_name: str, hit_chunk: int, total: int, max_chunks: int, file_path: str = "") -> list[dict]:
+        def _fetch_code_chunks(full_name: str, hit_chunk: int, total: int, max_chunks: int, file_path: str = "", *, project: str) -> list[dict]:
             """Fetch up to `max_chunks` property-dicts for one code entity's
             chunks (matched + neighbours), ordered by chunk_num, centred on
             `hit_chunk`. Keyed on `full_name` (code's node identity) — the
@@ -6351,7 +6351,8 @@ async def search_code_graph(
             each other's chunk bodies. Empty `file_path` (older callers / rows
             with no stamp) preserves the pre-fix full_name+project filter.
 
-            Closes over `client` + `_project_collection`; passed to
+            `project` is the one the hit comes from. Closes over `client` +
+            `_project_collection`; passed to
             `_format_code_result_by_tier` as `chunk_fetcher` so the helper
             stays Weaviate-agnostic. Searches CodeFunction + CodeClass (the
             only chunked code collections).
@@ -6376,18 +6377,19 @@ async def search_code_graph(
             collected: list[tuple[int, dict]] = []
             for base in ("CodeFunction", "CodeClass"):
                 try:
-                    coll_obj = client.collections.get(_project_collection(base))
-                    entity_props = _bounded_read.chunk_properties(base)
+                    coll_obj = client.collections.get(_project_collection(base, project))
+                    entity_props = [*_bounded_read.chunk_properties(base),
+                                    *_access_ask(coll_obj, project)]
                     rows = confirmed_entity_rows(
                         coll_obj,
                         filter_cls=Filter,
-                        project=effective_project or "",
+                        project=project,
                         full_name=full_name,
                         file_path=file_path,
                         max_matches=max(total, max_chunks) + 4,
                         return_properties=entity_props,
                     )
-                    for obj in rows:
+                    for obj in _neighbours(rows, project):
                         cp = obj.properties or {}
                         cn = cp.get("chunk_num", 0) or 0
                         try:
@@ -6422,10 +6424,7 @@ async def search_code_graph(
                     p, coll_name, tier,
                     score=score,
                     distance=dist,
-                    # F5: peer rows must not assemble chunks from the SELF
-                    # collections — the shared gate returns None for them so
-                    # the tier degrades to single_chunk (matched chunk only).
-                    chunk_fetcher=_self_project_chunk_fetcher(
+                    chunk_fetcher=_row_project_fetcher(
                         r, effective_project, _fetch_code_chunks,
                     ),
                 ))
@@ -6435,44 +6434,50 @@ async def search_code_graph(
                     detail=detail,
                     score=score,
                     distance=dist,
-                    sibling_fetcher=_fetch_file_siblings,
+                    sibling_fetcher=_row_project_fetcher(
+                        r, effective_project, _fetch_file_siblings,
+                    ),
                 ))
 
         # --- Subgraph expansion ---
         effective_hops = max(0, min(expand_hops, 2))
         if effective_hops > 0 and candidates:
             try:
-                func_coll = client.collections.get(_project_collection("CodeFunction"))
-                ix_coll = client.collections.get(_project_collection("CodeInteraction"))
-
                 # Seed UUIDs and full_names from the initial vector query so we can
                 # re-fetch with the references/properties needed for expansion.
                 # We re-query by full_name / path to get UUIDs reliably.
-                visited_full_names: set[str] = set()
-                # (coll_name, identifier, hop, uuid) — uuid is set for a
+                # Everything is per project: `src` is the one the result comes
+                # from, and its expansion stays in it.
+                visited: set[tuple[str, str]] = set()
+                # (coll_name, identifier, src, uuid) — uuid is set for a
                 # callee reached through a `calls` edge (precise by-id fetch).
-                expansion_queue: list[tuple[str, str, int, str | None]] = []
+                expansion_queue: list[tuple[str, str, str, str | None]] = []
 
                 for r in candidates:
                     coll_name, p = r["_c"], r["_p"]
+                    src = r.get("_src") or effective_project
                     if coll_name == "CodeFunction":
                         fn = p.get("full_name", "")
                         if fn:
-                            visited_full_names.add(fn)
-                            expansion_queue.append(("CodeFunction", fn, 0, None))
+                            visited.add((src, fn))
+                            expansion_queue.append(("CodeFunction", fn, src, None))
                     elif coll_name == "CodeModule":
                         path_val = p.get("path") or p.get("file_path", "")
                         if path_val:
-                            expansion_queue.append(("CodeModule", path_val, 0, None))
+                            expansion_queue.append(("CodeModule", path_val, src, None))
 
                 expanded_results: list[dict] = []
 
                 for hop in range(1, effective_hops + 1):
-                    next_queue: list[tuple[str, str, int, str | None]] = []
+                    next_queue: list[tuple[str, str, str, str | None]] = []
 
-                    for coll_name, identifier, _prev_hop, queued_uuid in expansion_queue:
+                    for coll_name, identifier, src, queued_uuid in expansion_queue:
                         if len(expanded_results) >= CODE_EXPANSION_LIMIT:
                             break
+                        func_coll = client.collections.get(_project_collection("CodeFunction", src))
+                        ix_coll = client.collections.get(_project_collection("CodeInteraction", src))
+                        # Which project an expanded row is from, when not this one.
+                        origin = {} if src in self_names else {"project": src}
 
                         if coll_name == "CodeFunction":
                             # v0.2.101 pull-in (owner ruling, live-confirmed):
@@ -6489,33 +6494,35 @@ async def search_code_graph(
                             fn_obj = None
                             try:
                                 fn_obj = _resolve_code_function(
-                                    func_coll, identifier, effective_project,
+                                    func_coll, identifier, src,
                                     uuid=queued_uuid,
+                                    extra=_access_ask(func_coll, src),
                                 )
                             except Exception as _e:
                                 logger.debug(f"expand hop {hop} CodeFunction resolve: {_e}")
 
                             # 1. Follow outbound calls (resolved `calls` edges).
                             try:
-                                for callee in _code_call_targets(fn_obj):
+                                for callee in _neighbours(_code_call_targets(fn_obj), src):
                                     if len(expanded_results) >= CODE_EXPANSION_LIMIT:
                                         break
                                     cp = callee.properties or {}
                                     callee_name = cp.get("full_name") or ""
-                                    if not callee_name or callee_name in visited_full_names:
+                                    if not callee_name or (src, callee_name) in visited:
                                         continue
                                     expanded_results.append({
                                         "collection": "CodeFunction",
                                         "full_name": callee_name,
                                         "signature": cp.get("signature", ""),
                                         "file_path": cp.get("file_path") or cp.get("path", ""),
+                                        **origin,
                                         "expanded": True,
                                         "hop": hop,
                                     })
-                                    visited_full_names.add(callee_name)
+                                    visited.add((src, callee_name))
                                     _cu = getattr(callee, "uuid", None)
                                     next_queue.append((
-                                        "CodeFunction", callee_name, hop,
+                                        "CodeFunction", callee_name, src,
                                         str(_cu) if _cu is not None else None,
                                     ))
                             except Exception as _e:
@@ -6533,7 +6540,7 @@ async def search_code_graph(
                                 # read, `effective_project=""`). Step 1 keeps
                                 # its clause — it had one before the fix too.
                                 ix_fn_obj = fn_obj
-                                if ix_fn_obj is None and effective_project:
+                                if ix_fn_obj is None:
                                     ix_fn_obj = _resolve_code_function(
                                         func_coll, identifier, "", uuid=queued_uuid,
                                     )
@@ -6546,17 +6553,18 @@ async def search_code_graph(
                                         return_properties=[
                                             "interaction_type", "direction", "protocol",
                                             "endpoint", "file_path",
+                                            *_access_ask(ix_coll, src),
                                         ],
                                     )
-                                    for ix_obj in ix_resp.objects:
+                                    for ix_obj in _neighbours(ix_resp.objects, src):
                                         if len(expanded_results) >= CODE_EXPANSION_LIMIT:
                                             break
                                         ixp = ix_obj.properties
                                         ep = ixp.get("endpoint", "")
-                                        key = f"ix:{ep}"
-                                        if key in visited_full_names:
+                                        key = (src, f"ix:{ep}")
+                                        if key in visited:
                                             continue
-                                        visited_full_names.add(key)
+                                        visited.add(key)
                                         expanded_results.append({
                                             "collection": "CodeInteraction",
                                             "interaction_type": ixp.get("interaction_type", ""),
@@ -6564,6 +6572,7 @@ async def search_code_graph(
                                             "protocol": ixp.get("protocol", ""),
                                             "endpoint": ep,
                                             "file_path": ixp.get("file_path", ""),
+                                            **origin,
                                             "expanded": True,
                                             "hop": hop,
                                         })
@@ -6573,7 +6582,7 @@ async def search_code_graph(
                         elif coll_name == "CodeModule":
                             # Follow CodeInteraction edges where source_module → this module
                             try:
-                                mod_coll = client.collections.get(_project_collection("CodeModule"))
+                                mod_coll = client.collections.get(_project_collection("CodeModule", src))
                                 # v0.2.101 pull-in: exact path first (a
                                 # tokenized `limit=1` could pick
                                 # `src/run_all.py` for `src/run.py`),
@@ -6593,17 +6602,18 @@ async def search_code_graph(
                                         return_properties=[
                                             "interaction_type", "direction", "protocol",
                                             "endpoint", "file_path",
+                                            *_access_ask(ix_coll, src),
                                         ],
                                     )
-                                    for ix_obj in ix_resp.objects:
+                                    for ix_obj in _neighbours(ix_resp.objects, src):
                                         if len(expanded_results) >= CODE_EXPANSION_LIMIT:
                                             break
                                         ixp = ix_obj.properties
                                         ep = ixp.get("endpoint", "")
-                                        key = f"mod_ix:{identifier}:{ep}"
-                                        if key in visited_full_names:
+                                        key = (src, f"mod_ix:{identifier}:{ep}")
+                                        if key in visited:
                                             continue
-                                        visited_full_names.add(key)
+                                        visited.add(key)
                                         expanded_results.append({
                                             "collection": "CodeInteraction",
                                             "interaction_type": ixp.get("interaction_type", ""),
@@ -6611,6 +6621,7 @@ async def search_code_graph(
                                             "protocol": ixp.get("protocol", ""),
                                             "endpoint": ep,
                                             "file_path": ixp.get("file_path", ""),
+                                            **origin,
                                             "expanded": True,
                                             "hop": hop,
                                         })
@@ -7038,15 +7049,15 @@ def _code_identity_rows(
 
 
 def _resolve_code_function(func_coll, full_name: str, effective_project, *,
-                           uuid: str | None = None):
+                           uuid: str | None = None, extra=()):
     """:func:`_resolve_code_functions`, the first overload (or ``None``)."""
     found = _resolve_code_functions(
-        func_coll, full_name, effective_project, uuid=uuid)
+        func_coll, full_name, effective_project, uuid=uuid, extra=extra)
     return found[0] if found else None
 
 
 def _resolve_code_functions(func_coll, full_name: str, effective_project, *,
-                            uuid: str | None = None) -> list:
+                            uuid: str | None = None, extra=()) -> list:
     """The CANONICAL CodeFunction row of a function and of each overload of it,
     with their ``calls`` cross-references resolved.
 
@@ -7063,8 +7074,9 @@ def _resolve_code_functions(func_coll, full_name: str, effective_project, *,
     targets the canonical uuid) → a precise by-id fetch, no name lookup.
     Otherwise (a seed name) → :func:`_code_identity_rows` exact-then-fallback,
     then the canonical chunk of each (the edges live on chunk 0).
+    ``extra``: more properties to read off the called functions.
     """
-    refs = _code_return_references("calls")
+    refs = _code_return_references("calls", extra)
     if uuid:
         obj = _code_fetch_object_by_id(
             func_coll, uuid, "resolve_code_function.by_id",
@@ -7156,7 +7168,7 @@ def _dedup_objects_by_full_name(objects: list) -> list:
 # module docstring note in codegraph_vector_copy for the uuid-side contract.
 
 
-def _code_return_references(link_on: str) -> list:
+def _code_return_references(link_on: str, extra=()) -> list:
     """Build the `return_references` argument that resolves ONE named link.
 
     weaviate v4 requires `_QueryReference` instances here; a bare property
@@ -7168,7 +7180,8 @@ def _code_return_references(link_on: str) -> list:
     from vco_lib.codegraph_bounded_read import REFERENCE_PROPERTIES
 
     return [QueryReference(
-        link_on=link_on, return_properties=list(REFERENCE_PROPERTIES[link_on]))]
+        link_on=link_on,
+        return_properties=[*REFERENCE_PROPERTIES[link_on], *extra])]
 
 
 # One home (CLAUDE.md § "search before you add, extract before you duplicate"):
