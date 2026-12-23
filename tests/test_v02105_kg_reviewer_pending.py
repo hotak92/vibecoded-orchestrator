@@ -703,3 +703,54 @@ def test_the_reinject_says_nothing_when_nothing_is_pending(impl, tmp_path):
     (proj / ".claude").mkdir(parents=True)
     out = _run_reinject(impl, proj, tmp_path)
     assert "KG reviewer" not in out, out
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# A repository without any commit: said once
+# ═════════════════════════════════════════════════════════════════════════
+
+
+def _review_writes(root: Path, rel: str, session: str) -> None:
+    snap = guard.take_snapshot(root)
+    try:
+        (root / rel).write_text(NEW_NODE.replace("Warm start", rel))
+        sha, _lines = _commit(root, snap, [rel])
+    finally:
+        snap.cleanup()
+    assert sha is None
+    pending.surface(root, session, log=lambda _l: None)
+
+
+def test_a_repository_without_a_commit_is_told_once(tmp_path, repo):
+    r = tmp_path / "unborn"
+    (r / "knowledge").mkdir(parents=True)
+    _git(r, "init", "-q")
+    _review_writes(r, "knowledge/a.md", "")
+    assert "no commit yet" in pending.status_line(r), "no session heard it yet"
+    _review_writes(r, "knowledge/b.md", "s1")
+    rows = agent_alerts.collect(str(r), "s1")
+    assert len(rows) == 1
+    assert "has no commit yet" in rows[0]["message"]
+    assert "git commit" in rows[0]["message"]
+    # ... and never again: not at the next review, not at a session start.
+    _review_writes(r, "knowledge/c.md", "s1")
+    assert agent_alerts.collect(str(r), "s1") == []
+    assert pending.status_line(r) == ""
+    assert len(pending.pending_paths(r)) == 3, "the ledger still knows them"
+
+    # The user's first commit leaves the notes out: the next review commits them.
+    (r / "code.py").write_text("x = 1\n")
+    _git(r, "add", "code.py")
+    _git(r, "commit", "-q", "-m", "first")
+    snap = guard.take_snapshot(r)
+    try:
+        sha, lines = _commit(r, snap, [])
+    finally:
+        snap.cleanup()
+    assert sha, lines
+    assert pending.pending_paths(r) == []
+    # An ordinary skip is told as before.
+    (r / "knowledge" / "a.md").write_text("mine\n")
+    _review_writes(r, "knowledge/a.md", "s1")
+    assert len(agent_alerts.collect(str(r), "s1")) == 1
+    assert "no commit yet" not in pending.status_line(r)

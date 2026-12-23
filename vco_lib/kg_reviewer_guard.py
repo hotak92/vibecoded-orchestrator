@@ -2131,7 +2131,7 @@ def commit_block_reason(snap: Snapshot, paths: List[str],
         # The first commit is not the reviewer's to make: VCO makes it in a
         # repository it created (vco_lib.local_repo_first_commit), the user
         # in any other.
-        return "the project's repository has no commit yet"
+        return _pending.NO_FIRST_COMMIT
     if now != snap.start_head:
         moved = f"HEAD moved since the review started ({snap.start_head} -> {now})"
         changed = head_changed_paths(snap, now) if now else None
@@ -2228,6 +2228,8 @@ def commit_reviewer_changes(snap: Snapshot, kept: List[str], *,
     # the user's edit under the reviewer's name. Entries whose file now
     # equals HEAD (committed or reverted by anybody) are dropped first.
     try:
+        if snap.start_head is not None:
+            _pending.first_commit_exists(root)
         _pending.prune_settled(root, root, lambda rel: _head_bytes(root, rel))
         own: Set[str] = _pending.verified_own(
             root, lambda rel: snap.pre_bytes(rel)[1])

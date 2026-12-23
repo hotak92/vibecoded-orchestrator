@@ -87,6 +87,12 @@ ARCHIVE_EVENT_TTL_DAYS = 14
 #: reviewer bytes -- never for a set that merely shrank.
 ALERT_SIG_KEY = "alert_sig"
 
+#: The skip reason in a repository without any commit: the first one is the
+#: user's to make. Every review would skip for it, so the session is told ONCE
+#: (:data:`FIRST_COMMIT_TOLD_KEY`), not at every review and session start.
+NO_FIRST_COMMIT = "the project's repository has no commit yet"
+FIRST_COMMIT_TOLD_KEY = "first_commit_told"
+
 Log = Callable[[str], None]
 
 
@@ -140,6 +146,8 @@ def load(project_root: "str | Path") -> Dict[str, object]:
     if isinstance(alerted, list):
         out[ALERT_SIG_KEY] = sorted(  # type: ignore[index]
             a for a in alerted if isinstance(a, str))
+    if data.get(FIRST_COMMIT_TOLD_KEY) is True:
+        out[FIRST_COMMIT_TOLD_KEY] = True
     events = data.get(ARCHIVE_EVENTS_KEY)
     if isinstance(events, list):
         out[ARCHIVE_EVENTS_KEY] = [  # type: ignore[index]
@@ -445,6 +453,35 @@ def _alerted(data: Mapping[str, object]) -> List[str]:
 # ── what the session is told ───────────────────────────────────────────────
 
 
+def _awaits_first_commit(entry: Mapping[str, object]) -> bool:
+    return entry.get("reason") == NO_FIRST_COMMIT
+
+
+def _to_tell(data: Mapping[str, object]) -> Dict[str, dict]:
+    """The pending entries a session is told about: all of them, minus those
+    that wait for the repository's first commit once that was said."""
+    entries: Dict[str, dict] = dict(data.get("paths") or {})  # type: ignore[arg-type]
+    if data.get(FIRST_COMMIT_TOLD_KEY) is True:
+        return {r: e for r, e in entries.items() if not _awaits_first_commit(e)}
+    return entries
+
+
+def _first_commit_note(entries: Mapping[str, dict]) -> str:
+    if not any(_awaits_first_commit(e) for e in entries.values()):
+        return ""
+    return (" The project's git repository has no commit yet, so the reviewer "
+            "commits nothing there: make the first commit (`git add knowledge` "
+            "+ `git commit`) and its later notes are committed again.")
+
+
+def first_commit_exists(project_root: "str | Path") -> None:
+    """The repository has a commit now: files still left from the time it had
+    none are named again like any other. Never raises."""
+    data = load(project_root)
+    if data.pop(FIRST_COMMIT_TOLD_KEY, None):
+        _save(project_root, data)
+
+
 def _name_paths(rels: List[str]) -> str:
     shown = rels[:MAX_PATHS_IN_LINE]
     more = len(rels) - len(shown)
@@ -456,7 +493,7 @@ def status_line(project_root: "str | Path") -> str:
     """One line for the session-start / compaction re-inject, or ``""`` when
     nothing is pending. Never raises."""
     data = load(project_root)
-    entries: Dict[str, dict] = dict(data.get("paths") or {})  # type: ignore[arg-type]
+    entries = _to_tell(data)
     archive = archive_message(project_root)
     if not entries:
         return f"## KG reviewer: archive requests\n{archive}" if archive else ""
@@ -474,20 +511,21 @@ def status_line(project_root: "str | Path") -> str:
     return (f"## KG reviewer: {len(rels)} file(s) left uncommitted since "
             f"{since}\n{_name_paths(rels)} - review them and commit the ones "
             f"you want (`git add` + `git commit`); a later review folds in "
-            f"the unchanged ones by itself.{full}"
+            f"the unchanged ones by itself.{_first_commit_note(entries)}{full}"
             + (f"\n{archive}" if archive else ""))
 
 
 def alert_message(project_root: "str | Path") -> str:
     """The one-line alert text (``""`` when nothing is pending)."""
     data = load(project_root)
-    entries: Dict[str, dict] = dict(data.get("paths") or {})  # type: ignore[arg-type]
+    entries = _to_tell(data)
     if not entries:
         return ""
     rels = sorted(entries)
     since = min(str(e.get("first_seen") or "") for e in entries.values()) or "?"
     return (f"kg-reviewer left {len(rels)} file(s) uncommitted since {since}: "
-            f"{_name_paths(rels)} - review and commit them.")
+            f"{_name_paths(rels)} - review and commit them."
+            + _first_commit_note(entries))
 
 
 def surface(project_root: "str | Path", session_id: str,
@@ -505,7 +543,7 @@ def surface(project_root: "str | Path", session_id: str,
     matches): the re-inject line (:func:`status_line`) is then the channel,
     and the signature is still stored so retries do not pile rows up."""
     data = load(project_root)
-    entries: Dict[str, dict] = dict(data.get("paths") or {})  # type: ignore[arg-type]
+    entries = _to_tell(data)
     pending_msg = alert_message(project_root)
     sig = signature(entries)
     new_pending = bool(pending_msg) and bool(set(sig) - set(_alerted(data)))
@@ -530,6 +568,8 @@ def surface(project_root: "str | Path", session_id: str,
     data = dict(load(project_root))
     if new_pending:
         data[ALERT_SIG_KEY] = sig
+    if filed and new_pending and _first_commit_note(entries):
+        data[FIRST_COMMIT_TOLD_KEY] = True
     if filed and archive:
         # Delivered once: the archive record leaves the ledger. Undelivered
         # (no session id), it stays for the session-start line until its TTL.
