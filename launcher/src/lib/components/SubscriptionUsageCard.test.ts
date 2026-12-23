@@ -102,6 +102,14 @@ describe('SubscriptionUsageCard.svelte', () => {
     expect(document.body.textContent).not.toContain('in use');
   });
 
+  it('shows the bars only: the per-agent rows a gateway sends are not listed (owner 2026-12-23)', async () => {
+    const withAgents = answer([kimi]);
+    if (withAgents?.ok) Object.assign(withAgents.snapshot, { agents: [{ session: 's', agent: 'agent-aaa', model: 'glm-5.4' }] });
+    await mountCard(async () => withAgents);
+    expect(document.querySelectorAll('[role="progressbar"]').length).toBe(2);
+    expect(document.body.textContent).not.toMatch(/who answered|agent-aaa|glm-5\.4/i);
+  });
+
   it('renders nothing where the gateway is not running', async () => {
     await mountCard(async () => ({ ok: false, reason: 'not_running', message: 'no gateway' }));
     expect(document.querySelector('.usage-card')).toBeNull();

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The usage card no longer shows the "Who answered" list.** Home and Preferences → Subscription usage show only the
+  usage bars. The gateway still records which model answered each agent, in the `agents` block of `GET /usage/windows`.
+
 ## [0.2.112] - 2026-12-22
 
 ### Added
