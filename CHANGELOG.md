@@ -88,6 +88,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the check that protects a collection named in the project's settings found nothing. The check also refuses now when the
   project folder does not exist, and says so. The command that takes a stopped agent off the list stands on a line of
   its own, for every system.
+- **Windows: names with accents survive between the launcher and its helpers.** The helpers read the launcher's text in
+  the Windows code page, so a folder such as `C:\Users\José` became another folder, and an answer with an accent could
+  not be read at all. A code file in an old encoding that holds impossible bytes is reported again, too.
+- **Windows: a launcher that is not running is no longer called busy.** Windows takes two seconds to refuse a
+  connection, the time VCO waited, so a missing hub read as "running, but did not answer". The two container checks at
+  session start had the same fault: a healthy service could look dead and be restarted.
+- **Windows: starting the containers at login uses the `docker` or `podman` found on the PATH**, not another copy in the
+  Windows folder.
 - **Windows: moving VCO to another folder no longer makes its own files look edited.** The update did not recognise the
   files written for the old folder, backed each one up and said it was changed.
 - Windows: a folder named `proc` at the top of the drive made VCO believe that every other Claude Code session was gone,

@@ -136,8 +136,10 @@ HUB_DISCOVERY_TTL_SECONDS: float = 5.0
 
 #: Connect/read timeouts for the singleton requests session. Localhost
 #: should respond in single-digit ms; 2 s connect / 5 s read is plenty
-#: while still failing fast when the launcher isn't running.
-_CONNECT_TIMEOUT_SECONDS: float = 2.0
+#: while still failing fast when the launcher isn't running. Windows tries a
+#: closed port again for about 2 s before it says "refused": cut off earlier, a
+#: launcher that is not running read as one that does not answer.
+_CONNECT_TIMEOUT_SECONDS: float = 6.0 if sys.platform == "win32" else 2.0
 _READ_TIMEOUT_SECONDS: float = 5.0
 # The native local model server's lifecycle timeouts (`NATIVE_ACTION_CLIENT_TIMEOUT_S`,
 # `HUB_STOP_TIMEOUT_S`, `HUB_STOP_CLI_TIMEOUT_S`) live in the stdlib-only leaf

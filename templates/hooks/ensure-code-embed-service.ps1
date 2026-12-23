@@ -38,11 +38,12 @@ $VcoComposeDir = Resolve-VcoComposeDir -RepoRoot ((Resolve-Path (Join-Path $Scri
 $ComposeDir = $VcoComposeDir.Dir
 $ComposeDirRefusal = $VcoComposeDir.Refusal
 
-# Cross-OS port probe via System.Net.Sockets.TcpClient.
+# Cross-OS port probe via System.Net.Sockets.TcpClient. 127.0.0.1, not localhost:
+# Windows tries ::1 first and takes 2 s to refuse it, the whole timeout.
 function Test-PortOpen([int]$port, [int]$timeoutSec = 2) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
-        $iar = $client.BeginConnect("localhost", $port, $null, $null)
+        $iar = $client.BeginConnect("127.0.0.1", $port, $null, $null)
         $ok = $iar.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($timeoutSec))
         if ($ok -and $client.Connected) { return $true }
         return $false

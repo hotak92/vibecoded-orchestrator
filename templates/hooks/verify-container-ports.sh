@@ -300,13 +300,13 @@ probe_port() {
     local kind="$1" port="$2" endpoint="${3:-}"
     case "$kind" in
         http)
-            curl -sf --max-time 3 -o /dev/null "http://localhost:${port}${endpoint}" 2>/dev/null
+            curl -sf --max-time 3 -o /dev/null "http://127.0.0.1:${port}${endpoint}" 2>/dev/null
             ;;
         httpkey)
             [ -n "$LM_KEY_FILE" ] || return 1
             curl -sf --max-time 3 -o /dev/null \
                 -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") \
-                "http://localhost:${port}${endpoint}" 2>/dev/null
+                "http://127.0.0.1:${port}${endpoint}" 2>/dev/null
             ;;
         tcp)
             ( exec 3<>/dev/tcp/localhost/${port} ) 2>/dev/null
