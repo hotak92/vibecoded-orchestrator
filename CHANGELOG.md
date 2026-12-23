@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what it promises: `--desktop-icon-only` for a shortcut that opens an old launcher, and the ordinary bundle update,
   which backs up your changed files, for a damaged bundle record. There is still no `--force`: it could only mean
   overwriting files without a backup.
+- Help and documentation that still named Ollama as VCO's model runtime (`install.ps1 -Help` among them) now say what
+  runs since v0.2.111: llama.cpp's model server.
 
 ### Removed
 

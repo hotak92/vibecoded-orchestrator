@@ -25,7 +25,7 @@ When providing RAG guidance, you can reference this workflow's working implement
 - Auto-sync via hooks when source files change
 
 **Embeddings**: qwen3-embedding:0.6b
-- Provider: Ollama (local, free, no API costs)
+- Provider: VCO's local model server, llama.cpp (local, free, no API costs)
 - Dimensions: 1024
 - Quality: High performance on MTEB benchmarks
 - Latency: ~500ms for semantic queries

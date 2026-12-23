@@ -829,7 +829,7 @@ Fixed in `scripts/build-bundled-launcher.sh` at commit `fe345a0` — pull/rebase
 
 ## Embedding service / OpenAI key validation failures
 
-Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either Ollama (local, default) or OpenAI (paid); since v0.2.111 the local default is served by the local model server (llama.cpp) instead of Ollama. The provider abstraction lives under `vco_lib/embedding_providers/`.
+Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either the local model server (llama.cpp, default; Ollama before v0.2.111) or OpenAI (paid). The provider abstraction lives under `vco_lib/embedding_providers/`.
 
 **"OpenAI key validation failed"** in the launcher Settings tab: validation hits `GET https://api.openai.com/v1/models/text-embedding-3-small` — a **free** endpoint per OpenAI's docs (no token billing for `GET /v1/models/<model>`). The probe accepts HTTP 200 (key works) and HTTP 429 (rate-limited but key is valid). Anything else — 401, 403, 404, network error — means the key really is bad.
 
@@ -1170,7 +1170,7 @@ Failure mode: the assertion compares `AdoptionReport { adopted, deferred, no_cha
 
 The CodeSage-Large-v2 GPU build is shipped through `claude_mcp_servers/code_embedding_service/Dockerfile.cuda` (CUDA 12.6) and `Dockerfile.cuda128` (CUDA 12.8, for the RTX 50 series and newer; `python -m vco_lib.cuda_build` prints which one the GPU needs) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
 
-Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is Ollama-served `qwen3-embedding:0.6b` for code embeddings (CPU); since v0.2.111 the same model is served by the local model server (llama.cpp). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
+Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is `qwen3-embedding:0.6b` on the local model server (llama.cpp) for code embeddings (CPU). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
 
 ## SELinux: bind-mount layouts need a `:Z` flag
 

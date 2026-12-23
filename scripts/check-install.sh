@@ -93,7 +93,7 @@ fi
 section "Compose files — image tags pinned"
 unpinned=$(grep -nE '^\s*image:\s*\S+:latest' infrastructure/*.yml 2>/dev/null || true)
 if [ -n "$unpinned" ]; then
-    # ollama:latest is intentional (rolling) — flag but don't fail
+    # A rolling tag is worth a look, not a failure
     note "WARN — unpinned image tags (review):"
     echo "$unpinned" | sed 's/^/    /'
 else

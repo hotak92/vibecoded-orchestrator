@@ -45,7 +45,7 @@ Clicking the **Remove** button on a non-built-in MCP card calls
 2. Calls `deregister_mcp` to drop `mcpServers.<id>` from
    `~/.claude.json`.
 
-Built-in MCP servers (`weaviate-kg`, `ollama`, `search`, `code-embed`)
+Built-in MCP servers (`weaviate-kg`, `playwright`)
 cannot be removed — they're managed by the orchestrator. Use the
 toggle to disable them instead.
 
