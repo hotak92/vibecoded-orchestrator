@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matcher, another command or another setting of yours stays.
 - On Windows, an update could not recognise an older VCO registration written in the form used since v0.2.110, so a
   later timeout change would not have reached it.
+- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
+  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
 ### Removed
 

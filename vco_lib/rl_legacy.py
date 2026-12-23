@@ -642,8 +642,10 @@ def find_foreign_mcp_rows(db_path: Optional[Path] = None,
 
 
 def _under(path: str, root: Path) -> bool:
+    """Is this interpreter's own place below ``root``? The last link is not
+    followed: a POSIX venv's python is one, to the system's python."""
     try:
-        Path(path).resolve().relative_to(root.resolve())
+        Path(path).parent.resolve().relative_to(root.resolve())
         return True
     except (ValueError, OSError):
         return False
