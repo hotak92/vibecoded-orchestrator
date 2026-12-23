@@ -1070,8 +1070,12 @@ the full commit id; the same `restore` command takes it.
 
 `restore` changes only files where your edit fits, names the others, and can be run again. An entry an **earlier** update
 left is reported at launcher start, at the end of an update and by `vco doctor`, never applied: it may be old. When HEAD's
-reflog does not tie the entry to a VCO update, the text says that VCO cannot tell whose it is. If you do not need the
-changes, dismiss the entry; the stash is not touched.
+reflog does not tie the entry to a VCO update, the text says that VCO cannot tell whose it is. If you do
+not need the changes, dismiss the entry; the stash is not touched.
+
+**Continue update** after you finished the merge in a terminal works the same way: it says what is kept and applies
+nothing. It adds a stash entry in one case only: no file holds any of the changes, the stash does not list them, and
+they would have gone in without a conflict, so git probably lost them.
 
 ## Update Bundle deferrals: `UPDATE_DEFERRED.md`
 

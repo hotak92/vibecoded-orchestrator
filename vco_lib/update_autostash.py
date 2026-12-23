@@ -531,31 +531,90 @@ def _names(files: Sequence[str]) -> str:
     return f"{shown} and {more} more" if more > 0 else shown
 
 
-def _own_entry(folder: Path, rows: list[tuple[str, str]], before_tip: Optional[str],
-               created: Optional[str]) -> Optional[str]:
-    """The entry the git operation created and kept.
+def _own_entry(rows: list[tuple[str, str]], created: str) -> Optional[str]:
+    """The entry the git operation created and kept, by its id (what git printed
+    as "Created autostash: …", or held in ``MERGE_AUTOSTASH``)."""
+    return next((s for s, _ in rows if s.startswith(created)), None)
 
-    *created* (the id git printed as "Created autostash: …", or read from
-    ``MERGE_AUTOSTASH``) is exact. Without it: the one ``autostash`` entry
-    above *before_tip* — the stash tip recorded before the operation, ``none``
-    for an empty stash — whose base commit this checkout's HEAD has been on
-    (the stash is shared by every worktree of the repository).
-    """
-    if created:
-        return next((s for s, _ in rows if s.startswith(created)), None)
-    if before_tip is None:
-        return None
+
+def _new_autostashes(folder: Path, rows: list[tuple[str, str]],
+                     before_tip: Optional[str]) -> list[str]:
+    """``autostash`` entries above *before_tip* (the stash tip recorded before
+    the operation, ``none`` for an empty stash) made from a commit this
+    checkout's HEAD has been on. NOT proof that they are this operation's: the
+    stash is shared with every session and worktree of the repository."""
     shas = [s for s, _ in rows]
     if before_tip == "none":
         new = rows
     elif before_tip in shas:
         new = rows[:shas.index(before_tip)]
     else:
-        return None
+        return []
     been_on = {s for s, _ in _head_reflog(folder)}
-    own = [s for s, subject in new if subject == AUTOSTASH_SUBJECT
-           and _out(folder, "rev-parse", f"{s}^1").strip() in been_on]
-    return own[0] if len(own) == 1 else None
+    return [s for s, subject in new if subject == AUTOSTASH_SUBJECT
+            and _out(folder, "rev-parse", f"{s}^1").strip() in been_on]
+
+
+def _report_unnamed(folder: Path, before_tip: Optional[str]) -> SettleResult:
+    """Git named no autostash, so no entry can be proven ours: report only."""
+    found = _new_autostashes(folder, _stash_list(folder), before_tip)
+    missing = {s: files for s in found if (files := missing_files(folder, s))}
+    if not missing:
+        return SettleResult("none")
+    _emit(folder)
+    sha, files = next(iter(missing.items()))
+    return SettleResult(
+        "kept", sha, files,
+        f"During the update, uncommitted changes to {_names(files)} went into the git stash "
+        f"(entry {sha[:10]}). VCO cannot tell whether the update or another git command put them "
+        f"there, so it did not touch them. If they are yours: {_restore_command(folder, sha)}")
+
+
+def _settle_late(folder: Path, sha: Optional[str], created: str) -> SettleResult:
+    """The operation was concluded earlier, perhaps by the user, who may have
+    resolved, left out or dropped the changes on purpose: report, never apply.
+
+    Listed: kept, with the command. Not listed: the user dropped it, or git lost
+    it. Only when no file holds or builds on any of it, and it would have gone in
+    cleanly (so git had no conflict to ask the user about), is it stored again.
+    """
+    unmerged = _unmerged(folder)
+    if sha is not None:
+        if unmerged:
+            return SettleResult(
+                "conflict", sha, unmerged,
+                f"Your local changes conflict with the update in {_names(unmerged)}. They are "
+                f"kept in the git stash (entry {sha[:10]}).")
+        missing = missing_files(folder, sha)
+        _emit(folder)
+        state = (f"are not in your files, or only in part: {_names(missing)}. VCO did not put them "
+                 "back, because that may have been your choice. If you want them" if missing else
+                 "are in your files. To check that and remove the spare copy")
+        return SettleResult(
+            "kept", sha, missing,
+            f"The local changes set aside before the merge {state}: "
+            f"{_restore_command(folder, sha)}. They are kept in the git stash (entry {sha[:10]}).")
+    lost = None if unmerged else _unstored(folder, created)
+    if lost is None:
+        return SettleResult("none")
+    changes = _changes(folder, lost)
+    left_out = _left_out(folder, lost)
+    if len(left_out) < len(changes):
+        return SettleResult("none")
+    command = _restore_command(folder, lost)
+    if any(_wanted(folder, c, _head_side(folder, c.path)) is None for c in changes):
+        return SettleResult(
+            "kept", lost, left_out,
+            f"The local changes set aside before the merge ({_names(left_out)}) are neither in your "
+            "files nor in the git stash. If you dropped them, there is nothing to do. If not, this "
+            f"brings back what fits: {command}")
+    listed = _store(folder, lost, RETRY_DELAYS_S[:2], time.sleep)
+    _emit(folder)
+    return SettleResult(
+        "kept", lost, left_out,
+        f"Local changes set aside before the merge are not in your files: {_names(left_out)}. VCO "
+        "did not put them back, because leaving them out may have been your choice. They are kept "
+        f"{'in the git stash as ' if listed else 'as '}commit {lost}. To put them back: {command}")
 
 
 def settle(folder: Path, *, before_tip: Optional[str] = None, created: Optional[str] = None,
@@ -564,25 +623,18 @@ def settle(folder: Path, *, before_tip: Optional[str] = None, created: Optional[
     """Put the changes this update's git operation kept back in the working
     tree. See the module docstring; ``kept`` also writes the ledger entry.
 
-    *late*: the operation was concluded earlier, perhaps by the user. A commit
-    the stash does not list is then stored and reported, never applied."""
+    Only *created*, the id of this operation's own autostash, allows a write.
+    Without it, entries above *before_tip* are reported (:func:`_report_unnamed`);
+    with *late*, everything is (:func:`_settle_late`)."""
     folder = Path(folder)
-    sha = _own_entry(folder, _stash_list(folder), before_tip, created)
+    if not created:
+        return _report_unnamed(folder, before_tip)
+    sha = _own_entry(_stash_list(folder), created)
+    if late:
+        return _settle_late(folder, sha, created)
     listed = sha is not None
-    if sha is None and created:
+    if sha is None:
         sha = _unstored(folder, created)
-        if late and sha is not None:
-            left_out = _left_out(folder, sha)
-            if not left_out:
-                return SettleResult("none")
-            listed = _store(folder, sha, delays, sleep)
-            _emit(folder)
-            return SettleResult(
-                "kept", sha, left_out,
-                f"Local changes set aside before the merge are not in your files: "
-                f"{_names(left_out)}. VCO did not put them back, because leaving them out may "
-                f"have been your choice. They are kept {'in the git stash as ' if listed else 'as '}"
-                f"commit {sha}. To put them back: {_restore_command(folder, sha)}")
         listed = sha is not None and _store(folder, sha, delays, sleep)
     if sha is None:
         return SettleResult("none")
@@ -877,7 +929,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--before-tip", help="stash tip before the operation, or `none`")
     p.add_argument("--created", help="the autostash commit git reported")
     p.add_argument("--late", action="store_true",
-                   help="time has passed: report, do not apply, what the stash does not list")
+                   help="time has passed and the user may have acted: report, never apply")
     p = verb("restore", "put the changes of one stash entry back, then remove the entry")
     p.add_argument("--sha", required=True)
     p = verb("drop", "remove exactly one stash entry, by commit id (used by the launcher)")

@@ -123,14 +123,12 @@ def test_the_measured_state_is_a_kept_stash_without_unmerged_files(clone):
     assert (clone / "gone.txt").exists() and len(stashes(clone)) == 1
 
 
-@pytest.mark.parametrize("by", ["created", "tip"])
-def test_a_lock_released_later_restores_edits_and_deletions(clone, by):
+def test_a_lock_released_later_restores_edits_and_deletions(clone):
     dirty(clone)
     out = pull(clone)
     released = threading.Timer(0.3, lambda: lock(clone).unlink())
     released.start()
-    how = {"created": created(out)} if by == "created" else {"before_tip": "none"}
-    result = ua.settle(clone, delays=(0.2, 0.4, 0.8, 1.6), **how)
+    result = ua.settle(clone, created=created(out), delays=(0.2, 0.4, 0.8, 1.6))
     released.join()
     assert (result.status, result.dropped) == ("restored", True)
     assert_mine_is_back(clone)
@@ -276,8 +274,7 @@ def test_the_printed_command_restores_drops_and_clears_the_entry(clone):
     assert stashes(clone) == [] and not ledger(clone)
 
 
-@pytest.mark.parametrize("by", ["created", "tip"])
-def test_a_users_own_stash_is_never_applied_or_dropped(clone, by):
+def test_a_users_own_stash_is_never_applied_or_dropped(clone):
     write(clone / "a.txt", edited(9, "MY OLD STASH"))
     git(clone, "stash", "push", "-qm", "autostash")
     [mine] = stashes(clone)
@@ -288,8 +285,8 @@ def test_a_users_own_stash_is_never_applied_or_dropped(clone, by):
     write(clone / "up.txt", LINES)
     git(clone, "stash", "push", "-qm", "later", "--", "up.txt")
     later = stashes(clone)[0]
-    how = {"created": created(out)} if by == "created" else {"before_tip": mine}
-    assert ua.settle(clone, delays=FAST, **how).status == "restored"
+    result = ua.settle(clone, created=created(out), before_tip=mine, delays=FAST)
+    assert result.status == "restored"
     assert_mine_is_back(clone)
     assert stashes(clone) == [later, mine]
 
@@ -303,6 +300,19 @@ def test_without_an_entry_of_this_pull_older_ones_are_left_alone(clone):
     assert ua.settle(clone, before_tip="0" * 40).status == "none"  # tip gone: cannot say
     assert ua.settle(clone).status == "none"
     assert stashes(clone) == [old] and (clone / "gone.txt").exists()
+
+
+def test_without_an_id_a_new_entry_is_reported_never_taken(clone):
+    """Review E4: another session's autostash looks exactly like ours."""
+    write(clone / "a.txt", edited(5, "ANOTHER SESSION"))
+    theirs = git(clone, "stash", "create", "autostash").stdout.strip()
+    git(clone, "checkout", "-q", "--", ".")
+    git(clone, "stash", "store", "-m", "autostash", theirs)
+    result = ua.settle(clone, before_tip="none", delays=FAST)
+    assert (result.status, result.sha, result.files) == ("kept", theirs, ["a.txt"])
+    assert "cannot tell" in result.message and " restore " in result.message
+    assert (clone / "a.txt").read_text(encoding="utf-8") == "".join(LINES)
+    assert stashes(clone) == [theirs] and ledger(clone)
 
 
 def test_an_autostash_of_another_worktree_is_not_ours(clone, tmp_path):
@@ -502,6 +512,43 @@ def test_later_on_unlisted_changes_are_reported_not_applied(clone):
     assert (result.status, result.files) == ("kept", ["a.txt", "b.txt", "gone.txt"])
     assert (clone / "gone.txt").exists() and stashes(clone) == [result.sha]
     assert ledger(clone) and result.sha in result.message
+
+
+@pytest.mark.parametrize("dropped", [True, False])
+def test_later_on_a_conflict_the_user_resolved_stays_resolved(clone, dropped):
+    """Review E1: resolved in a terminal in favour of the update, entry dropped
+    as git suggests, or not yet."""
+    write(clone / "up.txt", edited(3, "MINE"))
+    out = pull(clone, held=False)
+    [sha] = stashes(clone)
+    git(clone, "checkout", "--ours", "--", "up.txt")
+    git(clone, "add", "up.txt")
+    if dropped:
+        git(clone, "stash", "drop", "-q")
+    resolved = (clone / "up.txt").read_bytes()
+    result = ua.settle(clone, created=created(out), late=True, delays=FAST)
+    assert result.status == "kept" and sha[:10] in result.message
+    assert (clone / "up.txt").read_bytes() == resolved
+    assert git(clone, "status", "--porcelain", "-uno").stdout == ""
+    assert stashes(clone) == ([] if dropped else [sha])
+    assert pins(clone) == [] and ledger(clone) is not dropped
+
+
+def test_later_on_changes_put_back_by_hand_leave_only_a_spare_copy(clone):
+    dirty(clone)
+    out = pull(clone)
+    lock(clone).unlink()
+    git(clone, "stash", "apply", "-q")
+    result = ua.settle(clone, created=created(out), late=True, delays=FAST)
+    assert (result.status, result.files) == ("kept", [])
+    assert "are in your files" in result.message and len(stashes(clone)) == 1
+
+
+def test_later_on_an_unresolved_conflict_still_reaches_the_modal(clone):
+    write(clone / "up.txt", edited(3, "MINE"))
+    out = pull(clone, held=False)
+    result = ua.settle(clone, created=created(out), late=True, delays=FAST)
+    assert (result.status, result.files) == ("conflict", ["up.txt"])
 
 
 def test_later_on_work_built_on_the_changes_is_not_reported(clone):

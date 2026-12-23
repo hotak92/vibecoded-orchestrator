@@ -142,8 +142,8 @@ pub(crate) fn without_autostash_report(output: &str) -> String {
 }
 
 /// The commit git named in "Created autostash: <abbreviated id>" (the same in
-/// git 2.43 and 2.56). A hint that makes the match exact; without it the entry
-/// is found from the stash tip recorded before.
+/// git 2.43 and 2.56). Only this id proves an entry is the operation's own;
+/// without it, new entries are reported and not touched.
 fn created_autostash(output: &str) -> Option<&str> {
     let id = output
         .split_once("Created autostash: ")?
@@ -238,9 +238,8 @@ pub(crate) async fn settle_recorded(repo: &Path, surface: &str, sha: Option<&str
 }
 
 /// [`settle_recorded`] some time after the operation was concluded, possibly
-/// by the user in a terminal. An entry the stash lists is put back. One it does
-/// not list, whose edits are not in the files, is kept and reported but not
-/// applied: leaving them out may have been the user's own choice.
+/// by the user in a terminal, who may have resolved, left out or dropped the
+/// changes on purpose. Reports what is kept and how to get it; applies nothing.
 async fn settle_late(repo: &Path, surface: &str, sha: Option<&str>) -> Settled {
     match sha {
         Some(sha) => run_settle(repo, surface, None, Some(sha.to_string()), true, sha).await,
@@ -432,25 +431,6 @@ pub(crate) async fn drop_autostash(repo: &Path, sha: &str) -> bool {
             false
         }
     }
-}
-
-/// The entry to drop once a pop conflict is resolved: the recorded one, or,
-/// for a record written before v0.2.113, the newest entry if it is an
-/// autostash. Never just "whatever is on top".
-pub(crate) async fn resolved_pop_entry(repo: &Path, recorded: Option<String>) -> Option<String> {
-    if recorded.is_some() {
-        return recorded;
-    }
-    let out = run_git_raw_env(
-        repo,
-        &["stash", "list", "-1", "--format=%H %gs"],
-        &[("LC_ALL", "C")],
-    )
-    .await
-    .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let (sha, subject) = line.split_once(' ')?;
-    (subject == "autostash").then(|| sha.to_string())
 }
 
 /// `ResetHard` discards the working tree on purpose, but its backup is taken
@@ -900,19 +880,12 @@ pub(crate) mod tests {
 
     /// Resolving a pop conflict drops the recorded entry, never the newest.
     #[tokio::test]
-    async fn the_resolved_entry_is_found_by_commit() {
+    async fn the_resolved_entry_is_dropped_by_commit() {
         let (_tmp, local) = clone_with_wip();
         let ours = out(&local, &["stash", "create", "autostash"]);
         run_git(&local, &["stash", "store", "-m", "autostash", &ours]);
-        assert_eq!(
-            super::resolved_pop_entry(&local, None).await,
-            Some(ours.clone())
-        );
         run_git(&local, &["stash", "push", "-qm", "another session"]);
         let theirs = stashes(&local)[0].clone();
-        assert_eq!(super::resolved_pop_entry(&local, None).await, None);
-        let entry = super::resolved_pop_entry(&local, Some(ours.clone())).await;
-        assert_eq!(entry, Some(ours.clone()));
         assert!(super::drop_autostash(&local, &ours).await);
         assert_eq!(stashes(&local), vec![theirs]);
     }
@@ -929,6 +902,17 @@ pub(crate) mod tests {
     /// autostash (`says` replaces it), as another git version would.
     #[cfg(unix)]
     fn with_other_wording<F: std::future::Future>(dir: &Path, says: &str, f: F) -> F::Output {
+        with_git_saying(dir, says, true, f)
+    }
+
+    /// `names`: whether the "Created autostash: <id>" line stays.
+    #[cfg(unix)]
+    fn with_git_saying<F: std::future::Future>(
+        dir: &Path,
+        says: &str,
+        names: bool,
+        f: F,
+    ) -> F::Output {
         use std::os::unix::fs::PermissionsExt;
         let real = vct_launcher_core::paths::which_on_path("git").expect("git");
         let bin = dir.join("fake-bin");
@@ -937,10 +921,15 @@ pub(crate) mod tests {
         let script = format!(
             "#!/bin/sh\ncase \"$1\" in pull|rebase) ;; *) exec '{real}' \"$@\" ;; esac\n\
              '{real}' \"$@\" >'{bin}/out' 2>'{bin}/err'; rc=$?\n\
-             grep -vi stash '{bin}/out'\ngrep -vi stash '{bin}/err' >&2\n\
+             {id}grep -vi stash '{bin}/out'\ngrep -vi stash '{bin}/err' >&2\n\
              cat '{bin}/says' >&2\nexit $rc\n",
             real = real.display(),
             bin = bin.display(),
+            id = if names {
+                format!("grep '^Created autostash' '{}/out'\n", bin.display())
+            } else {
+                String::new()
+            },
         );
         std::fs::write(bin.join("git"), script).unwrap();
         std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -958,12 +947,12 @@ pub(crate) mod tests {
         })
     }
 
-    /// The outcome comes from the stash and the index, whatever git prints:
-    /// the 2.56 wordings, or not a word about the autostash.
+    /// The outcome comes from the stash and the index, whatever git says about
+    /// the re-apply. Only the id of the commit it created is read.
     #[cfg(unix)]
     #[test]
     fn the_outcome_does_not_depend_on_gits_wording() {
-        for says in ["", AUTOSTASH_REPORTS[2], AUTOSTASH_REPORTS[3]] {
+        for says in [AUTOSTASH_REPORTS[2], AUTOSTASH_REPORTS[3]] {
             let (tmp, local) = clone_with_wip();
             hook_once(&local, "post-merge", TAKE_LOCK);
             let done = with_other_wording(tmp.path(), says, pull_ff(&local));
@@ -971,20 +960,35 @@ pub(crate) mod tests {
             assert_wip_is_back_and_copied(&local);
 
             let (tmp, local) = clone_with_wip();
-            hook_once(&local, "post-merge", TAKE_LOCK);
-            let done = with_other_wording(
-                tmp.path(),
-                says,
-                merge_upstream(&local, "test_autostash", None),
-            );
-            assert!(done.is_ok(), "merge: {says}");
-            assert_wip_is_back_and_copied(&local);
-
-            let (tmp, local) = clone_with_wip();
             hook_once(&local, "post-merge", COMMIT_OVER_EDIT);
             let done = with_other_wording(tmp.path(), says, pull_ff(&local));
             assert_pop_conflict(&local, done.err());
         }
+    }
+
+    /// A git that does not name the commit: no entry can be proven ours, so the
+    /// changes stay in the stash and the user is told.
+    #[cfg(unix)]
+    #[test]
+    fn without_the_commits_id_the_changes_are_reported_not_applied() {
+        let (tmp, local) = clone_with_wip();
+        hook_once(&local, "post-merge", TAKE_LOCK);
+        let done = with_git_saying(
+            tmp.path(),
+            "",
+            false,
+            merge_upstream(&local, "test_autostash", None),
+        );
+        let Ok(done) = done else {
+            panic!("the update goes on");
+        };
+        let note = done.local_changes_note.expect("the user is told");
+        assert!(
+            note.contains(EDITED) && note.contains(" restore "),
+            "{note}"
+        );
+        assert_eq!(stashes(&local).len(), 1);
+        assert_ne!(read(&local, EDITED), MINE, "not touched");
     }
 
     /// Someone commits the edited file while the pull is finishing, so the
