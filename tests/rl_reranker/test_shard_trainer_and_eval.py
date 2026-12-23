@@ -887,3 +887,22 @@ def test_offline_mrr_counts_only_citations_in_plain_cosine_top_k(tmp_path):
     assert rep["n_queries"] == int((~np.isnan(live_c.mrr)).sum())
     assert rep["cosine"] == pytest.approx(round(nan_mean(live_c.mrr), 5))
     assert rep["model"] == pytest.approx(round(nan_mean(live_m.mrr), 5))
+
+
+@pytest.mark.parametrize("extra, split, why", [
+    # 60 queries of one project span 7.5 days; the time hold-out starts 27 h
+    # after the validation split does.
+    (["--purge-hours", "168"], "train", "168 h older"),
+    (["--purge-hours", "24", "--val", "0.05"], "val", "24 h older"),
+    (["--purge-hours", "0", "--val", "0.001"], "val", "less than one query"),
+    (["--purge-hours", "0", "--select-on", "dev"], "dev", "--dev-project"),
+])
+def test_an_empty_split_is_a_plain_refusal(shard, tmp_path, capsys, extra, split, why):
+    rc = st.main(["train", "--data", str(shard), "--profile", "qwen3", "--out",
+                  str(tmp_path / "out"), "--version", "0.0.1", "--device", "cpu",
+                  "--lrs", "1e-3", "--epochs", "1", "--per-project", "pa", *extra])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("train: project pa: ") and f"the '{split}' split is empty" in err
+    assert why in err
+    assert not (tmp_path / "out").exists()

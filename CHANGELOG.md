@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length limit scaled to the note, and an answer that is not shorter is asked for once more, then not stored. A note
   below 600 characters gets no model call: search shows the note itself, and it is not reported as missing. Existing
   summaries that are as long as their note are rewritten once by the next sync; all others stay. Code summaries follow
-  the same rules, and a function split into several chunks is summarized from all of them, not from the first.
+  the same rules, and a function split into several chunks is summarized from all of them, not from the first. So does
+  the summary node of a long document in `documents/`, which was written from its first 3 000 characters.
 - **The local git repository VCO creates for a project without one gets a first commit**, holding only
   `knowledge/**/*.md` and the `.gitignore` VCO wrote; until now it stayed empty, so the notes had no history and the KG
   commit reviewer had nowhere to commit. Existing empty ones get it on the next bundle update. Only a repository VCO
@@ -46,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The KG commit reviewer no longer throws away its text on a note whose YAML header was already broken** (`tags:
   [#a]`, an unquoted colon in the title) and wrongly says it broke it. The header must stay the same apart from
   `updated:`, and a lock written in such a header, which was not seen before, now holds.
+- **In a git repository without any commit, the KG commit reviewer leaves its notes uncommitted and says so once.** It no
+  longer makes the first commit of a repository that is yours. The message says what to do; it is not repeated at every
+  review and session start, and once a commit exists the notes are committed again.
+- The per-project RL training command names the data split that is empty, and why, instead of ending in a traceback.
 - **Knowledge notes without a title get a summary.** The generator skipped them; it now uses the file name, as the search
   index does. Only a file with no text is skipped.
 - **"KG nodes with no summary" no longer counts archived notes and files without text**, which have none by design.
