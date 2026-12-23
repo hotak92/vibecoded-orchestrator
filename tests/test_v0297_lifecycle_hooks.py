@@ -83,12 +83,18 @@ print(json.dumps({"schema": 1, "entries": os.environ.get("FAKE_RECONCILE_ENTRIES
 """
 
 
+#: Above Linux's largest possible pid_max (2**22): never a live process.
+NO_SUCH_PID = "99999999"
+
+
 class _Machine:
     """A temp state dir (launcher.db + rows) and a bin dir of fakes.
 
     ``states`` maps container → ``missing`` | ``running`` | ``zombie`` |
     ``exited``. A zombie reports ``running`` with PID 0 (dead to both
-    hooks' liveness probes); ``running`` reports THIS test process's PID."""
+    hooks' liveness probes); ``unknown-pid`` reports ``running`` with a PID this
+    host does not have (dead on a local engine, meaningless on a remote one);
+    ``running`` reports THIS test process's PID."""
 
     def __init__(self, tmp: Path, rows, states: dict):
         self.tmp = tmp
@@ -116,13 +122,14 @@ class _Machine:
             "#!/usr/bin/env bash",
             f'printf "%s\\n" "$*" >> "{self.rt_log}"',
             'case "$1" in',
-            "  info|version) exit 0 ;;",
+            '  info) case "$*" in *ServiceIsRemote*) echo "${FAKE_ENGINE_REMOTE:-false}" ;; esac; exit 0 ;;',
+            "  version) exit 0 ;;",
             "  compose) exit 1 ;;",
             "  ps)",
             '    case "$*" in',
         ]
         for name, st in states.items():
-            if st in ("running", "zombie"):
+            if st in ("running", "zombie", "unknown-pid"):
                 script.append(f'      *"name=^{name}\\$"*) echo {name} ;;')
         script += [
             "    esac",
@@ -138,8 +145,8 @@ class _Machine:
             if st == "missing":
                 script.append(f'      {name}) echo "Error: no such container {name}" >&2; exit 125 ;;')
             else:
-                status = "running" if st in ("running", "zombie") else st
-                pid = "0" if st == "zombie" else str(os.getpid())
+                status = "running" if st in ("running", "zombie", "unknown-pid") else st
+                pid = {"zombie": "0", "unknown-pid": NO_SUCH_PID}.get(st, str(os.getpid()))
                 script.append(f"      {name}) STATUS={status}; PID={pid} ;;")
         script += [
             '      *) echo "Error: no such container $name" >&2; exit 125 ;;',
@@ -429,6 +436,71 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 while not m.compose_calls() and time.monotonic() < deadline:
                     time.sleep(0.2)
                 self.assertEqual(len(m.compose_calls()), 1, proc.stdout)
+
+
+# ===========================================================================
+# (1a) a container PID is judged only where the engine runs on this very host
+# ===========================================================================
+
+class ContainerPidRuleTests(_TmpCase, _Shells):
+    """v0.2.113: on macOS (podman machine) every running container's PID lives
+    in the VM, so both hooks called every one of them dead and re-created it at
+    every session start."""
+
+    ROWS = [_row("weaviate"), _row("local_models"), _row("code_embed")]
+    STATES = {"vco_weaviate": "unknown-pid", "vco_local_models": "unknown-pid",
+              "vco_code_embed": "unknown-pid"}
+
+    def _hooks(self, m: _Machine, shell: str, **env) -> None:
+        for hook in ("ensure-containers", "verify-container-ports"):
+            argv = (["bash", str(HOOKS / f"{hook}.sh")] if shell == "bash" else
+                    [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
+                     str(HOOKS / f"{hook}.ps1")])
+            subprocess.run(argv, env=m.env(**env), capture_output=True, text=True,
+                           timeout=180, cwd=str(REPO_ROOT))
+
+    def _assert_untouched(self, m: _Machine) -> None:
+        self.assertEqual(m.compose_calls(), [])
+        self.assertEqual(m.lines(m.runc_log), [])
+        touched = [c for c in m.runtime_calls() if c[0] in ("rm", "start", "restart", "stop")]
+        self.assertEqual(touched, [])
+
+    def test_a_remote_engines_pids_are_never_judged(self):
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                m = self.machine(self.ROWS, self.STATES)
+                self._hooks(m, shell, FAKE_ENGINE_REMOTE="true")
+                self._assert_untouched(m)
+
+    @unittest.skipIf(IS_WINDOWS, "bash .sh leg; Windows runs the .ps1 sibling: "
+                     "tests/test_v0297_lifecycle_hooks.py::"
+                     "ContainerPidRuleTests::test_the_powershell_rule_off_linux_trusts_the_engine")
+    def test_a_mac_never_judges_a_pid(self):
+        m = self.machine(self.ROWS, self.STATES)
+        uname = m.bin / "uname"
+        uname.write_text("#!/usr/bin/env bash\necho Darwin\n", encoding="utf-8")
+        uname.chmod(0o755)
+        self._hooks(m, "bash")
+        self._assert_untouched(m)
+
+    def test_a_dead_pid_on_the_local_engine_is_recovered_on_linux_only(self):
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                m = self.machine(self.ROWS, self.STATES)
+                self._hooks(m, shell)
+                if sys.platform.startswith("linux"):
+                    self.assertTrue(m.compose_calls(), m.runtime_calls())
+                else:
+                    self._assert_untouched(m)
+
+    @unittest.skipUnless(PWSH, "needs PowerShell")
+    def test_the_powershell_rule_off_linux_trusts_the_engine(self):
+        lib = str(HOOKS / "_lib" / "container-pid.ps1").replace("'", "''")
+        body = (f". '{lib}'; function Test-VcoLinuxHost {{ $false }}; "
+                f"Test-VcoContainerPidAlive -Runtime podman -ContainerPid {NO_SUCH_PID}")
+        proc = subprocess.run([PWSH, *PWSH_BASE_FLAGS, "-Command", body],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.stdout.strip(), "True", proc.stderr)
 
 
 # ===========================================================================

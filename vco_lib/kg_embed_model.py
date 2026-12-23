@@ -294,8 +294,14 @@ def record_from_live(collection: str, target: str, *,
     slot and missing the whole collection. The majority slot is where the data
     still is. First-seen order breaks count ties (the sample payload's own
     order), so a collection with two complete slots reads the same slot the
-    pre-W6-J intersection read."""
-    from vco_lib.embed_slot_fill import sample_slot_population
+    pre-W6-J intersection read.
+
+    v0.2.113: the sample is the START of the collection, which a fill writes
+    first, and the fill marker is unreadable whenever launcher.db is. So a
+    target that shares the sample with another slot also has to hold the END
+    of the collection; otherwise a fill is taken to be in progress and the
+    other slot answers."""
+    from vco_lib.embed_slot_fill import sample_slot_population, slot_filled_to_the_end
 
     try:
         population, sampled = sample_slot_population(collection, weaviate_url, _LIVE_SAMPLE)
@@ -306,6 +312,10 @@ def record_from_live(collection: str, target: str, *,
     t_slot, t_dim = text_model_slot(target)
     fill = read_fill(collection) or {}
     target_filling = bool(fill.get("target")) and same_text_model(str(fill["target"]), target)
+    if (not target_filling and t_slot in population and len(population) > 1
+            and sampled >= _LIVE_SAMPLE):  # a smaller sample IS the collection
+        target_filling = not slot_filled_to_the_end(
+            collection, weaviate_url, t_slot, _LIVE_SAMPLE)
     t_dim_seen, t_count = population.get(t_slot, (0, 0))
     if not target_filling and t_count == sampled and t_dim_seen == t_dim:
         return KgModelRecord(target, t_dim, t_slot)

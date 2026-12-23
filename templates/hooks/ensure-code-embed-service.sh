@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ensure the code embedding service (CodeSage-Large-v2) container is running.
-# Uses flock to prevent race conditions when multiple sessions start simultaneously.
+# Holds a lock to prevent race conditions when multiple sessions start simultaneously.
 # Called by SessionStart hook (background, non-blocking).
 #
 # Optional service: whether compose may create the code_embed container is
@@ -151,9 +151,15 @@ report_code_embed_staleness() {
     "$RUN_PY" -m vco_lib.code_embed_image --quiet-unless-stale 2>/dev/null || true
 }
 
-# Use flock to serialize startup attempts across concurrent sessions.
+# Serialize startup attempts across concurrent sessions. The lock is taken on
+# this shell's descriptor by Python, because macOS has no `flock` command (its
+# "command not found" used to read as "locked"). Only exit 75 means busy. The
+# container commands below close 200: a container monitor that inherited it
+# would hold the lock for as long as the container runs.
 exec 200>"$LOCKFILE"
-if ! flock -n 200; then
+__vco_lock_rc=0
+"$RUN_PY" -m vco_lib.service_lifecycle try-lock-fd 200 2>/dev/null || __vco_lock_rc=$?
+if [ "$__vco_lock_rc" -eq 75 ]; then
     echo "[code_embed] Another session is starting the service, skipping"
     exit 0
 fi
@@ -166,7 +172,7 @@ if $RUNTIME container inspect "$CONTAINER_NAME" --format '{{.State.Status}}' 2>/
         exit 0
     fi
     echo "[code_embed] Container running but not responding, restarting..."
-    $RUNTIME restart "$CONTAINER_NAME" >/dev/null 2>&1
+    $RUNTIME restart "$CONTAINER_NAME" >/dev/null 2>&1 200>&-
     exit 0
 fi
 
@@ -180,7 +186,7 @@ fi
 # Container doesn't exist or is stopped — try start, then compose up
 if $RUNTIME container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
     echo "[code_embed] Starting stopped container..."
-    $RUNTIME start "$CONTAINER_NAME" >/dev/null 2>&1
+    $RUNTIME start "$CONTAINER_NAME" >/dev/null 2>&1 200>&-
     echo "[code_embed] Started container ${CONTAINER_NAME}"
     exit 0
 fi
@@ -215,7 +221,7 @@ if [ -n "$COMPOSE_CMD" ] && [ -n "$COMPOSE_DIR" ]; then
     # asked below whether the container now exists.
     { "$RUN_PY" -m vco_lib.service_lifecycle up --services code_embed --build \
         --compose-dir "$COMPOSE_DIR" --compose-cmd "$COMPOSE_CMD" --runtime "$RUNTIME" 2>&1 \
-        | tail -12; } || true
+        | tail -12; } 200>&- || true
     if $RUNTIME container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
         echo "[code_embed] Started container ${CONTAINER_NAME} on port ${PORT}"
     else

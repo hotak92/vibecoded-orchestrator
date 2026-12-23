@@ -38,6 +38,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Existing code graphs get the missing entries with the ordinary update.** The update runs one background walk that reads
   every file but writes only the files that gain something, and embeds only what is new. It is not the full forced walk
   earlier releases needed. Nothing has to be run by hand.
+- **The code graph now finds `requests.get("https://…")` in Python.** Only the form without a method name was matched, so
+  most literal HTTP calls were missing: `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request` on
+  requests, httpx and session or client objects. A file gains them the next time it is indexed after a change.
+- **Switching the code-graph embedding model has the same protection.** While VCO's database cannot be read, searches
+  move to the new vectors only when every code collection holds them to its end.
+- **A long fine-tune of the search reranker is no longer killed after a restart of the hub.** The hub waited 30 minutes
+  and then re-created the container, training or not; the launcher's own 5-minute watch dropped the protection even
+  earlier. The hub now asks the container whether the job is over.
+- **A container engine that is still starting is no longer reported as a missing image.** The module's start tried a
+  rebuild and said "the bundled image is missing"; it now shows the engine's own error and builds nothing.
+- **Switching the knowledge-graph embedding model no longer risks an early switch to the new, half-filled vectors.**
+  When VCO's database could not be read during the re-embedding, the first 20 notes were taken for the whole
+  collection, and searches missed most notes. The end of the collection is checked as well now.
+- **The Python licence check keeps your tier when it gets no verdict.** A rate limit, a blocked or missing page, or a
+  Wi-Fi sign-in page was read as "free" and saved. As in the launcher, only the licence server's own answer counts now.
+- **macOS: no more false "Another session is starting the service, skipping" at every session start.** macOS has no
+  `flock` command, and the code-embedding hook read that as a lock held by another session. The lock is now taken
+  without that command. On Windows the hook uses a real lock too, instead of the age of a file, and a container it
+  restarts no longer keeps the lock.
+- **A file's service-call links no longer disappear when saving one of them fails.** The failure was ignored, the run
+  reported success and the file's earlier links were deleted. The file now counts as failed, keeps its earlier links and
+  is indexed again on the next run.
+- **Moving a project no longer leaves code search nearly empty while the new folder is being indexed.** The old folder's
+  code-graph rows were deleted as soon as the new folder had one row; they now stay until a full index of the new folder
+  has finished.
+- **VCO no longer re-creates healthy containers at every session start on macOS and Windows with podman.** There the
+  containers run inside the podman machine, and the session hooks looked for their process on the host, did not find it
+  and called every container dead. A container is now called dead only when podman runs on this very Linux machine and
+  its process is gone; the launcher's Services page follows the same rule.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

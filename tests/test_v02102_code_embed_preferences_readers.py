@@ -1114,3 +1114,29 @@ class TestFinalRoundLows:
         assert res.record_refused
         status = cem.project_status("/tmp/x", "Acme", count=False, resolution=res)
         assert status["complete"] is False
+
+
+def _live_record(monkeypatch, sampled: dict, at_the_end: dict):
+    """The live read with launcher.db unreadable (no record, no fill marker)."""
+    from vco_lib import embed_slot_fill as esf
+
+    monkeypatch.setattr(cem, "read_binding_row", lambda _p: None)
+    monkeypatch.setattr(cem, "_collections", lambda _p: list(sampled))
+    monkeypatch.setattr(cem, "_sample_vectors", lambda name, _url: sampled[name])
+    monkeypatch.setattr(esf, "slot_filled_to_the_end",
+                        lambda name, _url, _slot, _limit: at_the_end.get(name))
+    rec = cem.record_from_live("Acme", DEFAULT_TEXT_MODEL)
+    return rec.slot if rec else None
+
+
+def test_a_code_graph_fill_in_progress_is_not_a_finished_switch(monkeypatch):
+    """v0.2.113: the first 20 rows hold the new vector, the rest does not."""
+    new, dim = cem.code_model_slot(DEFAULT_TEXT_MODEL)
+    old = {"codesage_embed": 2048}
+    both = {**old, new: dim}
+    full = {"A": True, "B": True}
+    assert _live_record(monkeypatch, {"A": both, "B": both}, full) == new
+    assert _live_record(monkeypatch, {"A": both, "B": both}, {"A": True, "B": False}) == "codesage_embed"
+    assert _live_record(monkeypatch, {"A": both, "B": both}, {"A": True}) == "codesage_embed", "unreadable end"
+    assert _live_record(monkeypatch, {"A": both, "B": old}, full) == "codesage_embed", "one class is not all"
+    assert _live_record(monkeypatch, {"A": {new: dim}, "B": {}}, {}) == new, "nothing else could serve"

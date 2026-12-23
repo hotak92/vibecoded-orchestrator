@@ -314,17 +314,13 @@ function Test-ContainerRunning {
     return $names -contains $Name
 }
 
+# Tells real "running" from a zombie state-DB entry. The rule (only where the
+# engine runs on this very host) has ONE home, shared with ensure-containers.
+. (Join-Path $LibDir "container-pid.ps1")
 function Test-ContainerPidAlive {
     param([string]$Name)
-    # Docker has no zombie state-DB issue (centralised daemon manages
-    # state honestly). Always treat docker containers' "running" as
-    # truthful. Same for any runtime where the container PID lives in
-    # a VM (Docker Desktop on macOS/Windows, Podman Machine).
-    if ($runtime -ne "podman") { return $true }
-    if (-not $IsLinux) { return $true }
-    $pidStr = & $runtime inspect $Name --format "{{.State.Pid}}" 2>$null
-    if (-not $pidStr -or $pidStr -eq "0") { return $false }
-    return Test-Path "/proc/$pidStr"
+    $pidStr = (& $runtime inspect $Name --format "{{.State.Pid}}" 2>$null | Out-String).Trim()
+    return Test-VcoContainerPidAlive -Runtime $runtime -ContainerPid $pidStr
 }
 
 function Find-VcoZombies {
