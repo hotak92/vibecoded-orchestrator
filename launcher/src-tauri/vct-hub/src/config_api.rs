@@ -564,8 +564,8 @@ struct ProjectConfigResponse {
     /// was walked from, and that root is mixed into the row's UUID, so after
     /// a move the old root's rows are a second, stale copy of the same files
     /// that nothing rewrites and `--prune-stale` may not judge. Consumer:
-    /// `vco_lib.codegraph_source_purge` removes them — but only once the
-    /// destination holds rows of its own, so a graph is never emptied by the
+    /// `vco_lib.codegraph_source_purge` removes them — but only once a
+    /// whole-repo walk of the destination has completed, so a graph is never emptied by the
     /// move itself. `None` (JSON `null`) when the DB read failed, exactly
     /// like `code_graph_extra_paths_gone`: the client then purges nothing.
     /// Additive; an older hub omits it and the Python parser reads unknown.

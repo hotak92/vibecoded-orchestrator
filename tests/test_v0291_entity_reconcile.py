@@ -439,23 +439,32 @@ def test_leave_alone_same_file_entities_that_are_still_present(
     assert live in analyzer.functions_collection.store
 
 
+@pytest.mark.parametrize("failing_kind", ["function", "interaction"])
 def test_leave_alone_when_a_files_walk_failed_part_way(
-    analyzer_mod, tmp_path, monkeypatch
+    analyzer_mod, tmp_path, monkeypatch, failing_kind
 ):
     """A per-file write failure leaves the reconcile scope UNCOMMITTED, so the
     partially-written file's surviving rows are never judged."""
     _stub_embeddings(analyzer_mod, monkeypatch)
     repo = _make_repo(tmp_path)
+    (repo / "install.py").write_text(
+        "import requests\n\n\ndef main(base):\n"
+        "    return requests.get(f\"{base}/v1/items\")\n",
+        encoding="utf-8")
     analyzer = _wire(analyzer_mod)
     other = _seed_stale_function(
         analyzer, analyzer_mod, "install.py", "install.select_summary_backend",
         repo.as_posix(),
     )
+    old_call = analyzer.interactions_collection.seed(
+        "old-call", file_path="install.py", project=PROJECT,
+        project_source=repo.as_posix(), full_name="",
+    )
 
     real_store_entity = analyzer.store_entity
 
     def _boom(entity):
-        if getattr(entity, "kind", "") == "function":
+        if getattr(entity, "kind", "") == failing_kind:
             raise analyzer_mod._DedupInsertError(
                 RuntimeError("simulated"), analyzer.functions_collection.name, "u"
             )
@@ -469,6 +478,13 @@ def test_leave_alone_when_a_files_walk_failed_part_way(
     assert other not in analyzer.functions_collection.deleted, (
         "a partially-walked file must never authorise a delete"
     )
+    assert old_call not in analyzer.interactions_collection.deleted
+
+    # Non-vacuity: once every write succeeds, the same walk removes both.
+    monkeypatch.setattr(analyzer, "store_entity", real_store_entity)
+    analyzer.analyze_repository(repo)
+    assert other in analyzer.functions_collection.deleted
+    assert old_call in analyzer.interactions_collection.deleted
 
 
 def test_leave_alone_rows_of_a_root_the_walk_did_not_read(tmp_path):

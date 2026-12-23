@@ -321,19 +321,13 @@ container_running() {
         | grep -qx "$name"
 }
 
-# Podman-only: tells real "running" from zombie state-DB entries by
-# checking whether the registered PID is alive in /proc. Docker doesn't
-# have this failure mode (centralised daemon keeps its state honest)
-# AND on Docker Desktop / Windows the container PID lives inside a VM
-# we can't /proc-check from the host, so always assume alive there.
+# Tells real "running" from a zombie state-DB entry. The rule (only where the
+# engine runs on this very host) has ONE home, shared with ensure-containers.
+# shellcheck source=_lib/container-pid.sh disable=SC1091
+. "$SCRIPT_DIR/_lib/container-pid.sh"
 container_pid_alive() {
-    local name="$1"
-    if [ "$RUNTIME" != "podman" ]; then
-        return 0
-    fi
-    local pid
-    pid=$("$RUNTIME" inspect "$name" --format '{{.State.Pid}}' 2>/dev/null)
-    [ -n "$pid" ] && [ "$pid" != "0" ] && [ -d "/proc/$pid" ]
+    vco_container_pid_alive "$RUNTIME" \
+        "$("$RUNTIME" inspect "$1" --format '{{.State.Pid}}' 2>/dev/null)"
 }
 
 zombies=()

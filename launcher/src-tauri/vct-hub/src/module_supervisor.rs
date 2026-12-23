@@ -261,12 +261,9 @@ pub async fn start_container_for_module_with_gpu_mode(
                     project_id = %project.id,
                     module_id = %manifest.id,
                     error = %e,
-                    "[module_supervisor] bundled image rebuild for start failed"
+                    "[module_supervisor] bundled image not ready for start"
                 );
-                return Err(format!(
-                    "module {}: the bundled image {} is missing and could not be rebuilt: {}",
-                    manifest.id, image, e
-                ));
+                return Err(format!("module {}: {}", manifest.id, e));
             }
         }
     }
@@ -1027,44 +1024,25 @@ fn should_deferred_remint(status: Option<vct_launcher_core::db::models::ModuleSt
 
 /// Background "re-mint once the fine-tune finishes" task (v0.2.61, Option H
 /// B1). Spawned by the resume sweep when it finds a running global container
-/// with a fine-tune in flight. Polls the finetune sentinel every 30s; once it
-/// clears (the launcher's `FinetuneSentinel` drops on job completion/failure)
-/// AND (B1-E) the module is still supposed to be running, performs the deferred
-/// recreate + re-mint so the hub↔container token contract is restored. Bounded
-/// so a stuck sentinel (e.g. launcher process crashed without removing it)
-/// can't poll forever — after the cap we re-mint anyway (the next hub boot is
-/// the ultimate backstop regardless).
+/// with a fine-tune in flight. Waits until the job is over
+/// ([`crate::finetune_liveness::wait_until_over`]: the sentinel is gone, or the
+/// container says so); then, if (B1-E) the module is still supposed to be
+/// running, performs the deferred recreate + re-mint so the hub↔container token
+/// contract is restored. A stuck sentinel nobody can answer for (e.g. the
+/// launcher crashed before the job had an id) can't hold it forever.
 fn spawn_deferred_global_remint(manifest: ModuleManifest, module_id: String) {
     tokio::spawn(async move {
-        const POLL_INTERVAL_SECS: u64 = 30;
-        // ~30 min cap: a real fine-tune is capped at 5 min launcher-side, so
-        // 30 min comfortably covers a slow run while bounding a stuck sentinel.
-        const MAX_POLLS: u32 = 60;
-        let sentinel = vct_launcher_core::paths::finetune_sentinel_path(&module_id);
-        for poll in 0..MAX_POLLS {
-            tokio::time::sleep(Duration::from_secs(POLL_INTERVAL_SECS)).await;
-            if !sentinel.exists() {
-                tracing::info!(
-                    module_id,
-                    "[module_supervisor] deferred re-mint: fine-tune finished \
-                     (sentinel cleared); performing re-mint"
-                );
-                break;
-            }
-            if poll + 1 == MAX_POLLS {
-                // Stuck sentinel — likely a crashed launcher that never
-                // cleaned up. Remove the stale file and re-mint anyway so we
-                // don't strand the container on a token this hub doesn't know.
-                tracing::warn!(
-                    module_id,
-                    polls = MAX_POLLS,
-                    minutes = (MAX_POLLS as u64 * POLL_INTERVAL_SECS) / 60,
-                    "[module_supervisor] deferred re-mint: sentinel still present \
-                     after the poll budget; treating as stale and re-minting"
-                );
-                let _ = std::fs::remove_file(&sentinel);
-            }
-        }
+        // A fine-tune has no time limit, so a live job is waited for however
+        // long it trains; 60 checks in a row (30 min) without any answer
+        // about it mean a stuck sentinel.
+        crate::finetune_liveness::wait_until_over(
+            &module_id,
+            &vct_launcher_core::paths::finetune_sentinel_path(&module_id),
+            vct_launcher_core::services::container_runtime::GLOBAL_RL_PORT,
+            Duration::from_secs(30),
+            60,
+        )
+        .await;
 
         // Open a fresh launcher.db handle ONCE (the resume sweep's borrowed
         // `&Db` can't cross the 'static spawn boundary). Used first for the
@@ -1330,12 +1308,9 @@ pub async fn start_global_container_supervisor(
                 tracing::error!(
                     module_id,
                     error = %e,
-                    "[module_supervisor] bundled image rebuild for start failed"
+                    "[module_supervisor] bundled image not ready for start"
                 );
-                return Err(format!(
-                    "module {}: the bundled image {} is missing and could not be rebuilt: {}",
-                    module_id, image, e
-                ));
+                return Err(format!("module {}: {}", module_id, e));
             }
         }
     }
@@ -1405,17 +1380,20 @@ pub async fn start_global_container_supervisor(
     // training job running in the live container. The resume sweep + the
     // deferred-remint both already check the finetune sentinel BEFORE getting
     // here, but a SECOND finetune can start in the gap between their check and
-    // this recreate (chained/back-to-back finetunes, or the deferred task's
-    // 30-min stale-backstop). Re-checking the sentinel HERE — inside the
-    // lock, immediately before rm-f, the one place EVERY recreate path flows
+    // this recreate (chained/back-to-back finetunes). Re-checking the
+    // sentinel HERE — inside the lock, immediately before rm-f, the one place EVERY recreate path flows
     // through — closes that window for all callers. When a finetune is in
     // flight we refuse to recreate a RUNNING container (the finetune talks
     // DIRECTLY to the container, not through the hub, so it keeps working; the
     // token-staleness self-heals on the next boot / deferred poll once the job
     // ends). We only guard a RUNNING container: if it's down, there's no job
-    // to kill and the recreate must proceed.
+    // to kill and the recreate must proceed. A sentinel whose job the
+    // container reports over is a leftover and does not count.
+    let sentinel = vct_launcher_core::paths::finetune_sentinel_path(module_id);
     if is_container_running(&container_name).await.unwrap_or(false)
-        && vct_launcher_core::paths::finetune_sentinel_path(module_id).exists()
+        && sentinel.exists()
+        && crate::finetune_liveness::ask(&sentinel, GLOBAL_RL_PORT).await
+            != crate::finetune_liveness::FinetuneLiveness::Over
     {
         return Err(format!(
             "deferred: fine-tune in flight for {} (sentinel present) — refusing to \

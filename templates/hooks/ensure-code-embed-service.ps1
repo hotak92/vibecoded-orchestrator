@@ -8,8 +8,8 @@ foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_A
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # ensure-code-embed-service.ps1
 # Ensure the code embedding service container is running.
-# Mirror of ensure-code-embed-service.sh. No flock on Windows; we use a
-# best-effort lockfile (sentinel) instead.
+# Mirror of ensure-code-embed-service.sh; the lock is an exclusively opened
+# file (_lib/session-lock.ps1), released when this hook exits.
 #
 # Optional service: whether compose may create the code_embed container is
 # decided by the launcher.db `service_endpoints` plan (v0.2.97) - the
@@ -141,15 +141,15 @@ if ($VcoRt.state -ne "resolved") {
 $Runtime = $VcoRt.runtime
 $ComposeCmd = if ($env:VCT_COMPOSE_CMD) { $env:VCT_COMPOSE_CMD } elseif ($VcoRt.compose) { ($VcoRt.compose -join " ") } else { "" }
 
-# Best-effort lock: if another session set the file in last 30s, bail.
-if (Test-Path $LockFile) {
-    $age = ((Get-Date) - (Get-Item $LockFile).LastWriteTime).TotalSeconds
-    if ($age -lt 30) {
-        Write-Output "[code_embed] Another session is starting the service, skipping"
-        exit 0
-    }
+# Serialize startup attempts across concurrent sessions (parity with the .sh
+# sibling). A real lock: the file's age said "another session" to every session
+# opened within 30 s of the last one, and nothing once a start took longer.
+. "$PSScriptRoot/_lib/session-lock.ps1"
+$CodeEmbedLock = Enter-VcoSessionLock -RunPy $RunPy -WaitSeconds 0 -Path $LockFile
+if (-not $CodeEmbedLock.Held) {
+    Write-Output "[code_embed] Another session is starting the service, skipping"
+    exit 0
 }
-New-Item -ItemType File -Path $LockFile -Force | Out-Null
 
 # v0.2.92 BLOCKER-1 (parity with report_code_embed_staleness in the .sh sibling):
 # this service is the ONLY one whose image is BUILT from the checkout, and
@@ -238,7 +238,6 @@ try {
         }
     }
 } finally {
-    # Touch the lock file mtime so it expires naturally.
-    try { (Get-Item $LockFile).LastWriteTime = Get-Date } catch { }
+    if ($CodeEmbedLock.Stream) { $CodeEmbedLock.Stream.Dispose() }
 }
 exit 0

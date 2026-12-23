@@ -157,7 +157,7 @@ class TestRemoteValidation:
 
         err = urllib.error.HTTPError(
             url="x", code=401, msg="Unauthorized", hdrs={},
-            fp=io.BytesIO(json.dumps({"message": "Invalid key."}).encode()),
+            fp=io.BytesIO(json.dumps({"valid": False, "message": "Invalid key."}).encode()),
         )
         with mock.patch.object(urllib.request, "urlopen", side_effect=err):
             result = fresh_validator.validate_license()
@@ -223,6 +223,30 @@ class TestRemoteValidation:
             (fresh_validator.STATUS_FILE.read_text() if fresh_validator.STATUS_FILE.exists() else "")
         )
 
+    @pytest.mark.parametrize("status, body", [
+        (429, {"valid": False, "message": "slow down"}),
+        (403, {"message": "blocked"}),
+        (404, {"valid": False}),
+        (408, {}),
+        (401, {"error": "proxy login required"}),  # a company proxy's own 401
+        (200, {"portal": "please sign in"}),
+        (200, ["not", "an", "object"]),
+        (200, {"valid": "yes", "tier": "free"}),
+    ])
+    def test_an_answer_that_is_no_verdict_keeps_the_tier(
+        self, fresh_validator, monkeypatch, status, body
+    ):
+        monkeypatch.setenv("VIBECODED_LICENSE_KEY", "GOOD-UUID")
+        fresh_validator._save_cached(fresh_validator.LicenseResult(
+            tier="pro", valid=True, last_validated_at=time.time() - 60))
+        kw = ({"return_value": _fake_http_response(status, body)} if status == 200 else
+              {"side_effect": urllib.error.HTTPError(
+                  url="x", code=status, msg="", hdrs={},
+                  fp=io.BytesIO(json.dumps(body).encode()))})
+        with mock.patch.object(urllib.request, "urlopen", **kw):
+            assert fresh_validator.validate_license().tier == "pro"
+        assert fresh_validator._load_cached().tier == "pro", "the cache is untouched"
+
     def test_cache_beyond_grace_period_degrades_to_free(
         self, fresh_validator, monkeypatch
     ):
@@ -248,6 +272,7 @@ class TestRemoteValidation:
     def test_instance_limit_returns_free_with_message(self, fresh_validator, monkeypatch):
         monkeypatch.setenv("VIBECODED_LICENSE_KEY", "GOOD-UUID")
         resp = _fake_http_response(200, {
+            "valid": False,
             "error": "instance_limit",
             "message": "Too many machines.",
         })
