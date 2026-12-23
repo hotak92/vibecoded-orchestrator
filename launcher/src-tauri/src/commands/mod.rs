@@ -137,6 +137,8 @@ pub mod gateway_freshness;
 // parsers to offer for the registered projects, "Not now", and the install.
 // Every decision lives in `python -m vco_lib.codegraph_parsers`.
 pub mod codegraph_parsers;
+// v0.2.113: what the project's `.vcoignore` does to its code graph.
+pub mod codegraph_ignore_file;
 // v0.2.97: subscription usage windows for the home-page card. The numbers
 // are the gateway's (`GET /usage/windows`), read through
 // `python -m vco_lib.gateway_usage` so the host token never enters Rust.

@@ -133,7 +133,9 @@ _ANALYZER = REPO_ROOT / "templates" / "scripts" / "analyze_code_graph.py"
 # `vco_lib.codegraph_source_filter` and the empty-walk verdict + incremental
 # gate to `vco_lib.codegraph_walk_diagnosis` (thin seams here) — net
 # 7002 -> 6995, re-pinned DOWNWARD.
-_ANALYZER_LINES_MAX = 6995
+# v0.2.113: the per-language ignore tables went (one set, in
+# `vco_lib.codegraph_row_classify`) - 6995 -> 6870, re-pinned DOWNWARD.
+_ANALYZER_LINES_MAX = 6870
 
 
 def _measure() -> int:

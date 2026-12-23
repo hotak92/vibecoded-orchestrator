@@ -1402,6 +1402,21 @@ fn ignored_dirs() -> &'static [&'static str] {
         ".nuxt",
         "coverage",
         ".gradle",
+        // Third-party source kept in the tree (hidden ones are skipped below).
+        "vendored",
+        "third_party",
+        "third-party",
+        "thirdparty",
+        "ThirdParty",
+        "3rdparty",
+        "3rd_party",
+        "bower_components",
+        "jspm_packages",
+        "Pods",
+        "Carthage",
+        "vcpkg",
+        "vcpkg_installed",
+        "_deps",
         ".idea",
         ".vscode",
         ".claude", // launcher-managed config, not user code
@@ -1422,9 +1437,23 @@ pub(crate) fn detect_supported_languages(
 ) -> Result<std::collections::HashSet<String>, std::io::Error> {
     let mut found: std::collections::HashSet<String> = std::collections::HashSet::new();
     let exts = supported_extensions();
-    let ignored = ignored_dirs();
+    // A `!` line of the project's `.vcoignore` can bring a default-excluded
+    // folder back, and this answer decides whether the analyzer runs at all.
+    // The rules live in `vco_lib.codegraph_ignore_file`; here such a line only
+    // means "look everywhere": over-detection costs one analyzer run.
+    let ignored: &[&str] = if ignore_file_brings_back(root) {
+        &[".git", ".svn", ".hg"]
+    } else {
+        ignored_dirs()
+    };
     walk(root, 0, max_depth, exts, ignored, &mut found)?;
     Ok(found)
+}
+
+fn ignore_file_brings_back(root: &std::path::Path) -> bool {
+    std::fs::read_to_string(root.join(".vcoignore"))
+        .map(|text| text.lines().any(|l| l.starts_with('!')))
+        .unwrap_or(false)
 }
 
 fn walk(
@@ -2907,6 +2936,21 @@ mod build_tests {
         // No user source at the root.
         let langs = detect_supported_languages(&d, 3).unwrap();
         assert!(langs.is_empty(), "expected empty; got {:?}", langs);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn detect_looks_into_folders_the_ignore_file_brings_back() {
+        let d = tmpdir("vcoignore");
+        fs::create_dir_all(d.join("vendor/ours")).unwrap();
+        fs::write(d.join("vendor/ours/m.py"), b"x = 1").unwrap();
+        fs::create_dir_all(d.join("third_party")).unwrap();
+        fs::write(d.join("third_party/m.rs"), b"fn main() {}").unwrap();
+        fs::write(d.join(".vcoignore"), b"vendor/theirs/\n").unwrap();
+        let without = detect_supported_languages(&d, 3).unwrap();
+        assert!(!without.contains("rs"), "{:?}", without);
+        fs::write(d.join(".vcoignore"), b"!vendor/ours/\n").unwrap();
+        assert!(detect_supported_languages(&d, 3).unwrap().contains("py"));
         fs::remove_dir_all(&d).ok();
     }
 

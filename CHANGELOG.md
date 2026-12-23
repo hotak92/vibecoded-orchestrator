@@ -9,10 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Isolated agents can work on code that lives in git repositories inside the project folder.** Their worktree used to
+  be one of the project's own repository, which does not contain that code, and a lane reservation refused an inner
+  repository. It can now be reserved like any other; the worktree is made outside the project, never indexed by the code
+  graph, and removed as before. A launch without a reservation tells the agent and the coordinator which repositories
+  the worktree lacks, with the exact command.
+- **`.vcoignore`: choose what the code graph leaves out.** A file in the project folder (or in an added code folder),
+  in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
+  code graph update applies a change without embedding the rest again. A file that cannot be used changes nothing and
+  says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Changed
 
+- **The code graph leaves out more third-party code by default**: `third_party`, `third-party`, `thirdparty`,
+  `ThirdParty`, `3rdparty`, `3rd_party`, `vendored`, `bower_components`, `jspm_packages`, `Pods`, `Carthage`, `vcpkg`,
+  `vcpkg_installed`, `_deps`, `.yarn`, `.pnpm-store`, `.eggs`, `.nox`. The update removes their entries; a `!` line in
+  `.vcoignore` brings a folder back.
 - **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
   K3.1 Pro, then GLM-5.4, then DeepSeek V4.1 Flash (before: GLM-5.3-Flash, then DeepSeek), then the local model, OpenAI
   and the Anthropic API as before. Both read one table, `vco_lib/kg_reviewer_config.toml`. `KG_SUMMARY_BACKEND` and the
@@ -35,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A lane reservation could be led out of the allowed folders by a path such as `link/..` through a symlink; the real path
+  git would use is now the one checked. The lane of a code folder that lies inside the project no longer lands inside it.
 - **The KG commit reviewer covers projects whose code lives in repositories inside the project folder.** It read the
   project folder's own HEAD, never the repository the commit was made in; with an empty project repository it recorded
   "unknown" once and skipped every later commit. It now reviews the commit that was made, with project-relative paths,

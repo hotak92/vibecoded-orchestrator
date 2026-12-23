@@ -36,9 +36,16 @@ a worktree with work for review and reaps an unchanged one, against R.
 
 ALLOW-LIST (owner, 2026-10-13)
 ------------------------------
-R must be P itself or one of P's ENABLED extra code-graph paths (the launcher's
-"Add code folder"), read from the hub: ``project_config.resolve(P)
-.code_graph_extra_paths``. Normalized real paths are compared. When the hub
+R must be P itself, one of P's ENABLED extra code-graph paths (the launcher's
+"Add code folder"), or a repository of its own INSIDE one of them (a project
+whose code lives in inner repositories). The paths come from the hub:
+``project_config.resolve(P).code_graph_extra_paths``. What is compared is the
+REAL path of R's git toplevel, so a folder inside a repository names that
+repository, and a symlink, a ``..`` or a ``core.worktree`` that leads out of
+the allowed folders is refused. An inner submodule, linked worktree or
+repository whose ``.git`` lives elsewhere is refused too
+(``vco_lib.inner_repos.why_not_own_repo``), unless that folder itself is one
+of the allowed ones. When the hub
 cannot answer, reservations are REFUSED, at reserve time and again at consume
 time; plain isolation (no reservation) never asks the hub and is unaffected.
 
@@ -65,8 +72,16 @@ PATH CONVENTION (new worktrees)
 ``<parent of R's toplevel>/<R basename>.vco-lanes/<branch-slug>-<id>`` —
 absolute, symlink-resolved, and OUTSIDE R's working tree, so nothing R tracks
 or ignores is involved and R's ``git status`` never shows it. Example: R =
-``/src/app`` → ``/src/app.vco-lanes/feature-x-lr-1a2b3c4d``. Use
-``--existing-path`` to adopt a worktree you created elsewhere.
+``/src/app`` → ``/src/app.vco-lanes/feature-x-lr-1a2b3c4d``.
+
+When R lies inside an allowed folder, that place could itself be inside the
+project (and be indexed as its code), so the lane goes beside the OUTERMOST
+allowed folder F that holds R: ``<parent of F>/<F basename>.vco-lanes/<R's
+path under F, "/" as "__">/<branch-slug>-<id>``. Example: F = ``/src/app``, R =
+``/src/app/code/api`` → ``/src/app.vco-lanes/code__api/feature-x-lr-1a2b3c4d``.
+The directory a lane is made in is recorded (``lanes_parent``), and the reaper
+removes exactly that one once it is empty. Use ``--existing-path`` to adopt a
+worktree you created elsewhere.
 
 CONSUME EXIT CODES (the guard's contract)
 -----------------------------------------
@@ -97,6 +112,7 @@ from typing import Any, Optional, Sequence
 
 from vco_lib.atomic import LockTimeout, atomic_write_json, exclusive_file_lock
 from vco_lib.git_meta import run_git
+from vco_lib.inner_repos import why_not_own_repo
 
 #: Default reservation lifetime. A coordinator reserves immediately before
 #: dispatching, so a reservation older than this is a leftover of an aborted
@@ -149,8 +165,10 @@ class Created:
 
 
 def norm(p: str | Path) -> str:
-    """Absolute, symlink-resolved, case-normalized (Windows) path string."""
-    return os.path.normcase(os.path.realpath(os.path.abspath(str(p))))
+    """Absolute, symlink-resolved, case-normalized (Windows) path string.
+    Not through ``abspath``: it drops ``link/..`` as text, where the file
+    system (and git) goes to the parent of the link's TARGET."""
+    return os.path.normcase(os.path.realpath(str(p)))
 
 
 def state_dir(project: Path) -> Path:
@@ -161,11 +179,22 @@ def _sub(project: Path, name: str) -> Path:
     return state_dir(project) / name
 
 
-def lane_worktree_path(repo_top: str, branch: str, res_id: str) -> str:
+def _inside(path: str, root: str) -> bool:
+    """``path`` is ``root`` or below it, by whole path components."""
+    return Path(path) == Path(root) or Path(root) in Path(path).parents
+
+
+def lane_worktree_path(repo_top: str, branch: str, res_id: str,
+                       roots: Sequence[str] = ()) -> str:
     """The path convention for a NEW reservation worktree (see module doc)."""
     top = Path(os.path.realpath(repo_top))
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-.") or "lane"
-    return str(top.parent / f"{top.name}{LANES_SUFFIX}" / f"{slug}-{res_id}")
+    holders = [Path(r) for r in roots if _inside(str(top), r)]
+    outer = min(holders, key=lambda r: len(r.parts), default=top)
+    lanes = outer.parent / f"{outer.name}{LANES_SUFFIX}"
+    if outer != top:
+        lanes /= "__".join(top.relative_to(outer).parts)
+    return str(lanes / f"{slug}-{res_id}")
 
 
 # ── git ──────────────────────────────────────────────────────────────────
@@ -262,15 +291,31 @@ def allowed_roots(project: Path) -> list[str]:
     return roots
 
 
-def check_allowed(project: Path, repo: str | Path) -> None:
+def check_allowed(project: Path, repo: str | Path) -> tuple[str, list[str]]:
+    """``(R's toplevel, the allowed roots)``, or :class:`ReservationError`."""
     roots = allowed_roots(project)
-    if norm(repo) not in roots:
-        raise ReservationError(
-            f"repo {norm(repo)} is not allowed for project {norm(project)}: a lane "
-            "reservation may target only the project itself or one of its ENABLED "
-            "code folders (launcher: Identity tab -> Add code folder). Allowed: "
-            + ", ".join(roots)
-        )
+    # git is asked about the REAL path, the one judged here.
+    where = norm(repo)
+    top = repo_toplevel(where)
+    if where in roots or top in roots:
+        return top, roots
+    reason = ""
+    if any(_inside(top, r) for r in roots):
+        why = why_not_own_repo(top)
+        if why is None and not any(
+                _inside(top, os.path.join(r, ".claude")) for r in roots):
+            return top, roots
+        reason = f" ({why or 'it is under .claude/, which is not project code'})"
+    elif any(_inside(where, r) and repo_toplevel(r) == top for r in roots):
+        # A folder of an allowed root that is itself a part of a repository.
+        return top, roots
+    raise ReservationError(
+        f"repo {top} is not allowed for project {norm(project)}{reason}: a lane "
+        "reservation may target only the project itself, one of its ENABLED "
+        "code folders (launcher: Identity tab -> Add code folder), or a git "
+        "repository of its own inside one of them. Allowed folders: "
+        + ", ".join(roots)
+    )
 
 
 # ── reservation files ────────────────────────────────────────────────────
@@ -390,8 +435,7 @@ def reserve(
         raise ReservationError(f"reservation id {res_id!r} must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}")
     if not Path(str(repo)).is_dir():
         raise ReservationError(f"repo {repo} is not a directory")
-    check_allowed(project, repo)
-    repo_top = repo_toplevel(repo)
+    repo_top, roots = check_allowed(project, repo)
     base_sha = resolve_commit(repo_top, base)
     check_branch_name(repo_top, branch)
     record: dict[str, Any] = {
@@ -415,10 +459,11 @@ def reserve(
                 f"branch {branch!r} already exists in {repo_top}; pick a new branch name, "
                 "or create the worktree yourself and pass --existing-path"
             )
-        target = lane_worktree_path(repo_top, branch, res_id)
+        target = lane_worktree_path(repo_top, branch, res_id, roots)
         if os.path.lexists(target):
             raise ReservationError(f"worktree path {target} already exists")
         record["path"] = target
+        record["lanes_parent"] = os.path.dirname(target)
     now = time.time() if now is None else now
     pend = _sub(project, "pending")
     pend.mkdir(parents=True, exist_ok=True)
@@ -484,25 +529,22 @@ def _refire(project: Path, name: str) -> Optional[Created]:
 
 def _created_from(rec: dict, path: str, head: str) -> Created:
     existing = bool(rec.get("existing_path"))
-    return Created(
-        path=path,
-        head=head,
-        repo=rec["repo_toplevel"],
-        mode="reservation_existing" if existing else "reservation",
-        extra={
-            "reservation_id": rec["id"],
-            "repo": rec["repo"],
-            "branch": rec["branch"],
-            "base_ref": rec["base"],
-            "base_sha": rec["base_sha"],
-            "branch_created": "no" if existing else "yes",
-        },
-    )
+    extra = {
+        "reservation_id": rec["id"],
+        "repo": rec["repo"],
+        "branch": rec["branch"],
+        "base_ref": rec["base"],
+        "base_sha": rec["base_sha"],
+        "branch_created": "no" if existing else "yes",
+    }
+    if not existing:
+        extra["lanes_parent"] = os.path.dirname(path)
+    return Created(path=path, head=head, repo=rec["repo_toplevel"],
+                   mode="reservation_existing" if existing else "reservation", extra=extra)
 
 
-def _materialize(rec: dict) -> tuple[str, str]:
+def _materialize(rec: dict, repo_top: str, roots: Sequence[str]) -> tuple[str, str]:
     """Create (or adopt) the reservation's worktree; returns (path, HEAD)."""
-    repo_top = repo_toplevel(rec["repo"])
     if repo_top != rec["repo_toplevel"]:
         raise ReservationError(f"repo {rec['repo']} now resolves to {repo_top}, not {rec['repo_toplevel']}")
     base_sha = resolve_commit(repo_top, rec["base_sha"])
@@ -512,6 +554,9 @@ def _materialize(rec: dict) -> tuple[str, str]:
     else:
         path = rec["path"]
         branch = rec["branch"]
+        if any(_inside(norm(path), r) for r in roots):
+            # A code folder enabled since the reservation holds this place now.
+            raise ReservationError(f"worktree path {path} is inside the project or a code folder; reserve again")
         check_branch_name(repo_top, branch)
         where = branch_checked_out_at(repo_top, branch)
         if where:
@@ -560,8 +605,8 @@ def consume(project: Path, name: str, *, now: Optional[float] = None) -> Optiona
     rec["agent_name"] = name
     rec["claimed_at"] = now
     try:
-        check_allowed(project, rec["repo"])
-        path, head = _materialize(rec)
+        repo_top, roots = check_allowed(project, rec["repo"])
+        path, head = _materialize(rec, repo_top, roots)
     except (ReservationError, KeyError, OSError) as exc:
         if isinstance(exc, ReservationError):
             reason = str(exc)
@@ -637,7 +682,8 @@ def _parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("reserve", help="reserve the next isolated agent's worktree")
     r.add_argument("--project", required=True, help="the coordinating project (P)")
-    r.add_argument("--repo", required=True, help="target repo (R): P itself or one of P's enabled code folders")
+    r.add_argument("--repo", required=True, help="target repo (R): P itself, one of P's enabled code folders, or a git "
+                   "repository inside one of them")
     r.add_argument("--base", required=True, help="base commit (any rev that resolves to a commit)")
     r.add_argument("--branch", required=True, help="branch to create (or that --existing-path is on)")
     r.add_argument("--id", help="reservation id (default: lr-<random>)")

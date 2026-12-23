@@ -3401,6 +3401,7 @@ pub fn run() {
             commands::codegraph_parsers::codegraph_parser_offers,
             commands::codegraph_parsers::codegraph_parsers_decline,
             commands::codegraph_parsers::codegraph_parsers_install,
+            commands::codegraph_ignore_file::codegraph_ignore_file_status,
             commands::gateway_usage::model_gateway_usage_windows,
             commands::gateway_accounts::gateway_accounts_list,
             commands::gateway_accounts::gateway_accounts_add,

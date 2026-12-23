@@ -125,10 +125,6 @@ def test_shared_constants_value_parity(analyzer_mod, classify_mod):
     assert analyzer_mod._ignore_dirs_for("python", index_dot_claude=False) == (
         analyzer_mod._ALL_IGNORE_PARTS | frozenset({".claude"})
     )
-    # … and the union subsumes every per-language extra (nothing walkable
-    # that the classifier would call ignored, and vice versa).
-    for extras in analyzer_mod._LANGUAGE_IGNORE_DIRS_EXTRAS.values():
-        assert extras <= analyzer_mod._ALL_IGNORE_PARTS
     # The previously missing parts are now present (the immortal-row fix).
     for part in ("target", "coverage", "obj", "bin", ".gradle", ".vs", ".bundle"):
         assert part in classify_mod.CODEGRAPH_IGNORE_PARTS, part
@@ -175,6 +171,7 @@ _PYTHON_ONLY = {
     "worktrees", ".wt",                      # git-worktree containers
     ".svelte-kit", ".cache", ".parcel-cache", ".turbo", ".angular",  # codegen/caches
     "vendor", ".bundle", "obj", "bin", ".vs",  # language-extras union (P1b-2)
+    ".yarn", ".pnpm-store", ".eggs", ".nox",   # hidden: the Rust walk skips those anyway
 }
 
 

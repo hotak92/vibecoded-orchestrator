@@ -57,7 +57,11 @@ import os
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from vco_lib.codegraph_ignore_file import rules_for
+from vco_lib.codegraph_source_filter import exclusion_reason
+
 __all__ = [
+    "ignore_dirs",
     "CODEGRAPH_IGNORE_PARTS",
     "CODEGRAPH_SKIP_SUFFIXES",
     "TRANSIENT_STATE_MARKER",
@@ -69,27 +73,17 @@ __all__ = [
 ]
 
 # ---------------------------------------------------------------------------
-# The ONE derived ignore-set.
+# The ONE set of folder names left out by default, for every language (v0.2.113:
+# the analyzer imports it; before, it kept its own tables that had to match).
+# One set and not one per language: per-language sets made the walk and the
+# row checks disagree (a `.py` under `coverage/` was indexed and pruned in
+# turn). Accepted cost: first-party scripts in a top-level `bin/` are left out;
+# a project brings such a folder back with a `!` line in its `.vcoignore`
+# (vco_lib.codegraph_ignore_file).
 #
-# Union of the analyzer's `_COMMON_IGNORE_DIRS` and EVERY
-# `_LANGUAGE_IGNORE_DIRS_EXTRAS` entry (vendor/target/.gradle/.bundle/obj/
-# bin/.vs/coverage). v0.2.75 (P1b-2): the per-language application of the
-# extras made the walk and the prune/probe disagree per row class — e.g. a
-# `.py` file under `coverage/` was WALKED (python's set lacked `coverage`)
-# while the resync prune deleted its rows, a delete/recreate churn; and a
-# stale row under `target/` was counted owed forever because no walk ever
-# descended there. One union set, applied by the walk, the resync prune AND
-# the classifier, removes the whole divergence class. Deliberate trade-off:
-# directories like `bin/` or `vendor/` are now excluded for EVERY language
-# (they are build-output / vendored-dep dirs in the ecosystems that use
-# them; first-party scripts living in a top-level `bin/` stop being indexed
-# — acceptable against the immortal-row class this kills).
-#
-# MUST MATCH templates/scripts/analyze_code_graph.py::_ALL_IGNORE_PARTS
-# (value-compared by tests/test_codegraph_row_classify_parity.py) and stay a
-# superset-consistent sibling of the Rust language-detection list
-# `launcher/src-tauri/src/commands/codegraph.rs::ignored_dirs()` (the same
-# parity test encodes the documented Rust delta).
+# Sibling of the Rust language-detection list
+# `launcher/src-tauri/src/commands/codegraph.rs::ignored_dirs()`; the documented
+# delta is pinned by tests/test_codegraph_row_classify_parity.py.
 # ---------------------------------------------------------------------------
 CODEGRAPH_IGNORE_PARTS: frozenset = frozenset({
     # Version-control internals
@@ -115,7 +109,22 @@ CODEGRAPH_IGNORE_PARTS: frozenset = frozenset({
     '.bundle',           # ruby bundler cache
     'obj', 'bin', '.vs', # .NET / VS workspace artefacts
     'coverage',          # js/ts test-coverage reports
+    # Third-party source kept in the tree (owner ruling 2026-11-17):
+    'vendored', 'third_party', 'third-party', 'thirdparty', 'ThirdParty',
+    '3rdparty', '3rd_party', 'bower_components', 'jspm_packages',
+    'Pods', 'Carthage',  # CocoaPods / Carthage
+    'vcpkg', 'vcpkg_installed', '_deps',  # vcpkg, CMake FetchContent
+    '.yarn', '.pnpm-store', '.eggs', '.nox',
 })
+
+
+def ignore_dirs(*, index_dot_claude: bool) -> frozenset:
+    """The default folder names for one root: ``.claude`` joins them unless
+    the project indexes it (the orchestrator root's is first-party source)."""
+    if index_dot_claude:
+        return CODEGRAPH_IGNORE_PARTS
+    return CODEGRAPH_IGNORE_PARTS | frozenset({'.claude'})
+
 
 #: Build-output / config / type-stub filename suffixes. MUST MATCH the union
 #: of analyze_code_graph.py::_JS_SKIP_SUFFIXES + _TS_SKIP_SUFFIXES.
@@ -135,30 +144,22 @@ TRANSIENT_STATE_MARKER: str = ".claude/state/"
 # These classifier functions are the SSOT. X-1 / v0.2.76 (ruling #1): the
 # analyzer template IMPORTS them from here (loud-fail on a broken install) —
 # there is no byte-identical mirror to keep in sync any more. Edit here only.
-def path_is_ignored(file_path: str, *, index_dot_claude: bool = True) -> bool:
-    """True when a stored row path falls in the CURRENT ignore set.
+def path_is_ignored(file_path: str, *, index_dot_claude: bool = True,
+                    root: "Path | str | None" = None) -> bool:
+    """True when a stored row path is one the walk of ``root`` leaves out NOW:
+    :func:`vco_lib.codegraph_source_filter.exclusion_reason`, the decision the
+    walk itself makes, over the default folders and file names and (with
+    ``root``, the folder the path is relative to) its ``.vcoignore``.
 
     Path-PART match (not substring) for directories — ``my_vendor_tools/x.py``
-    is NOT ignored; ``vendor/x.py`` is. Suffix match for build-output
-    filenames. ``.claude`` joins the set only when ``index_dot_claude`` is
-    False (user projects; the orchestrator root indexes ``.claude/`` as
-    first-party source).
+    is NOT ignored; ``vendor/x.py`` is.
     """
-    if not file_path:
-        return False
-    norm = str(file_path).replace("\\", "/")
-    parts = [p for p in norm.split("/") if p]
+    parts = tuple(p for p in str(file_path or "").replace("\\", "/").split("/") if p)
     if not parts:
         return False
-    ignore = CODEGRAPH_IGNORE_PARTS
-    if not index_dot_claude:
-        ignore = ignore | frozenset({'.claude'})
-    if any(p in ignore for p in parts[:-1]):
-        return True
-    name = parts[-1]
-    if name.startswith('vite.config'):
-        return True
-    return any(name.endswith(s) for s in CODEGRAPH_SKIP_SUFFIXES)
+    return exclusion_reason(
+        parts, ignore_dirs(index_dot_claude=index_dot_claude),
+        rules_for(root) if root else None, CODEGRAPH_SKIP_SUFFIXES) is not None
 
 
 def root_holds_entries(repo_root: "Path") -> bool:
@@ -329,7 +330,12 @@ def classify_row(
     #    survive (and answer queries) forever. Derived, regenerable data: if a
     #    future ignore-set change re-includes the path, the next walk simply
     #    re-creates it.
-    if raw_path and path_is_ignored(raw_path, index_dot_claude=index_dot_claude):
+    #    The project's `.vcoignore` is part of that set; its root is the one
+    #    given, else the row's own source (only owned rows get here).
+    if raw_path and path_is_ignored(
+            raw_path, index_dot_claude=index_dot_claude,
+            root=repo_root or str(p.get("project_source") or "")
+            or next(iter(sorted(primary_sources or ())), None)):
         return "purgeable"
     # 3. Converged rows — never touch, never count.
     rev = p.get("embed_revision")
