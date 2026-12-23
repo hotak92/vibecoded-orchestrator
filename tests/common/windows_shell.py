@@ -9,14 +9,12 @@ that starts a bare ``bash`` still fails its test there, as it fails its user.
 
 * ``bash`` / ``sh`` (also ``/bin/bash`` ...) is Git for Windows' one. A bare
   ``bash`` is WSL's launcher, which cannot open a Windows path.
-* A ``#!`` file the test wrote starts through its interpreter.
+* A ``#!`` file the test wrote starts through its interpreter, and gets a twin
+  Windows can start (:func:`add_windows_twin`) for the product code that starts it.
 * A hand-made child ``env`` still carries the variables Windows gives every
   process. Without ``SystemRoot`` a child has no sockets and no .NET.
+* ``<venv>/bin/python``, written or linked, is also ``<venv>/Scripts/python.exe``.
 * Text is UTF-8 with ``\\n``, both read from a child and written as a fixture.
-
-Product code cannot start an extensionless ``#!`` file on Windows, so a fake
-program a test writes with ``Path.write_text`` gets a twin Windows can start
-(:func:`add_windows_twin`).
 """
 from __future__ import annotations
 
@@ -24,6 +22,7 @@ import functools
 import importlib.util
 import io
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -37,7 +36,7 @@ WINDOWS = sys.platform == "win32"
 _TESTS = os.path.normcase(str(Path(__file__).resolve().parent.parent)) + os.sep
 _HERE = os.path.normcase(os.path.abspath(__file__))
 _PLUMBING = frozenset(os.path.normcase(os.path.abspath(m.__file__ or ""))
-                      for m in (subprocess, shutil, functools)) | {_HERE}
+                      for m in (subprocess, shutil, functools, pathlib)) | {_HERE}
 _POSIX_SHELLS = {f"{folder}{name}": name for folder in ("", "/bin/", "/usr/bin/")
                  for name in ("bash", "sh")}
 #: npm installs these as ``<name>.cmd``.
@@ -130,8 +129,8 @@ def install() -> None:
     """Apply the module's rules in this process. Windows only, once."""
     if not WINDOWS or getattr(subprocess.Popen.__init__, "_vco_windows_shell", False):
         return
-    real_init, real_which, real_write = (
-        subprocess.Popen.__init__, shutil.which, Path.write_text)
+    real_init, real_which, real_write, real_symlink = (
+        subprocess.Popen.__init__, shutil.which, Path.write_text, os.symlink)
 
     @functools.wraps(real_init)
     def popen_init(self: Any, args: Any, *rest: Any, **kwargs: Any) -> None:
@@ -160,38 +159,61 @@ def install() -> None:
             written = real_write(self, data, encoding=encoding, errors=errors, newline=newline)
             if data.startswith("#!") and not self.suffix and ".claude" not in self.parts:
                 add_windows_twin(self)
+            elif (stub := _venv_python(self)) is not None:  # only has to exist
+                stub.parent.mkdir(exist_ok=True)
+                stub.write_bytes(data.encode("utf-8"))
             return written
         return real_write(self, data, encoding=encoding, errors=errors, newline=newline)
+
+    @functools.wraps(real_symlink)
+    def symlink(src: Any, dst: Any, *rest: Any, **kwargs: Any) -> None:
+        real_symlink(src, dst, *rest, **kwargs)
+        link = Path(os.fspath(dst))
+        stub = _venv_python(link) if called_from_a_test() else None
+        # A venv's python.exe reads pyvenv.cfg beside ITSELF: start it by its own path.
+        if stub is not None and link.is_file():
+            _write_relay(stub, os.path.join(link.parent, os.fspath(src)))
 
     setattr(popen_init, "_vco_windows_shell", True)
     setattr(subprocess.Popen, "__init__", popen_init)
     setattr(shutil, "which", which)
+    setattr(os, "symlink", symlink)
     setattr(Path, "write_text", write_text)
 
 
 def add_windows_twin(script: Path) -> Path:
     """The file Windows starts for the ``#!`` program ``script``: ``<name>.exe``
     beside it, or ``<name>.cmd`` for the programs npm installs as a ``.cmd``
-    (an ``.exe`` would hide a product that cannot start one). The interpreter
-    of a fake venv is also put where a Windows venv has it."""
+    (an ``.exe`` would hide a product that cannot start one)."""
     interpreter = (_shebang(str(script)) or [sys.executable])[0]
     if script.name in _NPM_PROGRAMS:
         twin = script.with_name(script.name + ".cmd")
         twin.write_bytes(f'@"{interpreter}" "%~dp0{script.name}" %*\r\n'.encode("utf-8"))
         return twin
-    twin = script.with_name(script.name + ".exe")
-    venv = script.parent.parent
-    if script.name in ("python", "python3") and script.parent.name == "bin" and "venv" in venv.name:
-        twin = venv / "Scripts" / "python.exe"
-        twin.parent.mkdir(exist_ok=True)
-    body = (f"import subprocess, sys\n"
-            f"sys.exit(subprocess.call([{interpreter!r}, {script.as_posix()!r}, *sys.argv[1:]]))\n")
+    twin = _venv_python(script) or script.with_name(script.name + ".exe")
+    return _write_relay(twin, interpreter, script.as_posix())
+
+
+def _venv_python(program: Path) -> Optional[Path]:
+    """``Scripts/python.exe`` of the fake venv whose ``bin/python`` is
+    ``program``: where a Windows venv has its interpreter. Else ``None``."""
+    venv = program.parent.parent
+    if program.name in ("python", "python3") and program.parent.name == "bin" \
+            and "venv" in venv.name.lower():
+        return venv / "Scripts" / "python.exe"
+    return None
+
+
+def _write_relay(exe: Path, *command: str) -> Path:
+    """A real ``.exe`` that runs ``command`` with its own arguments added."""
+    exe.parent.mkdir(parents=True, exist_ok=True)
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:
-        archive.writestr("__main__.py", body)
-    twin.write_bytes(_console_launcher() + f'#!"{sys.executable}"\n'.encode("utf-8")
-                     + packed.getvalue())
-    return twin
+        archive.writestr("__main__.py", "import subprocess, sys\n"
+                         f"sys.exit(subprocess.call([*{command!r}, *sys.argv[1:]]))\n")
+    exe.write_bytes(_console_launcher() + f'#!"{sys.executable}"\n'.encode("utf-8")
+                    + packed.getvalue())
+    return exe
 
 
 @functools.lru_cache(maxsize=1)

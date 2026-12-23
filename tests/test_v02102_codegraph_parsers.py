@@ -206,7 +206,7 @@ def test_install_runs_pip_with_exactly_the_pinned_specs_then_verifies(tmp_path) 
     assert result.ok, result
     assert result.installed == ["powershell", "proto"]
     pip_argv, _t = pip.calls[0]
-    assert pip_argv[:4] == ["/venv/bin/python", "-m", "pip", "install"]
+    assert pip_argv[:4] == [str(Path("/venv/bin/python")), "-m", "pip", "install"]
     specs = [a for a in pip_argv if "==" in a]
     assert specs == ["tree-sitter == 0.26.0", "tree-sitter-powershell == 0.26.4",
                      "tree-sitter-language-pack == 1.21.3"]
@@ -329,7 +329,7 @@ def test_install_py_pip_runs_only_through_the_helper_runner_boundary(monkeypatch
     #    carried by install.py's runner (a second argv would mean install.py
     #    also ran pip around the helper).
     assert len(boundary_argv) == 1, boundary_argv
-    assert boundary_argv[0][:4] == ["/venv/bin/python", "-m", "pip", "install"]
+    assert boundary_argv[0][:4] == [str(Path("/venv/bin/python")), "-m", "pip", "install"]
     assert f"{installer.PROJECT_ROOT}[codegraph-ts]" in boundary_argv[0]
 
 

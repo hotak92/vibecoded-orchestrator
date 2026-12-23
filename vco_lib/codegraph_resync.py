@@ -2895,7 +2895,7 @@ def code_embed_image_verdict(
 def _resync_log_path(project_name: str) -> Optional[Path]:
     """R-5 (RT-2): per-spawn log file for the detached resync children.
 
-    ``<vct_root_dir>/logs/resync-<project>-<ts>-<ns>-<pid>.log``. Pre-fix the
+    ``<vct_root_dir>/logs/resync-<project>-<ts>-<ns>-<pid>-<random>.log``. Pre-fix the
     children's stdout/stderr went to DEVNULL — a walk that died at 40% left NO
     record anywhere ("soft-fail into a void"). Returns ``None`` when the path
     cannot be prepared (caller then degrades to DEVNULL rather than blocking
@@ -2907,7 +2907,8 @@ def _resync_log_path(project_name: str) -> Optional[Path]:
     (:func:`vco_lib.codegraph_analyzer_outcome.log_says_analysis_skipped`)
     could find a PREVIOUS run's "analysis skipped" line and refuse a walk
     that actually ran. The nanosecond stamp + pid make the file belong to
-    exactly one spawn.
+    exactly one spawn; v0.2.113 adds random bytes, because the Windows clock
+    does not tick between two spawns that follow each other closely.
     """
     try:
         from vco_lib.paths import vct_root_dir
@@ -2916,7 +2917,7 @@ def _resync_log_path(project_name: str) -> Optional[Path]:
         logs_dir.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", project_name or "project")
         ts = time.strftime("%Y%m%d-%H%M%S")
-        uniq = f"{time.time_ns() % 1_000_000_000:09d}-{os.getpid()}"
+        uniq = f"{time.time_ns() % 1_000_000_000:09d}-{os.getpid()}-{os.urandom(3).hex()}"
         return logs_dir / f"resync-{safe}-{ts}-{uniq}.log"
     except Exception as exc:  # noqa: BLE001 — logging must not block the spawn
         logger.warning("codegraph resync: cannot prepare log path: %s", exc)

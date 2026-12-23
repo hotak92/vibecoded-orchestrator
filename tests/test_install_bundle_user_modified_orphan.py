@@ -113,7 +113,7 @@ class OrphanDetectionTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
         # Action recorded as orphan-deleted.
         self.assertIn(rel, result["actions"]["orphan-deleted"],
@@ -153,7 +153,7 @@ class OrphanDetectionTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
         self.assertIn(rel, result["actions"]["orphan-deleted"], result["actions"])
         self.assertNotIn(rel, result["actions"]["orphan-retired"])
@@ -215,7 +215,7 @@ class OrphanDetectionTests(unittest.TestCase):
                 self.proj, orchestrator_root=self.orch, update_mode=True,
             )
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
         self.assertTrue(installed.exists())
         self.assertEqual(installed.read_text(encoding="utf-8"), "# USER CUSTOM CONTENT\n")
@@ -239,7 +239,7 @@ class OrphanDetectionTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True, dry_run=True,
         )
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, result["actions"]["orphan-deleted"])
         self.assertEqual(result["edited_orphans_removed"], [f".claude/hooks/foo.{ext}"])
         self.assertTrue(installed.exists())
@@ -265,8 +265,8 @@ class OrphanDetectionTests(unittest.TestCase):
         )
         self.assertEqual(result["errors"], [])
         for rel in (
-            str(Path(".claude") / "skills" / "architect" / "SKILL.md"),
-            str(Path(".claude") / "skills" / "architect" / "extra.txt"),
+            (Path(".claude") / "skills" / "architect" / "SKILL.md").as_posix(),
+            (Path(".claude") / "skills" / "architect" / "extra.txt").as_posix(),
         ):
             self.assertIn(rel, result["actions"]["orphan-deleted"], rel)
         self.assertFalse(
@@ -286,7 +286,7 @@ class OrphanDetectionTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "skills" / "architect" / "extra.txt")
+        rel = (Path(".claude") / "skills" / "architect" / "extra.txt").as_posix()
         self.assertIn(rel, result["actions"]["orphan-deleted"])
         skill_dir = self.proj / ".claude" / "skills" / "architect"
         self.assertTrue(
@@ -301,7 +301,7 @@ class OrphanDetectionTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel2 = str(Path(".claude") / "skills" / "architect" / "SKILL.md")
+        rel2 = (Path(".claude") / "skills" / "architect" / "SKILL.md").as_posix()
         self.assertIn(rel2, result["actions"]["orphan-deleted"])
         self.assertTrue(
             keep.exists() and skill_dir.is_dir(),
@@ -324,7 +324,7 @@ class OrphanDetectionTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
         # NOT in orphan-deleted (we don't take credit for what the user
         # already did) and NOT in orphan-preserved (it wasn't on disk).
@@ -486,7 +486,7 @@ class UserAddedFileConflictsWithNewShippedPathTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=False,
         )
-        rel = str(Path(".claude") / "scripts" / "notify.py")
+        rel = (Path(".claude") / "scripts" / "notify.py").as_posix()
         self.assertIn(rel, result["actions"]["skip-existing"],
                       f"expected skip-existing: {result['actions']}")
         # User content untouched.
@@ -527,7 +527,7 @@ class UserAddedFileConflictsWithNewShippedPathTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "scripts" / "fresh_helper.py")
+        rel = (Path(".claude") / "scripts" / "fresh_helper.py").as_posix()
         # No prior manifest entry + no history match → adopt (P5).
         self.assertIn(rel, result["actions"]["adopt"],
                       f"expected adopt for manifest-less shipped file: {result['actions']}")
@@ -785,7 +785,7 @@ class DisabledSideRetirementTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True)
 
         self.assertFalse(dis.exists(), "disabled-side retired copy removed")
-        dis_rel = str(Path(".claude/agents.disabled/example-agent.md"))
+        dis_rel = Path(".claude/agents.disabled/example-agent.md").as_posix()
         self.assertIn(dis_rel, result["actions"]["orphan-deleted"])
         # Unmodified (hash matches manifest) → no backup of VCO's own bytes.
         backups = [b for b in (self.proj / ".claude/backups/bundle-adoptions").rglob("example-agent.md")] \
@@ -808,7 +808,7 @@ class DisabledSideRetirementTests(unittest.TestCase):
                    (self.proj / ".claude/backups/bundle-adoptions").rglob("example-agent.md")]
         self.assertEqual(len(backups), 1, backups)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), edited)
-        self.assertIn(str(Path(".claude/agents.disabled/example-agent.md")),
+        self.assertIn(Path(".claude/agents.disabled/example-agent.md").as_posix(),
                       result["actions"]["orphan-deleted"])
 
     def test_still_shipped_disabled_agent_is_never_retired(self):
@@ -819,7 +819,7 @@ class DisabledSideRetirementTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True)
         self.assertTrue(dis.exists(), "a still-shipped disabled agent survives")
-        self.assertNotIn(str(Path(".claude/agents.disabled/example-agent.md")),
+        self.assertNotIn(Path(".claude/agents.disabled/example-agent.md").as_posix(),
                          result["actions"]["orphan-deleted"])
         # And it was NOT resurrected on the enabled side (skip-disabled).
         self.assertFalse(self.agent.exists())

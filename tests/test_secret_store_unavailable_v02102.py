@@ -27,6 +27,7 @@ faked (no hub, no keychain, no network):
 """
 from __future__ import annotations
 
+import errno
 import sys
 from pathlib import Path
 
@@ -180,7 +181,7 @@ def _refused_in_args() -> requests.ConnectionError:
 def _rewrapped_errno_refused() -> requests.ConnectionError:
     # urllib3 2.x's shape: the OSError re-raised as a NEW OSError that keeps
     # only errno (not a ConnectionRefusedError instance).
-    inner = OSError(111, "Error connecting to 127.0.0.1:7700")
+    inner = OSError(errno.ECONNREFUSED, "Error connecting to 127.0.0.1:7700")
     try:
         raise requests.ConnectionError("wrapped transport error") from inner
     except requests.ConnectionError as exc:

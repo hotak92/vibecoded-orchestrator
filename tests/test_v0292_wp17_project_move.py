@@ -17,6 +17,7 @@ Test names say which side they assert:
 
 from __future__ import annotations
 
+import os
 import json
 import sqlite3
 import sys
@@ -895,7 +896,7 @@ class TestHarnessState(unittest.TestCase):
         (self.home / ".claude" / "projects" / slug / "memory").mkdir(parents=True)
         report = pm.harness_state_report(self.src, self.dst, home=self.home)
         self.assertTrue(report["old_present"])
-        self.assertIn("cp -rn", report["memory_copy_command"])
+        self.assertIn("robocopy" if os.name == "nt" else "cp -rn", report["memory_copy_command"])
         self.assertNotIn(
             "mv ",
             report["memory_copy_command"],
@@ -1044,7 +1045,7 @@ class TestDeferralWiring(unittest.TestCase):
     def test_dismiss_command_is_rooted_at_the_new_folder(self):
         """M-4: an old-rooted command dismisses in the ledger nobody reads."""
         cmd = pm._dismiss_command(Path("/new/root"), "some_cid")
-        self.assertIn("/new/root", cmd)
+        self.assertIn(str(Path("/new/root")), cmd)
         self.assertIn("dismiss-deferral", cmd)
 
 

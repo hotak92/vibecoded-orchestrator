@@ -917,6 +917,11 @@ def renders_under_moved_root(
     if probe is None:
         return False
     probe_text = probe.decode("utf-8", errors="replace")
+    # The render spells the root as the OS does: ``\\VCO-...`` on Windows, with
+    # the backslash doubled inside a quoted string.
+    native = str(Path(sentinel))
+    escaped = native.replace("\\", "\\\\")
+    sentinel = escaped if escaped in probe_text else native
     at = probe_text.find(sentinel)
     if at < 0 or not installed_text.startswith(probe_text[:at]):
         return False  # no baked root to heal, or the text before it differs
@@ -924,6 +929,8 @@ def renders_under_moved_root(
     nxt = after.find(sentinel)
     literal = (after[:nxt] if nxt >= 0 else after).split("\n", 1)[0] or "\n"
     end = installed_text.find(literal, at)
+    if end <= at:  # an old root that needed quotes has its backslashes doubled
+        end = installed_text.find(literal.replace("\\", "\\\\"), at)
     if end <= at:
         return False
     found = installed_text[at:end]

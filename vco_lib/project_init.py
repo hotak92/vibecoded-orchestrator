@@ -60,6 +60,7 @@ from typing import Any, Callable, Iterable, Optional
 # ``_write_file_atomic``. Mirrors install.py's V47-B contract for the
 # orchestrator-self path; the helpers live in ``vco_lib.symlink_handler``
 # so both paths share the SSOT.
+from vco_lib import remedy_shell
 from vco_lib.symlink_handler import compute_vco_new_path, is_symlink_blocking
 # v0.2.85 PLAN-v0285 D6/D11: the shared separator-normalization helper, imported
 # at module level so `_bundle_op_kind` (a module-level function) can use it. The
@@ -1310,7 +1311,7 @@ def _copy_collection_with_vectors(
         raise ValueError(
             f"destination {dst!r} is single-vector; named-vector copy "
             f"impossible — re-embed from source (.md) instead "
-            f"(run bootstrap-collections --name {dst!r} then "
+            f"(run bootstrap-collections --name {remedy_shell.quoted(dst)} then "
             f".claude/scripts/kg-sync --all)"
         )
     client = _connect_v4_client(weaviate_url=weaviate_url)
@@ -2868,8 +2869,8 @@ def _write_bootstrap_deferral(
         "",
         "# 2. Re-run bootstrap (idempotent).",
         f"python -m vco_lib.project_init bootstrap-collections "
-        f"--name {project_name!r} --weaviate-url {weaviate_url!r} "
-        f"--project-folder {str(project_folder)!r}",
+        f"--name {remedy_shell.quoted(project_name)} --weaviate-url {remedy_shell.quoted(weaviate_url)} "
+        f"--project-folder {remedy_shell.quoted(project_folder)}",
     ]
     if kg_only:
         cmd_lines[-1] += " --kg-only"
@@ -4243,7 +4244,7 @@ def _emit_orphan_preserved_deferral(
         f"#\n"
         f"# (1) Keep them as-is — they're yours now (most common choice):\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id bundle_user_modified_deletion_preserved\n"
         f"#\n"
         f"# (2) Delete them if you no longer need them:\n"
@@ -4888,7 +4889,7 @@ def _emit_template_review_pending_deferral(
         f"# they always reflect VCO's current shipping shape.\n"
         f"# To silence this nudge without changing anything:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id template_review_pending"
     )
     entry = DeferralEntry(
@@ -5284,7 +5285,7 @@ def _emit_legacy_vscode_mcp_env_deferral(
         f"  && mv {settings_path_str!r}.tmp {settings_path_str!r}\n"
         f"# Then dismiss this deferral via the launcher GUI OR:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id legacy_vscode_mcp_env_keys_present"
     )
 
@@ -5424,7 +5425,7 @@ def _emit_bash_env_cleanup_deferral(
             f"# Inspect / fix the JSON, then re-run the bundle update:\n"
             f"cat {folder}/{settings_rel} | python -m json.tool\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
     elif action == "write-failed":
         detected = (
@@ -5439,7 +5440,7 @@ def _emit_bash_env_cleanup_deferral(
             f"Set-ItemProperty <path> IsReadOnly $false   (PowerShell)\n"
             f"chmod u+w {folder}/{settings_rel}\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
     elif action == "edit-refused":
         detected = (
@@ -5451,7 +5452,7 @@ def _emit_bash_env_cleanup_deferral(
             f"#   {folder}/{settings_rel}\n"
             f"# by hand, then re-run the bundle update:\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
     else:
         detected = (
@@ -5466,7 +5467,7 @@ def _emit_bash_env_cleanup_deferral(
             f".get('env', {{}}).get('BASH_ENV'))\"\n"
             f"# Then re-run after resolving:\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
 
     entry = DeferralEntry(
@@ -7047,10 +7048,10 @@ def _bootstrap_collections_cmd(
     """
     cmd = (
         "python -m vco_lib.project_init bootstrap-collections "
-        f"--name {project_name!r}"
+        f"--name {remedy_shell.quoted(project_name)}"
     )
     if project_folder is not None:
-        cmd += f" --project-folder {str(project_folder)!r}"
+        cmd += f" --project-folder {remedy_shell.quoted(project_folder)}"
     return cmd
 
 
@@ -8371,7 +8372,7 @@ def _emit_safe_add_skipped_env_merge_deferral(
         f"#\n"
         f"# Then dismiss this deferral:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id safe_add_skipped_env_merge"
     )
 
@@ -8468,7 +8469,7 @@ def _emit_user_secret_values_retained_deferral(folder: Path) -> None:
             "# the bundle update (or any launcher action on this project) to refresh.\n"
             "# If this project's git has a push remote and a value was committed or\n"
             "# pushed, rotate the affected key now to be safe. To dismiss instead:\n"
-            f"python -m vco_lib.project_init dismiss-deferral --folder {str(folder)!r} "
+            f"python -m vco_lib.project_init dismiss-deferral --folder {remedy_shell.quoted(folder)} "
             "--condition-id user_secret_values_retained_in_tree"
         ),
         severity="warning",
@@ -8505,7 +8506,7 @@ def _emit_safe_add_git_exclude_deferral(
         f"# To stop excluding a path, delete its line from that file.\n"
         f"# Then dismiss this deferral:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id safe_add_git_exclude_updated"
     )
 

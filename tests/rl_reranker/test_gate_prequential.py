@@ -597,10 +597,15 @@ def test_a_damaged_zip_record_starts_over_instead_of_failing_the_load(tmp_path, 
     d = tmp_path / "state"
     lr.save(d)
     damage(d / "online_qwen3.npz")
+    opened = []
+    real_load = np.load
+    monkeypatch.setattr(ol.np, "load", lambda f, **kw: opened.append(f) or real_load(f, **kw))
     back = ol.ProjectLearner.load(d, profile="qwen3", emb_dim=D, model=m, cfg=lr.cfg)
     assert back.serving is False and back.checks == 0 and len(back.record) == 0
     assert not back._fresh and not back._pending
     assert "record lost" in back.reason
+    # an open handle on the damaged file makes the repairing save fail on Windows
+    assert opened and all(fh.closed for fh in opened)
     back.save(d)
     again = ol.ProjectLearner.load(d, profile="qwen3", emb_dim=D, model=m, cfg=lr.cfg)
     assert "record lost" not in again.reason

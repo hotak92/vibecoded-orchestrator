@@ -490,7 +490,9 @@ def _owe_failed_paths(folder: Path, count: int, stem: str = "n", subdir: str = "
     owed_work.record_sync_failures(folder, rels, whole_tree=True, prior=prior)
 
 
-def test_just_below_the_threshold_the_retry_stays_narrow(tmp_path):
+def test_just_below_the_threshold_the_retry_stays_narrow(tmp_path, monkeypatch):
+    # a long temp folder must not reach the other limit, the length of the command
+    monkeypatch.setattr(dr, "MAX_NARROW_SYNC_ARG_CHARS", 10**6)
     folder = _project(tmp_path, "p")
     _owe_failed_paths(folder, dr.MAX_NARROW_SYNC_PATHS)
     runner = _Runner()

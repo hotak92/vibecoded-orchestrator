@@ -464,7 +464,7 @@ def _default_deferral_writer(
                     f"{restore_cmd}\n"
                     "# Then dismiss:\n"
                     "python -m vco_lib.project_init dismiss-deferral "
-                    f"--folder {str(clone_root)!r} --condition-id hard_cut_performed"
+                    f"--folder {remedy_shell.quoted(clone_root)} --condition-id hard_cut_performed"
                 ),
             ),
             log=logger,

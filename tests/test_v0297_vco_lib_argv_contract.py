@@ -151,7 +151,7 @@ def _python_sites() -> list[Site]:
                             break
                         toks.append(e.value if isinstance(e, ast.Constant)
                                     and isinstance(e.value, str) else VALUE)
-                    out.append(Site(f"{path.relative_to(REPO)}:{node.lineno}",
+                    out.append(Site(f"{path.relative_to(REPO).as_posix()}:{node.lineno}",
                                     b.value, tuple(toks), strict))
     return out
 
@@ -318,7 +318,7 @@ def _rust_sites() -> list[Site]:
                     out.append(Site(f"{rel}:{line}", module, tuple(toks), False))
 
         # 3b. Argv vecs a bridge prefixes with `-m <module>` (see RUST_VERB_VECS).
-        for module, verbs in RUST_VERB_VECS.get(str(path.relative_to(RS_ROOT)), {}).items():
+        for module, verbs in RUST_VERB_VECS.get(path.relative_to(RS_ROOT).as_posix(), {}).items():
             for m in re.finditer(r"vec!\[(.*?)\]", text, re.S):
                 toks = _rs_array_tokens(m.group(1))
                 if toks and toks[0] in verbs:

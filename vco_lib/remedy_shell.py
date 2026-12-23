@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import shlex
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Sequence, Union
 
 #: Characters that force quoting on Windows. cmd.exe splits on space and tab;
@@ -81,6 +81,20 @@ def quote(value: Union[str, Path]) -> str:
         return shlex.quote(text)
     if text and not any(ch in _WIN_NEEDS_QUOTES for ch in text):
         return text
+    return '"' + text.replace('"', '""') + '"'
+
+
+def quoted(value: Union[str, Path]) -> str:
+    """``value`` as an always-quoted argument that every shell reads the same.
+
+    Windows: double quotes, and a path with ``/``. ``cmd.exe``, PowerShell and
+    Git Bash (the shell of Claude Code's Bash tool) all pass ``"C:/x y"`` on
+    unchanged, while ``'C:\\\\x'`` keeps its quotes in ``cmd.exe``. Elsewhere:
+    the single-quoted form.
+    """
+    if not is_windows():
+        return repr(str(value))
+    text = value.as_posix() if isinstance(value, PurePath) else str(value)
     return '"' + text.replace('"', '""') + '"'
 
 

@@ -1395,7 +1395,9 @@ class ProjectLearner:
         return lr_
 
     def _load_arrays(self, path: Path) -> None:
-        with np.load(path, allow_pickle=False) as z:
+        # Opened here: numpy leaves its own handle open on a damaged zip, and
+        # Windows then refuses the save that would repair the file.
+        with open(path, "rb") as fh, np.load(fh, allow_pickle=False) as z:
             d = {k: z[k] for k in z.files}
         self.record = PrequentialRecord.from_arrays(d)
         self.exposure.load_arrays(d)

@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from unittest import mock
 
@@ -869,11 +869,11 @@ class ClaudeSessionDirSlugTest(unittest.TestCase):
         # Primary bug-fix regression: workspace paths with underscores
         # must produce slugs with `-` not `_`.
         self.assertEqual(
-            claude_session_dir_for(Path("/home/user/Some_Project")).name,
+            claude_session_dir_for(PurePosixPath("/home/user/Some_Project")).name,
             "-home-user-Some-Project",
         )
         self.assertEqual(
-            claude_session_dir_for(Path("/home/user/Some_Workspace")).name,
+            claude_session_dir_for(PurePosixPath("/home/user/Some_Workspace")).name,
             "-home-user-Some-Workspace",
         )
 
@@ -882,10 +882,22 @@ class ClaudeSessionDirSlugTest(unittest.TestCase):
         # correctly must still produce identical slugs.
         self.assertEqual(
             claude_session_dir_for(
-                Path("/home/user/vibecoded-orchestrator")
+                PurePosixPath("/home/user/vibecoded-orchestrator")
             ).name,
             "-home-user-vibecoded-orchestrator",
         )
+
+    def test_a_windows_workspace(self) -> None:
+        """v0.2.113: a Windows path kept its ``\\`` and ``:``, so the project's
+        transcripts were never found. Same table as the Rust test
+        ``claude_session_dir_handles_a_windows_workspace``."""
+        for path, slug in (
+            (r"C:\Users\u", "C--Users-u"),
+            (r"C:\VCO\my_proj.x", "C--VCO-my-proj-x"),
+            ("\\\\?\\C:\\VCO\\my proj", "C--VCO-my-proj"),
+        ):
+            result = claude_session_dir_for(PureWindowsPath(path))
+            self.assertEqual((result.parent.name, result.name), ("projects", slug))
 
     def test_handles_dots(self) -> None:
         # Verified empirically against ~/.claude/projects/: paths under
@@ -895,7 +907,7 @@ class ClaudeSessionDirSlugTest(unittest.TestCase):
         # the consecutive `_` → `-` and `/.` → `--` rules combined).
         self.assertEqual(
             claude_session_dir_for(
-                Path("/home/u/VCO_dev/.claude/worktrees/foo")
+                PurePosixPath("/home/u/VCO_dev/.claude/worktrees/foo")
             ).name,
             "-home-u-VCO-dev--claude-worktrees-foo",
         )
@@ -904,7 +916,7 @@ class ClaudeSessionDirSlugTest(unittest.TestCase):
         # The helper must anchor under ~/.claude/projects/<slug>/ so
         # consumers can do `(home / .claude / projects / slug).exists()`
         # without re-implementing the parent path.
-        result = claude_session_dir_for(Path("/home/user/VCO_dev"))
+        result = claude_session_dir_for(PurePosixPath("/home/user/VCO_dev"))
         # Path.home() is the user's actual home; the test asserts the
         # structural anchor, not a literal HOME value.
         self.assertEqual(result.parent.name, "projects")

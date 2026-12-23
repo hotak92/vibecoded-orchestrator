@@ -844,5 +844,5 @@ class TestSymbolRecoveryGuards:
     def test_source_file_target_uses_pub_symbols(self, tmp_path: Path) -> None:
         f = tmp_path / "mod.py"
         f.write_text("def alpha():\n    pass\n", encoding="utf-8")
-        plan = self._plan(f"cat {f}", tmp_path)
+        plan = self._plan(f"cat {f.as_posix()}", tmp_path)
         assert any(s == "alpha" for s, _ in plan.cg_symbols)

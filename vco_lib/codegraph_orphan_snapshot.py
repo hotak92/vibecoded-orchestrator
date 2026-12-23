@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from vco_lib import remedy_shell
 from vco_lib import weaviate_helpers as _wh
 from vco_lib.containers import runtime_command_hint
 
@@ -180,7 +181,7 @@ def render_cleanup_command(
             lines.append(f"#     - {o['class_name']}  ({cnt_txt})")
         lines.append(
             "python -m vco_lib.project_init drop-orphan-code-collections "
-            f"--weaviate-url {weaviate_url!r} --confirm"
+            f"--weaviate-url {remedy_shell.quoted(weaviate_url)} --confirm"
         )
         lines.append("")
     if ondisk_orphans:
@@ -238,13 +239,13 @@ def render_cleanup_command(
         vd = volume_dir or "<weaviate-volume-dir>"
         recl = (
             "python -m vco_lib.project_init reclaim-stranded-code-segments "
-            f"--volume-dir {vd!r} --weaviate-url {weaviate_url!r} "
+            f"--volume-dir {remedy_shell.quoted(vd)} --weaviate-url {remedy_shell.quoted(weaviate_url)} "
             "--confirm --i-understand-filesystem-level"
         )
         # SEV-3 #1: pass the project folder so the reclaim can locate the
         # detect-time live-prefix snapshot in `.claude/state/`.
         if project_folder:
-            recl += f" --project-folder {str(project_folder)!r}"
+            recl += f" --project-folder {remedy_shell.quoted(project_folder)}"
         lines.append(recl)
         lines.append("")
     return "\n".join(lines)

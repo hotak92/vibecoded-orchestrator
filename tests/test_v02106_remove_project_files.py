@@ -360,6 +360,7 @@ def test_the_printed_drop_command_quotes_the_name_for_the_users_shell(monkeypatc
     way is a form cmd.exe does not accept."""
     import sys
 
+    monkeypatch.setattr(sys, "platform", "linux")
     assert unregister_collections._printed_name("My Project") == "'My Project'"
     assert unregister_collections._printed_name("Acme") == "Acme"
     monkeypatch.setattr(sys, "platform", "win32")

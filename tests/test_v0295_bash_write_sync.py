@@ -286,7 +286,7 @@ def test_prebash_query_parts_uses_the_target_and_its_heredoc_body() -> None:
         "cat > knowledge/retrieval-tiers.md <<'EOF'\nScore driven tiers\nEOF",
         project_root="/proj",
     )
-    assert target == "/proj/knowledge/retrieval-tiers.md"
+    assert Path(target) == Path("/proj/knowledge/retrieval-tiers.md").absolute()
     assert snippet == "Score driven tiers"
 
 
@@ -297,7 +297,7 @@ def test_prebash_withholds_a_secret_shaped_body() -> None:
         "cat > knowledge/x.md <<'EOF'\nAPI_KEY=sk-not-a-real-value\nEOF",
         project_root="/proj",
     )
-    assert target == "/proj/knowledge/x.md"
+    assert Path(target) == Path("/proj/knowledge/x.md").absolute()
     assert snippet == ""
 
 

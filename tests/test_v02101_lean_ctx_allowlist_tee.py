@@ -625,7 +625,7 @@ class TestBundleShipping:
         by_dest = {op.dest_rel: op for op in ops}
         for name in ("lean-ctx-allowlist.txt", "lean-ctx-tee.sh",
                      "lean-ctx-tee.ps1"):
-            dest = str(Path(".claude") / "hooks" / "_lib" / name)
+            dest = (Path(".claude") / "hooks" / "_lib" / name).as_posix()
             assert dest in by_dest, f"_lib/{name} must ship in the bundle"
             assert by_dest[dest].always_overwrite, (
                 f"_lib/{name} must be always-overwrite (not user-customisable)"

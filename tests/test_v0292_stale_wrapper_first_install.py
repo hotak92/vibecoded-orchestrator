@@ -337,7 +337,7 @@ class GenuineUserWorkIsStillPreserved(_Fixture):
         planted = self._plant("knowledge/concepts/n.md", mine)
 
         op = project_init._BundleFileOp(
-            dest_rel=str(Path("knowledge") / "concepts" / "n.md"),
+            dest_rel=(Path("knowledge") / "concepts" / "n.md").as_posix(),
             source_abs=shipped,
             source_rel="templates/knowledge/concepts/n.md",
         )
@@ -362,7 +362,7 @@ class GenuineUserWorkIsStillPreserved(_Fixture):
         shipped = self.orch / "templates" / "scripts" / "kg-search"
         planted = self._plant(".claude/scripts/kg-search", PRE_VCO_WRAPPER)
         op = project_init._BundleFileOp(
-            dest_rel=str(Path(".claude") / "scripts" / "kg-search"),
+            dest_rel=(Path(".claude") / "scripts" / "kg-search").as_posix(),
             source_abs=shipped,
             source_rel="templates/scripts/kg-search",
         )

@@ -103,6 +103,9 @@ def test_two_spawns_never_share_a_log_file(monkeypatch, tmp_path):
     now gets its own file. RED-PROOF: the one-second stamp made these two
     names equal."""
     monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct-state"))
+    # v0.2.113: the Windows clock does not tick between close calls (19 of 50
+    # names were distinct on a real machine)
+    monkeypatch.setattr(cr.time, "time_ns", lambda: 1_700_000_000_123_456_789)
     paths = [cr._resync_log_path("MyProj") for _ in range(50)]
     assert all(p is not None for p in paths)
     names = {str(p.name) for p in paths if p is not None}

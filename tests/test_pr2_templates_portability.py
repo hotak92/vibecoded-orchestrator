@@ -51,12 +51,12 @@ class AgentSubsTests(unittest.TestCase):
     def test_orchestrator_root_resolves_to_absolute_path(self):
         orch = Path("/opt/vco-clone")
         subs = project_init._agent_subs(orch)
-        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], str(Path("/opt/vco-clone")))
 
     def test_projects_root_is_orch_parent(self):
         orch = Path("/opt/vco-clone")
         subs = project_init._agent_subs(orch)
-        self.assertEqual(subs["{{PROJECTS_ROOT}}"], "/opt")
+        self.assertEqual(subs["{{PROJECTS_ROOT}}"], str(Path("/opt")))
 
     def test_home_resolves_to_actual_home(self):
         orch = Path("/opt/vco-clone")
@@ -104,9 +104,9 @@ class AgentSubsTests(unittest.TestCase):
         orch = Path("/opt/vco-clone")
         proj = Path("/home/user/MyProject")
         subs = project_init._agent_subs(orch, project_root=proj)
-        self.assertEqual(subs["{{PROJECT_ROOT}}"], "/home/user/MyProject")
+        self.assertEqual(subs["{{PROJECT_ROOT}}"], str(Path("/home/user/MyProject")))
         # Sanity: doesn't shadow {{ORCHESTRATOR_ROOT}}.
-        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], str(Path("/opt/vco-clone")))
 
     def test_project_root_falls_back_to_orchestrator_when_none(self):
         """Orchestrator self-install: `project_root` is None.
@@ -116,7 +116,7 @@ class AgentSubsTests(unittest.TestCase):
         substitution failing."""
         orch = Path("/opt/vco-clone")
         subs = project_init._agent_subs(orch)
-        self.assertEqual(subs["{{PROJECT_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs["{{PROJECT_ROOT}}"], str(Path("/opt/vco-clone")))
         # And explicit None has the same fallback.
         subs2 = project_init._agent_subs(orch, project_root=None)
         self.assertEqual(subs2["{{PROJECT_ROOT}}"], "/opt/vco-clone")
@@ -137,8 +137,8 @@ class AgentSubsTests(unittest.TestCase):
         )
         for k, v in subs.items():
             body = body.replace(k, v)
-        self.assertIn("Orchestrator: /opt/vco-clone", body)
-        self.assertIn("Project: /home/user/MyProject", body)
+        self.assertIn(f"Orchestrator: {orch}", body)
+        self.assertIn(f"Project: {proj}", body)
         self.assertIn("Projects parent: /opt", body)
         self.assertIn("Env-var form: ${VCT_ORCHESTRATOR_ROOT}", body)
         self.assertIn("Project file: /home/user/MyProject/CLAUDE.md", body)
@@ -153,11 +153,11 @@ class AgentSubsTests(unittest.TestCase):
         self.assertNotEqual(subs["{{ORCHESTRATOR_ROOT}}"], subs["{{PROJECT_ROOT}}"])
         self.assertEqual(
             subs["{{ORCHESTRATOR_ROOT}}"],
-            "/home/user/code/orch",
+            str(Path("/home/user/code/orch")),
         )
         self.assertEqual(
             subs["{{PROJECT_ROOT}}"],
-            "/home/user/code/proj",
+            str(Path("/home/user/code/proj")),
         )
 
 
@@ -225,7 +225,7 @@ class StaleOrchRootHealTests(unittest.TestCase):
             self.assertIn(str(new_orch), healed)
             # Action should be `overwrite` (heal), not `preserve` (would
             # have skipped) and not `noop` (content actually changed).
-            agent_rel = str(Path(".claude") / "agents" / "example-agent.md")
+            agent_rel = (Path(".claude") / "agents" / "example-agent.md").as_posix()
             self.assertIn(agent_rel, result["actions"]["overwrite"])
             self.assertNotIn(agent_rel, result["actions"]["preserve"])
 
@@ -264,7 +264,7 @@ class StaleOrchRootHealTests(unittest.TestCase):
             result = project_init.install_project_bundle(
                 project, orchestrator_root=new_orch, update_mode=True,
             )
-            agent_rel = str(Path(".claude") / "agents" / "example-agent.md")
+            agent_rel = (Path(".claude") / "agents" / "example-agent.md").as_posix()
             # Adopted (heal did NOT fire — the tampered bytes failed the
             # round-trip), never overwrite/heal.
             self.assertIn(agent_rel, result["actions"]["adopt"])

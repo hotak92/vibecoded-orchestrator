@@ -33,6 +33,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional
 
+from vco_lib import remedy_shell
+
 #: Registered in ``vco_lib/deferral_conditions.toml`` (paired-resolution).
 CID = "collection_blocked_by_case_sibling"
 
@@ -122,8 +124,8 @@ def blocked_entry(folder: Path, blocked: list, *, project_name: str, weaviate_ur
         f"({b['object_count'] if b['object_count'] is not None else 'unknown'} objects)"
         for b in blocked)
     rerun = (f"python -m vco_lib.project_init bootstrap-collections "
-             f"--name {project_name!r} --weaviate-url {weaviate_url!r} "
-             f"--project-folder {str(folder)!r}" + (" --kg-only" if kg_only else ""))
+             f"--name {remedy_shell.quoted(project_name)} --weaviate-url {remedy_shell.quoted(weaviate_url)} "
+             f"--project-folder {remedy_shell.quoted(folder)}" + (" --kg-only" if kg_only else ""))
     first = blocked[0]["sibling"]
     return DeferralEntry(
         condition_id=CID,
