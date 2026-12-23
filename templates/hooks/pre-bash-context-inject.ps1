@@ -67,7 +67,7 @@ if ([System.IO.File]::Exists($PrefilterLib)) {
     if (-not (Test-VcoCommandPrefilter -Hook 'pre-bash-context-inject' -Tools @('Bash', 'PowerShell') -Payload $HookStdin)) { exit 0 }
 }
 # v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
-# slow or the harness kills it (_lib/hook-timing.ps1; 10 = this hook's
+# slow or the harness kills it (_lib/hook-timing.ps1; 30 = this hook's
 # registered timeout in seconds -- MUST MATCH both settings templates). The
 # rest of the hook runs inside try/finally so every exit path ends the timing.
 if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {

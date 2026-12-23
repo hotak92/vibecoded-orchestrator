@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+
 ### Changed
 
 - **The context-injection hooks may run for 30 s instead of 10 s.** On a busy machine Claude Code stopped
@@ -27,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recognise every registration VCO has ever shipped, from v0.1.0 on, and bring it to the current timeout, with nothing
   to run by hand. This includes the registrations v0.2.102-v0.2.106 wrote without a timeout: Claude Code gives those
   600 s, but only 30 s on `UserPromptSubmit`. A timeout you chose yourself is kept, and a longer one is never
-  shortened.
+  shortened. The one exception: when the same hook is registered twice, the longer of the two timeouts stays.
 - **Hooks from the first releases run again after an update.** v0.1.x registered four hooks under a matcher Claude Code
   never matches (`Edit(*)`), and v0.2.0 gave two of them a filter that never matches. An update kept those entries, so
   the hooks stayed silent. They now get the current registration. The syntax check of v0.2.75-v0.2.79 projects also
@@ -41,7 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later timeout change would not have reached it.
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
-
 - **VCO now cleans up its own logs.** Every knowledge-graph sync, code-graph run and background retry left one file in
   `~/.vct/logs` and nothing ever removed one: one machine had 20 653. Files older than 14 days are now deleted in the
   background after a session starts, only those VCO wrote itself and never one still in use. The same run shortens the
@@ -68,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs since v0.2.111: llama.cpp's model server.
 - **Opening a project costs less work.** Three start-up checks each asked podman or docker the same questions at the
   same moment. They now share one answer for a minute; a failed or old answer is never reused.
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
 
 ### Removed
 

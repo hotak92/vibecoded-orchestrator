@@ -1003,7 +1003,8 @@ def _fold_duplicate_shipped_groups(
        first of them when every one of them is provably VCO's. Duplicate
        registrations collapse to one (:func:`_survivor`): the surviving
        handler keeps its own bytes, a user-edited key (``timeout``) survives
-       over a shipped-valued copy, and when two copies carry DIFFERENT
+       over a shipped-valued copy unless it only SHORTENS the timeout
+       (:func:`_only_a_shorter_timeout`: the longer copy stays), and when two copies carry DIFFERENT
        non-shipped keys the matcher is not folded at all (``kept_user_setting``).
        The group is ordered by the template's own order for that matcher, so
        an upgraded file and a fresh install end up the same shape. The first
@@ -1327,7 +1328,8 @@ def _dedupe_group_hooks(
     collapse to one; differing non-invocation fields (``timeout``, ``async``,
     ...) delegate to the conservative :func:`_survivor` logic so a single user
     setting survives over a shipped copy and conflicting user settings are both
-    kept (recording ``kept_user_setting``).
+    kept (recording ``kept_user_setting``). Of two copies that differ only in
+    their timeout the longer stays: a leftover short one must not cut a guard.
     """
     by_key: dict[tuple, list[dict]] = {}
     for h in hooks:
