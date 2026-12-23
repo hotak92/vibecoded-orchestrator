@@ -29,6 +29,10 @@ fi
 # Source the helper.
 # shellcheck disable=SC1090
 . "$LIB"
+# The macOS leg reads the metadata of the Mac's own architecture; answer as an
+# Apple Silicon Mac on any host.
+uname() { echo "${FAKE_MACHINE:-arm64}"; }
+sysctl() { return 1; }
 
 # ---- 1. Valid metadata.json --------------------------------------
 SANDBOX="$(mktemp -d -t test-launcher-meta.XXXXXX)"
@@ -81,6 +85,13 @@ fi
 if ! printf '%s' "$MAC_CANDS" | grep -q "vct-launcher.app/Contents/MacOS/vct-launcher"; then
     echo "FAIL: macOS candidates missing .app bundle path"
     echo "  Got: $MAC_CANDS"
+    exit 1
+fi
+
+# v0.2.113: an Intel Mac never reads the Apple Silicon metadata.
+INTEL_CANDS="$(FAKE_MACHINE=x86_64; launcher_metadata_candidates "$SANDBOX" macos || true)"
+if [ -n "$INTEL_CANDS" ]; then
+    echo "FAIL: Intel Mac got candidates from the arm64 metadata: $INTEL_CANDS"
     exit 1
 fi
 

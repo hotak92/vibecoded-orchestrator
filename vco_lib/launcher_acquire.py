@@ -184,7 +184,7 @@ def pick_asset(release: Dict[str, Any], os_name: str,
     release document — ``{"url", "name", "sha256_url"}`` (``sha256_url`` is
     ``""`` when the release carries no sidecar for it) — else ``None``.
 
-    Moved verbatim from the inline picker in post-install-launcher.sh
+    Moved from the inline picker in post-install-launcher.sh
     (M-P0-3, v0.2.53): ``.zip`` first (release.yml's packaging since
     2026-05-10), the legacy ``.appimage`` / ``.dmg`` as fallbacks. Windows
     is picked by scripts/lib/download-launcher-asset.ps1."""
@@ -213,17 +213,23 @@ def pick_asset(release: Dict[str, Any], os_name: str,
         if picked is None:
             picked = pick(lambda n: n.endswith(".appimage"))
     elif os_name == "macos":
-        if arch in ("arm64", "aarch64"):
-            picked = pick(lambda n: n.endswith(".zip") and (
-                "arm64" in n or "aarch64" in n or "macos" in n))
-        if picked is None:
-            picked = pick(lambda n: n.endswith(".zip") and "macos" in n)
-        if picked is None:
-            if arch in ("arm64", "aarch64"):
-                picked = pick(lambda n: n.endswith(".dmg") and (
-                    "arm64" in n or "aarch64" in n))
-            if picked is None:
-                picked = pick(lambda n: n.endswith(".dmg"))
+        # A Mac only ever takes its own architecture (v0.2.113): an Intel Mac
+        # cannot run the arm64 build, and must fall to "no prebuilt" (build
+        # from source) when the release has no x64 one. An asset that names no
+        # architecture is still accepted, after the ones that do.
+        arm, intel = ("arm64", "aarch64"), ("x64", "x86_64", "amd64")
+        own, other = (arm, intel) if arch in arm else (
+            (intel, arm) if arch in intel else ((), ()))
+        for ext in (".zip", ".dmg"):
+            named = [n for a in assets
+                     if (n := (a.get("name") or "").lower()).endswith(ext)
+                     and (ext == ".dmg" or "macos" in n)
+                     and not any(t in n for t in other)]
+            best = next((n for n in named if any(t in n for t in own)),
+                        named[0] if named else None)
+            if best is not None:
+                picked = pick(lambda n, best=best: n == best)
+                break
     if picked is None:
         return None
     name = str(picked.get("name") or "")

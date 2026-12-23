@@ -352,9 +352,10 @@ def test_helpers_block_present_in_actual_script() -> None:
     # The unset-function-shadow line is a critical part of the fix.
     assert 'unset -f "$tool"' in body, \
         "function-unset bypass missing from _ensure_path_for_tool"
-    # The deprecated-npm-bin replacement is the other critical fix.
-    assert "npm prefix -g" in body, \
-        "npm prefix -g (modern replacement for `npm bin -g`) missing"
+    # v0.2.113: pnpm is never installed behind the user's back any more; the
+    # lockfile rule picks the manager (test_v02113_intel_mac_launcher_pick.py).
+    assert "npm install -g" not in body
+    assert "launcher_js_package_manager" in body
     # `--no-bundle` flag was added 2026-04-28 to skip DEB/RPM/MSI bundling.
     assert "--no-bundle" in body, \
         "--no-bundle flag missing from tauri build invocation"

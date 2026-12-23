@@ -22,6 +22,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# v0.2.113: only the binary of this Mac's own architecture is a candidate (a
+# clone also carries the Apple Silicon one on an Intel Mac).
+# shellcheck source=scripts/lib/launcher-arch.sh
+. "$SCRIPT_DIR/scripts/lib/launcher-arch.sh"
+MAC_DIST="$(launcher_mac_dist_subdir)"
+dist_candidates=()
+while IFS= read -r line; do
+    dist_candidates+=("$line")
+done <<DIST
+$(launcher_mac_dist_candidates "$SCRIPT_DIR")
+DIST
+
 # v0.2.53 (Track A): metadata.json reader — see
 # docs/INSTALL_ARCHITECTURE_v2.md §4.4 for the schema. Falls back to
 # the hardcoded candidates list below when metadata is missing.
@@ -45,23 +57,9 @@ candidates=(
     "$SCRIPT_DIR/launcher/src-tauri/target/release/vct-launcher-temp"
     "$SCRIPT_DIR/launcher/src-tauri/target/release/launcher"
     "$SCRIPT_DIR/launcher/src-tauri/target/debug/vct-launcher-temp"
-    # Bundled prebuilt binary shipped in the repo. Canonical dist dir
-    # has been `macos-arm64/` since v0.2.13 (install.py:16956 documents
-    # this). The earlier `experimental_macOS/` slot is retained as a
-    # legacy fallback for users on an old checkout — but the runtime
-    # binary lives under `macos-arm64/` in every modern release.
-    # M-P0-2 (v0.2.53): add macos-arm64 + keep experimental_macOS as
-    # legacy.
-    "$SCRIPT_DIR/launcher/dist/macos-arm64/vct-launcher"
-    "$SCRIPT_DIR/launcher/dist/macos-arm64/vct-launcher.app/Contents/MacOS/vct-launcher"
-    "$SCRIPT_DIR/launcher/dist/macos-arm64/vct-launcher.app/Contents/MacOS/VCT Launcher"
-    # v0.2.54 Track C (Intel-Mac fix): local builds on x86_64 Macs stage
-    # into `macos-x64/` (rebuild-dist-binary.sh is arch-aware now).
-    "$SCRIPT_DIR/launcher/dist/macos-x64/vct-launcher"
-    "$SCRIPT_DIR/launcher/dist/macos-x64/vct-launcher.app/Contents/MacOS/vct-launcher"
-    "$SCRIPT_DIR/launcher/dist/macos-x64/vct-launcher.app/Contents/MacOS/VCT Launcher"
-    # Legacy dist dir (pre-v0.2.13). Kept as fallback only.
-    "$SCRIPT_DIR/launcher/dist/experimental_macOS/vct-launcher"
+    # Bundled prebuilt binary, for this Mac's architecture only (one home:
+    # scripts/lib/launcher-arch.sh).
+    "${dist_candidates[@]}"
     # macOS .app bundle paths (post-v1.0 packaging). The internal
     # binary name inside the bundle is `productName` minus spaces — but
     # Tauri uses `mainBinaryName` if set, else `productName` verbatim.
@@ -118,10 +116,15 @@ if [ -z "$LAUNCHER_BIN" ]; then
         echo "Rebuild with: bash scripts/build-bundled-launcher.sh" >&2
     fi
     echo "" >&2
-    echo "Run ./first-install.command first to set up VibeCoded Tools." >&2
-    echo "If you already did, the launcher binary may not have been built yet." >&2
-    echo "Build it manually:" >&2
-    echo "  cd launcher && pnpm install && pnpm tauri build" >&2
+    if [ "$MAC_DIST" = "macos-x64" ] && [ -x "$SCRIPT_DIR/launcher/dist/macos-arm64/vct-launcher" ]; then
+        echo "This is an Intel Mac. The launcher in launcher/dist/macos-arm64/ is built for" >&2
+        echo "Apple Silicon and cannot run here, so it was not started." >&2
+        echo "" >&2
+    fi
+    echo "Run ./first-install.command to set up VibeCoded Tools. It downloads the" >&2
+    echo "launcher for this Mac ($MAC_DIST) when the release has one, and builds it" >&2
+    echo "from source otherwise." >&2
+    echo "To build it yourself: bash scripts/build-bundled-launcher.sh" >&2
     if [ -t 0 ]; then
         read -n 1 -s -r -p "Press any key to close this window..."
     fi

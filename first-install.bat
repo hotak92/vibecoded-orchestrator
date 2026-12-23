@@ -568,16 +568,12 @@ echo [launcher] Still no Node on PATH. Try opening a new terminal.
 goto :node_recheck
 
 :node_install_done
-REM pnpm preferred, npm fallback.
-where /q pnpm
-if %ERRORLEVEL% NEQ 0 (
-    echo [launcher] pnpm not found. Installing via npm...
-    call npm install -g pnpm
-)
-
+REM The lockfile in launcher\ picks the package manager: npm unless only a
+REM pnpm-lock.yaml is there. MUST MATCH scripts/lib/js-package-manager.sh.
 cd /d "%~dp0launcher"
-where /q pnpm
-if %ERRORLEVEL% EQU 0 (
+set "JS_PM=npm"
+if exist pnpm-lock.yaml if not exist package-lock.json where /q pnpm && set "JS_PM=pnpm"
+if "%JS_PM%"=="pnpm" (
     echo [launcher] [3/4] pnpm install
     call :_log_event "build/deps" "start" "pnpm install"
     call pnpm install
@@ -600,7 +596,13 @@ if %ERRORLEVEL% EQU 0 (
 ) else (
     echo [launcher] [3/4] npm install
     call :_log_event "build/deps" "start" "npm install"
-    call npm install
+    REM npm ci: a clean install from package-lock.json; it also clears a
+    REM node_modules an earlier pnpm build left, which npm install cannot use.
+    if exist package-lock.json (
+        call npm ci
+    ) else (
+        call npm install
+    )
     if !ERRORLEVEL! NEQ 0 (
         call :_log_event "build/deps" "error" "npm install failed"
     ) else (
@@ -652,8 +654,8 @@ echo ===============================================
 echo.
 echo   Manual build (when you've installed the missing prereqs):
 echo     cd %~dp0launcher
-echo     pnpm install     ^(or npm install^)
-echo     pnpm tauri build ^(or npx tauri build^)
+echo     npm ci
+echo     npx tauri build --no-bundle
 echo     cd %~dp0
 echo     start-launcher.bat
 echo.
@@ -675,8 +677,8 @@ echo     visualizations, hook toggles, and module install flow.
 echo     DO NOT just skip the launcher build or tell me to do it
 echo     manually. Find why the build failed (missing prereqs, system
 echo     deps, perms, Visual Studio Build Tools, WebView2, Rust) and
-echo     ACTUALLY install/fix what's needed, then run pnpm tauri build
-echo     (or npm + npx tauri) until I have a working binary at
+echo     ACTUALLY install/fix what's needed, then run npm ci and
+echo     npx tauri build --no-bundle until I have a working binary at
 echo     launcher\src-tauri\target\release\. After that, run
 echo     start-launcher.bat and confirm the launcher window opens.
 echo     -------- COPY ABOVE --------

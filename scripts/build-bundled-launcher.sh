@@ -17,7 +17,7 @@
 #          Windows x64). Default: build only for the host's arch.
 #
 # Requires:
-#   - Node + pnpm (or npm)
+#   - Node + npm (or pnpm, when launcher/ has a pnpm-lock.yaml instead)
 #   - Rust toolchain (cargo)
 #   - Linux only: libwebkit2gtk-4.1-dev + the rest of the Tauri Linux
 #     build deps. See internal/RELEASING.md.
@@ -58,13 +58,11 @@ esac
 
 cd "$LAUNCHER_DIR"
 
-# Pick a package manager. pnpm preferred — npm fallback.
-if command -v pnpm >/dev/null 2>&1; then
-    PKG_MGR="pnpm"
-elif command -v npm >/dev/null 2>&1; then
-    PKG_MGR="npm"
-else
-    echo "[build-bundled] No pnpm or npm found. Install Node.js + pnpm first." >&2
+# The lockfile in launcher/ picks the package manager.
+# shellcheck source=lib/js-package-manager.sh
+. "$REPO_ROOT/scripts/lib/js-package-manager.sh"
+if ! PKG_MGR="$(launcher_js_package_manager "$LAUNCHER_DIR")"; then
+    echo "[build-bundled] No package manager to build the launcher with (see above)." >&2
     exit 1
 fi
 
@@ -98,20 +96,7 @@ fi
 
 if [ "$NEEDS_INSTALL" -eq 1 ]; then
     echo "[build-bundled] $PKG_MGR install ($INSTALL_REASON)"
-    if [ "$PKG_MGR" = "pnpm" ]; then
-        # `pnpm install --frozen-lockfile` matches `npm ci` semantics —
-        # fails fast if lockfile is out of sync, never silently re-resolves.
-        pnpm install --frozen-lockfile
-    else
-        # `npm ci` is strict about lockfile match (vs `npm install`, which
-        # may silently update the lockfile). Falls back to `npm install`
-        # if the lockfile is missing — but for our repo it always exists.
-        if [ -f package-lock.json ]; then
-            npm ci
-        else
-            npm install
-        fi
-    fi
+    launcher_js_install "$PKG_MGR"
 fi
 
 # Build the SvelteKit frontend EXPLICITLY first. Don't rely on Tauri's

@@ -113,7 +113,7 @@ if [ -z "$LAUNCHER_BIN" ]; then
     echo "DO NOT use 'cargo build --release' — it produces a binary with no" >&2
     echo "embedded SvelteKit frontend that hangs at startup with" >&2
     echo "'Could not connect to localhost'. The wrapper runs" >&2
-    echo "'pnpm tauri build --no-bundle', which is the only correct path." >&2
+    echo "'tauri build --no-bundle', which is the only correct path." >&2
     exit 1
 fi
 

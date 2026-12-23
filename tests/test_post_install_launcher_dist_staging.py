@@ -76,8 +76,9 @@ _STUBS = textwrap.dedent(
     set -uo pipefail
     _json_escape() { printf '%s' "$1"; }
     _log_event() { :; }  # no-op in tests
+    sysctl() { return 1; }  # not Apple Silicon unless uname says so
     """
-)
+) + f'. "{REPO_ROOT / "scripts" / "lib" / "launcher-arch.sh"}"\n'
 
 
 def _run_bash(body: str, *, env: dict | None = None) -> subprocess.CompletedProcess:

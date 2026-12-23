@@ -29,8 +29,10 @@
 #       pacman      skip if none match.
 #     brew       — NOT pre-installed on macOS. Detect-only; print install
 #                  URL if absent.
-#     node/npm/  — NEVER pre-installed. Auto-install path tries OS package
-#       pnpm        manager; falls back to a clear manual-install message.
+#     node/npm   — NEVER pre-installed. Auto-install path tries OS package
+#                  manager; falls back to a clear manual-install message.
+#     pnpm       — only used when launcher/ has a pnpm-lock.yaml instead of
+#                  package-lock.json (scripts/lib/js-package-manager.sh).
 #
 # Flow:
 #   1. _check_prerequisites — run all detection checks upfront.
@@ -39,9 +41,9 @@
 #      auto-default with --yes / non-TTY).
 #   4a. Download path: download from GitHub Releases via curl OR wget.
 #       Fall back to build path if no release asset is published yet.
-#   4b. Build path: detect Node + pnpm, install if missing, install Tauri
+#   4b. Build path: detect Node + npm, install if missing, install Tauri
 #       Linux deps if on Linux (best-effort, sudo-only-if-available),
-#       then `pnpm tauri build` (or `npm run tauri build`).
+#       then `npx tauri build` (or `pnpm tauri build`).
 #   5. On success, spawn the launcher detached (unless --no-auto-launch).
 #
 # Usage:
@@ -73,6 +75,14 @@ if [ -n "${REPO_ROOT:-}" ] && [ -f "$REPO_ROOT/scripts/lib/asset-ref-count.sh" ]
     # shellcheck source=lib/asset-ref-count.sh
     . "$REPO_ROOT/scripts/lib/asset-ref-count.sh"
 fi
+
+# v0.2.113: this Mac's own dist folder, and the package manager launcher/'s
+# lockfile belongs to. Sourced from this script's own folder: they ship together.
+_LAUNCHER_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+# shellcheck source=lib/launcher-arch.sh
+. "$_LAUNCHER_LIB_DIR/launcher-arch.sh"
+# shellcheck source=lib/js-package-manager.sh
+. "$_LAUNCHER_LIB_DIR/js-package-manager.sh"
 
 # Durable install log written by both install.py and this script. Both
 # the launcher and Claude Code read this on failure to figure out where
@@ -520,26 +530,6 @@ candidates_dist=(
     # win the probe.
     "$REPO_ROOT/launcher/dist/linux-x64/vct-launcher"
 )
-candidates_dist_mac=(
-    # Bundled prebuilt — canonical dist dir is `macos-arm64/` since
-    # v0.2.13 (install.py:16956). Both flat-file and .app bundle modes
-    # supported (release.yml emits the flat file; native Gatekeeper
-    # signing path emits the .app).
-    # M-P0-2 (v0.2.53): added macos-arm64 paths; experimental_macOS
-    # retained as legacy fallback for old checkouts.
-    "$REPO_ROOT/launcher/dist/macos-arm64/vct-launcher"
-    "$REPO_ROOT/launcher/dist/macos-arm64/vct-launcher.app/Contents/MacOS/vct-launcher"
-    "$REPO_ROOT/launcher/dist/macos-arm64/vct-launcher.app/Contents/MacOS/VCT Launcher"
-    # v0.2.54 Track C (Intel-Mac fix): local builds on x86_64 Macs stage
-    # into `macos-x64/` (rebuild-dist-binary.sh is arch-aware now).
-    "$REPO_ROOT/launcher/dist/macos-x64/vct-launcher"
-    "$REPO_ROOT/launcher/dist/macos-x64/vct-launcher.app/Contents/MacOS/vct-launcher"
-    "$REPO_ROOT/launcher/dist/macos-x64/vct-launcher.app/Contents/MacOS/VCT Launcher"
-    # Legacy (pre-v0.2.13) — fallback only.
-    "$REPO_ROOT/launcher/dist/experimental_macOS/vct-launcher"
-    "$REPO_ROOT/launcher/dist/experimental_macOS/vct-launcher.app/Contents/MacOS/vct-launcher"
-    "$REPO_ROOT/launcher/dist/experimental_macOS/vct-launcher.app/Contents/MacOS/VCT Launcher"
-)
 candidates_local=(
     # Locally built (contributors). NEVER ranked above dist on existence
     # alone — see the selection rule above; a local build wins only by
@@ -609,8 +599,9 @@ find_binary() {
     local dist_cands=()
     # THE host gate, in ONE place (review H-C1 + the batch-5 follow-up):
     # which dist candidates THIS machine may consider —
-    #   * macOS: the mac dist candidates only (a checkout may also carry
-    #     the committed Linux ELF, which is unlaunchable there);
+    #   * macOS: the candidates of this Mac's own architecture only (a
+    #     checkout also carries the committed Linux ELF and, on an Intel
+    #     Mac, the Apple Silicon binary: neither can start there);
     #   * Linux: the linux-x64 candidates only on an x86_64/amd64 host —
     #     linux-x64 is the ONLY committed Linux binary and cannot execute
     #     on arm64/aarch64 (or any other arch), so on those hosts the dist
@@ -637,7 +628,9 @@ META
         fi
     fi
     if [ "$OS" = "macos" ]; then
-        for c in "${candidates_dist_mac[@]}"; do dist_cands+=("$c"); done
+        while IFS= read -r line; do dist_cands+=("$line"); done <<DIST
+$(launcher_mac_dist_candidates "$REPO_ROOT")
+DIST
     elif [ "$linux_dist_ok" -eq 1 ]; then
         for c in "${candidates_dist[@]}"; do dist_cands+=("$c"); done
     fi
@@ -775,13 +768,8 @@ _bundled_binary_is_fresh() {
 _canonical_dist_subdir() {
     case "$OS" in
         macos)
-            # Arch-aware (v0.2.54 Track C): Intel Macs build into macos-x64,
-            # Apple Silicon into macos-arm64. `uname -m` reports arm64 on
-            # Apple Silicon, x86_64 on Intel.
-            case "$(uname -m 2>/dev/null)" in
-                arm64|aarch64) printf '%s\n' "macos-arm64" ;;
-                *)             printf '%s\n' "macos-x64" ;;
-            esac
+            # Arch-aware (v0.2.54 Track C): one home, scripts/lib/launcher-arch.sh.
+            launcher_mac_dist_subdir
             ;;
         linux)   printf '%s\n' "linux-x64" ;;
         *)       return 1 ;;
@@ -923,7 +911,8 @@ else
         # Resolve OS-specific URL. Names match release.yml workflow output
         # (uniform .zip per OS since 2026-05-10):
         #   Linux:   vibecoded-orchestrator-<ver>-linux-x64.zip
-        #   macOS:   vibecoded-orchestrator-<ver>-macos-arm64.zip
+        #   macOS:   vibecoded-orchestrator-<ver>-macos-arm64.zip (Apple
+        #            Silicon) / -macos-x64.zip (Intel, best effort)
         #   Windows: vibecoded-orchestrator-<ver>-windows-x64.zip (handled
         #            in first-install.bat via scripts/lib/
         #            download-launcher-asset.ps1, not here)
@@ -951,9 +940,18 @@ else
         elif [ -z "$acq_py" ]; then
             echo "[launcher] No Python to read the release document."
         else
+            # A Mac asks for its own architecture by name (a Python running
+            # under Rosetta would answer x86_64 on Apple Silicon).
+            pick_arch=""
+            if [ "$OS" = "macos" ]; then
+                case "$(launcher_mac_dist_subdir)" in
+                    macos-arm64) pick_arch="arm64" ;;
+                    *)           pick_arch="x86_64" ;;
+                esac
+            fi
             asset_info="$(PYTHONPATH="${REPO_ROOT:-.}${PYTHONPATH:+:$PYTHONPATH}" \
                 "$acq_py" -m vco_lib.launcher_acquire pick-asset --os "$OS" \
-                --release-json "$release_file")"
+                ${pick_arch:+--arch "$pick_arch"} --release-json "$release_file")"
             pick_rc=$?
             case "$pick_rc" in
                 0)
@@ -968,7 +966,7 @@ else
         rm -rf "$release_tmp"
 
         if [ -z "$asset_url" ]; then
-            echo "[launcher] No prebuilt available yet for $OS. Falling back to build."
+            echo "[launcher] No prebuilt available yet for $OS ($(uname -m)). Falling back to build."
             _log_event "download" "skip" "no prebuilt asset for $OS" \
                 "{\"os\":\"$(_json_escape "$OS")\"}"
             MODE="build"
@@ -1198,7 +1196,7 @@ else
     if [ "$MODE" = "build" ]; then
         MODE="$(_launcher_after_download no-prebuilt)"
         if [ "$MODE" = "skip" ]; then
-            echo "[launcher] Skipped. Run 'pnpm tauri build' in launcher/ later, then start-launcher.sh."
+            echo "[launcher] Skipped. Run 'bash scripts/build-bundled-launcher.sh' later, then start-launcher.sh."
             exit 0
         fi
     fi
@@ -1299,7 +1297,7 @@ else
             echo ""
             echo "  After installing Node, choose:"
             echo "    [r] Re-check (I just installed it)"
-            echo "    [s] Skip the launcher build (run later: cd launcher && pnpm install && pnpm tauri build)"
+            echo "    [s] Skip the launcher build (run later: bash scripts/build-bundled-launcher.sh)"
             echo ""
             if [ "$YES" -eq 1 ] || [ ! -t 0 ]; then
                 echo "[launcher] Non-interactive run: skipping. Re-run the installer with Node available, or build manually."
@@ -1332,77 +1330,10 @@ else
     fi
 
     if [ "$MODE" = "build" ]; then
-        # 4b.2: ensure pnpm (preferred) or fall back to npm.
-        PKG_MGR=""
-        if [ $HAS_PNPM -eq 1 ]; then
-            PKG_MGR="pnpm"
-        elif [ $HAS_NPM -eq 1 ]; then
-            echo "[launcher] pnpm not found. Installing via npm..."
-            # Try without sudo first — fnm/nvm/voltaa users have a
-            # writable npm prefix, so sudo isn't needed and would
-            # actually break (fnm install dir is owned by user).
-            # Fall back to sudo only if the unprivileged attempt fails.
-            # Stream output so we can see WHY it failed (was 2>/dev/null
-            # which masked auth failures).
-            if npm install -g pnpm; then
-                : # success
-            elif [ "$HAS_SUDO" -eq 1 ]; then
-                echo "[launcher] unprivileged npm install -g failed; retrying with sudo..."
-                _maybe_sudo npm install -g pnpm || true
-            fi
-            # `npm install -g pnpm` may put the binary in
-            # `~/.local/share/npm/bin/`, `~/.npm-global/bin/`, or
-            # `/usr/local/lib/node_modules/.bin/`, depending on the npm
-            # prefix config. Probe the canonical npm-prefix-bin
-            # locations so we find a freshly-installed pnpm even if PATH
-            # hasn't been refreshed yet, then prepend that dir to PATH
-            # so the subsequent `pnpm install` invocation works.
-            if _resolves_to_binary pnpm; then
-                PKG_MGR="pnpm"
-            else
-                # Probe npm's GLOBAL prefix to find where it installed
-                # pnpm. Prefer `npm prefix -g` (canonical, works on
-                # npm 7+); fall back to `npm config get prefix` and
-                # well-known prefix locations. `npm bin -g` was
-                # removed in npm 9 — don't rely on it.
-                # M-P0-5 (v0.2.53): `local` outside a function aborts
-                # under `set -u` (script runs under `set -uo pipefail`
-                # at line 50). The previous use of `local` here printed
-                # "local: can only be used in a function" + tripped
-                # the next `$npm_prefix` reference with an "unbound
-                # variable" abort → script exited 127 silently from
-                # the user's perspective. The block isn't inside a
-                # function, so plain assignment is correct.
-                npm_prefix=""
-                npm_prefix="$(npm prefix -g 2>/dev/null || npm config get prefix 2>/dev/null || true)"
-                probe_dirs=()
-                if [ -n "$npm_prefix" ]; then
-                    probe_dirs+=("$npm_prefix/bin")
-                fi
-                probe_dirs+=(
-                    "$HOME/.local/share/npm/bin"
-                    "$HOME/.npm-global/bin"
-                    "/usr/local/lib/node_modules/.bin"
-                )
-                # `cand` is the loop variable below; just leave it
-                # plain (no `local`). This is the third site that hit
-                # the bug.
-                for cand in "${probe_dirs[@]}"; do
-                    if [ -n "$cand" ] && [ -x "$cand/pnpm" ]; then
-                        case ":$PATH:" in
-                            *":$cand:"*) ;;
-                            *) export PATH="$cand:$PATH" ;;
-                        esac
-                        PKG_MGR="pnpm"
-                        break
-                    fi
-                done
-                if [ -z "$PKG_MGR" ]; then
-                    echo "[launcher] pnpm install via npm failed. Falling back to npm."
-                    PKG_MGR="npm"
-                fi
-            fi
-        fi
+        # 4b.2: the lockfile in launcher/ picks the package manager (v0.2.113;
+        # until then pnpm was preferred, and even installed globally, although
+        # the repo has only package-lock.json).
+        PKG_MGR="$(launcher_js_package_manager "$REPO_ROOT/launcher" || true)"
 
         if [ -z "$PKG_MGR" ]; then
             # Same loud-stop pattern as the Node-missing branch above.
@@ -1411,8 +1342,8 @@ else
             echo "  Cannot build the launcher: no package manager"
             echo "==============================================="
             echo ""
-            echo "  Neither pnpm nor npm is available even after install attempts."
-            echo "  Install Node.js (which ships npm) — pnpm is optional, npm is enough:"
+            echo "  npm is not available even after install attempts."
+            echo "  Install Node.js (which ships npm):"
             echo "    https://nodejs.org/ (LTS, 18+ recommended)"
             echo ""
             if [ "$YES" -eq 1 ] || [ ! -t 0 ]; then
@@ -1423,13 +1354,12 @@ else
                     read -r -p "[r] Re-check / [s] Skip the build: " ans || ans="s"
                     case "${ans:-s}" in
                         r|R)
-                            _resolves_to_binary pnpm && PKG_MGR="pnpm"
-                            [ -z "$PKG_MGR" ] && _resolves_to_binary npm  && PKG_MGR="npm"
+                            PKG_MGR="$(launcher_js_package_manager "$REPO_ROOT/launcher" || true)"
                             if [ -n "$PKG_MGR" ]; then
                                 echo "[launcher] Detected $PKG_MGR — continuing."
                                 break
                             else
-                                echo "[launcher] Still no pnpm/npm. Try again or skip."
+                                echo "[launcher] Still no npm. Try again or skip."
                             fi
                             ;;
                         s|S)
@@ -1579,22 +1509,12 @@ else
     if [ "$MODE" = "build" ]; then
         echo "[launcher] [3/4] $PKG_MGR install"
         _log_event "build/deps" "start" "$PKG_MGR install"
-        if [ "$PKG_MGR" = "pnpm" ]; then
-            if pnpm install; then
-                _log_event "build/deps" "ok" "pnpm install completed"
-            else
-                echo "[launcher] pnpm install failed."
-                _log_event "build/deps" "error" "pnpm install failed"
-                MODE="skip"
-            fi
+        if launcher_js_install "$PKG_MGR"; then
+            _log_event "build/deps" "ok" "$PKG_MGR install completed"
         else
-            if npm install; then
-                _log_event "build/deps" "ok" "npm install completed"
-            else
-                echo "[launcher] npm install failed."
-                _log_event "build/deps" "error" "npm install failed"
-                MODE="skip"
-            fi
+            echo "[launcher] $PKG_MGR install failed."
+            _log_event "build/deps" "error" "$PKG_MGR install failed"
+            MODE="skip"
         fi
     fi
 
@@ -1609,7 +1529,7 @@ else
         # rpmbuild (RPM), etc. that often aren't installed. The bundling
         # step has nothing to do with the launcher *running* — it's
         # solely about producing redistributable artifacts. Maintainers
-        # who do want bundles can run `pnpm tauri build` (no flag) in
+        # who do want bundles can run `npx tauri build` (no flag) in
         # launcher/ themselves.
         if [ "$PKG_MGR" = "pnpm" ]; then
             if pnpm tauri build --no-bundle; then
@@ -1665,10 +1585,9 @@ if [ -z "$LAUNCHER_BIN" ]; then
     echo "==============================================="
     echo ""
     echo "  Manual build (when you've installed the missing prereqs):"
-    echo "    cd $REPO_ROOT/launcher"
-    echo "    pnpm install     # or: npm install"
-    echo "    pnpm tauri build # or: npx tauri build"
-    echo "    cd $REPO_ROOT && ./start-launcher.sh"
+    echo "    cd $REPO_ROOT"
+    echo "    bash scripts/build-bundled-launcher.sh"
+    echo "    ./start-launcher.sh"
     echo ""
     echo "  Detailed recovery doc (humans + Claude both read this):"
     echo "    $REPO_ROOT/docs/INSTALL_RECOVERY.md"
@@ -1688,9 +1607,9 @@ if [ -z "$LAUNCHER_BIN" ]; then
     echo "    DO NOT just skip the launcher build or tell me to do it"
     echo "    manually. Find why the build failed (missing prereqs, system"
     echo "    deps, perms, fnm/lean-ctx wrappers) and ACTUALLY install/fix"
-    echo "    what's needed, then run pnpm tauri build (or npm + npx tauri)"
-    echo "    until I have a working binary at launcher/src-tauri/target/"
-    echo "    release/. After that, run ./start-launcher.sh and confirm"
+    echo "    what's needed, then run scripts/build-bundled-launcher.sh until"
+    echo "    I have a working binary at launcher/dist/<os-arch>/."
+    echo "    After that, run ./start-launcher.sh and confirm"
     echo "    the launcher window opens."
     echo "    -------- COPY ABOVE --------"
     echo ""
