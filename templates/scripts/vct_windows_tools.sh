@@ -41,3 +41,6 @@ if command -v jq >/dev/null 2>&1; then
         return "${PIPESTATUS[0]}"
     }
 fi
+
+# `/c/Users/u/p` -> `C:\Users\u\p`; the resolvers send it to the hub.
+native_path() { cygpath -w -- "$1" 2>/dev/null || printf '%s' "$1"; }

@@ -70,6 +70,10 @@
 
 set -euo pipefail
 
+# The project's folder as the hub stores it. Under Git Bash `pwd` and git say
+# `/c/Users/...`, a name only that shell knows; vct_windows_tools.sh replaces this.
+native_path() { printf '%s' "$1"; }
+
 # Windows (Git Bash): a real Python and jq without CR (the file says why).
 case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*)
@@ -696,6 +700,7 @@ _maybe_warn_schema_version() {
 looks_like_path() {
     case "$1" in
         /*|./*|../*) return 0 ;;
+        [A-Za-z]:[\\/]*) return 0 ;;  # C:\Users\... under Git Bash
         *) [[ "$1" == */* ]] && return 0 ;;
     esac
     return 1
@@ -709,7 +714,7 @@ resolve_project_id() {
     fi
     local result status body rc
     set +e
-    result=$(hub_get "projects/by-path?path=$(url_encode "$arg")")
+    result=$(hub_get "projects/by-path?path=$(url_encode "$(native_path "$arg")")")
     rc=$?
     set -e
     if [[ $rc -eq 2 ]]; then

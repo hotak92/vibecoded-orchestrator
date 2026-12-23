@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -170,3 +171,65 @@ def test_a_hub_that_is_down_is_not_called_busy_on_windows(tmp_path, script, syst
     assert done.returncode != 0
     assert f"--connect-timeout {seconds}" in seen.read_text(encoding="utf-8"), done.stderr
     assert "busy" not in done.stderr
+
+
+def _cygpath(folder: Path) -> None:
+    """``cygpath`` for the drive ``c:``, as Git Bash has it."""
+    if sys.platform != "win32":
+        _tool(folder, "cygpath", (
+            "#!/bin/bash\n"
+            'case "$1" in\n'
+            "  -w) p=\"${3#/c}\"; p=\"${p#C:}\"; printf 'C:%s\\n' \"${p//\\//\\\\}\" ;;\n"
+            "  -u) p=\"${3#C:}\"; printf '/c%s\\n' \"${p//\\\\//}\" ;;\n"
+            "esac\n"))
+
+
+@pytest.mark.parametrize("given", ["C:\\dev\\some app", "/c/dev/some app"])
+@pytest.mark.parametrize("script, args", [("vct_secrets_resolve.sh", ["MY_KEY"]),
+                                          ("vct_project_config.sh", ["--field", "kg_collection"])])
+def test_the_hub_is_asked_for_the_folder_by_its_windows_name(tmp_path, windows_path, hub_paths, script,
+                                                             args, given):
+    """The launcher stores ``C:\\dev\\some app``. Git Bash calls it
+    ``/c/dev/some app``, and the scripts took the other form for a project id:
+    either way the project was not found."""
+    port, asked = hub_paths
+    _cygpath(tmp_path / "bin")
+    done = _run(script, [given, *args], windows_path, port, tmp_path)
+    assert asked[:1] == ["C:\\dev\\some app"], done.stderr.decode("utf-8", "replace")
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+
+
+@pytest.fixture
+def hub_paths(hub, monkeypatch):
+    """The hub, and each folder it was asked for."""
+    asked: "list[str]" = []
+    real = http.server.BaseHTTPRequestHandler.parse_request
+
+    def parse_request(self):
+        ok = real(self)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(getattr(self, "path", "")).query)
+        asked.extend(query.get("path", []))
+        return ok
+
+    monkeypatch.setattr(http.server.BaseHTTPRequestHandler, "parse_request", parse_request)
+    return hub, asked
+
+
+def test_git_takes_the_project_token_below_a_windows_root_pattern(tmp_path, windows_path):
+    """``VCT_PROJECT_ROOT_PATTERN=C:\\dev`` never matched ``$PWD``."""
+    store = tmp_path / "store" / "projects" / "app"
+    store.mkdir(parents=True)
+    (store / "github_pat").write_text("synthetic-project-token", encoding="utf-8")
+    (store / "github_pat").chmod(0o600)
+    repo = tmp_path / "dev" / "app"
+    repo.mkdir(parents=True)
+    pattern = str(tmp_path / "dev")
+    if sys.platform != "win32":
+        _tool(tmp_path / "bin", "cygpath", f"#!/bin/bash\n[ \"$3\" = 'C:\\dev' ] && echo '{pattern}'\n")
+        pattern = "C:\\dev"
+    env = dict(os.environ, PATH=windows_path, VCT_SECRETS_DIR=(tmp_path / "store").as_posix(),
+               HOME=str(tmp_path), VCT_PROJECT_ROOT_PATTERN=pattern)
+    done = subprocess.run(
+        [str(BASH), (ROOT / "tools/vct-secrets/git-credential-vct").as_posix(), "get"], env=env,
+        input=b"protocol=https\nhost=github.com\n\n", capture_output=True, timeout=60, cwd=repo)
+    assert b"password=synthetic-project-token\n" in done.stdout, done.stderr.decode("utf-8", "replace")

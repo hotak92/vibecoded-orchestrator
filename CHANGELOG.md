@@ -128,6 +128,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows folder.
 - **Windows: moving VCO to another folder no longer makes its own files look edited.** The update did not recognise the
   files written for the old folder, backed each one up and said it was changed.
+- **Windows: `git push` and the project secrets work under Git Bash.** The scripts took a folder written `C:\Users\...` for a
+  project id and skipped the project's `.env`, and asked the launcher for `/c/Users/...`, a name it does not know. So a
+  GitHub token saved in the launcher was not found. `VCT_PROJECT_ROOT_PATTERN` may be a Windows path too, and `vct` no
+  longer tries to use Microsoft's `python3` placeholder.
+- **Windows: a printed command works in Git Bash as well.** Its paths are written with `/`, which `cmd`, PowerShell and
+  Git Bash all accept.
+- **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
+  with `\` to the same name with `/`.
+- Windows: the entry about a Claude Code that is too old keeps the date it was first seen, instead of changing at each update.
+- Windows: a hook run that was killed is recorded once; two hooks that looked at the same moment could both record it.
+- The session-start container hook waits for a running update also when the state folder's name has a quote or a
+  backslash in it, and, when PowerShell 7 runs it, also in time zones east of UTC.
 - Windows: a folder named `proc` at the top of the drive made VCO believe that every other Claude Code session was gone,
   and it stopped their knowledge server.
 - A hook that ended well could report a failure when its small timing marker could not be deleted, for example a file held

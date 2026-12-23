@@ -789,6 +789,26 @@ class TestFinding1BundleVersionPreflight:
         ]
         assert after_entries == []
 
+    def test_the_same_unknown_version_does_not_rewrite_the_ledger(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The row says since WHEN: each update used to stamp it anew."""
+        import dataclasses
+
+        from vco_lib import bundle_settings_io as bsi
+
+        monkeypatch.setattr(claude_cli, "probe_claude_version", lambda **_kw: None)
+        real = bsi._exec_form_preflight_entry
+        template = json.loads(
+            (REPO_ROOT / "templates" / "settings.json.windows.template").read_text(encoding="utf-8"))
+        seen = []
+        for day in ("2026-01-01", "2026-01-02"):
+            monkeypatch.setattr(bsi, "_exec_form_preflight_entry", lambda v, r, day=day: (
+                dataclasses.replace(real(v, r), detected_at=f"{day}T00:00:00Z")))
+            bsi._preflight_exec_form_template(template, root=tmp_path, dry_run=False)
+            seen.append([e.detected_at for e in DeferralReport.read(tmp_path).entries])
+        assert seen == [["2026-01-01T00:00:00Z"]] * 2
+
     def test_bundle_update_unknown_version_keeps_shell_form_and_emits_deferral(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
