@@ -229,7 +229,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took any project name, and `project=""` meant every project on the machine, so a session could read the code of a
   project that never shared it. They now read this project plus the ones that granted it access (`""` means all of
   those). Any other name is refused with a message that names the launcher's **Cross-project access** tab. The command
-  line tool also finds its project and grants in a plain terminal with the hub stopped. When VCO cannot tell which
+  line tool also finds its project and grants in a plain terminal with the hub stopped. A project always reaches its own
+  code: with the hub stopped and no VCO variables in the session, both tools take its name from the project's settings,
+  its registration, `.claude/env` or its folder. When VCO cannot tell which
   project a session belongs to, the answer says that its own code was not searched, only the projects shared with it.
 - **A private note stays private after an edit.** The access you set on a note in the launcher's Knowledge Graph screen
   was lost the next time the note was edited, synced or stored again, so every project could read it. It is now carried

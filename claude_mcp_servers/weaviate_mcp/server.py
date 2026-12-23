@@ -2673,6 +2673,19 @@ def _code_collection(base: str) -> str:
     return base
 
 
+def _own_code_graph_project() -> str:
+    """This project's code graph when neither the hub nor the environment named
+    it at start-up (hub down, a session without the projected env): what the
+    project's own files, binding or folder say, as the CLI does. ``""`` for a
+    project we could not IDENTIFY: the orchestrator's graph is not the caller's."""
+    root, _kind = _resolution_context()
+    if not _hub_context_is_authoritative():
+        return ""
+    from vco_lib.codegraph_project_prefix import resolve_codegraph_prefix
+
+    return resolve_codegraph_prefix(root)
+
+
 def _code_graph_scope(project: Optional[str], *, everything: bool = True):
     """``(projects, "")`` a code tool may read for its ``project`` argument, or
     ``([], <error answer>)``. ``everything=False`` with no project named means
@@ -2681,7 +2694,8 @@ def _code_graph_scope(project: Optional[str], *, everything: bool = True):
     # we IDENTIFIED.
     config = _try_resolve_project_config() if _hub_context_is_authoritative() else None
     readable = _codegraph_access.readable_projects(
-        CODE_GRAPH_PROJECT, _codegraph_access.granted_peer_names(config),
+        CODE_GRAPH_PROJECT or _own_code_graph_project(),
+        _codegraph_access.granted_peer_names(config),
         _code_sanitize_collection_prefix,
     )
     if not everything and readable and readable[0].is_self:

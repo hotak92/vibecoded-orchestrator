@@ -97,6 +97,9 @@ def mcp(monkeypatch):
     client = _Client()
     monkeypatch.setattr(srv, "get_weaviate_client", lambda: client)
     monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", "Mine")
+    # The checkout itself is no project of the caller's.
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.setattr("vco_lib.project_root.find_vco_project_root", lambda *_a, **_k: None)
     monkeypatch.setattr(srv, "_try_resolve_project_config", lambda: None)
     monkeypatch.setattr(srv, "_active_code_query_slot", lambda: "codesage_embed")
     monkeypatch.setattr(srv, "_get_embedding_service", lambda: None)
@@ -293,6 +296,60 @@ def test_cli_knows_its_project_in_a_plain_terminal(cli, monkeypatch, tmp_path):
         {"env": {"CODE_GRAPH_PROJECT": "Filed", cga.ACCESS_LIST_ENV: "Pal"}}), encoding="utf-8")
     assert mod.main(["search", "run it"]) == 0
     assert _prefixes(client) == {"Filed", "Pal"}
+
+
+def _own_code_setups():
+    """How a project is known when the hub is down and the session carries no
+    projected env: ``{id: (files under the folder, the class prefix)}``."""
+    settings = json.dumps({"env": {"CODE_GRAPH_PROJECT": "Filed"}})
+    return {
+        "folder name only": ({}, "Lonely_folder"),
+        "settings.json": ({".claude/settings.json": settings}, "Filed"),
+        "settings.local.json": ({".claude/settings.local.json": settings}, "Filed"),
+        ".claude/env": ({".claude/env": "export CODE_GRAPH_PROJECT='Shelled'\n"}, "Shelled"),
+        ".claude/env name": ({".claude/env": "export PROJECT_NAME='My App'\n"}, "MyApp"),
+        "settings.json beats .claude/env": ({
+            ".claude/settings.json": settings,
+            ".claude/env": "export CODE_GRAPH_PROJECT=Stale\n"}, "Filed"),
+    }
+
+
+@pytest.fixture(params=sorted(_own_code_setups()))
+def bare_session(request, monkeypatch, tmp_path):
+    files, prefix = _own_code_setups()[request.param]
+    folder = tmp_path / "lonely_folder"
+    folder.mkdir()
+    for rel, body in files.items():
+        (folder / rel).parent.mkdir(exist_ok=True)
+        (folder / rel).write_text(body, encoding="utf-8")
+    for key in ("CODE_GRAPH_PROJECT", "PROJECT_NAME", cga.ACCESS_LIST_ENV):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(folder))
+    return folder, prefix
+
+
+@pytest.mark.parametrize("argv", [
+    ["structure", "callers", "run", "--hook-format", "--with-symbols", "run"],
+    ["structure", "callers", "run"], ["search", "run it"]])
+def test_a_project_reaches_its_own_code_without_hub_or_env(cli, bare_session, monkeypatch, argv):
+    """What the injection hooks run (the first argv) and a plain terminal."""
+    mod, client = cli
+    folder, prefix = bare_session
+    for key in ("CODE_GRAPH_PROJECT", cga.ACCESS_LIST_ENV):  # the `cli` fixture sets them
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(mod, "_calling_project_root", lambda: folder)
+    monkeypatch.setattr(mod, "_HOOK_BATCHES", {})
+    assert mod.main(argv) == 0
+    assert _prefixes(client) == {prefix}
+
+
+def test_the_mcp_reaches_its_own_code_without_hub_or_env(mcp, bare_session, monkeypatch):
+    _folder, prefix = bare_session
+    monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", "")
+    monkeypatch.delenv(cga.ACCESS_LIST_ENV, raising=False)
+    assert _search()["success"] is True
+    assert _structure("callers", "a.run")["success"] is True
+    assert _prefixes(mcp) == {prefix}
 
 
 def test_cli_says_when_its_own_project_is_unknown(cli, monkeypatch, capsys):

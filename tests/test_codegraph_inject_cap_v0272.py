@@ -223,6 +223,7 @@ _CG_STUB = (
     "    ap.add_argument('--source-file')\n"
     "    ap.add_argument('--exclude-file')\n"
     "    ap.add_argument('--indexed-revision', action='store_true')\n"
+    "    ap.add_argument('--with-symbols')\n"
     "    a = ap.parse_args(argv)\n"
     "    marker = os.environ.get('VCO_CAP_STUB_MARKER')\n"
     "    if marker:\n"
