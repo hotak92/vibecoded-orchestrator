@@ -14,7 +14,6 @@
 """
 from __future__ import annotations
 
-import os
 import hashlib
 import json
 import sys
@@ -394,7 +393,6 @@ def test_foreign_interpreter_rows_are_named_and_own_rows_left_alone(tmp_path):
     assert db.read_bytes() == before
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a Windows venv holds a real python.exe, not a link")
 def test_a_venv_python_that_links_to_the_system_one_is_still_ours(tmp_path):
     """What every POSIX venv looks like: `.venv/bin/python` is a link out of the
     install. Where the link lives decides, not where it leads."""
@@ -405,7 +403,10 @@ def test_a_venv_python_that_links_to_the_system_one_is_still_ours(tmp_path):
     for name in ("vco", "Own", "Else"):
         pythons[name] = tmp_path / name / ".venv" / "bin" / "python"
         pythons[name].parent.mkdir(parents=True)
-        pythons[name].symlink_to(system)
+        try:
+            pythons[name].symlink_to(system)
+        except OSError:  # Windows without the right to link: a venv holds a real python.exe there
+            pythons[name].write_text("")
     db = _db(tmp_path / "launcher.db", [
         ("p1", "Root", str(tmp_path / "vco"), "weaviate-kg", "bundled", str(pythons["vco"]), None),
         ("p2", "Own", str(tmp_path / "Own"), "weaviate-kg", "bundled", str(pythons["Own"]), None),
