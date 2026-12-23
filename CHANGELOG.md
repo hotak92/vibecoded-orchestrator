@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Switching the knowledge-graph embedding model no longer risks an early switch to the new, half-filled vectors.**
+  When VCO's database could not be read during the re-embedding, the first 20 notes were taken for the whole
+  collection, and searches missed most notes. The end of the collection is checked as well now.
 - **The Python licence check keeps your tier when it gets no verdict.** A rate limit, a blocked or missing page, or a
   Wi-Fi sign-in page was read as "free" and saved. As in the launcher, only the licence server's own answer counts now.
 - **macOS: no more false "Another session is starting the service, skipping" at every session start.** macOS has no
