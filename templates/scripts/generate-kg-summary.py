@@ -279,17 +279,16 @@ def read_node(file_path: Path) -> tuple[str, str, str]:
     first H1, else the FILE NAME. The chunk lookup filters by it. Empty only
     for a file with no text to summarize.
     """
+    from vco_lib.kg_node_status import split_frontmatter
+
     text = file_path.read_text(encoding="utf-8")
     title = ""
-    body = text
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            fm = parts[1]
-            body = parts[2].strip()
-            for line in fm.splitlines():
-                if line.startswith("title:"):
-                    title = line.split(":", 1)[1].strip().strip("'\"")
+    header, body = split_frontmatter(text)
+    if header is not None:
+        body = body.strip()
+        for line in header.splitlines():
+            if line.startswith("title:"):
+                title = line.split(":", 1)[1].strip().strip("'\"")
     if not title:
         for line in body.splitlines():
             if line.startswith("# "):
@@ -843,9 +842,9 @@ def _process_node_bulk(
         # it, since the flagged entry is never a usable one.
         _record_refusal(formats, rel_path, title, c_hash, exc)
         return f"refused:{exc}"
-    except _sb.NonAnswerResponse as exc:
-        # A non-refusal non-answer: never cached (the hash gate must not
-        # freeze it) and NOT an error for the exit code — with nothing
+    except (_sb.NonAnswerResponse, _sb.IncompleteReply) as exc:
+        # A non-refusal non-answer, or no complete text from the last tier:
+        # never cached (the hash gate must not freeze it) and NOT an error for the exit code — with nothing
         # cached the next ordinary sync retries the node anyway.
         return f"nonanswer:{exc}"
     except RuntimeError as exc:
@@ -1137,7 +1136,7 @@ def main():
         _record_refusal(formats, rel_path, title, c_hash, exc)
         save_one_entry(rel_path, formats[rel_path])
         sys.exit(0)
-    except _sb.NonAnswerResponse as exc:
+    except (_sb.NonAnswerResponse, _sb.IncompleteReply) as exc:
         # Writing this would poison the sidecar and the hash gate would
         # then freeze it. Fail loudly instead: the launcher records the
         # node as failed and the user can see why.

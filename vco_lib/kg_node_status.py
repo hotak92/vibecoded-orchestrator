@@ -81,6 +81,18 @@ def is_archived_path(file_path: "Path | str") -> Tuple[bool, str]:
     return False, ""
 
 
+def split_frontmatter(content: str) -> Tuple[Optional[str], str]:
+    """``(header, body)`` of a node, split exactly where the Weaviate sync
+    splits it (``sync_knowledge_graph.py::parse_frontmatter``); ``(None,
+    content)`` without a frontmatter block. The one reader of the summary
+    generator, the pending-summary scan and :func:`frontmatter_status`."""
+    if content.strip().startswith("---"):
+        parts = content.split("---", 2)
+        if len(parts) == 3:
+            return parts[1], parts[2]
+    return None, content
+
+
 def frontmatter_status(content: str) -> Optional[str]:
     """The frontmatter ``status`` string of *content*, or ``None``.
 
@@ -91,13 +103,11 @@ def frontmatter_status(content: str) -> Optional[str]:
     missing block, unparseable YAML, or a non-string value is ``None``
     ("cannot tell" — the safe direction).
     """
-    if not content.strip().startswith("---"):
-        return None
-    parts = content.split("---", 2)
-    if len(parts) < 3:
+    header, _body = split_frontmatter(content)
+    if header is None:
         return None
     try:
-        fm = yaml.safe_load(parts[1])
+        fm = yaml.safe_load(header)
     except yaml.YAMLError:
         return None
     if not isinstance(fm, dict):

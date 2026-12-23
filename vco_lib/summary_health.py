@@ -174,14 +174,14 @@ def _is_summarized(node_path: Path) -> bool:
     """Does the generator write a summary for this node at all? Not for an
     archived one, nor for a file whose text below its frontmatter is too short
     to summarize (or absent)."""
-    from vco_lib.kg_node_status import is_archived_content  # noqa: PLC0415
+    from vco_lib.kg_node_status import (  # noqa: PLC0415
+        is_archived_content, split_frontmatter)
 
     try:
         text = node_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return True  # the ordinary run will surface it
-    parts = text.split("---", 2) if text.startswith("---") else []
-    body = parts[2] if len(parts) == 3 else text
+    body = split_frontmatter(text)[1]
     return len(body.strip()) >= MIN_NOTE_CHARS and not is_archived_content(node_path, text)[0]
 
 

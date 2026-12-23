@@ -35,9 +35,9 @@ FIXTURE = ROOT / "tests" / "fixtures" / "summary_ladder" / "vendor-replies-2026-
 RUNGS = kg_reviewer_model.gateway_rung_models()
 
 
-def _load(name: str = "_v02113_sb") -> types.ModuleType:
+def _load(name: str = "_v02113_sb", stem: str = "summary_backends") -> types.ModuleType:
     sys.modules.pop(name, None)
-    spec = importlib.util.spec_from_file_location(name, SB_PATH)
+    spec = importlib.util.spec_from_file_location(name, SB_PATH.with_name(f"{stem}.py"))
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
@@ -271,3 +271,46 @@ def test_the_recorded_deepseek_shape_is_read(sb, monkeypatch):
                            ).read_text(encoding="utf-8"))
     _answers(monkeypatch, sb, {DEEPSEEK: recorded})
     assert sb._call_vendor("qwen", "p") == "OK"
+
+
+@pytest.mark.parametrize("bad", [NO_TEXT, _text("The note describes how the", stop="max_tokens")],
+                         ids=["no-text", "cut"])
+def test_a_run_whose_last_tier_gives_no_text_is_not_a_failed_run(
+        sb, monkeypatch, tmp_path, capsys, bad):
+    """The vendor is demoted at the third note; the notes after it end the same
+    way, without another call. An ``error:`` would record a failed refresh at
+    every sync (exit 1)."""
+    gen = _load("_v02113_gen_last_tier", "generate-kg-summary")
+    monkeypatch.setattr(gen, "_sb", sb)
+    monkeypatch.setattr(sb, "_vendor_available", lambda v: v == "kimi")
+    sent = _answers(monkeypatch, sb, {KIMI: bad})
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    for i in range(6):
+        (knowledge / f"n{i}.md").write_text(
+            f"---\ntitle: N{i}\n---\n\n" + "The scheduler retries a job. " * 40,
+            encoding="utf-8")
+
+    def run(*argv) -> int:
+        monkeypatch.setattr(sys, "argv", ["generate-kg-summary.py", *argv,
+                                          "--knowledge-dir", str(knowledge)])
+        with pytest.raises(SystemExit) as done:
+            gen.main()
+        return int(done.value.code or 0)
+
+    assert run("--all") == 0
+    out = capsys.readouterr().out
+    assert out.count("NON-ANSWER") == 6 and "ERROR" not in out, out
+    assert len(sent) == 3
+    assert not (knowledge / ".node_formats.json").exists()
+    sb.reset_breaker(persisted=True)
+    sb.reset_backend_cache()
+    assert run(str(knowledge / "n0.md")) == 1, "one named note: the caller is told"
+
+
+def test_a_quota_refusal_of_the_last_tier_is_still_a_failure(sb, monkeypatch):
+    monkeypatch.setattr(sb, "_vendor_available", lambda v: v == "kimi")
+    sb.trip_backend("kimi", "quota")
+    with pytest.raises(RuntimeError, match="no backend available") as err:
+        sb.call_llm("p")
+    assert not isinstance(err.value, sb.IncompleteReply)

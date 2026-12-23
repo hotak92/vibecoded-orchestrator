@@ -523,6 +523,10 @@ class BackendUnavailable(RuntimeError):
         self.already_open = already_open
 
 
+#: The breaker signal of :class:`IncompleteReply`.
+SIGNAL_INCOMPLETE = "incomplete_reply"
+
+
 class IncompleteReply(BackendUnavailable):
     """A cloud vendor answered HTTP 200 without a complete text: no text block
     at all (the token budget went on thinking), or a text cut at
@@ -530,7 +534,8 @@ class IncompleteReply(BackendUnavailable):
 
     Never a summary. :func:`call_llm` moves THIS prompt to the next tier and
     counts an ``other`` strike, so one odd reply does not demote the vendor
-    but a run of them does.
+    but a run of them does. With no tier left it reaches the caller, who treats
+    it like a :class:`NonAnswerResponse`: nothing cached, not a run failure.
     """
 
 
@@ -1989,7 +1994,7 @@ def _call_vendor(vendor_id: str, prompt: str) -> str:
     if not text or stop == "max_tokens":
         what = "a text cut at max_tokens" if text else "no text"
         raise IncompleteReply(
-            vendor_id, REASON_OTHER, "",
+            vendor_id, REASON_OTHER, SIGNAL_INCOMPLETE,
             f"{state['model']} returned {what} (stop_reason "
             f"{stop or 'not stated'}) — not a summary")
     return text
@@ -3048,6 +3053,18 @@ def call_llm(
                                  label=label, skip=frozenset(incomplete))
         if backend == "skip" and incomplete:
             raise next(reversed(incomplete.values()))
+        if backend == "skip" and not forced:
+            # The rest of a run whose last tier was demoted by such replies:
+            # the same outcome as for the items that demoted it.
+            for tier in cloud_vendor_rungs():
+                record = breaker_state(tier) or {}
+                if record.get("signal") == SIGNAL_INCOMPLETE:
+                    raise IncompleteReply(
+                        tier, REASON_OTHER, SIGNAL_INCOMPLETE,
+                        f"{label}: '{tier}' answered without a complete text "
+                        f"several times and is cooling down "
+                        f"({record.get('remaining')}s), and no other tier is "
+                        "left", already_open=True)
         if backend == "skip" or backend in tried:
             raise RuntimeError("no backend available")
         if backend in forbid:
