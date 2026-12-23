@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out without a word. A route handler nested in an app factory is linked to its endpoint too.
 - **Python methods have callers and callees.** The calls made inside a method were never read, because an indented body
   does not parse on its own, so `callers` missed every call made from a method.
+- **An embedding server that never finishes its answers no longer stops a sync.** After four such requests every later
+  one waited in a queue and timed out without being sent, and the process could not end. Each request now has its own
+  thread. No timeout changed.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

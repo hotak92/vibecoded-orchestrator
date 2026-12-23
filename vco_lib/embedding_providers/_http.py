@@ -32,7 +32,7 @@ chunk is a SEPARATE POST, so bounding the POST bounds the chunk/batch and is
 never per-node, per-file, or per-process.
 
 :func:`bounded_post` runs the ``session.post`` under a hard *total* wall-clock
-deadline using a single worker thread + :meth:`concurrent.futures.Future.result`.
+deadline on a daemon thread of its own + :meth:`concurrent.futures.Future.result`.
 If the full request (connect + send + receive headers + receive body) has not
 completed within ``timeout`` seconds, the call abandons the in-flight socket
 and raises ``requests.Timeout`` — which every adapter already wraps as
@@ -54,13 +54,16 @@ faster floor for the clean connection-refused / fully-silent-socket cases.
 
 Thread-abandonment caveat
 --------------------------
-When the deadline fires we cannot forcibly kill the worker thread (Python has
-no safe thread-cancel). The worker is a *daemon* thread, so it does not block
-interpreter exit, and the abandoned socket is reclaimed by the OS /
-``requests`` connection pool. In the wedge case the thread is parked in
-I/O-wait and will unwind when the socket is eventually closed or the process
-exits — it holds no locks the caller needs. This is the standard, accepted
-trade-off for bounding an un-cancellable blocking C-level socket read.
+When the deadline fires we cannot forcibly kill the thread (Python has no safe
+thread-cancel); it is parked in I/O-wait and unwinds when the backend answers
+or closes the socket. It holds no locks the caller needs.
+
+Each POST gets its OWN daemon thread (v0.2.113), not a slot in a pool. Before,
+a pool of four served every POST: after four abandoned ones each later request
+waited in the queue for the whole deadline and failed without being sent. Pool
+threads are also joined at interpreter exit, so a single abandoned request kept
+the process from ending. A thread is created at most once per embed request,
+which costs microseconds against a request of milliseconds to minutes.
 """
 
 from __future__ import annotations
@@ -69,26 +72,6 @@ import concurrent.futures
 import threading
 
 import requests
-
-# A single shared daemon thread pool for ALL bounded embed POSTs across every
-# adapter in the process. 4 workers: embedding is sequential within a sync loop
-# (one chunk at a time), and a wedged worker is simply abandoned while the next
-# POST spins up a fresh one — 4 gives headroom so a single stuck daemon worker
-# can't starve the pool. Daemon threads never block interpreter shutdown.
-_EXECUTOR_LOCK = threading.Lock()
-_EXECUTOR: "concurrent.futures.ThreadPoolExecutor | None" = None
-
-
-def _get_executor() -> "concurrent.futures.ThreadPoolExecutor":
-    """Lazily create the shared daemon thread pool (thread-safe)."""
-    global _EXECUTOR
-    with _EXECUTOR_LOCK:
-        if _EXECUTOR is None:
-            _EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-                max_workers=4,
-                thread_name_prefix="embed-bounded-post",
-            )
-        return _EXECUTOR
 
 
 def bounded_post(
@@ -142,7 +125,15 @@ def bounded_post(
     def _do_post() -> requests.Response:
         return session.post(url, timeout=timeout, **post_kwargs)  # type: ignore[arg-type]
 
-    future = _get_executor().submit(_do_post)
+    future: "concurrent.futures.Future[requests.Response]" = concurrent.futures.Future()
+
+    def _run() -> None:
+        try:
+            future.set_result(_do_post())
+        except BaseException as exc:  # noqa: BLE001 — re-raised by future.result()
+            future.set_exception(exc)
+
+    threading.Thread(target=_run, name="embed-bounded-post", daemon=True).start()
     try:
         return future.result(timeout=timeout)
     except concurrent.futures.TimeoutError as exc:
