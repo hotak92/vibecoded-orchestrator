@@ -39,14 +39,18 @@ What is NOT printing, and passes:
 A variable that captured a value is remembered: ``echo "$X"`` later prints it,
 ``echo "${#X}"`` and ``[ -n "$X" ]`` do not. Once it is exported, printing the
 environment (``env``, ``export -p``, ``gci env:``, ``/proc/self/environ``)
-prints it too; ``set`` shows it exported or not. An environment the command
-did not fill is not this guard's question.
+prints it too; ``set`` shows it exported or not.
 
-The same walk answers a second question for the scanner, because it needs the
-same structure: does the command search a dump of the environment for a
+The same walk answers two more questions, because they need the same
+structure. Does the command search a dump of the environment for a
 secret-shaped name, quoted or not (``env | grep 'TOKEN'``, ``gci env: | sls
 "KEY"``)? A search that leaves names out (``grep -v HOME``) prints all the
-others, so it passes only when it leaves the secret-shaped ones out.
+others, so it passes only when it leaves the secret-shaped ones out. And does
+it print the WHOLE environment (``env``, ``printenv | sort``, ``set``,
+``export -p``, ``gci env:``, python's ``print(os.environ)``), which holds
+whatever keys the user's shell exported (owner ruling 2026-12-23)? The names
+alone (``env | cut -d= -f1``), the lines with some word in them (``env | grep
+PATH``), one variable (``printenv HOME``) and a dump sent to a file pass.
 
 A command nested deeper than the guard reads is refused when the part it did
 not read could hold a secret, and passes otherwise.
@@ -78,6 +82,7 @@ __all__ = ["Finding", "scan", "MAY_READ_SECRET"]
 #: Rule names, as the scanner prints them.
 RULE_PRINT = "secret_value_to_stdout"
 RULE_ENV_GREP = "env_grep_secrets"
+RULE_ENV_DUMP = "env_dump"
 
 
 class Finding(NamedTuple):
@@ -92,6 +97,14 @@ MAY_READ_SECRET = re.compile(
     r"|(?<![\w.-])(?:git-)?credential[\w.-]*\s+(?:fill|get)\b", re.IGNORECASE)
 _ENV_WORD = re.compile(
     r"\b(?:env|printenv|set|export|declare|typeset)\b|environmentvariables", re.IGNORECASE)
+#: A command that could print the whole environment. ``set`` & co. do only
+#: without a name (``set -e`` and ``export A=1``, in most scripts, do not).
+_MAY_DUMP_ENV = re.compile(
+    r"\b(?:env|printenv|environ)\b|environmentvariables"
+    r"|\b(?:set|export|declare|typeset)\b[ \t]*(?:$|[\r\n;&|)<>}\"'`]|\d?>|-[A-Za-z]*[px])",
+    re.IGNORECASE)
+#: ``env`` with one of these prints no variable of the caller's.
+_NOT_THE_ENV = frozenset({"-", "-i", "--ignore-environment", "--help", "--version"})
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
 #: What a ``grep -v`` over the environment must leave out to count as hiding.
 _MUST_LEAVE_OUT = frozenset({"KEY", "TOKEN", "SECRET", "PASS"})
@@ -589,6 +602,9 @@ _DOTNET_WRITE = re.compile(r"console\]::(?:out\.|error\.)?write(?:line)?$", re.I
 _NOWHERE = frozenset({"/dev/null", "$null", "nul"})
 _GIT_CREDENTIAL = "git's credential helper"
 _ENVIRONMENT = "the environment"
+#: The whole environment, one variable per line / as python prints it.
+_DUMP = "the whole environment"
+_PY_DUMP = "python code that prints the whole environment"
 _CAPTURED = "a variable this command filled from the store"
 _INJECTED = "`vct exec` running a command that prints its environment"
 _TTY = frozenset({"/dev/stderr", "/dev/tty", "/dev/fd/2", "/proc/self/fd/2", "con"})
@@ -699,6 +715,8 @@ class _Walk:
         """``(output carries a secret, output lists store files)``."""
         target = self.ps_assignment(stages[0])
         carry, paths = self.stdin if _takes_stdin(stages[0]) else (False, False)
+        # A `$(…)` in a later stage runs its own pipeline: keep this one's facts.
+        outer = self.searching, self.narrowed, self.left_in
         env = self.searching = self.narrowed = False
         self.left_in = None
         for st in stages:
@@ -706,8 +724,11 @@ class _Walk:
         if env and self.left_in:
             self.source = _ENVIRONMENT
             carry = self.sink(stages[-1], True) or carry
+        elif env and not (carry or self.narrowed or self.searching) and self.left_in is None:
+            self.source = _DUMP
+            carry = self.sink(stages[-1], True)
         self.env_grep = self.env_grep or self.searching
-        self.searching = False
+        self.searching, self.narrowed, self.left_in = outer
         if target:
             self.assign(target, carry)
             if paths:
@@ -870,7 +891,8 @@ class _Walk:
                 where = "tty"
             elif to not in _STDOUT:
                 where = "file"
-                self.note_copy(target)
+                if self.source not in (_DUMP, _PY_DUMP):  # `env > before; diff before after`
+                    self.note_copy(target)
         if where == "tty":
             self.printed = self.printed or self.source
         return where == "out"
@@ -882,7 +904,9 @@ class _Walk:
                 not w.text.startswith("-") for w in words[1:]) and (
                 first != "set" or len(words) == 1):
             self.dumps_all = first == "set" and not self.powershell
-            return False, False, True
+            # PowerShell's `set` is Set-Variable.
+            return False, False, not (first == "set" and self.powershell or any(
+                w.text in _NOT_THE_ENV for w in words[1:]))
         xargs = any(_verb(w) == "xargs" for w in words[:4])
         if first == "for" and len(words) > 3:
             self.loop_variable(words[1].text, words[3:])
@@ -892,10 +916,14 @@ class _Walk:
             return self.ps_expression(words, first, carry, paths)
         # An empty argument (`read -d ''`) must keep its place.
         peeled = bcw.peel_to_command([w.text or _SUB for w in words])
-        if peeled is None:
-            return False, False, False
+        if peeled is None:  # wrappers with no command: `sudo env`, `env A=1`
+            self.dumps_all = False
+            return False, False, _bare_env(words)
         words = words[len(words) - len(peeled[0]):]
         verb, args = _verb(words[0]), words[1:]
+        if verb == "printenv" and all(a.text.startswith("-") for a in args):
+            self.dumps_all = False  # `sudo printenv`
+            return False, False, not any(a.text in _NOT_THE_ENV for a in args)
 
         if verb in _DECLARE:
             named = [w for w in args if not w.text.startswith("-")]
@@ -992,7 +1020,7 @@ class _Walk:
                 self.left_in = frozenset(n for n in was if n not in pattern)
             return
         self.searching = self.searching or any(map(_SECRET_NAME.search, texts))
-        if verb in _GREPS or verb.startswith(("w", "?")):
+        if _narrows(verb, args):
             self.narrowed, self.left_in = True, None
 
     def misses(self, args: List[_Word]) -> bool:
@@ -1110,11 +1138,14 @@ class _Walk:
             self.injected = outer
 
     def python(self, code: str) -> bool:
-        if not _python_prints_secret(
+        if _python_prints_secret(
                 code, self.tainted if self.injected else self.leaking or None):
-            return False
-        self.source = "python code that prints a stored secret"
-        return True
+            self.source = "python code that prints a stored secret"
+            return True
+        if _python_prints_environment(code):
+            self.source = _PY_DUMP
+            return True
+        return False
 
     # ── PowerShell expressions and control flow ──────────────────────────
     def ps_foreach(self, header: _Word) -> None:
@@ -1153,11 +1184,13 @@ class _Walk:
                 return True, False, False
         if re.search(r"GetEnvironmentVariables$", head.text, re.IGNORECASE):
             self.dumps_all = False
-            return False, False, True
+            names = any(re.match(r"\.(?:keys|count)\b", w.text, re.IGNORECASE) for w in words[1:])
+            return False, False, not names
         if _DOTNET_WRITE.search(head.text):
             return any(hit for subs in ran for _k, hit in subs), False, False
         member = words[1].text if len(words) > 1 else ""
-        if member and (not member.startswith(".") or re.match(r"\.(?:length|count)\b", member, re.I)):
+        if member and (not member.startswith(".") or re.match(
+                r"\.(?:length|count|name|keys?)\b", member, re.IGNORECASE)):
             return blocks, False, False
         value = any(hit for _k, hit in ran[0]) or (
             not head.text.startswith("[") and any(v in self.tainted for v in head.vars))
@@ -1244,6 +1277,10 @@ class _Walk:
                 return True
             if self.source == _CAPTURED and self.misses(args):
                 return True
+            if self.source == _DUMP and (_names_only(verb, args) or (
+                    "v" not in flags and _narrows(verb, args)
+                    and not any(map(_SECRET_NAME.search, texts)))):
+                return True  # `bash -c env | grep PATH`
             if self.source == _GIT_CREDENTIAL and all(
                     re.fullmatch(r"-[iEFhn]+|\^(?:username|host|protocol|path)=?", t) for t in texts):
                 return True  # `git credential fill | grep '^username='`
@@ -1258,7 +1295,8 @@ class _Walk:
         if verb == "sed":
             return "i" in flags or any(_REDACTING_SED.match(t) for t in texts)
         if verb in ("select-object", "select"):
-            return [t.lower() for t in texts if t.lower() != "-property"] == ["name"]
+            return [t.lower() for t in texts if t.lower() not in ("-property", "-expandproperty")
+                    ] in (["name"], ["key"])
         if verb in ("jq", "yq"):
             program = next((t for t in texts if not t.startswith("-")), "")
             return _JQ_NAMES_ONLY.match(program) is not None
@@ -1273,10 +1311,37 @@ class _Walk:
 
 
 def _names_only(verb: str, args: List[_Word]) -> bool:
-    """``env | grep -o '^[A-Z_]*'``: matches that stop before the ``=``."""
+    """``env | grep -o '^[A-Z_]*'``, ``… '^[^=]*'``: matches that stop before
+    the ``=``. ``gci env: | % { $_.Name }``: a block that uses only the name."""
+    if verb in _FOREACH:
+        block = " ".join(t for w in args for t in _all_text(w))
+        return re.search(r"\$_\.(?:name|key)\b", block, re.IGNORECASE) is not None and re.search(
+            r"\$_(?!\.(?:name|key)\b)|\$\{_|psitem|value", block, re.IGNORECASE) is None
     patterns = [a.text for a in args if not a.text.startswith("-")]
     return (verb in _GREPS - _WINDOWS_GREPS and "o" in _short_flags(args) and bool(patterns)
-            and all(p.startswith("^") and not re.search(r"[.=\\]|\[\^", p) for p in patterns))
+            and all(p.startswith("^") and not re.search(r"[.=\\]|\[\^", p.replace("[^=]", ""))
+                    for p in patterns))
+
+
+def _narrows(verb: str, args: List[_Word]) -> bool:
+    """Whether the filter keeps only the lines with some word in them: ``grep
+    PATH``, ``sed -n '/PATH/p'``, ``awk '/PATH/'``. ``grep .`` keeps them all."""
+    texts = [t for w in args for t in _all_text(w) if len(t) <= 500]
+    if verb in _GREPS or verb in ("where-object", "where", "?"):
+        return any(re.search(r"\w{2,}", t) for t in texts if not t.startswith("-"))
+    if verb == "sed":
+        return "n" in _short_flags(args) and any(
+            re.match(r"\s*/[^/]*\w{2,}[^/]*/I?\s*p", t) for t in texts)
+    return verb in ("awk", "gawk", "mawk") and any(
+        re.match(r"(?!\s*!)[^{]*(?:(?<!!)~\s*|^\s*)/[^/]*\w{2,}[^/]*/|[^{]*==\s*\"\w", t) for t in texts)
+
+
+def _bare_env(words: List[_Word]) -> bool:
+    """``sudo env``, ``env A=1``, ``env -u X``: an ``env`` left without a
+    command to run prints the environment. ``command -v env`` looks it up."""
+    at = next((i for i, w in enumerate(words) if _verb(w) == "env"), None)
+    return at is not None and not any(w.text in ("-v", "-V") for w in words[:at]) \
+        and not any(w.text in _NOT_THE_ENV for w in words[at + 1:])
 
 
 def _takes_stdin(st: _Stage) -> bool:
@@ -1343,6 +1408,32 @@ _PY_PATH_FUNCS = frozenset({"Path", "PurePath", "expanduser", "expandvars", "res
                             "abspath", "realpath", "join", "joinpath", "str", "fspath"})
 _PY_LISTERS = frozenset({"iterdir", "glob", "rglob", "iglob", "listdir", "scandir", "sorted", "list"})
 _PY_LOG_METHODS = frozenset({"debug", "info", "warning", "error", "critical", "exception"})
+_PY_WHOLE_FUNCS = frozenset({"str", "repr", "dict", "dumps", "pformat", "format",
+                             "list", "sorted", "tuple", "set"})
+
+
+def _python_tree(code: str) -> Optional[ast.Module]:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the code's own, on the hook's stderr
+            return ast.parse(code.strip())
+    except (SyntaxError, ValueError, RecursionError):
+        return None  # python would not run it either
+
+
+def _py_name(e: Optional[ast.expr]) -> str:
+    return e.id if isinstance(e, ast.Name) else (e.attr if isinstance(e, ast.Attribute) else "")
+
+
+def _py_writes(node: ast.Call) -> bool:
+    """Whether the call writes its arguments to the terminal."""
+    writes = _py_name(node.func) in ("print", "pprint") and not any(
+        k.arg == "file" and _py_name(k.value) not in ("stdout", "stderr") for k in node.keywords)
+    if isinstance(node.func, ast.Attribute):
+        to = _py_name(node.func.value)
+        writes = writes or node.func.attr == "write" and to in ("stdout", "stderr", "buffer") \
+            or node.func.attr in _PY_LOG_METHODS and to in ("logging", "logger", "log")
+    return writes
 
 
 def _python_prints_secret(code: str, injected: Optional[set] = None) -> bool:
@@ -1352,12 +1443,9 @@ def _python_prints_secret(code: str, injected: Optional[set] = None) -> bool:
     if not ("agent_secrets" in code or ".vct-secrets" in code
             or injected is not None and "env" in code):
         return False
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # the code's own, on the hook's stderr
-            tree = ast.parse(code.strip())
-    except (SyntaxError, ValueError, RecursionError):
-        return False  # python would not run it either
+    tree = _python_tree(code)
+    if tree is None:
+        return False
     readers = ("get", "lookup_stored")
     getters: set = set()             # `get(…)` imported from agent_secrets
     modules = {"agent_secrets"}      # `agent_secrets.get(…)`, under any alias
@@ -1370,9 +1458,7 @@ def _python_prints_secret(code: str, injected: Optional[set] = None) -> bool:
     tainted: set = set()
     paths: Dict[str, str] = {}       # variables that hold a path in the store
 
-    def name_of(func: Optional[ast.expr]) -> str:
-        return func.id if isinstance(func, ast.Name) else (
-            func.attr if isinstance(func, ast.Attribute) else "")
+    name_of = _py_name
 
     def path(e: Optional[ast.expr]) -> str:
         """The path the expression spells, ``?`` for a part not known here."""
@@ -1477,15 +1563,33 @@ def _python_prints_secret(code: str, injected: Optional[set] = None) -> bool:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        writes = name_of(node.func) == "print" and not any(
-            k.arg == "file" and name_of(k.value) not in ("stdout", "stderr") for k in node.keywords)
-        if isinstance(node.func, ast.Attribute):
-            to = name_of(node.func.value)
-            writes = writes or node.func.attr == "write" and to in ("stdout", "stderr", "buffer") \
-                or node.func.attr in _PY_LOG_METHODS and to in ("logging", "logger", "log")
-        if writes and any(carries(a) for a in node.args):
+        if _py_writes(node) and any(carries(a) for a in node.args):
             return True
     return False
+
+
+def _python_prints_environment(code: str) -> bool:
+    """``print(os.environ)``, ``print(json.dumps(dict(os.environ)))``. Its names
+    (``print(list(os.environ))``) and one variable of it pass."""
+    tree = _python_tree(code) if "environ" in code else None
+
+    def whole(e: Optional[ast.expr]) -> bool:
+        if isinstance(e, ast.Call):
+            name = _py_name(e.func)
+            if name in ("copy", "items", "values") and isinstance(e.func, ast.Attribute):
+                return whole(e.func.value)
+            # Over the mapping itself these give the names.
+            return any(whole(a) for a in e.args if isinstance(a, ast.Call) or name not in (
+                "list", "sorted", "tuple", "set")) and name in _PY_WHOLE_FUNCS
+        if isinstance(e, ast.JoinedStr):
+            return any(whole(v.value) for v in e.values if isinstance(v, ast.FormattedValue))
+        if isinstance(e, ast.Starred):
+            return isinstance(e.value, ast.Call) and whole(e.value)
+        return _py_name(e) == "environ"
+
+    return tree is not None and any(
+        _py_writes(node) and any(whole(a) for a in node.args)
+        for node in ast.walk(tree) if isinstance(node, ast.Call))
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1503,8 +1607,9 @@ def _may_search_env(cmd: str) -> bool:
 
 def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:
     """The one question the scanner asks: a :class:`Finding`, or None when the
-    command prints no stored secret and searches no environment dump for one."""
-    if not (MAY_READ_SECRET.search(cmd) or _may_search_env(cmd)):
+    command prints no stored secret, searches no environment dump for one and
+    does not print the whole environment."""
+    if not (MAY_READ_SECRET.search(cmd) or _may_search_env(cmd) or _MAY_DUMP_ENV.search(cmd)):
         return None
     walk = _Walk()
     try:
@@ -1517,6 +1622,10 @@ def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:
         if source == _ENVIRONMENT:
             return Finding(RULE_ENV_GREP, "This prints the environment without the names left out, "
                                           "secrets included (names only: `env | cut -d= -f1`)")
+        if source in (_DUMP, _PY_DUMP):
+            return Finding(RULE_ENV_DUMP, "This prints the whole environment, secrets included. Names "
+                                          "only: `env | cut -d= -f1` (PowerShell: `(gci env:).Name`); one "
+                                          "variable that holds no secret: `printenv NAME`")
         return Finding(RULE_PRINT, f"This would print a stored secret into the chat (read by {source})")
     if walk.env_grep:
         return Finding(RULE_ENV_GREP, "Searching environment for secrets/credentials")

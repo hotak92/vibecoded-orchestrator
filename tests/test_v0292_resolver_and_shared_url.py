@@ -12,7 +12,7 @@ The ``.ps1`` sibling already tested ``-PathType Leaf``; the ``.sh`` now tests
 ``-f`` before ``-x``.
 
 **One home for the code-embed base URL.**  The three-step order (explicit →
-``CODE_EMBED_SERVICE_URL`` → ``http://localhost:<CODE_EMBED_PORT|11440>``) was
+``CODE_EMBED_SERVICE_URL`` → ``http://127.0.0.1:<CODE_EMBED_PORT|11440>``) was
 inlined in ``vco_lib/embedding_service.py`` twice and in
 ``vco_lib/codegraph_resync.py`` once, beside the shared
 ``vco_lib.code_embed_image.service_base_url``.  The copies had already
@@ -175,7 +175,7 @@ def moved_port(monkeypatch):
     monkeypatch.delenv("CODE_EMBED_SERVICE_URL", raising=False)
     monkeypatch.delenv("CODE_EMBED_URL", raising=False)
     monkeypatch.setenv("CODE_EMBED_PORT", "12345")
-    return "http://localhost:12345"
+    return "http://127.0.0.1:12345"
 
 
 def test_shared_resolver_is_the_reference(moved_port):
@@ -283,7 +283,7 @@ def test_no_module_re_inlines_the_resolution_order():
 
     The driven tests above are the wiring proof. This only stops a FOURTH copy
     appearing: outside ``code_embed_image`` itself, no module may build the
-    localhost URL from ``CODE_EMBED_PORT`` by hand.
+    loopback URL from ``CODE_EMBED_PORT`` by hand.
     """
     import ast
 
@@ -304,7 +304,7 @@ def test_no_module_re_inlines_the_resolution_order():
         for num, line in enumerate(source.splitlines(), 1):
             if num in prose or line.lstrip().startswith("#"):
                 continue
-            if "CODE_EMBED_PORT" in line and "localhost" in line:
+            if "CODE_EMBED_PORT" in line and ("localhost" in line or "127.0.0.1" in line):
                 offenders.append(f"{path.relative_to(REPO)}:{num}: {line.strip()}")
     assert not offenders, (
         "these build the code-embed base URL inline instead of calling "

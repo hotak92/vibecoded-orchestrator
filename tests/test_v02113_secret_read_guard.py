@@ -313,7 +313,7 @@ ALLOWED_BASH = [
     f"echo 'run {R} . github_pat to read it'",
     "gh pr create --title x --body \"$(cat <<'EOF'\nvct get prints; env | grep 'TOKEN' too\nEOF\n)\"",
     # environment, without a secret search
-    "env | grep PATH", "env | sort | head", "set -euo pipefail; cat a | grep 'TOKEN'",
+    "env | grep PATH", "set -euo pipefail; cat a | grep 'TOKEN'",
     "export A=1; cat f | grep 'KEY'", "env FOO=1 cat f | grep 'TOKEN'",
     "printenv HOME | grep 'KEY'",
     "env | grep -i 'VCT_' | grep -iv \"token\\|key\" | head",
@@ -372,7 +372,9 @@ ALLOWED_PS = [
     f"$r = Invoke-RestMethod {HUB}/config; $r",
     f"Invoke-RestMethod '{HUB}/env/presence?key=K'",
     "git commit -m \"gci env: | sls 'TOKEN' is refused\"",
-    "Get-ChildItem env: | Sort-Object Name", "gci env:PATH",
+    "gci env:PATH", "gci env: | Select-Object Name", "gci env: | select -ExpandProperty Name",
+    "gci env: | % { $_.Name }", "(gci env:).Name", "(gci env:).Count", "gci env: | ? Name -like 'VCT*'",
+    "[Environment]::GetEnvironmentVariables().Keys", "gci env: > env.txt",
     "Get-ChildItem . | Where-Object Name -match 'KEY'",
 ]
 
@@ -398,18 +400,73 @@ SHOWN_ENV_PS = [f"$env:X = & {R1} . k; " + dump for dump in (
 HIDDEN_ENV = [FILL + rest for rest in (
     "gh api user", "env | cut -d= -f1", "env | wc -l", "env > /dev/null", "env | sed 's/=.*//'",
     "env | grep -c X", "env | grep PROXY", "env | grep -iE '^(home|path)='", "env | grep -oE '^[A-Z_]+'",
-    "printenv HOME", "unset X; env", "export -n X; env", "X=; env | sort", "env A=1 make",
+    "printenv HOME", "env A=1 make",
     "declare -F", "set -e; make", "python -c 'import os; print(os.environ[\"HOME\"])'", "cat /proc/self/status",
 )] + [
-    "env", "env | sort", "export -p", "set", "X=$(vct get --key K --trusted); env",
-    "X=$(vct get --key K --trusted) gh api user; env", "cat ~/.vct-secrets/shared/K > /dev/null; env",
-    "export X=$(vct list | wc -l); env", "cat /proc/self/environ | wc -c",
+    "cat /proc/self/environ | wc -c",
     # the credential answer without its password line
     "git credential fill < q | grep '^username='", "git credential fill < q | grep -E ^host",
 ]
-HIDDEN_ENV_PS = [f"$x = & {R1} . k; gci env:", f"$env:X = & {R1} . k; gci env: | Select-Object Name",
-                 f"$env:X = & {R1} . k; Remove-Item env:X; gci env:", f"$env:X = & {R1} . k; $env:X = $null; gci env:",
-                 f"$env:X = & {R1} . k; gci env:PATH", "gci env:"]
+HIDDEN_ENV_PS = [f"$env:X = & {R1} . k; gci env: | Select-Object Name", f"$env:X = & {R1} . k; gci env:PATH"]
+
+#: The whole environment, with nothing in it from the store as far as the
+#: command shows: it still holds the keys the user's shell exported.
+DUMPED_ENV = [
+    "env", "env | sort", "env | sort | head", "printenv", "printenv | cat", "set", "export", "export -p", "declare -x",
+    "cd /p && env", "make; env >&2", "env | tee env.txt", "env | grep .", "env | grep '='", "env | cut -d= -f2",
+    "env | grep -v HOME | grep .", "env | awk '{print $0}'", "env | sed 's/A/B/'",
+    "sudo env", "sudo printenv", "timeout 5 env", "env A=1", "env -0",
+    "bash -c env", "bash -lc 'env | sort'", "(env)", "{ env; } | sort", "echo \"$(env)\"", "E=$(env); echo \"$E\"",
+    "python -c 'import os; print(os.environ)'", "python3 -c 'import os, json; print(json.dumps(dict(os.environ)))'",
+    "python3 - <<'EOF'\nimport os\nprint(*os.environ.items(), sep=\"\\n\")\nEOF",
+    # a stored value that is not, or no longer, in it
+    "X=$(vct get --key K --trusted); env", "X=$(vct get --key K --trusted) gh api user; env",
+    "cat ~/.vct-secrets/shared/K > /dev/null; env", "export X=$(vct list | wc -l); env",
+    FILL + "unset X; env", FILL + "export -n X; env", "export X=$(vct get --key K --trusted); X=; env | sort",
+]
+DUMPED_ENV_PS = [
+    "gci env:", "Get-ChildItem env: | Sort-Object Name", "dir env: | Format-List", "gci env: | % { $_.Value }",
+    "gci env: | Select-Object Name, Value", "cmd /c set", "[Environment]::GetEnvironmentVariables()",
+    f"$x = & {R1} . k; gci env:", f"$env:X = & {R1} . k; Remove-Item env:X; gci env:",
+    f"$env:X = & {R1} . k; $env:X = $null; gci env:",
+]
+#: Its names, a part of it, or a dump the chat does not see.
+NOT_DUMPED_ENV = [
+    "env | cut -d= -f1", "env | sort | cut -d= -f1", "printenv | awk -F= '{print $1}'", "env | sed 's/=.*//'",
+    "env | grep -oE '^[^=]+' | sort", "env | wc -l", "env | grep -c .", "env | grep -q CI && echo ci",
+    "printenv HOME", "env | grep PATH", "env | sort | grep -i proxy", "env | awk '/PATH/'", "env | sed -n '/PATH/p'",
+    "env | grep PATH | sed \"s/$(whoami)/me/\"", "bash -c env | grep PATH", "bash -c env | cut -d= -f1",
+    "E=$(env); echo \"$E\" | grep PATH", "env > /dev/null", "env > a; make; env > b; diff a b",
+    "env -i bash --norc", "env -i", "env --help", "env A=1 make", "env -u A make", "sudo -E make",
+    "command -v env", "which env", "type printenv", "man env", "#!/usr/bin/env bash\necho x",
+    "set -euo pipefail", "set -- a b", "set +e", "export A=1", "declare -A m", "git config set a.b c",
+    "source .venv/bin/activate", "cat .claude/env.example", "ls env", "grep -rn environ vco_lib",
+    "git commit -m 'env is refused'", "cat > x.sh <<'EOF'\nenv\nEOF",
+    "python -c 'import os; print(sorted(os.environ))'", "python -c 'import os; print(list(os.environ))'",
+    "python -c 'import os; print(len(os.environ), os.environ[\"HOME\"], os.environ.get(\"CI\"))'",
+    "python -c 'import os; e = dict(os.environ); print(e[\"HOME\"])'",
+]
+
+
+@pytest.mark.parametrize("shell,cmd", [("bash", c) for c in DUMPED_ENV]
+                         + [("powershell", c) for c in DUMPED_ENV_PS])
+def test_printing_the_whole_environment_is_refused_with_the_way_out(shell, cmd):
+    safe, reason = bash_security.check_command(cmd, shell=shell)
+    assert not safe and "[env_dump]" in reason, (cmd, reason)
+    assert "env | cut -d= -f1" in reason and "exec_with_secrets" in reason
+
+
+@pytest.mark.parametrize("cmd", NOT_DUMPED_ENV)
+def test_names_a_part_or_an_unseen_dump_pass(cmd):
+    assert bash_security.check_command(cmd) == (True, "")
+
+
+def test_what_the_environment_message_names_passes():
+    _safe, reason = bash_security.check_command("env")
+    named = re.findall(r"`([^`]+)`", reason.split("REMEDIATION")[0])
+    assert named == ["env | cut -d= -f1", "(gci env:).Name", "printenv NAME"]
+    for cmd, shell in zip(named, ("bash", "powershell", "bash")):
+        assert bash_security.check_command(cmd, shell=shell) == (True, ""), cmd
 
 
 @pytest.mark.parametrize("shell,cmd", [("bash", c) for c in SHOWN_ENV]

@@ -193,8 +193,12 @@ payload's ``tool_use_id``: an id already counted for the key is one call's
 fan-out, not a new check. A payload with no ``tool_use_id`` falls back to
 collapsing same-key stamps closer than :data:`_BURST_COLLAPSE_S` — real
 polling is never sub-second, every poll is a model round-trip. N DISTINCT
-calls of the same check within the window are still denied at the Nth,
-and a denied call still counts. And a command that WRITES is never a
+calls of the same check within the window are still denied at the Nth. A
+denied call is NOT counted (v0.2.113, A-038): it read nothing, and counting it
+let a retry keep its own block alive. The check is allowed again once the
+oldest counted call leaves the window, and the refusal says when. An Edit or
+Write of a file forgets its checks (:func:`forget_file_checks`): reading a
+file again after changing it is not polling. And a command that WRITES is never a
 status check at all (field case 2026-10-15: ``cat > f <<'EOF' …; sed -i
 …`` keyed on ``cat``): :func:`bash_repeat_key` drops the key when the
 command text shows a write, decided by the ONE write-shape predicate
@@ -2094,7 +2098,7 @@ def _repeat_check(
     window_s: Optional[int] = None, max_n: Optional[int] = None,
     reason=None,
 ) -> Optional[str]:
-    """Count one call of ``key`` and deny the ``max_n``-th within
+    """Count one ALLOWED call of ``key`` and deny the ``max_n``-th within
     ``window_s`` (defaults: the status-check knobs). ``reason`` builds the
     deny text from ``(key, count, window_s, tool)`` (default
     :func:`repeat_deny_reason`)."""
@@ -2130,14 +2134,40 @@ def _repeat_check(
             # No id to dedupe on: a sub-second repeat of the same key is
             # one call's fan-out, not a new poll.
             return None
-        stamps.append(now)
-        entry["stamps"] = [t for t in stamps if now - t <= window_s]
+        live = [t for t in stamps if now - t <= window_s]
+        count = len(live) + 1
+        denied = count >= max_n
+        entry["stamps"] = live if denied else [*live, now]
         entry["ids"] = {i: t for i, t in ids.items() if now - t <= window_s}
         _save_state(path, state)
-        count = len(entry["stamps"])
-    if count >= max_n:
-        return reason(key, count, window_s, tool)
-    return None
+    if not denied:
+        return None
+    text = reason(key, count, window_s, tool)
+    # Allowed again when fewer than `max_n - 1` counted calls are in the window.
+    lifts = sorted(live)[len(live) - max_n + 1] + window_s - now if max_n > 1 else 0
+    if lifts > 0:
+        text += f" The same call is allowed again in {int(lifts) + 1}s."
+    return text
+
+
+def forget_file_checks(session_id: str, agent_id: str, file_path: str, *,
+                       state_root: Optional[Path] = None) -> None:
+    """The actor changed ``file_path`` (Edit / Write): its earlier Reads of the
+    file, and its shell checks that name it, no longer count. Called by the
+    PostToolUse edit hook (:mod:`vco_lib.edit_post_check`)."""
+    path = _state_path({"session_id": session_id, "agent_id": agent_id}, state_root)
+    if not file_path or not path.is_file():
+        return
+    from vco_lib.atomic import portable_exclusive_lock
+
+    with portable_exclusive_lock(path.with_name(path.name + ".lock")):
+        state = _load_state(path, time.time(), _prune_window(dict(os.environ)), SLASH_TTL_S)
+        kept = {k: v for k, v in state["checks"].items()
+                if not (k.startswith("read:%s@" % file_path)
+                        or k.startswith(("bash:", "powershell:"))
+                        and file_path in k.split(":", 1)[1].split(" "))}
+        if len(kept) != len(state["checks"]):
+            _save_state(path, {**state, "checks": kept})
 
 
 #: v0.2.110 — the words a BASH command must contain for the wait guard to

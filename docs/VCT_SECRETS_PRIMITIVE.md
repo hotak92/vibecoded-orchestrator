@@ -714,7 +714,11 @@ Windows and macOS keychain access is unchanged.
    sending it to a file or `/dev/null` passes; echoing the captured
    variable does not, nor does printing the environment (`env`,
    `export -p`, `gci env:`, `/proc/self/environ`) once the same command
-   exported it. A plain `env` passes. The
+   exported it. Printing the whole environment is refused in any case
+   (rule `env_dump`): it holds the keys the user's shell exported. The
+   message names what to use: the names alone (`env | cut -d= -f1`,
+   `(gci env:).Name`), one variable (`printenv NAME`), or the key given
+   to the program that needs it. `env | grep PATH` passes. The
    settings templates also deny the Read tool `~/.vct-secrets/**`; print
    the key-purpose doc with `vct readme`.
 5. **Audit log is unbounded.** Hundreds of bytes per call, years before

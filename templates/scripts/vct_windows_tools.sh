@@ -25,11 +25,11 @@ if [ -f "$__vct_tools_lib" ]; then
     . "$__vct_tools_lib"
 fi
 unset __vct_tools_lib
-VCT_TOOLS_PYTHON="$PY"
+__vct_tools_python="$PY"
 
-if [ -n "$VCT_TOOLS_PYTHON" ]; then
+if [ -n "$__vct_tools_python" ]; then
     python3() {
-        PYTHONIOENCODING=utf-8 "$VCT_TOOLS_PYTHON" "$@" | sed 's/\r$//'
+        PYTHONIOENCODING=utf-8 "$__vct_tools_python" "$@" | sed 's/\r$//'
         return "${PIPESTATUS[0]}"
     }
 else

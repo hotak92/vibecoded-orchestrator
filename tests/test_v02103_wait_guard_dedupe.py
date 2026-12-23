@@ -123,9 +123,9 @@ class TestToolUseIdDedupe:
         assert "4th" in reason
 
     def test_a_denied_id_is_not_counted_twice(self, tmp_path):
-        """The deny still counts (unchanged), but the fan-out of that
-        denied call must not pile on more stamps: re-fires of the denied
-        call's id allow, and the NEXT distinct id denies as the 5th."""
+        """A denied call adds no stamp (v0.2.113), nor does its fan-out:
+        re-fires of the denied call's id allow, and the NEXT distinct id is
+        denied as the 4th again."""
         from vco_lib import wait_guard as wg
 
         cmd = "tail -n 20 /tmp/app.log"
@@ -140,11 +140,11 @@ class TestToolUseIdDedupe:
                 "the denied call's own fan-out must not add stamps"
             )
         entry = _entry(tmp_path, cmd)
-        assert len(entry["stamps"]) == 4, entry
+        assert len(entry["stamps"]) == 3, entry
         reason = wg.evaluate(_bash(cmd, tool_use_id="toolu_5"),
                              env=dict(ENV_DEFAULT), state_root=tmp_path,
                              now=1012.0)
-        assert reason and "5th" in reason, reason
+        assert reason and "4th" in reason, reason
 
     def test_dedupe_is_per_key(self, tmp_path):
         """The id set is stored PER KEY: the same id under a different
@@ -473,8 +473,8 @@ class TestConcurrentHookRuns:
 
     def test_concurrent_batches_of_distinct_ids_each_count_once(self, tmp_path):
         """4 sequential batches x 3 concurrent registrations, one
-        tool_use_id per batch: exactly 4 stamps total, and exactly ONE
-        deny — from the batch whose stamp reaches the threshold."""
+        tool_use_id per batch: one stamp per ALLOWED call, and exactly ONE
+        deny — from the batch that reaches the threshold."""
         state_dir = tmp_path / "state"
         cmd = "tail -n 20 /tmp/app.log"
         denies = 0
@@ -484,8 +484,8 @@ class TestConcurrentHookRuns:
             assert all(rc == 0 for rc, _, _ in results), results
             denies += sum(1 for _, out, _ in results if out.strip())
         entry = _entry(state_dir / "wait_guard", cmd)
-        assert len(entry["stamps"]) == 4, (
-            f"4 distinct calls x 3 registrations must record 4 stamps: "
+        assert len(entry["stamps"]) == 3, (
+            f"3 allowed calls x 3 registrations must record 3 stamps: "
             f"{entry['stamps']}"
         )
         assert len(entry["ids"]) == 4

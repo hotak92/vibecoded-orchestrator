@@ -386,6 +386,55 @@ class TestRepeatDetector:
             "the 4th identical Read of the same offset/limit must be denied"
         )
 
+    def test_a_denied_retry_does_not_keep_the_block_alive(self, tmp_path):
+        ti = {"file_path": "/tmp/app.log"}
+        for now in (1000.0, 1100.0, 1200.0):
+            assert self._check(tmp_path, ti, tool="Read", now=now) is None
+        for now in (1300.0, 1400.0, 1500.0):
+            reason = self._check(tmp_path, ti, tool="Read", now=now)
+            assert reason and f"allowed again in {1600 - int(now) + 1}s" in reason
+        # The first counted call has left the 600 s window; the denied ones
+        # never entered it.
+        assert self._check(tmp_path, ti, tool="Read", now=1601.0) is None
+        assert self._check(tmp_path, ti, tool="Read", now=1602.0)
+
+    def test_an_own_edit_makes_the_next_read_a_new_check(self, tmp_path):
+        import time
+
+        from vco_lib import wait_guard as wg
+
+        now = time.time()
+        edited, other = {"file_path": "/p/a.py"}, {"file_path": "/p/a.py.bak"}
+        shell = {"command": "cat /p/a.py"}
+        for i in range(3):
+            assert self._check(tmp_path, edited, tool="Read", now=now + 2 * i) is None
+            assert self._check(tmp_path, other, tool="Read", now=now + 2 * i) is None
+            assert self._check(tmp_path, shell, now=now + 2 * i) is None
+        # Another agent's edit is not this chat's.
+        wg.forget_file_checks("sess-1", "agent-2", "/p/a.py", state_root=tmp_path)
+        assert self._check(tmp_path, edited, tool="Read", now=now + 7)
+        wg.forget_file_checks("sess-1", "", "/p/a.py", state_root=tmp_path)
+        assert self._check(tmp_path, edited, tool="Read", now=now + 8) is None
+        assert self._check(tmp_path, shell, now=now + 8) is None
+        assert self._check(tmp_path, other, tool="Read", now=now + 8), "another file still counts"
+
+    def test_the_edit_hook_forgets_the_files_checks(self, tmp_path, monkeypatch):
+        import time
+
+        from vco_lib import edit_post_check
+        from vco_lib import wait_guard as wg
+
+        monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "vct"))
+        target, now = str(tmp_path / "a.txt"), time.time()
+        read = _payload("Read", {"file_path": target})
+        for i in range(3):
+            assert wg.evaluate(read, env=dict(ENV_DEFAULT), now=now + 2 * i) is None
+        assert wg.evaluate(read, env=dict(ENV_DEFAULT), now=now + 7)
+        edit_post_check.record_edit_outcome_from_argv(
+            ["tool=Edit", f"file={target}", "session=sess-1", "agent="],
+            project_root=str(tmp_path), emit=lambda *_a, **_k: True)
+        assert wg.evaluate(read, env=dict(ENV_DEFAULT), now=now + 8) is None
+
     def test_read_different_offset_is_a_different_check(self, tmp_path):
         for i in range(4):
             ti = {"file_path": "/tmp/app.log", "offset": i * 50, "limit": 50}

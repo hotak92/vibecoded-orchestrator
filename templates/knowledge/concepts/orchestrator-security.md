@@ -75,6 +75,7 @@ The guard fails CLOSED: no Python, an unparseable payload, a missing helper or a
 | `env_exfil_curl`, `env_exfil_curl_data`, `env_exfil_multihop` | Exfiltrating environment to a network endpoint |
 | `read_ssh_keys`, `read_proc_environ`, `read_env_files`, `read_bash_history` | Reading credential / secret files |
 | `env_grep_secrets`, `printenv_secret`, `echo_secret_var`, `secret_var_expansion` | Reading secret-shaped env vars (`env \| grep TOKEN`, `printenv`, `echo $..._TOKEN`) |
+| `env_dump` | Printing the whole environment (`env`, `printenv`, `set`, `export -p`, `gci env:`, python's `print(os.environ)`); names only (`env \| cut -d= -f1`), one variable, or a search for an ordinary word passes |
 | `chmod_world_writable`, `chown_root`, `ln_s_etc` | Permission / ownership abuse |
 | `pip_install_url`, `pip_install_git`, `npm_install_url` | Remote package installs from raw URLs |
 | `reverse_shell`, `crontab_write` | Persistence / remote-control |

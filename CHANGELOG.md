@@ -241,7 +241,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored secret, and for a program that prints its environment under `vct exec`. `env | grep -v HOME` is refused too: it
   prints every other variable, tokens included. It passes when the search leaves out the names with KEY, TOKEN, SECRET
   and PASS, or when only names are shown (`env | cut -d= -f1`). Printing the environment after the same command exported
-  a stored secret (`export X=$(vct get …); env`) is refused as well; a plain `env` is not. `git push` is not affected.
+  a stored secret (`export X=$(vct get …); env`) is refused as well. So is
+  printing the whole environment at any time (`env`, `set`, `gci env:`, python's `print(os.environ)`), because it can
+  hold keys; the message names what to run instead. Names only (`env | cut -d= -f1`), `printenv HOME` and
+  `env | grep PATH` pass, and `git push` is not affected.
+- **Reading a file again after changing it is no longer taken for polling.** The wait guard refuses the fourth identical
+  read of a file within ten minutes. It now forgets the earlier reads once the same chat edits the file. A refused read
+  no longer counts either, so trying again cannot extend the block, and the message says when the read is allowed again.
 - **A very long command no longer holds up the command check.** The check runs before every command. On a command of
   many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
   grows with the length.
