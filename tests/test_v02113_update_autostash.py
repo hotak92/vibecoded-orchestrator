@@ -494,6 +494,24 @@ def test_an_autostash_a_stopped_merge_still_holds_is_left_to_git(clone):
     assert stashes(clone) == [] and pins(clone) == []
 
 
+def test_later_on_unlisted_changes_are_reported_not_applied(clone):
+    dirty(clone)
+    sha = pull_unstored(clone)
+    stash_lock(clone).unlink()
+    result = ua.settle(clone, created=sha, late=True, delays=FAST)
+    assert (result.status, result.files) == ("kept", ["a.txt", "b.txt", "gone.txt"])
+    assert (clone / "gone.txt").exists() and stashes(clone) == [result.sha]
+    assert ledger(clone) and result.sha in result.message
+
+
+def test_later_on_work_built_on_the_changes_is_not_reported(clone):
+    dirty(clone)
+    out = pull(clone, held=False)
+    write(clone / "a.txt", edited(5, "MINE a, and more"))
+    assert ua.settle(clone, created=created(out), late=True, delays=FAST).status == "none"
+    assert stashes(clone) == [] and pins(clone) == [] and not ledger(clone)
+
+
 # --- what an earlier update left --------------------------------------------
 
 

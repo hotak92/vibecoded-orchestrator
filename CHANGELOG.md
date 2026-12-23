@@ -338,6 +338,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier updates are reported at launcher start and by `vco doctor`, never applied automatically.
   Changes git could not even store in the stash are found too: the update stores them, or keeps their commit under a ref
   of its own and names it.
+  With a recent git (seen with 2.56), an abort refused because another git command was running made git forget the
+  changes; the next abort now brings them back.
 - "Reset to upstream" during a stopped merge or rebase lost the uncommitted changes that merge had set aside: its backup
   could not see them. They are now kept in the git stash and reported.
 - A merge or rebase that landed but whose restored changes conflict now opens the "your local changes" dialog. It used

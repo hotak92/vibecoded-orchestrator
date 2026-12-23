@@ -421,12 +421,14 @@ const UPDATE_AUTOSTASH_TIMEOUT: Duration = Duration::from_secs(1260);
 /// v0.2.113: what a git operation's `--autostash` kept is put back, or
 /// reported (`python -m vco_lib.update_autostash settle`, the one home).
 /// `before_tip`: the stash tip before the operation (`none` = empty stash);
-/// `created`: the autostash commit git named. Blocking (bounded), like the
+/// `created`: the autostash commit git named. `late`: some time has passed, so
+/// what the stash does not list is reported, not applied. Blocking (bounded), like the
 /// two verbs below: an async caller runs them through `spawn_blocking`.
 pub fn update_autostash_settle(
     repo: &Path,
     before_tip: Option<&str>,
     created: Option<&str>,
+    late: bool,
 ) -> Result<serde_json::Value, String> {
     let python = vco_lib_python()?;
     let mut cmd = Command::new(&python).silent();
@@ -441,6 +443,9 @@ pub fn update_autostash_settle(
     }
     if let Some(sha) = created {
         cmd.arg("--created").arg(sha);
+    }
+    if late {
+        cmd.arg("--late");
     }
     run_update_autostash(cmd, &python, repo)
 }

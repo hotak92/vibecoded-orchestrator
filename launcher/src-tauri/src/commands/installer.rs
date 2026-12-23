@@ -5923,7 +5923,7 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
     let mut last_err: Option<String> = None;
     // Aborting makes git re-apply the user's set-aside changes; it exits 0
     // when that fails too (v0.2.113).
-    let set_aside = crate::commands::update_autostash::pending_autostash(&install_path).await;
+    let set_aside = crate::commands::update_autostash::set_aside(&install_path).await;
 
     if in_merge {
         let out = run_git_raw(&install_path, &["merge", "--abort"])
@@ -5931,7 +5931,16 @@ pub(crate) async fn abort_merge_or_rebase_unclaimed(install_path: &Path) -> Resu
             .map_err(|e| format!("git merge --abort failed to spawn: {}", e))?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            last_err = Some(format!("git merge --abort: {}", stderr.trim()));
+            let mut why = format!("git merge --abort: {}", stderr.trim());
+            if let Some(sha) = set_aside.as_deref() {
+                if !crate::commands::update_autostash::hold_again(&install_path, sha).await {
+                    why.push_str(&format!(
+                        ". Your uncommitted changes are in commit {sha}: once the merge is \
+                         aborted, `git stash apply {sha}` puts them back"
+                    ));
+                }
+            }
+            last_err = Some(why);
         } else {
             // v0.2.51 Bug A: aborting is a fresh start — drop the resume
             // sentinel + deferral so the merge_resolved_incomplete badge
@@ -6670,7 +6679,7 @@ pub(crate) async fn conclude_stopped_operation(
     sentinel: &UpdateResumeSentinel,
 ) -> Result<(), String> {
     use crate::commands::update_autostash as autostash;
-    let set_aside = autostash::pending_autostash(install_path).await;
+    let set_aside = autostash::set_aside(install_path).await;
     finish_merge_or_rebase(install_path, in_merge).await?;
     let settled =
         autostash::settle_recorded(install_path, "one_click_resolution", set_aside.as_deref())

@@ -2189,7 +2189,7 @@ where
     // What a stopped merge/rebase set aside is in no file, so not in the
     // backup above either; the abort would put it into the tree this reset
     // discards. Read it now, keep it in the stash below (v0.2.113).
-    let set_aside = crate::commands::update_autostash::pending_autostash(root).await;
+    let set_aside = crate::commands::update_autostash::set_aside(root).await;
 
     // Only now — with the work saved — conclude an in-progress merge/rebase.
     // A reset over one leaves the clone wedged (`reset --hard` does not clear
