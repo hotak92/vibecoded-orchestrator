@@ -834,7 +834,7 @@ pub async fn resume_containers_on_startup_with_starter(
                         error = %e,
                         "[module_supervisor] resume: start_global_container_supervisor failed"
                     );
-                    let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                    let _ = db.set_global_module_last_error(&module_id, &e);
                 } else {
                     // Persist the resolved container name back to the row
                     // so subsequent resumes short-circuit on the

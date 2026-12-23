@@ -21,7 +21,8 @@ from typing import Any, Callable, Iterable, List, Optional
 
 __all__ = [
     "ACCESS_LIST_ENV", "CodeGraphNotGranted", "ReadableProject",
-    "granted_peer_names", "merge_structure_answers", "readable_projects",
+    "granted_peer_names", "merge_structure_answers", "own_project_missing",
+    "readable_projects",
     "select_projects",
 ]
 
@@ -112,6 +113,21 @@ def select_projects(
     raise CodeGraphNotGranted(
         f"This project may not read the code graph of '{wanted}'. Readable "
         f"here: {', '.join(p.name for p in readable) or '(none)'}. {_WHERE_TO_GRANT}"
+    )
+
+
+def own_project_missing(
+    project: Optional[str], scoped: List[ReadableProject],
+) -> str:
+    """What the answer must say when *project* named nobody, so the caller
+    expects its OWN project, and *scoped* does not hold it; else ``""``."""
+    if (project or "").strip() or any(p.is_self for p in scoped):
+        return ""
+    return (
+        "VCO cannot tell which project this session belongs to, so this "
+        "project's own code was NOT searched, only the projects that granted "
+        f"it access: {', '.join(p.name for p in scoped)}. Start the session in "
+        "a project folder added to the VCO launcher."
     )
 
 

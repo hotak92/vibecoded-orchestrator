@@ -2653,6 +2653,9 @@ def _readable_scope(requested: Optional[str]) -> "tuple[str, List[str]]":
         requested, readable, _code_sanitize_collection_prefix)
     if len(chosen) == 1 and chosen[0].is_self:
         chosen = readable
+    own_missing = _codegraph_access.own_project_missing(requested, chosen)
+    if own_missing:
+        print(f"⚠️  {own_missing}", file=sys.stderr)
     return chosen[0].name, [p.name for p in chosen[1:]]
 
 

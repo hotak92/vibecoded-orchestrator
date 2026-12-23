@@ -624,11 +624,8 @@ fn record_global_start(
     result: &Result<String, String>,
 ) {
     let _ = match result {
-        Ok(name) => db
-            .set_global_module_container_name(module_id, name)
-            .and_then(|_| db.set_global_module_last_error(module_id, None))
-            .and_then(|_| db.heal_started_global_module_installs().map(|_| ())),
-        Err(e) => db.set_global_module_last_error(module_id, Some(e)),
+        Ok(name) => db.record_global_module_started(module_id, name),
+        Err(e) => db.set_global_module_last_error(module_id, e),
     };
 }
 
