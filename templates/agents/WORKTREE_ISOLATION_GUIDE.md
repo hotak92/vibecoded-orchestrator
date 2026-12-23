@@ -73,7 +73,7 @@ replaces Claude Code's built-in git logic for every isolated launch, so it handl
 | Project folder | What the agent gets | Isolation |
 |---|---|---|
 | Git repository with at least one commit | a detached worktree of `HEAD` under `.claude/worktrees/` | on |
-| Git repository with **no commits yet** (just `git init`-ed) | a detached worktree of a **snapshot commit** of the current working tree (built through a throwaway index; your index, refs and HEAD are not touched, `.gitignore` is honoured, the commit is on no branch) | on |
+| Git repository with **no commits yet** (just `git init`-ed), or whose HEAD holds only `knowledge/` and `.gitignore` (VCO's first commit in a repository it created) while the folder has other files | a detached worktree of a **snapshot commit** of the current working tree (built through a throwaway index; your index, refs and HEAD are not touched, `.gitignore` is honoured, the commit is on no branch) | on |
 | Folder that is **not a git repository** | the folder itself; the agent edits your files directly | **off** |
 
 In the last two cases the agent receives a notice when it starts (through the `SubagentStart` hook
@@ -103,7 +103,7 @@ names the worktree it worked in. Remove a kept worktree yourself after merging o
 `git worktree remove <path>`.
 
 - The worktrees are created detached, so there is no branch to delete.
-- A **snapshot** worktree (repository with no commits yet) is removed the same way. Its snapshot commit is
+- A **snapshot** worktree (repository with no commits yet, or only VCO's notes commit) is removed the same way. Its snapshot commit is
   on no branch or tag once the worktree is gone, and git's normal garbage collection deletes it later.
 - An agent that ran **in place** (folder not a git repository) is never touched: there is no worktree,
   only your folder.

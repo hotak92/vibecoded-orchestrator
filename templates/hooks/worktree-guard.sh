@@ -53,9 +53,9 @@
 #      fail the launch). No identifier → plain no-op.
 #   3. Derive `<toplevel>/.claude/worktrees/<sanitized-id>` and run
 #      `git worktree add --detach <path> HEAD` — or, when the repository has
-#      no commits yet (unborn HEAD), detach it at a snapshot commit of the
-#      working tree built through a throwaway index, with a notice saying so
-#      (v0.2.102 W6-Q).
+#      no commits yet (unborn HEAD), or HEAD holds only VCO's knowledge
+#      notes, detach it at a snapshot commit of the working tree built through
+#      a throwaway index, with a notice saying so (v0.2.102 W6-Q).
 #        • already a registered worktree (re-fire / retry) → idempotent
 #          success: echo it, exit 0.
 #        • `git worktree add` FAILS → LOUD abort: log the reason, print it
@@ -485,17 +485,36 @@ TOPLEVEL_ABS="$(norm_path "$TOPLEVEL")"
 # the secrets guard's `read_env_files` rule reads). When that list cannot be
 # read (python or the script missing — a broken install) the snapshot is
 # REFUSED rather than taken without the exclusion.
+#
+# The same snapshot serves a repository whose HEAD holds only notes: VCO makes
+# one first commit in the local repository it creates (knowledge/ and
+# .gitignore, vco_lib/local_repo_first_commit.py), and a worktree of THAT
+# commit would lack the project's code. Told by HEAD's top level naming
+# nothing but those two while the working tree has other files that git would
+# add; once the user commits their code, HEAD is used again.
 BASE_REF="HEAD"
 BASE_REASON="worktree_add_detached_head"
 SNAP_CRED_EXCLUDED=""
+SNAP_WHY=""
 if ! git -C "$TOPLEVEL_ABS" rev-parse --verify -q 'HEAD^{commit}' >/dev/null 2>&1; then
+    SNAP_WHY="has no commits yet"
+    SNAP_REASON="worktree_add_snapshot_no_head"
+elif SNAP_TOP="$(git -C "$TOPLEVEL_ABS" ls-tree --name-only HEAD 2>/dev/null)" \
+    && [ -n "$SNAP_TOP" ] \
+    && ! printf '%s\n' "$SNAP_TOP" | grep -qvxF -e knowledge -e .gitignore \
+    && [ -n "$(git -C "$TOPLEVEL_ABS" ls-files --cached --others --exclude-standard --directory \
+        -- . ':(exclude)knowledge' ':(exclude).gitignore' ':(exclude).claude/worktrees' 2>/dev/null | head -1)" ]; then
+    SNAP_WHY="has only knowledge notes committed so far"
+    SNAP_REASON="worktree_add_snapshot_notes_only"
+fi
+if [ -n "$SNAP_WHY" ]; then
     SNAP_SECURITY="$SCRIPT_DIR/../scripts/bash_security.py"
     SNAP_GLOBS=""
     if [ -n "${PY:-}" ] && [ -f "$SNAP_SECURITY" ]; then
         SNAP_GLOBS="$("$PY" "$SNAP_SECURITY" --credential-file-globs 2>/dev/null || true)"
     fi
     if [ -z "$SNAP_GLOBS" ]; then
-        REASON="broken install: repository at $TOPLEVEL_ABS has no commits, and the credential-file list its snapshot must exclude could not be read (${PY:-no python interpreter} / $SNAP_SECURITY) - refusing to snapshot a working tree that may hold credential files; repair it with the project's bundle update (launcher: project Settings -> Update bundle)"
+        REASON="broken install: repository at $TOPLEVEL_ABS $SNAP_WHY, and the credential-file list its snapshot must exclude could not be read (${PY:-no python interpreter} / $SNAP_SECURITY) - refusing to snapshot a working tree that may hold credential files; repair it with the project's bundle update (launcher: project Settings -> Update bundle)"
         log_event "create_failed" "$REASON" "$PROPOSED_PATH" ""
         printf 'worktree-guard: ABORT - %s\n' "$REASON" >&2
         exit 1
@@ -526,19 +545,19 @@ EOF
                 SNAP_SHA="$(GIT_AUTHOR_NAME="VCO worktree-guard" GIT_AUTHOR_EMAIL="worktree-guard@vco.invalid" \
                     GIT_COMMITTER_NAME="VCO worktree-guard" GIT_COMMITTER_EMAIL="worktree-guard@vco.invalid" \
                     git -C "$TOPLEVEL_ABS" -c commit.gpgsign=false commit-tree "$SNAP_TREE" \
-                    -m "VCO worktree-guard: snapshot of the working tree (repository has no commits yet)" 2>/dev/null || true)"
+                    -m "VCO worktree-guard: snapshot of the working tree (repository $SNAP_WHY)" 2>/dev/null || true)"
             fi
         fi
         rm -rf "$SNAP_TMP" 2>/dev/null || true
     fi
     if [ -z "$SNAP_SHA" ]; then
-        REASON="repository at $TOPLEVEL_ABS has no commits and a snapshot commit of its working tree could not be built: ${SNAP_ERR:-git write-tree/commit-tree failed}"
+        REASON="repository at $TOPLEVEL_ABS $SNAP_WHY and a snapshot commit of its working tree could not be built: ${SNAP_ERR:-git write-tree/commit-tree failed}"
         log_event "create_failed" "$REASON" "$PROPOSED_PATH" ""
         printf 'worktree-guard: ABORT - %s\n' "$REASON" >&2
         exit 1
     fi
     BASE_REF="$SNAP_SHA"
-    BASE_REASON="worktree_add_snapshot_no_head"
+    BASE_REASON="$SNAP_REASON"
 fi
 
 # create_worktree ABS_PATH — run `git worktree add --detach ABS_PATH $BASE_REF`
@@ -564,7 +583,7 @@ create_worktree() {
     # parallel agents, and the agent gets a clean separate checkout of HEAD.
     if add_err="$(git -C "$TOPLEVEL_ABS" worktree add --detach "$target" "$BASE_REF" 2>&1)"; then
         if [ "$BASE_REF" != "HEAD" ]; then
-            write_notice "VCO worktree-guard: this repository has no commits yet, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BASE_REF, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree${SNAP_CRED_EXCLUDED:+ - left out here: ${SNAP_CRED_EXCLUDED% }}; if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C \"$target\" add -A && git -C \"$target\" diff --binary --cached $BASE_REF | git -C \"$TOPLEVEL_ABS\" apply"
+            write_notice "VCO worktree-guard: this repository $SNAP_WHY, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BASE_REF, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree${SNAP_CRED_EXCLUDED:+ - left out here: ${SNAP_CRED_EXCLUDED% }}; if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C \"$target\" add -A && git -C \"$target\" diff --binary --cached $BASE_REF | git -C \"$TOPLEVEL_ABS\" apply"
         fi
         log_event "created" "$BASE_REASON" "$PROPOSED_PATH" "$target"
         if [ "$BASE_REF" = "HEAD" ]; then rec_mode="head"; else rec_mode="snapshot"; fi

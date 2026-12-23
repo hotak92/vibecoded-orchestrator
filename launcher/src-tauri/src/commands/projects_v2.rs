@@ -60,7 +60,7 @@ pub struct CreateProjectResult {
     /// Empty on a clean create.
     pub warnings: Vec<String>,
     /// v0.2.103 (plan item 17): informational notices (success/info toasts,
-    /// never red) — today the "Created a local git repository (no remote, nothing committed)"
+    /// never red) — today the "Created a local git repository"
     /// notice from `worktree_repo_mode::ensure_project_local_repo`.
     #[serde(default)]
     pub notices: Vec<String>,
@@ -242,7 +242,7 @@ pub struct UpdateProjectResult {
     /// Aggregate per-action counts (see `UpdateSummary`).
     pub summary: UpdateSummary,
     /// v0.2.103 (plan item 17): informational notices (info toasts) — the
-    /// one-time "Created a local git repository (no remote, nothing committed)" catch-up for a
+    /// one-time "Created a local git repository" catch-up for a
     /// project registered before automatic local repos existed.
     #[serde(default)]
     pub notices: Vec<String>,
@@ -654,8 +654,8 @@ pub async fn create_project_v2(
     }
 
     // v0.2.103 (plan item 17, owner ruling 2026-10-14): a folder with no git
-    // repo around or under it gets a local-only repo now (main, no remote,
-    // nothing committed) — no prompt. An existing repo is never touched; a
+    // repo around or under it gets a local-only repo now (main, no remote;
+    // the bundle install then commits its notes) — no prompt. An existing repo is never touched; a
     // repo-less folder holding nested repos is left to the subagent-git
     // modal. Runs BEFORE the detached bundle install so the bundle's
     // `.git/info/exclude` pass covers the fresh repo. Never fails the add.

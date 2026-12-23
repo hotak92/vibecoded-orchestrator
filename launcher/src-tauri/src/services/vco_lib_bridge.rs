@@ -903,6 +903,33 @@ pub fn apply_project_env_template(
     run_vco_lib_json(cmd, &python, root, project_folder, "", parse_ok_reply)
 }
 
+/// VCO's one commit in a local-only repository it created
+/// (`python -m vco_lib.local_repo_first_commit`): the state it prints
+/// (`committed` / `not_applicable` / `skipped`).
+pub fn make_local_repo_first_commit(
+    root: Option<&Path>,
+    project_folder: &Path,
+) -> Result<String, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.local_repo_first_commit")
+        .arg("--folder")
+        .arg(project_folder);
+    let done = run_vco_lib_collect(
+        cmd,
+        &python,
+        root,
+        project_folder,
+        "",
+        VCO_LIB_SHORT_VERB_TIMEOUT,
+    )?;
+    if !done.success {
+        return Err(String::from_utf8_lossy(&done.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).trim().to_string())
+}
+
 /// v0.2.97: the Safe-add twin of [`apply_project_env_template`] —
 /// `python -m vco_lib.env_template reference` writes
 /// `<project_folder>/.env.vco.reference` (what a new `.env` would hold) and
