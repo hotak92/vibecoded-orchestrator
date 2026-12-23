@@ -7,7 +7,8 @@
   // 2026-04-28). The caller resolves the owner by id (`ownerOf`).
   //
   // Saving is possible only once the current grants were read: without them
-  // every box would be empty and Save would revoke what is there.
+  // every box would be empty and Save would revoke what is there. It cannot
+  // be closed while saving, or a failure would have nowhere to be shown.
   import { onMount, untrack } from 'svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
   import { invoke } from '$lib/tauri';
@@ -51,6 +52,13 @@
     checked = next;
   }
 
+  /** The browser closes a dialog on a second Escape even when told not to. */
+  let dismissed = false;
+  function close() {
+    if (saving) dismissed = true;
+    else onClose();
+  }
+
   async function save() {
     if (!granted || saving) return;
     const changes = accessChanges(granted, checked);
@@ -87,6 +95,10 @@
     if (failed.length !== changes.length) onSaved();
     if (failed.length !== 0) {
       error = `Not saved for ${failed.join('; ')}`;
+      if (dismissed) {
+        toast.error(error);
+        onClose();
+      }
       return;
     }
     toast.success(`Code graph access updated for ${owner.name}`);
@@ -94,11 +106,18 @@
   }
 </script>
 
-<DialogRoot open={true} width="480px" ariaLabel={`Code graph access: ${owner.name}`} {onClose}>
+<DialogRoot
+  open={true}
+  width="480px"
+  ariaLabel={`Code graph access: ${owner.name}`}
+  closeOnEscape={!saving}
+  closeOnBackdrop={!saving}
+  onClose={close}
+>
   {#snippet header()}
     <div class="head">
       <h3>Code graph access: {owner.name}</h3>
-      <button type="button" class="x" onclick={onClose} aria-label="Close">×</button>
+      <button type="button" class="x" onclick={close} disabled={saving} aria-label="Close">×</button>
     </div>
   {/snippet}
   {#snippet body()}
@@ -132,7 +151,7 @@
   {/snippet}
   {#snippet footer()}
     <div class="foot">
-      <button type="button" class="btn" onclick={onClose} disabled={saving}>Cancel</button>
+      <button type="button" class="btn" onclick={close} disabled={saving}>Cancel</button>
       <button
         type="button"
         class="btn go"
@@ -148,7 +167,7 @@
   .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   h3 { margin: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
   .x { padding: 0 6px; border: none; border-radius: 4px; background: none; color: var(--color-mid); font-size: 20px; line-height: 1; cursor: pointer; }
-  .x:hover { color: var(--color-text); }
+  .x:hover:not(:disabled) { color: var(--color-text); }
   .help { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--color-mid); overflow-wrap: anywhere; }
   .error {
     margin: 0 0 12px; padding: 8px 10px; border-radius: 6px;
@@ -168,6 +187,6 @@
   .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
   .btn.go { background: var(--color-teal); border-color: var(--color-teal); color: #001a17; font-weight: 600; }
   .btn.go:hover:not(:disabled) { background: var(--color-teal-hover); }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn:disabled, .x:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn:focus-visible, .x:focus-visible, input:focus-visible { outline: 2px solid var(--color-teal); outline-offset: 2px; }
 </style>

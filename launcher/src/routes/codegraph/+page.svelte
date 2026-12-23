@@ -44,15 +44,23 @@
   const registered = $derived($projects.projects);
 
   let choice = $state<ScopeChoice | null>(null);
+  // It belongs to the project it was made for: coming back to that project
+  // later opens on "This project" again.
+  $effect.pre(() => {
+    if (choice && choice.projectId !== acting?.id) choice = null;
+  });
   const scope = $derived(resolveScope(choice, acting?.id));
 
   // Kept here so they survive a look at the other scope.
   let filters = $state<CodegraphFilters>({ ...EMPTY_CODEGRAPH_FILTERS });
   let view = $state<CodegraphViewId>('cards');
 
-  /** Null until the list was read once: "no code graph" is never said
-   *  before that. */
-  let summaries = $state<CodegraphProjectSummary[] | null>(null);
+  // The access levels in the answer are those of the project that asked, so
+  // an answer is used only while that project is the selected one.
+  let answer = $state<{ projectId: string | null; list: CodegraphProjectSummary[] } | null>(null);
+  /** Null until the list was read for this project: "no code graph" is
+   *  never said before that. */
+  const summaries = $derived(answer && answer.projectId === (acting?.id ?? null) ? answer.list : null);
   let listError = $state<string | null>(null);
   let loading = $state(false);
   let listSeq = 0;
@@ -77,6 +85,7 @@
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   async function loadList() {
+    const projectId = acting?.id ?? null;
     const seq = ++listSeq;
     loading = true;
     try {
@@ -87,11 +96,11 @@
       // Preferences → Untracked Weaviate collections (advanced) surfaces
       // the full inventory.
       const list = await invoke<CodegraphProjectSummary[]>('codegraph_list_projects', {
-        projectId: acting?.id ?? null,
+        projectId,
         includeUntrackedProjects: false,
       });
       if (seq !== listSeq) return;
-      summaries = list;
+      answer = { projectId, list };
       listError = null;
     } catch (e) {
       if (seq === listSeq) listError = message(e);
@@ -198,7 +207,7 @@
   function open(id: string) {
     // The choice too: on the project that is already selected, selecting it
     // again would leave "All projects" on screen.
-    choice = chooseScope('project', id);
+    choice = null;
     projects.select(id);
   }
 </script>

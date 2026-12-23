@@ -23,7 +23,8 @@
   import CollectionList from '$lib/kg/CollectionList.svelte';
   import CollectionViewer from '$lib/kg/CollectionViewer.svelte';
   import KgAllProjects from '$lib/kg/KgAllProjects.svelte';
-  import AccessModal from '$lib/access/AccessModal.svelte';
+  import KgAccessDialog from '$lib/kg/KgAccessDialog.svelte';
+  import type { KgAccessChange, KgAccessTarget } from '$lib/kg/kg-access';
   import { accessNoticeFor } from '$lib/kg/node-access-notice';
   import { collectionForProject, type BrowsedCollection } from '$lib/kg/kg-view';
   import {
@@ -43,12 +44,17 @@
   import { isTerminalStatus } from '$lib/project-state/memory-status';
   import { chooseScope, resolveScope, scopeSubject, type ScopeChoice } from '$lib/scope';
   import type { KgSyncView } from '$lib/types/launcher';
-  import type { AccessMode, KgCollectionAccess, KgNode } from '$lib/types/project-state';
+  import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
 
   const project = $derived($selectedProject);
   const allProjects = $derived($projects.projects);
 
   let choice = $state<ScopeChoice | null>(null);
+  // It belongs to the project it was made for: coming back to that project
+  // later opens on "This project" again.
+  $effect.pre(() => {
+    if (choice && choice.projectId !== project?.id) choice = null;
+  });
   const scope = $derived(resolveScope(choice, project?.id));
 
   // ── Data ──────────────────────────────────────────────────────────────
@@ -201,109 +207,73 @@
     onPick(name);
   }
 
-  // Access modal state
-  let modalOpen = $state(false);
-  let modalLabel = $state('');
-  let modalInitial = $state<AccessMode | null>(null);
-  let modalKind = $state<'collection' | 'node' | 'node-bulk'>('collection');
-  let modalCollection = $state('');
-  let modalNodeId = $state<string | null>(null);
-  let modalNodeIds = $state<string[]>([]);
+  // ── Access dialog ─────────────────────────────────────────────────────
+  // What it was opened on, and for which project: both stay fixed until it
+  // is closed.
+  let access = $state<{ target: KgAccessTarget; projectId: string } | null>(null);
+
+  function openAccess(target: KgAccessTarget) {
+    if (project) access = { target, projectId: project.id };
+  }
 
   function onAccessCollection(option: KgShowOption) {
     const c = option.collection;
-    if (!project || !c) return;
-    modalKind = 'collection';
-    modalCollection = c.name;
-    modalNodeId = null;
-    modalLabel = `${option.label} (${c.name})`;
-    // The real owner: "This project only" set from a project that merely
-    // reads the collection must not take it away from the one it belongs to.
-    modalInitial = {
-      mode: 'private',
-      project_ids: [],
-      owner_project_id: c.owner_project_id ?? project.id,
-    };
-    modalOpen = true;
+    if (c) openAccess({ kind: 'collection', collection: c.name, label: `${option.label} (${c.name})` });
   }
 
   function onShareNode(node: KgNode) {
-    if (!project) return;
-    modalKind = 'node';
-    modalCollection = node.collection;
-    modalNodeId = node.id;
-    modalNodeIds = [];
-    modalLabel = `Node: ${node.title}`;
-    modalInitial = { mode: 'private', project_ids: [], owner_project_id: project.id };
-    modalOpen = true;
+    openAccess({ kind: 'node', collection: node.collection, nodeId: node.id, label: `Note: ${node.title}` });
   }
 
   function onBulkShareNodes(nodeIds: string[]) {
-    if (!project || !activeCollection || nodeIds.length === 0) return;
-    modalKind = 'node-bulk';
-    modalCollection = activeCollection;
-    modalNodeId = null;
-    modalNodeIds = nodeIds;
-    modalLabel = `${nodeIds.length} nodes in ${activeCollection}`;
-    modalInitial = { mode: 'private', project_ids: [], owner_project_id: project.id };
-    modalOpen = true;
+    if (!activeCollection || nodeIds.length === 0) return;
+    openAccess({
+      kind: 'node-bulk',
+      collection: activeCollection,
+      nodeIds,
+      label: `${nodeIds.length} notes in ${activeCollection}`,
+    });
   }
 
-  async function handleSave(mode: AccessMode) {
-    if (!project) throw new Error('no project selected');
-    if (modalKind === 'collection') {
-      await invoke('kg_set_collection_access_mode', {
-        req: {
-          owner_project_id: mode.owner_project_id ?? project.id,
-          collection: modalCollection,
-          mode: mode.mode,
-          project_ids: mode.project_ids,
-        },
-      });
-      void loadCollections();
-    } else if (modalKind === 'node-bulk' && modalNodeIds.length > 0) {
-      // Ensure schema first (best effort).
+  /** Writes to the target the dialog was opened on: every value comes from
+   *  the arguments, nothing is read from the page after an await. */
+  async function saveAccess(target: KgAccessTarget, projectId: string, change: KgAccessChange) {
+    if ('changes' in change) {
       try {
-        await invoke('kg_ensure_node_access_schema', { collection: modalCollection });
-      } catch (e) {
-        console.warn('[kg_ensure_node_access_schema]', e);
+        await invoke('kg_set_collection_access_mode', {
+          req: {
+            owner_project_id: projectId,
+            collection: target.collection,
+            mode: 'changes',
+            changes: change.changes,
+          },
+        });
+      } finally {
+        void loadCollections();
       }
+      return;
+    }
+    // Ensure schema first (best effort).
+    try {
+      await invoke('kg_ensure_node_access_schema', { collection: target.collection });
+    } catch (e) {
+      console.warn('[kg_ensure_node_access_schema]', e);
+    }
+    const req = { project_id: projectId, collection: target.collection, ...change };
+    if (target.kind === 'node') {
+      await invoke('kg_set_node_access', { req: { ...req, node_id: target.nodeId } });
+    } else if (target.kind === 'node-bulk') {
       const result = await invoke<{ succeeded: number; failed: number; failures: { id: string; error: string }[] }>(
         'kg_set_node_access_bulk',
-        {
-          req: {
-            project_id: project.id,
-            collection: modalCollection,
-            node_ids: modalNodeIds,
-            mode: mode.mode,
-            project_ids: mode.project_ids,
-          },
-        },
+        { req: { ...req, node_ids: target.nodeIds } },
       );
-      if (result.failed > 0) {
-        toast.error(`${result.succeeded} updated, ${result.failed} failed (first: ${result.failures[0]?.error ?? 'unknown'})`);
-      } else {
-        toast.success(`${result.succeeded} node${result.succeeded === 1 ? '' : 's'} updated`);
+      if (result.failed !== 0) {
+        throw new Error(
+          `${result.succeeded} updated, ${result.failed} failed (first: ${result.failures[0]?.error ?? 'unknown'})`,
+        );
       }
-    } else if (modalNodeId) {
-      // Ensure schema first (best effort, ignore "already exists")
-      try {
-        await invoke('kg_ensure_node_access_schema', { collection: modalCollection });
-      } catch (e) {
-        console.warn('[kg_ensure_node_access_schema]', e);
-      }
-      await invoke('kg_set_node_access', {
-        req: {
-          project_id: project.id,
-          collection: modalCollection,
-          node_id: modalNodeId,
-          mode: mode.mode,
-          project_ids: mode.project_ids,
-        },
-      });
     }
   }
-
 </script>
 
 <svelte:head>
@@ -345,6 +315,7 @@
         {counting}
         onOpenProject={openProject}
         onOpenCollection={openCollection}
+        onAccess={(collection) => openAccess({ kind: 'collection', collection, label: collection })}
         onRefresh={refresh}
         onRefreshCounts={refreshCounts}
       />
@@ -396,13 +367,15 @@
     {/if}
   </main>
 
-  {#if modalOpen}
-    <AccessModal
-      targetLabel={modalLabel}
-      initial={modalInitial}
-      notice={accessNoticeFor(modalKind)}
-      onSave={handleSave}
-      onClose={() => (modalOpen = false)}
+  {#if access}
+    {@const { target, projectId } = access}
+    <KgAccessDialog
+      {target}
+      actingId={projectId}
+      projects={allProjects}
+      notice={accessNoticeFor(target.kind)}
+      onSave={(change) => saveAccess(target, projectId, change)}
+      onClose={() => (access = null)}
     />
   {/if}
 </div>

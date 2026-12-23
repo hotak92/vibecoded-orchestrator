@@ -23,6 +23,8 @@
     onOpenProject: (id: string) => void;
     /** Show a collection the selected project can read. */
     onOpenCollection: (name: string) => void;
+    /** Open the "Access…" dialog of a collection. */
+    onAccess: (name: string) => void;
     onRefresh: () => void;
     onRefreshCounts: () => void;
   }
@@ -37,6 +39,7 @@
     counting,
     onOpenProject,
     onOpenCollection,
+    onAccess,
     onRefresh,
     onRefreshCounts,
   }: Props = $props();
@@ -47,7 +50,7 @@
     <button type="button" class="ka-btn" aria-label={`Open ${what}`} onclick={() => onOpenCollection(c.name)}>Open</button>
   {:else if selected}
     <span class="ka-why">{selected.name} cannot read them.</span>
-    <a class="ka-btn" href={`/project/${encodeURIComponent(selected.id)}?section=access`}>Change access</a>
+    <button type="button" class="ka-btn" aria-label={`Change access to ${what}`} onclick={() => onAccess(c.name)}>Change access</button>
   {:else}
     <span class="ka-why">Select a project to open them.</span>
   {/if}
@@ -188,7 +191,6 @@
     color: var(--color-text);
     font: inherit;
     font-size: 13px;
-    text-decoration: none;
     overflow-wrap: anywhere;
     cursor: pointer;
   }

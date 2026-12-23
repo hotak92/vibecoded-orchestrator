@@ -185,6 +185,37 @@ describe('All projects', () => {
     expect(title()).toBe('Code Graph of notes-api');
   });
 
+  it('coming back to a project opens on "This project", not on the old choice', async () => {
+    await open('p-shop');
+    await showAll();
+    expect(title()).toBe('Code Graph of all projects');
+    projects.select('p-notes');
+    await settle();
+    expect(title()).toBe('Code Graph of notes-api');
+    projects.select('p-shop');
+    await settle();
+    expect(title()).toBe('Code Graph of my-shop');
+  });
+
+  // Regression: until the new answer came, the access labels were those of
+  // the project selected before.
+  it("never shows another project's list as this project's", async () => {
+    await open('p-shop');
+    await showAll();
+    expect(rows()).toHaveLength(4);
+    const list = h.handlers.codegraph_list_projects;
+    let answer = () => {};
+    h.handlers.codegraph_list_projects = (a) => new Promise((done) => (answer = () => done(list(a))));
+    projects.select('p-notes');
+    await settle();
+    await showAll();
+    expect(rows()).toHaveLength(0);
+    expect(document.body.textContent).toContain('Loading…');
+    answer();
+    await settle();
+    expect(rows()).toHaveLength(4);
+  });
+
   it('follows a build started from a card to its end', async () => {
     await open('p-shop');
     await showAll();
@@ -260,5 +291,39 @@ describe('Assign access...', () => {
     await click(save());
     expect(text(document.querySelector('dialog [role="alert"]'))).toContain('travel-app: busy');
     expect(box('p-travel').checked).toBe(true);
+  });
+
+  // Regression: closed during a save, it hid what could not be written.
+  it('cannot be closed while saving, and then shows the failure', async () => {
+    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+    let fail = () => {};
+    h.handlers.codegraph_grant_access = () =>
+      new Promise((_, reject) => (fail = () => reject(new Error('busy'))));
+    await openDialog();
+    await click(box('p-travel'));
+    await click(save());
+    const dialog = document.querySelector('dialog')!;
+    expect(dialog.dispatchEvent(new Event('cancel', { cancelable: true }))).toBe(false);
+    await click(dialog.querySelector<HTMLElement>('[aria-label="Close"]')!);
+    expect(document.querySelector('dialog')).not.toBeNull();
+    fail();
+    await settle();
+    expect(text(document.querySelector('dialog [role="alert"]'))).toContain('travel-app: busy');
+    expect(dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.disabled).toBe(false);
+  });
+
+  it('dismissed by the browser during a save, it closes and reports the failure', async () => {
+    let fail = () => {};
+    h.handlers.codegraph_grant_access = () =>
+      new Promise((_, reject) => (fail = () => reject(new Error('busy'))));
+    await openDialog();
+    await click(box('p-travel'));
+    await click(save());
+    document.querySelector('dialog')!.dispatchEvent(new Event('close'));
+    await settle();
+    fail();
+    await settle();
+    expect(document.querySelector('dialog')).toBeNull();
+    expect(document.body.textContent).toContain('travel-app: busy');
   });
 });
