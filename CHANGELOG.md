@@ -209,7 +209,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Code graph: two symbols with the same name in one file are now two symbols everywhere.** Nested classes (`Config` in
   two classes), overloads and per-system variants shared one name, so search, summaries and callers showed only one of
   them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).
-  A symbol with no namesake in its file keeps its name and is not indexed again.
+  A symbol with no namesake in its file keeps its name and is not indexed again. Asking for `Svc.valueOf` (callers,
+  methods, base classes, interactions, paths, the hooks' code context) answers with every overload and says where each
+  one is; `Svc.valueOf#2` asks for that one. The code graph does not record which overload a call picks, so the callers
+  shown are those of the name.
 - **Files with accents or other non-ASCII letters in their path are no longer skipped.** Git prints such a path in an
   escaped form that matches no file, so an incremental code-graph update never indexed an edited or renamed `café.py`
   while removing its old entries. The launcher's update dialogs now show such names as they are, an agent worktree that
@@ -287,7 +290,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project that never shared it. They now read this project plus the ones that granted it access (`""` means all of
   those). Any other name is refused with a message that names the launcher's **Cross-project access** tab. The command
   line tool also finds its project and grants in a plain terminal with the hub stopped. When VCO cannot tell which
-  project a session belongs to, the answer says that its own code was not searched, only the projects shared with it.
+  project a session belongs to, the answer says that its own code was not searched, only the projects shared with it, and which of those the
+  follow-up reads use.
 - **A private note stays private after an edit.** The access you set on a note in the launcher's Knowledge Graph screen
   was lost the next time the note was edited, synced or stored again, so every project could read it. It is now carried
   over, and if it cannot be read the old rows are kept and the sync reports a failure. Setting it now covers all parts

@@ -19,6 +19,7 @@ helper both call — cross-language rule A (shared code, never a mirror):
 * :func:`confirmed_entity_rows` — CONFIRMED-only rows for one entity's
   fetchers (chunk windows, same-file siblings): no tolerant fallback, a
   sibling's rows can never interleave.
+* :func:`overload_rows` — one canonical row per overload of the entity found.
 * :func:`pick_canonical_chunk` — the canonical chunk-0 selection both
   surfaces need for chunked code entities.
 
@@ -32,11 +33,14 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import vco_lib.weaviate_exact_match as _wem
+from vco_lib.codegraph_guards import occurrence_number, strip_occurrence
 
 __all__ = [
     "code_identity_rows",
     "confirmed_entity_rows",
+    "overload_rows",
     "pick_canonical_chunk",
+    "source_ref_filter",
 ]
 
 
@@ -81,6 +85,33 @@ def pick_canonical_chunk(objects: list) -> Any:
         return objects[0]
 
 
+def _name_of(row: Any) -> str:
+    return str((row.properties or {}).get("full_name") or "")
+
+
+def overload_rows(rows: list) -> list:
+    """The canonical row of the entity *rows* answer for, then of each of its
+    overloads (``Svc.valueOf``, ``Svc.valueOf#2``, …: same file, same name but
+    for the number) in source order. ``[]`` for no rows (v0.2.113)."""
+    first = pick_canonical_chunk(rows)
+    if first is None:
+        return []
+    file_path = (first.properties or {}).get("file_path")
+    groups: dict = {}
+    for row in rows:
+        if (strip_occurrence(_name_of(row)) == strip_occurrence(_name_of(first))
+                and (row.properties or {}).get("file_path") == file_path):
+            groups.setdefault(_name_of(row), []).append(row)
+    return [pick_canonical_chunk(groups[n]) for n in sorted(groups, key=occurrence_number)]
+
+
+def source_ref_filter(filter_cls: Any, ref: str, rows: list) -> Any:
+    """The rows whose reference *ref* points at any of *rows*."""
+    by_id = filter_cls.by_ref(ref).by_id()
+    uuids = [str(r.uuid) for r in rows]
+    return by_id.equal(uuids[0]) if len(uuids) == 1 else by_id.contains_any(uuids)
+
+
 def _and_project(filter_cls: Any, flt: Any, project: str):
     """AND the project clause when the caller scoped to a project."""
     if project:
@@ -111,6 +142,12 @@ def code_identity_rows(
     the separator-insensitive exact path, ``project`` by token sequence),
     otherwise the very tokenized read the site made before.
     ``project`` empty → no project clause, as before.
+
+    v0.2.113: a plain ``full_name`` is also the name of its overloads
+    (``Svc.valueOf#2``), so their rows are returned too, the first overload's
+    before the others'; a numbered target is that one overload. A caller that
+    needs one entity takes :func:`pick_canonical_chunk`, one that shows them
+    takes :func:`overload_rows`.
     """
     flt = filter_cls.by_property(prop).equal(target)
     flt = _and_project(filter_cls, flt, project)
@@ -118,6 +155,14 @@ def code_identity_rows(
         accept = _wem.exact_row_predicate(
             paths={prop: target}, same_tokens={"project": project},
         )
+    elif prop == "full_name" and strip_occurrence(target) == target:
+        same_project = _wem.exact_row_predicate(same_tokens={"project": project})
+
+        def same_name(props: Any) -> bool:
+            return (strip_occurrence(str(props.get(prop) or "")) == target
+                    and same_project(props))
+
+        accept = same_name
     else:
         accept = _wem.exact_row_predicate(
             values={prop: target}, same_tokens={"project": project},
@@ -125,9 +170,12 @@ def code_identity_rows(
     # Called through the MODULE (never a from-import binding): the suite's
     # red-proof seam patches ``weaviate_exact_match.fetch_matching_rows`` at
     # the ONE shared home and every read site must see it.
-    return _wem.fetch_rows_exact_then_tolerant(
+    rows = _wem.fetch_rows_exact_then_tolerant(
         coll, flt, accept, tolerant_limit=tolerant_limit, **fetch_kwargs,
     )
+    if prop == "full_name":
+        rows.sort(key=lambda row: occurrence_number(_name_of(row)))
+    return rows
 
 
 def confirmed_entity_rows(

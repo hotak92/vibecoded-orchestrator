@@ -117,17 +117,24 @@ def select_projects(
 
 
 def own_project_missing(
-    project: Optional[str], scoped: List[ReadableProject],
+    project: Optional[str], scoped: List[ReadableProject], *, first_only: str = "",
 ) -> str:
     """What the answer must say when *project* named nobody, so the caller
-    expects its OWN project, and *scoped* does not hold it; else ``""``."""
+    expects its OWN project, and *scoped* does not hold it; else ``""``.
+    *first_only* names the reads that use the first project alone, as the start
+    of a sentence; it is said when there are several."""
     if (project or "").strip() or any(p.is_self for p in scoped):
         return ""
+    limit = (
+        f" {first_only} the first one only ('{scoped[0].name}'); pass another "
+        "one's name as the project to read it there."
+        if first_only and len(scoped) > 1 else ""
+    )
     return (
         "VCO cannot tell which project this session belongs to, so this "
-        "project's own code was NOT searched, only the projects that granted "
-        f"it access: {', '.join(p.name for p in scoped)}. Start the session in "
-        "a project folder added to the VCO launcher."
+        "project's own code was NOT searched; only the projects that granted "
+        f"it access can be: {', '.join(p.name for p in scoped)}.{limit} Start "
+        "the session in a project folder added to the VCO launcher."
     )
 
 

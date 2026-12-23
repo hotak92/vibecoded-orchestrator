@@ -707,6 +707,12 @@ def strip_occurrence(full_name: str) -> str:
     return _OCCURRENCE_RE.sub("", full_name or "")
 
 
+def occurrence_number(full_name: str) -> int:
+    """The ``n`` of a twin's ``#<n>``; 1 for the first, which carries none."""
+    found = _OCCURRENCE_RE.search(full_name or "")
+    return int(found.group()[1:]) if found else 1
+
+
 def symbol_leaf(full_name: str) -> str:
     """The bare symbol of a stored ``full_name`` — what source code writes to
     call or extend it: the last dotted segment, without the ``#<n>`` of a
