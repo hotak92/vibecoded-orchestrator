@@ -108,13 +108,14 @@ run_find_binary() {
     bash "$repo/harness.sh" 2>&1
 }
 
-# Plant a fake executable binary at $1 with mtime $2 (touch -d format).
+# Plant a fake executable binary at $1 with mtime $2 ("YYYY-MM-DD hh:mm").
 plant_bin() {
     local path="$1" when="$2"
     mkdir -p "$(dirname "$path")"
     printf '#!/bin/sh\necho fake\n' > "$path"
     chmod +x "$path"
-    touch -d "$when" "$path"
+    # BSD touch (macOS) has no `-d "YYYY-MM-DD hh:mm"`; -t YYYYMMDDhhmm is POSIX.
+    touch -t "$(printf '%s' "$when" | tr -d ' :-')" "$path"
 }
 
 # ---------------------------------------------------------------------------

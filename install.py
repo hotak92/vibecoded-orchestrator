@@ -164,7 +164,7 @@ from vco_lib import uninstall_artifacts as _uninstall_artifacts  # noqa: E402
 from vco_lib import uninstall_containers as _uninstall_containers, uninstall_quiesce as _uninstall_quiesce, uninstall_state as _uninstall_state  # noqa: E402,E501
 from vco_lib import gateway_boot_render as _gateway_boot_render  # noqa: E402
 from vco_lib import containers as _containers  # noqa: E402
-from vco_lib import compose_provider as _compose_provider, compose_prereq as _compose_prereq  # noqa: E402
+from vco_lib import compose_provider as _compose_provider, compose_prereq as _compose_prereq, intel_mac as _intel_mac  # noqa: E402
 from vco_lib import install_services_up as _isu  # noqa: E402
 from vco_lib import update_gate as _update_gate  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
@@ -1294,7 +1294,8 @@ def _bootstrap_package_manager_advice(
     if primary == "brew":
         install_python = ["brew install python@3.13"]
         install_node = ["brew install node"]
-        install_podman = ["brew install podman"]
+        # No command works on an Intel Mac; the missing-prereq row says what does.
+        install_podman = [] if _intel_mac.is_intel_mac() else ["brew install podman"]
         install_lean_ctx = ["brew install lean-ctx"]
     elif primary == "apt":
         install_python = ["sudo apt-get update",
@@ -1436,9 +1437,8 @@ def _bootstrap_compute_missing_prereqs(system_block: dict) -> list[dict]:
                 "name": "container_runtime",
                 "human": "Podman or Docker is required",
                 "severity": "blocking",
-                "install_hint": (
-                    "Install Podman (recommended) or Docker. "
-                    "See docs/GETTING_STARTED.md."
+                "install_hint": _intel_mac.PODMAN_HINT if _intel_mac.is_intel_mac() else (
+                    "Install Podman (recommended) or Docker. See docs/GETTING_STARTED.md."
                 ),
             })
     # v0.2.106: a runtime without compose dies at install step 5 (vco_lib.compose_prereq).
@@ -1720,7 +1720,8 @@ def _bootstrap_install_missing(envelope: dict, *, no_prompt: bool) -> int:
         # Map prereq name to advice key.
         cmds: list[str] = []
         if name == "container_runtime":  # podman, and a compose provider for it
-            cmds = advice.get("install_podman", []) + advice.get("install_compose", [])
+            cmds = advice.get("install_podman", [])
+            cmds = cmds and cmds + advice.get("install_compose", [])
         elif name == "podman_machine":
             cmds = advice.get("install_podman", [])
         elif name == _compose_prereq.PREREQ_NAME:
@@ -8915,8 +8916,7 @@ def _prompt_install_container_runtime(args: argparse.Namespace) -> bool:
         # machine start` (Podman runs in a VM on macOS). Don't try to
         # automate that — surface the canonical instructions.
         print("    Install one of (we recommend Podman):")
-        print("      brew install podman                                     # if Homebrew is installed")
-        print("      Then: podman machine init && podman machine start")
+        _intel_mac.print_podman_install_hint()
         print("    Or download:")
         print("      Podman:        https://podman.io/getting-started/installation")
         print("      Docker Desktop: https://www.docker.com/products/docker-desktop")

@@ -31,6 +31,8 @@ import platform
 import sys
 from typing import Callable, Optional
 
+from vco_lib import intel_mac
+
 __all__ = ["PREREQ_NAME", "remediation", "install_commands", "probe", "missing_prereq",
            "install_preflight"]
 
@@ -71,7 +73,9 @@ def remediation(runtime: str, os_name: Optional[str] = None) -> str:
         return ("Docker Desktop ships Compose: update or reinstall Docker Desktop"
                 + (" (or `brew install docker-compose`)" if os_c == "macos" else "")
                 + ". Check with `docker compose version`, then re-run the installer.")
-    if os_c == "macos":
+    if os_c == "macos" and intel_mac.is_intel_mac():
+        how = f"`{intel_mac.PODMAN_COMPOSE_COMMAND}`"
+    elif os_c == "macos":
         how = "`brew install podman-compose`"
     elif os_c == "windows":
         how = ("`winget install --id Docker.DockerCompose` (`podman compose` delegates to "
@@ -91,6 +95,8 @@ def install_commands(runtime: str, pkg_mgr: Optional[str]) -> list[str]:
     Docker's own repository — :func:`remediation` says so)."""
     if runtime != "podman":
         return []
+    if pkg_mgr == "brew" and intel_mac.is_intel_mac():
+        return [intel_mac.PODMAN_COMPOSE_COMMAND]
     return list(_PODMAN_COMPOSE_INSTALL.get(pkg_mgr or "", []))
 
 
