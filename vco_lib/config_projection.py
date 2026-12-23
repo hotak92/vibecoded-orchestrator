@@ -4448,7 +4448,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reproj = sub.add_parser(
         "reproject-all",
         help="re-project EVERY registered project's canonical env "
-             "(migrates VCT_CODE_GRAPH_ACCESS_LIST slug→name form)",
+             "(migrates VCT_CODE_GRAPH_ACCESS_LIST slug->name form)",
     )
     p_reproj.add_argument(
         "--db-path", default=None,

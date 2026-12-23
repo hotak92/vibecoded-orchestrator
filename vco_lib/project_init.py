@@ -14026,7 +14026,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "is excluded from enumeration AND orphan processing, and its prior "
             "manifest entries are carried forward verbatim (so a skipped kind's "
             "installed files are NEVER deleted). Used by install.py to map the "
-            "legacy --skip-materialize-claude-dir flag (→ hooks scripts "
+            "legacy --skip-materialize-claude-dir flag (-> hooks scripts "
             "settings)."
         ),
     )

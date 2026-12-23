@@ -90,6 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Unix permissions; it serves them now, and `vct doctor` no longer "fixes" the same files on each run.
 - **Windows: after the VCO folder is moved, agent files that name it are updated without a backup copy.** When the old
   folder's name needed quotes, VCO took its own file for one you had edited.
+- **Windows: an update that finds a merge conflict no longer damages `CONTEXT_STATE.md`.** Its note was written in the
+  Windows code page, after which the file could not be read as text. The next such note repairs a damaged file. Notes
+  dated by `add_temporal_metadata.py` had the same fault, and `--help` of some of VCO's commands ended in an error.
 - **Windows: accents survive in the bash hooks**, which read and wrote text in the Windows code page under Git Bash. The
   PowerShell hooks now look for your profile folder where VCO's Python code does.
 - **Windows: a hook's helper process does not stay behind for hours.** Python processes started by hooks that had been

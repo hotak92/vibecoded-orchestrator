@@ -915,4 +915,7 @@ async def main():
 
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     asyncio.run(main())

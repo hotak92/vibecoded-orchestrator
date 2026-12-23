@@ -157,3 +157,62 @@ def test_every_hook_helper_reads_through_the_bounded_reader(args):
         child.kill()
         child.stdin.close()
         child.stderr.close()
+
+
+# ─── files and help texts ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("module", [
+    "codegraph_ignore_file", "codegraph_resync", "config_projection", "embedding_enrichment",
+    "local_models_ops", "openai_key", "project_init"])
+def test_help_does_not_die_on_an_arrow(module):
+    """An arrow is not in the Windows code page: ``--help`` ended in a traceback."""
+    # The entry point's own hardening, told that this is Windows.
+    code = ("import runpy, sys\nfrom vco_lib import console_text as c\nreal = c.harden_stdio\n"
+            "c.harden_stdio = lambda *a, **k: real(*a, **{**k, 'platform': 'win32'})\n"
+            f"sys.argv = ['x', '--help']\nrunpy.run_module('vco_lib.{module}', run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT,
+                          capture_output=True, timeout=120,
+                          env=child_env(PYTHONIOENCODING="cp1252", PYTHONUTF8="0"))
+    assert b"UnicodeEncodeError" not in done.stderr, done.stderr.decode("utf-8", "replace")
+
+
+_MERGE_BLOCK = """
+import sys, pathlib
+import install
+target = pathlib.Path(sys.argv[1])
+install.update_merge_notification_block(target, ["CLAUDE.md"])
+"""
+
+
+def _ansi_python(code: str, *args: str) -> None:
+    """Run ``code`` where a file opened without an encoding is cp1252."""
+    prelude = ("import builtins, io, pathlib\n"
+               "def _open(self, mode='r', buffering=-1, encoding=None, errors=None, newline=None):\n"
+               "    if 'b' not in mode and encoding in (None, 'locale'): encoding = 'cp1252'\n"
+               "    return io.open(self, mode, buffering, encoding, errors, newline)\n"
+               "pathlib.Path.open = _open\n"
+               "pathlib.Path.read_text = lambda s, encoding=None, errors=None: "
+               "s.open('r', encoding=encoding, errors=errors).read()\n"
+               "def _w(s, data, encoding=None, errors=None, newline=None):\n"
+               "    with s.open('w', encoding=encoding, errors=errors, newline=newline) as f: f.write(data)\n"
+               "pathlib.Path.write_text = _w\n")
+    done = subprocess.run([sys.executable, "-c", prelude + code, *args], cwd=REPO_ROOT,
+                          capture_output=True, timeout=120, env=child_env(PYTHONPATH=str(REPO_ROOT)))
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+
+
+def test_the_merge_note_leaves_the_users_file_readable(tmp_path):
+    """An update that found a conflict wrote its note into CONTEXT_STATE.md in
+    the Windows code page; the file was then no text any reader could open."""
+    target = tmp_path / "CONTEXT_STATE.md"
+    target.write_text("# perché ✅\n", encoding="utf-8")
+    _ansi_python(_MERGE_BLOCK, str(target))
+    assert "# perché ✅" in target.read_text(encoding="utf-8")
+
+
+def test_a_file_left_unreadable_by_an_earlier_update_is_repaired(tmp_path):
+    target = tmp_path / "CONTEXT_STATE.md"
+    target.write_bytes("# perché\n## Pending merge — read this\n".encode("cp1252"))
+    _ansi_python(_MERGE_BLOCK, str(target))
+    assert "# perché\n## Pending merge — read this" in target.read_text(encoding="utf-8")

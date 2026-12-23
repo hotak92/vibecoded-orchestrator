@@ -373,7 +373,7 @@ def _env_grpc_port() -> Optional[int]:
 
 _config: dict = {}
 if not (_env_str("WEAVIATE_URL") or _env_str("WEAVIATE_PORT")) and CONFIG_PATH.exists():
-    _config = json.loads(CONFIG_PATH.read_text())
+    _config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     WEAVIATE_URL = _config["weaviate"]["url"]
 else:
     WEAVIATE_URL = weaviate_url_default()

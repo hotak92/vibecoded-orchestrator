@@ -2276,20 +2276,25 @@ def update_merge_notification_block(
         if deferral_report is not None:
             emit_symlink_deferral(deferral_report, context_state_path, vco_new)
         vco_new.parent.mkdir(parents=True, exist_ok=True)
-        vco_new.write_text(block)
+        vco_new.write_text(block, encoding="utf-8")
         return True
 
     # v0.2.46 V47-B: use lexists so a dangling symlink isn't treated
     # as "file doesn't exist".
     if not os.path.lexists(os.fspath(context_state_path)):
         context_state_path.parent.mkdir(parents=True, exist_ok=True)
-        context_state_path.write_text(block)
+        context_state_path.write_text(block, encoding="utf-8")
         return True
-    existing = context_state_path.read_text()
+    try:
+        existing = context_state_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # Before v0.2.113 this function wrote the block in the Windows code
+        # page, which left a file nothing else could read: repaired here.
+        existing = context_state_path.read_text(encoding="cp1252", errors="replace")
     updated = _replace_or_append_block(existing, block)
     if updated == existing:
         return False
-    context_state_path.write_text(updated)
+    context_state_path.write_text(updated, encoding="utf-8")
     return True
 
 
@@ -21409,7 +21414,7 @@ def _run_uninstall(args: argparse.Namespace) -> int:
         try:
             removed_keys = _uninstall_scrub_mcp_names(PROJECT_ROOT, claude_json)
             if removed_keys:
-                data = json.loads(claude_json.read_text())
+                data = json.loads(claude_json.read_text(encoding="utf-8"))
                 mcp = data.get("mcpServers", {})
                 for key in removed_keys:
                     mcp.pop(key, None)

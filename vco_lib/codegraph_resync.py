@@ -6006,4 +6006,7 @@ def _main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     sys.exit(_main())

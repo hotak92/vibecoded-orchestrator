@@ -1718,4 +1718,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     sys.exit(main())

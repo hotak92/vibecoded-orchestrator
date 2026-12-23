@@ -762,7 +762,7 @@ class DuplicateDetector:
         ])
 
         # Write report
-        output_file.write_text('\n'.join(report_lines))
+        output_file.write_text('\n'.join(report_lines), encoding="utf-8")
         print(f"📝 Report written to: {output_file}")
 
 
