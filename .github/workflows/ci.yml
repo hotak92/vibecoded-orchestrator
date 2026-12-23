@@ -577,7 +577,7 @@ jobs:
     # (tests/test_v02103_win_skip_sibling_guard.py counts them). Gating, no retry, no expected failures.
     name: Python (pytest, Windows) shard ${{ matrix.shard }}/6
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150  # one shard was at 85 % after 90 (2026-12-23)
     strategy:
       fail-fast: false
       matrix:
