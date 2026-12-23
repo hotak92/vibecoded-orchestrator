@@ -461,6 +461,11 @@ class RLClient:
         )
 
     @property
+    def project_id(self) -> Optional[str]:
+        """The project every request is routed to (``None`` = none sent)."""
+        return self._project_id
+
+    @property
     def enabled(self) -> bool:
         """Whether the client is wired to a real server (not disabled mode)."""
         return self.base_url is not None
