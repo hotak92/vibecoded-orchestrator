@@ -209,7 +209,10 @@ def _write_relay(exe: Path, *command: str) -> Path:
     exe.parent.mkdir(parents=True, exist_ok=True)
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:
-        archive.writestr("__main__.py", "import subprocess, sys\n"
+        # noglob: started by a Windows program, Git's bash expands the braces and
+        # stars of its arguments ({{.State.Pid}} arrived as .State.Pid).
+        archive.writestr("__main__.py", "import os, subprocess, sys\n"
+                         "os.environ['MSYS'] = (os.environ.get('MSYS', '') + ' noglob').strip()\n"
                          f"sys.exit(subprocess.call([*{command!r}, *sys.argv[1:]]))\n")
     exe.write_bytes(_console_launcher() + f'#!"{sys.executable}"\n'.encode("utf-8")
                     + packed.getvalue())
