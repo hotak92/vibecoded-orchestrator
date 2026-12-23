@@ -13,6 +13,9 @@ Projects are the launcher's primary unit. Each one has a stable UUID, a slug for
 ### Project Creation
 `create_project_v2` in `commands/projects_v2.rs` creates a folder (`mkdir -p` if absent), generates a UUID v4 id, derives a URL slug, inserts a DB row, writes per-project env files to three surfaces, and records an audit event — all in one command.
 
+### Add Several Projects at Once
+`scan_projects_under_root` in `commands/project_scan.rs` finds the project folders under a parent folder. It is read-only and bounded (three levels, 5,000 folders, 200 projects), follows no links, and leaves out registered folders, VCO clones and `*.vco-lanes`. `BulkImportProjectsModal.svelte` adds the ticked folders one after the other through the same queue as **+ Add Project** (`projectSetup.enqueueAdd` → `create_project_v2`), waiting for each project's setup to end before the next. The run logic is in `src/lib/bulk-import.ts`. User guide: [Add several projects at once](../GETTING_STARTED.md#add-several-projects-at-once).
+
 ### Project Host Assignment
 Each project is assigned one host at creation: `"base"` (VCO) or `"mao"`. Enforced at the DB level (`CHECK (host IN ('base','mao'))`); cannot be changed without `switch_project_host_v2`.
 

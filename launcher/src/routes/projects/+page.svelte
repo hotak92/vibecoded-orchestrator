@@ -22,6 +22,7 @@
   import ProjectRemoveFlow from '$lib/components/ProjectRemoveFlow.svelte';
   import type { RemoveTarget } from '$lib/components/ProjectRemoveFlow.svelte';
   import UpdateAllProjectsModal from '$lib/components/UpdateAllProjectsModal.svelte';
+  import BulkImportProjectsModal from '$lib/components/BulkImportProjectsModal.svelte';
   import {
     buildFolderMissingMap,
     type ProjectFolderFlag,
@@ -74,6 +75,9 @@
   // 0.2.x backlog #4 (2026-05-10): "Update all" modal state. Driven by
   // a $state boolean — see UpdateAllProjectsModal for the lifecycle.
   let updateAllOpen = $state(false);
+  // "Add several": find the projects under a parent folder and add the ticked
+  // ones. New rows and bundles reach the census through the effects below.
+  let bulkImportOpen = $state(false);
 
   // v0.2.49 Phase 6 S-4 — boot-probe verdict per project. Populated on
   // mount via `read_project_folder_missing_flags`. The boot probe itself
@@ -280,6 +284,7 @@
      failure) and never for a dialog cancelled before running: a run changes
      bundle state, so the census on this page is re-taken. -->
 <UpdateAllProjectsModal bind:open={updateAllOpen} onFinished={censusCtl.updateAllFinished} />
+<BulkImportProjectsModal bind:open={bulkImportOpen} />
 
 <div class="pl-page">
   <div class="pl-mascot" aria-hidden="true">
@@ -290,6 +295,14 @@
     <h1>Projects</h1>
     <button class="pl-add" onclick={() => ui.openCreateProject()}>
       + Add Project
+    </button>
+    <button
+      class="pl-add"
+      data-testid="projects-add-several"
+      onclick={() => (bulkImportOpen = true)}
+      title="Find the projects inside a folder and add the ones you choose"
+    >
+      + Add several…
     </button>
     <!-- Refreshes the project list AND re-takes the bundle census: a
          Refresh that left the chips as they were would repeat the stale
@@ -379,6 +392,9 @@
       <p>No projects registered yet.</p>
       <button class="pl-add" onclick={() => ui.openCreateProject()}>
         + Add your first project
+      </button>
+      <button class="pl-add" onclick={() => (bulkImportOpen = true)}>
+        + Add several from a folder
       </button>
     </div>
   {:else}
