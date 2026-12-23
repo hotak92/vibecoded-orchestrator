@@ -210,6 +210,8 @@ above); every other operation goes straight to `running`.
 | Module catalog fetch, from its first retry | `catalog_fetch` | `module_catalog` | Module catalog | `commands/module_catalog_client.rs` |
 | Local model download (model ensure) | `model_download` | `model_ensure:<project id>` or `model_ensure:global` | Model download | `commands/dual_flags.rs` |
 | Code-graph build, launcher-run or detached walk | `code_graph_build` | `code_graph:<project id>` | Code graph | `commands/codegraph.rs`, `commands/codegraph_detached_watch.rs` |
+| Code-graph re-analyze (the "Re-analyze code graph" button) | `code_graph_reanalyze` | `code_graph_reanalyze:<project id>` | Code graph re-analyze | `commands/codegraph_reanalyze.rs` |
+| Extra code folders: "Sync" on one folder, the re-index after a change | `code_graph_extras` | `code_graph_extras:<project id>` | Extra code folders | `commands/project_codegraph_extras.rs` |
 | Code-graph parsers install | `codegraph_parsers_install` | `codegraph_parsers:install` | Code-graph parsers | `commands/codegraph_parsers.rs` |
 | KG duplicate scan | `kg_duplicates` | `kg_duplicates:<project id>` | Duplicate scan | `commands/orchestrator_core.rs` |
 | Orchestrator install / update (`install.py`) | `install_step` | `orchestrator:install` | Orchestrator install / Orchestrator update | `commands/update_pipeline.rs` |

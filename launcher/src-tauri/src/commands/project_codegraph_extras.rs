@@ -859,7 +859,16 @@ pub async fn sync_project_codegraph_extra_path(
     // test can pin it.
     let head_path = row.path.clone();
     let (report, sha) = analyze_with_pre_read_stamp(
-        || run_analyzer_with_stream(&project.folder_path, &project_id, &label, &args, &app),
+        || {
+            run_analyzer_with_stream(
+                &project.folder_path,
+                &project_id,
+                &project.name,
+                &label,
+                &args,
+                &app,
+            )
+        },
         move || git_head_sha(&head_path),
     )
     .await?;
@@ -1048,6 +1057,7 @@ pub async fn reindex_project_codegraph_after_extras_change(
             run_analyzer_with_stream(
                 &project.folder_path,
                 &project_id,
+                &project.name,
                 &project.name,
                 &args,
                 &app,
@@ -1331,12 +1341,37 @@ fn build_extras_analyzer_command(
 /// final-report line, and return it. Mirrors the
 /// `run_reanalysis_with_stream` pattern in
 /// `commands::codegraph_reanalyze`.
+///
+/// The run is an activity (tray, activity panel) from its start to its
+/// result, with the build's two lines and bar.
 async fn run_analyzer_with_stream(
+    project_folder: &str,
+    project_id: &str,
+    project_name: &str,
+    label: &str,
+    args: &[String],
+    app: &AppHandle,
+) -> Result<AnalyzerFinalReport, String> {
+    let mut activity = crate::commands::codegraph_build_progress::WalkActivity::begin(
+        crate::commands::codegraph_build_progress::WalkEntry::ExtrasSync,
+        project_id,
+        project_name,
+    );
+    let result =
+        run_analyzer_streaming(project_folder, project_id, label, args, app, &mut activity).await;
+    activity.finish(&result);
+    result
+}
+
+/// The run itself (see [`run_analyzer_with_stream`], which wraps it in the
+/// activity).
+async fn run_analyzer_streaming(
     project_folder: &str,
     project_id: &str,
     label: &str,
     args: &[String],
     app: &AppHandle,
+    activity: &mut crate::commands::codegraph_build_progress::WalkActivity,
 ) -> Result<AnalyzerFinalReport, String> {
     let python = resolve_python_for_analyzer()
         .ok_or_else(|| "no python interpreter found for analyzer".to_string())?;
@@ -1366,7 +1401,7 @@ async fn run_analyzer_with_stream(
             if trimmed.is_empty() {
                 continue;
             }
-            handle_analyzer_line(trimmed, project_id, label, app, &mut final_report);
+            handle_analyzer_line(trimmed, project_id, label, app, activity, &mut final_report);
         }
     };
 
@@ -1424,6 +1459,7 @@ fn handle_analyzer_line(
     project_id: &str,
     label: &str,
     app: &AppHandle,
+    activity: &mut crate::commands::codegraph_build_progress::WalkActivity,
     final_report: &mut Option<AnalyzerFinalReport>,
 ) {
     // Classified by the ONE reader of the analyzer's stream (shared with the
@@ -1436,6 +1472,7 @@ fn handle_analyzer_line(
             }
         }
         AnalyzerLine::Progress(p) => {
+            activity.line(&p);
             let payload = ExtrasProgress {
                 project_id: project_id.to_string(),
                 label: label.to_string(),

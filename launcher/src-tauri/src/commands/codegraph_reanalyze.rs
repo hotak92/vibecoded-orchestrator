@@ -198,8 +198,25 @@ pub async fn reanalyze_code_graph(
         crate::commands::codegraph::resolve_codegraph_identity(&db, &project_id, &project.name);
     // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
     let dot_flag = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
-    let report =
-        run_reanalysis_with_stream(&identity, &folder, lang_arg.as_deref(), dot_flag, &app).await?;
+    // The run is an activity (tray, activity panel) from here to its result,
+    // with the build's two lines and bar; the modal can be minimised and the
+    // run stays visible there.
+    let mut activity = crate::commands::codegraph_build_progress::WalkActivity::begin(
+        crate::commands::codegraph_build_progress::WalkEntry::Reanalyze,
+        &project_id,
+        &project.name,
+    );
+    let result = run_reanalysis_with_stream(
+        &identity,
+        &folder,
+        lang_arg.as_deref(),
+        dot_flag,
+        &app,
+        &mut activity,
+    )
+    .await;
+    activity.finish(&result);
+    let report = result?;
 
     // Audit log so Settings → Audit shows when Re-analyze was clicked.
     // Soft-fail: don't block the success return on a DB hiccup.
@@ -282,6 +299,7 @@ async fn run_reanalysis_with_stream(
     language: Option<&str>,
     dot_flag: Option<&str>,
     app: &AppHandle,
+    activity: &mut crate::commands::codegraph_build_progress::WalkActivity,
 ) -> Result<ReanalysisReport, String> {
     let python = resolve_python_for_analyzer()
         .ok_or_else(|| "no python interpreter found for analyzer".to_string())?;
@@ -317,6 +335,7 @@ async fn run_reanalysis_with_stream(
                 project_name,
                 &lang_for_event,
                 app,
+                activity,
                 &mut final_report,
             );
         }
@@ -395,6 +414,7 @@ fn handle_stdout_line(
     project_name: &str,
     language: &str,
     app: &AppHandle,
+    activity: &mut crate::commands::codegraph_build_progress::WalkActivity,
     final_report: &mut Option<ReanalysisReport>,
 ) {
     // Classified by the ONE reader of the analyzer's stream. Anything that
@@ -408,6 +428,7 @@ fn handle_stdout_line(
             }
         }
         AnalyzerLine::Progress(p) => {
+            activity.line(&p);
             let _ = app.emit(
                 PROGRESS_EVENT,
                 reanalysis_progress(project_name, language, p),

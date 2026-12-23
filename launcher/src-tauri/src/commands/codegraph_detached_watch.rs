@@ -146,12 +146,7 @@ fn apply(app: &AppHandle, action: Action) {
             started_at_ms,
         } => {
             let id = build_progress::activity_id(&project_id);
-            let spec = activity::ActivitySpec::new(
-                id.clone(),
-                build_progress::ACTIVITY_KIND,
-                project_name,
-                build_progress::ACTIVITY_TITLE,
-            );
+            let spec = build_progress::WalkEntry::DetachedWalk.spec(&project_id, &project_name);
             match started_at_ms {
                 Some(at) => activity::start_at(spec, at),
                 None => activity::start(spec),

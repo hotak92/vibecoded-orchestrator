@@ -41,6 +41,131 @@ pub(crate) const ACTIVITY_KIND: &str = "code_graph_build";
 /// Activity title.
 pub(crate) const ACTIVITY_TITLE: &str = "Code graph";
 
+/// Every way the launcher walks (or follows a walk of) a project's code
+/// graph. Each one is an activity; this is where its id, kind and title are
+/// decided, so no entry point can be left out of the tray and the panel.
+///
+/// | Entry | Reached from |
+/// |---|---|
+/// | [`Build`](Self::Build) | `run_build_task`: the "Re-build code graph" button and the banner's "Retry build" (`rebuild_code_graph`), project create, the build an Update all / Update bundle queues (`projects_v2` → `spawn_build`), boot resume of pending builds (`spawn_resumed_build`) |
+/// | [`DetachedWalk`](Self::DetachedWalk) | `codegraph_detached_watch`: a walk another process runs (install resync, owed-work worker) |
+/// | [`Reanalyze`](Self::Reanalyze) | `reanalyze_code_graph`: the "Re-analyze code graph" button and its modal |
+/// | [`ExtrasSync`](Self::ExtrasSync) | `sync_project_codegraph_extra_path` / `reindex_project_codegraph_after_extras_change`: "Sync" on an extra code folder, and the re-index after a folder is added, removed or toggled |
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WalkEntry {
+    Build,
+    DetachedWalk,
+    Reanalyze,
+    ExtrasSync,
+}
+
+impl WalkEntry {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Build,
+        Self::DetachedWalk,
+        Self::Reanalyze,
+        Self::ExtrasSync,
+    ];
+
+    /// Activity `kind`. MUST MATCH `launcher/src/lib/activity/activity-links.ts`
+    /// for the kinds the panel reopens a dialog for.
+    pub(crate) fn kind(self) -> &'static str {
+        match self {
+            Self::Build | Self::DetachedWalk => ACTIVITY_KIND,
+            Self::Reanalyze => "code_graph_reanalyze",
+            Self::ExtrasSync => "code_graph_extras",
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Build | Self::DetachedWalk => ACTIVITY_TITLE,
+            Self::Reanalyze => "Code graph re-analyze",
+            Self::ExtrasSync => "Extra code folders",
+        }
+    }
+
+    /// The activity id. A launcher-run build and a detached walk of one
+    /// project share theirs (to the user it is one operation, and the walk
+    /// claim lets only one of them run); Re-analyze and the extras sync
+    /// have their own, because their dialogs follow them by id.
+    pub(crate) fn activity_id(self, project_id: &str) -> String {
+        match self {
+            Self::Build | Self::DetachedWalk => activity_id(project_id),
+            Self::Reanalyze => format!("code_graph_reanalyze:{project_id}"),
+            Self::ExtrasSync => format!("code_graph_extras:{project_id}"),
+        }
+    }
+
+    pub(crate) fn spec(
+        self,
+        project_id: &str,
+        project_name: &str,
+    ) -> vct_launcher_core::activity::ActivitySpec {
+        vct_launcher_core::activity::ActivitySpec::new(
+            self.activity_id(project_id),
+            self.kind(),
+            project_name,
+            self.title(),
+        )
+    }
+}
+
+/// A walk the launcher runs and waits for (Re-analyze, the extras sync) as
+/// an activity: the same two lines and bar as the build (one
+/// [`WalkProgress`](vct_launcher_core::analyzer_progress::WalkProgress)
+/// folds the analyzer's lines), held by a guard so a dropped command or a
+/// panic ends it as interrupted.
+pub(crate) struct WalkActivity {
+    job: vct_launcher_core::activity::ActivityGuard,
+    walk: vct_launcher_core::analyzer_progress::WalkProgress,
+}
+
+impl WalkActivity {
+    pub(crate) fn begin(entry: WalkEntry, project_id: &str, project_name: &str) -> Self {
+        Self::begin_in(
+            vct_launcher_core::activity::global(),
+            entry,
+            project_id,
+            project_name,
+        )
+    }
+
+    pub(crate) fn begin_in(
+        registry: &vct_launcher_core::activity::Registry,
+        entry: WalkEntry,
+        project_id: &str,
+        project_name: &str,
+    ) -> Self {
+        let job = vct_launcher_core::activity::ActivityGuard::start_in(
+            registry,
+            entry.spec(project_id, project_name),
+        );
+        let walk = vct_launcher_core::analyzer_progress::WalkProgress::default();
+        job.progress(walk.to_activity());
+        Self { job, walk }
+    }
+
+    /// One progress line of the analyzer.
+    pub(crate) fn line(&mut self, p: &vct_launcher_core::analyzer_progress::AnalyzerProgress) {
+        self.walk.apply(p);
+        self.job.progress(self.walk.to_activity());
+    }
+
+    /// The walk ended. A refusal because the project's code graph is
+    /// already being walked is not a failure: it ends with a warning.
+    pub(crate) fn finish<T>(self, result: &Result<T, String>) {
+        match result {
+            Ok(_) => self.job.finish_ok(),
+            Err(e) if *e == vct_launcher_core::process::walk_already_running_message() => {
+                self.job.finish_warn(e)
+            }
+            Err(e) => self.job.finish_err(e),
+        };
+    }
+}
+
 /// How long a build may wait for the embed-admission lane before it is
 /// listed as queued instead of running: a lane that is free is taken at
 /// once, and that must not flicker through "queued".
@@ -106,6 +231,111 @@ impl EmitThrottle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every entry point has an activity of its own project, with a kind
+    /// and a title; only the build and the detached walk share an id.
+    #[test]
+    fn every_code_graph_entry_point_has_an_activity_spec() {
+        for entry in WalkEntry::ALL {
+            let spec = entry.spec("p-1", "MyProject");
+            assert_eq!(spec.id, entry.activity_id("p-1"));
+            assert!(spec.id.ends_with(":p-1"), "{entry:?}: {}", spec.id);
+            assert_ne!(spec.id, entry.activity_id("p-2"), "{entry:?}");
+            assert_eq!(spec.subject, "MyProject");
+            assert!(!spec.kind.is_empty() && !spec.title.is_empty(), "{entry:?}");
+        }
+        assert_eq!(WalkEntry::Build.activity_id("p"), "code_graph:p");
+        assert_eq!(
+            WalkEntry::DetachedWalk.spec("p", "n"),
+            WalkEntry::Build.spec("p", "n"),
+            "one operation to the user"
+        );
+        assert_eq!(
+            WalkEntry::Reanalyze.activity_id("p"),
+            "code_graph_reanalyze:p"
+        );
+        assert_eq!(WalkEntry::Reanalyze.kind(), "code_graph_reanalyze");
+        assert_eq!(
+            WalkEntry::ExtrasSync.activity_id("p"),
+            "code_graph_extras:p"
+        );
+        assert_eq!(WalkEntry::ExtrasSync.kind(), "code_graph_extras");
+    }
+
+    fn progress_line(json: &str) -> vct_launcher_core::analyzer_progress::AnalyzerProgress {
+        use vct_launcher_core::analyzer_progress::{parse_line, AnalyzerLine};
+        match parse_line(json) {
+            AnalyzerLine::Progress(p) => p,
+            other => panic!("not a progress line: {other:?}"),
+        }
+    }
+
+    /// Re-analyze as the registry sees it: running from the first moment,
+    /// the build's two lines and bar while files tick, no bar during the
+    /// cross-reference pass, done at the end.
+    #[test]
+    fn a_reanalysis_is_a_running_activity_with_the_walks_two_lines() {
+        use vct_launcher_core::activity::{ActivityStatus, Registry};
+        let registry = Registry::new();
+        let id = WalkEntry::Reanalyze.activity_id("p-1");
+        let mut walk = WalkActivity::begin_in(&registry, WalkEntry::Reanalyze, "p-1", "MyProject");
+        let a = registry.get(&id).expect("listed before the first line");
+        assert_eq!(a.status, ActivityStatus::Running);
+        assert_eq!(
+            (a.kind.as_str(), a.title.as_str(), a.subject.as_str()),
+            ("code_graph_reanalyze", "Code graph re-analyze", "MyProject")
+        );
+        assert_eq!(a.line1.as_deref(), Some("Code graph: analysing files"));
+
+        walk.line(&progress_line(
+            r#"{"progress": 0.5, "message": "Analyzing src/a.py", "file": "src/a.py", "lang": "python", "seen": 33, "total": 67}"#,
+        ));
+        let a = registry.get(&id).unwrap();
+        assert_eq!(a.line1.as_deref(), Some("Code graph: 33 / 67 files"));
+        assert_eq!(a.line2.as_deref(), Some("Analyzing src/a.py"));
+        assert_eq!((a.done, a.total), (Some(33), Some(67)));
+
+        walk.line(&progress_line(
+            r#"{"progress": 0.98, "message": "Linking cross-references", "file": "", "lang": "", "phase": "cross-references"}"#,
+        ));
+        let a = registry.get(&id).unwrap();
+        assert_eq!(a.line2.as_deref(), Some("Linking cross-references"));
+        assert_eq!((a.done, a.total), (None, None), "no bar in that pass");
+
+        walk.finish(&Ok::<(), String>(()));
+        assert_eq!(registry.get(&id).unwrap().status, ActivityStatus::Done);
+    }
+
+    #[test]
+    fn a_walk_ends_failed_refused_or_interrupted() {
+        use vct_launcher_core::activity::{ActivityStatus, Registry, INTERRUPTED};
+        let registry = Registry::new();
+        let id = WalkEntry::ExtrasSync.activity_id("p-1");
+
+        let walk = WalkActivity::begin_in(&registry, WalkEntry::ExtrasSync, "p-1", "MyProject");
+        walk.finish(&Err::<(), _>("analyzer exit status: 4".to_string()));
+        let a = registry.get(&id).unwrap();
+        assert_eq!(a.status, ActivityStatus::Failed);
+        assert_eq!(a.error.as_deref(), Some("analyzer exit status: 4"));
+
+        // The project's code graph is already being walked: amber, not red.
+        let walk = WalkActivity::begin_in(&registry, WalkEntry::ExtrasSync, "p-1", "MyProject");
+        walk.finish(&Err::<(), _>(
+            vct_launcher_core::process::walk_already_running_message(),
+        ));
+        assert_eq!(registry.get(&id).unwrap().status, ActivityStatus::Warning);
+
+        // The command was dropped (the window closed, a panic).
+        drop(WalkActivity::begin_in(
+            &registry,
+            WalkEntry::ExtrasSync,
+            "p-1",
+            "MyProject",
+        ));
+        let a = registry.get(&id).unwrap();
+        assert_eq!(a.status, ActivityStatus::Failed);
+        assert_eq!(a.error.as_deref(), Some(INTERRUPTED));
+    }
 
     #[test]
     fn the_activity_id_is_per_project() {

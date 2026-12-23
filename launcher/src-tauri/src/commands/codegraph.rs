@@ -759,12 +759,9 @@ async fn run_build_task(
     // or panics before that — no exit can leave it "running". A guard that
     // does not own the run (a detached walk of this project already holds
     // the id) ends nothing: that walk's watcher does.
-    let job = activity::ActivityGuard::start(activity::ActivitySpec::new(
-        build_progress::activity_id(&project_id),
-        build_progress::ACTIVITY_KIND,
-        project_name.clone(),
-        build_progress::ACTIVITY_TITLE,
-    ));
+    let job = activity::ActivityGuard::start(
+        build_progress::WalkEntry::Build.spec(&project_id, &project_name),
+    );
     run_build_task_reporting(
         app.clone(),
         project_id.clone(),
