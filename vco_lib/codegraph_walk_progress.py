@@ -60,6 +60,8 @@ DETAIL_MAX_CHARS = 200
 #: cross-reference pass starts. The launcher shows it as the walk's phase.
 # must match launcher/src-tauri/vct-launcher-core/src/analyzer_progress.rs (PHASE_CROSS_REFERENCES)
 PHASE_CROSS_REFERENCES = "cross-references"
+#: The highest fraction a stage line may carry: a stage is never "complete".
+STAGE_FRACTION_MAX = 0.99
 #: What the analyzer says while that stage runs (line 2).
 STAGE_MESSAGES = {PHASE_CROSS_REFERENCES: "Linking cross-references"}
 
@@ -107,6 +109,24 @@ def stdout_emitter(out: Any = None) -> Callable[..., None]:
     return emit
 
 
+class _RememberingEmitter:
+    """An emitter that remembers the fraction of the last per-file tick, so
+    the stage that follows the files (:func:`emit_stage`) can keep the bar
+    where the files left it instead of claiming the walk is complete."""
+
+    def __init__(self, emit: Callable[..., None]) -> None:
+        self._emit = emit
+        self.last_fraction: Optional[float] = None
+
+    def __call__(self, frac: Any, msg: str, fpath: str, lang: str, **counters: Any) -> None:
+        if not counters.get("phase"):
+            try:
+                self.last_fraction = min(1.0, max(0.0, float(frac)))
+            except Exception:  # noqa: BLE001 — a garbage fraction is not remembered
+                pass
+        self._emit(frac, msg, fpath, lang, **counters)
+
+
 def build_emitter(*, json_progress: bool, environ: Optional[Dict[str, str]] = None,
                   out: Any = None) -> Optional[Callable[..., None]]:
     """The analyzer's per-file progress emitter: the stdout JSON lines when
@@ -117,7 +137,7 @@ def build_emitter(*, json_progress: bool, environ: Optional[Dict[str, str]] = No
     to_stdout = stdout_emitter(out) if json_progress else None
     to_file = emitter_from_env(environ)
     if to_file is None:
-        return to_stdout
+        return _RememberingEmitter(to_stdout) if to_stdout is not None else None
 
     def emit(frac: Any, msg: str, fpath: str, lang: str, **counters: Any) -> None:
         try:
@@ -127,16 +147,30 @@ def build_emitter(*, json_progress: bool, environ: Optional[Dict[str, str]] = No
         if to_stdout is not None:
             to_stdout(frac, msg, fpath, lang, **counters)
 
-    return emit
+    return _RememberingEmitter(emit)
+
+
+def stage_fraction(emitter: Any) -> float:
+    """The fraction a stage line carries: where the last per-file tick left
+    the walk (``0.0`` when no file was reported), and never ``1.0`` — the
+    walk is not complete while a stage is still running, and a reader that
+    draws the fraction must not show a full bar for it. ``1.0`` belongs to
+    the analyzer's closing line alone."""
+    last = getattr(emitter, "last_fraction", None)
+    if not isinstance(last, (int, float)):
+        return 0.0
+    return min(float(last), STAGE_FRACTION_MAX)
 
 
 def emit_stage(emitter: Optional[Callable[..., None]], phase: str) -> None:
     """Tell ``emitter`` (when there is one) that the walk entered ``phase`` —
-    a stage with no per-file tick. Never raises."""
+    a stage with no per-file tick. The line keeps the files' last fraction
+    (:func:`stage_fraction`); readers that know ``phase`` show the stage and
+    no bar. Never raises."""
     if emitter is None:
         return
     try:
-        emitter(1.0, STAGE_MESSAGES.get(phase, phase), "", "", phase=phase)
+        emitter(stage_fraction(emitter), STAGE_MESSAGES.get(phase, phase), "", "", phase=phase)
     except Exception:  # noqa: BLE001 — progress never blocks the analysis
         pass
 

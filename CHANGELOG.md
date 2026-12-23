@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as
   failed, "interrupted", instead of staying listed as running. This holds for every operation the launcher runs
   itself; a code-graph walk another process started is followed from its database row and ends when that row does.
+- Re-analyze and the sync of an extra code folder no longer show a finished bar, or the notice "extra path indexed",
+  while the cross-reference pass is still running: during that pass the bar stays below the end and the line reads
+  "Linking cross-references".
 - The second progress line no longer stops at the line before a long silence. Output is shown at most once per
   interval (two seconds for an image build and a module's setup command, half a second for the services start); a
   line printed inside that interval is now kept and shown when the interval has passed, and the last line is always

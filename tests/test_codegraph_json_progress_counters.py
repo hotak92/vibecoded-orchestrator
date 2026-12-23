@@ -112,13 +112,56 @@ def test_emit_stage_names_the_stage_and_never_raises() -> None:
     seen = []
     wp.emit_stage(lambda *a, **k: seen.append((a, k)), wp.PHASE_CROSS_REFERENCES)
     (args, kwargs), = seen
-    assert args == (1.0, "Linking cross-references", "", "")
+    # An emitter that reported no file: the stage starts an empty bar.
+    assert args == (0.0, "Linking cross-references", "", "")
     assert kwargs == {"phase": "cross-references"}
 
     def boom(*a, **k):
         raise RuntimeError("emitter died")
 
     wp.emit_stage(boom, wp.PHASE_CROSS_REFERENCES)  # swallowed
+
+
+def _lines(out: io.StringIO) -> list:
+    return [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+def test_a_stage_line_keeps_the_files_fraction_and_is_never_complete() -> None:
+    """The cross-reference pass runs AFTER the last file: its line must not
+    carry 1.0 — a reader that draws the fraction would show a finished bar
+    (and the extras notice "indexed") for the whole pass."""
+    out = io.StringIO()
+    emit = wp.build_emitter(json_progress=True, environ={}, out=out)
+    emit(0.0, "Analyzing a", "a", "go", seen=0, total=4)
+    emit(0.75, "Analyzing d", "d", "go", seen=3, total=4)
+    wp.emit_stage(emit, wp.PHASE_CROSS_REFERENCES)
+    emit(1.0, "Analyzed 4 files", "", "")
+    files_a, files_d, stage, closing = _lines(out)
+    assert stage["phase"] == "cross-references"
+    assert stage["progress"] == files_d["progress"] == 0.75
+    assert stage["message"] == "Linking cross-references"
+    # Only the analyzer's closing line says "complete".
+    assert closing["progress"] == 1.0 and "phase" not in closing
+
+
+def test_a_stage_after_thousands_of_files_still_shows_less_than_a_full_bar() -> None:
+    out = io.StringIO()
+    emit = wp.build_emitter(json_progress=True, environ={}, out=out)
+    emit(4999 / 5000, "Analyzing z", "z", "go", seen=4999, total=5000)
+    wp.emit_stage(emit, wp.PHASE_CROSS_REFERENCES)
+    stage = _lines(out)[-1]
+    assert stage["progress"] == wp.STAGE_FRACTION_MAX < 1.0
+    assert round(stage["progress"] * 100) < 100  # what the modals print
+
+
+def test_a_stage_line_does_not_move_the_remembered_fraction() -> None:
+    out = io.StringIO()
+    emit = wp.build_emitter(json_progress=True, environ={}, out=out)
+    emit(0.5, "Analyzing b", "b", "go", seen=1, total=2)
+    wp.emit_stage(emit, wp.PHASE_CROSS_REFERENCES)
+    wp.emit_stage(emit, "another-stage")
+    assert [line["progress"] for line in _lines(out)] == [0.5, 0.5, 0.5]
+    assert wp.stage_fraction(object()) == 0.0
 
 
 def test_the_file_loop_passes_its_counters_and_the_xref_stage_is_named() -> None:
