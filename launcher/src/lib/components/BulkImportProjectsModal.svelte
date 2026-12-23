@@ -37,7 +37,6 @@
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
 
-  const STATUS_POLL_MS = 1000;
   const inApp = tauriAvailable();
 
   type Phase = 'pick' | 'scanning' | 'review' | 'importing' | 'done';
@@ -54,7 +53,7 @@
     setupStatus: (projectId) =>
       invoke<ProjectSetupView | null>('get_project_setup_status', { projectId }),
     retrySetup: (projectId) => invoke<void>('retry_project_setup', { projectId }),
-    pause: () => new Promise((r) => setTimeout(r, STATUS_POLL_MS)),
+    pause: (ms) => new Promise((r) => setTimeout(r, ms)),
     onChange: (s) => (progress = s),
   });
 

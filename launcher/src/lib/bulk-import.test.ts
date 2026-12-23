@@ -7,6 +7,8 @@ import {
   chosenProjects,
   createBulkImport,
   initialSelection,
+  MAX_SILENT_MS,
+  MAX_UNREADABLE,
   scanNotes,
   selectAll,
   totalsLine,
@@ -50,7 +52,7 @@ const setup = (status: string, extra: Partial<ProjectSetupView> = {}) =>
 function harness(over: {
   add?: (req: AddRequest) => Promise<CreateProjectResult | null>;
   setupStatus?: (id: string) => Promise<ProjectSetupView | null>;
-  onPause?: () => void;
+  onPause?: (ms: number) => void;
   retrySetup?: (id: string) => Promise<void>;
 } = {}) {
   const log: string[] = [];
@@ -72,7 +74,7 @@ function harness(over: {
       log.push(`retry ${id}`);
       await over.retrySetup?.(id);
     },
-    pause: async () => over.onPause?.(),
+    pause: async (ms) => over.onPause?.(ms),
     onChange: (s) => (state = s),
   });
   return { ctl, log, requests, state: () => state };
@@ -180,6 +182,47 @@ describe('the run', () => {
     await h.ctl.run([found('a')], false);
     expect(reads).toBe(3);
     expect(h.state().rows[0]).toMatchObject({ status: 'added', warnings: [] });
+  });
+
+  it('a status that stays unreadable is asked less and less often, then the next project starts', async () => {
+    const pauses: number[] = [];
+    const h = harness({
+      setupStatus: async (id) => {
+        if (id === 'a') throw new Error('launcher.db is busy');
+        return setup('done');
+      },
+      onPause: (ms) => pauses.push(ms),
+    });
+    const totals = await h.ctl.run([found('a'), found('b')], false);
+    expect(totals).toEqual({ added: 2, failed: 0, notStarted: 0 });
+    expect(pauses.slice(0, 7)).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+    expect(pauses).toHaveLength(MAX_UNREADABLE - 1);
+    expect(h.state().rows[0].warnings[0]).toContain('launcher.db is busy');
+    expect(h.state().rows[1].warnings).toEqual([]);
+  });
+
+  it('unreadable statuses count only in a row', async () => {
+    let reads = 0;
+    const h = harness({
+      setupStatus: async () => {
+        if (++reads % 2) throw new Error('busy');
+        return setup(reads > 4 * MAX_UNREADABLE ? 'done' : 'running');
+      },
+    });
+    await h.ctl.run([found('a')], false);
+    expect(h.state().rows[0].warnings).toEqual([]);
+  });
+
+  it('a setup without any progress for hours does not hold the others back', async () => {
+    let waited = 0;
+    const h = harness({
+      setupStatus: async (id) => setup(id === 'a' ? 'running' : 'done'),
+      onPause: (ms) => (waited += ms),
+    });
+    await h.ctl.run([found('a'), found('b')], false);
+    expect(waited).toBeGreaterThanOrEqual(MAX_SILENT_MS);
+    expect(h.state().rows.map((r) => r.status)).toEqual(['added', 'added']);
+    expect(h.state().rows[0].warnings[0]).toContain('no progress for six hours');
   });
 
   it('after a stop, an unreadable status ends the run instead of holding it open', async () => {
