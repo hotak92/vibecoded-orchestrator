@@ -177,7 +177,7 @@ def _cim_json(query: str, *, run: Optional[Callable[..., object]] = None) -> Any
            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + query]
     from vco_lib.windowless_spawn import no_window_popen_kwargs
 
-    res = (run or subprocess.run)(cmd, capture_output=True, timeout=60,
+    res = (run or subprocess.run)(cmd, capture_output=True, timeout=180,
                                   **no_window_popen_kwargs())
     rc = getattr(res, "returncode", 0)
     if rc:
@@ -222,7 +222,7 @@ def _stdlib_lister(*, platform: Optional[str] = None,
             out.append(ProcInfo(int(d.name), name, exe))
         return out
     res = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True,
-                         **_text_kwargs(), timeout=60, check=True)
+                         **_text_kwargs(), timeout=180, check=True)
     for line in res.stdout.splitlines():
         pid, _, comm = line.strip().partition(" ")
         if pid.isdigit():
