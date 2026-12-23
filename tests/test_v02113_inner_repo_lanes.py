@@ -20,7 +20,7 @@ import pytest
 
 from tests.test_v02102_w6aa_lane_reservation import (  # noqa: F401 — fixtures
     _PS, _env, _git, _guard, _hook, _Hub, _record, _repo, _reserve, _stop, hub as hub)
-from vco_lib import agent_alerts, inner_repos
+from vco_lib import agent_alerts, codegraph_ignore_file, inner_repos
 from vco_lib import lane_reservation as lr
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -253,6 +253,42 @@ def test_walk_leaves_out_what_no_lane_can_take(project: Path) -> None:
     (project / "empty").mkdir()
     _git(project / "empty", "init", "-q")
     _git(project / "code" / "api", "worktree", "add", "-q", "-b", "w", str(project / "wt"))
+    assert inner_repos.find_inner_repos(project) == [project / "code" / "api"]
+
+
+def _count_walks(monkeypatch) -> list:
+    walks: list = []
+    real = inner_repos._walk
+    monkeypatch.setattr(inner_repos, "_walk", lambda *a: walks.append(1) or real(*a))
+    return walks
+
+
+def test_the_answer_is_kept_until_a_folder_changes(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (project / "a" / "b" / "c" / "d" / "e" / "f").mkdir(parents=True)
+    api = project / "code" / "api"
+    (project / ".claude" / "state").mkdir(parents=True, exist_ok=True)
+    walks = _count_walks(monkeypatch)
+    for _ in range(3):
+        assert inner_repos.find_inner_repos(project) == [api]
+    assert len(walks) == 1
+    deepest = project / "a" / "b" / "c" / "d" / "e" / "f"  # the last level looked at
+    _git(deepest, "init", "-q")
+    _git(deepest, "commit", "-q", "--allow-empty", "-m", "x")
+    assert inner_repos.find_inner_repos(project) == [api, deepest]
+    (project / ".vcoignore").write_text("code/\n", encoding="utf-8")
+    codegraph_ignore_file._CACHE.clear()
+    assert inner_repos.find_inner_repos(project) == [deepest]
+    assert len(walks) == 3
+
+
+def test_a_walk_out_of_time_is_not_repeated_at_every_launch(
+        project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    walks = _count_walks(monkeypatch)
+    for _ in range(2):
+        assert inner_repos.find_inner_repos(project, budget_s=-1.0) == []
+    assert len(walks) == 1
+    real = inner_repos.time.time
+    monkeypatch.setattr(inner_repos.time, "time", lambda: real() + inner_repos._UNCHECKED_CACHE_S + 1)
     assert inner_repos.find_inner_repos(project) == [project / "code" / "api"]
 
 

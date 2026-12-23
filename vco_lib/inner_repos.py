@@ -16,7 +16,8 @@ Two questions, one home:
 
 The walk stays out of what the code graph leaves out (dependency, build and VCO
 runtime folders, the project's ``.vcoignore``): a repository vendored there is
-nobody's lane.
+nobody's lane. Its answer is kept in the project (:data:`CACHE_REL`), so an
+agent launch only looks whether a folder changed.
 The launcher has its own walk (``find_nested_git_repos`` in
 worktree_repo_mode.rs) for another question, "which folders must the local
 repository's .gitignore name", which must skip nothing.
@@ -24,11 +25,12 @@ repository's .gitignore name", which must skip nothing.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Iterator, List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from vco_lib.git_meta import run_git
 
@@ -44,6 +46,13 @@ WALK_BUDGET_S = 20.0
 #: Commands spelled out in a notice; further repositories are named only.
 _MAX_COMMANDS = 5
 _MAX_NAMED = 20
+#: The last walk: the repositories, and the folders it read with the signature
+#: of ``vco_lib.codegraph_parsers`` (their mtimes and the ignore rules). A
+#: repository cloned, moved or removed changes the mtime of a folder in it.
+CACHE_REL = (".claude", "state", "inner-repos.json")
+#: A walk that ran out of time, or read more folders than are worth checking
+#: one by one, is reused this long.
+_UNCHECKED_CACHE_S = 3600.0
 
 
 def why_not_own_repo(top: "str | Path") -> Optional[str]:
@@ -69,19 +78,23 @@ def why_not_own_repo(top: "str | Path") -> Optional[str]:
     return f"its git data lives elsewhere ({target or 'unreadable .git file'})"
 
 
-def _walk(root: Path, deadline: float) -> "Iterator[Path]":
+def _walk(root: Path, deadline: float) -> "Tuple[List[Path], List[Tuple[str, int]], bool]":
+    """``(repositories, [(folder read, its mtime)], finished in time)``."""
     from vco_lib.codegraph_ignore_file import rules_for
     from vco_lib.codegraph_row_classify import ignore_dirs
     from vco_lib.codegraph_source_filter import exclusion_reason
 
     defaults, rules = ignore_dirs(index_dot_claude=False), rules_for(root)
+    found: List[Path] = []
+    read: List[Tuple[str, int]] = []
     level = [root]
     for _depth in range(MAX_DEPTH):
         below: List[Path] = []
         for folder in level:
             if time.monotonic() > deadline:
-                return
+                return found, read, False
             try:
+                read.append((folder.relative_to(root).as_posix(), os.stat(folder).st_mtime_ns))
                 with os.scandir(folder) as it:
                     names = sorted(e.name for e in it if e.is_dir(follow_symlinks=False))
             except OSError:
@@ -89,22 +102,54 @@ def _walk(root: Path, deadline: float) -> "Iterator[Path]":
             for name in names:
                 child = folder / name
                 parts = child.relative_to(root).parts
-                if exclusion_reason(parts, defaults, rules) is not None \
-                        and not rules.may_hold_brought_back(parts):
+                left_out = exclusion_reason(parts, defaults, rules) is not None
+                if left_out and not rules.may_hold_brought_back(parts):
                     continue
-                if os.path.lexists(child / ".git"):
-                    yield child
+                if not left_out and os.path.lexists(child / ".git"):
+                    found.append(child)
                 else:
                     below.append(child)
         level = below
+    for folder in level:  # not read, but a repository may be made of them
+        try:
+            read.append((folder.relative_to(root).as_posix(), os.stat(folder).st_mtime_ns))
+        except OSError:
+            continue
+    return found, read, True
+
+
+def _repositories(root: Path, budget_s: float) -> "List[Path]":
+    """Every folder with a ``.git`` the walk finds, from the last answer while
+    it holds."""
+    from vco_lib import codegraph_parsers as parsers
+    from vco_lib.atomic import atomic_write_json
+
+    cache = root.joinpath(*CACHE_REL)
+    try:
+        last = json.loads(cache.read_text(encoding="utf-8"))
+        repos = [root / rel for rel in last["repos"]]
+        if parsers.cached_signature_matches(root, last) or (
+                not last.get("signature") and 0 <= time.time() - last["at"] < _UNCHECKED_CACHE_S):
+            return [repo for repo in repos if os.path.lexists(repo / ".git")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # none yet, or damaged: walk
+    found, read, finished = _walk(root, time.monotonic() + budget_s)
+    entry = {"at": time.time(), "repos": [r.relative_to(root).as_posix() for r in found]}
+    if finished and len(read) <= parsers.MAX_CACHED_DIRS:
+        entry.update(dirs=[rel for rel, _ in read], signature=parsers.dirs_signature(root, read))
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(cache, entry, indent=None, fsync=False)
+    except OSError as exc:
+        print(f"inner-repos: the answer could not be kept ({exc})", file=sys.stderr)
+    return found
 
 
 def find_inner_repos(root: "str | Path", *, budget_s: float = WALK_BUDGET_S) -> "List[Path]":
     """The repositories inside ``root`` that a lane can be reserved in: their
     own ``.git`` folder and at least one commit. Shallowest first."""
-    deadline = time.monotonic() + budget_s
     out: List[Path] = []
-    for repo in _walk(Path(root), deadline):
+    for repo in _repositories(Path(root), budget_s):
         if why_not_own_repo(repo) is None and run_git(
                 repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"])[0] == 0:
             out.append(repo)
