@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 - **An install now sees values the launcher has just saved.** `read_app_state_key` opened `launcher.db` in a mode that
   skips the database's write-ahead log, so it could return the previous value of a key; it now reads what is committed.
+- **Code search stays inside the project's grants.** `search_code_graph`, `query_code_structure` and `code-graph-query`
+  took any project name, and `project=""` meant every project on the machine, so a session could read the code of a
+  project that never shared it. They now read this project plus the ones that granted it access (`""` means all of
+  those). Any other name is refused with a message that names the launcher's **Cross-project access** tab. The command
+  line tool also finds its project and grants in a plain terminal with the hub stopped.
+- **A private note stays private after an edit.** The access you set on a note in the launcher's Knowledge Graph screen
+  was lost the next time the note was edited, synced or stored again, so every project could read it. It is now carried
+  over, and if it cannot be read the old rows are kept and the sync reports a failure. Setting it now covers all parts
+  of a long note; before, only the part you clicked. Restrictions already lost have to be set again.
 - **A module that failed to install no longer opens the hub to your network.** The hub listens on all interfaces only
   while a module whose container needs it is enabled and installed. Any leftover install entry used to be enough, also
   one in error whose container never existed; then the hub now stays on 127.0.0.1 from its next start.

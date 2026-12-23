@@ -258,6 +258,7 @@ except ImportError as _exc:
 # discipline" note further below), so a failed import here already fails
 # loudly (ImportError) with no fallback, matching that same discipline.
 from vco_lib.log_setup import configure_logging  # noqa: E402 — after package-identity bootstrap
+from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read
 from vco_lib.codegraph_cursor import iter_class as _iter_class  # noqa: E402 — the ONE class listing (CG-2)
 from vco_lib.embed_outage import EmbeddingBackendUnavailable  # noqa: E402 — after package-identity bootstrap
 configure_logging()
@@ -2669,6 +2670,31 @@ def _code_collection(base: str) -> str:
         prefix = _code_sanitize_collection_prefix(CODE_GRAPH_PROJECT)
         return f"{prefix}_{base}"
     return base
+
+
+def _code_graph_scope(project: Optional[str], *, everything: bool = True):
+    """``(projects, "")`` a code tool may read for its ``project`` argument, or
+    ``([], <error answer>)``. ``everything=False`` with no project named means
+    this project alone. The rule: :mod:`vco_lib.codegraph_access`."""
+    # As in `_kg_peer_collections`: the hub's grants count only for a project
+    # we IDENTIFIED.
+    config = _try_resolve_project_config() if _hub_context_is_authoritative() else None
+    readable = _codegraph_access.readable_projects(
+        CODE_GRAPH_PROJECT, _codegraph_access.granted_peer_names(config),
+        _code_sanitize_collection_prefix,
+    )
+    if not everything and readable and readable[0].is_self:
+        return readable[:1], ""
+    try:
+        return _codegraph_access.select_projects(
+            project, readable, _code_sanitize_collection_prefix), ""
+    except _codegraph_access.CodeGraphNotGranted as exc:
+        return [], json.dumps({
+            "success": False,
+            "error_class": "CodeGraphNotGranted",
+            "error": str(exc),
+            "readable_projects": [p.name for p in readable],
+        }, indent=2)
 
 
 # NOTE (W8, v0.2.92 wiring audit): the hardcoded 2 000-token single-chunk gate
@@ -5586,13 +5612,15 @@ async def store_knowledge_node(
         # drift, or — B3 — token-superset siblings filling the narrowed read)
         # can exceed 100 rows; the shared reader pages until a short batch
         # returns, bounded at 50 pages = 5000 rows (far past any real node).
-        _stale_uuids = [
-            obj.uuid
-            for obj in _fetch_matching_rows(
-                collection, _delete_filter, _is_this_node,
-                page_size=100, max_pages=50,
-            )
-        ]
+        _stale_rows = _fetch_matching_rows(
+            collection, _delete_filter, _is_this_node,
+            page_size=100, max_pages=50,
+        )
+        _stale_uuids = [obj.uuid for obj in _stale_rows]
+        # v0.2.113 (MCPREAD-04): the owner's per-node restriction lives only on
+        # these rows; the new ones must carry it. (That read returns every
+        # property, so there is nothing to ask again.)
+        _kept_access = _kg_node_access.restriction_of(_stale_rows)
 
         now = datetime.now(timezone.utc).isoformat()
 
@@ -5606,6 +5634,8 @@ async def store_knowledge_node(
             "created_at": now,
             "updated_at": now
         }
+        if _kept_access is not None:
+            properties[_kg_node_access.ACCESS_PROPERTY] = _kept_access
 
         # --- Chunk large content so every portion gets an accurate embedding ---
         # W8 (v0.2.92 wiring audit): the plan comes from the ONE shared
@@ -5873,58 +5903,37 @@ async def search_code_graph(
     "interaction" (APIs, cross-service calls) | "config" (.ini/.json/.tweakers
     values)); limit (default 8); expand_hops (0 default; 1-2 follow
     call/link edges); layer (lowercase values: api, service, data, ui,
-    utility); project (omit for workspace default, "" for all);
+    utility); project (default: yours + granted ones);
     detail ("auto" default, else "titles"/"full" —
     knowledge/concepts/score-driven-retrieval-tiers.md).
 
     Returns: JSON code entities — file_path, score, tier, tier-dependent content.
     """
-    # Resolve project: explicit arg > env default > no filter
-    # Pass project="" to explicitly search all projects regardless of env default
-    if project is not None:
-        effective_project = project if project else None
-    else:
-        effective_project = CODE_GRAPH_PROJECT or None
-
-    # P1-D (2026-05-08): build the list of project prefixes to search.
-    # When `effective_project` is set, fan out across self + every peer in
-    # VCT_CODE_GRAPH_ACCESS_LIST. When None ("search all projects"), fall
-    # back to the bare-collection path (no per-project prefix, no project
-    # filter). The peer list is consumed only when an effective_project is
-    # set — otherwise the caller is explicitly asking for cross-tenant
-    # search and we don't want to re-scope it.
+    # v0.2.113 (MCPREAD-03): self + granted peers, whatever `project` says.
+    scoped, denied = _code_graph_scope(project)
+    if denied:
+        return denied
+    if len(scoped) == 1 and scoped[0].is_self:
+        # Naming your own project reads like leaving it out: peers included.
+        scoped, _ = _code_graph_scope(None)
+    # Self, or the one granted peer the caller named: the project whose
+    # collections the expansion / chunk / sibling reads below use.
+    effective_project = scoped[0].name
     # v0.2.105: the scope table (+ "config", and "all" without config link
     # rows) lives in code_ranking — one home with the ranking it feeds.
     base_names = _scope_collections(scope)
-    if effective_project:
-        # v0.2.74 (BLOCKER-1): code-graph fan-out uses the underscore-PRESERVING
-        # sanitizer (matches the analyzer's write class), NOT the diagrams/KG
-        # dropping rule.
-        self_prefix = _code_sanitize_collection_prefix(effective_project)
-        prefixes: list[tuple[str, str]] = [(self_prefix, effective_project)]
-        for peer in _parse_csv_env("VCT_CODE_GRAPH_ACCESS_LIST"):
-            peer_prefix = _code_sanitize_collection_prefix(peer)
-            if not peer_prefix or peer_prefix == self_prefix:
-                continue
-            # Dedupe by prefix; the second tuple element carries the
-            # project-property filter value (which is the un-sanitized
-            # name as stored by the analyzer in the `project` property).
-            if any(p == peer_prefix for p, _ in prefixes):
-                continue
-            prefixes.append((peer_prefix, peer))
-    else:
-        prefixes = [("", "")]  # bare collections, no filter
+    prefixes = [(p.prefix, p.name) for p in scoped]
+    self_prefixes = {p.prefix for p in scoped if p.is_self}
 
     # Build per-(prefix, base) collection-name list and reverse-map:
-    #   collection_name -> (base, project_filter_value or "")
+    #   collection_name -> (base, project_filter_value)
     # `project_filter_value` is the value to pass to the
-    # `Filter.by_property("project").equal(...)` clause; "" disables the
-    # filter (cross-tenant search path).
+    # `Filter.by_property("project").equal(...)` clause.
     collections: list[str] = []
     coll_meta: dict[str, tuple[str, str]] = {}
     for prefix, project_filter in prefixes:
         for base in base_names:
-            coll_name = f"{prefix}_{base}" if prefix else base
+            coll_name = f"{prefix}_{base}"
             collections.append(coll_name)
             coll_meta[coll_name] = (base, project_filter)
 
@@ -5934,11 +5943,7 @@ async def search_code_graph(
     # result set with cross-tenant noise that the user did not ask for —
     # peer fan-out is opt-in via the seed search above.
     def _project_collection(base: str) -> str:
-        if effective_project:
-            # v0.2.74 (BLOCKER-1): code-graph → underscore-PRESERVING sanitizer.
-            prefix = _code_sanitize_collection_prefix(effective_project)
-            return f"{prefix}_{base}"
-        return base
+        return f"{scoped[0].prefix}_{base}"
     # Reverse map for backward-compat at the few remaining call sites
     # below that look up `_base_for[coll_name]` after fetching by self
     # collection.
@@ -6031,16 +6036,11 @@ async def search_code_graph(
                     # a PEER project's collections carrying a
                     # `cross_project_access` restriction are filtered to the
                     # requesting project (one home:
-                    # `_filter_cross_project_access`). The SELF prefix and
-                    # the bare cross-tenant path (no effective project — an
-                    # explicit all-projects request) are exempt.
-                    _self_names = (
-                        {f"{self_prefix}_{b}" for b in base_names}
-                        if effective_project else None
-                    )
+                    # `_filter_cross_project_access`). Only the SELF prefix is
+                    # exempt.
                     _objs = _filter_cross_project_access(
                         list(resp.objects or []),
-                        is_self=(_self_names is None or coll_name in _self_names),
+                        is_self=coll_name.removesuffix(f"_{base_name}") in self_prefixes,
                     )
                     for obj in _objs:
                         p = obj.properties
@@ -6145,10 +6145,7 @@ async def search_code_graph(
             not _cg_successful_collections
             and (_cg_failed_schema or _cg_failed_other)
         ):
-            _self_prefix = (
-                _code_sanitize_collection_prefix(effective_project)
-                if effective_project else "(none — cross-tenant search)"
-            )
+            _self_prefix = scoped[0].prefix
             _all_failed_names = _cg_failed_schema + [
                 n for n, _ in _cg_failed_other
             ]
@@ -6175,7 +6172,7 @@ async def search_code_graph(
             )
             _err_msg = (
                 f"search_code_graph: no code-graph collections found for "
-                f"project '{effective_project or '(all projects)'}' "
+                f"project '{effective_project}' "
                 f"(resolved self-prefix '{_self_prefix}'). "
                 f"{len(_all_failed_names)} collection(s) absent/failed: "
                 f"{', '.join(_all_failed_names)}{_other_detail}.{_remediation}"
@@ -7306,10 +7303,25 @@ def query_code_structure(
     "composes"/"composed_by", "type_users", "config_users" (code reading a
     config key/section/file, with the value), "config_of" (the config values
     a function/module reads); target (full_name, module path, arrow pair for
-    "path", config key); project (omit for workspace default, "" for all).
+    "path", config key); project (default yours, "" adds granted).
 
     Returns: JSON results (names, file_path, relations).
     """
+    # v0.2.113 (MCPREAD-03): only self and the granted peers are readable.
+    scoped, denied = _code_graph_scope(project, everything=project is not None)
+    if denied:
+        return denied
+    answers = [
+        (p, _query_code_structure_in(query_type, target, p.name)) for p in scoped
+    ]
+    if len(answers) == 1:
+        return answers[0][1]
+    return _large_result(_codegraph_access.merge_structure_answers(
+        [(p, json.loads(raw)) for p, raw in answers]))
+
+
+def _query_code_structure_in(query_type: str, target: str, effective_project: str) -> str:
+    """:func:`query_code_structure` in ONE project the caller may read."""
     try:
         client = get_weaviate_client()
 
@@ -7324,23 +7336,13 @@ def query_code_structure(
         # `definitions`).
         _extra_payload: dict = {}
 
-        # Resolve project: explicit arg > env default > no filter
-        # Pass project="" to explicitly search all projects regardless of env default
-        effective_project = project if project is not None else (CODE_GRAPH_PROJECT or None)
-
-        # Per-project collection name resolution (uses effective_project, not env)
         def _proj_coll(base: str) -> str:
-            if effective_project:
-                # v0.2.74 (BLOCKER-1): code-graph → underscore-PRESERVING.
-                prefix = _code_sanitize_collection_prefix(effective_project)
-                return f"{prefix}_{base}"
-            return base
+            # v0.2.74 (BLOCKER-1): code-graph → underscore-PRESERVING.
+            return f"{_code_sanitize_collection_prefix(effective_project)}_{base}"
 
         def with_project(f):
-            """AND an existing filter with the project filter if applicable."""
-            if effective_project:
-                return f & Filter.by_property("project").equal(effective_project)
-            return f
+            """AND an existing filter with the project filter."""
+            return f & Filter.by_property("project").equal(effective_project)
 
         if query_type == "dependencies" or query_type == "imports":
             # Module-level queries

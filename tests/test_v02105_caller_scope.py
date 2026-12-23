@@ -131,6 +131,8 @@ class _Query:
 class _Coll:
     def __init__(self, rows, edges=None, legacy_schema=False):
         self.rows = rows
+        for row in rows:
+            row.properties.setdefault("project", "TestProj")
         self.edges = edges or {}
         self.legacy_schema = legacy_schema
         self.fetch_log = []
@@ -177,7 +179,7 @@ def _mcp_callers_payload(monkeypatch, coll, target: str) -> dict:
     client = _Client(coll)
     with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
          mock.patch.object(srv, "Filter", _Filter), \
-         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
         raw = srv.query_code_structure("callers", target, project="")
     payload = json.loads(raw)
     assert payload.get("success"), payload
@@ -328,7 +330,7 @@ def test_legacy_schema_without_the_property_fails_loudly(monkeypatch) -> None:
     coll = _Coll(_legacy_rows(), legacy_schema=True)
     with mock.patch.object(srv, "get_weaviate_client", return_value=_Client(coll)), \
          mock.patch.object(srv, "Filter", _Filter), \
-         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "", create=True):
+         mock.patch.object(srv, "CODE_GRAPH_PROJECT", "TestProj", create=True):
         payload = json.loads(
             srv.query_code_structure("callers", "legacy.thing.target", project=""))
     assert not payload.get("success"), payload

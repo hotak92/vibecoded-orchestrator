@@ -226,7 +226,8 @@ def _build_class_graph(*, duplicate_beacons: int = 1):
 
 def _run(collections: dict[str, _FakeCollection], query_type: str, target: str) -> dict:
     client = _FakeClient(collections)
-    with mock.patch.object(srv, "get_weaviate_client", return_value=client):
+    with mock.patch.object(srv, "get_weaviate_client", return_value=client), \
+         mock.patch.object(srv, "CODE_GRAPH_PROJECT", PROJECT):
         raw = srv.query_code_structure(query_type, target, project=PROJECT)
     return json.loads(raw)
 

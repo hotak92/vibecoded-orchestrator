@@ -214,7 +214,7 @@ class TestParserAndWiring:
         recorded: dict = {}
 
         class FakeQuerier:
-            def __init__(self, project=None):
+            def __init__(self, project=None, peers=None):
                 pass
 
             def connect(self):
@@ -229,6 +229,7 @@ class TestParserAndWiring:
                 pass
 
         monkeypatch.setattr(qcg, "CodeGraphQuery", FakeQuerier)
+        monkeypatch.setenv("CODE_GRAPH_PROJECT", "P")
         rc = qcg.main([
             "structure", "callers", "mod.fn", "--hook-format",
             "--indexed-revision", "--source-file", "src/mod.py",

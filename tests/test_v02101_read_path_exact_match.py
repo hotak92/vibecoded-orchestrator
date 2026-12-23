@@ -523,6 +523,7 @@ def _structure(monkeypatch, colls: dict, query_type: str, target: str) -> dict:
         srv, "get_weaviate_client",
         lambda *a, **k: SimpleNamespace(collections=SimpleNamespace(get=_get)),
     )
+    monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", PROJ)
     return json.loads(srv.query_code_structure(query_type, target, project=PROJ))
 
 

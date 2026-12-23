@@ -86,7 +86,9 @@ Params: `query`, `scope` (`"all"` | `"code"` | `"interaction"` | `"config"` — 
 
 Uses CodeSage-Large-v2 embeddings (2048-dim) via the code embedding service (port 11440 by default). Falls back to the local model server's jina-v2-base-code when `CODE_EMBED_BACKEND=ollama`. Top 4 results get full details (body + signature); the rest are compact refs. `expand_hops=1` follows outgoing call edges from seeds.
 
-Collections searched: `CodeFunction`, `CodeClass`, `CodeModule`, `CodeAPI`, `CodeInteraction` — all prefixed with the project name when `CODE_GRAPH_PROJECT` is set.
+Collections searched: `CodeFunction`, `CodeClass`, `CodeModule`, `CodeAPI`, `CodeInteraction` — all prefixed with the project name (`CODE_GRAPH_PROJECT`).
+
+`project` (this tool and `query_code_structure`, and `--project` of `code-graph-query`) can only name this project or one that granted it read access in the launcher (that project's page → **Cross-project access**); any other name is refused (`error_class: CodeGraphNotGranted`). Left out, a search covers this project and all granted ones, and a structure query this project alone; `""` means this project and all granted ones for both. The rule is in `vco_lib/codegraph_access.py`.
 
 </details>
 

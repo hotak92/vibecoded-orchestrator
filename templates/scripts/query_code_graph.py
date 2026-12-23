@@ -284,12 +284,13 @@ except Exception:
     def _code_graph_collections_to_query(  # type: ignore[no-redef]
         self_project: str,
         bases=None,
+        peers=None,  # noqa: ARG001 — self-only, see below
     ):
         bases_t = tuple(bases) if bases is not None else (
             "CodeFunction", "CodeClass", "CodeModule", "CodeAPI", "CodeInteraction",
         )
         if not self_project:
-            return [(b, "") for b in bases_t]
+            return []
         # Self-only fan-out (no access matrix). The PREFIX still comes from the
         # one shared home — no inline copy of the rule lives here.
         prefix = _code_sanitize_collection_prefix(self_project)
@@ -328,6 +329,7 @@ from vco_lib.codegraph_lookup import (  # noqa: E402 — the ONE code-graph iden
     confirmed_entity_rows,
     pick_canonical_chunk,
 )
+from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read, shared with the MCP (v0.2.113)
 from vco_lib.codegraph_config_query import (  # noqa: E402 — config_users / config_of, shared with the MCP (v0.2.105)
     CONFIG_QUERY_TYPES,
     format_config_result,
@@ -587,8 +589,13 @@ def _reference_code_text(props: dict) -> str:
 class CodeGraphQuery:
     """Query interface for code graph."""
 
-    def __init__(self, project: Optional[str] = None):
+    def __init__(self, project: Optional[str] = None,
+                 peers: Optional[List[str]] = None):
+        """``project`` is the graph every single-project read uses. ``peers``
+        are the granted projects ``search`` adds to it; ``None`` reads
+        ``VCT_CODE_GRAPH_ACCESS_LIST``."""
         self.project = project
+        self.peers = peers
         self.client = None
 
     def _coll(self, base: str) -> str:
@@ -737,13 +744,11 @@ class CodeGraphQuery:
     def search_by_concept(self, query: str, collection: str = "CodeFunction", limit: int = 5, detail: str = "auto", hook_format: bool = False, anchor: str = None, exclude_file: str = None, transcript: str = None):
         """Semantic search for code by concept.
 
-        P1-D (2026-05-08): when ``self.project`` is set, fan out across
-        self + every peer in ``VCT_CODE_GRAPH_ACCESS_LIST``. Each
+        P1-D (2026-05-08): fan out across ``self.project`` + every granted
+        peer (``self.peers``). Each
         per-collection query over-fetches ``2*limit`` candidates (the
         shared-pipeline pool, matching the MCP); results are merged and
-        ranked by the shared pipeline before truncation. When
-        ``self.project`` is unset (cross-tenant "search all projects"
-        path), behaviour is unchanged: a single bare-collection query.
+        ranked by the shared pipeline before truncation.
 
         v0.2.72 (P1/P2/P4 CLI parity): ranking runs through the SHARED
         ``run_code_retrieval_pipeline`` (weaviate_mcp.code_ranking) with the
@@ -860,12 +865,11 @@ class CodeGraphQuery:
         try:
 
             # Build per-(collection_name, project_filter_value) fan-out
-            # list. Self comes first; peers appear in
-            # VCT_CODE_GRAPH_ACCESS_LIST order. The helper handles
-            # dedupe + the cross-tenant fallback.
+            # list. Self comes first; peers in grant order, deduplicated.
             pairs = _code_graph_collections_to_query(
                 self_project=self.project or "",
                 bases=(collection,),
+                peers=self.peers,
             )
 
             # Header emit MOVED to AFTER `top` is built — see below.
@@ -2629,6 +2633,53 @@ def _calling_project_root():
     return _Path.cwd()
 
 
+def _readable_scope(requested: Optional[str]) -> "tuple[str, List[str]]":
+    """``(project, peers)`` this run may read for its ``--project`` argument.
+
+    Without one: the calling project plus the peers that granted it access
+    (used by ``search``). With one: that project alone, if it is the calling
+    project or such a peer; else ``CodeGraphNotGranted``. The rule is shared
+    with the MCP (``vco_lib.codegraph_access``).
+
+    The calling project comes from vct-hub (v0.2.21 Step 18), then the
+    projected env, then what the project's own settings / binding say (a plain
+    terminal has no projected env, and the hub may be down).
+    """
+    root = Path(_calling_project_root())
+    config = None
+    own = ""
+    try:
+        from vco_lib.project_config import resolve as _vco_resolve  # type: ignore[import-not-found]
+
+        config = _vco_resolve(root)
+        # v0.2.70 Bug C1a: use the canonical binding-row prefix
+        # (code_graph_collection_prefix), NOT the slug alias
+        # code_graph_project. The slug sanitises to a nonexistent
+        # `<Slug>_CodeFunction` (e.g. Orchestrator_root_CodeFunction) so the
+        # CLI returned no-results / crashed `structure` since v0.2.21.
+        # Mirrors server.py:2293-2294 (W3) and post-file-edit.sh:445; keep
+        # code_graph_project as a secondary fallback for legacy resolver
+        # shapes that populate only the slug. MUST MATCH those siblings.
+        own = config.code_graph_collection_prefix or config.code_graph_project or ""
+    except Exception:  # noqa: BLE001 — hub down / unregistered folder
+        config = None
+    if not own:
+        own = os.getenv("CODE_GRAPH_PROJECT") or os.getenv("PROJECT_NAME") or ""
+    if not own:
+        from vco_lib.codegraph_project_prefix import resolve_codegraph_prefix
+
+        own = resolve_codegraph_prefix(root)
+    readable = _codegraph_access.readable_projects(
+        own, _codegraph_access.granted_peer_names(config, settings_folder=root),
+        _code_sanitize_collection_prefix,
+    )
+    chosen = _codegraph_access.select_projects(
+        requested, readable, _code_sanitize_collection_prefix)
+    if len(chosen) == 1 and chosen[0].is_self:
+        chosen = readable
+    return chosen[0].name, [p.name for p in chosen[1:]]
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The CLI parser (extracted from main() in v0.2.101 so the argv
     contract is testable without a Weaviate connection; main() below is its
@@ -2651,7 +2702,8 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument('--limit', '-l', type=int, default=5,
                               help='Maximum results (default: 5)')
     search_parser.add_argument('--project', '-p', type=str,
-                              help='Filter by project name')
+                              help='Code graph to read: this project (default) or one '
+                                    'that granted it access')
     search_parser.add_argument('--detail', type=str, default='auto',
                               choices=['auto', 'titles', 'full'],
                               help=("Verbosity per result. 'auto' (default) = score-tiered "
@@ -2688,7 +2740,8 @@ def build_parser() -> argparse.ArgumentParser:
     similar_parser.add_argument('--limit', '-l', type=int, default=5,
                                help='Maximum results (default: 5)')
     similar_parser.add_argument('--project', '-p', type=str,
-                               help='Filter by project name')
+                               help='Code graph to read: this project (default) or one '
+                                    'that granted it access')
 
     # Structural queries
     structure_parser = subparsers.add_parser('structure', help='Structural queries')
@@ -2698,7 +2751,8 @@ def build_parser() -> argparse.ArgumentParser:
                                  help='Query type')
     structure_parser.add_argument('target', type=str, help='Target entity')
     structure_parser.add_argument('--project', '-p', type=str,
-                                 help='Filter by project name')
+                                 help='Code graph to read: this project (default) or one '
+                                    'that granted it access')
     # v0.2.101 WP-B2 — the injection surface's exact-symbol lookup:
     structure_parser.add_argument('--hook-format', action='store_true',
                                  help=("Emit the compact CODE:-row block for injection "
@@ -2744,36 +2798,11 @@ def main(argv=None):
         parser.print_help()
         return 1
 
-    # Resolve project: explicit --project wins; otherwise route through
-    # the launcher's vct-hub for the canonical per-project value, falling
-    # back to CODE_GRAPH_PROJECT / PROJECT_NAME env vars when the hub is
-    # unreachable (v0.2.21 Step 18 caller migration). Without this, the
-    # CLI always queries unprefixed `CodeFunction` etc., which never
-    # exist in multi-project Weaviate setups — every project ships its
-    # own `<Project>_CodeFunction` collection. Pre-2026-05-08 the CLI
-    # was effectively dead unless the user remembered to pass --project.
-    effective_project = getattr(args, 'project', None)
-    if not effective_project:
-        try:
-            from vco_lib.project_config import resolve as _vco_resolve  # type: ignore[import-not-found]
-            _cfg = _vco_resolve(_calling_project_root())
-            # v0.2.70 Bug C1a: use the canonical binding-row prefix
-            # (code_graph_collection_prefix), NOT the slug alias
-            # code_graph_project. The slug sanitises to a nonexistent
-            # `<Slug>_CodeFunction` (e.g. Orchestrator_root_CodeFunction) so the
-            # CLI returned no-results / crashed `structure` since v0.2.21.
-            # Mirrors server.py:2293-2294 (W3) and post-file-edit.sh:445; keep
-            # code_graph_project as a secondary fallback for legacy resolver
-            # shapes that populate only the slug. MUST MATCH those siblings.
-            effective_project = (
-                _cfg.code_graph_collection_prefix
-                or _cfg.code_graph_project
-                or None
-            )
-        except Exception:
-            effective_project = None
-    if not effective_project:
-        effective_project = os.getenv("CODE_GRAPH_PROJECT") or os.getenv("PROJECT_NAME") or None
+    try:
+        effective_project, peers = _readable_scope(getattr(args, 'project', None))
+    except _codegraph_access.CodeGraphNotGranted as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
 
     # The query embedding must be in the space THIS graph is indexed in.
     global _embedding_codegraph_prefix, _cached_embedding_service
@@ -2783,7 +2812,7 @@ def main(argv=None):
         _embedding_codegraph_prefix, _cached_embedding_service = effective_project, None
 
     # Create query interface
-    querier = CodeGraphQuery(project=effective_project)
+    querier = CodeGraphQuery(project=effective_project, peers=peers)
 
     # Connect to Weaviate
     if not querier.connect():
