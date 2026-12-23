@@ -2905,7 +2905,11 @@ impl PullPlan {
 ///   - dirty-tree refusal: "would be overwritten", "you have unstaged changes",
 ///     "cannot pull with rebase", "Please commit your changes or stash",
 ///     "Cannot merge with local modifications"
-///   - autostash-pop conflict: "autostash" (the pop left markers)
+///
+/// What became of the user's `--autostash` is NOT read here: git's wording for
+/// it changed between versions, and a failed pull prints it whatever failed.
+/// The stash and the index decide (`update_autostash::Settled`), and git's
+/// report about it is taken out of the text first.
 ///
 /// LOCALE NOTE (LOW-4): these are English substrings. git localizes user-facing
 /// messages, so a non-English `LC_ALL`/`LANG` git would emit translated phrases
@@ -2914,18 +2918,17 @@ impl PullPlan {
 /// wording this matcher expects. Do NOT rely on this matcher against
 /// unspecified-locale git output.
 pub(crate) fn is_pull_conflict(err: &str) -> bool {
-    let lower = err.to_lowercase();
+    let lower = crate::commands::update_autostash::without_autostash_report(err).to_lowercase();
     lower.contains("conflict")
         || lower.contains("automatic merge failed")
         || lower.contains("could not apply")
         || lower.contains("resolve all conflicts")
-        // dirty-tree refusals + autostash-pop failures
+        // dirty-tree refusals
         || lower.contains("would be overwritten")
         || lower.contains("you have unstaged changes")
         || lower.contains("cannot pull with rebase")
         || lower.contains("please commit your changes or stash")
         || lower.contains("cannot merge with local modifications")
-        || lower.contains("autostash")
 }
 
 /// v0.2.93 (field incident 2026-09-07) — did git REFUSE the pull / merge /
@@ -6611,7 +6614,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn is_pull_conflict_detects_dirty_tree_refusals_and_autostash_pop() {
+    fn is_pull_conflict_detects_dirty_tree_refusals() {
         assert!(is_pull_conflict(
             "error: Your local changes to the following files would be overwritten by merge:\n\t.gitignore\nPlease commit your changes or stash them before you merge."
         ));
@@ -6624,12 +6627,19 @@ pub(crate) mod tests {
         assert!(is_pull_conflict(
             "error: Cannot merge with local modifications; please commit or stash them."
         ));
-        assert!(is_pull_conflict(
-            "Applying autostash resulted in conflicts."
-        ));
-        assert!(is_pull_conflict(
-            "error: could not apply autostash, the stash entry is kept"
-        ));
+    }
+
+    /// Git's report about the autostash says nothing about why the pull
+    /// failed: it neither makes a conflict nor hides one, in any wording.
+    #[test]
+    fn is_pull_conflict_ignores_gits_autostash_report() {
+        for report in crate::commands::update_autostash::tests::AUTOSTASH_REPORTS {
+            let failed = format!("fatal: unable to write new index file\n{report}");
+            assert!(!is_pull_conflict(&failed), "{failed}");
+            let conflicted =
+                format!("{report}\nCONFLICT (content): Merge conflict in update_autostash.rs");
+            assert!(is_pull_conflict(&conflicted), "{conflicted}");
+        }
     }
 
     #[test]
@@ -6646,14 +6656,6 @@ pub(crate) mod tests {
         assert!(!is_pull_conflict("error: Permission denied (publickey)."));
         // "Already up to date." is success wording, never a conflict.
         assert!(!is_pull_conflict("Already up to date."));
-        // A clean autostash SUCCESS prints "Applied autostash." — but the
-        // classifier only ever runs on a FAILED pull, so this string never
-        // reaches it on the success path. Documented here so a future reader
-        // doesn't "fix" the substring match: note we DO match "autostash" (the
-        // pop-conflict wording is "Applying autostash" / "could not apply
-        // autostash"); a SUCCESS message "Applied autostash." would match too,
-        // which is harmless because is_pull_conflict is only consulted after a
-        // non-zero git exit. (Verified: clean autostash pulls exit 0.)
     }
 
     // ----- v0.2.93: merge-in-progress refusal classifier + fs probe -----
@@ -7284,10 +7286,9 @@ pub(crate) mod tests {
             "installer.rs must keep the unmerged-index reader the backstop uses"
         );
         for needle in [
-            "let autostash_pop_failed",
             "collect_conflicted_files(&install_path)",
-            "autostash_pop_failed && merge_succeeded",
-            "write_autostash_pop_conflict_deferral(&install_path",
+            "let pop_conflict_after_success = operation_concluded(&install_path);",
+            "= stopped_on_pop_conflict(",
         ] {
             assert!(
                 pipeline_src.contains(needle),

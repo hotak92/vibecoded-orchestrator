@@ -164,7 +164,10 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: tests/test_v02113_intel_mac_podman.py, tests/test_macos_arm64_no_experimental_refs.py).
 #: The Windows side of the package-manager rule is checked in first-install.bat
 #: by test_first_install_bat_applies_the_same_lockfile_rule, which runs there.
-NON_CONVENTION_BASELINE = 216
+#: 216 -> 217 (v0.2.113): tests/test_v02113_update_autostash.py's test of
+#: executable bits and symlinks coming back from the git stash; POSIX file
+#: modes have no Windows counterpart and no .ps1 sibling.
+NON_CONVENTION_BASELINE = 217
 
 
 # -- which conditions skip on Windows --------------------------------------

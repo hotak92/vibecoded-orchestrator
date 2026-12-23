@@ -1525,6 +1525,15 @@ def claude_code_below_min_version(ctx: ProbeContext) -> Optional[bool]:
     return not supported
 
 
+def update_autostash_still_kept(ctx: ProbeContext) -> Optional[bool]:
+    """``update_local_changes_in_stash`` — does the clone's stash still hold an
+    autostash entry? The doctor probe's own reading
+    (:func:`vco_lib.update_autostash.kept_entries`)."""
+    from vco_lib import update_autostash
+
+    return update_autostash.still_kept(Path(ctx.folder))
+
+
 PROBES: dict[str, ProbeFn] = {
     "bash_env_cleanup_still_owed": bash_env_cleanup_still_owed,
     "claude_code_below_min_version": claude_code_below_min_version,
@@ -1565,6 +1574,7 @@ PROBES: dict[str, ProbeFn] = {
     "codegraph_orphan_interactions_still_present": (
         codegraph_orphan_interactions_still_present),
     "codegraph_extra_rows_missing": codegraph_extra_rows_missing_probe,
+    "update_autostash_still_kept": update_autostash_still_kept,
 }
 
 

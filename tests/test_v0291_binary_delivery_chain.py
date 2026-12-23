@@ -227,10 +227,12 @@ class Wi3NonClobberingRevertTests(unittest.TestCase):
         """
         pipeline = read_code(UPDATE_PIPELINE_RS)
         self.assertIn("let record_clobber = restore.clobber_averted;", pipeline)
-        pop_at = pipeline.index("return Err(UpdatePipelineError::AutostashPopConflict {")
+        # v0.2.113: the condition is built by `stopped_on_pop_conflict`, shared
+        # with the merge/rebase kinds; this site sets the outcome on it.
+        pop_at = pipeline.index("let mut error = stopped_on_pop_conflict(")
         self.assertIn(
-            "record_binary_clobber_averted: record_clobber,",
-            pipeline[pop_at : pop_at + 400],
+            "*record_binary_clobber_averted = record_clobber;",
+            pipeline[pop_at : pop_at + 700],
             "the autostash-pop exit must carry the abort tail's clobber outcome",
         )
 

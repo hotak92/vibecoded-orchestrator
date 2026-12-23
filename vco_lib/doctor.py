@@ -289,6 +289,10 @@ from vco_lib.rl_legacy import CID_ENV_PIN_STALE as CID_RL_ENV_PIN_STALE  # noqa:
 #: :mod:`vco_lib.doctor_infra`; the row's one builder is in ``gpu_verify``.
 from vco_lib.gpu_verify import CID_LOCAL_MODELS_GPU_NOT_OFFLOADING  # noqa: E402
 
+#: v0.2.113: local changes an update set aside (`git --autostash`) and could
+#: not put back. Probe, entry and cid live in :mod:`vco_lib.update_autostash`.
+from vco_lib.update_autostash import CID_KEPT as CID_UPDATE_AUTOSTASH_KEPT  # noqa: E402
+
 #: condition_ids the DOCTOR owns END-TO-END: it detects them AND emits them.
 #: A cid another component owns (``launcher_binary_stale``) is REPORTED by the
 #: doctor but emitted by its owner — re-emitting it here would fork its
@@ -301,7 +305,7 @@ DOCTOR_OWNED_CIDS: tuple[str, ...] = (
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
     CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
-    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING, CID_UPDATE_AUTOSTASH_KEPT,
 )
 
 #: Doctor-owned cids the doctor also RESOLVES when its own probe reports OK.
@@ -315,7 +319,7 @@ DOCTOR_SELF_RESOLVING_CIDS: tuple[str, ...] = (
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
     CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
-    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING, CID_UPDATE_AUTOSTASH_KEPT,
 )
 
 #: Env override for the free-space floor, in GiB (float). Default
@@ -5252,11 +5256,28 @@ def probe_legacy_document_chunks(folder: Path, res: DoctorResolvers, ctx: dict) 
     return _ldc.probe(folder, res, ctx)
 
 
+def probe_update_autostash(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Shim — the probe lives in :mod:`vco_lib.update_autostash` (v0.2.113)."""
+    from vco_lib import update_autostash as _ua  # noqa: PLC0415
+
+    return _ua.probe(folder, res, ctx)
+
+
+def _update_autostash_entry(finding: Finding):
+    from vco_lib import update_autostash as _ua  # noqa: PLC0415
+
+    return _ua.doctor_entry(finding)
+
+
 PROBES: dict = {
     "mcp_commands_spawnable": (probe_mcp_commands_spawnable, (SCOPE_FULL, SCOPE_BOOT)),
     "launcher_binary_fresh": (probe_launcher_binary_fresh, (SCOPE_FULL,)),
     "deferral_ledger": (probe_deferral_ledger, (SCOPE_FULL, SCOPE_BOOT)),
     "disk_space": (probe_disk_space, (SCOPE_FULL, SCOPE_BOOT)),
+    # v0.2.113: boot too — an update relaunches the launcher, so its next start
+    # is the first moment the user can be told. A few local git reads; owned
+    # and self-resolving, so the boot counter points at a row that exists.
+    "update_autostash": (probe_update_autostash, (SCOPE_FULL, SCOPE_BOOT)),
     "prereqs": (probe_prereqs, (SCOPE_FULL,)),
     "npm_pins": (probe_npm_pins, (SCOPE_FULL,)),
     "vco_lib_editable": (probe_vco_lib_editable, (SCOPE_FULL,)),
@@ -6009,6 +6030,7 @@ _ENTRY_BUILDERS: dict = {
     CID_CLAUDE_CODE_BELOW_MIN: _claude_code_version_entry,
     CID_RL_ENV_PIN_STALE: _rl_env_pin_entry,
     CID_LOCAL_MODELS_GPU_NOT_OFFLOADING: _local_models_gpu_entry,
+    CID_UPDATE_AUTOSTASH_KEPT: _update_autostash_entry,
 }
 
 
