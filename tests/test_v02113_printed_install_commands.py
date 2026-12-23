@@ -60,7 +60,7 @@ def _argv(tail: str, parser: argparse.ArgumentParser) -> list[str]:
     argv: list[str] = []
     while tokens and re.match(r"--[a-z]", tokens[0]):
         flag, eq, value = tokens.pop(0).partition("=")
-        flag = re.match(r"--[a-z0-9-]*[a-z0-9]", flag).group(0)  # drops prose punctuation
+        flag = re.sub(r"[^a-z0-9]+$", "", flag)  # drops prose punctuation
         argv.append(flag)
         action = known.get(flag)
         if action is None or action.nargs == 0:

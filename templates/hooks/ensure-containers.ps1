@@ -112,7 +112,7 @@ if ($OrchRoot) {
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip — never fall back to an inline copy.
 $LibDir = Join-Path $PSScriptRoot "_lib"
@@ -178,7 +178,7 @@ $VcoRtRc = $null
 # printed the stderr tail.
 $VcoRtErr = Join-Path ([System.IO.Path]::GetTempPath()) "vco-containers-resolve.$PID.err"
 try {
-    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json 2>$VcoRtErr
+    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json --shared 2>$VcoRtErr
     $VcoRtRc = $LASTEXITCODE
     if ($VcoRtRc -in 0, 3, 4) { $VcoRt = ($VcoRtJson | Out-String) | ConvertFrom-Json }
 } catch { $VcoRt = $null }

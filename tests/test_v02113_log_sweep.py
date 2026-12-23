@@ -119,8 +119,9 @@ def test_only_one_session_does_the_machine_part_and_a_partial_run_continues(
     second = _sweep(box)
     assert not second.machine and second.removed == 0
     (state / "state" / "log-sweep.claim").unlink()
-    monkeypatch.setattr(log_sweep.prune_run_logs, "__kwdefaults__",
-                        dict(log_sweep.prune_run_logs.__kwdefaults__, budget_s=-1.0))
+    real = log_sweep.prune_run_logs
+    monkeypatch.setattr(log_sweep, "prune_run_logs",
+                        lambda *a, **kw: real(*a, **dict(kw, budget_s=-1.0)))
     assert _sweep(box).partial
     monkeypatch.undo()
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
@@ -164,15 +165,17 @@ def test_wait_guard_state_of_idle_chats_goes(tmp_path: Path) -> None:
     assert not any(p.exists() for p in idle)
 
 
-@pytest.mark.skipif(not hasattr(os, "getuid"), reason="ownership proof needs POSIX uids")
 def test_day_old_orphan_temps_go(box) -> None:
-    metrics = box[0] / "metrics"
-    old = [_old(box[0] / "rl_project_identity_cache.json.9mx2m1ox.tmp", days=2),
-           _old(metrics / ".kg_update_tokens.1241had7", days=2)]
+    """Without POSIX ownership (Windows) a bare ``*.tmp`` cannot be proven
+    VCO's and stays; the next write to its target sweeps it."""
+    old = [_old(box[0] / "metrics" / ".kg_update_tokens.1241had7", days=2)]
+    generic = _old(box[0] / "rl_project_identity_cache.json.9mx2m1ox.tmp", days=2)
+    if hasattr(os, "getuid"):
+        old.append(generic)
     young = _old(box[0] / "rl_project_identity_cache.json._d3_ip2g.tmp", days=0.5)
-    for p in (*old, young):
+    for p in (*old, generic, young):
         p.chmod(0o600)
-    assert _sweep(box).temps == 2
+    assert _sweep(box).temps == len(old)
     assert young.exists() and not any(p.exists() for p in old)
 
 

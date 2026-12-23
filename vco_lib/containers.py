@@ -1523,6 +1523,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Print `VCO_RUNTIME_*` assignments for a bash `eval` (the .sh hooks); "
              "the .ps1 hooks use --json + ConvertFrom-Json.",
     )
+    r.add_argument(
+        "--shared", action="store_true",
+        help="Share one successful answer between the hooks of a session start "
+             "(vco_lib.container_session_answer).",
+    )
     r.add_argument("--no-daemon", action="store_true", help="Skip the `<runtime> info` round-trip.")
     r.add_argument("--no-compose", action="store_true", help="Skip compose detection.")
     # v0.2.105: the runtime-neutral container-id lookup for the hooks (A of the
@@ -1544,7 +1549,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     args = _build_arg_parser().parse_args(argv)
     if args.cmd == "resolve":
-        res = resolve(probe_daemon=not args.no_daemon, probe_compose=not args.no_compose)
+        if args.shared and not (args.no_daemon or args.no_compose):
+            from vco_lib.container_session_answer import resolve_shared  # noqa: PLC0415 — it imports this module
+
+            res = resolve_shared()
+        else:
+            res = resolve(probe_daemon=not args.no_daemon, probe_compose=not args.no_compose)
         # R9 H5: a runtime (or its compose front-end) found only in the usual
         # install locations must also be DRIVABLE by the caller, which runs it
         # by name. `search_path` is the caller's PATH with those directories
@@ -1604,4 +1614,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
-    sys.exit(main())
+    # Under `-m` this file is `__main__`, a second copy of the module the shared
+    # answer imports: its RuntimeState members would not be these ones.
+    from vco_lib.containers import main as _main
+
+    sys.exit(_main())

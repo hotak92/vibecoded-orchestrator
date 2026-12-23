@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overwriting files without a backup.
 - Help and documentation that still named Ollama as VCO's model runtime (`install.ps1 -Help` among them) now say what
   runs since v0.2.111: llama.cpp's model server.
+- **Opening a project costs less work.** Three start-up checks each asked podman or docker the same questions at the
+  same moment. They now share one answer for a minute; a failed or old answer is never reused.
 
 ### Removed
 
