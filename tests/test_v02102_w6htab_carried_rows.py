@@ -264,17 +264,22 @@ def _project(tmp_path: Path, hooks: dict) -> Path:
     return tmp_path
 
 
+def _older_drain_cmd(template: dict) -> str:
+    """The row as an older launcher parked it: with a relative path (the
+    Windows template never had one)."""
+    return _drain_cmd(template).replace('"${CLAUDE_PROJECT_DIR:-.}/.claude', ".claude").replace('.sh"', ".sh")
+
+
 def test_cli_answers_from_the_callers_rows_and_the_projects_file(tmp_path: Path) -> None:
     from vco_lib.bundle_settings_io import settings_template_path
 
     template = json.loads(settings_template_path(REPO_ROOT).read_text(encoding="utf-8"))
     folder = _project(tmp_path, _parked_on_stop_everywhere_off(template)["hooks"])
     rc, out = _run_cli({"project_folder": str(folder), "parked": [
-        {"event": "Stop", "matcher": "", "command": _drain_cmd(template)}]})
+        {"event": "Stop", "matcher": "", "command": _older_drain_cmd(template)}]})
     assert rc == 0 and out["ok"] is True
     assert sorted(r["event"] for r in out["carried"]) == ["SessionEnd", "SubagentStop"]
-    assert {r["parked_command"] for r in out["carried"]} == {
-        "bash .claude/hooks/stop-drain-citations.sh"}
+    assert {r["parked_command"] for r in out["carried"]} == {_older_drain_cmd(template)}
 
 
 def test_cli_with_no_parked_rows_answers_empty_without_reading_anything(tmp_path: Path) -> None:
@@ -331,7 +336,7 @@ def _drain_off_request(tmp_path: Path) -> dict:
     template = json.loads(settings_template_path(REPO_ROOT).read_text(encoding="utf-8"))
     folder = _project(tmp_path, _parked_on_stop_everywhere_off(template)["hooks"])
     return {"project_folder": str(folder), "parked": [
-        {"event": "Stop", "matcher": "", "command": _drain_cmd(template)}]}
+        {"event": "Stop", "matcher": "", "command": _older_drain_cmd(template)}]}
 
 
 def test_cli_a_named_root_that_does_not_exist_fails_loudly(tmp_path: Path) -> None:
