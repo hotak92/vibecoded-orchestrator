@@ -220,20 +220,22 @@ def generate_document_summary(server, title: str, content: str) -> Optional[str]
 
     ``summary_backends`` is imported OUTSIDE the soft-fail below: it ships
     beside this script in every bundle, so a failed import is a broken
-    install and must fail loudly."""
+    install and must fail loudly.
+
+    The rules of a note's summary hold (``ask_shorter``): the whole document
+    is sent, fitted to the tier that answers, and a text that is not shorter
+    than the document is not used."""
     import summary_backends as _sb  # pyright: ignore[reportMissingImports]
+    from vco_lib.summary_length import length_limit
 
-    sample = content[:3000]
-    prompt = f"""Summarize this document in 2-3 clear sentences. Focus on the main topic and key insights.
-
-Document Title: {title}
-
-Content:
-{sample}
-
-Summary:"""
+    label = "document-summary"
     try:
-        text = _sb.call_llm(prompt, label="document-summary")
+        text = _sb.ask_shorter(
+            lambda prompt: _sb.call_llm(prompt, label=label),
+            "Summarize this document in 2-3 clear sentences, covering all of it, "
+            "not only its beginning. Focus on the main topic and key insights.",
+            f"Document Title: {title}\n\nContent:\n", content,
+            length_limit(content, at_most=1000, share=2), label=label)
     except Exception as e:  # noqa: BLE001 - no tier answered: no summary node
         print(f"  ⚠️  Document summary not generated ({e}) - no summary node "
               f"written or refreshed for '{title}'")

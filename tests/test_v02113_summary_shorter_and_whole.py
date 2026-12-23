@@ -411,3 +411,51 @@ def test_a_batch_carries_the_whole_code_and_refuses_a_long_answer():
     good = {"one_liner": GOOD, "summary": GOOD}
     assert mod.batch_answer(good, True, [], BODY_9K) is not None
     assert mod.batch_answer({**good, "summary": "s" * 500}, True, [], "c" * 450) is None
+
+
+def test_the_generator_and_the_pending_scan_read_one_header(tmp_path, monkeypatch):
+    """A blank line above the header: the scan took the header for text."""
+    from vco_lib import summary_health
+    from vco_lib.kg_node_status import split_frontmatter
+
+    project = Project(tmp_path, monkeypatch)
+    path = project.note(NOTE_180)
+    path.write_text("\n---\ntitle: Real title\nsummary_of: " + "x" * 600
+                    + f"\n---\n\n{NOTE_180}\n", encoding="utf-8")
+    title, text, body = project.mod.read_node(path)
+    assert (title, body) == ("Real title", NOTE_180)
+    assert split_frontmatter(text)[1].strip() == body
+    assert summary_health.scan_pending(tmp_path).total == 0
+
+
+# ── the summary node of a long document ──────────────────────────────────────
+
+@pytest.fixture()
+def documents(monkeypatch):
+    mod = _load("process_documents")
+    import summary_backends as sb
+
+    prompts: list = []
+    answers = [GOOD]
+
+    def call(prompt, **_kw):
+        prompts.append(prompt)
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(sb, "call_llm", call)
+    return SimpleNamespace(mod=mod, prompts=prompts, answers=answers, sb=sb)
+
+
+def test_a_document_is_summarized_whole(documents):
+    assert documents.mod.generate_document_summary(None, "T", NOTE_70K) == GOOD
+    prompt = documents.prompts[0]
+    assert FIRST in prompt and LAST in prompt
+    small = prompt.fitted(documents.sb.LOCAL_PROMPT_CHAR_BUDGET)
+    assert LAST in small and "CUT" in small
+
+
+def test_a_document_summary_as_long_as_the_document_is_not_used(documents):
+    documents.answers[:] = ["x" * 2000, GOOD]
+    assert documents.mod.generate_document_summary(None, "T", NOTE_900) == GOOD
+    documents.answers[:] = ["x" * 2000]
+    assert documents.mod.generate_document_summary(None, "T", NOTE_900) is None
