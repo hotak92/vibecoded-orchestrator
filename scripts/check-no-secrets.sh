@@ -130,6 +130,10 @@ EXCLUDE_PATHS=(
   ":(exclude)**/build/**"
 )
 
+# A non-ASCII path is printed as it is, not quoted and octal-escaped (a quoted
+# name matches no file and no pattern, so it left the scan without a word).
+git() { command git -c core.quotepath=off "$@"; }
+
 # Determine the file set:
 # - if invoked as a pre-commit hook → only the staged additions
 # - otherwise → the full tracked tree
@@ -166,7 +170,7 @@ scan_files() {
     # long list into batches and one batch has no match, xargs exits
     # 123 even though another batch DID match; keying on exit status
     # would silently drop that report.
-    matches=$(printf '%s\n' "$list" | xargs -r grep -l "$mode" -- "$token" 2>/dev/null || true)
+    matches=$(printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 -r grep -l "$mode" -- "$token" 2>/dev/null || true)
     if [ "$mode" = "-E" ] && [ -n "$matches" ]; then
       # Credential SHAPES honour the ONE explicit test-placeholder opt-out
       # (owner ruling 2026-10-12, same rule as the hook scanners): a line

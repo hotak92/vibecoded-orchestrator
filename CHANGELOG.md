@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two classes), overloads and per-system variants shared one name, so search, summaries and callers showed only one of
   them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).
   A symbol with no namesake in its file keeps its name and is not indexed again.
+- **Files with accents or other non-ASCII letters in their path are no longer skipped.** Git prints such a path in an
+  escaped form that matches no file, so an incremental code-graph update never indexed an edited or renamed `café.py`
+  while removing its old entries. The launcher's update dialogs now show such names as they are, an agent worktree that
+  holds only caches under such a folder is cleaned up, and the repository's own privacy and secret checks read them.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

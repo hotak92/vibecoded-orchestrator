@@ -338,7 +338,7 @@ if ($LASTEXITCODE -ne 0) {
     $SnapExcludes = @(':(exclude).claude/worktrees') + @($SnapGlobs | ForEach-Object { ":(exclude,glob)$_" })
     $SnapCredSpecs = @($SnapGlobs | ForEach-Object { ":(glob)$_" })
     try {
-        $SnapCredExcluded = (@(& git -C $ToplevelAbs ls-files --cached --others --exclude-standard -- @SnapCredSpecs 2>$null) |
+        $SnapCredExcluded = (@(& git -C $ToplevelAbs -c core.quotepath=off ls-files --cached --others --exclude-standard -- @SnapCredSpecs 2>$null) |
             Sort-Object -Unique | Select-Object -First 20) -join " "
     } catch { $SnapCredExcluded = "" }
     $SnapSha = ""

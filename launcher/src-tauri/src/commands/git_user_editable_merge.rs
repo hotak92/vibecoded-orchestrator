@@ -413,7 +413,7 @@ async fn list_diff_files(
     let spec = format!("{}...{}", base, theirs);
     let out = tokio::process::Command::new("git")
         .silent()
-        .args(["diff", "--name-only", &spec])
+        .args(["diff", "--name-only", "-z", &spec])
         .current_dir(install_path)
         .output()
         .await
@@ -423,11 +423,7 @@ async fn list_diff_files(
         // `git pull` later will surface the real error.
         return Ok(Vec::new());
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect())
+    Ok(crate::commands::git_cmd::parse_z_paths(&out.stdout))
 }
 
 /// List paths with unstaged working-tree modifications. We only want
@@ -3314,8 +3310,7 @@ pub(crate) struct GeneratedDivergence {
 
 /// v0.2.89 — list allowlisted paths git modified between two revs (`-z` for
 /// LITERAL NUL-separated paths — the `core.quotePath` octal-escaping bug is
-/// documented at `tracked_modified_overlapping_upstream`; the non-`-z`
-/// `list_diff_files` must NOT be reused here). `--diff-filter=M` scopes v1 to
+/// documented at `tracked_modified_overlapping_upstream`). `--diff-filter=M` scopes v1 to
 /// modified-both-sides. Never raises; on any git error returns an empty set
 /// (conservative — the caller then treats nothing as committed-divergent and
 /// the existing flow surfaces).

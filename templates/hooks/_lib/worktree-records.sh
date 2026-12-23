@@ -810,7 +810,7 @@ _wtrec_reap_rec() {
         _wtrec_out kept head_moved_or_commits
         return 0
     fi
-    if ! st="$(git -C "$path" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"; then
+    if ! st="$(git -C "$path" -c core.quotepath=off status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"; then
         _wtrec_out kept status_unreadable
         return 0
     fi

@@ -513,7 +513,7 @@ EOF
 $SNAP_GLOBS
 EOF
     # The credential files this snapshot leaves out (named in the notice).
-    SNAP_CRED_EXCLUDED="$(git -C "$TOPLEVEL_ABS" ls-files --cached --others --exclude-standard \
+    SNAP_CRED_EXCLUDED="$(git -C "$TOPLEVEL_ABS" -c core.quotepath=off ls-files --cached --others --exclude-standard \
         -- "${SNAP_CRED_SPECS[@]}" 2>/dev/null | sort -u | head -20 | tr '\n' ' ' || true)"
     SNAP_TMP="$(mktemp -d 2>/dev/null || true)"
     SNAP_SHA=""

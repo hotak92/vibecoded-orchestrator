@@ -4625,13 +4625,13 @@ pub(crate) async fn collect_diverged_files(repo: &Path, branch: &str) -> Diverge
     let run_diff = |spec: String| {
         let repo = repo.to_path_buf();
         async move {
-            let out = run_git_raw(&repo, &["diff", "--name-only", spec.as_str()]).await;
+            let out = run_git_raw(&repo, &["diff", "--name-only", "-z", spec.as_str()]).await;
             match out {
-                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect::<std::collections::BTreeSet<String>>(),
+                Ok(o) if o.status.success() => {
+                    crate::commands::git_cmd::parse_z_paths(&o.stdout)
+                        .into_iter()
+                        .collect::<std::collections::BTreeSet<String>>()
+                }
                 _ => std::collections::BTreeSet::new(),
             }
         }
@@ -4692,32 +4692,24 @@ async fn legacy_collect_diverged_files(repo: &Path, branch: &str) -> Vec<String>
         crate::commands::self_update::VCO_UPSTREAM_REMOTE,
         branch
     );
-    let out = run_git_raw(repo, &["diff", "--name-only", legacy_spec.as_str()]).await;
+    let out = run_git_raw(repo, &["diff", "--name-only", "-z", legacy_spec.as_str()]).await;
     let out = match out {
         Ok(o) if o.status.success() => o,
         _ => return Vec::new(),
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::commands::git_cmd::parse_z_paths(&out.stdout)
 }
 
 /// Best-effort: collect the list of currently-conflicted files after a
 /// merge or rebase. `git diff --name-only --diff-filter=U` lists every
 /// path with unresolved merge markers.
 pub(crate) async fn collect_conflicted_files(repo: &Path) -> Vec<String> {
-    let out = run_git_raw(repo, &["diff", "--name-only", "--diff-filter=U"]).await;
+    let out = run_git_raw(repo, &["diff", "--name-only", "-z", "--diff-filter=U"]).await;
     let out = match out {
         Ok(o) if o.status.success() => o,
         _ => return Vec::new(),
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::commands::git_cmd::parse_z_paths(&out.stdout)
 }
 
 /// The `orchestrator_update_conflict` payload the conflict modal renders
@@ -6412,7 +6404,7 @@ pub(crate) fn clear_update_resume_deferral_if_solo(install_path: &Path) {
 /// the tree is clean. Reads file contents via `git grep` so the scan
 /// covers tracked files only (no node_modules / target / etc).
 pub(crate) async fn detect_remaining_conflict_markers(repo: &Path) -> Vec<String> {
-    let out = run_git_raw(repo, &["grep", "--name-only", "-E", "^(<{7}|={7}|>{7}) "]).await;
+    let out = run_git_raw(repo, &["grep", "--name-only", "-z", "-E", "^(<{7}|={7}|>{7}) "]).await;
     let out = match out {
         Ok(o) => o,
         Err(_) => return Vec::new(),
@@ -6423,11 +6415,7 @@ pub(crate) async fn detect_remaining_conflict_markers(repo: &Path) -> Vec<String
     if code != 0 && code != 1 {
         return Vec::new();
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::commands::git_cmd::parse_z_paths(&out.stdout)
 }
 
 /// v0.2.78 ITEM #0 (F4) — decide whether a resume request is a benign no-op:
@@ -15690,9 +15678,9 @@ MemAvailable:   23456789 kB
             let (tmp, _remote, local) = init_remote_and_clone();
             let seed = tmp.path().join("seed");
 
-            // Local touches 2: README.md (shared with upstream below) + LOCAL.md.
+            // Local touches 2: README.md (shared with upstream below) + caffè.md.
             add_local_divergent_commit(&local, "README.md", "base\nlocal line\n");
-            add_local_divergent_commit(&local, "LOCAL.md", "local-only\n");
+            add_local_divergent_commit(&local, "caffè.md", "local-only\n");
 
             // Upstream touches 5: README.md (the overlap) + 4 new files.
             // (`init_remote_and_clone` already pushed UPSTREAM.md — that is the
@@ -15714,7 +15702,8 @@ MemAvailable:   23456789 kB
                 ],
                 "A ∖ B"
             );
-            assert_eq!(sets.local_only, vec!["LOCAL.md".to_string()], "B ∖ A");
+            // v0.2.113: a non-ASCII name arrives as it is, not octal-escaped.
+            assert_eq!(sets.local_only, vec!["caffè.md".to_string()], "B ∖ A");
 
             let v = crate::commands::update_failure::non_ff_payload(
                 "main",

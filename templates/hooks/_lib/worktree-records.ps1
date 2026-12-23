@@ -693,7 +693,7 @@ function Invoke-WtrecReapRecord([string]$file, [string]$action, [string]$session
     $head = ""
     try { $head = [string](& git -C $path rev-parse HEAD 2>$null | Select-Object -First 1) } catch { }
     if ($head.Trim() -ne $base) { return (& $out "kept" "head_moved_or_commits") }
-    $stLines = @(& git -C $path status --porcelain --untracked-files=all --ignored=matching 2>$null)
+    $stLines = @(& git -C $path -c core.quotepath=off status --porcelain --untracked-files=all --ignored=matching 2>$null)
     if ($LASTEXITCODE -ne 0) { return (& $out "kept" "status_unreadable") }
     $st = (@(Select-WtrecNotGenerated ([string[]]$stLines) | Where-Object { $_ }) -join "`n")
     if ($st.Trim()) { return (& $out "kept" "has_changes") }
