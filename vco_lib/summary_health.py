@@ -55,6 +55,9 @@ Sidecar shapes (read-only here; the generators own the writes):
   code ``<root>/.claude/.code_formats.json`` — keyed
        ``file_path::full_name``, entry carries ``backend`` +
        ``content_hash`` taken from the Weaviate row.
+  An entry whose text is deliberately absent (source too short, or no shorter
+  answer) says so in ``omitted`` and is never pending
+  (``vco_lib.summary_length``).
   Both also carry ``model`` since v0.2.112 (additive: older entries lack
   it and stay current — the pending scan reads backend and hash only).
 """
@@ -79,6 +82,7 @@ if __package__ in (None, ""):  # direct-script execution fallback
 from vco_lib import deferral_emit, python_exe
 from vco_lib.deferral_report import DeferralEntry
 from vco_lib.node_formats_keys import canonicalize_keys, sidecar_key
+from vco_lib.summary_length import MIN_NOTE_CHARS, shows_own_text
 
 #: The ONE condition id this module emits / resolves. Declared in
 #: ``vco_lib/deferral_conditions.toml`` (class action_required,
@@ -147,8 +151,8 @@ class PendingSet:
     #: KG nodes whose sidecar names a non-preferred backend AND whose
     #: content hash is CURRENT — the frozen rows ordinary runs skip.
     kg_stale: list = field(default_factory=list)
-    #: KG nodes with no usable summary entry at all (archived and empty ones
-    #: have none by design and are not listed).
+    #: KG nodes with no usable summary entry at all (archived, empty and very
+    #: short ones have none by design and are not listed).
     kg_missing: list = field(default_factory=list)
     #: Code sidecar entry keys naming a non-preferred backend.
     code_stale: list = field(default_factory=list)
@@ -168,7 +172,8 @@ def _load_json(path: Path) -> dict:
 
 def _is_summarized(node_path: Path) -> bool:
     """Does the generator write a summary for this node at all? Not for an
-    archived one, nor for a file with no text below its frontmatter."""
+    archived one, nor for a file whose text below its frontmatter is too short
+    to summarize (or absent)."""
     from vco_lib.kg_node_status import is_archived_content  # noqa: PLC0415
 
     try:
@@ -177,7 +182,7 @@ def _is_summarized(node_path: Path) -> bool:
         return True  # the ordinary run will surface it
     parts = text.split("---", 2) if text.startswith("---") else []
     body = parts[2] if len(parts) == 3 else text
-    return bool(body.strip()) and not is_archived_content(node_path, text)[0]
+    return len(body.strip()) >= MIN_NOTE_CHARS and not is_archived_content(node_path, text)[0]
 
 
 def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> PendingSet:
@@ -203,7 +208,7 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
             if not isinstance(entry, dict) or not (
                 entry.get("summary") or entry.get("description")
             ):
-                if _is_summarized(node_path):
+                if not shows_own_text(entry) and _is_summarized(node_path):
                     pending.kg_missing.append(rel)
                 continue
             if entry.get("backend") == preferred:
@@ -217,7 +222,8 @@ def scan_pending(project_root: Path, *, preferred: str = PREFERRED_TIER) -> Pend
                 pending.kg_stale.append(rel)
     code_formats = _load_json(project_root / CODE_SIDECAR_RELPATH)
     for key, entry in code_formats.items():
-        if isinstance(entry, dict) and entry.get("backend") != preferred:
+        if (isinstance(entry, dict) and entry.get("backend") != preferred
+                and not shows_own_text(entry, ("one_liner",))):
             pending.code_stale.append(key)
     pending.code_stale.sort()
     return pending

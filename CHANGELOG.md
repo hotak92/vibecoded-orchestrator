@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   launcher's backend choice accept `kimi`. A provider switched off in the launcher is no longer called for summaries.
 - Cloud summary calls have room for models that think before they answer (16 384 output tokens, 600 s; before 350 and
   180 s). A reply with no text, or cut at the limit, is never stored; the next backend answers for that note.
+- **A summary covers the whole note and is always shorter than it.** The generator read only the first 3 000–4 000
+  characters of a note (2 000 of a chunk) and stored texts longer than the note itself. It now sends the whole text; for
+  a backend with a smaller window it sends the beginning and the end and says so in the prompt. The prompt states a
+  length limit scaled to the note, and an answer that is not shorter is asked for once more, then not stored. A note
+  below 600 characters gets no model call: search shows the note itself, and it is not reported as missing. Existing
+  summaries that are as long as their note are rewritten once by the next sync; all others stay. Code summaries follow
+  the same rules, and a function split into several chunks is summarized from all of them, not from the first.
 
 ### Fixed
 

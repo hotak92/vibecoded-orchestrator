@@ -33,7 +33,7 @@ from tests import test_v02103_nodeformats_merge as NF  # noqa: E402
 from tests import test_wiring_w8_shared_chunk_plan as W8  # noqa: E402
 
 EMPTY = "---\ntype: concept\n---\n\n"
-UNTITLED = "---\ntype: concept\n---\n\nprose with neither a title nor a heading.\n"
+UNTITLED = "---\ntype: concept\n---\n\n" + "prose with neither a title nor a heading.\n" * 20
 
 
 def _bulk(monkeypatch, capsys, kdir: Path, mod=None):

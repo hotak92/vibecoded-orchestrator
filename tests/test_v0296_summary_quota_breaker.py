@@ -315,7 +315,7 @@ class TestOtherStrikes:
 def _write_node(root: Path, rel: str, body: str) -> str:
     node = root / rel
     node.parent.mkdir(parents=True, exist_ok=True)
-    text = f"---\ntitle: {Path(rel).stem}\n---\n\n{body}"
+    text = f"---\ntitle: {Path(rel).stem}\n---\n\n{body * 100}"
     node.write_text(text, encoding="utf-8")
     return text
 
@@ -369,8 +369,8 @@ class TestScanPending:
     def test_what_the_generator_never_summarizes_is_not_missing(self, degraded_project):
         """Archived nodes and files without text have no summary by design."""
         for rel, text in {
-            "archive/old.md": "old text",
-            "concepts/done.md": "---\ntitle: D\nstatus: archived\n---\n\ntext",
+            "archive/old.md": "old text " * 100,
+            "concepts/done.md": "---\ntitle: D\nstatus: archived\n---\n\n" + "text " * 200,
             "concepts/blank.md": "---\ntype: concept\n---\n\n",
         }.items():
             node = degraded_project / "knowledge" / rel
@@ -389,7 +389,7 @@ class TestScanPending:
     def test_missing_project_is_all_missing(self, tmp_path):
         root = tmp_path / "fresh"
         (root / "knowledge").mkdir(parents=True)
-        _write_node(root, "knowledge/n.md", "body")
+        _write_node(root, "knowledge/n.md", "a body")
         pending = sh.scan_pending(root)
         assert pending.kg_missing == ["knowledge/n.md"]
         assert pending.code_stale == []

@@ -255,7 +255,7 @@ class ConsumeShippedSidecarLifecycleTest(unittest.TestCase):
             node = root / "knowledge" / "concepts" / "x.md"
             node.parent.mkdir(parents=True)
             node.write_text(
-                "---\ntitle: X Node\ntype: concept\n---\nbody text here\n",
+                "---\ntitle: X Node\ntype: concept\n---\n" + "body text here\n" * 50,
                 encoding="utf-8",
             )
             full = node.read_text(encoding="utf-8")
