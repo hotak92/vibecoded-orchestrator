@@ -48,6 +48,7 @@
 //! summarised project is therefore a (mostly) free no-op (counted under
 //! `nodes_unchanged`). Safe to invoke repeatedly via `retry_kg_summary`.
 
+use crate::commands::knowledge_activity::{self, KnowledgeJob};
 use serde::Serialize;
 use tauri::{command, AppHandle, Emitter, Manager, State};
 
@@ -684,7 +685,19 @@ pub fn spawn_initial_summary(
     // async_runtime::spawn, not tokio::spawn — sync fn, also called from
     // setup()/main thread via the boot-resume sweep (no reactor context).
     tauri::async_runtime::spawn(async move {
-        run_summary_task(app, project_id, project_name, folder_path).await;
+        // One activity (tray, panel), ended by the row every exit writes.
+        let job = KnowledgeJob::Summaries.start(&project_id, &project_name);
+        run_summary_task(app.clone(), project_id.clone(), project_name, folder_path).await;
+        let row = app.state::<Db>().get_kg_summary(&project_id).ok().flatten();
+        knowledge_activity::summaries_end(row.as_ref().map(|r| {
+            (
+                r.status.as_str(),
+                r.error_message.as_deref(),
+                r.nodes_failed,
+                r.nodes_skipped,
+            )
+        }))
+        .finish(job);
     });
 }
 
@@ -1542,6 +1555,17 @@ fn emit_summary(
         current_phase: current_phase.map(|s| s.to_string()),
     };
     let _ = app.emit(SUMMARY_EVENT, payload);
+    if let Some(phase) = current_phase {
+        let done = counts
+            .nodes_succeeded
+            .saturating_add(counts.nodes_unchanged)
+            .saturating_add(counts.nodes_failed)
+            .saturating_add(counts.nodes_skipped);
+        vct_launcher_core::activity::progress(
+            &KnowledgeJob::Summaries.activity_id(project_id),
+            knowledge_activity::summaries_progress(phase, done, counts.nodes_total),
+        );
+    }
 }
 
 /// Append `chunk` to `accum`, char-boundary-safe truncation to keep the

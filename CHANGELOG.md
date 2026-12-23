@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code graph and knowledge graph: a code-graph build shows the files done of the files to do and the file being
   read, also for a build the launcher did not start itself (the one that follows an install or an update), with the
   time since that build began. "Re-analyze code graph" and the sync of an extra code folder are listed in the
-  activity panel too, with the same lines. The code-graph parser install and the knowledge-graph duplicate scan show their
+  activity panel too, with the same lines. "Re-sync KG" and "Re-build KG summaries" are listed there as well, and a
+  sync that finds nothing to change says "already up to date" instead of "indexed 0 nodes". The code-graph parser install and the knowledge-graph duplicate scan show their
   progress too, and the queue of owed index work in Preferences > Services shows the job in progress.
 - Install, update and services: the first install shows its steps and live output in the wizard, the orchestrator
   update overlay shows the step and what `install.py` (pip included) is printing, and starting the services shows

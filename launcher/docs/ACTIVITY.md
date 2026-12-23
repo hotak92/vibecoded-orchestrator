@@ -125,6 +125,8 @@ What is queued today:
   is withdrawn.
 - **Code-graph build**: while it waits for the embed-admission lane (other
   indexing is running), `commands/codegraph.rs`.
+- **Knowledge sync**: while it waits for that lane or for another project's
+  sync, `commands/kg_sync.rs`.
 
 Not in the registry: the owed-work queue (jobs the machine still owes after
 an install or an update). The launcher reads it only on demand, through a
@@ -156,7 +158,10 @@ not. Today:
 - a module start whose default-weights download left
   `weights_download_deferred` set (the module runs, without its default
   weights) — `commands/modules.rs`;
-- an Update all in which some projects failed and others were updated.
+- an Update all in which some projects failed and others were updated;
+- a knowledge sync that stored some files and not others, and summaries that
+  were not written because no summary service was available
+  (`commands/knowledge_activity.rs`).
 
 ### The drop guard
 
@@ -199,8 +204,8 @@ the future is "now"; an id that is already running keeps the start it has.
 ## Operations wired today
 
 Every `kind` and `id` in the code (`grep -rn "ActivitySpec::new"` under
-`launcher/src-tauri`). Update all queues its projects and a code-graph build
-is queued while it waits for other indexing (see "What is queued today"
+`launcher/src-tauri`). Update all queues its projects, and a code-graph build
+or a knowledge sync is queued while it waits for other indexing (see "What is queued today"
 above); every other operation goes straight to `running`.
 
 | Operation | `kind` | `id` | Title | Where |
@@ -214,6 +219,8 @@ above); every other operation goes straight to `running`.
 | Code-graph re-analyze (the "Re-analyze code graph" button) | `code_graph_reanalyze` | `code_graph_reanalyze:<project id>` | Code graph re-analyze | `commands/codegraph_reanalyze.rs` |
 | Extra code folders: "Sync" on one folder, the re-index after a change | `code_graph_extras` | `code_graph_extras:<project id>` | Extra code folders | `commands/project_codegraph_extras.rs` |
 | Code-graph parsers install | `codegraph_parsers_install` | `codegraph_parsers:install` | Code-graph parsers | `commands/codegraph_parsers.rs` |
+| Knowledge sync ("Re-sync KG", a new project, an update) | `kg_sync` | `kg_sync:<project id>` | Knowledge sync | `commands/knowledge_activity.rs`, held in `commands/kg_sync.rs` |
+| Knowledge summaries ("Re-build KG summaries") | `kg_summaries` | `kg_summaries:<project id>` | Knowledge summaries | `commands/knowledge_activity.rs`, held in `commands/kg_summary.rs` |
 | KG duplicate scan | `kg_duplicates` | `kg_duplicates:<project id>` | Duplicate scan | `commands/orchestrator_core.rs` |
 | Orchestrator install / update (`install.py`) | `install_step` | `orchestrator:install` | Orchestrator install / Orchestrator update | `commands/update_pipeline.rs` |
 | Starting the services | `services_start` | `services:start` | Starting services | `commands/lifecycle.rs` |

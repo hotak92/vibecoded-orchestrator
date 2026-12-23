@@ -103,6 +103,8 @@ pub mod install_preflight;
 pub mod kg;
 pub mod kg_summary;
 pub mod kg_sync;
+// "Re-sync KG" and "Re-build KG summaries" in the activity registry.
+pub mod knowledge_activity;
 pub mod lifecycle;
 // v0.2.106: Preferences, KG Summaries, "Local summary model" (opt-out).
 pub mod local_summary_model;

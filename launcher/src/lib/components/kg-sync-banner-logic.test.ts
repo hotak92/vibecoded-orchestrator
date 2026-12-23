@@ -13,6 +13,7 @@ import {
   kgSyncTotalCount,
   kgSyncBannerRunningLabel,
   kgSyncBannerSuccessLabel,
+  kgSyncBannerDetail,
 } from './kg-sync-banner-logic';
 import type { KgSyncView } from '$lib/types/launcher';
 
@@ -141,6 +142,34 @@ describe('kgSyncBannerSuccessLabel — indexed count, not discovered total (D12)
     expect(kgSyncBannerSuccessLabel(view({ kg_total: 0, kg_succeeded: 0 }))).toBe(
       'KG sync: complete',
     );
+  });
+});
+
+describe('a run with nothing to write (field report 2026-12-23)', () => {
+  // What the stored row holds afterwards: no skip counts.
+  const synced = view({
+    status: 'success',
+    kg_total: 3,
+    kg_succeeded: 0,
+    docs_total: 7,
+    duration_ms: 15930,
+  });
+
+  it('says the project is up to date, not "indexed 0 nodes"', () => {
+    expect(kgSyncBannerSuccessLabel(synced)).toBe('KG sync: already up to date');
+    expect(kgSyncBannerDetail(synced)).toBe(
+      'knowledge/: 3 files, none updated · docs/: 7 files, none updated · Took 15.9s',
+    );
+  });
+
+  it('never hides failures behind "up to date"', () => {
+    const v = view({ status: 'success', kg_total: 3, kg_succeeded: 0, kg_failed: 1 });
+    expect(kgSyncBannerSuccessLabel(v)).toBe('KG sync: indexed 0 nodes');
+    expect(kgSyncBannerDetail(v)).toBe('knowledge/: 3 files, none updated (1 failed)');
+  });
+
+  it('keeps the live counter while running', () => {
+    expect(kgSyncBannerDetail(view({ kg_total: 3, kg_succeeded: 1 }))).toBe('knowledge/: 1/3');
   });
 });
 

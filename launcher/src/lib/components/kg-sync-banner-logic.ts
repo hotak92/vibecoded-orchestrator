@@ -108,12 +108,41 @@ export function kgSyncBannerRunningLabel(
  * intentionally-skipped nodes were counted as "succeeded" by the script,
  * so "indexed 117 nodes" could include 4 that are deliberately absent
  * from Weaviate; now the skip count is surfaced instead of hidden.
+ *
+ * A run that had nothing to write is the normal result of "Re-sync KG" on a
+ * project already in sync: it says so, because "indexed 0 nodes" read as a
+ * failure (field report 2026-12-23).
  */
 export function kgSyncBannerSuccessLabel(v: KgSyncView): string {
   const total = kgSyncTotalCount(v);
   if (total === 0) return 'KG sync: complete';
   const indexed = v.kg_succeeded + v.docs_succeeded;
   const skipped = (v.kg_skipped ?? 0) + (v.docs_skipped ?? 0);
+  if (indexed === 0 && v.kg_failed + v.docs_failed === 0) {
+    return 'KG sync: already up to date';
+  }
   const base = `KG sync: indexed ${indexed} node${indexed === 1 ? '' : 's'}`;
   return skipped > 0 ? `${base} (${skipped} skipped)` : base;
+}
+
+/**
+ * Detail line of KgSyncBanner. After a successful run it says how many files
+ * were looked at and how many were written; "0/3" is kept for the live
+ * counter and for failures, where the ratio is the point.
+ */
+export function kgSyncBannerDetail(v: KgSyncView): string {
+  const parts: string[] = [];
+  const folder = (name: string, total: number, ok: number, failed: number) => {
+    if (total === 0 && ok === 0) return;
+    const fail = failed > 0 ? ` (${failed} failed)` : '';
+    parts.push(
+      v.status === 'success'
+        ? `${name}: ${total} file${total === 1 ? '' : 's'}, ${ok === 0 ? 'none' : ok} updated${fail}`
+        : `${name}: ${ok}/${total}${fail}`,
+    );
+  };
+  folder('knowledge/', v.kg_total, v.kg_succeeded, v.kg_failed);
+  folder('docs/', v.docs_total, v.docs_succeeded, v.docs_failed);
+  if (v.duration_ms != null) parts.push(`Took ${(v.duration_ms / 1000).toFixed(1)}s`);
+  return parts.join(' · ');
 }
