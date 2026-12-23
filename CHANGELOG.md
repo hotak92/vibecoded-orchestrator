@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+
 ### Fixed
 
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 - **The dashboard's telemetry switches are real.** "Telemetry" and "anonymous usage" on the launcher's dashboard were saved
