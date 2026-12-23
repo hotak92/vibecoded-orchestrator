@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.common import windows_shell as ws
+from tests.common.child_env import child_env
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def test_the_relay_runs_the_fake_with_its_arguments_and_exit_code(tmp_path, monk
     fake.write_bytes(b"#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1:])\nsys.exit(7)\n")
     twin = ws.add_windows_twin(fake)
     assert twin == fake.with_name("docker.exe")
-    done = subprocess.run([sys.executable, str(twin), "a b", "c&d"],
+    done = subprocess.run([sys.executable, str(twin), "a b", "c&d"], env=child_env(),
                           capture_output=True, text=True, encoding="utf-8")
     assert (done.returncode, done.stdout.strip()) == (7, "['a b', 'c&d']"), done.stderr
 
