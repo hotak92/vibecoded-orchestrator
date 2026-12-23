@@ -636,7 +636,9 @@ DIST
     fi
 
     # Rule 1: the first dist candidate that exists AND is fresh.
-    for c in "${dist_cands[@]}"; do
+    # The list is empty on a non-x86_64 Linux host, and bash before 4.4 calls
+    # expanding an empty array under `set -u` an unbound variable.
+    for c in ${dist_cands[@]+"${dist_cands[@]}"}; do
         if [ -x "$c" ] && _bundled_binary_is_fresh "$c"; then
             dist_bin="$c"
             break

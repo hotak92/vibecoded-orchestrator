@@ -232,8 +232,8 @@ T=$(mktemp -d)
 plant_bin "$T/repo/launcher/dist/linux-x64/vct-launcher" "2026-10-01 12:00"     # fresh but x86_64
 plant_bin "$T/repo/launcher/src-tauri/target/release/vct-launcher" "2026-06-13 12:00" # older but native
 RES=$(run_find_binary linux "$T/repo" fresh aarch64)
-check "arm8-aarch64-linux-ignores-x64-dist (stdout)"  "$T/repo/launcher/src-tauri/target/release/vct-launcher" "$(printf '%s\n' "$RES" | grep '^OUT:')"
-check "arm8-aarch64-linux-ignores-x64-dist (reason)"  "no fresh bundled dist binary available" "$(printf '%s\n' "$RES" | grep 'Selected')"
+check "arm8-aarch64-linux-ignores-x64-dist (stdout)"  "$T/repo/launcher/src-tauri/target/release/vct-launcher" "$RES"
+check "arm8-aarch64-linux-ignores-x64-dist (reason)"  "no fresh bundled dist binary available" "$RES"
 rm -rf "$T"
 
 # ---------------------------------------------------------------------------
