@@ -1,3 +1,4 @@
+# ruff: noqa: F811 — the imported pytest fixtures are used as parameters
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.113: two symbols with the same name in ONE file are two rows with two
@@ -20,7 +21,7 @@ from tests.test_v0292_reindex_analyzer_gate import (  # noqa: F401 — fixtures
 )
 from vco_lib import codegraph_guards as guards
 from vco_lib import codegraph_references as refs
-from vco_lib.codegraph_entities import KIND_CLASS, KIND_FUNCTION, CodeEntity
+from vco_lib.codegraph_entities import KIND_CLASS, CodeEntity
 
 
 def _write(repo: Path, rel: str, text: str) -> None:

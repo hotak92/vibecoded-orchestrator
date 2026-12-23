@@ -56,6 +56,7 @@ from typing import (
 )
 
 from vco_lib.codegraph_defs import regex_fallback_hash_salt
+from vco_lib.codegraph_source_text import note_problem, read_source
 from vco_lib.codegraph_entities import CodeEntity, KIND_API
 
 
@@ -182,8 +183,12 @@ def run_pure_extractor(
     config file) re-walks and relinks — and one with no config link keeps its
     plain hash.
     """
-    content = file_path.read_text(encoding="utf-8", errors="ignore")
-    reason = (skip_check(content, file_path) if skip_check is not None
+    source = read_source(file_path)
+    if source.problem:  # named in the run's summary, never half-read in silence
+        note_problem(ctx, file_path.relative_to(repo_root).as_posix(), source)
+    content = source.text or ""
+    reason = (source.problem if source.text is None
+              else skip_check(content, file_path) if skip_check is not None
               else "looks minified/generated" if _is_minified_content(content) else None)
     if reason:
         try:

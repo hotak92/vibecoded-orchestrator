@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A commit that touches only PowerShell or Svelte files updates the code graph.** The catch-up that runs after a commit
   used its own list of file types without `.ps1`, `.psm1` and `.svelte`, so it recorded such a commit as indexed without
   indexing it. It now uses the indexer's own list.
+- **UTF-16 and other non-UTF-8 source files are indexed properly.** A script saved as UTF-16 (the default of Windows
+  PowerShell 5.1 when it writes a file) had no functions in the code graph, a Latin-1 file lost its accented letters, and
+  a Python file with a byte-order mark was skipped. A file that cannot be read as text is now counted and named at the
+  end of the run (`Files not read cleanly`).
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

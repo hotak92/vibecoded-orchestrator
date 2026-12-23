@@ -554,7 +554,8 @@ def extract_python_file(
 
     # Parse AST
     try:
-        tree = ast.parse(content, filename=str(file_path))
+        # A UTF-8 byte-order mark is legal in a file and an error in a string.
+        tree = ast.parse(content.removeprefix("\ufeff"), filename=str(file_path))
     except SyntaxError as e:
         print(f"⚠️  Syntax error in {file_path.relative_to(repo_root)}: {e}")
         # Walk-time no-op: no module, stats verbatim (matches the imperative

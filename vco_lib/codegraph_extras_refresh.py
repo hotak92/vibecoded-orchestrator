@@ -512,7 +512,7 @@ def run_analyzer(
         True, "ok", int(final.get("files_analyzed", 0) or 0), entities, duration_ms,
         deleted_files=int(final.get("deleted_files", 0) or 0),
         deleted_entities=int(final.get("deleted_file_entities", 0) or 0),
-        tally=str(final.get("tally") or ""),
+        tally="; ".join(str(final[k]) for k in ("tally", "source_problems") if final.get(k)),
     )
 
 

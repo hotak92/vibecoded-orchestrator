@@ -427,7 +427,8 @@ try:
     # skip fires there and whose end-of-walk flush is the analyzer's.
     from vco_lib import codegraph_lang as _codegraph_lang
     from vco_lib import codegraph_config_refs as _cfg_refs  # v0.2.105: config-file links
-    from vco_lib.codegraph_lang.config import CONFIG_GLOBS, CONFIG_NAME_SKIP_SUFFIXES
+    from vco_lib.codegraph_lang.config import (
+        CONFIG_DISPATCH_KEY, CONFIG_FORMATS, CONFIG_GLOBS, CONFIG_NAME_SKIP_SUFFIXES)
     from vco_lib.codegraph_lang._shared import (
         prune_policy_skipped_files as _prune_policy_skipped_files,
     )
@@ -481,11 +482,13 @@ try:
     # v0.2.105: the source-exclusion decision (walk + single-file) lives in ONE
     # vco_lib home; the walk now judges only the path BELOW its root.
     from vco_lib.codegraph_source_filter import (  # noqa: F401 — two re-exports (tests)
+        CODE_EXT_TO_LANG,
         classify_finder_files as _classify_finder_files_impl,
         is_under_transient_state as _is_under_transient_state,
         keep_source_file as _keep_source_file,
         path_is_excluded as _path_is_excluded,
     )
+    from vco_lib import codegraph_source_text as _source_text
     from vco_lib import codegraph_walk_diagnosis as _walk_diag  # v0.2.105: empty-walk verdict
     # v0.2.91 dogfood fix: the orchestrator-root heuristic behind the
     # `--index-dot-claude` default has TWO callers now (here and the deferral
@@ -852,33 +855,8 @@ def _canonical_lang_id(label: Optional[str]) -> str:
 # `_dispatch_name_for_file`). A file whose extension is absent from this
 # table is silently a no-op in single-file mode (matches the directory
 # walk, which would never have discovered it either).
-_EXT_TO_DISPATCH_NAME: Dict[str, str] = {
-    ".py":     "python",
-    ".lua":    "lua",
-    ".cpp":    "cpp",
-    ".cc":     "cpp",
-    ".cxx":    "cpp",
-    ".c":      "cpp",   # _find_cpp_files globs *.c into the cpp dispatch
-    ".h":      "cpp",
-    ".hpp":    "cpp",
-    ".js":     "javascript",
-    ".mjs":    "javascript",
-    ".jsx":    "javascript",
-    ".ts":     "typescript",
-    ".tsx":    "typescript",
-    ".go":     "go",
-    ".rs":     "rust",
-    ".java":   "java",
-    ".rb":     "ruby",
-    ".sh":     "shell",
-    ".bash":   "shell",
-    ".cs":     "csharp",
-    ".proto":  "proto",
-    ".svelte": "svelte",
-    ".ps1":    "powershell",
-    ".psm1":   "powershell",
-    ".tweakers": "config", ".ini": "config", ".json": "config",  # codegraph_lang.config
-}
+_EXT_TO_DISPATCH_NAME: Dict[str, str] = {  # the ONE home + config files
+    **CODE_EXT_TO_LANG, **dict.fromkeys(CONFIG_FORMATS, CONFIG_DISPATCH_KEY)}
 
 
 # v0.2.72 (P5 + pre-gate audit F8): name-suffix skip sets for JS/TS build
@@ -3446,6 +3424,7 @@ class CodeGraphAnalyzer:
         # process must never leak into this run's stats. v0.2.103 (plan 24):
         # the per-collection ledger resets with it (remedy names REAL classes).
         _reset_prune_ledgers(self)  # + the unlisted-class record (v0.2.107 CG-2)
+        self._source_problems = {}  # v0.2.113: files not read cleanly (codegraph_source_text)
         self._policy_skipped = {}  # S16-3: per-run policy-skip record (flushed per walk)
         # v0.2.100 (--as-extra-path): repo_path IS an extra path → only rows PROVABLY
         # stamped with it are ever judged/deleted (source_is_owned strict).
@@ -3799,6 +3778,10 @@ class CodeGraphAnalyzer:
                 "(per-entity warnings above name each one)",
                 file=sys.stderr,
             )
+
+        stats['source_problems'] = _source_text.summary_line(self._source_problems)
+        if stats['source_problems']:
+            print(f"   ⚠️  {stats['source_problems']}")
 
         # v0.2.92 (Defect B): ONE accounting line per walk, never per
         # occurrence — one project measured ~4,000 of these.
@@ -6759,6 +6742,7 @@ def main():
                 # v0.2.92: non-zero => N entities embedded UN-CHUNKED because
                 # their chunk plan could not be computed => retrieval degraded.
                 "chunk_plan_failures": stats.get("chunk_plan_failures", 0),
+                "source_problems": stats.get("source_problems", ""),
                 "language": args.language or "",
                 "prune_stale": bool(args.prune_stale),
                 "tally": _tally_line,  # CGWRITE-11 (logged by the catch-up / extras refresh)
