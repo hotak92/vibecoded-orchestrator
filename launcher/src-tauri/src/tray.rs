@@ -161,6 +161,40 @@ fn show_main_and_emit<R: Runtime>(app: &AppHandle<R>, action: &TrayActionPayload
 /// two can never drift apart.
 pub(crate) const TRAY_MENU_ON_LEFT_CLICK: bool = false;
 
+/// Ids of the menu items the tray acts on itself. The menu is built with
+/// these constants and [`menu_action`] decides from them, so an item and
+/// its action cannot drift apart.
+const MENU_ID_OPEN: &str = "open";
+const MENU_ID_ACTIVITY: &str = "activity";
+const MENU_ID_QUIT: &str = "quit";
+const MENU_ID_HUB_STOP: &str = "hub_stop";
+
+/// What a click on a tray menu item does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction<'a> {
+    /// Show the launcher's main window.
+    OpenLauncher,
+    /// Open the activity panel — on Linux, where the tray icon reports no
+    /// clicks, the only way to it.
+    OpenActivityPanel,
+    Quit,
+    StopHub,
+    /// Any other id: forwarded to the GUI when [`tray_action_for_menu_id`]
+    /// knows it, otherwise nothing.
+    Other(&'a str),
+}
+
+/// The action of the menu item `id`. Pure.
+fn menu_action(id: &str) -> MenuAction<'_> {
+    match id {
+        MENU_ID_OPEN => MenuAction::OpenLauncher,
+        MENU_ID_ACTIVITY => MenuAction::OpenActivityPanel,
+        MENU_ID_QUIT => MenuAction::Quit,
+        MENU_ID_HUB_STOP => MenuAction::StopHub,
+        other => MenuAction::Other(other),
+    }
+}
+
 /// What a tray ICON event should do. Deliberately tiny — the menu path
 /// ("Open Launcher" and "Activity" items) is unaffected and stays the
 /// load-bearing route on Linux, where appindicator emits no icon events at
@@ -327,14 +361,14 @@ async fn hub_status_poll_loop<R: Runtime>(hub_label: MenuItem<R>, hub_stop: Menu
 }
 
 pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open", "Open Launcher", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, MENU_ID_OPEN, "Open Launcher", true, None::<&str>)?;
     // Opens the activity panel (the same one a left click on the icon
     // opens — and the only route to it on Linux, where the tray icon
     // reports no clicks). `apply_activity` keeps the counts in its label.
     let idle = ActivitySnapshot::empty();
     let activity_item = MenuItem::with_id(
         app,
-        "activity",
+        MENU_ID_ACTIVITY,
         activity_menu_label(&idle),
         true,
         None::<&str>,
@@ -362,7 +396,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // `services_label`'s in-place updates.
     let hub_stop = MenuItem::with_id(
         app,
-        "hub_stop",
+        MENU_ID_HUB_STOP,
         "Stop background hub",
         false, // disabled until poller detects running hub
         None::<&str>,
@@ -386,7 +420,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     )?;
     let about = MenuItem::with_id(app, "about", "About VibeCoded Tools", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_ID_QUIT, "Quit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -425,11 +459,11 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .tooltip(IDLE_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(TRAY_MENU_ON_LEFT_CLICK)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_main_window(app),
-            "activity" => crate::activity_panel::open_from_menu(app),
-            "quit" => crate::quit_dialog::confirm_and_quit(app),
-            "hub_stop" => {
+        .on_menu_event(|app, event| match menu_action(event.id.as_ref()) {
+            MenuAction::OpenLauncher => show_main_window(app),
+            MenuAction::OpenActivityPanel => crate::activity_panel::open_from_menu(app),
+            MenuAction::Quit => crate::quit_dialog::confirm_and_quit(app),
+            MenuAction::StopHub => {
                 // v0.2.21 Step 13: ask the detached vct-hub to stop.
                 // Spawn on a blocking task because `hub_status::stop()`
                 // synchronously waits up to
@@ -463,8 +497,8 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             }
             // v0.2.100 (WP-08): check_updates / about / project_<id> — one
             // event, one GUI listener (see TRAY_ACTION_EVENT).
-            other => {
-                if let Some(action) = tray_action_for_menu_id(other) {
+            MenuAction::Other(id) => {
+                if let Some(action) = tray_action_for_menu_id(id) {
                     show_main_and_emit(app, &action);
                 }
             }
@@ -1102,9 +1136,43 @@ mod tests {
     /// The menu must offer the panel: on Linux the tray icon reports no
     /// clicks, so the item is the only way to it.
     #[test]
-    fn the_menu_has_an_activity_item_that_opens_the_panel() {
+    fn the_activity_menu_item_opens_the_panel() {
+        assert_eq!(menu_action(MENU_ID_ACTIVITY), MenuAction::OpenActivityPanel);
+        // Not the launcher window, and not confused with its neighbours.
+        assert_eq!(menu_action(MENU_ID_OPEN), MenuAction::OpenLauncher);
+        assert_eq!(menu_action(MENU_ID_QUIT), MenuAction::Quit);
+        assert_eq!(menu_action(MENU_ID_HUB_STOP), MenuAction::StopHub);
+    }
+
+    /// Leave-alone leg: an id the tray does not act on itself is handed on
+    /// unchanged (the GUI-forwarded ones) and never opens the panel.
+    #[test]
+    fn other_menu_ids_are_not_tray_actions() {
+        for id in [
+            "check_updates",
+            "about",
+            "project_p-1",
+            "Activity",
+            "",
+            "services_status",
+        ] {
+            assert_eq!(menu_action(id), MenuAction::Other(id), "{id:?}");
+        }
+    }
+
+    /// The menu is built with the activity item, under the id the decision
+    /// knows. Only the code BEFORE the test module is searched, so this
+    /// cannot match its own text.
+    #[test]
+    fn the_menu_is_built_with_the_activity_item() {
         let src = include_str!("tray.rs");
-        assert!(src.contains(r#""activity" => crate::activity_panel::open_from_menu(app),"#));
-        assert!(src.contains("&activity_item,"));
+        let code = &src[..src.find("#[cfg(test)]").expect("the test module")];
+        let item = code
+            .find("let activity_item = MenuItem::with_id(")
+            .expect("the activity item is created");
+        assert!(code[item..item + 200].contains("MENU_ID_ACTIVITY,"));
+        let menu = code.find("Menu::with_items(").expect("the menu is built");
+        let end = menu + code[menu..].find(")?;").expect("end of the menu");
+        assert!(code[menu..end].contains("&activity_item,"));
     }
 }
