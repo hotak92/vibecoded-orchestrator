@@ -836,7 +836,14 @@ def extraction_gains(fx: object) -> bool:
     it for a file whose stored module row is current."""
     from vco_lib.codegraph_guards import file_entity_identities
 
-    return bool(getattr(fx, "nested_functions", 0)) or any(
+    if getattr(fx, "nested_functions", 0):
+        return True
+    if any(
+        "://" in str(row.get("raw_target") or "")
+        for group in getattr(fx, "interactions", ()) for row in group.interactions
+    ):
+        return True  # a service call by literal URL: most were not found before
+    return any(
         name is not None for name in file_entity_identities(getattr(fx, "entities", ()))
     )
 

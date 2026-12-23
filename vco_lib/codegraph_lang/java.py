@@ -34,9 +34,9 @@ from vco_lib.codegraph_defs import extract_definitions, note_path
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     run_pure_extractor,
     skip_leading_whitespace,
+    strip_comments,
 )
 
 # v0.2.92 WP-5b — tokens that may not appear in a member declaration's
@@ -367,8 +367,7 @@ def extract_java_file(
     file_hash = hashlib.sha256(content.encode()).hexdigest()
     relative_path = file_path.relative_to(repo_root).as_posix()
 
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "java")
 
     # import statements
     imports = re.findall(r'import\s+([\w.]+);', content)

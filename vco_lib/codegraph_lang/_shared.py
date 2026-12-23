@@ -1469,6 +1469,36 @@ def _scrub_for_brace_balance(line: str, language: Optional[str] = None) -> str:
     return scrubbed
 
 
+def strip_comments(content: str, language: str) -> str:
+    """``content`` without its comments, string literals intact, same lines.
+
+    v0.2.113: the ``//`` languages each cut every line at the first ``//``,
+    also inside a string, so ``fetch("https://…")`` lost its URL and no
+    literal-URL call was ever found in them. ``language`` is a ``lang_dispatch``
+    key. A single-line block comment becomes one space (``int/*x*/y`` stays two
+    tokens). A block comment that never closes is left as it is, as in
+    :func:`blank_block_comments_preserving_lines`.
+    """
+    syn = _syntax_for(language)
+    state: Optional[_ScrubState] = None
+    out: List[str] = []
+    for line in content.split("\n"):
+        if state is None and "/" not in line and not _MAY_SPAN_LINES.search(line):
+            out.append(line)
+            continue
+        kept, state = _scrub_line_stateful(line, syn, state, placeholder=" ", keep_strings=True)
+        out.append(kept)
+    if state is not None and state.is_comment:
+        return blank_block_comments_preserving_lines(
+            re.sub(r"//.*$", "", content, flags=re.MULTILINE))
+    return "\n".join(out)
+
+
+#: What can open a string that spans lines; a line with neither this nor a
+#: ``/`` needs no lexing (:func:`strip_comments` runs on every indexed file).
+_MAY_SPAN_LINES = re.compile(r'["`]')
+
+
 # ---------------------------------------------------------------------------
 # Cross-language call extraction
 # ---------------------------------------------------------------------------
@@ -1495,18 +1525,29 @@ _WS_LIBS = {"websocket", "websocket-client", "websockets", "socket.io-client", "
 
 
 #: ``requests.get("https://…")``, ``session.post(…)``, ``httpx.request("PUT",
-#: "https://…")``, Ruby ``HTTParty.get(…)``: a method call on an HTTP client.
-#: Unlike the bare ``fetch("…")`` form it takes only a whole URL:
-#: ``session.get("user_id")`` and ``client.get("some-key")`` are dictionary and
-#: cache reads.
+#: "https://…")``, Ruby ``HTTParty.get(…)``, Go ``http.Get`` / ``NewRequest``,
+#: Rust ``reqwest::get``, C# ``client.GetAsync``, Java ``URI.create``: a method
+#: call on an HTTP client. Unlike the bare ``fetch("…")`` form it takes only a
+#: whole URL: ``session.get("user_id")`` and ``client.get("some-key")`` are
+#: dictionary and cache reads.
 _HTTP_METHOD_CALL = re.compile(
-    r'(?:requests|httpx|aiohttp|http|client|session|axios|got|Faraday|HTTParty)'
-    r'\s*\.\s*(?P<method>get|post|put|patch|delete|head|options|request|stream|ws_connect)'
-    r'\s*\(\s*'
+    r'(?:requests|httpx|aiohttp|http|[Cc]lient|[Ss]ession|axios|got|Faraday|HTTParty|reqwest|ureq|URI)'
+    r'(?:::new\(\))?\s*(?:\.|::)\s*'
+    r'(?P<method>get|post|put|patch|delete|head|options|request|stream|ws_connect|create'
+    r'|NewRequest(?:WithContext)?'
+    r'|(?:Get|Post|Put|Patch|Delete|Head)(?:String|Stream|ByteArray|(?:From|As)?Json)?(?:Async)?)'
+    r'(?:<[^<>()]*>)?\s*\(\s*'
+    r'(?:\w+(?:\.\w+\(\))?\s*,\s*(?=["\']\w+["\']\s*,))?'  # Go's context argument
     r'(?:(?:method\s*=\s*)?["\'](?P<verb>[A-Za-z]+)["\']\s*,\s*)?'
     r'(?:url\s*=\s*)?'
     r'(?P<quote>["\'`])(?P<url>(?:https?|wss?)://(?:(?!\$\{)[^"\'`<>\s]){3,})(?P=quote)'
 )
+_HTTP_VERB = re.compile(r"get|post|put|patch|delete|head|options", re.IGNORECASE)
+
+#: Languages whose HTTP client needs no import the extractor could see (the
+#: global ``fetch``, a ``reqwest::`` path, a class of the standard library):
+#: there a call on a client name counts when its argument is a whole URL.
+_NO_IMPORT_GATE = frozenset({"JavaScript", "TypeScript", "Rust", "Java", "C++"})
 
 
 def _http_method_calls(content: str, language: str) -> List[Tuple[str, str]]:
@@ -1516,10 +1557,8 @@ def _http_method_calls(content: str, language: str) -> List[Tuple[str, str]]:
         line = content[content.rfind("\n", 0, m.start()) + 1:m.start()]
         if language == "Python" and line.lstrip().startswith("#"):
             continue  # the other languages arrive comment-stripped
-        method = m.group("method").upper()
-        if method in ("REQUEST", "STREAM", "WS_CONNECT"):
-            method = (m.group("verb") or "GET").upper()
-        calls.append((method, m.group("url")))
+        named = _HTTP_VERB.match(m.group("method"))
+        calls.append(((named.group() if named else m.group("verb") or "GET").upper(), m.group("url")))
     return calls
 
 
@@ -1572,7 +1611,8 @@ def _extract_external_calls(
     if language == "shell":
         http_lib = "curl/wget"  # always check shell files for curl/wget
 
-    if http_lib or language in ("csharp",):
+    gated = bool(http_lib) or language == "csharp"
+    if gated or language in _NO_IMPORT_GATE:
         # Literal URL patterns — only http(s):// or ws(s):// URLs
         # Match: method("URL"  or  method('URL'  or  method(`URL`  (no ${} inside)
         literal_url = re.compile(
@@ -1593,7 +1633,7 @@ def _extract_external_calls(
         found += [("", (m.group(1) or m.group(2) or m.group(3) or "").strip(), m)
                   for m in literal_url.finditer(c)]
         for method, raw, m in found:
-            if not raw or raw.startswith("$"):
+            if not raw or raw.startswith("$") or not (gated or "://" in raw):
                 continue
             # No verb in the call itself: infer it from the context
             ctx = c[max(0, m.start() - 60):m.start() + len(raw) + 10].lower() if m else ""

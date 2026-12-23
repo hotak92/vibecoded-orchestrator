@@ -36,9 +36,9 @@ from vco_lib.codegraph_rust_modules import rust_effective_file_hash, rust_file_i
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     run_pure_extractor,
     scan_to_declaration_terminator,
+    strip_comments,
 )
 
 _RUST_USE_RE = re.compile(r'\buse\s+([^;]+);')
@@ -373,8 +373,7 @@ def extract_rust_file(
     file_hash = rust_effective_file_hash(content, file_path, repo_root)
     relative_path = file_path.relative_to(repo_root).as_posix()
 
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "rust")
 
     # Types + functions: tree-sitter first (v0.2.102), regex fallback.
     # Records the storage loops below consume, whichever path produced them:

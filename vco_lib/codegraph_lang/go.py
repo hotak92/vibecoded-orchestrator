@@ -33,8 +33,8 @@ from vco_lib.codegraph_defs import extract_definitions, note_path
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     run_pure_extractor,
+    strip_comments,
 )
 
 
@@ -201,8 +201,7 @@ def extract_go_file(
     relative_path = file_path.relative_to(repo_root).as_posix()
 
     # Strip comments
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "go")
 
     # Imports
     single_imports = re.findall(r'import\s+"([^"]+)"', content)
