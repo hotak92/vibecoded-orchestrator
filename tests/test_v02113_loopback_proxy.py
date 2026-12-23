@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 from vco_lib.service_probe_http import add_loopback_to_no_proxy
 
@@ -102,8 +103,7 @@ def servers():
 
 
 def _env(proxy: "_Server | None" = None, **extra: str) -> "dict[str, str]":
-    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
-    env["PYTHONPATH"] = str(ROOT)
+    env = {k: v for k, v in child_env().items() if not k.lower().endswith("_proxy")}
     if proxy is not None:
         env.update(HTTP_PROXY=f"http://127.0.0.1:{proxy.port}", NO_PROXY="localhost")
         env["http_proxy"], env["no_proxy"] = env["HTTP_PROXY"], "localhost"
@@ -111,7 +111,7 @@ def _env(proxy: "_Server | None" = None, **extra: str) -> "dict[str, str]":
 
 
 def _python(code: str, env: "dict[str, str]") -> str:
-    done = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(ROOT),
+    done = subprocess.run([sys.executable, "-c", code], env=child_env(env), cwd=str(ROOT),
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     return done.stdout
