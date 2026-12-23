@@ -66,8 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Windows: VCO starts its bash scripts with Git Bash, never with WSL's bash.** On a machine with WSL a plain `bash` is
-  WSL's, which cannot open a Windows path. So at session start the containers that use the GPU never came up (the hook
-  now runs the PowerShell script made for Windows), an OpenAI key could not be stored while the hub was down, and three
+  WSL's, which cannot open a Windows path. So at session start the model server and the code-embedding service never
+  came up (the hook now runs the PowerShell script made for Windows), an OpenAI key could not be stored while the hub was down, and three
   fallbacks for projects without the `.ps1` scripts did nothing. One rule now finds the right bash, as Claude Code does.
 - **Windows: VCO finds the project's Claude Code transcripts.** The launcher's hub and the Python code both looked in a
   folder with the wrong name, so the search results your answers cite could not be counted.

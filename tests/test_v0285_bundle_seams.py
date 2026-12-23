@@ -296,8 +296,10 @@ class PinS1OrphanHazardTests(_BundleSeamCase):
         for bucket in ("orphan-deleted", "orphan-preserved", "orphan-retired"):
             self.assertNotIn(win_key, result["actions"][bucket])
             self.assertNotIn(posix_key, result["actions"][bucket])
-        # Carried forward verbatim (still under the `\`-key it came in with).
-        self.assertEqual(self._read_manifest()["files"].get(win_key), entry)
+        # Carried forward verbatim, under the one spelling of a key (v0.2.113).
+        files = self._read_manifest()["files"]
+        self.assertEqual(files.get(posix_key), entry)
+        self.assertNotIn(win_key, files)
 
 
 # ---------------------------------------------------------------------------

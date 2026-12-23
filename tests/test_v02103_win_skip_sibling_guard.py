@@ -164,7 +164,10 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: tests/test_v02113_intel_mac_podman.py, tests/test_macos_arm64_no_experimental_refs.py).
 #: The Windows side of the package-manager rule is checked in first-install.bat
 #: by test_first_install_bat_applies_the_same_lockfile_rule, which runs there.
-NON_CONVENTION_BASELINE = 216
+#: 216 -> 217 (v0.2.113): tests/test_remedy_shell_portability.py's ``on_posix`` fixture renders
+#: commands with POSIX paths, which pathlib cannot spell on a Windows host; the ``on_windows``
+#: half of the same emitters runs there.
+NON_CONVENTION_BASELINE = 217
 
 
 # -- which conditions skip on Windows --------------------------------------

@@ -682,10 +682,11 @@ class KnowledgeRetirementTests(unittest.TestCase):
         )
 
         # Windows-shaped keys must land in retirement, NOT the orphan buckets.
-        self.assertIn(win_untouched, result["actions"]["knowledge-retired"])
-        self.assertIn(win_modified, result["actions"]["knowledge-retired"])
-        self.assertNotIn(win_untouched, result["actions"]["orphan-deleted"])
-        self.assertNotIn(win_modified, result["actions"]["orphan-deleted"])
+        # v0.2.113: reported with `/`, the one spelling of a manifest key.
+        self.assertIn(rel_untouched, result["actions"]["knowledge-retired"])
+        self.assertIn(rel_modified, result["actions"]["knowledge-retired"])
+        for key in (win_untouched, win_modified, rel_untouched, rel_modified):
+            self.assertNotIn(key, result["actions"]["orphan-deleted"])
         # File NOT deleted (the mass-delete the bug would have caused).
         self.assertTrue(untouched_disk.exists())
         self.assertEqual(untouched_disk.read_text(encoding="utf-8"), untouched_before)

@@ -77,7 +77,7 @@ def test_a_fake_venv_python_lands_where_windows_has_it(tmp_path, monkeypatch):
     fake.parent.mkdir(parents=True)
     fake.write_bytes(b"#!/bin/sh\n")
     assert ws.add_windows_twin(fake) == Path(tmp_path / ".venv" / "Scripts" / "python.exe")
-    assert ws._venv_python(tmp_path / "bin" / "python") is None
+    assert ws._venv_python(tmp_path / "tools" / "bin" / "python") is None
 
 
 def test_an_npm_program_stays_a_cmd(tmp_path):

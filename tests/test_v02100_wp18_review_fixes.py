@@ -176,7 +176,12 @@ class TestMovedCloneHeal:
     def test_a_moved_install_heals_where_paths_have_backslashes(self, tmp_path, monkeypatch):
         """v0.2.113: on Windows the locator looked for a root spelled with ``/``,
         never found it, and a moved VCO made every shipped file look edited."""
-        monkeypatch.setattr(materialize, "Path", PureWindowsPath)
+        class WindowsPathOnAnyOs(PureWindowsPath):
+            def exists(self) -> bool:
+                return True
+
+        monkeypatch.setattr(materialize, "Path", WindowsPathOnAnyOs)
+        monkeypatch.setattr(rewire, "Path", WindowsPathOnAnyOs)
         project = PureWindowsPath(r"C:\work\proj")
 
         def render(root: str):
