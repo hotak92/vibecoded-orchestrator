@@ -864,17 +864,20 @@ def test_B_RISK5_identity_key_never_becomes_a_stored_property(am, monkeypatch):
         assert "_handler_full_name" not in obj["properties"]
 
 
-def test_B_full_name_is_deliberately_left_ambiguous(am, monkeypatch):
-    """§3.7, stated as a test so nobody "fixes" it by accident. Changing
-    ``full_name`` is in the content hash (whole-collection re-write + re-embed),
-    is the LLM-summary sidecar key (``file_path::full_name``) and is the search
-    de-dup key. Scope-qualified display names are their own release."""
+def test_B_only_a_twin_gets_another_full_name(am, monkeypatch):
+    """v0.2.113 (until then deliberately left ambiguous, §3.7). ``full_name``
+    is the search de-dup key, the chunk-window key and the LLM-summary sidecar
+    key, so twins sharing it were still ONE symbol to every reader. It is also
+    in the content hash, so nothing but a twin may be renamed: a rename
+    re-writes and re-embeds the row."""
     inst, fns, _ = _writer(am, monkeypatch)
     inst.write_file_extraction(_fx([
         _entity(KIND_FUNCTION, "mod.new", "A"),
         _entity(KIND_FUNCTION, "mod.new", "B"),
+        _entity(KIND_FUNCTION, "mod.other", "C"),
     ]))
-    assert {o["properties"]["full_name"] for o in fns.data.written} == {"mod.new"}
+    assert [o["properties"]["full_name"] for o in fns.data.written] == [
+        "mod.new", "mod.new#2", "mod.other"]
 
 
 def test_B_walk_reports_one_accounting_line_not_one_per_occurrence(
@@ -1040,7 +1043,8 @@ def test_B_rust_evidence_every_occurrence_is_individually_addressable(
     inst.write_file_extraction(fx)
 
     rows = [o for o in fns.data.written
-            if o["properties"].get("full_name") == symbol]
+            if o["properties"].get("name") == symbol.split(".")[-1]]
+    assert len({o["properties"]["full_name"] for o in rows}) == len(rows)
     assert len(rows) == len(occurrences), (
         f"{symbol}: {len(occurrences)} occurrences produced {len(rows)} rows — "
         "some were silently overwritten"

@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Code graph: two symbols with the same name in one file are now two symbols everywhere.** Nested classes (`Config` in
+  two classes), overloads and per-system variants shared one name, so search, summaries and callers showed only one of
+  them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).
+  A symbol with no namesake in its file keeps its name and is not indexed again.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.

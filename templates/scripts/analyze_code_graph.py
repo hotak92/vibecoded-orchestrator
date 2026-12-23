@@ -476,6 +476,7 @@ try:
         prune_file_rows as _prune_file_rows, prune_git_deleted_files as _prune_git_deleted_files,
         filter_changed_files as _filter_changed_files_impl,
     )
+    from vco_lib.codegraph_lookup import confirmed_entity_rows as _confirmed_entity_rows
     from vco_lib.codegraph_rust_modules import single_file_scope as _single_file_scope
     # v0.2.105: the source-exclusion decision (walk + single-file) lives in ONE
     # vco_lib home; the walk now judges only the path BELOW its root.
@@ -2303,18 +2304,13 @@ class CodeGraphAnalyzer:
         # imperative code never produced an API without its handler, so this is
         # purely defensive — never fabricate an edge).
         #
-        # ── v0.2.92 (Defect B): disambiguate same-named symbols in ONE file ──
-        # `full_name` is `{file_stem}.{symbol}` in every producer, so two
-        # same-named symbols in one file shared a deterministic UUID and the
-        # later write silently overwrote the earlier (11 × `secrets.drop`; the
-        # systemd/launchd/Windows impls of `boot.register` collapsed onto one
-        # row each). Occurrence 1 keeps the BARE key, so every UUID stored today
-        # is still written by this walk — a PURE ADD that orphans nothing and
-        # engages no delete path. Rule + key-space rationale: the identity
-        # banner in `vco_lib/codegraph_guards`.
-        _dup_ids = _guards.assign_duplicate_identity_suffixes(
-            [(e.kind, e.identity_key()) for e in fx.entities]
-        )
+        # ── v0.2.92 (Defect B) + v0.2.113: same-named symbols in ONE file ──
+        # `full_name` is `{file_stem}.{symbol}` in most producers, so twins
+        # (nested `Config`s, overloads, per-OS variants) shared an identity. A
+        # twin's unique name is its uuid key AND its stored `full_name` — what
+        # every reader keys a symbol on; a symbol without a twin keeps today's
+        # id. The ONE rule: `_guards.file_entity_identities`.
+        _dup_ids = _guards.file_entity_identities(fx.entities)
         _n_dup = sum(1 for s in _dup_ids if s is not None)
         if _n_dup:
             self._identity_collisions = getattr(self, "_identity_collisions", 0) + _n_dup
@@ -2323,10 +2319,13 @@ class CodeGraphAnalyzer:
         written_by_full_name: Dict[str, str] = {}
         written: List[Tuple[Any, str]] = []  # (entity, uuid) for the config links
         for _i, entity in enumerate(fx.entities):
+            _own_name = entity.full_name  # what a producer's handler link names
             if _dup_ids[_i] is not None:
                 # Copy before mutating: producers may reuse an extras dict.
                 entity.extras = dict(entity.extras)
                 entity.extras["_identity_key"] = _dup_ids[_i]
+                if entity.full_name:
+                    entity.full_name = _dup_ids[_i]
             entity.references = dict(entity.references)
             # Reference shape is KIND-SPECIFIC and byte-identity-critical:
             #   * CLASS / FUNCTION → references={"module": module_uuid} (every
@@ -2344,8 +2343,8 @@ class CodeGraphAnalyzer:
                     entity.references["handler"] = handler_uuid
             written_uuid = self.store_entity(entity)
             written.append((entity, written_uuid))
-            if entity.full_name:
-                written_by_full_name[entity.full_name] = written_uuid
+            if _own_name:
+                written_by_full_name[_own_name] = written_uuid
             if entity.kind == KIND_CLASS and entity.full_name:
                 self.class_cache[entity.full_name] = written_uuid
             elif entity.kind == KIND_FUNCTION and entity.full_name:
@@ -5275,18 +5274,15 @@ class CodeGraphAnalyzer:
         if not full_name or total_chunks <= 1:
             return fallback
         try:
-            flt = Filter.by_property("full_name").equal(full_name)
-            fp = canonical_props.get("file_path") or ""
-            if fp:
-                flt = flt & Filter.by_property("file_path").equal(fp)
-            if self.project_name:
-                flt = flt & Filter.by_property("project").equal(self.project_name)
-            resp = self.functions_collection.query.fetch_objects(
-                filters=flt, limit=max(total_chunks + 4, 8),
-                return_properties=["function_body", "chunk_num"],
+            # Exact, confirmed rows only: the tokenized `full_name` read also
+            # returns a same-named twin's chunks (`x#2` for `x`).
+            objs = _confirmed_entity_rows(
+                self.functions_collection, filter_cls=Filter, project=self.project_name or "",
+                full_name=full_name, file_path=canonical_props.get("file_path") or "",
+                return_properties=["function_body", "chunk_num", "full_name", "file_path", "project"],
             )
             rows: List[tuple] = []
-            for obj in resp.objects:
+            for obj in objs:
                 p = obj.properties or {}
                 try:
                     cn = int(p.get("chunk_num") or 0)
@@ -5546,7 +5542,7 @@ class CodeGraphAnalyzer:
                 _guards.walk_count("xref_reads")
                 canonical = self.functions_collection.query.fetch_object_by_id(
                     func_uuid,
-                    return_properties=["function_body", "total_chunks", "language"],
+                    return_properties=["function_body", "total_chunks", "language", "file_path"],
                 )
                 body = canonical.properties.get("function_body", "") if canonical is not None else ""
                 if not body:

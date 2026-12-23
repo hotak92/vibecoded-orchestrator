@@ -55,6 +55,8 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import pytest
 
+from vco_lib.codegraph_guards import strip_occurrence
+
 _FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "codegraph_golden"
 _EXPECTED_DIR = _FIXTURE_ROOT / "expected"
 _REPO_DIR = _FIXTURE_ROOT / "repo"
@@ -187,7 +189,7 @@ def audit_corpus(expected_dir: Path, repo_dir: Path) -> List[Finding]:
         union: Dict[Tuple[str, str], List[str]] = {}
         for r in rows:
             union.setdefault(
-                (r.get("file_path", ""), r.get("full_name", "")), []
+                (r.get("file_path", ""), strip_occurrence(r.get("full_name", ""))), []
             ).append(r.get(body_field) or "")
 
         for r in rows:
@@ -233,7 +235,7 @@ def audit_corpus(expected_dir: Path, repo_dir: Path) -> List[Finding]:
                 add("end_line_eof_blank_runaway", str(el))
 
             if base == "CodeClass":
-                own = "\n".join(union[(fp, full_name)])
+                own = "\n".join(union[(fp, strip_occurrence(full_name))])
                 for method in r.get("methods") or []:
                     if method not in own:
                         add("method_not_in_class_body", method)

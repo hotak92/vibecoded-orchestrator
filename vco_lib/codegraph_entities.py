@@ -101,6 +101,11 @@ class CodeEntity:
     # function → ``function_body``. Emitted only when not None.
     body: Optional[str] = None
 
+    # v0.2.113: the type a function belongs to when no entity of the file
+    # encloses it (Rust ``impl``, Go receiver). Never stored: it only names
+    # same-named twins (``codegraph_guards.file_entity_identities``).
+    owner: Optional[str] = None
+
     # Per-kind oddities that do not warrant a named field (see module docstring
     # inventory). Merged verbatim into properties.
     extras: Dict[str, Any] = field(default_factory=dict)

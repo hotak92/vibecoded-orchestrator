@@ -222,6 +222,7 @@ from vco_lib.codegraph_references import (  # noqa: E402 — must follow the
     normalize_reference_targets,
     read_cross_reference,
 )
+from vco_lib.codegraph_guards import strip_occurrence  # noqa: E402
 # v0.2.102 W6-O: hide stored `imports` edges of a language the source module
 # cannot import (written by a pre-W6-O, language-blind resolver).
 from vco_lib.codegraph_imports import filter_compatible_import_rows  # noqa: E402
@@ -697,7 +698,7 @@ class CodeGraphQuery:
                 # "run"/"main") — `LIKE *.run` matches half the codebase and
                 # anchors the rerank to an arbitrary entity. All failure
                 # paths still resolve to None (pure semantic ordering).
-                leaf = re.split(r"::|\.", anchor)[-1]
+                leaf = re.split(r"::|\.", strip_occurrence(anchor))[-1]
                 _generic = {"run", "main", "init", "new", "get", "set"}
                 if len(leaf) >= 4 and leaf.lower() not in _generic:
                     attempts.append(Filter.by_property("full_name").like(f"*.{leaf}"))
@@ -2367,8 +2368,10 @@ def strict_bare_name_rows(rows: List, source_file: Optional[str],
                     return own_in_file
             return in_file
     pool = rows if own_forms is None else [r for r in rows if _row_is_own_repo(r, own_forms)]
+    # Overloads (`x`, `x#2`) are one name to the reader, not a crowd.
     distinct = {
-        str((row.properties or {}).get("full_name") or "") for row in pool
+        strip_occurrence(str((row.properties or {}).get("full_name") or ""))
+        for row in pool
     }
     return list(pool) if len(distinct) == 1 else []
 
@@ -2397,15 +2400,14 @@ def strict_identity_rows(rows: List, target: str) -> List:
     tokens are a SUPERSET of the target's — ``run`` gets ``mod.run_all``,
     ``mod.run`` gets ``a.mod.run``. Those are other entities. A strict
     caller keeps a row only when its ``full_name`` is the target itself, in
-    either qualifier spelling. Order is preserved; the input is not
-    touched."""
+    either qualifier spelling, or a same-named twin of it (`mod.run#2`).
+    Order is preserved; the input is not touched."""
     wanted = _full_name_key(target)
     if not wanted:
         return []
-    return [
-        row for row in rows
-        if _full_name_key((row.properties or {}).get("full_name")) == wanted
-    ]
+    keys = ((row, _full_name_key((row.properties or {}).get("full_name")))
+            for row in rows)
+    return [row for row, key in keys if wanted in (key, strip_occurrence(key))]
 
 
 def _row_leaf(row) -> str:
