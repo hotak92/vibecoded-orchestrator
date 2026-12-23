@@ -243,7 +243,7 @@ def test_c1c_references_none_guard_present() -> None:
         "callers path no longer reads the `calls` reference through the shared "
         "None-safe reader"
     )
-    assert "(response.objects[0].references or {}).get(\"extends\"" in src, (
+    assert "(row.references or {}).get(\"extends\"" in src, (
         "extends path missing the None-references guard"
     )
 

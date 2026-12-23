@@ -222,7 +222,7 @@ from vco_lib.codegraph_references import (  # noqa: E402 — must follow the
     normalize_reference_targets,
     read_cross_reference,
 )
-from vco_lib.codegraph_guards import strip_occurrence  # noqa: E402
+from vco_lib.codegraph_guards import occurrence_number, strip_occurrence  # noqa: E402
 # v0.2.102 W6-O: hide stored `imports` edges of a language the source module
 # cannot import (written by a pre-W6-O, language-blind resolver).
 from vco_lib.codegraph_imports import filter_compatible_import_rows  # noqa: E402
@@ -328,7 +328,9 @@ from vco_lib.weaviate_helpers import weaviate_url_default  # noqa: E402 — see 
 from vco_lib.codegraph_lookup import (  # noqa: E402 — the ONE code-graph identity home (v0.2.102 L5)
     code_identity_rows,
     confirmed_entity_rows,
+    overload_rows,
     pick_canonical_chunk,
+    source_ref_filter,
 )
 from vco_lib import codegraph_access as _codegraph_access  # noqa: E402 — which code graphs this project may read, shared with the MCP (v0.2.113)
 from vco_lib.codegraph_config_query import (  # noqa: E402 — config_users / config_of, shared with the MCP (v0.2.105)
@@ -1713,7 +1715,7 @@ class CodeGraphQuery:
                 # the callee's own source root.
                 response = SimpleNamespace(objects=_caller_target_rows(
                     coll, target, "", filter_cls=Filter,
-                    base_props=["full_name"],
+                    base_props=["full_name", "file_path", "start_line", "chunk_num"],
                     tolerant_limit=TARGET_ROWS_LIMIT,
                 ))
 
@@ -1812,6 +1814,15 @@ class CodeGraphQuery:
                     ordered_callers, len(caller_response.objects),
                     scan_limit, CALLERS_FETCH_LIMIT)
 
+                overloads = overload_rows(response.objects)
+                if len(overloads) > 1 and strip_occurrence(target) == target:
+                    print(f"\n🔗 '{target}' has {len(overloads)} overloads; the code "
+                          "graph does not record which one a call picks:")
+                    for row in overloads:
+                        p = row.properties or {}
+                        print(f"   - {p.get('full_name')}  "
+                              f"({p.get('file_path')}:{p.get('start_line')})")
+
                 print(f"\n🔗 Callers of function '{target}':")
                 print(f"   Found {len(callers)} callers:\n")
 
@@ -1846,7 +1857,7 @@ class CodeGraphQuery:
                 # chunk (the MCP's own selection) — the methods list lives on
                 # chunk 0, and a tokenized `limit=1` could hand back a
                 # sibling class or a non-canonical chunk.
-                methods_obj = pick_canonical_chunk(_structure_identity_rows(
+                overloads = overload_rows(_structure_identity_rows(
                     coll, "full_name", target, "query_structure.methods",
                     tolerant_limit=8,
                     return_properties=[
@@ -1854,27 +1865,25 @@ class CodeGraphQuery:
                         "methods", "chunk_num",
                     ],
                 ))
-                response = SimpleNamespace(
-                    objects=[methods_obj] if methods_obj is not None else []
-                )
 
-                if not response.objects:
+                if not overloads:
                     if hook_format:
                         return
                     print(f"❌ Class '{target}' not found")
                     return
 
-                methods = response.objects[0].properties.get("methods", [])
+                classes = [(row.properties or {},
+                            (row.properties or {}).get("methods") or [])
+                           for row in overloads]
 
                 if hook_format:
-                    p = response.objects[0].properties or {}
                     entities = [{
                         "full_name": p.get("full_name") or target, "kind": "class",
                         "language": p.get("language") or "",
                         "file": p.get("file_path") or "",
                         "line": p.get("start_line"), "rel": "methods",
                         "items": [str(m) for m in methods],
-                    }]
+                    } for p, methods in classes]
                     block = format_structure_hook_block(
                         query_type, target,
                         filter_same_language(entities, target, source_file),
@@ -1883,18 +1892,20 @@ class CodeGraphQuery:
                         print(block, end="")
                     return
 
-                print(f"\n🔗 Methods in class '{target}':")
-                print(f"   {len(methods)} methods:\n")
+                for p, methods in classes:
+                    name = p.get("full_name") if len(classes) > 1 else target
+                    print(f"\n🔗 Methods in class '{name}':")
+                    print(f"   {len(methods)} methods:\n")
 
-                for method in methods:
-                    print(f"   - {method}")
+                    for method in methods:
+                        print(f"   - {method}")
 
             elif query_type == "extends":
                 # Find base classes
                 coll = self.client.collections.get(self._coll("CodeClass"))
                 # v0.2.102 L5: exact-then-tolerant identity + canonical chunk
                 # (the `extends` references live on chunk 0).
-                extends_obj = pick_canonical_chunk(_structure_identity_rows(
+                overloads = overload_rows(_structure_identity_rows(
                     coll, "full_name", target, "query_structure.extends",
                     tolerant_limit=8,
                     return_properties=[
@@ -1902,11 +1913,8 @@ class CodeGraphQuery:
                     ],
                     return_references=_structure_reference("extends"),
                 ))
-                response = SimpleNamespace(
-                    objects=[extends_obj] if extends_obj is not None else []
-                )
 
-                if not response.objects:
+                if not overloads:
                     if hook_format:
                         return
                     print(f"❌ Class '{target}' not found")
@@ -1919,22 +1927,19 @@ class CodeGraphQuery:
                 # dependencies branch above, same shared home). The dedup
                 # collapses the analyzer's duplicate beacons (live data: 506
                 # `extends` beacons for one base class).
-                extends = dedup_ref_targets(
-                    normalize_reference_targets(
-                        (response.objects[0].references or {}).get("extends")
-                    ),
+                classes = [(row.properties or {}, dedup_ref_targets(
+                    normalize_reference_targets((row.references or {}).get("extends")),
                     ("full_name", "name"),
-                )
+                )) for row in overloads]
 
                 if hook_format:
-                    p = response.objects[0].properties or {}
                     entities = [{
                         "full_name": p.get("full_name") or target, "kind": "class",
                         "language": p.get("language") or "",
                         "file": p.get("file_path") or "",
                         "line": p.get("start_line"), "rel": "extends",
                         "items": [str(b.properties.get("full_name") or "") for b in extends],
-                    }]
+                    } for p, extends in classes]
                     block = format_structure_hook_block(
                         query_type, target,
                         filter_same_language(entities, target, source_file),
@@ -1943,30 +1948,32 @@ class CodeGraphQuery:
                         print(block, end="")
                     return
 
-                print(f"\n🔗 Base classes of '{target}':")
-                print(f"   Extends {len(extends)} classes:\n")
+                for p, extends in classes:
+                    name = p.get("full_name") if len(classes) > 1 else target
+                    print(f"\n🔗 Base classes of '{name}':")
+                    print(f"   Extends {len(extends)} classes:\n")
 
-                for base in extends:
-                    print(f"   - {base.properties.get('full_name')}")
+                    for base in extends:
+                        print(f"   - {base.properties.get('full_name')}")
 
             elif query_type == "interactions":
                 # Find outbound cross-service interactions for a function or module
                 interactions_coll = self.client.collections.get(self._coll("CodeInteraction"))
                 func_coll = self.client.collections.get(self._coll("CodeFunction"))
                 # v0.2.102 L5: exact-then-tolerant identity (ONE shared home).
-                func_resp = SimpleNamespace(objects=_structure_identity_rows(
+                overloads = overload_rows(_structure_identity_rows(
                     func_coll, "full_name", target, "query_structure.interactions.function",
-                    tolerant_limit=1, return_properties=["full_name", "chunk_num"],
+                    tolerant_limit=1,
+                    return_properties=["full_name", "file_path", "chunk_num"],
                 ))
                 # v0.2.46 V46-D: emit truncation signal (Pattern B). The
                 # `limit=50` is an intentional top-N cap, but previously
                 # the user had no way to know when the cap was hit.
                 INTERACTIONS_FETCH_LIMIT = 50
-                if func_resp.objects:
-                    source_uuid = str(func_resp.objects[0].uuid)
+                if overloads:
                     ix_resp = _structure_fetch_objects(
                         interactions_coll, "query_structure.interactions.function_rows",
-                        filters=Filter.by_ref("source_function").by_id().equal(source_uuid),
+                        filters=source_ref_filter(Filter, "source_function", overloads),
                         limit=INTERACTIONS_FETCH_LIMIT,
                         return_properties=[
                             "interaction_type", "direction", "protocol", "endpoint",
@@ -2094,8 +2101,14 @@ class CodeGraphQuery:
         entities: "dict[str, dict[str, list]]" = {}
         for sym, rows in targets.items():
             groups = entities.setdefault(sym, {})
-            for row in rank_target_rows_by_root(rows, own_forms)[:HOOK_FORMAT_MAX_ROWS]:
-                groups.setdefault((row.properties or {}).get("full_name") or sym, []).append(row)
+            rows = sorted(rows, key=lambda r: occurrence_number(
+                str((r.properties or {}).get("full_name") or "")))
+            for row in rank_target_rows_by_root(rows, own_forms):
+                # The cap counts functions: the chunk rows of one overload
+                # must not push the next one out.
+                name = (row.properties or {}).get("full_name") or sym
+                if name in groups or len(groups) < HOOK_FORMAT_MAX_ROWS:
+                    groups.setdefault(name, []).append(row)
         functions = {fn: rows for groups in entities.values() for fn, rows in groups.items()}
         callers = self._hook_callers_of(coll, functions) if functions else {}
 
@@ -2160,7 +2173,8 @@ class CodeGraphQuery:
             full page also held rows of another root (a mirror's rows must not
             hide the real callers)."""
             terms = sorted({t for fn in names for t in _caller_match_terms(fn)})
-            limit = _caller_scan_limit(CALLERS_LIMIT, False) * min(len(names), 5)
+            leaves = {_caller_match_terms(fn)[-1] for fn in names}
+            limit = _caller_scan_limit(CALLERS_LIMIT, False) * min(len(leaves), 5)
             rows: list = []
             for page in range(HOOK_MAX_PAGES):
                 got = _structure_fetch_objects(
@@ -2179,7 +2193,10 @@ class CodeGraphQuery:
 
         def of(fn: str, rows: list) -> list:
             leaf = _caller_match_terms(fn)[-1]
-            uuids = {str(r.uuid) for r in functions[fn]}
+            # An edge names one overload, whichever the name resolved to: it
+            # confirms the caller for all of them.
+            uuids = {str(r.uuid) for other, rs in functions.items() for r in rs
+                     if strip_occurrence(other) == strip_occurrence(fn)}
             mine = [r for r in rows if any(
                 _caller_match_terms(str(n))[-1] == leaf
                 for n in (r.properties or {}).get("call_names") or ())]
@@ -2293,8 +2310,8 @@ def hook_target_rows(rows: List, symbol: str, leaf: str,
         return exact
     key = _full_name_key(symbol)
     if "." in key:
-        rows = [r for r in rows if ("." + _full_name_key(
-            (r.properties or {}).get("full_name") or "")).endswith("." + key)]
+        rows = [r for r in rows if any(
+            ("." + name).endswith("." + key) for name in _row_name_keys(r))]
     if only_in_file:
         rows = [r for r in rows if _same_named_source_file(r, source_file or "")]
     elif not complete:
@@ -2374,6 +2391,12 @@ def _full_name_key(full_name: str) -> str:
     return str(full_name or "").replace("::", ".")
 
 
+def _row_name_keys(row) -> "tuple[str, str]":
+    """The names a row answers to: its own, and without the overload number."""
+    key = _full_name_key((row.properties or {}).get("full_name"))
+    return key, strip_occurrence(key)
+
+
 def strict_identity_rows(rows: List, target: str) -> List:
     """Of the rows a tokenized read returned, those that ARE ``target``
     (v0.2.110 INJECT 2, fix round 1, review finding 2).
@@ -2387,9 +2410,7 @@ def strict_identity_rows(rows: List, target: str) -> List:
     wanted = _full_name_key(target)
     if not wanted:
         return []
-    keys = ((row, _full_name_key((row.properties or {}).get("full_name")))
-            for row in rows)
-    return [row for row, key in keys if wanted in (key, strip_occurrence(key))]
+    return [row for row in rows if wanted in _row_name_keys(row)]
 
 
 def _row_leaf(row) -> str:
@@ -2538,7 +2559,8 @@ def filter_same_language(
     out: List[dict] = []
     for ent in entities:
         lang = str(ent.get("language") or "").strip().lower()
-        if lang == want or ent.get("full_name") == target:
+        name = str(ent.get("full_name") or "")
+        if lang == want or target in (name, strip_occurrence(name)):
             out.append(ent)
     return out
 
@@ -2611,7 +2633,7 @@ def _calling_project_root():
     return _Path.cwd()
 
 
-def _readable_scope(requested: Optional[str]) -> "tuple[str, List[str]]":
+def _readable_scope(requested: Optional[str], command: str = "search") -> "tuple[str, List[str]]":
     """``(project, peers)`` this run may read for its ``--project`` argument.
 
     Without one: the calling project plus the peers that granted it access
@@ -2655,7 +2677,10 @@ def _readable_scope(requested: Optional[str]) -> "tuple[str, List[str]]":
         requested, readable, _code_sanitize_collection_prefix)
     if len(chosen) == 1 and chosen[0].is_self:
         chosen = readable
-    own_missing = _codegraph_access.own_project_missing(requested, chosen)
+    own_missing = _codegraph_access.own_project_missing(
+        requested, chosen,
+        first_only="Siblings and wider context of a result are read from"
+        if command == "search" else "This command reads")
     if own_missing:
         print(f"⚠️  {own_missing}", file=sys.stderr)
     return chosen[0].name, [p.name for p in chosen[1:]]
@@ -2800,7 +2825,8 @@ def main(argv=None):
         return _print_hook_block(batch, args.target)
 
     try:
-        effective_project, peers = _readable_scope(getattr(args, 'project', None))
+        effective_project, peers = _readable_scope(
+            getattr(args, 'project', None), args.command)
     except _codegraph_access.CodeGraphNotGranted as exc:
         print(f"❌ {exc}", file=sys.stderr)
         return 1

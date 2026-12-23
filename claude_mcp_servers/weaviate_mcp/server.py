@@ -5918,7 +5918,9 @@ async def search_code_graph(
     if len(scoped) == 1 and scoped[0].is_self:
         # Naming your own project reads like leaving it out: peers included.
         scoped, _ = _code_graph_scope(None)
-    own_missing = _codegraph_access.own_project_missing(project, scoped)
+    own_missing = _codegraph_access.own_project_missing(
+        project, scoped,
+        first_only="Callees, siblings and wider context of a result are read from")
     # Self, or the granted peer the caller named (the first one when this
     # project is unknown): the project whose collections the expansion / chunk
     # / sibling reads below use.
@@ -6804,17 +6806,24 @@ def _caller_target_rows(
     from vco_lib.codegraph_lookup import code_identity_rows
 
     props = list(base_props)
+    # An edge names ONE overload, whichever the name resolved to (no call says
+    # which it means), so the callers of any overload are those of the name.
+    name = strip_occurrence(target) if prop == "full_name" else target
     try:
-        return code_identity_rows(
-            coll, prop, target, project, filter_cls=filter_cls,
+        rows = code_identity_rows(
+            coll, prop, name, project, filter_cls=filter_cls,
             tolerant_limit=tolerant_limit,
             return_properties=props + ["project_source"],
         )
     except Exception:  # noqa: BLE001 — legacy schema without the property
-        return code_identity_rows(
-            coll, prop, target, project, filter_cls=filter_cls,
+        rows = code_identity_rows(
+            coll, prop, name, project, filter_cls=filter_cls,
             tolerant_limit=tolerant_limit, return_properties=props,
         )
+    if name != target and all(
+            _row_full_name(r) != target.replace("::", ".") for r in rows):
+        return []  # `Svc.run#9` of a function with two overloads
+    return rows
 
 
 def _caller_scope_prefix(full_name: str) -> str:
@@ -6962,6 +6971,35 @@ def _code_resource_exhausted(exc: Exception, coll, call_site: str) -> bool:
     return report_resource_exhausted(exc, coll, call_site)
 
 
+def _overloads_of(rows: list) -> list:
+    from vco_lib.codegraph_lookup import overload_rows
+
+    return overload_rows(rows)
+
+
+def _overload_definitions(overloads: list) -> dict:
+    """``{"definitions": […]}`` naming each overload an answer covers; ``{}``
+    for the ordinary single entity."""
+    if len(overloads) < 2:
+        return {}
+    keys = ("full_name", "signature", "file_path", "start_line")
+    return {"definitions": [
+        {k: v for k in keys if (v := (o.properties or {}).get(k)) is not None}
+        for o in overloads
+    ]}
+
+
+def _class_tag(row, overloads: list) -> dict:
+    """Which of several same-named classes a result row belongs to."""
+    return {"class": _row_full_name(row)} if len(overloads) > 1 else {}
+
+
+def _source_ref_filter(ref: str, rows: list):
+    from vco_lib.codegraph_lookup import source_ref_filter
+
+    return source_ref_filter(Filter, ref, rows)
+
+
 def _code_fetch_objects(coll, call_site: str, **kwargs):
     from vco_lib.codegraph_bounded_read import fetch_objects
 
@@ -7001,8 +7039,16 @@ def _code_identity_rows(
 
 def _resolve_code_function(func_coll, full_name: str, effective_project, *,
                            uuid: str | None = None):
-    """The CANONICAL CodeFunction row for one function, with its ``calls``
-    cross-references resolved — or ``None``.
+    """:func:`_resolve_code_functions`, the first overload (or ``None``)."""
+    found = _resolve_code_functions(
+        func_coll, full_name, effective_project, uuid=uuid)
+    return found[0] if found else None
+
+
+def _resolve_code_functions(func_coll, full_name: str, effective_project, *,
+                            uuid: str | None = None) -> list:
+    """The CANONICAL CodeFunction row of a function and of each overload of it,
+    with their ``calls`` cross-references resolved.
 
     v0.2.101 pull-in (owner ruling, live-confirmed): ``calls`` is a
     ReferenceProperty (analyze_code_graph.py writes it with
@@ -7016,7 +7062,7 @@ def _resolve_code_function(func_coll, full_name: str, effective_project, *,
     ``uuid`` given (a callee reached through a ``calls`` edge — the edge
     targets the canonical uuid) → a precise by-id fetch, no name lookup.
     Otherwise (a seed name) → :func:`_code_identity_rows` exact-then-fallback,
-    then :func:`_pick_canonical_chunk` (the edges live on chunk 0).
+    then the canonical chunk of each (the edges live on chunk 0).
     """
     refs = _code_return_references("calls")
     if uuid:
@@ -7028,10 +7074,10 @@ def _resolve_code_function(func_coll, full_name: str, effective_project, *,
             return_references=refs,
         )
         if obj is not None:
-            return obj
+            return [obj]
     if not full_name:
-        return None
-    return _pick_canonical_chunk(_code_identity_rows(
+        return []
+    return _overloads_of(_code_identity_rows(
         func_coll, "full_name", full_name, effective_project,
         tolerant_limit=1,
         return_properties=[
@@ -7486,40 +7532,49 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
             # v0.2.101 pull-in: exact `full_name` first (a token-superset
             # class `a.Foo_Bar` can no longer answer for `a.Foo`), tolerant
             # fallback on a miss.
-            canonical = _pick_canonical_chunk(_code_identity_rows(
+            overloads = _overloads_of(_code_identity_rows(
                 coll, "full_name", target, effective_project, tolerant_limit=8,
                 return_properties=[
-                    "full_name", "file_path", "methods", "chunk_num", "project",
+                    "full_name", "file_path", "start_line", "methods",
+                    "chunk_num", "project",
                 ],
             ))
-            if canonical is None:
+            if not overloads:
                 return json.dumps({"success": False, "error": f"Class '{target}' not found" + _code_structure_not_found_hint(query_type, target, effective_project)}, indent=2)
 
-            class_file_path = canonical.properties.get("file_path") or canonical.properties.get("path", "")
-            methods = canonical.properties.get("methods", [])
-            results = [{"name": method, "file_path": class_file_path} for method in methods]
+            _extra_payload.update(_overload_definitions(overloads))
+            results = [
+                {
+                    "name": method,
+                    "file_path": cls.properties.get("file_path") or cls.properties.get("path", ""),
+                    **_class_tag(cls, overloads),
+                }
+                for cls in overloads for method in cls.properties.get("methods") or []
+            ]
 
         elif query_type == "extends":
             # Find base classes
             coll = client.collections.get(_proj_coll("CodeClass"))
             # v0.2.72 (P3): pick the canonical chunk (chunk 0 holds the
             # `extends` references).
-            canonical = _pick_canonical_chunk(_code_identity_rows(
+            overloads = _overloads_of(_code_identity_rows(
                 coll, "full_name", target, effective_project, tolerant_limit=8,
-                return_properties=["full_name", "file_path", "chunk_num", "project"],
+                return_properties=[
+                    "full_name", "file_path", "start_line", "chunk_num", "project",
+                ],
                 return_references=_code_return_references("extends"),
             ))
-            if canonical is None:
+            if not overloads:
                 return json.dumps({"success": False, "error": f"Class '{target}' not found" + _code_structure_not_found_hint(query_type, target, effective_project)}, indent=2)
 
-            extends = _dedup_ref_targets(
-                _read_cross_reference(canonical, "extends"), ("full_name", "name")
-            )
+            _extra_payload.update(_overload_definitions(overloads))
             results = [{
                 "name": base.properties.get("name"),
                 "full_name": base.properties.get("full_name"),
                 "file_path": base.properties.get("file_path") or base.properties.get("path", ""),
-            } for base in extends]
+                **_class_tag(cls, overloads),
+            } for cls in overloads for base in _dedup_ref_targets(
+                _read_cross_reference(cls, "extends"), ("full_name", "name"))]
 
         elif query_type == "callers":
             # Find all functions that call the target function.
@@ -7529,10 +7584,19 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
             # v0.2.105 (#512C): the callee's own rows say WHICH source root it
             # lives in; a caller row must share it (see the helper block's
             # docstring). Legacy rows carry no stamp → no roots → leave-alone.
-            caller_roots = _caller_scope_roots(_caller_target_rows(
-                coll, target, effective_project,
-                filter_cls=Filter, base_props=("full_name",),
-            ))
+            target_rows = _caller_target_rows(
+                coll, target, effective_project, filter_cls=Filter,
+                base_props=("full_name", "signature", "file_path", "start_line",
+                            "chunk_num"),
+            )
+            caller_roots = _caller_scope_roots(target_rows)
+            if strip_occurrence(target) == target:
+                _extra_payload.update(_overload_definitions(_overloads_of(target_rows)))
+                if _extra_payload:
+                    _extra_payload["overloads_note"] = (
+                        "The callers are those of the name: the code graph does "
+                        "not record which overload a call picks."
+                    )
             # Fix round M5: fetch at the ANSWER cap first and over-fetch ×N
             # only when the page itself proves the collection mixed (full
             # page + out-of-scope rows) — a single-root graph keeps the exact
@@ -7594,15 +7658,18 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
             # function UUID (the analyzer captures chunk-0's UUID as func_uuid).
             # Resolve the target's canonical chunk so the source_function ref
             # filter matches.
-            canonical_func = _pick_canonical_chunk(_code_identity_rows(
+            overloads = _overloads_of(_code_identity_rows(
                 func_coll, "full_name", target, effective_project, tolerant_limit=8,
-                return_properties=["full_name", "chunk_num", "project"],
+                return_properties=[
+                    "full_name", "signature", "file_path", "start_line",
+                    "chunk_num", "project",
+                ],
             ))
-            if canonical_func is not None:
-                source_uuid = str(canonical_func.uuid)
+            if overloads:
+                _extra_payload.update(_overload_definitions(overloads))
                 ix_resp = _code_fetch_objects(
                     interactions_coll, "query_code_structure.interactions.function",
-                    filters=Filter.by_ref("source_function").by_id().equal(source_uuid),
+                    filters=_source_ref_filter("source_function", overloads),
                     limit=INTERACTIONS_LIMIT,
                     return_properties=[
                         "interaction_type", "direction", "protocol", "endpoint",
@@ -7683,24 +7750,27 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
             # still meets `a.b`, as the tokenized lookup let it before).
             import vco_lib.weaviate_exact_match as _wem
 
-            src_obj = _resolve_code_function(func_coll, source_name, effective_project)
-            if src_obj is None:
+            sources = _resolve_code_functions(func_coll, source_name, effective_project)
+            if not sources:
                 return json.dumps({
                     "success": False,
                     "error": f"Source function '{source_name}' not found"
                     + _code_structure_not_found_hint(query_type, source_name, effective_project)
                 }, indent=2)
 
-            src_props = src_obj.properties or {}
-            src_file = src_props.get("file_path") or src_props.get("path", "")
             # Queue entries: (full_name, uuid, path_so_far); the source's own
-            # object is reused for hop 0.
-            bfs_queue.append((
-                source_name, str(src_obj.uuid),
-                [{"full_name": source_name, "file_path": src_file, "hop": 0}],
-            ))
+            # object (one per overload) is reused for hop 0.
+            source_objs = {str(o.uuid): o for o in sources}
+            for src_uuid, src_obj in source_objs.items():
+                src_props = src_obj.properties or {}
+                src_file = src_props.get("file_path") or src_props.get("path", "")
+                src_name = _row_full_name(src_obj) if len(sources) > 1 else source_name
+                bfs_queue.append((
+                    src_name, src_uuid,
+                    [{"full_name": src_name, "file_path": src_file, "hop": 0}],
+                ))
 
-            visited: set[str] = {str(src_obj.uuid)}
+            visited: set[str] = set(source_objs)
             found_path: list[dict] | None = None
             max_depth = 6
 
@@ -7731,7 +7801,7 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
 
                 # Fetch current node's outbound `calls` edges.
                 if current_hop == 0:
-                    cur_obj = src_obj
+                    cur_obj = source_objs[str(current_uuid)]
                 else:
                     try:
                         cur_obj = _resolve_code_function(
@@ -7750,7 +7820,8 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
                     if not callee_name:
                         continue
                     callee_file = cp.get("file_path") or cp.get("path", "")
-                    if _wem.is_same_title(callee_name, dest_name):
+                    if (_wem.is_same_title(callee_name, dest_name)
+                            or _wem.is_same_title(strip_occurrence(callee_name), dest_name)):
                         found_path = current_path + [{"full_name": callee_name, "file_path": callee_file, "hop": current_hop + 1}]
                         break
 
@@ -7791,16 +7862,22 @@ def _query_code_structure_in(query_type: str, target: str, effective_project: st
             coll = client.collections.get(_proj_coll("CodeClass"))
             # v0.2.101 pull-in: exact `full_name` first, tolerant fallback;
             # among exact rows the canonical chunk answers.
-            composes_obj = _pick_canonical_chunk(_code_identity_rows(
+            overloads = _overloads_of(_code_identity_rows(
                 coll, "full_name", target, effective_project, tolerant_limit=1,
-                return_properties=["full_name", "composes", "chunk_num", "project"],
+                return_properties=[
+                    "full_name", "file_path", "start_line", "composes",
+                    "chunk_num", "project",
+                ],
             ))
 
-            if composes_obj is None:
+            if not overloads:
                 return json.dumps({"success": False, "error": f"Class '{target}' not found" + _code_structure_not_found_hint(query_type, target, effective_project)}, indent=2)
 
-            composes = composes_obj.properties.get("composes", []) or []
-            results = [{"composed_class": name} for name in composes]
+            _extra_payload.update(_overload_definitions(overloads))
+            results = [
+                {"composed_class": name, **_class_tag(cls, overloads)}
+                for cls in overloads for name in cls.properties.get("composes") or []
+            ]
 
         elif query_type == "composed_by":
             # Find classes that compose (contain as a field) the given class name.
