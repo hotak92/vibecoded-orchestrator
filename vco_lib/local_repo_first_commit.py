@@ -22,7 +22,10 @@ changes nothing:
 
 The commit is built through a throwaway index and becomes HEAD only if HEAD
 is still unborn at that instant (``git update-ref`` with "must not exist"), so
-a commit or a staged file of the user is never overwritten. No git hook runs
+a commit or a staged file of the user is never overwritten. The repository's
+index gets the files BEFORE that instant: a run killed in between leaves them
+staged as new, never as deleted, and the next run takes them out of the index
+(:data:`_RUN_MARKER` proves they are its own) and starts over. No git hook runs
 and nothing is signed. The user's identity is used; when none is configured,
 one is passed for this commit only (never written to a config).
 
@@ -55,6 +58,8 @@ COMMIT_SUBJECT = "VCO: knowledge notes and .gitignore"
 _IDENTITY = ("VCO", "vco@vco.invalid")
 _IN_PROGRESS = ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                 "rebase-merge", "rebase-apply")
+#: Exists in ``.git`` from before the index is written until HEAD is.
+_RUN_MARKER = "vco-first-commit-running"
 #: Hashing every note of a large project on a slow disk takes a while.
 _TIMEOUT_S = 600
 
@@ -114,6 +119,19 @@ def _why_not(folder: Path) -> Optional[str]:
     return None
 
 
+def _clear_killed_run(folder: Path) -> None:
+    """Empty the index a killed run of :func:`_commit` filled. Not when it
+    holds anything else: that was staged by the user."""
+    marker = folder / ".git" / _RUN_MARKER
+    if not marker.is_file():
+        return
+    staged = [p for p in _ok(folder, ["ls-files", "-z"]).split(b"\0") if p]
+    if staged and all(p == b".gitignore" or (
+            p.startswith(b"knowledge/") and p.endswith(b".md")) for p in staged):
+        _ok(folder, ["read-tree", "--empty"])
+    marker.unlink()
+
+
 def _files(folder: Path) -> "List[bytes]":
     """``.gitignore`` and every regular, not ignored ``knowledge/**/*.md``."""
     listed = _ok(folder, ["ls-files", "--others", "--exclude-standard", "-z",
@@ -150,12 +168,23 @@ def _commit(folder: Path) -> str:
     sha = _ok(folder, ["-c", "commit.gpgsign=false", "commit-tree", tree,
                        "-m", COMMIT_SUBJECT],
               env=_identity_env(folder)).decode().strip()
-    # An empty old value = "HEAD must not exist yet": a commit made meanwhile
-    # wins, and this one stays unreachable.
-    _ok(folder, ["update-ref", "-m", "commit (initial): " + COMMIT_SUBJECT,
-                 "HEAD", sha, ""])
+    marker = folder / ".git" / _RUN_MARKER
+    marker.touch()
     # Additive: a file staged meanwhile stays staged.
     _ok(folder, ["update-index", "-z", "--index-info"], stdin=entries)
+    try:
+        # An empty old value = "HEAD must not exist yet": a commit made
+        # meanwhile wins, and this one stays unreachable.
+        _ok(folder, ["update-ref", "-m", "commit (initial): " + COMMIT_SUBJECT,
+                     "HEAD", sha, ""])
+    except _GitFailed:
+        _run(folder, ["--literal-pathspecs", "reset", "-q",
+                      "--pathspec-from-file=-", "--pathspec-file-nul"],
+             stdin=b"\0".join(e.split(b"\t", 1)[1]
+                              for e in entries.split(b"\0") if e))
+        marker.unlink(missing_ok=True)
+        raise
+    marker.unlink(missing_ok=True)
     return sha
 
 
@@ -175,6 +204,7 @@ def make_first_commit(folder: "str | Path", *, log: Optional[Log] = None,
         else:
             if _run(folder, ["rev-parse", "--verify", "--quiet", "HEAD"])[0] == 0:
                 return NOT_APPLICABLE, ""
+            _clear_killed_run(folder)
             why = _why_not(folder)
         if why is None:
             sha = _commit(folder)

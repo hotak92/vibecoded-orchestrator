@@ -184,6 +184,66 @@ def test_a_commit_made_meanwhile_wins(tmp_path, monkeypatch):
     assert _git(p, "ls-files") == ""
 
 
+def test_a_users_commit_of_the_same_notes_meanwhile_stays_as_it_is(tmp_path, monkeypatch):
+    p = _project(tmp_path)
+    real = fc._identity_env
+
+    def race(folder: Path) -> "dict[str, str]":
+        _git(p, "add", "knowledge/top.md")
+        _git(p, "-c", "user.name=u", "-c", "user.email=u@example.invalid",
+             "commit", "-q", "-m", "mine")
+        return real(folder)
+
+    monkeypatch.setattr(fc, "_identity_env", race)
+    assert fc.make_first_commit(p, db_path=_db(tmp_path, p))[0] == "skipped"
+    assert _git(p, "ls-files") == "knowledge/top.md"
+    assert _git(p, "diff", "--cached", "--name-only") == ""
+
+
+def _killed_at(monkeypatch, step: str) -> None:
+    """The process dies right before its git *step* (nothing after it runs)."""
+    real = fc._run
+
+    def run(folder, args, **kw):
+        if step in args:
+            raise KeyboardInterrupt
+        return real(folder, args, **kw)
+
+    monkeypatch.setattr(fc, "_run", run)
+
+
+@pytest.mark.parametrize("step", ["update-ref", "--index-info"])
+@pytest.mark.parametrize("staged_since", [False, True])
+def test_a_run_killed_between_its_two_writes(tmp_path, monkeypatch, step, staged_since):
+    p = _project(tmp_path)
+    db = _db(tmp_path, p)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        _killed_at(m, step)
+        fc.make_first_commit(p, db_path=db)
+    status = _git(p, "status", "--porcelain")
+    assert not re.search(r"^.?D", status, re.M), status
+    (p / "knowledge" / "top.md").write_text("# T, edited since\n", encoding="utf-8")
+    if staged_since:
+        _git(p, "add", "main.py")
+        before = _git(p, "ls-files", "-s")
+        state, why = fc.make_first_commit(p, db_path=db)
+        assert state == "skipped" and "staged" in why
+        assert _git(p, "ls-files", "-s") == before
+        return
+    assert fc.make_first_commit(p, db_path=db)[0] == "committed"
+    assert _head_files(p) == NOTES
+    assert _git(p, "show", "HEAD:knowledge/top.md") == "# T, edited since"
+    assert _git(p, "diff", "--cached", "--name-only") == ""
+    assert not (p / ".git" / fc._RUN_MARKER).exists()
+
+
+def test_notes_the_user_staged_are_not_taken_for_a_killed_run(tmp_path):
+    p = _project(tmp_path)
+    _git(p, "add", "knowledge/top.md")
+    assert fc.make_first_commit(p, db_path=_db(tmp_path, p))[0] == "skipped"
+    assert _git(p, "ls-files") == "knowledge/top.md"
+
+
 def test_the_guard_marker_is_the_one_the_launcher_writes():
     rust = (REPO_ROOT / "launcher/src-tauri/src/commands/worktree_repo_mode.rs"
             ).read_text(encoding="utf-8")
