@@ -377,6 +377,67 @@ ALLOWED_PS = [
 ]
 
 
+#: What fills an exported variable from the store, then what prints it.
+FILL = "export X=$(vct get --key K --trusted); "
+SHOWN_ENV = [FILL + dump for dump in (
+    "env", "env | sort", "printenv", "printenv X", "export -p", "declare -x", "declare -p X", "set",
+    "set | head -40", "env | cut -d= -f2", "env | grep X", "env | grep -E '^(X|HOME)='", "bash -c env",
+    "cat /proc/self/environ", "tr '\\0' '\\n' < /proc/self/environ", "strings /proc/self/environ",
+    "(env)", "python -c 'import os; print(os.environ)'", "echo \"$(env)\"",
+)] + [
+    f"T=$({R} /p K); export X=$T; env", f"T=$({R} /p K); export T; env | sort",
+    "export X; X=$(cat ~/.vct-secrets/shared/K); env", "X=$(vct get --key K --trusted) env",
+    "X=$(vct get --key K --trusted); set", "X=$(vct get --key K --trusted); declare -p",
+    "declare -x X=$(vct get --key K --trusted); printenv",
+    "set -a; X=$(vct get --key K --trusted); set +a; env",
+    "read -r X < ~/.vct-secrets/shared/K; export X; env",
+]
+SHOWN_ENV_PS = [f"$env:X = & {R1} . k; " + dump for dump in (
+    "gci env:", "Get-ChildItem env: | Sort-Object Name", "gci env:X", "gc env:X", "cmd /c set",
+    "[Environment]::GetEnvironmentVariables()")]
+HIDDEN_ENV = [FILL + rest for rest in (
+    "gh api user", "env | cut -d= -f1", "env | wc -l", "env > /dev/null", "env | sed 's/=.*//'",
+    "env | grep -c X", "env | grep PROXY", "env | grep -iE '^(home|path)='", "env | grep -oE '^[A-Z_]+'",
+    "printenv HOME", "unset X; env", "export -n X; env", "X=; env | sort", "env A=1 make",
+    "declare -F", "set -e; make", "python -c 'import os; print(os.environ[\"HOME\"])'", "cat /proc/self/status",
+)] + [
+    "env", "env | sort", "export -p", "set", "X=$(vct get --key K --trusted); env",
+    "X=$(vct get --key K --trusted) gh api user; env", "cat ~/.vct-secrets/shared/K > /dev/null; env",
+    "export X=$(vct list | wc -l); env", "cat /proc/self/environ | wc -c",
+    # the credential answer without its password line
+    "git credential fill < q | grep '^username='", "git credential fill < q | grep -E ^host",
+]
+HIDDEN_ENV_PS = [f"$x = & {R1} . k; gci env:", f"$env:X = & {R1} . k; gci env: | Select-Object Name",
+                 f"$env:X = & {R1} . k; Remove-Item env:X; gci env:", f"$env:X = & {R1} . k; $env:X = $null; gci env:",
+                 f"$env:X = & {R1} . k; gci env:PATH", "gci env:"]
+
+
+@pytest.mark.parametrize("shell,cmd", [("bash", c) for c in SHOWN_ENV]
+                         + [("powershell", c) for c in SHOWN_ENV_PS])
+def test_printing_an_environment_the_command_filled_from_the_store_is_refused(shell, cmd):
+    from vco_lib import secret_read_guard
+
+    hit = secret_read_guard.scan(cmd, shell)
+    assert hit and hit.rule == "secret_value_to_stdout", cmd
+    assert not bash_security.check_command(cmd, shell=shell)[0]
+
+
+@pytest.mark.parametrize("shell,cmd", [("bash", c) for c in HIDDEN_ENV]
+                         + [("powershell", c) for c in HIDDEN_ENV_PS])
+def test_an_environment_without_a_stored_value_shown_passes(shell, cmd):
+    from vco_lib import secret_read_guard
+
+    assert secret_read_guard.scan(cmd, shell) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "git credential fill < q | grep -A1 '^username='", "git credential fill < q | grep -A 1 '^username='",
+    "git credential fill < q | grep -E '^username|^password'", "git credential fill < q | grep -E '^(username|password)='",
+])
+def test_a_search_of_the_credential_answer_that_shows_the_password_is_refused(cmd):
+    assert not bash_security.check_command(cmd)[0]
+
+
 @pytest.mark.parametrize("cmd", PRINTS_BASH)
 def test_bash_that_prints_a_value_is_refused(cmd):
     safe, reason = bash_security.check_command(cmd)

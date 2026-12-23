@@ -240,7 +240,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through `find -exec`, `xargs` or `mapfile`, for PowerShell's `gci <store> | gc`, for a copy the same command made of a
   stored secret, and for a program that prints its environment under `vct exec`. `env | grep -v HOME` is refused too: it
   prints every other variable, tokens included. It passes when the search leaves out the names with KEY, TOKEN, SECRET
-  and PASS, or when only names are shown (`env | cut -d= -f1`). `git push` is not affected.
+  and PASS, or when only names are shown (`env | cut -d= -f1`). Printing the environment after the same command exported
+  a stored secret (`export X=$(vct get …); env`) is refused as well; a plain `env` is not. `git push` is not affected.
 - **A very long command no longer holds up the command check.** The check runs before every command. On a command of
   many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
   grows with the length.

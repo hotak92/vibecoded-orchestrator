@@ -37,7 +37,10 @@ What is NOT printing, and passes:
 * anything quoted as text: a commit message, a here-doc written to a file.
 
 A variable that captured a value is remembered: ``echo "$X"`` later prints it,
-``echo "${#X}"`` and ``[ -n "$X" ]`` do not.
+``echo "${#X}"`` and ``[ -n "$X" ]`` do not. Once it is exported, printing the
+environment (``env``, ``export -p``, ``gci env:``, ``/proc/self/environ``)
+prints it too; ``set`` shows it exported or not. An environment the command
+did not fill is not this guard's question.
 
 The same walk answers a second question for the scanner, because it needs the
 same structure: does the command search a dump of the environment for a
@@ -562,6 +565,8 @@ _PS_FILE_READERS = frozenset({"get-content", "gc", "type", "cat", "select-string
 _FOREACH = frozenset({"foreach-object", "foreach", "%"})
 _COPIERS = frozenset({"cp", "mv", "ln", "install", "rsync", "copy-item", "cpi", "copy",
                       "move-item", "mi", "move"})
+_REMOVERS = frozenset({"remove-item", "ri", "rm", "del", "erase"})
+_ENV_ITEM = re.compile(r"env:[\\/]?(\w+)", re.IGNORECASE)
 _READS_NAMES = frozenset({"read", "mapfile", "readarray"})
 _RUNNERS = frozenset({"uv", "poetry", "pipenv", "pdm", "hatch", "rye"})
 _CHANGE_DIR = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-location"})
@@ -584,6 +589,7 @@ _DOTNET_WRITE = re.compile(r"console\]::(?:out\.|error\.)?write(?:line)?$", re.I
 _NOWHERE = frozenset({"/dev/null", "$null", "nul"})
 _GIT_CREDENTIAL = "git's credential helper"
 _ENVIRONMENT = "the environment"
+_CAPTURED = "a variable this command filled from the store"
 _INJECTED = "`vct exec` running a command that prints its environment"
 _TTY = frozenset({"/dev/stderr", "/dev/tty", "/dev/fd/2", "/proc/self/fd/2", "con"})
 _STDOUT = frozenset({"/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", "-"})
@@ -640,6 +646,15 @@ class _Walk:
         self.copies: set = set()
         self.values: Dict[str, str] = {}
         self.tainted: set = set()
+        #: Exported names, those of them that hold a secret (kept in step, so
+        #: a dump costs nothing), and ``set -a``.
+        self.exported: set = set()
+        self.leaking: set = set()
+        self.allexport = False
+        #: The dump just seen shows every shell variable (``set``).
+        self.dumps_all = False
+        #: The names whose values the last such dump showed.
+        self.shown: set = set()
         self.cwd = ""
         self.depth = 0
         self.reruns = 0
@@ -704,10 +719,10 @@ class _Walk:
         """Strip ``$x =`` from a PowerShell statement; the variable's name."""
         if not st.words or st.words[0].quoted:
             return ""
-        m = re.fullmatch(r"\$(?:\w+:)?(\w+)(=?)(.*)", st.words[0].text, re.DOTALL)
+        m = re.fullmatch(r"\$(\w+:)?(\w+)(=?)(.*)", st.words[0].text, re.DOTALL)
         if m is None:
             return ""
-        name, glued, rest = m.groups()
+        scope, name, glued, rest = m.groups()
         if glued:
             st.words[0] = _Word(rest, vars=[v.group(1) for v in _PS_VAR.finditer(rest)])
             st.words = st.words[0 if rest else 1:]
@@ -719,10 +734,17 @@ class _Walk:
         else:
             return ""
         self.values[name] = self.text(st.words[0]) if len(st.words) == 1 else ""
+        if (scope or "").lower() == "env:":
+            self.export(name)
         return name
 
     def assign(self, name: str, secret: bool) -> None:
         (self.tainted.add if secret else self.tainted.discard)(name)
+        self.export(name, self.allexport or name in self.exported)
+
+    def export(self, name: str, on: bool = True) -> None:
+        (self.exported.add if on else self.exported.discard)(name)
+        (self.leaking.add if on and name in self.tainted else self.leaking.discard)(name)
 
     # ── words ────────────────────────────────────────────────────────────
     def text(self, w: _Word) -> str:
@@ -751,6 +773,8 @@ class _Walk:
         text = re.sub(r"^(?:-\w+:|if=)", "", self.text(w))
         if text.startswith("-"):
             return ""
+        if text == "/proc/self/environ" and (self.leaking or self.injected):
+            return "file"
         if self.copies and (text in self.copies or w.text in self.copies):
             return "file"
         if self.cwd and not re.match(r"[~/$]|[A-Za-z]:", text):
@@ -796,12 +820,23 @@ class _Walk:
         while first < len(st.words) and self.bash_assignment(st.words[first]):
             first += 1
         words = st.words[first:]
+        # `X=… program`: exported for that program only.
+        only = [n for n in (w.text.partition("=")[0].rstrip("+") for w in st.words[:first])
+                if words and n not in self.exported]
+        for name in only:
+            self.export(name)
         if not words:
             # `$(< file)` prints the file; plain assignments print nothing.
             return self.sink(st, self.reads_secret_stdin(st)), False, False
         out, out_paths, out_env = self.command(words, st, carry, paths, env)
-        if self.injected and out_env and not env:
-            self.source, out = _INJECTED, True
+        if out_env and not env:
+            self.shown = self.tainted if self.dumps_all else self.leaking
+            if self.injected:
+                self.source, out = _INJECTED, True
+            elif self.shown:
+                self.source, out = _CAPTURED, True
+        for name in only:
+            self.export(name, False)
         return self.sink(st, out), out_paths, out_env
 
     def bash_assignment(self, w: _Word) -> bool:
@@ -816,7 +851,7 @@ class _Walk:
 
     def reads_secret_stdin(self, st: _Stage) -> bool:
         if any(op == "<" and self.is_secret_file(t) for _fd, op, t in st.redirs):
-            self.source = "a file of the secret store"
+            self.source = "a file that holds a stored secret"
             return True
         return False
 
@@ -846,6 +881,7 @@ class _Walk:
         if first in ("env", "printenv", "set") and not any(
                 not w.text.startswith("-") for w in words[1:]) and (
                 first != "set" or len(words) == 1):
+            self.dumps_all = first == "set" and not self.powershell
             return False, False, True
         xargs = any(_verb(w) == "xargs" for w in words[:4])
         if first == "for" and len(words) > 3:
@@ -863,9 +899,29 @@ class _Walk:
 
         if verb in _DECLARE:
             named = [w for w in args if not w.text.startswith("-")]
+            flags = _short_flags(args)
+            exports = verb == "export" or "x" in flags
             for w in named:
-                self.bash_assignment(w)
-            return False, False, not named
+                name = w.text if not self.bash_assignment(w) else w.text.partition("=")[0].rstrip("+")
+                if exports:
+                    self.export(name, "n" not in flags)
+            self.dumps_all = not exports
+            if named and "p" in flags and any(w.text in self.tainted for w in named):
+                self.source = _CAPTURED
+                return True, False, False
+            return False, False, not named and re.search("[fF]", flags) is None
+        if verb == "unset":
+            for w in args:
+                self.assign(w.text, False)
+                self.export(w.text, False)
+            return False, False, False
+        if verb == "set":
+            for a, b in zip(args, [*args[1:], _Word()]):
+                if re.fullmatch(r"[-+][a-z]*a[a-z]*", a.text) or b.text == "allexport":
+                    self.allexport = a.text.startswith("-")
+        if verb in _REMOVERS:
+            for w in args:
+                self.export(_ENV_ITEM.sub(r"\1", w.text), False)
         if verb in _CHANGE_DIR:
             to = self.text(args[0]) if args else ""
             self.cwd = to.rstrip("/\\") if _store_path(to) else ""
@@ -881,6 +937,7 @@ class _Walk:
                     self.values[w.text] = _STORE_FILE
             return False, False, False
         if verb == "cmd" and [a.text.lower() for a in args[1:]] == ["set"]:
+            self.dumps_all = False
             return False, False, True
         if paths and (xargs or (self.powershell and verb in _PS_FILE_READERS)):
             args = _with_file(args, append=True)
@@ -917,7 +974,7 @@ class _Walk:
             self.search_env(verb, args)
         if verb in _LIST_ENV and any(
                 re.fullmatch(r"env:[\\/]?\*?", a.text, re.IGNORECASE) for a in args):
-            env = True
+            env, self.dumps_all = True, False
         return out, self.lists_store(verb, args) or (paths and verb in _FILTERS), env
 
     def search_env(self, verb: str, args: List[_Word]) -> None:
@@ -937,6 +994,19 @@ class _Walk:
         self.searching = self.searching or any(map(_SECRET_NAME.search, texts))
         if verb in _GREPS or verb.startswith(("w", "?")):
             self.narrowed, self.left_in = True, None
+
+    def misses(self, args: List[_Word]) -> bool:
+        """``env | grep PROXY`` where no variable holding a secret is called
+        that. Only plain words are judged; anything else may match."""
+        pattern = [a.text for a in args if not a.text.startswith("-")]
+        flags = [a.text for a in args if a.text.startswith("-")]
+        if len(pattern) != 1 or len(pattern[0]) > 200 or len(self.shown) > 50 or any(
+                re.fullmatch(r"-[iEFhn]+", f) is None for f in flags):
+            return False
+        looked_for = [w.strip("^=") for w in re.split(r"\\?[|()]", pattern[0]) if w.strip("^=")]
+        return bool(looked_for) and all(
+            re.fullmatch(r"\w{3,}", w) and not any(w.lower() in n.lower() for n in self.shown)
+            for w in looked_for)
 
     def copied(self, args: List[_Word]) -> None:
         """``cp SECRET… TO``: the copy is a file of the store too."""
@@ -1040,7 +1110,8 @@ class _Walk:
             self.injected = outer
 
     def python(self, code: str) -> bool:
-        if not _python_prints_secret(code, self.tainted if self.injected else None):
+        if not _python_prints_secret(
+                code, self.tainted if self.injected else self.leaking or None):
             return False
         self.source = "python code that prints a stored secret"
         return True
@@ -1078,9 +1149,10 @@ class _Walk:
         if _DOTNET_READ.search(head.text):
             inner = [w for a in words for _k, s in a.subs for p in s for t in p for w in t.words]
             if any(self.is_secret_file(w) for w in inner):
-                self.source = "a file of the secret store"
+                self.source = "a file that holds a stored secret"
                 return True, False, False
         if re.search(r"GetEnvironmentVariables$", head.text, re.IGNORECASE):
+            self.dumps_all = False
             return False, False, True
         if _DOTNET_WRITE.search(head.text):
             return any(hit for subs in ran for _k, hit in subs), False, False
@@ -1104,6 +1176,12 @@ class _Walk:
             return True
         if verb == "printenv" and self.injected:
             self.source = "`printenv` under `vct exec`"
+            return True
+        if self.leaking and (verb == "printenv" and any(a.text in self.leaking for a in args)
+                             or verb in _LIST_ENV | _PS_FILE_READERS and any(
+                                 _ENV_ITEM.sub(r"\1", a.text) in self.leaking for a in args
+                                 if _ENV_ITEM.fullmatch(a.text))):
+            self.source = _CAPTURED
             return True
         if verb == "vct" and args and args[0].text == "get":
             if any(a.text in ("-h", "--help") for a in args):
@@ -1136,7 +1214,7 @@ class _Walk:
                                 or any(a.text.startswith("--recursive") for a in args)))
         if any(self.is_secret_file(a, recursive=recursive) for a in files) \
                 and not self.hides_value(verb, args):
-            self.source = "a file of the secret store"
+            self.source = "a file that holds a stored secret"
             return True
         return False
 
@@ -1162,8 +1240,13 @@ class _Walk:
         texts = [a.text for a in args]
         flags = _short_flags(args)
         if verb in _GREPS:
-            if self.source == _INJECTED and _names_only(verb, args):
+            if self.source in (_INJECTED, _CAPTURED) and _names_only(verb, args):
                 return True
+            if self.source == _CAPTURED and self.misses(args):
+                return True
+            if self.source == _GIT_CREDENTIAL and all(
+                    re.fullmatch(r"-[iEFhn]+|\^(?:username|host|protocol|path)=?", t) for t in texts):
+                return True  # `git credential fill | grep '^username='`
             if "v" in flags and self.source == _GIT_CREDENTIAL and any(
                     "password" in t.lower() for t in texts):
                 return True  # `git credential fill | grep -v '^password='`
@@ -1174,6 +1257,8 @@ class _Walk:
                 for t in texts)
         if verb == "sed":
             return "i" in flags or any(_REDACTING_SED.match(t) for t in texts)
+        if verb in ("select-object", "select"):
+            return [t.lower() for t in texts if t.lower() != "-property"] == ["name"]
         if verb in ("jq", "yq"):
             program = next((t for t in texts if not t.startswith("-")), "")
             return _JQ_NAMES_ONLY.match(program) is not None

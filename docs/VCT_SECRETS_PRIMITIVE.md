@@ -709,9 +709,12 @@ Windows and macOS keychain access is unchanged.
    program that prints its environment is refused under `vct exec`, and
    `env | grep -v …` unless it leaves out the names with KEY, TOKEN,
    SECRET and PASS. A command nested too deeply to follow is refused when
-   the unread part could read a secret. It follows the value: capturing it in a variable, piping
-   it into a program that does not echo it, or sending it to a file or
-   `/dev/null` passes; echoing the captured variable does not. The
+   the unread part could read a secret. It follows the value: capturing
+   it in a variable, piping it into a program that does not echo it, or
+   sending it to a file or `/dev/null` passes; echoing the captured
+   variable does not, nor does printing the environment (`env`,
+   `export -p`, `gci env:`, `/proc/self/environ`) once the same command
+   exported it. A plain `env` passes. The
    settings templates also deny the Read tool `~/.vct-secrets/**`; print
    the key-purpose doc with `vct readme`.
 5. **Audit log is unbounded.** Hundreds of bytes per call, years before
