@@ -11,10 +11,13 @@ import McpServerList from './McpServerList.svelte';
 
 let app: Record<string, unknown> | null = null;
 let off: Set<string>;
+/** Off in Claude Code's list with no record of the launcher's own. */
+let offOutside: Set<string>;
 let failRead: boolean;
 
 beforeEach(() => {
   off = new Set();
+  offOutside = new Set();
   failRead = false;
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
@@ -32,7 +35,7 @@ beforeEach(() => {
       case 'list_project_mcp_permissions':
         if (failRead) throw new Error('not valid JSON');
         return (a.serverIds as string[]).map((id) => ({
-          server_id: id, enabled: !off.has(id), explicit: off.has(id),
+          server_id: id, enabled: !off.has(id) && !offOutside.has(id), explicit: off.has(id),
         }));
       case 'set_project_mcp_permission':
         off.add(a.serverId as string);
@@ -74,6 +77,14 @@ describe('McpServerList', () => {
     await settle();
     expect(row('playwright').dataset.state).toBe('off');
     expect(row('playwright').textContent).toContain('Off in my-shop');
+  });
+
+  it('says a server was turned off outside, and threatens no side effect', async () => {
+    offOutside.add('playwright');
+    await render();
+    const text = row('playwright').textContent!;
+    expect(text).toContain('Turned off outside the launcher.');
+    expect(text).not.toContain('another server');
   });
 
   it('goes back to the real state when the write fails', async () => {
