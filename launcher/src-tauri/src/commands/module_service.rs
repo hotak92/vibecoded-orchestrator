@@ -1739,13 +1739,12 @@ pub async fn start_module_container(
     // This command always runs the per-project start, with no weights
     // download after it.
     let plan = module_start_progress::StartPlan::new(false, false);
-    let activity_id =
-        module_start_progress::begin_activity(&project_id, &module_id, &manifest.name);
+    let job = module_start_progress::begin_activity(&project_id, &module_id, &manifest.name);
     let report = |event: StartEvent| {
         module_start_progress::report_start_event(&app, &project_id, &module_id, &plan, event)
     };
     let result = start_container_after_install_reporting(&manifest, &project, &db, &report).await;
-    vct_launcher_core::activity::finish(&activity_id, &result);
+    job.finish(&result);
     result
 }
 

@@ -755,10 +755,12 @@ async fn run_build_task(
     // The build is ONE activity from its first step to its result (tray,
     // panel, the banner's two lines). The task below has many exits and
     // each records its result in the build row, so the row is what ends the
-    // activity — no exit can leave it "running".
-    let activity_id = build_progress::activity_id(&project_id);
-    activity::start(activity::ActivitySpec::new(
-        activity_id.clone(),
+    // activity; the guard ends it as interrupted when the task is dropped
+    // or panics before that — no exit can leave it "running". A guard that
+    // does not own the run (a detached walk of this project already holds
+    // the id) ends nothing: that walk's watcher does.
+    let job = activity::ActivityGuard::start(activity::ActivitySpec::new(
+        build_progress::activity_id(&project_id),
         build_progress::ACTIVITY_KIND,
         project_name.clone(),
         build_progress::ACTIVITY_TITLE,
@@ -776,13 +778,10 @@ async fn run_build_task(
         .get_code_graph_build(&project_id)
         .ok()
         .flatten();
-    activity::finish(
-        &activity_id,
-        &build_progress::outcome_from_row(
-            row.as_ref().map(|r| r.status.as_str()),
-            row.as_ref().and_then(|r| r.error_message.as_deref()),
-        ),
-    );
+    job.finish(&build_progress::outcome_from_row(
+        row.as_ref().map(|r| r.status.as_str()),
+        row.as_ref().and_then(|r| r.error_message.as_deref()),
+    ));
 }
 
 /// The build itself (see [`run_build_task`], which wraps it in the activity).

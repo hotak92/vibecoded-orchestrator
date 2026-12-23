@@ -238,9 +238,10 @@ pub(crate) fn start_model_ensure(db: &Db, app: AppHandle, project_id: Option<Str
         return false;
     };
     tauri::async_runtime::spawn(async move {
-        use vct_launcher_core::activity::{self, ActivitySpec, Progress};
+        use vct_launcher_core::activity::{self, ActivityGuard, ActivitySpec, Progress};
         let activity_id = model_ensure_activity_id(project_id.as_deref());
-        activity::start(ActivitySpec::new(
+        // Held by a guard: a panic in this task ends it as interrupted.
+        let job = ActivityGuard::start(ActivitySpec::new(
             &activity_id,
             "model_download",
             "Local models",
@@ -272,12 +273,9 @@ pub(crate) fn start_model_ensure(db: &Db, app: AppHandle, project_id: Option<Str
                 },
             };
         if outcome.ok {
-            activity::finish_ok(&activity_id);
+            job.finish_ok();
         } else {
-            activity::finish_err(
-                &activity_id,
-                outcome.error.as_deref().unwrap_or("model ensure failed"),
-            );
+            job.finish_err(outcome.error.as_deref().unwrap_or("model ensure failed"));
         }
         if outcome.ok {
             tracing::info!(

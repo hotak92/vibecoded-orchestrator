@@ -349,7 +349,7 @@ pub async fn kg_check_duplicates(
         .flatten()
         .map(|p| p.name)
         .unwrap_or_else(|| project_id.clone());
-    activity::start(activity::ActivitySpec::new(
+    let job = activity::ActivityGuard::start(activity::ActivitySpec::new(
         id.clone(),
         "kg_duplicates",
         subject,
@@ -360,7 +360,7 @@ pub async fn kg_check_duplicates(
         activity::Progress::step(KG_DUPLICATES_STEP).detail(KG_DUPLICATES_DETAIL),
     );
     let result = kg_check_duplicates_run(&project_id, threshold, &db).await;
-    activity::finish(&id, &result);
+    job.finish(&result);
     result
 }
 

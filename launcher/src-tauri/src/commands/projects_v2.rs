@@ -3448,8 +3448,11 @@ pub async fn update_project_v2(
     }
 
     let mut warnings: Vec<String> = Vec::new();
-    let activity_id = bundle_update_activity_id(&row.id);
-    vct_launcher_core::activity::start(bundle_update_activity_spec(&row.id, &row.name));
+    // Held by a guard: a cancelled command or a panic ends the activity as
+    // interrupted instead of leaving it "running".
+    let job = vct_launcher_core::activity::ActivityGuard::start(bundle_update_activity_spec(
+        &row.id, &row.name,
+    ));
     report_bundle_step(&row.id, BundleUpdateStep::Collections);
 
     // 2. Bootstrap collections (idempotent — existing classes left alone).
@@ -3639,7 +3642,7 @@ pub async fn update_project_v2(
             "retry_reports": retry_reports,
         }),
     );
-    vct_launcher_core::activity::finish(&activity_id, &audited);
+    job.finish(&audited);
     audited?;
     let _ = db.log_change("projects", "update_bundle", Some(&row.id), Some(&row.id));
 
@@ -12224,7 +12227,7 @@ SHARED_KG_OPT_OUT=false\n"
                 .find("\n}\n")
                 .expect("end of update_project_v2");
         let body = &src[start..end];
-        let mut at = body.find("activity::start(").expect("activity::start");
+        let mut at = body.find("ActivityGuard::start(").expect("the guard");
         for step in BundleUpdateStep::ALL {
             let call = format!("report_bundle_step(&row.id, BundleUpdateStep::{step:?});");
             let found = body[at..]
@@ -12233,12 +12236,12 @@ SHARED_KG_OPT_OUT=false\n"
             at += found;
         }
         let finish = body[at..]
-            .find("activity::finish(&activity_id, &audited);")
+            .find("job.finish(&audited);")
             .expect("the activity is finished with the audit's outcome");
         let propagate = body[at..].find("audited?;").expect("audited?;");
         assert!(finish < propagate);
         // No `?` between the start and the finish: nothing can leave early.
-        let started = body.find("activity::start(").unwrap();
+        let started = body.find("ActivityGuard::start(").unwrap();
         assert!(
             !body[started..at + finish].contains("?;"),
             "a fallible exit between activity::start and activity::finish"

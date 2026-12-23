@@ -2358,8 +2358,14 @@ pub async fn install_module_for_project(
                         is_global,
                         downloads_default_weights_after_start(&manifest, &module_id, &db),
                     );
-                    let start_activity =
-                        start_progress::begin_activity(&project_id, &module_id, &manifest.name);
+                    // `Some` until the start ends here or the detached
+                    // weights download takes it; a guard, so neither a
+                    // cancelled task nor a panic leaves the start "running".
+                    let mut start_activity = Some(start_progress::begin_activity(
+                        &project_id,
+                        &module_id,
+                        &manifest.name,
+                    ));
                     let report_start = |event: StartEvent| {
                         start_progress::report_start_event(
                             &app,
@@ -2369,9 +2375,6 @@ pub async fn install_module_for_project(
                             event,
                         )
                     };
-                    // True once the detached weights download has taken
-                    // over the activity (it ends it when the download does).
-                    let mut activity_handed_to_weights = false;
                     let start_result = if is_global {
                         crate::commands::module_service::start_global_container_after_install_reporting(
                             &manifest, &db, &report_start,
@@ -2447,8 +2450,7 @@ pub async fn install_module_for_project(
                             // unlicensed install anyway).
                             if downloads_default_weights_after_start(&manifest, &module_id, &db) {
                                 report_start(StartEvent::Step(StartStep::Weights));
-                                activity_handed_to_weights = true;
-                                let weights_activity = start_activity.clone();
+                                let weights_activity = start_activity.take();
                                 let app_clone = app.clone();
                                 let project_id_clone = project_id.clone();
                                 let module_id_clone = module_id.clone();
@@ -2478,7 +2480,9 @@ pub async fn install_module_for_project(
                                             module_id_clone,
                                             project_id_clone
                                         );
-                                        vct_launcher_core::activity::finish_ok(&weights_activity);
+                                        if let Some(job) = weights_activity {
+                                            job.finish_ok();
+                                        }
                                         return;
                                     }
                                     // soft-fail wrapper internally; we
@@ -2504,16 +2508,15 @@ pub async fn install_module_for_project(
                                         ),
                                         Ok(Some(serde_json::Value::Bool(true)))
                                     );
-                                    if deferred {
-                                        // The module IS started; only its
-                                        // default weights are missing: a
-                                        // warning (amber), not a failure.
-                                        vct_launcher_core::activity::finish_warn(
-                                            &weights_activity,
-                                            WEIGHTS_DEFERRED_WARNING,
-                                        );
-                                    } else {
-                                        vct_launcher_core::activity::finish_ok(&weights_activity);
+                                    if let Some(job) = weights_activity {
+                                        if deferred {
+                                            // The module IS started; only its
+                                            // default weights are missing: a
+                                            // warning (amber), not a failure.
+                                            job.finish_warn(WEIGHTS_DEFERRED_WARNING);
+                                        } else {
+                                            job.finish_ok();
+                                        }
                                     }
                                 });
                             }
@@ -2566,8 +2569,9 @@ pub async fn install_module_for_project(
                             );
                         }
                     }
-                    if !activity_handed_to_weights {
-                        vct_launcher_core::activity::finish(&start_activity, &start_result);
+                    // Not taken by the weights download: the start ends here.
+                    if let Some(job) = start_activity.take() {
+                        job.finish(&start_result);
                     }
                     crate::commands::registry_module_retirement::container_step_outcome(
                         start_result,

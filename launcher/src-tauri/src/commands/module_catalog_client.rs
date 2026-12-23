@@ -304,7 +304,10 @@ pub async fn fetch_module_catalog() -> Result<L0CatalogResponse, String> {
     // a moment and happens on every catalog read). One that has to retry
     // becomes one at its first failed attempt, so the Modules page and the
     // tray can say which attempt is running and when the next one starts.
-    let retrying = std::sync::atomic::AtomicBool::new(false);
+    // The activity is held by a guard, so a fetch that is dropped mid-retry
+    // (its caller went away) does not stay "running".
+    let retrying: std::sync::Mutex<Option<vct_launcher_core::activity::ActivityGuard>> =
+        std::sync::Mutex::new(None);
     let result = fetch_with_retry_reporting(
         move || {
             let url = url_clone.clone();
@@ -312,21 +315,18 @@ pub async fn fetch_module_catalog() -> Result<L0CatalogResponse, String> {
             async move { single_attempt(&client, &url).await }
         },
         &|event: &RetryEvent| {
-            retrying.store(true, std::sync::atomic::Ordering::Relaxed);
-            report_retry_to_activity(event);
+            let mut job = retrying.lock().unwrap_or_else(|p| p.into_inner());
+            report_retry_to_activity(job.get_or_insert_with(begin_retry_activity), event);
         },
     )
     .await;
-    if retrying.load(std::sync::atomic::Ordering::Relaxed) {
+    if let Some(job) = retrying.into_inner().unwrap_or_else(|p| p.into_inner()) {
         // A fetch that gave up is a WARNING, not a failure: the Modules page
         // keeps working on the catalog it has saved (and on the bundled
         // modules), only the refresh did not happen.
         match &result {
-            Ok(_) => vct_launcher_core::activity::finish_ok(CATALOG_ACTIVITY_ID),
-            Err(e) => vct_launcher_core::activity::finish_warn(
-                CATALOG_ACTIVITY_ID,
-                catalog_not_refreshed_warning(e),
-            ),
+            Ok(_) => job.finish_ok(),
+            Err(e) => job.finish_warn(catalog_not_refreshed_warning(e)),
         };
     }
     result
@@ -421,20 +421,24 @@ pub(crate) fn retry_event_lines(event: &RetryEvent) -> (String, String) {
     }
 }
 
-/// Show a retry event as the `module_catalog` activity (started at the
-/// first event; `fetch_module_catalog` ends it: done, or done with a warning
-/// when every attempt failed). No bar: an attempt count
-/// is not progress towards the catalog.
-fn report_retry_to_activity(event: &RetryEvent) {
-    use vct_launcher_core::activity::{self, ActivitySpec, Progress};
-    activity::start(ActivitySpec::new(
+/// The `module_catalog` activity of a fetch that has to retry, started at
+/// its first retry event. `fetch_module_catalog` ends it: done, or done with
+/// a warning when every attempt failed.
+fn begin_retry_activity() -> vct_launcher_core::activity::ActivityGuard {
+    use vct_launcher_core::activity::{ActivityGuard, ActivitySpec};
+    ActivityGuard::start(ActivitySpec::new(
         CATALOG_ACTIVITY_ID,
         "catalog_fetch",
         "",
         "Module catalog",
-    ));
+    ))
+}
+
+/// Show a retry event on the fetch's activity. No bar: an attempt count is
+/// not progress towards the catalog.
+fn report_retry_to_activity(job: &vct_launcher_core::activity::ActivityGuard, event: &RetryEvent) {
     let (line1, line2) = retry_event_lines(event);
-    activity::progress(CATALOG_ACTIVITY_ID, Progress::step(line1).detail(line2));
+    job.progress(vct_launcher_core::activity::Progress::step(line1).detail(line2));
 }
 
 /// Read the catalog through the DB-backed 15-min TTL cache.
@@ -855,9 +859,9 @@ mod tests {
             ..src
                 .find("pub(crate) fn catalog_not_refreshed_warning")
                 .unwrap()];
-        assert!(body.contains("activity::finish_warn("));
-        assert!(!body.contains("activity::finish_err("));
-        assert!(!body.contains("activity::finish(CATALOG_ACTIVITY_ID"));
+        assert!(body.contains("job.finish_warn(catalog_not_refreshed_warning(e))"));
+        assert!(!body.contains("finish_err("));
+        assert!(!body.contains(".finish(&"));
     }
 
     fn canonical_fixture() -> &'static str {

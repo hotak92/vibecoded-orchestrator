@@ -341,7 +341,7 @@ pub async fn codegraph_parsers_install(
         return Err("a parser install is already running".to_string());
     };
     use vct_launcher_core::activity;
-    activity::start(activity::ActivitySpec::new(
+    let job = activity::ActivityGuard::start(activity::ActivitySpec::new(
         INSTALL_ACTIVITY_ID,
         "codegraph_parsers_install",
         ids.join(", "),
@@ -352,7 +352,7 @@ pub async fn codegraph_parsers_install(
         activity_progress(&InstallProgress::default()),
     );
     let result = install_reporting(&ids).await;
-    activity::finish(INSTALL_ACTIVITY_ID, &install_outcome(&result));
+    job.finish(&install_outcome(&result));
     result
 }
 

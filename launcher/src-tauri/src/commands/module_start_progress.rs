@@ -145,20 +145,24 @@ pub(crate) fn start_step_lines(plan: &StartPlan, step: StartStep) -> StartLines 
     }
 }
 
-/// Register a module start as a running activity and return its id — the
-/// module's own id (`installer_engine::module_activity_id`), so a start that
-/// follows an install continues in the same row of the activity panel. The
-/// caller ends it (`activity::finish*`) on every path.
-pub(crate) fn begin_activity(project_id: &str, module_id: &str, module_name: &str) -> String {
+/// Register a module start as a running activity and return its guard. The
+/// id is the module's own (`installer_engine::module_activity_id`), so a
+/// start that follows an install continues in the same row of the activity
+/// panel. The caller ends it with the guard's `finish*`; a guard dropped
+/// without one (a cancelled task, a panic) ends it as interrupted.
+#[must_use = "dropping the guard at once ends the start as interrupted"]
+pub(crate) fn begin_activity(
+    project_id: &str,
+    module_id: &str,
+    module_name: &str,
+) -> vct_launcher_core::activity::ActivityGuard {
     use vct_launcher_core::activity;
-    let id = crate::installer_engine::module_activity_id(project_id, module_id);
-    activity::start(activity::ActivitySpec::new(
-        id.clone(),
+    activity::ActivityGuard::start(activity::ActivitySpec::new(
+        crate::installer_engine::module_activity_id(project_id, module_id),
         "module_start",
         module_name,
         "Module start",
-    ));
-    id
+    ))
 }
 
 /// Send one start event to the activity registry and to the module tile.

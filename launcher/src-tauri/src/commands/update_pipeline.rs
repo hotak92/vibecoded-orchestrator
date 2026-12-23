@@ -1969,16 +1969,18 @@ pub(crate) async fn run_install_py(
         // deferral. A manual terminal run (no env) still emits it.
         cmd.env("VCT_AUTO_RESTART_LAUNCHER", "1");
     }
-    let activity = stream_to.map(|_| {
-        use vct_launcher_core::activity::{self, ActivitySpec};
-        activity::start(ActivitySpec::new(
+    // Held by a guard: a run that is dropped or panics before its result
+    // ends the activity as interrupted instead of leaving it "running".
+    let mut job = stream_to.map(|_| {
+        use vct_launcher_core::activity::{ActivityGuard, ActivitySpec};
+        ActivityGuard::start(ActivitySpec::new(
             INSTALL_PY_ACTIVITY_ID,
             "install_step",
             "VibeCoded Orchestrator",
             mode.activity_title,
-        ));
-        INSTALL_PY_ACTIVITY_ID
+        ))
     });
+    let activity = job.as_ref().map(|_| INSTALL_PY_ACTIVITY_ID);
     if stream_to.is_some() {
         // v0.2.49 batch 4: mirror `_log_install_event` to stdout so the
         // multi-minute re-embed phase is not a static "Applying updates…".
@@ -1994,8 +1996,8 @@ pub(crate) async fn run_install_py(
             if mode.is_update {
                 record_install_spawn_failure(install_path, install_path, surface, &msg);
             }
-            if let Some(id) = activity {
-                vct_launcher_core::activity::finish_err(id, &msg);
+            if let Some(job) = job.take() {
+                job.finish_err(&msg);
             }
             return Err(msg);
         }
@@ -2213,20 +2215,17 @@ pub(crate) async fn run_install_py(
         Ok(status) => status,
         Err(e) => {
             let msg = format!("{} wait failed: {}", mode.what, e);
-            if let Some(id) = activity {
-                vct_launcher_core::activity::finish_err(id, &msg);
+            if let Some(job) = job.take() {
+                job.finish_err(&msg);
             }
             return Err(msg);
         }
     };
-    if let Some(id) = activity {
+    if let Some(job) = job.take() {
         if status.success() {
-            vct_launcher_core::activity::finish_ok(id);
+            job.finish_ok();
         } else {
-            vct_launcher_core::activity::finish_err(
-                id,
-                format!("{} exited with {}", mode.what, status),
-            );
+            job.finish_err(format!("{} exited with {}", mode.what, status));
         }
     }
 

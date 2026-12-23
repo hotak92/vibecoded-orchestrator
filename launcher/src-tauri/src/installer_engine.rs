@@ -125,7 +125,8 @@ pub(crate) fn module_activity_id(project_id: &str, module_id: &str) -> String {
 
 /// Registers the install / update as a running activity, runs it, and
 /// records how it ended — so the tray shows a module operation from its
-/// first step to its result, whichever way it returns.
+/// first step to its result, whichever way it returns. The activity is
+/// held by a guard: a cancelled task or a panic ends it as interrupted.
 async fn tracked<F>(
     kind: &str,
     title: &str,
@@ -138,14 +139,14 @@ where
 {
     use vct_launcher_core::activity;
     let id = module_activity_id(project_id, &manifest.id);
-    activity::start(activity::ActivitySpec::new(
-        id.clone(),
+    let job = activity::ActivityGuard::start(activity::ActivitySpec::new(
+        id,
         kind,
         manifest.name.clone(),
         title,
     ));
     let result = operation.await;
-    activity::finish(&id, &result);
+    job.finish(&result);
     result
 }
 

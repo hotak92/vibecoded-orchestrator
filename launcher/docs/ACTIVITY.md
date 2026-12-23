@@ -131,13 +131,11 @@ Python status command, for Preferences > Services, which is where it is
 shown.
 
 Make sure every path ends the activity. An activity that is never finished
-stays "running" in the panel. Two ways:
-
-- one wrapper around the operation that calls `finish(&id, &result)`, as
-  `installer_engine::tracked` does — when the operation is one future with
-  one result;
-- an `ActivityGuard` — when the operation is a long function with many early
-  returns (see below).
+stays "running" in the panel, so an operation HOLDS an `ActivityGuard` (see
+below) from its start to its result: `let job = ActivityGuard::start(spec)`,
+then `job.finish(&result)`. A bare `start` ... `finish` pair is not enough:
+a task that is dropped between the two (its caller went away) or that panics
+never reaches the `finish`.
 
 ### Done with a warning
 
@@ -181,8 +179,11 @@ job.finish_ok();             // the one successful exit
 - A guard created for an id that was ALREADY running does not own that run
   (`owns_run()` is false): it reports nothing and ends nothing.
 
-`commands/storage_ux.rs` (`migrate_volumes`, a dozen early exits) and the
-Update all run use it.
+Every operation the launcher runs itself holds one (the table under
+"Operations wired today"). The one exception is a detached code-graph walk
+(`commands/codegraph_detached_watch.rs`): the launcher does not run it, it
+follows the walk's `code_graph_builds` row on a timer, and ends the activity
+when the row stops being `running`.
 
 ### An operation found already running
 

@@ -46,8 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
   the update reports the build's steps the same way the install does.
-- An operation that is cut short (an early exit, a cancelled task) no longer stays listed as running: it is shown as
-  failed, "interrupted".
+- An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as
+  failed, "interrupted", instead of staying listed as running. This holds for every operation the launcher runs
+  itself; a code-graph walk another process started is followed from its database row and ends when that row does.
 - The second progress line no longer stops at the line before a long silence. Output is shown at most once per
   interval (two seconds for an image build and a module's setup command, half a second for the services start); a
   line printed inside that interval is now kept and shown when the interval has passed, and the last line is always

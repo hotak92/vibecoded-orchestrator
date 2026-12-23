@@ -281,20 +281,25 @@ const START_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_milli
 struct StartReporter<'a> {
     app: &'a AppHandle,
     line1: String,
+    /// The run's activity: dropped without [`StartReporter::finish`] (the
+    /// start was cancelled, or panicked) it ends as interrupted. When a
+    /// start is already being shown (the boot auto-start and "Start all"
+    /// share the id) this guard owns nothing and ends nothing.
+    job: vct_launcher_core::activity::ActivityGuard,
 }
 
 impl<'a> StartReporter<'a> {
     fn begin(app: &'a AppHandle, runtime_display_name: &str) -> Self {
-        use vct_launcher_core::activity::{self, ActivitySpec, Progress};
+        use vct_launcher_core::activity::{ActivityGuard, ActivitySpec, Progress};
         let line1 = services_start_line1(runtime_display_name);
-        activity::start(ActivitySpec::new(
+        let job = ActivityGuard::start(ActivitySpec::new(
             SERVICES_START_ACTIVITY_ID,
             "services_start",
             "VCT services",
             "Starting services",
         ));
-        activity::progress(SERVICES_START_ACTIVITY_ID, Progress::step(&line1));
-        let reporter = Self { app, line1 };
+        job.progress(Progress::step(&line1));
+        let reporter = Self { app, line1, job };
         reporter.phase("starting", reporter.line1.clone());
         reporter
     }
@@ -312,19 +317,17 @@ impl<'a> StartReporter<'a> {
     /// One line of the wrapper's output, already cleaned and throttled
     /// (`line_stream::LiveLine`): shown as line 2.
     fn show(&self, text: &str) {
-        vct_launcher_core::activity::progress(
-            SERVICES_START_ACTIVITY_ID,
-            vct_launcher_core::activity::Progress::step(&self.line1).detail(text),
-        );
+        self.job
+            .progress(vct_launcher_core::activity::Progress::step(&self.line1).detail(text));
         self.phase("output", text.to_string());
     }
 
-    fn finish(&self, result: &Result<(), String>) {
-        vct_launcher_core::activity::finish(SERVICES_START_ACTIVITY_ID, result);
+    fn finish(self, result: &Result<(), String>) {
         match result {
             Ok(()) => self.phase("started", "Services up.".into()),
             Err(e) => self.phase("start_failed", e.clone()),
         }
+        self.job.finish(result);
     }
 }
 
