@@ -45,7 +45,8 @@ def project(tmp_path: Path) -> Path:
     shutil.copytree(REPO / "templates" / "hooks" / "_lib", hooks / "_lib")
     shutil.copy2(HOOK, hooks / HOOK.name)
     scripts.mkdir(parents=True)
-    shutil.copy2(RESOLVER, scripts / RESOLVER.name)
+    for name in (RESOLVER.name, "vct_windows_tools.sh"):
+        shutil.copy2(RESOLVER.with_name(name), scripts / name)
     lib = REPO / "templates" / "scripts" / "lib"
     if lib.is_dir():
         shutil.copytree(lib, scripts / "lib")

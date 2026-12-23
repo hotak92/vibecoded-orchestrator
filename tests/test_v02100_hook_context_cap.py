@@ -102,13 +102,18 @@ def _cap_ps1(text: str, pointer: str = "", **env: str) -> str:
         return out.decode("utf-8")
 
 
-_CAPPERS = [pytest.param(_cap_sh, id="sh", marks=pytest.mark.skipif(
+@pytest.fixture
+def cap(request):
+    return {"sh": _cap_sh, "ps1": _cap_ps1}[request.param]
+
+
+_CAPPERS = [pytest.param("sh", id="sh", marks=pytest.mark.skipif(
     sys.platform == "win32",
     reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
-            pytest.param(_cap_ps1, id="ps1", marks=pytest.mark.skipif(not HAVE_PWSH, reason="pwsh"))]
+            pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(not HAVE_PWSH, reason="pwsh"))]
 
 
-@pytest.mark.parametrize("cap", _CAPPERS)
+@pytest.mark.parametrize("cap", _CAPPERS, indirect=True)
 def test_long_text_is_cut_with_a_marker(cap):
     out = cap("é" * 12000, "Read X.md.")
     assert len(out) <= DEFAULT_CAP
@@ -116,12 +121,12 @@ def test_long_text_is_cut_with_a_marker(cap):
     assert "of 12000 characters" in out
 
 
-@pytest.mark.parametrize("cap", _CAPPERS)
+@pytest.mark.parametrize("cap", _CAPPERS, indirect=True)
 def test_short_text_is_untouched(cap):
     assert cap("hello\nworld") == "hello\nworld"
 
 
-@pytest.mark.parametrize("cap", _CAPPERS)
+@pytest.mark.parametrize("cap", _CAPPERS, indirect=True)
 @pytest.mark.parametrize("value,expected", [("3000", 3000), ("50", 1000), ("999999", 10000), ("x", DEFAULT_CAP)])
 def test_cap_env_is_honoured_and_clamped(cap, value, expected):
     out = cap("a" * 20000, **{"VCO_HOOK_CONTEXT_CAP": value})

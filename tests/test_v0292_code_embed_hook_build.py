@@ -654,7 +654,8 @@ class EnsureContainersBuildGatePs1Tests(unittest.TestCase):
         return shutil.which("pwsh") or shutil.which("powershell")
 
     def _run(self, missing: str):
-        with tempfile.TemporaryDirectory() as tmp:
+        # The hook leaves its detached start behind; on Windows that holds podman.exe.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp = Path(tmp)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()

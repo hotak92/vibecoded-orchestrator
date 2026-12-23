@@ -48,7 +48,7 @@ def _orch_and_project(tmp_path: Path):
     (orch / "claude_mcp_servers" / "scripts").mkdir(parents=True)
     vb = orch / ".venv" / "bin"
     vb.mkdir(parents=True)
-    os.symlink(shutil.which("python3") or sys.executable, vb / "python")
+    os.symlink(sys.executable, vb / "python")
     proj = tmp_path / "proj_a"
     (proj / ".claude" / "state").mkdir(parents=True)
     (proj / ".claude" / "logs").mkdir(parents=True)

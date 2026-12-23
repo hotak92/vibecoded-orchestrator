@@ -92,7 +92,7 @@ class AgentSubsTests(unittest.TestCase):
         for k, v in subs.items():
             body = body.replace(k, v)
         # A: absolute (for YAML execvp consumers)
-        self.assertIn("/opt/vco-clone/claude_mcp_servers/foo", body)
+        self.assertIn(f"{orch}/claude_mcp_servers/foo", body)
         # B: literal env var (for shell / Python consumers)
         self.assertIn("${VCT_ORCHESTRATOR_ROOT}/claude_mcp_servers/foo", body)
 
@@ -140,9 +140,9 @@ class AgentSubsTests(unittest.TestCase):
             body = body.replace(k, v)
         self.assertIn(f"Orchestrator: {orch}", body)
         self.assertIn(f"Project: {proj}", body)
-        self.assertIn("Projects parent: /opt", body)
+        self.assertIn(f"Projects parent: {orch.parent}", body)
         self.assertIn("Env-var form: ${VCT_ORCHESTRATOR_ROOT}", body)
-        self.assertIn("Project file: /home/user/MyProject/CLAUDE.md", body)
+        self.assertIn(f"Project file: {proj}/CLAUDE.md", body)
 
     def test_project_root_distinct_from_orchestrator_root(self):
         """Most realistic case: project lives next to (not inside) the
@@ -572,7 +572,7 @@ class EnsureContainersHookTests(unittest.TestCase):
             out = subprocess.run(
                 ["bash", "-c", f'. "{lib}"; vco_resolve_compose_dir "$1"; printf %s "$COMPOSE_DIR"',
                  "x", str(root)], env=env, capture_output=True, text=True, timeout=30).stdout
-            self.assertEqual(out, str(root / "claude_mcp_servers"))
+            self.assertEqual(native_path(out), str(root / "claude_mcp_servers"))
 
     def test_hook_honors_vct_orchestrator_root_env(self):
         text = self.HOOK_SH.read_text(encoding="utf-8")
