@@ -12,7 +12,8 @@ sandbox against somebody who wants to get around it.
 What reads a value (a *source*):
 
 * ``vct_secrets_resolve.sh`` / ``.ps1`` (not ``resolve-project``);
-* ``vct get``; ``vct exec … -- env`` / ``printenv`` (prints what it injects);
+* ``vct get``; ``vct exec …`` running a program that prints its environment
+  (``env``, ``sh -c printenv``, python's ``os.environ``);
 * ``git credential fill`` and a credential helper run by hand
   (``git-credential-vct get``): both answer ``password=<token>``;
 * a file of the store (``~/.vct-secrets/{shared,projects}/…``, any POSIX or
@@ -20,7 +21,8 @@ What reads a value (a *source*):
   ``grep``, ``Get-Content``, ``type``, …. The NAMES of store files are followed
   the same way, by one rule: whatever receives them (a loop or ``read``
   variable, ``xargs``, ``find -exec``, a PowerShell pipeline or ``( … )``)
-  holds store files, and printing one of those is a read of the store;
+  holds store files, and printing one of those is a read of the store. So is
+  printing a file the same command copied or wrote a value to;
 * an HTTP GET of the hub's ``/projects/<id>/env`` (not ``/env/presence``);
 * ``python -c`` / a python here-doc that prints ``agent_secrets.get(…)``.
 
@@ -40,7 +42,11 @@ A variable that captured a value is remembered: ``echo "$X"`` later prints it,
 The same walk answers a second question for the scanner, because it needs the
 same structure: does the command search a dump of the environment for a
 secret-shaped name, quoted or not (``env | grep 'TOKEN'``, ``gci env: | sls
-"KEY"``)?
+"KEY"``)? A search that leaves names out (``grep -v HOME``) prints all the
+others, so it passes only when it leaves the secret-shaped ones out.
+
+A command nested deeper than the guard reads is refused when the part it did
+not read could hold a secret, and passes otherwise.
 
 WHY ITS OWN PARSER. ``bash_command_walk`` splits a command into segments and
 is what the kill and rm guards need, but by design it drops the three facts
@@ -57,6 +63,7 @@ from __future__ import annotations
 
 import ast
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
@@ -83,18 +90,34 @@ MAY_READ_SECRET = re.compile(
 _ENV_WORD = re.compile(
     r"\b(?:env|printenv|set|export|declare|typeset)\b|environmentvariables", re.IGNORECASE)
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
+#: What a ``grep -v`` over the environment must leave out to count as hiding.
+_MUST_LEAVE_OUT = frozenset({"KEY", "TOKEN", "SECRET", "PASS"})
+_LEAVES_OUT = re.compile(r"(?<!\S)(?:-[A-Za-z]*v|--invert-match|/v\b)|-[ic]?not(?:match|like)\b",
+                         re.IGNORECASE)
 #: Quoting and escapes of both shells, which the parser takes out of a word.
 _NO_QUOTING = {ord(c): None for c in "\\'\"`\r\n"}
 
 #: Stands for a substitution's unknown output inside a word's text.
 _SUB = "\x01"
 _MAX_DEPTH = 8
-#: Commands that run a command that runs a command …: past this the scan stops
-#: and the scanner refuses (see ``bash_security._secret_read_check``).
+#: Loops and ``if``s inside each other, per script: past this, read on flat.
+_MAX_COMPOUND = 16
+#: Commands that run a command that runs a command ….
 _MAX_RERUNS = 32
 #: Characters the variables of one word may add. Values are filled in to
 #: recognise a PATH; ``X=$X$X…`` would otherwise grow without end.
 _MAX_EXPANSION = 4096
+
+
+class _TooDeep(RecursionError):
+    """The command is nested deeper than the guard reads."""
+
+
+def _leave_unread(text: str) -> None:
+    """Called for a part nested too deep to read: fine, unless it could read
+    a secret."""
+    if MAY_READ_SECRET.search(text) or _may_search_env(text):
+        raise _TooDeep
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -135,6 +158,8 @@ class _Stage:
     #: nothing, so it has no subs and no vars).
     stdin_text: List[_Word] = field(default_factory=list)
     group: Optional["_Script"] = None
+    #: The group is a loop or an ``if``, not ``( … )`` / ``{ … }``.
+    compound: bool = False
 
     def empty(self) -> bool:
         return not (self.words or self.redirs or self.stdin_text) and self.group is None
@@ -147,6 +172,9 @@ _Script = List[List[_Stage]]  # statements → pipeline → stages
 
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "do", "done", "while",
                        "until", "esac", "!", "time", "coproc"})
+#: A loop or ``if`` is one command: its redirects, after the closing word, are
+#: the input and output of everything in it.
+_COMPOUND = {"while": "done", "until": "done", "for": "done", "if": "fi"}
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _BRACED = re.compile(r"(#?)!?([A-Za-z_]\w*)(.*)", re.DOTALL)
 _WORD_END = " \t\n;&|()<>"
@@ -160,15 +188,16 @@ class _Bash:
         self.n = len(self.s)
         self.i = 0
         self.depth = depth
+        self.compounds = 0
         self.pending: List[Tuple[_Stage, str, bool]] = []
 
     def parse(self) -> _Script:
         return self.script("")
 
-    def script(self, closer: str) -> _Script:
+    def script(self, closer: str, first: Optional[_Word] = None) -> _Script:
         out: _Script = []
         pipe: List[_Stage] = []
-        stage = _Stage()
+        stage = _Stage(words=[first] if first else [])
 
         def end_stage() -> None:
             nonlocal stage
@@ -234,8 +263,15 @@ class _Bash:
                         if self.depth < _MAX_DEPTH:
                             stage.group = self.group("}")
                         continue
-                    if word.text == "}" and closer == "}":
+                    if word.text == closer:  # `}`, `done`, `fi`
                         break
+                    if word.text in _COMPOUND and self.compounds < _MAX_COMPOUND:
+                        self.compounds += 1
+                        stage.group = self.script(
+                            _COMPOUND[word.text], word if word.text == "for" else None)
+                        self.compounds -= 1
+                        stage.compound = True
+                        continue
                     if word.text in _KEYWORDS:
                         continue
                 stage.words.append(word)
@@ -367,6 +403,7 @@ class _Bash:
     def nested(self) -> _Script:
         """The script up to the ``)`` closing the one just opened."""
         if self.depth >= _MAX_DEPTH:
+            _leave_unread(self.s[self.i:])
             self.i = self.n
             return []
         self.depth += 1
@@ -388,6 +425,8 @@ class _Bash:
             self.i = end + 1
             if self.depth < _MAX_DEPTH:
                 w.subs.append(("cmd", _Bash(body, self.depth + 1).parse()))
+            else:
+                _leave_unread(body)
             w.add(_SUB)
             return
         if s.startswith("$((", self.i):
@@ -433,8 +472,11 @@ _PS_VAR = re.compile(r"\$\{?(?:env:|script:|global:|local:|private:)?(\w+)\}?(?!
 def _ps_word(tok: "psc._Tok", depth: int) -> _Word:
     w = _Word(tok.text, tok.quoted, vars=[m.group(1) for m in _PS_VAR.finditer(tok.text)])
     start = tok.text.find("$(")
-    if tok.quoted and start >= 0 and depth < _MAX_DEPTH:
-        w.subs.append(("cmd", _parse_powershell(tok.text[start + 1:], depth + 1)))
+    if tok.quoted and start >= 0:
+        if depth < _MAX_DEPTH:
+            w.subs.append(("cmd", _parse_powershell(tok.text[start + 1:], depth + 1)))
+        else:
+            _leave_unread(tok.text[start:])
     return w
 
 
@@ -496,8 +538,8 @@ _PYTHON = re.compile(r"python[\d.]*|py")
 _DECLARE = frozenset({"export", "local", "declare", "typeset", "readonly"})
 _ECHO = frozenset({"echo", "printf", "print", "write-output", "write-host", "write",
                    "write-error", "write-warning", "write-verbose", "out-host"})
-_GREPS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack",
-                    "select-string", "sls", "findstr"})
+_WINDOWS_GREPS = frozenset({"select-string", "sls", "findstr"})
+_GREPS = _WINDOWS_GREPS | {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack"}
 #: Take a pattern/program before the files.
 _PATTERN_FIRST = _GREPS | {"sed", "awk", "gawk", "mawk", "perl", "jq", "yq"}
 #: Print their input: a value piped or read into them comes out again.
@@ -518,6 +560,10 @@ _LISTERS = _LIST_ENV | {"find", "fd", "echo", "printf"}
 #: PowerShell pipes file OBJECTS: these open each file they are piped.
 _PS_FILE_READERS = frozenset({"get-content", "gc", "type", "cat", "select-string", "sls"})
 _FOREACH = frozenset({"foreach-object", "foreach", "%"})
+_COPIERS = frozenset({"cp", "mv", "ln", "install", "rsync", "copy-item", "cpi", "copy",
+                      "move-item", "mi", "move"})
+_READS_NAMES = frozenset({"read", "mapfile", "readarray"})
+_RUNNERS = frozenset({"uv", "poetry", "pipenv", "pdm", "hatch", "rye"})
 _CHANGE_DIR = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-location"})
 _PS_CONTROL = frozenset({"if", "elseif", "else", "while", "until", "do", "for",
                          "foreach", "switch", "try", "catch", "finally"})
@@ -535,6 +581,10 @@ _REDACTING_SED = re.compile(r"^s(.)[^\n]*?=\\?\(?\.[*+]")
 _JQ_NAMES_ONLY = re.compile(r"^[\s.|]*(?:keys|keys_unsorted|length|type|has\()[^,]*$")
 _DOTNET_READ = re.compile(r"::(?:ReadAll(?:Text|Lines|Bytes)|ReadLines)$", re.IGNORECASE)
 _DOTNET_WRITE = re.compile(r"console\]::(?:out\.|error\.)?write(?:line)?$", re.IGNORECASE)
+_NOWHERE = frozenset({"/dev/null", "$null", "nul"})
+_GIT_CREDENTIAL = "git's credential helper"
+_ENVIRONMENT = "the environment"
+_INJECTED = "`vct exec` running a command that prints its environment"
 _TTY = frozenset({"/dev/stderr", "/dev/tty", "/dev/fd/2", "/proc/self/fd/2", "con"})
 _STDOUT = frozenset({"/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", "-"})
 
@@ -577,6 +627,17 @@ class _Walk:
         self.printed = ""     # the source whose value reached the terminal
         self.env_grep = False
         self.searching = False  # this pipeline's current output is such a search
+        #: Of an environment dump that went through a ``grep -v``: the
+        #: secret-shaped names it still holds. None = no ``grep -v``, or the
+        #: dump was narrowed to other names.
+        self.left_in: Optional[frozenset] = None
+        self.narrowed = False
+        #: Inside ``vct exec``: the environment holds the secrets.
+        self.injected = False
+        #: What the loop or group being run gets as input: ``(secret, names)``.
+        self.stdin = (False, False)
+        #: Files this command wrote or copied a value to.
+        self.copies: set = set()
         self.values: Dict[str, str] = {}
         self.tainted: set = set()
         self.cwd = ""
@@ -588,14 +649,16 @@ class _Walk:
         self.lists: Dict[int, bool] = {}
 
     # ── scripts and pipelines ────────────────────────────────────────────
-    def run(self, script: _Script) -> bool:
+    def run(self, script: _Script, *, compound: bool = False) -> bool:
         """Whether the script's stdout carries a secret."""
         if self.depth > _MAX_DEPTH:
+            _leave_unread(" ".join(_all_text(_Word(subs=[("cmd", script)]))))
             return False
-        self.depth += 1
+        level = 0 if compound else 1
+        self.depth += level
         # Every statement runs (no short-circuit): each may set a variable.
         out = [self.pipeline(p) for p in script]
-        self.depth -= 1
+        self.depth -= level
         self.lists[id(script)] = any(paths for _carry, paths in out)
         return any(carry for carry, _paths in out)
 
@@ -620,9 +683,14 @@ class _Walk:
     def pipeline(self, stages: List[_Stage]) -> Tuple[bool, bool]:
         """``(output carries a secret, output lists store files)``."""
         target = self.ps_assignment(stages[0])
-        carry = paths = env = self.searching = False
+        carry, paths = self.stdin if _takes_stdin(stages[0]) else (False, False)
+        env = self.searching = self.narrowed = False
+        self.left_in = None
         for st in stages:
             carry, paths, env = self.stage(st, carry, paths, env)
+        if env and self.left_in:
+            self.source = _ENVIRONMENT
+            carry = self.sink(stages[-1], True) or carry
         self.env_grep = self.env_grep or self.searching
         self.searching = False
         if target:
@@ -683,6 +751,8 @@ class _Walk:
         text = re.sub(r"^(?:-\w+:|if=)", "", self.text(w))
         if text.startswith("-"):
             return ""
+        if self.copies and (text in self.copies or w.text in self.copies):
+            return "file"
         if self.cwd and not re.match(r"[~/$]|[A-Za-z]:", text):
             text = f"{self.cwd}/{text}"
         return _store_path(text)
@@ -693,6 +763,13 @@ class _Walk:
         return bool(self.store_kind(w)) or any(
             self.lists.get(id(script), False) for kind, script in w.subs
             if kind in ("cmd", "paren"))
+
+    def note_copy(self, w: _Word, name: str = "") -> None:
+        """The file ``w`` (or ``name`` in it) now holds a value. The spelling
+        is kept too: ``F=$(mktemp)`` has no known text."""
+        for text in (w.text, self.text(w)):
+            if _SUB not in text and text.lower() not in _NOWHERE:
+                self.copies.add(f"{text.rstrip('/')}/{name}" if name else text)
 
     def is_secret_file(self, w: _Word, *, recursive: bool = False) -> bool:
         kind = self.store_kind(w)
@@ -708,7 +785,13 @@ class _Walk:
                 self.run(script)  # `< <(find …)`: its output is the input
                 paths = paths or (op == "<" and self.lists[id(script)])
         if st.group is not None:
-            return self.sink(st, self.run(st.group)), False, False
+            outer = self.stdin
+            self.stdin = (carry or self.reads_secret_stdin(st)
+                          or any([self.carries(w) for w in st.stdin_text]),
+                          paths or any(self.names(w) for w in st.stdin_text))
+            out = self.run(st.group, compound=st.compound)
+            self.stdin = outer
+            return self.sink(st, out), self.lists[id(st.group)], False
         first = 0
         while first < len(st.words) and self.bash_assignment(st.words[first]):
             first += 1
@@ -717,6 +800,8 @@ class _Walk:
             # `$(< file)` prints the file; plain assignments print nothing.
             return self.sink(st, self.reads_secret_stdin(st)), False, False
         out, out_paths, out_env = self.command(words, st, carry, paths, env)
+        if self.injected and out_env and not env:
+            self.source, out = _INJECTED, True
         return self.sink(st, out), out_paths, out_env
 
     def bash_assignment(self, w: _Word) -> bool:
@@ -750,6 +835,7 @@ class _Walk:
                 where = "tty"
             elif to not in _STDOUT:
                 where = "file"
+                self.note_copy(target)
         if where == "tty":
             self.printed = self.printed or self.source
         return where == "out"
@@ -768,7 +854,8 @@ class _Walk:
         if words[0].subs or first in _PS_CONTROL or words[0].text.startswith(("$", "[")) \
                 or (words[0].quoted and len(words) == 1):
             return self.ps_expression(words, first, carry, paths)
-        peeled = bcw.peel_to_command([w.text for w in words])
+        # An empty argument (`read -d ''`) must keep its place.
+        peeled = bcw.peel_to_command([w.text or _SUB for w in words])
         if peeled is None:
             return False, False, False
         words = words[len(words) - len(peeled[0]):]
@@ -783,7 +870,7 @@ class _Walk:
             to = self.text(args[0]) if args else ""
             self.cwd = to.rstrip("/\\") if _store_path(to) else ""
             return False, False, False
-        if verb in ("read", "mapfile", "readarray"):
+        if verb in _READS_NAMES:
             secret = (carry or self.reads_secret_stdin(st)
                       or any(self.carries(w) for w in st.stdin_text))
             paths = paths or any(self.names(w) for w in st.stdin_text)
@@ -803,6 +890,8 @@ class _Walk:
         if verb == "vct" and args and args[0].text == "exec":
             return self.vct_exec(args[1:], st), False, False
 
+        if verb in _COPIERS:
+            self.copied(args)
         # Every argument is walked, so a `$(…)` in any of them is seen.
         in_args = [self.carries(w) for w in args]
         proc = [self.carries(w, ("proc",)) for w in args]
@@ -820,18 +909,43 @@ class _Walk:
                 if verb in ("tee", "tee-object") and any(
                         self.text(a).lower() in _TTY for a in args):
                     self.printed = self.printed or self.source
-        env = env and verb in _FILTERS | _FOREACH
-        if not env or self.hides_value(verb, args):
+        env = env and verb in _FILTERS | _FOREACH and not (
+            self.hides_value(verb, args) or _names_only(verb, args))
+        if not env:
             self.searching = False  # `… | wc -l`, `… | sed 's/=.*/=…/'`
         elif verb in _PATTERN_FIRST | _FOREACH | {"where-object", "where", "?"}:
-            # `grep -v TOKEN` leaves the secrets out.
-            excludes = verb in _GREPS and "v" in _short_flags(args)
-            self.searching = self.searching or not excludes and any(
-                _SECRET_NAME.search(t) for w in args for t in _all_text(w))
+            self.search_env(verb, args)
         if verb in _LIST_ENV and any(
                 re.fullmatch(r"env:[\\/]?\*?", a.text, re.IGNORECASE) for a in args):
             env = True
         return out, self.lists_store(verb, args) or (paths and verb in _FILTERS), env
+
+    def search_env(self, verb: str, args: List[_Word]) -> None:
+        """A search of an environment dump: for a secret-shaped name, or for
+        everything except some names."""
+        texts = [t for w in args for t in _all_text(w)]
+        bash_grep = verb in _GREPS - _WINDOWS_GREPS
+        if (bash_grep and ("v" in _short_flags(args) or "--invert-match" in texts)) or any(
+                re.fullmatch(r"(?i)-[ic]?not(?:match|like)|/v", t) for t in texts):
+            if not self.narrowed:
+                pattern = " ".join(texts)
+                if not bash_grep or "i" in _short_flags(args) or "--ignore-case" in texts:
+                    pattern = pattern.upper()
+                was = _MUST_LEAVE_OUT if self.left_in is None else self.left_in
+                self.left_in = frozenset(n for n in was if n not in pattern)
+            return
+        self.searching = self.searching or any(map(_SECRET_NAME.search, texts))
+        if verb in _GREPS or verb.startswith(("w", "?")):
+            self.narrowed, self.left_in = True, None
+
+    def copied(self, args: List[_Word]) -> None:
+        """``cp SECRET… TO``: the copy is a file of the store too."""
+        files = [a for a in args if not a.text.startswith("-")]
+        for a in files[:-1]:
+            if self.is_secret_file(a) and not self.store_kind(files[-1]):
+                name = re.split(r"[\\/]", self.text(a))[-1]
+                self.note_copy(files[-1])
+                self.note_copy(files[-1], name)
 
     def lists_store(self, verb: str, args: List[_Word]) -> bool:
         if verb not in _LISTERS:
@@ -879,8 +993,13 @@ class _Walk:
             if len(args) == 2:
                 return self.run_powershell(args[1].text)
             return self.rerun(args[1:], st)
+        if verb in _RUNNERS and args and args[0].text == "run":
+            at = next((i for i, a in enumerate(args) if _PYTHON.fullmatch(_verb(a))), None)
+            return None if at is None else self.rerun(args[at:], st)
         if _PYTHON.fullmatch(verb):
             for i, a in enumerate(args):
+                if a.text in ("-X", "-W") or i and args[i - 1].text in ("-X", "-W"):
+                    continue
                 if a.text == "-c" and i + 1 < len(args):
                     return self.python(args[i + 1].text)
                 if a.text == "-m":
@@ -894,7 +1013,11 @@ class _Walk:
         bare = _Stage(words=words, redirs=[r for r in st.redirs if r[1] == "<"],
                       stdin_text=st.stdin_text)
         if self.reruns >= _MAX_RERUNS:
-            raise RecursionError("too many commands inside commands")
+            text = " ".join(w.text for w in words)
+            if self.injected and _ENV_WORD.search(text):
+                raise _TooDeep
+            _leave_unread(text)
+            return False
         self.reruns += 1
         try:
             return bool(words) and self.pipeline([bare])[0]
@@ -910,14 +1033,14 @@ class _Walk:
             if m:
                 self.assign(m.group(1), True)
         child = args[split + 1:]
-        if child and _verb(child[0]) in ("env", "printenv") and all(
-                w.text.startswith("-") or _verb(child[0]) == "printenv" for w in child[1:]):
-            self.source = "`vct exec` running a command that prints its environment"
-            return True
-        return self.rerun(child, st)
+        outer, self.injected = self.injected, True
+        try:
+            return self.rerun(child, st)
+        finally:
+            self.injected = outer
 
     def python(self, code: str) -> bool:
-        if not _python_prints_secret(code):
+        if not _python_prints_secret(code, self.tainted if self.injected else None):
             return False
         self.source = "python code that prints a stored secret"
         return True
@@ -972,12 +1095,15 @@ class _Walk:
     def is_source(self, verb: str, args: List[_Word], st: _Stage) -> bool:
         """Its arguments' own scripts must have run (:meth:`carries`)."""
         if _asks_git_credential(verb, args):
-            self.source = "git's credential helper"
+            self.source = _GIT_CREDENTIAL
             return True
         if verb in ("vct_secrets_resolve.sh", "vct_secrets_resolve.ps1"):
             if len(args) < 2 or args[0].text == "resolve-project":
                 return False
             self.source = f"`{verb}`"
+            return True
+        if verb == "printenv" and self.injected:
+            self.source = "`printenv` under `vct exec`"
             return True
         if verb == "vct" and args and args[0].text == "get":
             if any(a.text in ("-h", "--help") for a in args):
@@ -1036,8 +1162,13 @@ class _Walk:
         texts = [a.text for a in args]
         flags = _short_flags(args)
         if verb in _GREPS:
-            if "v" in flags and any("password" in t.lower() for t in texts):
+            if self.source == _INJECTED and _names_only(verb, args):
+                return True
+            if "v" in flags and self.source == _GIT_CREDENTIAL and any(
+                    "password" in t.lower() for t in texts):
                 return True  # `git credential fill | grep -v '^password='`
+            if verb in _WINDOWS_GREPS:
+                flags = ""  # whole words there: `-CaseSensitive` is no `-c`
             return re.search("[qcl]" if verb == "rg" else "[qclL]", flags) is not None or any(
                 re.match(r"--(?:quiet|silent|count|files-with|files-without)|-quiet$", t, re.I)
                 for t in texts)
@@ -1054,6 +1185,25 @@ class _Walk:
             return any(t.startswith("-F=") or t == "=" for t in texts) and any(
                 re.fullmatch(r"\s*\{\s*print\s+\$1\s*;?\s*\}\s*", t) for t in texts)
         return False
+
+
+def _names_only(verb: str, args: List[_Word]) -> bool:
+    """``env | grep -o '^[A-Z_]*'``: matches that stop before the ``=``."""
+    patterns = [a.text for a in args if not a.text.startswith("-")]
+    return (verb in _GREPS - _WINDOWS_GREPS and "o" in _short_flags(args) and bool(patterns)
+            and all(p.startswith("^") and not re.search(r"[.=\\]|\[\^", p) for p in patterns))
+
+
+def _takes_stdin(st: _Stage) -> bool:
+    """Whether the first command of a loop or group reads that group's input:
+    ``read``, ``xargs``, or a filter given no file."""
+    words = [w for w in st.words if not re.match(r"[A-Za-z_]\w*=", w.text)]
+    if not words:
+        return st.group is not None
+    verb = _verb(words[0])
+    files = sum(not w.text.startswith("-") for w in words[1:])
+    return verb in _READS_NAMES or verb == "xargs" or (
+        verb in _FILTERS and files <= (verb in _PATTERN_FIRST))
 
 
 def _asks_git_credential(verb: str, args: List[_Word]) -> bool:
@@ -1104,15 +1254,23 @@ _PY_KEEP_FUNCS = frozenset({"str", "repr", "format", "ascii", "bytes", "dumps",
 _PY_KEEP_METHODS = frozenset({"strip", "rstrip", "lstrip", "encode", "decode", "upper",
                               "lower", "replace", "format", "join", "split", "read",
                               "read_text", "read_bytes", "json", "hex", "readlines"})
+_PY_PATH_FUNCS = frozenset({"Path", "PurePath", "expanduser", "expandvars", "resolve", "absolute",
+                            "abspath", "realpath", "join", "joinpath", "str", "fspath"})
+_PY_LISTERS = frozenset({"iterdir", "glob", "rglob", "iglob", "listdir", "scandir", "sorted", "list"})
+_PY_LOG_METHODS = frozenset({"debug", "info", "warning", "error", "critical", "exception"})
 
 
-def _python_prints_secret(code: str) -> bool:
-    """Whether this python source prints ``agent_secrets.get(…)`` or a file of
-    the store (directly, or through a variable)."""
-    if "agent_secrets" not in code and ".vct-secrets" not in code:
+def _python_prints_secret(code: str, injected: Optional[set] = None) -> bool:
+    """Whether this python source prints ``agent_secrets.get(…)`` or what a
+    file of the store holds (directly, or through a variable). ``injected``:
+    the environment variables that hold secrets, when some do."""
+    if not ("agent_secrets" in code or ".vct-secrets" in code
+            or injected is not None and "env" in code):
         return False
     try:
-        tree = ast.parse(code.strip())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the code's own, on the hook's stderr
+            tree = ast.parse(code.strip())
     except (SyntaxError, ValueError, RecursionError):
         return False  # python would not run it either
     readers = ("get", "lookup_stored")
@@ -1125,28 +1283,67 @@ def _python_prints_secret(code: str) -> bool:
             modules |= {a.asname for a in node.names
                         if a.asname and a.name.endswith("agent_secrets")}
     tainted: set = set()
+    paths: Dict[str, str] = {}       # variables that hold a path in the store
 
-    def name_of(func: ast.expr) -> str:
+    def name_of(func: Optional[ast.expr]) -> str:
         return func.id if isinstance(func, ast.Name) else (
             func.attr if isinstance(func, ast.Attribute) else "")
 
-    def carries(e: Optional[ast.expr]) -> bool:
-        if isinstance(e, ast.Name):
-            return e.id in tainted
+    def path(e: Optional[ast.expr]) -> str:
+        """The path the expression spells, ``?`` for a part not known here."""
         if isinstance(e, ast.Constant):
-            return isinstance(e.value, str) and _store_path(e.value) == "file"
+            return e.value if isinstance(e.value, str) else "?"
+        if isinstance(e, ast.Name):
+            return paths.get(e.id, "?")
+        if isinstance(e, ast.JoinedStr):
+            return "".join(path(v.value if isinstance(v, ast.FormattedValue) else v)
+                           for v in e.values)
+        if isinstance(e, ast.BinOp):
+            return path(e.left) + ("/" if isinstance(e.op, ast.Div) else "") + path(e.right)
+        if isinstance(e, ast.Call) and name_of(e.func) in _PY_PATH_FUNCS:
+            parts = [path(a) for a in e.args]
+            if isinstance(e.func, ast.Attribute) and name_of(e.func.value) not in ("os", "path"):
+                parts.insert(0, path(e.func.value))
+            return "/".join(parts)
+        return "?"
+
+    def in_store(e: Optional[ast.expr], kinds: Tuple[str, ...] = ("file",)) -> bool:
+        return _store_path(path(e)) in kinds
+
+    def from_env(e: ast.expr) -> bool:
+        """``os.environ``, or one secret variable of it."""
+        if injected is None:
+            return False
+        if isinstance(e, ast.Subscript) and name_of(e.value) == "environ":
+            key: Optional[ast.expr] = e.slice
+        elif isinstance(e, ast.Call) and (name_of(e.func) == "getenv" or (
+                isinstance(e.func, ast.Attribute) and name_of(e.func.value) == "environ"
+                and e.func.attr == "get")):
+            key = e.args[0] if e.args else None
+        else:
+            return name_of(e) == "environ"
+        return not isinstance(key, ast.Constant) or key.value in injected
+
+    def carries(e: Optional[ast.expr]) -> bool:
+        if e is None:
+            return False
+        if isinstance(e, ast.Name) and e.id in tainted or from_env(e):
+            return True
         if isinstance(e, ast.Call):
             name = name_of(e.func)
             if isinstance(e.func, ast.Name) and name in getters:
                 return True
-            if isinstance(e.func, ast.Attribute) and name in readers and name_of(
-                    e.func.value) in modules:
-                return True
-            if isinstance(e.func, ast.Attribute) and name in _PY_KEEP_METHODS and carries(e.func.value):
-                return True
-            if name in _PY_KEEP_FUNCS | {"open", "Path", "expanduser"}:
-                return any(carries(a) for a in e.args)
-            return False
+            if name == "open" and isinstance(e.func, ast.Name):
+                return bool(e.args) and in_store(e.args[0])
+            if isinstance(e.func, ast.Attribute):
+                of = e.func.value
+                if name in readers and name_of(of) in modules:
+                    return True
+                if name in ("read_text", "read_bytes", "open") and in_store(of):
+                    return True
+                if name in _PY_KEEP_METHODS and carries(of):
+                    return True
+            return name in _PY_KEEP_FUNCS and any(carries(a) for a in e.args)
         if isinstance(e, ast.JoinedStr):
             return any(carries(v.value) for v in e.values if isinstance(v, ast.FormattedValue))
         if isinstance(e, ast.BinOp):
@@ -1159,27 +1356,49 @@ def _python_prints_secret(code: str) -> bool:
             return any(carries(v) for v in e.elts)
         if isinstance(e, ast.Dict):
             return any(carries(v) for v in e.values)
+        if isinstance(e, ast.Subscript) and name_of(e.value) == "environ":
+            return False  # one variable that holds no secret
         if isinstance(e, (ast.Subscript, ast.Starred, ast.NamedExpr)):
             return carries(e.value)
         return False
 
+    def lists(e: ast.expr) -> bool:
+        """``STORE.iterdir()``, ``os.listdir(STORE)``, ``sorted(…)`` of one."""
+        if not isinstance(e, ast.Call):
+            return False
+        of = [*e.args, *([e.func.value] if isinstance(e.func, ast.Attribute) else [])]
+        return name_of(e.func) in _PY_LISTERS and any(
+            in_store(x, ("file", "dir")) or lists(x) for x in of)
+
+    def bind(target: Optional[ast.AST], value: ast.expr, *, loop: bool = False) -> None:
+        names = [n.id for n in ast.walk(target) if isinstance(n, ast.Name)] if target else []
+        if carries(value):
+            tainted.update(names)
+        elif loop and lists(value):
+            paths.update(dict.fromkeys(names, _STORE_FILE))
+        elif not loop and in_store(value, ("file", "dir")):
+            paths.update(dict.fromkeys(names, path(value)))
+
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and carries(node.value):
-            tainted |= {n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)}
-        elif isinstance(node, ast.NamedExpr) and carries(node.value):
-            tainted.add(node.target.id)
-        elif isinstance(node, ast.withitem) and carries(node.context_expr) and isinstance(
-                node.optional_vars, ast.Name):
-            tainted.add(node.optional_vars.id)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, ast.NamedExpr):
+            bind(node.target, node.value)
+        elif isinstance(node, ast.withitem):
+            bind(node.optional_vars, node.context_expr)
+        elif isinstance(node, (ast.For, ast.comprehension)):
+            bind(node.target, node.iter, loop=True)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         writes = name_of(node.func) == "print" and not any(
             k.arg == "file" and name_of(k.value) not in ("stdout", "stderr") for k in node.keywords)
-        if isinstance(node.func, ast.Attribute) and node.func.attr == "write":
-            writes = name_of(node.func.value) in ("stdout", "stderr", "buffer")
-        # A bare path constant is only text: `print("~/.vct-secrets/shared/x")`.
-        if writes and any(carries(a) for a in node.args if not isinstance(a, ast.Constant)):
+        if isinstance(node.func, ast.Attribute):
+            to = name_of(node.func.value)
+            writes = writes or node.func.attr == "write" and to in ("stdout", "stderr", "buffer") \
+                or node.func.attr in _PY_LOG_METHODS and to in ("logging", "logger", "log")
+        if writes and any(carries(a) for a in node.args):
             return True
     return False
 
@@ -1189,10 +1408,12 @@ def _python_prints_secret(code: str) -> bool:
 
 def _may_search_env(cmd: str) -> bool:
     """An environment word with a pipe after it, and somewhere the name a
-    search would look for (``TO"K"EN`` included). Three searches, so linear."""
+    search would look for (``TO"K"EN`` included) or a ``-v``. A few searches,
+    so linear."""
     m = _ENV_WORD.search(cmd)
     return (m is not None and cmd.find("|", m.end()) >= 0
-            and _SECRET_NAME.search(cmd.translate(_NO_QUOTING)) is not None)
+            and (_SECRET_NAME.search(cmd.translate(_NO_QUOTING)) is not None
+                 or _LEAVES_OUT.search(cmd, m.end()) is not None))
 
 
 def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:
@@ -1201,9 +1422,16 @@ def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:
     if not (MAY_READ_SECRET.search(cmd) or _may_search_env(cmd)):
         return None
     walk = _Walk()
-    prints = walk.run_powershell(cmd) if shell == "powershell" else walk.run(_Bash(cmd).parse())
+    try:
+        prints = walk.run_powershell(cmd) if shell == "powershell" else walk.run(_Bash(cmd).parse())
+    except RecursionError:
+        return Finding(RULE_PRINT, "This is nested too deeply to tell whether it would print a "
+                                   "stored secret; run the read as its own short command")
     if prints or walk.printed:
         source = walk.printed or walk.source or "a captured secret"
+        if source == _ENVIRONMENT:
+            return Finding(RULE_ENV_GREP, "This prints the environment without the names left out, "
+                                          "secrets included (names only: `env | cut -d= -f1`)")
         return Finding(RULE_PRINT, f"This would print a stored secret into the chat (read by {source})")
     if walk.env_grep:
         return Finding(RULE_ENV_GREP, "Searching environment for secrets/credentials")

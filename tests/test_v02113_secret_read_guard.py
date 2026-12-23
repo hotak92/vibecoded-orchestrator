@@ -130,6 +130,34 @@ PRINTS_BASH = [
     "python -c 'from vco_lib import agent_secrets as a, agent_secrets; print(agent_secrets.get(\"K\")[:4])'",
     "python -c 'import vco_lib.agent_secrets as s; print(s.get(\"K\"))'",
     "python -c 'import os; print(open(os.path.expanduser(\"~/.vct-secrets/shared/K\")).read())'",
+    f"python -X utf8 -c '{GET}; print(get(\"K\"))'",
+    f"uv run python -c '{GET}; print(get(\"K\"))'",
+    f"uv run --with x python3 -W ignore -c '{GET}; print(get(\"K\"))'",
+    f"python -c 'import logging; {GET}; logging.warning(get(\"K\"))'",
+    "python -c 'from pathlib import Path; print(Path.home().joinpath(\".vct-secrets/shared/K\").read_text())'",
+    "python -c 'from pathlib import Path; p = Path.home() / \".vct-secrets\" / \"shared\" / \"K\"; print(p.read_text())'",
+    "python -c 'import os; print(open(os.path.join(os.environ[\"HOME\"], \".vct-secrets\", \"shared\", \"K\")).read())'",
+    "python - <<'EOF'\nfrom pathlib import Path\nfor p in (Path.home() / '.vct-secrets/shared').iterdir():\n"
+    "    print(p.name, p.read_text())\nEOF",
+    # `vct exec` running a program that prints its environment
+    "vct exec --secret K=V -- bash -c env", "vct exec --secret K=V -- bash -lc 'printenv'",
+    "vct exec --secret K=V -- bash -c 'export -p'", "vct exec --secret K=V -- sh -c 'env | sort'",
+    "vct exec --secret K=V -- env | grep -v 'password'", "vct exec --secret K=V -- printenv V",
+    "vct exec --secret K=V -- sh -c 'printenv V'", "vct exec --secret K=V -- cmd /c set",
+    "vct exec --secret K=V -- sh -c 'env | grep -o \"^V.*\"'", "grep -o '^[A-Za-z0-9_]*' ~/.vct-secrets/shared/K",
+    "vct exec --secret K=V -- pwsh -c 'Get-ChildItem env:'",
+    "vct exec --secret K=V -- python -c 'import os; print(os.environ)'",
+    "vct exec --secret K=V -- python -c 'import os; print(os.environ[\"V\"], os.getenv(\"V\"))'",
+    # a loop that takes its names or values from a redirect after `done`
+    "while read -r f; do cat \"$f\"; done < <(find ~/.vct-secrets -type f)",
+    "while IFS= read -r -d '' f; do head -c 9 \"$f\"; done < <(find ~/.vct-secrets -type f -print0)",
+    "while true; do read -r f || break; cat \"$f\"; done < <(ls ~/.vct-secrets/shared/*)",
+    "while read -r l; do echo \"$l\"; done < ~/.vct-secrets/shared/K",
+    "while read -r l; do echo \"$l\"; done <<< \"$(vct get --key K --trusted)\"",
+    "for f in ~/.vct-secrets/shared/*; do echo \"$f\"; done | xargs cat",
+    # a copy made by the command itself
+    "cp ~/.vct-secrets/shared/K /tmp/k && cat /tmp/k", "cp ~/.vct-secrets/shared/K /tmp/ && cat /tmp/K",
+    "vct get --key K --trusted > /tmp/k; cat /tmp/k", "cat ~/.vct-secrets/shared/K > k; head -c 9 < k",
 ]
 
 PRINTS_PS = [
@@ -150,6 +178,7 @@ PRINTS_PS = [
     r"gc $env:USERPROFILE\.vct-secrets\shared\github_pat",
     r'type "C:\Users\x\.vct-secrets\projects\p\K"',
     r"Select-String -Path ~\.vct-secrets\shared\K -Pattern .",
+    r"Get-Content ~\.vct-secrets\shared\K | sls -CaseSensitive g",
     r"[IO.File]::ReadAllText('C:\Users\x\.vct-secrets\shared\K')",
     r'cmd /c "type %USERPROFILE%\.vct-secrets\shared\K"',
     r"cmd /c type %USERPROFILE%\.vct-secrets\shared\K",
@@ -162,6 +191,7 @@ PRINTS_PS = [
     r"gc (gci ~\.vct-secrets\shared)",
     r"(gci ~\.vct-secrets\shared) | gc",
     r"gci ~\.vct-secrets\shared | % { Get-Content $_.FullName }",
+    r"Copy-Item ~\.vct-secrets\shared\K C:\t\k; Get-Content C:\t\k",
     r"$files = gci ~\.vct-secrets\shared; gc $files",
     r"$files = gci ~\.vct-secrets\shared; $files | gc",
     "'host=github.com' | git credential fill",
@@ -184,6 +214,13 @@ ENV_SEARCH = [
     ("powershell", "ls env:\\ | sls 'TOKEN'"),
     ("powershell", "[Environment]::GetEnvironmentVariables() | Out-String | sls 'PASS'"),
     ("powershell", "cmd /c set | findstr 'TOKEN'"),
+    # a search that leaves out something else prints all the rest
+    ("bash", "env | grep -v HOME"), ("bash", "env | sort -r | grep -v ZZZ"),
+    ("bash", 'printenv | grep -v "^_"'), ("bash", "env | grep -vi home | head -50"),
+    ("bash", "env | grep --invert-match PATH"), ("bash", "env | grep -v TOKEN"),
+    ("bash", "env | grep -v 'key\\|token\\|secret\\|pass'"),
+    ("powershell", "gci env: | Where-Object Name -notmatch 'HOME'"),
+    ("powershell", "gci env: | Out-String -Stream | sls HOME -NotMatch"),
 ]
 
 ALLOWED_BASH = [
@@ -281,6 +318,31 @@ ALLOWED_BASH = [
     "printenv HOME | grep 'KEY'",
     "env | grep -i 'VCT_' | grep -iv \"token\\|key\" | head",
     "env | grep -E 'GITHUB|TOKEN' | sed 's/=.*/=<set>/'", "env | grep -c 'TOKEN'",
+    "env | grep -ivE 'key|token|secret|pass'", "env | grep -v '[Kk][Ee][Yy]' | cut -d= -f1",
+    "env | grep -vi 'key' | grep -vi 'token' | grep -viE 'secret|pass'",
+    "env | grep -v HOME | grep PATH", "env | grep -i vct | grep -v HOME", "env | grep -v HOME | wc -l",
+    "env | cut -d= -f1 | grep -v '^_'", "env | grep -v '^_' | sed 's/=.*//'",
+    "set -e; make 2>&1 | grep -v warning", "export A=1; ls | grep -v pyc",
+    "env A=1 make | grep -v warning",
+    # `vct exec` running a program that does not show the values
+    "vct exec --secret K=V -- bash -c 'env | cut -d= -f1'", "vct exec --secret K=V -- bash -c 'env | wc -l'",
+    "vct exec --secret K=V -- python -c 'import os; print(len(os.environ[\"V\"]), os.environ[\"HOME\"])'",
+    "vct exec --project p -- sh -c 'env | grep -oE \"^[A-Z_]*(JIRA|WIKI)[A-Z_]*\" | sort -u'",
+    "env | grep -oE '^[A-Z_]+' | grep -v '^_'",
+    "vct exec --secret K=V -- python tool.py", "vct exec --secret K=V -- bash -c 'set -e; make'",
+    # loops and copies of other things
+    "while read -r f; do cat \"$f\"; done < <(find docs -type f)",
+    "while read -r f; do echo \"$f\"; done < <(find ~/.vct-secrets -type f)",
+    "while read -r k; do grep -rn \"$k\" docs; done < <(ls ~/.vct-secrets/shared)",
+    "ls ~/.vct-secrets/shared | while read -r k; do cat README.md; done",
+    f"while read -r k; do X=$({R} . \"$k\") && echo \"$k ok\"; done < keys.txt",
+    "for f in ~/.vct-secrets/shared/*; do cat \"$f\"; done > /dev/null",
+    "if true; then vct get --key K --trusted; fi > /dev/null",
+    "cp ~/.vct-secrets/shared/K ~/.vct-secrets/shared/K.bak && ls /tmp", "cp a b && cat b",
+    "cp ~/.vct-secrets/shared/K /tmp/k && wc -c /tmp/k && cat /tmp/other",
+    "vct get --key K --trusted > /tmp/k 2>/tmp/log; cat /tmp/log",
+    "python -c 'from pathlib import Path; p = Path.home() / \".vct-secrets/shared/K\"; print(p, p.exists())'",
+    "python -c 'from pathlib import Path; [print(p) for p in (Path.home() / \".vct-secrets/shared\").iterdir()]'",
     "cat ~/.vct-secrets/my-wrapper.sh",
     f"python -c '{GET}; import json; k = get(\"K\"); d = json.loads(\"{{}}\"); print(d.get(\"a\"), d[\"b\"].get(\"c\"))'",
     "case $1 in a) echo x;; b|c) vct list;; esac", "for i in 1 2 3; do echo $i; done | cat",
@@ -443,13 +505,38 @@ def test_a_payload_behind_many_options_is_still_scanned():
     assert bash_security._extract_interp_payloads("python3" + options) == ([], ["echo hi"])
 
 
-def test_a_chain_of_commands_that_run_commands_is_refused_not_followed():
-    from vco_lib import secret_read_guard
+DEEP = 12
 
-    assert bash_security.check_command("vct exec -- " * 5 + "true")[0]
-    with pytest.raises(RecursionError, match="commands inside commands"):
-        secret_read_guard.scan("vct exec -- " * 40 + "true")
-    assert not bash_security.check_command("vct exec -- " * 40 + "vct get --key K")[0]
+
+def test_a_read_inside_many_loops_is_refused():
+    cmd = "while a; do " * 60 + "vct get --key K; " + "done; " * 60
+    assert not bash_security.check_command(cmd)[0]
+
+
+@pytest.mark.parametrize("cmd", [
+    "vct exec -- " * 40 + "vct get --key K",
+    "vct exec -- " * 40 + "env",
+    "echo " + "$(echo " * DEEP + "$(vct get --key K --trusted)" + ")" * DEEP,
+    "echo " + "$(cat " * DEEP + "~/.vct-secrets/shared/K" + ")" * DEEP,
+])
+def test_a_secret_nested_deeper_than_the_guard_reads_is_refused(cmd):
+    safe, reason = bash_security.check_command(cmd)
+    assert not safe and "nested too deeply" in reason, reason
+
+
+@pytest.mark.parametrize("cmd", [
+    "vct exec -- " * 5 + "true",
+    "echo " + "$(echo " * DEEP + "x" + ")" * DEEP + "; vct list",
+    "X=$(vct get --key K --trusted); echo " + "$(echo " * DEEP + "x" + ")" * DEEP,
+    "ls ~/.vct-secrets/shared; " + "if a; then " * 60 + "echo hi; " + "fi; " * 60,
+])
+def test_deep_nesting_without_a_secret_in_it_passes(cmd):
+    assert bash_security.check_command(cmd) == (True, "")
+
+
+def test_the_commands_own_python_warnings_stay_out_of_the_hooks_output(recwarn):
+    bash_security.check_command("python -c 'import agent_secrets; print(\"\\ \")'")
+    assert not recwarn.list
 
 
 def test_a_variable_still_names_the_file_it_holds_beside_a_huge_one():
