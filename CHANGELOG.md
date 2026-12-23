@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A file's service-call links no longer disappear when saving one of them fails.** The failure was ignored, the run
+  reported success and the file's earlier links were deleted. The file now counts as failed, keeps its earlier links and
+  is indexed again on the next run.
 - **Moving a project no longer leaves code search nearly empty while the new folder is being indexed.** The old folder's
   code-graph rows were deleted as soon as the new folder had one row; they now stay until a full index of the new folder
   has finished.

@@ -4505,11 +4505,10 @@ class CodeGraphAnalyzer:
                     lambda d=description: generate_embedding(d)
                 ),
             )
-            try:
-                self.store_entity(entity)
-                count += 1
-            except Exception as exc:  # non-fatal: skip this row, keep going
-                logger.debug(f"store_entity failed for an interaction: {exc}")
+            # A failed write fails the FILE, like any other row's: swallowed, it
+            # read as success and the end-of-walk reconcile deleted the old rows.
+            self.store_entity(entity)
+            count += 1
         return count
 
     def _count_stale_rows_in_collection(self, coll) -> Optional[int]:
