@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A long fine-tune of the search reranker is no longer killed after a restart of the hub.** The hub waited 30 minutes
+  and then re-created the container, training or not; the launcher's own 5-minute watch dropped the protection even
+  earlier. The hub now asks the container whether the job is over.
+- **A container engine that is still starting is no longer reported as a missing image.** The module's start tried a
+  rebuild and said "the bundled image is missing"; it now shows the engine's own error and builds nothing.
 - **Switching the knowledge-graph embedding model no longer risks an early switch to the new, half-filled vectors.**
   When VCO's database could not be read during the re-embedding, the first 20 notes were taken for the whole
   collection, and searches missed most notes. The end of the collection is checked as well now.

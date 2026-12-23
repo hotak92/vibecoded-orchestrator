@@ -127,11 +127,7 @@ async fn detect_container_zombie(
 /// kernel. MUST MATCH `templates/hooks/_lib/container-pid.{sh,ps1}`, except
 /// PID 0: the caller here has not asked whether the container is running, and
 /// a stopped one reports 0. Pure.
-fn container_is_zombie(
-    pid: u32,
-    pid_on_this_host: bool,
-    service_is_remote: Option<&str>,
-) -> bool {
+fn container_is_zombie(pid: u32, pid_on_this_host: bool, service_is_remote: Option<&str>) -> bool {
     pid > 0 && !pid_on_this_host && service_is_remote == Some("false")
 }
 
