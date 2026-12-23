@@ -55,17 +55,30 @@ export const EMPTY_CODEGRAPH_FILTERS: CodegraphFilters = {
   sort: 'name',
 };
 
+/** The five counts of one code graph. */
+export type CodegraphCounts = Pick<
+  CodegraphProjectSummary,
+  'module_count' | 'class_count' | 'function_count' | 'api_count' | 'interaction_count'
+>;
+
+/** What the filters look at. `access` is null on a project without a code
+ *  graph: there is nothing to have access to. */
+export type FilterableCodegraph = CodegraphCounts &
+  Pick<CodegraphProjectSummary, 'project_name' | 'prefix'> & {
+    access: CodegraphProjectSummary['access'] | null;
+  };
+
 /** Total entities of one code graph; null when any class was never counted. */
-export function totalEntities(s: CodegraphProjectSummary): number | null {
+export function totalEntities(s: CodegraphCounts): number | null {
   return sumCounts([s.module_count, s.class_count, s.function_count, s.api_count, s.interaction_count]);
 }
 
 /** Summaries matching the filters, sorted by name or by size (largest
  *  first; uncounted ones last, then by name). */
-export function filterCodegraphs(
-  rows: readonly CodegraphProjectSummary[],
+export function filterCodegraphs<T extends FilterableCodegraph>(
+  rows: readonly T[],
   f: CodegraphFilters,
-): CodegraphProjectSummary[] {
+): T[] {
   const q = f.text.trim().toLowerCase();
   const out = rows.filter((s) => {
     if (f.access && s.access !== f.access) return false;
@@ -74,7 +87,7 @@ export function filterCodegraphs(
     if (q && !s.project_name.toLowerCase().includes(q) && !s.prefix.toLowerCase().includes(q)) return false;
     return true;
   });
-  const byName = (a: CodegraphProjectSummary, b: CodegraphProjectSummary) =>
+  const byName = (a: T, b: T) =>
     a.project_name.localeCompare(b.project_name, undefined, { sensitivity: 'base' });
   if (f.sort === 'size') {
     return out.sort((a, b) => {
