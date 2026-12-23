@@ -34,7 +34,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional, List
+from typing import Any, Optional, List
 
 try:
     import weaviate  # noqa: F401 — availability check; connect() goes through vco_lib.weaviate_helpers.connect_v4
@@ -598,7 +598,7 @@ class CodeGraphQuery:
         ``VCT_CODE_GRAPH_ACCESS_LIST``."""
         self.project = project
         self.peers = peers
-        self.client = None
+        self.client: Any = None  # set by connect()
 
     def _coll(self, base: str) -> str:
         """Get per-project collection name."""
@@ -2293,7 +2293,7 @@ def hook_target_rows(rows: List, symbol: str, leaf: str,
     key = _full_name_key(symbol)
     if "." in key:
         rows = [r for r in rows if ("." + _full_name_key(
-            (r.properties or {}).get("full_name"))).endswith("." + key)]
+            (r.properties or {}).get("full_name") or "")).endswith("." + key)]
     if only_in_file:
         rows = [r for r in rows if _same_named_source_file(r, source_file or "")]
     elif not complete:
