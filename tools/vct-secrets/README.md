@@ -31,7 +31,7 @@ There are two complementary secret stores in a VCO install:
 | Store | Backed by | Written by | Read via |
 |---|---|---|---|
 | **Launcher keychain** (canonical for launcher-managed slots like `github_pat`, `openai_api_key`) | OS keychain (macOS Keychain / Linux Secret Service / Windows Credential Manager) | Launcher GUI: OnboardingWizard step 4, or Preferences → Secrets → Shared (this user) | vct-hub `GET /api/v1/projects/{id}/env?key=…` — clients: `templates/scripts/vct_secrets_resolve.sh` / `.ps1`, `vco_lib/agent_secrets.py` |
-| **File store** (`~/.vct-secrets/`) | chmod-600 files | This CLI (`vct set`), manually | This CLI (`vct get` / `vct exec`), `git-credential-vct` |
+| **File store** (`~/.vct-secrets/`) | chmod-600 files | This CLI (`vct set`), manually | This CLI (`vct get` / `vct exec`), `git-credential-vct` (which then tries the launcher keychain) |
 
 The launcher does **not** create or migrate the file store, and does **not**
 register the git credential helper — those are manual steps documented below.
@@ -135,13 +135,21 @@ export PATH="$HOME/.local/bin:$PATH"     # add to your shell rc
 To use the git credential helper for HTTPS pushes (also manual):
 
 ```bash
+# from the VCO checkout; quoted, so a path with spaces works
 git config --global credential.https://github.com.helper \
-    "!$HOME/.vct-secrets/git-credential-vct"
+    "!'$PWD/tools/vct-secrets/git-credential-vct'"
 ```
 
-It reads `projects/<name>/github_pat` (when a `.vct-project` marker file or
-`$VCT_PROJECT_ROOT_PATTERN`, default `$HOME/dev`, identifies the project)
-and falls back to `shared/github_pat`.
+It serves the first `github_pat` it finds: `projects/<name>/github_pat` (when a
+`.vct-project` marker file or `$VCT_PROJECT_ROOT_PATTERN`, default `$HOME/dev`,
+identifies the project), then `shared/github_pat`, then the token saved in the
+launcher (OS keychain, through vct-hub, under the launcher's per-project
+permissions). One line on stderr says which store answered, never the value;
+`VCT_GIT_CREDENTIAL_QUIET=1` silences it. It runs on macOS's bash 3.2.
+
+Register the script inside the checkout, not a copy: a copy is not refreshed by
+updates, and it can only reach the launcher when `VCT_ORCHESTRATOR_ROOT` names
+the checkout.
 
 ## GitHub token shapes (avoid the 401 rabbit hole)
 

@@ -551,13 +551,15 @@ Or, if you control the launcher config, point it directly at
 Use the `git-credential-vct` helper shipped in this repo:
 
 ```bash
-git config --global credential.https://github.com.helper '/path/to/git-credential-vct'
+git config --global credential.https://github.com.helper "!'/path/to/vco-checkout/tools/vct-secrets/git-credential-vct'"
 ```
 
 It walks up from `$PWD` looking for a `.vct-project` marker, falls back
 to matching against `$VCT_PROJECT_ROOT_PATTERN` (default
 `$HOME/dev`), and reads the per-project or shared
-`github_pat`. No PAT in `~/.git-credentials`.
+`github_pat`; when the file store has none it asks the launcher's
+keychain through `vct_secrets_resolve.sh`. It says on stderr which
+store answered, never the value. No PAT in `~/.git-credentials`.
 
 ### For CI / deploy scripts
 
@@ -672,8 +674,8 @@ Windows and macOS keychain access is unchanged.
      `projects/shared/.no-shared-fallback` would otherwise disable every
      shared read on the machine; that pseudo-name is excluded.
    * `git push` is unaffected either way: `git-credential-vct` reads
-     `~/.vct-secrets/shared/github_pat` directly rather than through
-     these resolvers.
+     `~/.vct-secrets/shared/github_pat` directly, and asks the resolver
+     only when no file holds the token.
 
    The launcher writes and removes the marker from the per-project
    "Disable shared secrets for this project" toggle

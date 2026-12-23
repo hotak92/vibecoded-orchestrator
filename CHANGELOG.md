@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+- **`git push` finds the GitHub token you saved in the launcher.** The `git-credential-vct` helper read only the files
+  under `~/.vct-secrets`; it now asks the launcher when no file holds the token, works with the bash 3.2 that macOS
+  ships, and says on stderr which store answered (never the token). Register the script inside the VCO checkout: a
+  copy made earlier is not refreshed by updates.
 
 ### Removed
 

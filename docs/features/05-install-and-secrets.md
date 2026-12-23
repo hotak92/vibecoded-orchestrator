@@ -343,7 +343,7 @@ A file placed at the project root (one line = project name) used by `vct detect-
 > env-first → resolver-helper path.
 
 ### `git-credential-vct` — GitHub credential helper
-At `tools/vct-secrets/git-credential-vct`. Registered via `git config --global credential.https://github.com.helper '!<path>'`. Only responds to the `get` operation (never stores). Resolution order for `github_pat`: (1) walk `$PWD` upward for `.vct-project` → use `projects/<name>/github_pat`; (2) fallback to `VCT_PROJECT_ROOT_PATTERN/<segment>/` heuristic; (3) `shared/github_pat`. Refuses to read files with perms other than 600 or 400.
+At `tools/vct-secrets/git-credential-vct`. Registered via `git config --global credential.https://github.com.helper '!<path>'`. Only responds to the `get` operation (never stores). Resolution order for `github_pat`: (1) walk `$PWD` upward for `.vct-project` → use `projects/<name>/github_pat`; (2) fallback to `VCT_PROJECT_ROOT_PATTERN/<segment>/` heuristic; (3) `shared/github_pat`; (4) the token saved in the launcher (OS keychain), asked through the shipped resolver with the repo's project first, then the VCO checkout. Refuses to read files with perms other than 600 or 400. Names the store that answered on stderr, never the value. Runs on bash 3.2 (macOS). Register the script inside the VCO checkout: a copy is not updated and finds the launcher only through `VCT_ORCHESTRATOR_ROOT`.
 
 ---
 
