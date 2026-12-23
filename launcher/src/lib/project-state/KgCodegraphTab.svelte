@@ -1,7 +1,14 @@
 <script lang="ts">
+  // The project's "Knowledge and code graph" section. Every user sees the
+  // memory status and its two actions (`ProjectMemoryStatus.svelte`); the
+  // rest - bindings, embedding model, duplicate scan, re-analysis, retrieval
+  // floors, snapshot counts - is technical and shown with Advanced settings
+  // on. Nothing is removed by the switch: it only hides controls.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  import ProjectMemoryStatus from './ProjectMemoryStatus.svelte';
   import type {
     ProjectStateSnapshot,
     ProjectKgBinding,
@@ -42,7 +49,23 @@
     { value: 'archive', label: 'archive' },
   ];
 
-  let { projectId }: { projectId: string } = $props();
+  interface Props {
+    projectId: string;
+    /** The project page's own "Re-sync KG" / "Re-build code graph" actions
+     *  and their in-flight flags, passed through to the status block. */
+    onResyncKg?: () => void | Promise<void>;
+    onRebuildCodeGraph?: () => void | Promise<void>;
+    resyncingKg?: boolean;
+    rebuildingCodeGraph?: boolean;
+  }
+
+  let {
+    projectId,
+    onResyncKg,
+    onRebuildCodeGraph,
+    resyncingKg = false,
+    rebuildingCodeGraph = false,
+  }: Props = $props();
 
   let snapshot = $state<ProjectStateSnapshot | null>(null);
   let loading = $state(true);
@@ -375,9 +398,21 @@ Continue?`;
     <p class="ps-loading">Loading…</p>
   {:else}
     <header class="ps-tab-header">
-      <h3>KG / Codegraph bindings</h3>
+      <h3>Knowledge and code graph</h3>
     </header>
 
+    <ProjectMemoryStatus
+      {projectId}
+      kgBindings={snapshot?.kg_bindings ?? []}
+      codegraphBinding={snapshot?.codegraph_binding ?? null}
+      {onResyncKg}
+      {onRebuildCodeGraph}
+      {resyncingKg}
+      {rebuildingCodeGraph}
+    />
+
+    {#if $advancedMode}
+    <!-- Technical controls: Advanced settings only. -->
     {#if catalogError}
       <p class="ps-catalog-warn">
         Embedding catalog warning: {catalogError}
@@ -386,7 +421,7 @@ Continue?`;
     {/if}
 
     <div class="ps-section">
-      <h4>Knowledge graph</h4>
+      <h4>Knowledge graph bindings</h4>
       <div class="ps-form-grid">
         <label>
           <span>Role</span>
@@ -473,7 +508,7 @@ Continue?`;
     </div>
 
     <div class="ps-section">
-      <h4>Code graph</h4>
+      <h4>Code graph settings</h4>
       <div class="ps-form-grid">
         <label>
           <span>Collection prefix</span>
@@ -603,6 +638,12 @@ Continue?`;
         <div><strong>Secret refs:</strong> {snapshot?.secret_refs.length ?? 0}</div>
       </div>
     </div>
+    {:else}
+      <p class="ps-hint" data-testid="kg-advanced-hint">
+        Collection bindings, the code graph's embedding model, the duplicate scan and a full re-analysis
+        are shown when "Advanced settings" is on.
+      </p>
+    {/if}
   {/if}
 </section>
 

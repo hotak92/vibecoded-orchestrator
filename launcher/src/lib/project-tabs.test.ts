@@ -35,13 +35,22 @@ const adv = { advanced: true, isOrchestratorRoot: false };
 const advRoot = { advanced: true, isOrchestratorRoot: true };
 
 describe('project tab visibility', () => {
-  it('basic users see exactly Overview, Secrets and Settings', () => {
-    expect(visibleProjectTabs(ALL, basic).map((t) => t.id)).toEqual(['identity', 'secrets', 'settings']);
-    expect(BASIC_PROJECT_TABS).toEqual(['identity', 'secrets', 'settings']);
+  it('basic users see exactly Overview, Knowledge and code graph, Secrets and Settings', () => {
+    expect(visibleProjectTabs(ALL, basic).map((t) => t.id).sort()).toEqual(['identity', 'kg', 'secrets', 'settings']);
+    expect(BASIC_PROJECT_TABS).toEqual(['identity', 'kg', 'secrets', 'settings']);
+    // Overview is where the page lands and falls back to: it leads.
+    expect(BASIC_PROJECT_TABS[0]).toBe(DEFAULT_PROJECT_TAB);
+  });
+
+  it('the project memory tab is basic: visible with Advanced off and on', () => {
+    expect(isProjectTabVisible('kg', basic)).toBe(true);
+    expect(isProjectTabVisible('kg', basicRoot)).toBe(true);
+    expect(isProjectTabVisible('kg', adv)).toBe(true);
+    expect(resolveActiveProjectTab('kg', basic)).toBe('kg');
   });
 
   it('the orchestrator root adds nothing for a basic user', () => {
-    expect(visibleProjectTabs(ALL, basicRoot).map((t) => t.id)).toEqual(['identity', 'secrets', 'settings']);
+    expect(visibleProjectTabs(ALL, basicRoot).map((t) => t.id).sort()).toEqual(['identity', 'kg', 'secrets', 'settings']);
   });
 
   it('Advanced shows every tab except the root-only one on a normal project', () => {
@@ -93,10 +102,15 @@ describe('projectSectionGroups (left menu)', () => {
   const LABELLED = ALL.map((t) => ({ ...t, label: t.id.toUpperCase() }));
   const ids = (g: ReturnType<typeof projectSectionGroups>) => g.map((x) => x.items.map((i) => i.id));
 
-  it('basic: one "Project" group with Overview, Secrets, Settings and no Advanced group', () => {
+  it('basic: one "Project" group with Overview, Knowledge, Secrets, Settings and no Advanced group', () => {
     const g = projectSectionGroups(LABELLED, basic);
     expect(g.map((x) => x.label)).toEqual(['Project']);
-    expect(ids(g)).toEqual([['identity', 'secrets', 'settings']]);
+    expect(ids(g)).toEqual([['identity', 'kg', 'secrets', 'settings']]);
+  });
+
+  it('the basic entries keep their order whatever order the page declares', () => {
+    const g = projectSectionGroups([...LABELLED].reverse(), adv);
+    expect(g[0].items.map((i) => i.id)).toEqual(['identity', 'kg', 'secrets', 'settings']);
   });
 
   it('Advanced: the technical tabs in a purple group, each entry marked advanced', () => {
@@ -104,7 +118,9 @@ describe('projectSectionGroups (left menu)', () => {
     expect(g[1].label).toBe('Advanced');
     expect(g[1].advanced).toBe(true);
     expect(g[1].items.every((i) => i.advanced === true)).toBe(true);
-    expect(g[1].items.map((i) => i.id)).toEqual(['agents', 'skills', 'packs', 'hooks', 'permissions', 'mcp', 'access', 'kg']);
+    expect(g[1].items.map((i) => i.id)).toEqual(['agents', 'skills', 'packs', 'hooks', 'permissions', 'mcp', 'access']);
+    // The project memory is not a technical section: it stays under "Project".
+    expect(g[0].items.map((i) => i.id)).toContain('kg');
     expect(g[0].items.some((i) => i.advanced)).toBe(false);
   });
 

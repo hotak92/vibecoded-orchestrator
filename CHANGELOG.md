@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
   the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
   where the tray icon reports no clicks, the menu is the way to both).
+- Project page: "Knowledge and code graph" (it was "KG / Codegraph") is now a basic section, listed for everyone
+  under "Project" right after Overview; it used to appear only with "Advanced settings" on. Everyone sees whether
+  the project's memory works: the knowledge graph's state, the notes stored and the last sync; the code graph's
+  state, the files, functions and classes indexed and the last build; and the two actions "Re-sync KG" and
+  "Re-build code graph". The technical controls of that section (collection bindings, duplicate scan, the code
+  graph's prefix, embedding model and switches, "Re-analyze code graph", retrieval floors) are still there and
+  are shown with "Advanced settings" on.
 - Project page: with "Advanced settings" on, the purple "Advanced" group of the left menu starts open instead of
   closed. If you close it, it stays closed until you quit the launcher. The Advanced groups of Preferences still
   start closed, so that menu stays short.

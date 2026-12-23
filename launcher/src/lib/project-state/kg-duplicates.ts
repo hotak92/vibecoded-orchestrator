@@ -61,7 +61,7 @@ export function duplicateScanSummary(label: string, r: DuplicateScanResult): str
   if (r.objects_missing_vector.length > 0) {
     s += `; ${r.objects_missing_vector.length} object(s) lack the searched vector and were not compared`;
   }
-  return s + '. Run "Check for duplicates" on the project\'s KG / Codegraph tab to list them.';
+  return s + '. Run "Check for duplicates" on the project\'s "Knowledge and code graph" section (Advanced settings on) to list them.';
 }
 
 /** "has: a, b" / "has no vector at all" — the slots an object DOES carry. */

@@ -13,20 +13,26 @@ export function formatCount(n: number | null | undefined): string {
   return n === null || n === undefined ? '—' : String(n);
 }
 
+/** How long ago `atMs` (epoch ms) was, in words: "just now", "5 min ago",
+ *  "3 h ago", "2 d ago". A moment in the future reads as "just now". */
+export function ageText(atMs: number, now: number = Date.now()): string {
+  const secs = Math.max(0, Math.floor((now - atMs) / 1000));
+  if (secs < 60) return 'just now';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} d ago`;
+}
+
 /** Human age of a cached count: "" when it has no timestamp. */
 export function formatCountAge(
   countedAt: number | null | undefined,
   now: number = Date.now(),
 ): string {
   if (countedAt === null || countedAt === undefined) return '';
-  const secs = Math.max(0, Math.floor((now - countedAt) / 1000));
-  if (secs < 60) return 'counted just now';
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `counted ${mins} min ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `counted ${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return `counted ${days} d ago`;
+  return `counted ${ageText(countedAt, now)}`;
 }
 
 /** Sum of per-class counts for one codegraph card; null when any class

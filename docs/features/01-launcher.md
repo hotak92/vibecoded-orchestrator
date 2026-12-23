@@ -786,8 +786,13 @@ Every toggle edits what the harness actually reads, never just a DB row:
 
 The Hooks tab shows event, matcher, command, timeout, source, and a three-way state: **Running** (declared in `settings.json`), **Disabled** (removed by VCO, entry parked, restorable), **Not in settings.json** (a stale mirror row — it does not run and there is nothing to restore). When `settings.json` is missing or unparseable the tab refuses to edit it, says so, and disables its controls rather than showing DB rows as if they were the truth.
 
-### KG / Code Graph Tab
-`KgCodegraphTab.svelte` shows KG collection binding and code graph binding, including last-analyzed commit SHA and timestamp.
+### Knowledge and code graph section
+A basic section of the project page (`BASIC_PROJECT_TABS` in `launcher/src/lib/project-tabs.ts`: Overview, Knowledge and code graph, Secrets, Settings), listed for every user: whether the project's memory works is not an advanced matter.
+
+`KgCodegraphTab.svelte` renders it in two parts:
+
+- **For everyone** (`ProjectMemoryStatus.svelte`, wording in `memory-status.ts`): the knowledge graph's state (synced / syncing / failed / never synced), the notes stored in the project's primary collection and when the last sync finished; the code graph's state, the files and the functions and classes indexed, and when the last build finished; and the two actions **Re-sync KG** and **Re-build code graph**. The actions are the project page's own (`retry_kg_sync`, `rebuild_code_graph`), the same ones as the header buttons; running progress is drawn by the banners at the top of the page. A number that was never counted shows as "—", and a status the launcher could not read is not shown as "never run".
+- **With Advanced settings on**: the KG collection bindings (role, collection, Weaviate URL, remove), the duplicate scan, the code graph's collection prefix, embedding model, on/off switch and `.claude/` indexing, the last-analyzed commit, **Re-analyze code graph**, the machine-global retrieval floors and the snapshot counts. The switch only hides these controls; nothing is removed.
 
 ### Project State Snapshot
 `get_project_state_snapshot` returns a complete snapshot of all project state tables in one call for the dashboard initial load.

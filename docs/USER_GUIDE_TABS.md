@@ -548,7 +548,7 @@ blocks the action. Other events (`PostToolUse`, `Notification`,
 
 ---
 
-### KG bindings tab (top half of "KG / Codegraph bindings")
+### KG bindings (the "Knowledge and code graph" section, Advanced settings on)
 
 #### What this tab is for
 
@@ -656,7 +656,7 @@ button that reports the verdict (v0.2.102).
 
 ---
 
-### Codegraph bindings tab (bottom half of "KG / Codegraph bindings")
+### Codegraph bindings (the "Knowledge and code graph" section, Advanced settings on)
 
 #### What this tab is for
 
