@@ -124,7 +124,7 @@ All writes to `.claude/settings.json` perform a read-merge-write: only the manag
 The install path contains zero destructive container operations. Audit-tested and confirmed in `CHANGELOG.md [0.1.0] Security`.
 
 ### Local-first by default
-Weaviate and the local model server (llama.cpp; Ollama before v0.2.111) run on-device. No data leaves the machine unless the user sets `VIBECODED_TELEMETRY=true` or the license validator reaches the configured `validate-tier` endpoint.
+Weaviate and the local model server (llama.cpp; Ollama before v0.2.111) run on-device. What does leave the machine: prompts and the excerpts injected into them, and the input of the background jobs, go to the model that answers (see the [Privacy notice](../PRIVACY-NOTICE.md)); the opt-in telemetry upload; and the license validator's calls to the configured `validate-tier` endpoint.
 
 ---
 

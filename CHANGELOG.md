@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress of the whole run at the top of its dialog: "Updating projects - 2 / 5" with a bar, and the project and
   step in progress, above the per-project rows. The run is also listed in the activity panel and on the tray icon;
   it ends with a warning when some projects failed and others were updated.
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Changed
 - "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
@@ -69,6 +70,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line printed inside that interval is now kept and shown when the interval has passed, and the last line is always
   shown when the output ends. A `pip install` that prints "Collecting torch" and at once "Downloading torch-2.11.0
   (2.4 GB)" shows the download while it runs.
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
+- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
+  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+
+### Removed
+
+- **The usage card no longer shows the "Who answered" list.** Home and Preferences → Subscription usage show only the
+  usage bars. The gateway still records which model answered each agent, in the `agents` block of `GET /usage/windows`.
 
 ## [0.2.112] - 2026-12-22
 

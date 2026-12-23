@@ -393,6 +393,30 @@ def test_foreign_interpreter_rows_are_named_and_own_rows_left_alone(tmp_path):
     assert db.read_bytes() == before
 
 
+def test_a_venv_python_that_links_to_the_system_one_is_still_ours(tmp_path):
+    """What every POSIX venv looks like: `.venv/bin/python` is a link out of the
+    install. Where the link lives decides, not where it leads."""
+    system = tmp_path / "usr" / "bin" / "python3"
+    system.parent.mkdir(parents=True)
+    system.write_text("")
+    pythons = {}
+    for name in ("vco", "Own", "Else"):
+        pythons[name] = tmp_path / name / ".venv" / "bin" / "python"
+        pythons[name].parent.mkdir(parents=True)
+        try:
+            pythons[name].symlink_to(system)
+        except OSError:  # Windows without the right to link: a venv holds a real python.exe there
+            pythons[name].write_text("")
+    db = _db(tmp_path / "launcher.db", [
+        ("p1", "Root", str(tmp_path / "vco"), "weaviate-kg", "bundled", str(pythons["vco"]), None),
+        ("p2", "Own", str(tmp_path / "Own"), "weaviate-kg", "bundled", str(pythons["Own"]), None),
+        ("p3", "Third", "/w/Third", "weaviate-kg", "bundled", str(pythons["Else"]), None),
+    ])
+    rows = rl_legacy.find_foreign_mcp_rows(db, install_root=tmp_path / "vco")
+    assert rows is not None
+    assert [r.project for r in rows] == ["Third"]
+
+
 def test_an_unreadable_db_is_no_verdict(tmp_path):
     assert rl_legacy.find_foreign_mcp_rows(tmp_path / "missing.db") is None
     assert _run(doctor.DoctorResolvers(foreign_mcp_rows=lambda: None), tmp_path,
