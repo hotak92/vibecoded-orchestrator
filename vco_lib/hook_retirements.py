@@ -1289,6 +1289,8 @@ def _v02113_reshape_rows() -> Tuple[PriorShippedShape, ...]:
          {"timeout": 5, "async": True}, "through v0.2.112",
          "the hook now also files the record of a subagent that died on a "
          "provider error; killed at 5 s, that record is lost"),
+        ("StopFailure", "", "stop-failure-notify", "",
+         {"timeout": 5}, "v0.1.0–v0.1.6", early),
     )
     flavours = (
         ("sh", 'bash "${{CLAUDE_PROJECT_DIR:-.}}/.claude/hooks/{script}"{args}'),
