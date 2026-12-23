@@ -8,8 +8,9 @@
 // DORMANT in v0.2.60.
 // ============================================================================
 // This stub is COMPILED + unit-tested but is NOT wired as the update
-// entrypoint. The LIVE update path in v0.2.60 is the launcher's
-// `update_orchestrator` (installer.rs) — unchanged (Pieces 1-5). The stub is
+// entrypoint. The LIVE update path is the launcher's one pipeline,
+// `update_run::run_update` (`commands/update_run.rs`; until v0.2.100 it was
+// the `update_orchestrator` command in installer.rs). The stub is
 // the v0.3.0 inverted entrypoint: it does the LEAST POSSIBLE work, then hands
 // off to the (separate-process) engine which owns pull/install/migrate/swap.
 //
@@ -49,7 +50,7 @@
 // the verify+plan+spawn-decision core so it can be unit-tested dormant.
 
 // DORMANT in v0.2.60: the stub is not wired as the update entrypoint
-// (update_orchestrator stays live). dead_code is intentional until v0.3.0.
+// (`update_run::run_update` stays live). dead_code is intentional until v0.3.0.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -130,8 +131,11 @@ pub fn decide(
             let Some(expected) = inputs.expected_engine_sha256.as_deref() else {
                 // No integrity anchor for the download → cannot trust it.
                 // Fall through to the on-disk fallback below.
-                return fallback_or_refuse(inputs, on_disk_engine,
-                    "downloaded engine present but no expected sha256 to verify it against");
+                return fallback_or_refuse(
+                    inputs,
+                    on_disk_engine,
+                    "downloaded engine present but no expected sha256 to verify it against",
+                );
             };
             match signature::verify_artifact(staged, expected, None, None) {
                 Ok(outcome) if outcome.may_exec() => (
@@ -309,7 +313,12 @@ mod tests {
         let staged = write_file(td.path(), "vct-updater-staged", b"abc");
         let decision = decide(&inputs, Some(&staged), None);
         match decision {
-            BootstrapDecision::Spawn { source, plan, trust, .. } => {
+            BootstrapDecision::Spawn {
+                source,
+                plan,
+                trust,
+                ..
+            } => {
                 assert!(matches!(source, EngineSource::StagedDownload(_)));
                 assert!(trust.may_exec());
                 // The plan declares the full inverted step set.

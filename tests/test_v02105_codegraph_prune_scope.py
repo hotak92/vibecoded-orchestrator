@@ -421,6 +421,9 @@ def test_extra_rows_survive_the_remedy_and_a_primary_prune(
         scope_mod, "project_has_registered_extras", lambda root: True)
     monkeypatch.setattr(analyzer_mod, "_clear_after_reaping",
                         lambda analyzer: None)
+    # v0.2.107: the prune refuses a walked root that is not a directory; this
+    # test's roots are name-only fixtures.
+    monkeypatch.setattr("vco_lib.codegraph_prune.os.path.isdir", lambda p: True)
     capsys.readouterr()
     a._prune_stale_objects()
     assert functions.deleted == ["f-stale"], (
@@ -759,12 +762,15 @@ def test_refresh_extras_purges_positively_gone_paths(tmp_path, monkeypatch):
 
     logs = []
     monkeypatch.setattr(cr, "primary_sources_for", lambda p: {"/proj"})
+    xrf._record_non_git_fingerprint(tmp_path / "state", clone.as_posix(), "same")
     cfg = _Cfg([_Extra(clone.as_posix(), True, last_indexed_commit=None)],
                gone=("/media/disabled-clone",))
     deps = xrf.Deps(
         resolve=lambda r: cfg,
-        git_head=lambda p: None,  # enabled loop: no_git_head → up-to-date
+        git_head=lambda p: None,  # unchanged non-git folder: no walk
         purge=_purge,
+        list_files=lambda _path: xrf.AnalyzerFileSnapshot({"pkg/m.py"}, "same"),
+        reconcile=lambda *_args: None,
     )
     outcomes = xrf.refresh_extras(
         "/proj", "/analyzer.py", "/py", tmp_path / "state",

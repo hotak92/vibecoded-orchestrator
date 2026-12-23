@@ -6,6 +6,11 @@ signed Storage URL to the `.pt` file. Called by the launcher's
 Stream B Rust poller; complements `rl-artifact-url` (which handles
 container-image pulls) by handling the **weights-only refresh** path.
 
+> **Status (v0.2.106, owner 2026-11-12):** kept deployed as paid-module
+> infrastructure for future paid modules. The RL reranker is bundled and
+> free; the launcher never calls this function for it, and the RL examples
+> below describe the paid era (v0.2.21-v0.2.105).
+
 ## Architecture (locked decisions 2026-05-19)
 
 ```
@@ -255,7 +260,7 @@ deferred.
   CORS / tier / logging posture.
 - `launcher/supabase/functions/validate-tier/index.ts` — upstream
   tier validation we re-call.
-- `launcher/supabase/migrations/20260516_paid_module_releases.sql` —
+- `launcher/supabase/migrations/20260516010000_paid_module_releases.sql` —
   the table this function reads.
 - `paid-modules/vct-rl-reranker/vct-module.json` (when present) —
   manifest declaring this endpoint URL under

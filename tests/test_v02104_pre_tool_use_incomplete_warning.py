@@ -499,7 +499,10 @@ def test_coarse_clock_successful_run_clears_its_marker(tmp_path: Path):
     # R13 MEDIUM-1: a 2 s coarse reading on a 3 s budget is a run that
     # finished in time; it must not leave a marker (false warning next call).
     proj = _project(tmp_path)
-    res = _grep("sh", proj, **_coarse_env(tmp_path, 2))
+    # v0.2.110: the registered timeout is 15 s; the scenario pins a 3 s
+    # budget through the documented override.
+    res = _grep("sh", proj, VCO_PRE_TOOL_USE_TIMEOUT_S="3",
+                **_coarse_env(tmp_path, 2))
     assert res.returncode == 0, res.stderr
     assert _markers(proj) == []
     assert _context(_grep("sh", proj)) == ""
@@ -509,7 +512,10 @@ def test_coarse_clock_overdue_run_keeps_its_marker(tmp_path: Path):
     # A 5 s coarse reading on a 3 s budget is past the timeout for certain:
     # the harness discarded the answer, so the marker stays and is reported.
     proj = _project(tmp_path)
-    res = _grep("sh", proj, **_coarse_env(tmp_path, 5))
+    # v0.2.110: the registered timeout is 15 s; the scenario pins a 3 s
+    # budget through the documented override.
+    res = _grep("sh", proj, VCO_PRE_TOOL_USE_TIMEOUT_S="3",
+                **_coarse_env(tmp_path, 5))
     assert res.returncode == 0, res.stderr
     assert len(_markers(proj)) == 1
     assert "(Grep)" in _context(_grep("sh", proj))

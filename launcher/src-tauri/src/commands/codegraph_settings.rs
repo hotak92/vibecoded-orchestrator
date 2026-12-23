@@ -110,13 +110,13 @@ pub async fn set_codegraph_floors(
         app,
         "set_codegraph_floors env re-projection",
         |db| {
-            let refresh =
-                crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
+            let refresh = crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
             if !refresh.global_warnings.is_empty() || !refresh.failed.is_empty() {
                 tracing::warn!(
                     "[vct] set_codegraph_floors: env re-projection warnings: \
                      global={:?} failed={:?}",
-                    refresh.global_warnings, refresh.failed
+                    refresh.global_warnings,
+                    refresh.failed
                 );
             }
         },
@@ -145,10 +145,7 @@ fn default_index_dot_claude(host: &ProjectHost) -> bool {
 ///
 /// Exposed as a plain fn (not just the command) so T-SCOPE / other Rust
 /// call-sites can resolve the value without a Tauri `State` wrapper.
-pub fn resolve_codegraph_index_dot_claude(
-    db: &Db,
-    project_id: &str,
-) -> Result<bool, String> {
+pub fn resolve_codegraph_index_dot_claude(db: &Db, project_id: &str) -> Result<bool, String> {
     if let Some(v) = db.get_setting(
         project_id,
         ORCHESTRATOR_CORE_MODULE_ID,
@@ -167,6 +164,38 @@ pub fn resolve_codegraph_index_dot_claude(
     Ok(default_index_dot_claude(&host))
 }
 
+/// The analyzer argv flag for a resolved `.claude` choice.
+pub fn index_dot_claude_flag(index: bool) -> &'static str {
+    if index {
+        "--index-dot-claude"
+    } else {
+        "--no-index-dot-claude"
+    }
+}
+
+/// The analyzer's `.claude` argv flag for `project_id` — the ONE home every
+/// launcher analyzer spawn takes it from (build, Re-analyze, the extras-change
+/// re-index, the orchestrator-core re-analyze / prune; v0.2.111 H4). An
+/// explicit flag is what lets the analyzer's walk-end orphan reconcile judge
+/// `.claude/**` rows. `None` when the setting cannot be read: the analyzer
+/// then autodetects and treats the choice as a guess, leaving `.claude/**`
+/// rows alone — an explicit `--no-…` on a DB error would delete an
+/// opted-in project's `.claude` rows.
+pub fn index_dot_claude_arg(db: &Db, project_id: &str) -> Option<&'static str> {
+    match resolve_codegraph_index_dot_claude(db, project_id) {
+        Ok(index) => Some(index_dot_claude_flag(index)),
+        Err(e) => {
+            tracing::warn!(
+                "[vct] warning: resolve_codegraph_index_dot_claude for {}: {} \
+                 — the analyzer autodetects and keeps .claude rows",
+                project_id,
+                e
+            );
+            None
+        }
+    }
+}
+
 /// Read the effective per-project `.claude`-index flag (explicit row, else
 /// host-based default).
 #[tauri::command]
@@ -175,9 +204,7 @@ pub async fn get_project_codegraph_index_dot_claude(
     db: State<'_, Db>,
 ) -> Result<bool, String> {
     if project_id.is_empty() {
-        return Err(
-            "get_project_codegraph_index_dot_claude: project_id required".into(),
-        );
+        return Err("get_project_codegraph_index_dot_claude: project_id required".into());
     }
     resolve_codegraph_index_dot_claude(&db, &project_id)
 }
@@ -192,9 +219,7 @@ pub async fn set_project_codegraph_index_dot_claude(
     db: State<'_, Db>,
 ) -> Result<(), String> {
     if project_id.is_empty() {
-        return Err(
-            "set_project_codegraph_index_dot_claude: project_id required".into(),
-        );
+        return Err("set_project_codegraph_index_dot_claude: project_id required".into());
     }
     db.set_setting(
         &project_id,
@@ -335,6 +360,31 @@ mod tests {
 
         assert!(!resolve_codegraph_index_dot_claude(&db, "root").unwrap());
         assert!(resolve_codegraph_index_dot_claude(&db, "app").unwrap());
+    }
+
+    #[test]
+    fn analyzer_arg_follows_the_per_project_choice() {
+        // v0.2.111 H4: an opted-in user project gets the EXPLICIT ON flag
+        // (its `.claude` rows survive the walk-end reconcile); a default user
+        // project gets the explicit OFF flag.
+        let db = Db::open_in_memory().expect("in-memory db");
+        insert_project(&db, "app", ProjectHost::Base);
+        insert_project(&db, "opted", ProjectHost::Base);
+        db.set_setting(
+            "opted",
+            ORCHESTRATOR_CORE_MODULE_ID,
+            CODEGRAPH_INDEX_DOT_CLAUDE_KEY,
+            &serde_json::Value::Bool(true),
+        )
+        .unwrap();
+        assert_eq!(
+            index_dot_claude_arg(&db, "opted"),
+            Some("--index-dot-claude")
+        );
+        assert_eq!(
+            index_dot_claude_arg(&db, "app"),
+            Some("--no-index-dot-claude")
+        );
     }
 
     #[test]

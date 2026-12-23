@@ -279,9 +279,20 @@ def _hub_value_wins(*env_names: str, empty_means_unset: bool = False) -> bool:
     the caller's project while the hub answer describes the orchestrator's.
     The hub answer is still used when env is silent: a guess beats a
     bundled default.
+
+    v0.2.112: not for a setting that names ONE project's private content when
+    the caller names its own ``KG_COLLECTION``. That caller is some other
+    project, and filling its silence with the guessed project's documents or
+    code graph discloses them. (The shared KG is not such a setting: every
+    project may read it.)
     """
     if _hub_context_is_authoritative():
         return True
+    private = {"DEVELOPMENT_COLLECTION", "CODE_GRAPH_PROJECT"}
+    if private.intersection(env_names) and _env_speaks(
+        "KG_COLLECTION", empty_means_unset=True
+    ):
+        return False
     return not any(
         _env_speaks(name, empty_means_unset=empty_means_unset) for name in env_names
     )
@@ -453,14 +464,12 @@ def _config_field(
 # ── MIRROR (category C) — must match `vco_lib/weaviate_helpers.py::
 #    weaviate_url_default`, which is the SHARED HOME for this resolution.
 #
-# Why a mirror and not a call: this MCP deliberately does NOT import vco_lib.
-# It boots on half-installed environments where vco_lib is not importable,
-# and adding a boot-critical import here would trade a real failure mode for
-# a cosmetic convergence (same reasoning as `get_weaviate_client`, recorded
-# in knowledge/concepts/weaviate-helper-convergence-mock-surface-pattern.md).
-#
-# The precedence below is therefore copied, and must stay byte-equivalent in
-# BEHAVIOUR to the shared home:
+# Why it is still a mirror: when it was written this MCP avoided importing
+# vco_lib at boot. That is no longer true — vco_lib is a hard dependency of
+# this module (see the import guards above: a failed import is a broken
+# install and fails loudly), so nothing prevents calling the shared home.
+# Until that call replaces this copy, the precedence below must stay
+# byte-equivalent in BEHAVIOUR to the shared home:
 #   1. WEAVIATE_URL  — a full URL the user stated (scheme+host+port); wins
 #                      even when WEAVIATE_PORT disagrees.
 #   2. WEAVIATE_PORT — a port for the canonical localhost host. Honouring it
@@ -473,7 +482,12 @@ def _config_field(
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
 WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+# The local model server: the ONE reader (``LOCAL_MODELS_URL`` →
+# localhost:11435). The module
+# constant keeps its old identifier for the importers (``server.OLLAMA_URL``).
+from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402
+
+OLLAMA_URL = _local_models_base_url()
 
 
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b")
@@ -696,6 +710,55 @@ _TIER_THRESHOLDS: dict[str, float] = {
     "full":         _safe_float("KG_TIER_FULL",         "0.75"),
 }
 
+# v0.2.110 P1: per-EMBEDDING-MODEL KG gate. arctic (snowflake-arctic-embed2)
+# cosine scores sit lower than qwen3's — a field query ("code graph") scored
+# 0.35-0.40, under the qwen3-calibrated min=0.42, so `detail=auto` discarded
+# every real hit while the CLI header still said "Found 3 results". The arctic
+# gate is a DOWN-SHIFTED copy of the same four tiers (env-tunable with the
+# *_ARCTIC keys); the qwen3/openai gate above is unchanged.
+_ARCTIC_TIER_THRESHOLDS: dict[str, float] = {
+    "min":          _safe_float("KG_TIER_MIN_ARCTIC",          "0.30"),
+    "single_chunk": _safe_float("KG_TIER_SINGLE_CHUNK_ARCTIC", "0.45"),
+    "three_chunks": _safe_float("KG_TIER_THREE_CHUNKS_ARCTIC", "0.56"),
+    "full":         _safe_float("KG_TIER_FULL_ARCTIC",         "0.68"),
+}
+
+
+def _is_arctic_embedding(embedding: str | None) -> bool:
+    """True when *embedding* is the arctic text model.
+
+    Accepts a profile (``arctic``), a model id
+    (``snowflake-arctic-embed2:latest``) or an empty/None value.
+    """
+    return "arctic" in (embedding or "").strip().lower()
+
+
+def resolve_tier_thresholds(embedding: str | None = None) -> dict[str, float]:
+    """The KG tier gate for the embedding that produced these scores.
+
+    ``embedding`` is a profile (``arctic``) or a model id; when omitted it is
+    read from the active-embedding env (``ACTIVE_EMBEDDING`` then
+    ``EMBEDDING_MODEL``). Only arctic gets the down-shifted gate; qwen3 and
+    OpenAI keep the calibrated ``_TIER_THRESHOLDS``.
+    """
+    if embedding is None:
+        embedding = (os.getenv("ACTIVE_EMBEDDING")
+                     or os.getenv("EMBEDDING_MODEL") or "qwen3")
+    return _ARCTIC_TIER_THRESHOLDS if _is_arctic_embedding(embedding) else _TIER_THRESHOLDS
+
+
+def count_discarded(scores, thresholds: dict[str, float] | None = None) -> tuple[int, int]:
+    """``(shown, dropped)`` for a list of scores under the tier gate.
+
+    Used by the CLI to say how many hits the gate removed instead of printing
+    "Found N results" while showing none (v0.2.110 P1).
+    """
+    t = thresholds if thresholds is not None else resolve_tier_thresholds()
+    values = list(scores)
+    dropped = sum(1 for s in values
+                  if _get_result_verbosity_by_score(s, t) == "discard")
+    return len(values) - dropped, dropped
+
 
 # Per-tier chunk window (how many chunks to assemble from a chunked node)
 _TIER_CHUNK_WINDOW: dict[str, int] = {
@@ -714,11 +777,11 @@ def _get_result_verbosity_by_score(
     Score is normalised 0..1, higher=better.
 
     ``thresholds`` (v0.2.72 P4) selects the tier gate. Default ``None`` →
-    ``_TIER_THRESHOLDS`` (the KG gate, min=0.42) — so KG callers that pass no
-    ``thresholds`` get byte-identical v0.2.71 behaviour. The CODE path passes
+    :func:`resolve_tier_thresholds` (the active embedding's KG gate: qwen3's
+    0.42, or arctic's down-shifted 0.30 — v0.2.110 P1). The CODE path passes
     ``_CODE_TIER_THRESHOLDS`` (min=0.22) so good code matches aren't discarded.
     """
-    t = thresholds if thresholds is not None else _TIER_THRESHOLDS
+    t = thresholds if thresholds is not None else resolve_tier_thresholds()
     try:
         s = float(score)
     except (TypeError, ValueError):
@@ -1113,10 +1176,10 @@ KG_COLLECTION, _KG_COLLECTION_SOURCE = _config_field_with_source(
 # copies of the curated set; they read it here via the shared-read fan-out
 # (_kg_search_collections), opt-out via SHARED_KG_READ_DISABLED.
 #
-# Asymmetric access (2026-05-01): SHARED_KG_COLLECTION is ALWAYS exposed to
-# read paths when set. There is no per-project read opt-out — every project
-# always reads the shared KG. The per-project gate below restricts WRITES
-# only.
+# Access (2026-05-01, read gate added in v0.2.46): SHARED_KG_COLLECTION is
+# exposed to read paths when set, unless the project set
+# SHARED_KG_READ_DISABLED=true (`_resolve_shared_kg_read_disabled` below).
+# SHARED_KG_WRITE_DISABLED restricts WRITES; the two gates are independent.
 _SHARED_KG_DEFAULT = "VibeCodedOrchestrator_KnowledgeGraph"
 # v0.2.21 Step 18: resolved via vct-hub when reachable; env-fallback
 # otherwise. When the hub is reachable, an explicit empty value means
@@ -1279,12 +1342,14 @@ def _kg_peer_collections() -> list[str]:
     sanitize-then-suffix logic for the legacy CSV format.
     """
     # Hub-first path: kg_access_list is canonical class names.
-    # v0.2.92: only when the hub was asked about a project we identified —
-    # under the module-path guess an explicit VCT_KG_ACCESS_LIST (written into
-    # the caller's own .claude/settings.json) describes the caller's peers,
-    # while the hub answer describes the orchestrator's.
+    # Only when the hub was asked about a project we IDENTIFIED (v0.2.92; no
+    # exception since v0.2.112). Under the module-path guess the hub's list is
+    # the orchestrator's — its own KG, its documents and its peers — and an
+    # absent VCT_KG_ACCESS_LIST means "no peers granted", not "use those": a
+    # caller VCO cannot identify got another project's private notes mixed
+    # into every search.
     _cfg_for_peers = _try_resolve_project_config()
-    if _cfg_for_peers is not None and _hub_value_wins("VCT_KG_ACCESS_LIST"):
+    if _cfg_for_peers is not None and _hub_context_is_authoritative():
         out: list[str] = []
         seen: set[str] = set()
         for coll in _cfg_for_peers.kg_access_list:
@@ -1583,7 +1648,14 @@ def _format_obj(obj, collection_name: str, distance: float | None = None) -> dic
         _full_content_sha = ""
     return {
         "title": title,
-        "node_type": obj.properties.get("node_type") or _default_node_type,
+        # v0.2.111: a Development row names the folder it came from
+        # (`doc_kind`: doc / document / context — vco_lib.dev_doc_index), so a
+        # result says whether it is documentation, a document or a working
+        # note; rows written before v0.2.111 carry none and stay "doc".
+        "node_type": (obj.properties.get("node_type")
+                      or (obj.properties.get("doc_kind")
+                          if _default_node_type == "doc" else None)
+                      or _default_node_type),
         "content": content[:300] + "..." if len(content) > 300 else content,
         # v0.2.102 W4-G: says the display `content` above is a PREVIEW, so the
         # tier renderer never labels it the whole node (`coverage: complete`)
@@ -1705,7 +1777,8 @@ def _fetch_adjacent_chunks(coll, title: str, hit_num: int, total: int,
     return neighbours
 
 
-def _enrich_with_adjacent_chunks(coll, results: list[dict], collection_name: str) -> list[dict]:
+def _enrich_with_adjacent_chunks(coll, results: list[dict], collection_name: str,
+                                 *, min_score: float | None = None) -> list[dict]:
     """
     For each chunked result in *results*, fetch adjacent chunks (N-1, N+1)
     and merge them into the list, de-duplicated by the per-NODE chunk
@@ -1727,6 +1800,9 @@ def _enrich_with_adjacent_chunks(coll, results: list[dict], collection_name: str
         coll: Weaviate collection handle
         results: List of formatted result dicts (from _format_obj)
         collection_name: Collection name for formatting
+        min_score: Optional hook-only override. MCP callers omit it and keep
+            the established single_chunk floor; hook injection passes its
+            profile's full-render (strong) threshold.
 
     Returns:
         Combined list: original results + neighbour chunks, deduplicated.
@@ -1743,8 +1819,11 @@ def _enrich_with_adjacent_chunks(coll, results: list[dict], collection_name: str
     # KG-2: the gate below which neighbour-fetch is pure waste. Use the KG
     # gate's single_chunk threshold as the conservative floor (three_chunks
     # is the first tier that renders neighbours; single_chunk gives a
-    # one-tier rerank margin).
-    _neighbour_floor = _TIER_THRESHOLDS["single_chunk"]
+    # one-tier rerank margin). That is the MCP path, unchanged. v0.2.107
+    # (A-036): a hook profile passes its full-render (strong) threshold, so a
+    # hit rendered as a title costs no neighbour read.
+    _neighbour_floor = (_TIER_THRESHOLDS["single_chunk"] if min_score is None
+                        else float(min_score))
 
     def _score_of(r: dict) -> float | None:
         # score_cosine (1.0 - distance) is what results carry at enrich time

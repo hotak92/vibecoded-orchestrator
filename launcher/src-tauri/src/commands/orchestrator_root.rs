@@ -200,7 +200,8 @@ pub fn ensure_orchestrator_root(db: &Db) -> Result<(), String> {
         Ok(_) => {
             tracing::info!(
                 "[vct] auto-registered orchestrator root: id={}, folder={}",
-                id, folder_path
+                id,
+                folder_path
             );
             let _ = db.audit(
                 "orchestrator_root_register",
@@ -228,12 +229,7 @@ pub fn ensure_orchestrator_root(db: &Db) -> Result<(), String> {
             // from the freshly-detected clone's `.claude/`. See the
             // already-exists branch above for the full rationale —
             // this is the first-time-register path's mirror.
-            ensure_orchestrator_root_state_populated(
-                db,
-                &id,
-                &folder_path,
-                ORCHESTRATOR_ROOT_NAME,
-            );
+            ensure_orchestrator_root_state_populated(db, &id, &folder_path, ORCHESTRATOR_ROOT_NAME);
             Ok(())
         }
         Err(e) => {
@@ -305,8 +301,12 @@ fn ensure_orchestrator_root_state_populated(
         );
         return;
     }
-    let report = crate::commands::project_state_populate::
-        populate_project_state_from_filesystem(project_id, project_name, folder, db);
+    let report = crate::commands::project_state_populate::populate_project_state_from_filesystem(
+        project_id,
+        project_name,
+        folder,
+        db,
+    );
     let total = report.agents_inserted
         + report.skills_inserted
         + report.hooks_inserted
@@ -377,7 +377,10 @@ fn ensure_orchestrator_root_kg_binding(db: &Db, root_id: &str) {
     let collection_name = db
         .get_orchestrator_root_kg_collection()
         .unwrap_or_else(|_| {
-            format!("{}_KnowledgeGraph", sanitize_kg_collection(ORCHESTRATOR_ROOT_NAME))
+            format!(
+                "{}_KnowledgeGraph",
+                sanitize_kg_collection(ORCHESTRATOR_ROOT_NAME)
+            )
         });
 
     // v0.2.28 seed-guard: refuse to clobber a binding the user (or a
@@ -405,9 +408,7 @@ fn ensure_orchestrator_root_kg_binding(db: &Db, root_id: &str) {
             // Only re-seed when the existing row is still our auto-seeded
             // default. Anything else — user override via GUI, manual SQL
             // patch, prior migration — is left alone.
-            b.config
-                .get("auto_seeded_by")
-                .and_then(|v| v.as_str())
+            b.config.get("auto_seeded_by").and_then(|v| v.as_str())
                 == Some("ensure_orchestrator_root_kg_binding")
                 && b.collection_name == collection_name
         }
@@ -719,10 +720,8 @@ mod tests {
         let db = Db::open_in_memory().expect("in-memory db");
 
         // Stage a fake orchestrator-root folder with .claude/agents.
-        let tmp = std::env::temp_dir().join(format!(
-            "orchroot-populate-{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("orchroot-populate-{}", Uuid::new_v4().simple()));
         let agents_dir = tmp.join(".claude/agents");
         fs::create_dir_all(&agents_dir).unwrap();
         fs::write(
@@ -790,10 +789,7 @@ mod tests {
 
         let db = Db::open_in_memory().expect("in-memory db");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "orchroot-idem-{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp = std::env::temp_dir().join(format!("orchroot-idem-{}", Uuid::new_v4().simple()));
         let agents_dir = tmp.join(".claude/agents");
         fs::create_dir_all(&agents_dir).unwrap();
         fs::write(
@@ -883,7 +879,10 @@ mod tests {
             "manual override must survive the seed call"
         );
         assert_eq!(
-            primary.config.get("manual_override").and_then(|v| v.as_str()),
+            primary
+                .config
+                .get("manual_override")
+                .and_then(|v| v.as_str()),
             Some("v0.2.28-recovery"),
             "config_json must remain the user's sentinel, not the auto-seed one"
         );
@@ -923,7 +922,10 @@ mod tests {
         );
         assert_eq!(primary.collection_name, expected);
         assert_eq!(
-            primary.config.get("auto_seeded_by").and_then(|v| v.as_str()),
+            primary
+                .config
+                .get("auto_seeded_by")
+                .and_then(|v| v.as_str()),
             Some("ensure_orchestrator_root_kg_binding"),
             "fresh seed must carry the auto-seed sentinel so subsequent boots can re-seed"
         );
@@ -981,10 +983,8 @@ mod tests {
 
         let root_id = Uuid::new_v4().to_string();
         // Path that intentionally does not exist on disk.
-        let missing = std::env::temp_dir().join(format!(
-            "orchroot-MISSING-{}",
-            Uuid::new_v4().simple()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("orchroot-MISSING-{}", Uuid::new_v4().simple()));
         db.insert_project(
             &root_id,
             ORCHESTRATOR_ROOT_NAME,

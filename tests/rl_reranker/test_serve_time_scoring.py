@@ -289,7 +289,9 @@ def trained_model(tmp_path_factory) -> RLModel:
                 {"title": "unrel", "node_type": "concept",
                  "n_emb": rng.normal(size=D).astype(np.float32)},
             ],
-            "query_emb": q, "cosine_sims": {"rel": 0.95, "unrel": 0.05}, "literal_cited": {},
+            # the usage label trains on literal citations of shown nodes
+            "query_emb": q, "cosine_sims": {"rel": 0.95, "unrel": 0.05},
+            "literal_cited": {"rel": True},
         }, ts_ms=i)
         if learner.round_due():
             learner.run_round_now(m, now_ms=i)

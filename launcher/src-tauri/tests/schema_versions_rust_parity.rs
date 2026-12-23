@@ -49,8 +49,7 @@ const SCHEMA_VERSIONS_JSON: &str = include_str!("../../../vco_lib/schema_version
 /// The parse is guarded below (`the_migration_parse_is_not_vacuous`) so a
 /// formatting change that breaks the regex-free scan fails loudly instead of
 /// reporting a plausible-looking wrong maximum.
-const MIGRATIONS_RS: &str =
-    include_str!("../vct-launcher-core/src/db/migrations.rs");
+const MIGRATIONS_RS: &str = include_str!("../vct-launcher-core/src/db/migrations.rs");
 
 /// Every `version: N,` inside the `MIGRATIONS` array literal.
 ///
@@ -61,7 +60,10 @@ fn registered_migration_versions() -> Vec<u32> {
         .find("const MIGRATIONS:")
         .expect("MIGRATIONS array not found in migrations.rs");
     let rest = &MIGRATIONS_RS[start..];
-    let end = rest.find("];").map(|e| start + e).unwrap_or(MIGRATIONS_RS.len());
+    let end = rest
+        .find("];")
+        .map(|e| start + e)
+        .unwrap_or(MIGRATIONS_RS.len());
     let body = &MIGRATIONS_RS[start..end];
 
     let mut out = Vec::new();
@@ -90,8 +92,8 @@ fn highest_registered_migration() -> u32 {
 }
 
 fn launcher_db_table_set_from_json() -> u32 {
-    let doc: serde_json::Value =
-        serde_json::from_str(SCHEMA_VERSIONS_JSON).expect("schema_versions.json must be valid JSON");
+    let doc: serde_json::Value = serde_json::from_str(SCHEMA_VERSIONS_JSON)
+        .expect("schema_versions.json must be valid JSON");
     let versions = doc
         .get("canonical_versions")
         .and_then(|v| v.as_object())
@@ -178,8 +180,7 @@ fn the_migration_parse_is_not_vacuous() {
 /// above vacuously true.
 #[test]
 fn the_embedded_snapshot_is_the_real_generated_file() {
-    let doc: serde_json::Value =
-        serde_json::from_str(SCHEMA_VERSIONS_JSON).expect("valid JSON");
+    let doc: serde_json::Value = serde_json::from_str(SCHEMA_VERSIONS_JSON).expect("valid JSON");
     let versions = doc
         .get("canonical_versions")
         .and_then(|v| v.as_object())
@@ -190,7 +191,11 @@ fn the_embedded_snapshot_is_the_real_generated_file() {
          this the generated file?",
         versions.len()
     );
-    for key in ["kg_collection", "codegraph_collection", "launcher_db_table_set"] {
+    for key in [
+        "kg_collection",
+        "codegraph_collection",
+        "launcher_db_table_set",
+    ] {
         assert!(
             versions.contains_key(key),
             "canonical_versions is missing `{key}`"

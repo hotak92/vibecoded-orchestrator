@@ -3,7 +3,7 @@
 // project always gets the same color across sessions and machines.
 //
 // Used by:
-//   - layout chrome (4px header strip / sidebar accent)
+//   - layout chrome (header accent strip)
 //   - ProjectSelector (colored dot next to project name)
 //
 // Palette is small and chosen to be distinguishable; colors come from the

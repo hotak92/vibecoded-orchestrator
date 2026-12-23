@@ -316,15 +316,76 @@ impl KeychainEntry {
 /// Called from the hub shutdown path and the launcher exit event.
 ///
 /// Exit is BOUNDED, not unconditional: `secrets_ss_connection::shutdown` uses a
-/// `try_lock` with a short (≤250ms) deadline, so if the keychain worker is
-/// mid-op — including parked on a user unlock prompt, which is itself bounded
-/// only at `SHARED_MAX_PROMPT_TIMEOUT_SECS` (120s) — the drain is
-/// SKIPPED and the process teardown closes the socket abruptly (today's
+/// `try_lock` with a short (≤900ms) deadline — long enough for a normally
+/// finishing in-flight op to complete and get a clean close (v0.2.110), but if
+/// the keychain worker is still mid-op past it — including parked on a user
+/// unlock prompt, which is itself bounded only at
+/// `SHARED_MAX_PROMPT_TIMEOUT_SECS` (120s) — the drain is SKIPPED and the
+/// process teardown closes the socket abruptly (today's
 /// pre-persistent-connection behaviour). It therefore never stalls exit waiting
 /// on a prompt. No-op on Windows / macOS.
 pub fn shutdown_keychain_connection() {
     #[cfg(target_os = "linux")]
     crate::secrets_ss_connection::shutdown();
+}
+
+/// Interactive UNLOCK of the Linux login collection — the primitive behind
+/// the launcher's "Unlock keychain" button (v0.2.110). Returns the POST-action
+/// lock state from a fresh probe: `Some(true)` still locked, `Some(false)`
+/// unlocked, `None` unknown.
+///
+/// Secret Service `Unlock` + `Prompt.Prompt` on the ONE shared persistent
+/// connection (`secrets_ss_connection::unlock_default_collection`), run on the
+/// keychain worker with its interactive caller budget. It deliberately does
+/// NOT hold the cross-process pace flock while a human answers the prompt:
+/// doing so stalls sibling processes' secret reads. A process sitting on the
+/// modal prompt generates no daemon traffic, so there is no burst to pace;
+/// ordinary non-interactive operations keep their cross-process pacing.
+///
+/// The caller budget is `KEYCHAIN_INTERACTIVE_STUCK_AFTER` (150s) — it must
+/// outlast the shared connection's 120s prompt bound so a person typing a
+/// passphrase is never cut off by the 10s background op timeout. The OS dialog
+/// handles the password; nothing here reads, logs or stores it.
+///
+/// The platform dispatch (Windows's no-lock refusal and macOS's lack of a
+/// read-only lock probe) lives in the app crate's `commands::keychain_unlock`,
+/// beside the offer decision — this file stays the Linux chokepoint.
+#[cfg(target_os = "linux")]
+fn run_interactive_secret_service_unlock<F>(unlock: F) -> Result<Option<bool>, KeychainError>
+where
+    F: FnOnce() -> Result<(), crate::secrets_ss_connection::SsOpError> + Send + 'static,
+{
+    let result = crate::secrets_worker::run_keychain_with_timeout_ctx_within(
+        CallContext::Interactive,
+        crate::secrets_worker::KEYCHAIN_INTERACTIVE_STUCK_AFTER,
+        unlock,
+    );
+    match result {
+        Ok(Ok(())) => Ok(probe_default_collection_locked()),
+        Ok(Err(e)) => Err(KeychainError::Other(format!("keychain unlock: {e}"))),
+        Err(to) => Err(KeychainError::Other(format!("keychain unlock: {to}"))),
+    }
+}
+
+pub fn unlock_login_collection_interactive() -> Result<Option<bool>, KeychainError> {
+    // Hermeticity (mirrors the lock probe): the thread-local mock store cannot
+    // be locked, and a mocked test must never reach the host's real daemon.
+    #[cfg(any(test, debug_assertions))]
+    if for_tests::mock_is_active() {
+        return Ok(Some(false));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_interactive_secret_service_unlock(
+            crate::secrets_ss_connection::unlock_default_collection,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(KeychainError::Other(
+            "the Secret Service unlock path is Linux-only".into(),
+        ))
+    }
 }
 
 /// The `project_id` slot of a `shared`-scope secret — in the keychain
@@ -409,8 +470,7 @@ impl<'a> SecretScope<'a> {
 /// the generation at which they were cached and are only served while that tag
 /// still matches — so any write/delete transparently invalidates the memo
 /// (write-through honesty). Never reset; wraps far beyond any realistic run.
-static SECRET_GENERATION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static SECRET_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Read the current secret generation (see [`SECRET_GENERATION`]).
 #[inline]
@@ -492,9 +552,7 @@ impl SecretReadSession {
     /// Begin a fresh memory-only read session on the current thread. Any
     /// existing session is saved and restored on drop (nesting).
     pub fn new() -> Self {
-        let prev = SECRET_SESSION.with(|cell| {
-            cell.borrow_mut().replace(SessionState::default())
-        });
+        let prev = SECRET_SESSION.with(|cell| cell.borrow_mut().replace(SessionState::default()));
         Self {
             prev,
             _not_send: std::marker::PhantomData,
@@ -606,7 +664,6 @@ fn session_memo_store(service: &str, key: &str, value: &Option<String>, read_gen
         }
     });
 }
-
 
 // ─── Short cross-request value cache (v0.2.102 R1, owner 2026-10-07) ─────────
 //
@@ -722,12 +779,8 @@ static SECRET_VALUE_CACHE: std::sync::OnceLock<
 
 /// The one cache handle (`HashMap::new` is not `const`, hence the `OnceLock`).
 fn secret_value_cache(
-) -> &'static std::sync::Mutex<
-    std::collections::HashMap<(String, String), SecretValueCacheEntry>,
-> {
-    SECRET_VALUE_CACHE.get_or_init(|| {
-        std::sync::Mutex::new(std::collections::HashMap::new())
-    })
+) -> &'static std::sync::Mutex<std::collections::HashMap<(String, String), SecretValueCacheEntry>> {
+    SECRET_VALUE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 /// The cache slot for `(service, key)` in the store currently answering reads.
@@ -765,7 +818,9 @@ fn value_cache_forget_namespace(namespace: &str) {
 fn value_cache_lookup(service: &str, key: &str) -> Option<String> {
     let ttl = current_value_cache_ttl()?;
     let slot = value_cache_slot(service, key);
-    let mut cache = secret_value_cache().lock().unwrap_or_else(|p| p.into_inner());
+    let mut cache = secret_value_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let fresh = |e: &SecretValueCacheEntry| {
         e.gen == current_secret_generation() && e.fetched_at.elapsed() <= ttl
     };
@@ -861,6 +916,11 @@ pub enum CallContext {
     Background,
 }
 
+/// The ONE Rust source for the locked-keychain remedy. The hub imports this
+/// constant so its 503 and `KeychainError::Locked` cannot drift. The launcher
+/// button is Linux-only: macOS has no read-only lock probe here.
+pub const KEYCHAIN_LOCKED_REMEDY: &str = "on Linux, click Unlock keychain in the launcher or unlock it from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry";
+
 /// A keychain access outcome that distinguishes a LOCKED store from every
 /// other failure, so callers (and the hub `/env` route) can surface honest
 /// states — `keychain_locked` vs `keychain_error` vs the ordinary
@@ -886,11 +946,9 @@ pub enum KeychainError {
 impl std::fmt::Display for KeychainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            KeychainError::Locked => write!(
-                f,
-                "OS keychain is locked — unlock your login keychain or open \
-                 the launcher to restore secret resolution"
-            ),
+            KeychainError::Locked => {
+                write!(f, "OS keychain is locked — {KEYCHAIN_LOCKED_REMEDY}")
+            }
             KeychainError::Other(detail) => write!(f, "{}", detail),
         }
     }
@@ -983,7 +1041,9 @@ pub struct TestProbeBodyGuard {
 #[cfg(all(target_os = "linux", any(test, debug_assertions)))]
 impl TestProbeBodyGuard {
     pub fn new(answer: Option<bool>) -> Self {
-        let mut slot = TEST_PROBE_BODY_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = TEST_PROBE_BODY_OVERRIDE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let prev = *slot;
         *slot = Some(answer);
         Self { prev }
@@ -993,15 +1053,16 @@ impl TestProbeBodyGuard {
 #[cfg(all(target_os = "linux", any(test, debug_assertions)))]
 impl Drop for TestProbeBodyGuard {
     fn drop(&mut self) {
-        *TEST_PROBE_BODY_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = self.prev;
+        *TEST_PROBE_BODY_OVERRIDE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = self.prev;
     }
 }
 
 /// Test-only: number of REAL lock probes run (probes that reached the
 /// worker). Lets a test prove N Background reads cost one probe, not N.
 #[cfg(any(test, debug_assertions))]
-pub static LOCK_PROBE_RUNS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+pub static LOCK_PROBE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The blocking body of the Linux lock probe (runs on the worker thread).
 /// Separated so the timeout wrapper stays thin and the D-Bus calls are all in
@@ -1056,8 +1117,18 @@ fn probe_default_collection_locked_ephemeral() -> Option<bool> {
 /// Non-Linux platforms have no Secret-Service `Locked` probe. Always UNKNOWN →
 /// callers proceed as before. (macOS apple-native / Windows Credential Manager
 /// prompt semantics are out of scope this release — DEFERRALS D4.)
+///
+/// The test seam is honoured here exactly as on Linux: the gates that consult
+/// this probe (`background_lock_gate`, the hub's full-env handler) are
+/// platform-independent code, and a `TestProbeGuard` that only the Linux body
+/// reads made their tests assert nothing on Windows and macOS (five of them
+/// went red there, v0.2.112).
 #[cfg(not(target_os = "linux"))]
 pub fn probe_default_collection_locked() -> Option<bool> {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(forced) = test_probe_override() {
+        return forced;
+    }
     None
 }
 
@@ -1066,8 +1137,7 @@ pub fn probe_default_collection_locked() -> Option<bool> {
 /// `Some(Some(false))` = unlocked, `Some(None)` = UNKNOWN, `None` = no override
 /// (use the real probe). RAII guard is [`TestProbeGuard`].
 #[cfg(any(test, debug_assertions))]
-static TEST_PROBE_OVERRIDE: std::sync::Mutex<Option<Option<bool>>> =
-    std::sync::Mutex::new(None);
+static TEST_PROBE_OVERRIDE: std::sync::Mutex<Option<Option<bool>>> = std::sync::Mutex::new(None);
 
 #[cfg(any(test, debug_assertions))]
 fn test_probe_override() -> Option<Option<bool>> {
@@ -1088,7 +1158,9 @@ impl TestProbeGuard {
     /// `locked`: `Some(true)` = locked, `Some(false)` = unlocked, `None` =
     /// UNKNOWN (probe indeterminate).
     pub fn new(locked: Option<bool>) -> Self {
-        let mut slot = TEST_PROBE_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = TEST_PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let prev = *slot;
         *slot = Some(locked);
         Self { prev }
@@ -1098,7 +1170,9 @@ impl TestProbeGuard {
 #[cfg(any(test, debug_assertions))]
 impl Drop for TestProbeGuard {
     fn drop(&mut self) {
-        let mut slot = TEST_PROBE_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = TEST_PROBE_OVERRIDE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         *slot = self.prev;
     }
 }
@@ -1171,7 +1245,9 @@ const BACKOFF_SCHEDULE: [std::time::Duration; 3] = [
 /// API call — there is no shared state captured between attempts.
 /// Test seam: callers can pass a closure whose body counts invocations
 /// to verify "at most 4 attempts" without standing up a real keychain.
-pub(crate) fn retry_with_backoff<T>(mut f: impl FnMut() -> keyring::Result<T>) -> keyring::Result<T> {
+pub(crate) fn retry_with_backoff<T>(
+    mut f: impl FnMut() -> keyring::Result<T>,
+) -> keyring::Result<T> {
     let mut last_err: Option<keyring::Error> = None;
     for attempt in 0..=BACKOFF_SCHEDULE.len() {
         if attempt > 0 {
@@ -1433,15 +1509,8 @@ fn backend_presence() -> BackendPresence {
 /// A legit multi-line secret (PEM/cert/OpenSSH — matched by the predicate's
 /// allowlist) passes. A caller that must store a *non-allowlisted* multi-line
 /// value it has independently vouched for uses [`set_allowing_multiline`].
-pub fn set(
-    scope: SecretScope<'_>,
-    module_id: &str,
-    key: &str,
-    value: &str,
-) -> Result<(), String> {
-    if let Err(reason) =
-        secret_value_shape::is_single_line_secret(value, false, key)
-    {
+pub fn set(scope: SecretScope<'_>, module_id: &str, key: &str, value: &str) -> Result<(), String> {
+    if let Err(reason) = secret_value_shape::is_single_line_secret(value, false, key) {
         // Metadata only: reason slug + byte-length. NEVER the value.
         return Err(format!(
             "keyring set refused: value shape {} ({} bytes)",
@@ -1452,8 +1521,7 @@ pub fn set(
     // Writes are Interactive in practice (a user saved a secret). No Background
     // write site exists today; if one appears, add a `set_with_context` twin
     // rather than defaulting a background write to Interactive.
-    set_raw(scope, module_id, key, value, CallContext::Interactive)
-        .map_err(|e| e.to_string())
+    set_raw(scope, module_id, key, value, CallContext::Interactive).map_err(|e| e.to_string())
 }
 
 /// Guarded keychain write for a caller-vouched MULTI-LINE value.
@@ -1473,9 +1541,7 @@ pub fn set_allowing_multiline(
     key: &str,
     value: &str,
 ) -> Result<(), String> {
-    if let Err(reason) =
-        secret_value_shape::is_single_line_secret(value, true, key)
-    {
+    if let Err(reason) = secret_value_shape::is_single_line_secret(value, true, key) {
         // Metadata only: reason slug + byte-length. NEVER the value.
         return Err(format!(
             "keyring set refused: value shape {} ({} bytes)",
@@ -1483,8 +1549,7 @@ pub fn set_allowing_multiline(
             value.len()
         ));
     }
-    set_raw(scope, module_id, key, value, CallContext::Interactive)
-        .map_err(|e| e.to_string())
+    set_raw(scope, module_id, key, value, CallContext::Interactive).map_err(|e| e.to_string())
 }
 
 /// The bare keychain write — PRIVATE, no shape guard. Reached ONLY through the
@@ -1827,33 +1892,18 @@ pub fn delete_with_context(
 /// Read a secret (Interactive context — the back-compat default). Existing
 /// call-sites keep working unchanged; Background call-sites are migrated to
 /// [`get_with_context`] explicitly (see the WP-4a call-site classification).
-pub fn get(
-    scope: SecretScope<'_>,
-    module_id: &str,
-    key: &str,
-) -> Result<Option<String>, String> {
-    get_with_context(scope, module_id, key, CallContext::Interactive)
-        .map_err(|e| e.to_string())
+pub fn get(scope: SecretScope<'_>, module_id: &str, key: &str) -> Result<Option<String>, String> {
+    get_with_context(scope, module_id, key, CallContext::Interactive).map_err(|e| e.to_string())
 }
 
 /// Presence check (Interactive context — back-compat default).
-pub fn is_set(
-    scope: SecretScope<'_>,
-    module_id: &str,
-    key: &str,
-) -> Result<bool, String> {
-    is_set_with_context(scope, module_id, key, CallContext::Interactive)
-        .map_err(|e| e.to_string())
+pub fn is_set(scope: SecretScope<'_>, module_id: &str, key: &str) -> Result<bool, String> {
+    is_set_with_context(scope, module_id, key, CallContext::Interactive).map_err(|e| e.to_string())
 }
 
 /// Delete (Interactive context — back-compat default).
-pub fn delete(
-    scope: SecretScope<'_>,
-    module_id: &str,
-    key: &str,
-) -> Result<(), String> {
-    delete_with_context(scope, module_id, key, CallContext::Interactive)
-        .map_err(|e| e.to_string())
+pub fn delete(scope: SecretScope<'_>, module_id: &str, key: &str) -> Result<(), String> {
+    delete_with_context(scope, module_id, key, CallContext::Interactive).map_err(|e| e.to_string())
 }
 
 /// Return a masked preview of a non-sensitive value (never for sensitive
@@ -2007,9 +2057,7 @@ pub mod test_serialize {
         // for no reason. flock-first inverts that: only the thread
         // that's about to run gets the in-process mutex.
         let file_lock = file_lock::acquire();
-        let proc_lock = KEYCHAIN_SERIALIZE
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let proc_lock = KEYCHAIN_SERIALIZE.lock().unwrap_or_else(|p| p.into_inner());
         // Both redirects are installed only now, while this thread holds the
         // in-process mutex (so they cover only the window in which it holds
         // the baton, and a waiting thread can never clear the holder's), and
@@ -2625,11 +2673,9 @@ pub mod for_tests {
     /// that need to inspect the full state of the in-memory keychain.
     pub fn snapshot() -> Option<Vec<((String, String), String)>> {
         MOCK_STORE.with(|cell| {
-            cell.borrow().as_ref().map(|map| {
-                map.iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
+            cell.borrow()
+                .as_ref()
+                .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         })
     }
 
@@ -2678,9 +2724,8 @@ pub mod for_tests {
                 Some(map) => {
                     let service = scope.service_name(module_id);
                     // Check if this key has a registered failure (one-shot).
-                    let should_fail = MOCK_FAIL_KEYS.with(|fail_cell| {
-                        fail_cell.borrow_mut().remove(key)
-                    });
+                    let should_fail =
+                        MOCK_FAIL_KEYS.with(|fail_cell| fail_cell.borrow_mut().remove(key));
                     if should_fail {
                         return Some(Err(format!(
                             "mock keychain set failure injected for key: {key}"
@@ -2707,16 +2752,13 @@ pub mod for_tests {
                 MOCK_READ_COUNT.with(|c| c.set(c.get() + 1));
                 // v0.2.82: injected one-shot read failure (models a transient
                 // daemon error mid-request, NOT a miss). Consumed on fire.
-                let unavailable =
-                    MOCK_UNAVAILABLE_GET_KEYS.with(|fc| fc.borrow_mut().remove(key));
+                let unavailable = MOCK_UNAVAILABLE_GET_KEYS.with(|fc| fc.borrow_mut().remove(key));
                 if unavailable {
                     return Err(format!("keyring get: {}", super::KeychainTimeout::TimedOut));
                 }
                 let should_fail = MOCK_FAIL_GET_KEYS.with(|fc| fc.borrow_mut().remove(key));
                 if should_fail {
-                    return Err(format!(
-                        "mock keychain get failure injected for key: {key}"
-                    ));
+                    return Err(format!("mock keychain get failure injected for key: {key}"));
                 }
                 let service = scope.service_name(module_id);
                 Ok(map.get(&(service, key.to_string())).cloned())
@@ -2727,11 +2769,7 @@ pub mod for_tests {
     /// Called from `secrets::delete` when `cfg(test)`. Returns `true` if
     /// the mock was active and handled the delete (caller must return
     /// Ok(())). Returns `false` when the mock is inactive.
-    pub(super) fn mock_delete(
-        scope: SecretScope<'_>,
-        module_id: &str,
-        key: &str,
-    ) -> bool {
+    pub(super) fn mock_delete(scope: SecretScope<'_>, module_id: &str, key: &str) -> bool {
         MOCK_STORE.with(|cell| {
             let mut slot = cell.borrow_mut();
             match slot.as_mut() {
@@ -2858,8 +2896,13 @@ mod tests {
         let scope = SecretScope::Shared {
             project_id: "_user_shared_",
         };
-        set(scope, "user", "github_pat", "ghp_0123456789abcdef0123456789abcdef0123") // vco-secret-scan: test-placeholder
-            .expect("a hermetic write at the production tuple must succeed");
+        set(
+            scope,
+            "user",
+            "github_pat",
+            "ghp_0123456789abcdef0123456789abcdef0123",
+        ) // vco-secret-scan: test-placeholder
+        .expect("a hermetic write at the production tuple must succeed");
         assert!(get(scope, "user", "github_pat").unwrap().is_some());
         delete(scope, "user", "github_pat").expect("hermetic delete");
     }
@@ -2960,7 +3003,9 @@ mod tests {
         let boxed: Box<dyn std::error::Error + Send + Sync> = "test daemon hiccup".into();
         assert!(is_transient(&keyring::Error::PlatformFailure(boxed)));
         assert!(!is_transient(&keyring::Error::NoEntry));
-        assert!(!is_transient(&keyring::Error::BadEncoding(vec![0xff, 0xfe])));
+        assert!(!is_transient(&keyring::Error::BadEncoding(vec![
+            0xff, 0xfe
+        ])));
         assert!(!is_transient(&keyring::Error::TooLong(
             "service".into(),
             255,
@@ -3092,8 +3137,7 @@ mod tests {
             assert!(w[0] < w[1], "backoff must be monotonically increasing");
         }
         assert!(
-            BACKOFF_SCHEDULE[BACKOFF_SCHEDULE.len() - 1]
-                >= std::time::Duration::from_millis(1000),
+            BACKOFF_SCHEDULE[BACKOFF_SCHEDULE.len() - 1] >= std::time::Duration::from_millis(1000),
             "tail must be ≥1s to cover gnome-keyring SIGTRAP respawn"
         );
     }
@@ -3160,7 +3204,9 @@ mod tests {
     #[test]
     fn mock_scope_isolation_per_project_vs_global() {
         let _g = for_tests::MockGuard::new();
-        let per = SecretScope::PerProject { project_id: "proj_iso" };
+        let per = SecretScope::PerProject {
+            project_id: "proj_iso",
+        };
         let global = SecretScope::Global;
         set(per, "mod", "key", "per_val").unwrap();
         set(global, "mod", "key", "global_val").unwrap();
@@ -3199,7 +3245,10 @@ mod tests {
 
         // Second call succeeds (fail-set is now empty for this key).
         let second = set(scope, "mod", "target_key", "val2");
-        assert!(second.is_ok(), "second set must succeed (one-shot exhausted)");
+        assert!(
+            second.is_ok(),
+            "second set must succeed (one-shot exhausted)"
+        );
 
         // Entry was written by the successful second call.
         assert_eq!(
@@ -3358,10 +3407,7 @@ mod tests {
         let mut attempts = 0;
         let result: keyring::Result<()> = retry_with_backoff(|| {
             attempts += 1;
-            Err(keyring::Error::Invalid(
-                "service".into(),
-                "empty".into(),
-            ))
+            Err(keyring::Error::Invalid("service".into(), "empty".into()))
         });
 
         assert!(matches!(result, Err(keyring::Error::Invalid(_, _))));
@@ -3414,11 +3460,20 @@ mod tests {
     #[test]
     fn backend_availability_memoizes_only_definite_absence() {
         let memo = std::sync::OnceLock::new();
-        assert!(backend_availability_decision(&memo, || BackendPresence::Unknown));
-        assert!(memo.get().is_none(), "a transient/unknown answer must never be memoized");
-        assert!(backend_availability_decision(&memo, || BackendPresence::Present));
+        assert!(backend_availability_decision(&memo, || {
+            BackendPresence::Unknown
+        }));
+        assert!(
+            memo.get().is_none(),
+            "a transient/unknown answer must never be memoized"
+        );
+        assert!(backend_availability_decision(&memo, || {
+            BackendPresence::Present
+        }));
         assert!(memo.get().is_none(), "presence is re-asked, never pinned");
-        assert!(!backend_availability_decision(&memo, || BackendPresence::Absent));
+        assert!(!backend_availability_decision(&memo, || {
+            BackendPresence::Absent
+        }));
         assert!(memo.get().is_some(), "a definite absence is memoized");
     }
 
@@ -3507,7 +3562,10 @@ mod tests {
 
         let first = get_with_context(SecretScope::Global, module, key, CallContext::Background);
         let err = first.expect_err("the caller must give up on a read slower than its wait");
-        assert!(is_keychain_unavailable_detail(&err.to_string()), "got: {err}");
+        assert!(
+            is_keychain_unavailable_detail(&err.to_string()),
+            "got: {err}"
+        );
 
         // Let the read finish on the worker, then ask again: answered from the
         // value cache, no second keychain call.
@@ -3515,7 +3573,11 @@ mod tests {
         let second = get_with_context(SecretScope::Global, module, key, CallContext::Background)
             .expect("the retry must be served the late value");
         assert_eq!(second.as_deref(), Some("w6ab-synthetic-late-value"));
-        assert_eq!(BODY_CALLS.load(Ordering::SeqCst), 1, "the retry must not re-read the keychain");
+        assert_eq!(
+            BODY_CALLS.load(Ordering::SeqCst),
+            1,
+            "the retry must not re-read the keychain"
+        );
         drop(_tg);
         crate::secrets_worker::tests::wait_worker_recovered();
     }
@@ -3536,7 +3598,9 @@ mod tests {
         let _tg = TestKeychainTimeoutGuard::new(std::time::Duration::from_millis(40));
         let module = "w6ab-interactive-module";
         let key = "W6AB_INTERACTIVE_KEY";
-        assert!(get_with_context(SecretScope::Global, module, key, CallContext::Interactive).is_err());
+        assert!(
+            get_with_context(SecretScope::Global, module, key, CallContext::Interactive).is_err()
+        );
         std::thread::sleep(std::time::Duration::from_millis(500));
         let service = SecretScope::Global.service_name(module);
         assert!(value_cache_lookup(&service, key).is_none());
@@ -3553,7 +3617,10 @@ mod tests {
         {
             let _session = SecretReadSession::new();
             for_tests::fail_next_get("plain");
-            assert!(get_with_context(SecretScope::Global, "m", "plain", CallContext::Background).is_err());
+            assert!(
+                get_with_context(SecretScope::Global, "m", "plain", CallContext::Background)
+                    .is_err()
+            );
             assert!(!SecretReadSession::saw_unavailable());
             for_tests::make_next_get_unavailable("busy");
             let err = get_with_context(SecretScope::Global, "m", "busy", CallContext::Background)
@@ -3606,9 +3673,8 @@ mod tests {
         // Needle for the shared-connection call SITE (note the trailing `(` — a
         // call, not a mention). Assembled from split literals so no line in THIS
         // test's own code can form it contiguously.
-        let shared_call_needle = String::from("secrets_ss_")
-            + "connection::probe_default_collection_"
-            + "locked(";
+        let shared_call_needle =
+            String::from("secrets_ss_") + "connection::probe_default_collection_" + "locked(";
         let shared_hits = code_flat.matches(shared_call_needle.as_str()).count();
         assert_eq!(
             shared_hits, 1,
@@ -3620,8 +3686,7 @@ mod tests {
 
         // The ephemeral 0-timeout session must survive as a named FALLBACK fn
         // (not inlined onto the hot path). Needle assembled from split literals.
-        let ephemeral_fn_needle = String::from("fnprobe_default_collection_")
-            + "locked_ephemeral(";
+        let ephemeral_fn_needle = String::from("fnprobe_default_collection_") + "locked_ephemeral(";
         assert!(
             code_flat.contains(ephemeral_fn_needle.as_str()),
             "the ephemeral 0-timeout probe session must be preserved as a named \
@@ -3718,10 +3783,12 @@ mod tests {
 
         // LEAVE-ALONE: a legit multi-line PEM passes the allowlist under the
         // DEFAULT guard (no opt-out needed) and is written verbatim.
-        let pem =
-            "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIB\nAAAA\n-----END RSA PRIVATE KEY-----"; // vco-secret-scan: test-placeholder
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIB\nAAAA\n-----END RSA PRIVATE KEY-----"; // vco-secret-scan: test-placeholder
         set(scope, "deploy", "deploy_key", pem).unwrap();
-        assert_eq!(get(scope, "deploy", "deploy_key").unwrap().as_deref(), Some(pem));
+        assert_eq!(
+            get(scope, "deploy", "deploy_key").unwrap().as_deref(),
+            Some(pem)
+        );
     }
 
     /// `set_allowing_multiline` accepts a caller-vouched multi-line value that
@@ -3800,7 +3867,7 @@ mod tests {
             .to_path_buf();
 
         let scan_roots = [
-            src_tauri_root.join("src"),                    // app crate
+            src_tauri_root.join("src"), // app crate
             src_tauri_root.join("vct-launcher-core").join("src"),
             src_tauri_root.join("vct-hub").join("src"),
         ];
@@ -4196,13 +4263,13 @@ mod tests {
     /// `Other` variant carries its detail verbatim.
     #[test]
     fn keychain_error_display_is_honest() {
-        assert!(KeychainError::Locked
-            .to_string()
-            .contains("keychain is locked"));
-        assert_eq!(
-            KeychainError::Other("boom".into()).to_string(),
-            "boom"
+        let rendered = KeychainError::Locked.to_string();
+        assert!(rendered.contains("keychain is locked"));
+        assert!(
+            rendered.contains(KEYCHAIN_LOCKED_REMEDY),
+            "the error must carry both platform remedies: {rendered}"
         );
+        assert_eq!(KeychainError::Other("boom".into()).to_string(), "boom");
     }
 
     /// T22 — `is_transient` matrix pin, extended for the G5c invariant:
@@ -4211,7 +4278,8 @@ mod tests {
     /// a locked/prompt-dismissed store — no retry can re-pop the dialog.
     #[test]
     fn is_transient_no_storage_access_is_not_retried_g5c() {
-        let nsa: Box<dyn std::error::Error + Send + Sync> = "store locked / prompt dismissed".into();
+        let nsa: Box<dyn std::error::Error + Send + Sync> =
+            "store locked / prompt dismissed".into();
         assert!(
             !is_transient(&keyring::Error::NoStorageAccess(nsa)),
             "NoStorageAccess (dismissed-prompt / locked) must be NON-transient \
@@ -4223,6 +4291,62 @@ mod tests {
             "only PlatformFailure is transient"
         );
         assert!(!is_transient(&keyring::Error::NoEntry));
+    }
+
+    /// K-2: the interactive unlock waits on a human, so it must NOT hold the
+    /// cross-process pace flock. While the fake prompt is parked, a sibling
+    /// reader (a separate open file description, exactly like another process)
+    /// must acquire the flock promptly instead of waiting for its deadline.
+    /// The forced post-action probe keeps the test hermetic.
+    #[cfg(all(target_os = "linux", unix))]
+    #[test]
+    fn interactive_unlock_does_not_hold_the_cross_process_pace_lock() {
+        use crate::secrets_worker::{TestPacePathGuard, TestSpacingGuard};
+
+        let _serialize = test_serialize::keychain_serialize_lock();
+        let _probe = TestProbeGuard::new(Some(true));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pace = TestPacePathGuard::new(dir.path().join("keyring.pace"));
+        let _spacing = TestSpacingGuard::new(std::time::Duration::ZERO);
+        let deadline = std::time::Duration::from_secs(1);
+        let _deadline = cross_process_pace::TestPaceDeadlineGuard::new(deadline);
+        let (prompt_started_tx, prompt_started_rx) = std::sync::mpsc::channel();
+        let (release_prompt_tx, release_prompt_rx) = std::sync::mpsc::channel();
+
+        let unlock = std::thread::spawn(move || {
+            run_interactive_secret_service_unlock(move || {
+                prompt_started_tx.send(()).expect("fake prompt started");
+                release_prompt_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("test releases the fake prompt");
+                Ok(())
+            })
+        });
+        prompt_started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("unlock reaches the fake prompt");
+
+        let reader = std::thread::spawn(|| {
+            let start = std::time::Instant::now();
+            with_cross_process_pace(|| ());
+            start.elapsed()
+        });
+        let reader_elapsed = reader.join().expect("reader joins");
+
+        // Always release and join before asserting, so a regression cannot
+        // leave the worker parked after the test has failed.
+        release_prompt_tx.send(()).expect("release fake prompt");
+        let post_lock = unlock.join().expect("unlock joins");
+        assert_eq!(post_lock.expect("fake unlock succeeds"), Some(true));
+        assert!(
+            reader_elapsed < deadline,
+            "a sibling reader waited {reader_elapsed:?} behind the human prompt"
+        );
+        assert_eq!(
+            pace.warn_count(),
+            0,
+            "the sibling reader must acquire normally, not degrade after contention"
+        );
     }
 
     /// PROMPT-TIMEOUT SEMANTICS (the second half of the P0 fix). When the
@@ -4299,7 +4423,10 @@ mod tests {
         // (a) the redirect is in force.
         let test_file = cross_process_pace::test_baton_pace_file_path();
         let production = cross_process_pace::production_pace_file_path();
-        assert_ne!(test_file, production, "the test pace file must not be the production one");
+        assert_ne!(
+            test_file, production,
+            "the test pace file must not be the production one"
+        );
         assert_eq!(
             cross_process_pace::pace_file_path(),
             test_file,
@@ -4403,7 +4530,11 @@ mod tests {
             let sd = crate::test_env::state_dir_guard();
             let want = sd.path().join("keyring.pace");
             assert_eq!(production_pace_file_path(), want);
-            assert_eq!(resolve_pace_file_path(None, None), want, "no test layer → production");
+            assert_eq!(
+                resolve_pace_file_path(None, None),
+                want,
+                "no test layer → production"
+            );
 
             let pin = std::path::PathBuf::from("/tmp/pin.pace");
             let baton = std::path::PathBuf::from("/tmp/baton.pace");
@@ -4413,13 +4544,20 @@ mod tests {
         {
             let home = tempfile::tempdir().expect("tempdir");
             let home_str = home.path().to_str().expect("utf-8 temp path");
+            // The test home is what steers `vct_root_dir`'s fallback on
+            // every OS (v0.2.112); `HOME` stays for what reads it directly.
             let _env = crate::test_env::env_guard(&[
                 ("VCT_STATE_DIR", None),
                 ("HOME", Some(home_str)),
+                (crate::test_env::TEST_HOME_ENV, Some(home_str)),
             ]);
             let want = home.path().join(".vct").join("keyring.pace");
             assert_eq!(production_pace_file_path(), want);
-            assert_eq!(resolve_pace_file_path(None, None), want, "no test layer → ~/.vct/keyring.pace");
+            assert_eq!(
+                resolve_pace_file_path(None, None),
+                want,
+                "no test layer → ~/.vct/keyring.pace"
+            );
         }
     }
 
@@ -4715,15 +4853,25 @@ mod tests {
         let _lock = test_serialize::keychain_serialize_lock();
         let _mock = for_tests::MockGuard::new();
         // Two distinct NON-ROOT per-project scopes, same key name.
-        let scope_a = SecretScope::PerProject { project_id: "non-root-proj-a" };
-        let scope_b = SecretScope::PerProject { project_id: "non-root-proj-b" };
+        let scope_a = SecretScope::PerProject {
+            project_id: "non-root-proj-a",
+        };
+        let scope_b = SecretScope::PerProject {
+            project_id: "non-root-proj-b",
+        };
         set(scope_a, "user", "TOKEN", "value-A").unwrap();
         set(scope_b, "user", "TOKEN", "value-B").unwrap();
 
         let _session = SecretReadSession::new();
         // First reads: two distinct tuples → two underlying reads, correct values.
-        assert_eq!(get(scope_a, "user", "TOKEN").unwrap().as_deref(), Some("value-A"));
-        assert_eq!(get(scope_b, "user", "TOKEN").unwrap().as_deref(), Some("value-B"));
+        assert_eq!(
+            get(scope_a, "user", "TOKEN").unwrap().as_deref(),
+            Some("value-A")
+        );
+        assert_eq!(
+            get(scope_b, "user", "TOKEN").unwrap().as_deref(),
+            Some("value-B")
+        );
         assert_eq!(
             SecretReadSession::memoized_len(),
             Some(2),
@@ -4732,10 +4880,19 @@ mod tests {
 
         // Repeat reads: served from memo, each still its OWN value (no bleed).
         let base = ENTRY_CONSTRUCTION_COUNT.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(get(scope_a, "user", "TOKEN").unwrap().as_deref(), Some("value-A"));
-        assert_eq!(get(scope_b, "user", "TOKEN").unwrap().as_deref(), Some("value-B"));
+        assert_eq!(
+            get(scope_a, "user", "TOKEN").unwrap().as_deref(),
+            Some("value-A")
+        );
+        assert_eq!(
+            get(scope_b, "user", "TOKEN").unwrap().as_deref(),
+            Some("value-B")
+        );
         let delta = ENTRY_CONSTRUCTION_COUNT.load(std::sync::atomic::Ordering::SeqCst) - base;
-        assert_eq!(delta, 0, "both repeat reads must be memo hits (zero new reads)");
+        assert_eq!(
+            delta, 0,
+            "both repeat reads must be memo hits (zero new reads)"
+        );
     }
 
     /// STRUCTURAL never-persist pin (D8.2 hard invariant): the session module
@@ -4808,8 +4965,7 @@ mod tests {
         // itself can't satisfy the whole-file scan.
         let gen_static_needle = String::from("static ") + "SECRET_GENERATION";
         assert!(
-            src.contains(gen_static_needle.as_str())
-                && src.contains("fn bump_secret_generation"),
+            src.contains(gen_static_needle.as_str()) && src.contains("fn bump_secret_generation"),
             "the write-through generation counter must exist and be bumped"
         );
     }
@@ -4835,16 +4991,20 @@ mod tests {
     fn value_cache_second_read_within_ttl_skips_the_store() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = default_cache_ttl();
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         let base = for_tests::mock_read_count();
-        let first =
-            get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap();
+        let first = get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap();
         assert_eq!(first.as_deref(), Some("v1"));
         let after_first = for_tests::mock_read_count();
-        assert_eq!(after_first, base + 1, "precondition: the first read hit the store");
-        let second =
-            get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap();
+        assert_eq!(
+            after_first,
+            base + 1,
+            "precondition: the first read hit the store"
+        );
+        let second = get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap();
         assert_eq!(second.as_deref(), Some("v1"));
         assert_eq!(
             for_tests::mock_read_count(),
@@ -4859,7 +5019,9 @@ mod tests {
     fn value_cache_never_serves_an_interactive_read() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = default_cache_ttl();
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap();
         let after_bg = for_tests::mock_read_count();
@@ -4881,7 +5043,9 @@ mod tests {
     fn value_cache_refetches_after_the_ttl_expires() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = TestValueCacheTtlGuard::new(std::time::Duration::from_millis(60));
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         assert_eq!(
             get_with_context(scope, "r1mod", "K", CallContext::Background)
@@ -4910,7 +5074,9 @@ mod tests {
     fn value_cache_write_or_delete_drops_the_entry() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = default_cache_ttl();
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         assert_eq!(
             get_with_context(scope, "r1mod", "K", CallContext::Background)
@@ -4939,7 +5105,9 @@ mod tests {
     fn value_cache_never_caches_a_miss() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = default_cache_ttl();
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         assert_eq!(
             get_with_context(scope, "r1mod", "ABSENT", CallContext::Background).unwrap(),
             None
@@ -4961,7 +5129,9 @@ mod tests {
     fn value_cache_zero_ttl_disables_the_cache() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = TestValueCacheTtlGuard::new(std::time::Duration::from_secs(0));
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         assert!(get_with_context(scope, "r1mod", "K", CallContext::Background).is_ok());
         let after_first = for_tests::mock_read_count();
@@ -4986,7 +5156,9 @@ mod tests {
     fn value_cache_serves_nothing_while_the_store_is_locked() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = default_cache_ttl();
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         assert!(get_with_context(scope, "r1mod", "K", CallContext::Background).is_ok());
         let after_fill = for_tests::mock_read_count();
@@ -5021,7 +5193,9 @@ mod tests {
     fn value_cache_is_scoped_to_the_store_that_answered() {
         let _mock = for_tests::MockGuard::new();
         let _ttl = default_cache_ttl();
-        let scope = SecretScope::PerProject { project_id: "p-r1cache" };
+        let scope = SecretScope::PerProject {
+            project_id: "p-r1cache",
+        };
         set(scope, "r1mod", "K", "v1").unwrap();
         get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap();
         let other = std::thread::spawn(move || {
@@ -5031,7 +5205,10 @@ mod tests {
         })
         .join()
         .unwrap();
-        assert_eq!(other, None, "another store's cached value must never be served");
+        assert_eq!(
+            other, None,
+            "another store's cached value must never be served"
+        );
         for_tests::clear_mock();
         assert_eq!(
             get_with_context(scope, "r1mod", "K", CallContext::Background).unwrap(),

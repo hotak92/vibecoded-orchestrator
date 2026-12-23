@@ -20,16 +20,17 @@ Installed by default in every project. ONE definition per agent: the dispatcher 
 | `code-reviewer` | fable | Adversarial read-only review; findings with `file:line` evidence |
 | `agent-author` | sonnet | Agent/skill definitions and helper scripts |
 
-## Gateway agents — `agents/module-gateway/` (12 agents)
+## Gateway agents — `agents/module-gateway/` (10 agents)
 
-Delivered ONLY when the model gateway is configured on the machine (tri-state module gate); they pin `claude-gw/*` model ids in frontmatter and are dispatched by name with no model override. The z.ai lane: `glm-implementer`, `glm-implementer-high` (effort-high sibling), `glm-reviewer`, `glm-planner`, `glm-flash-researcher`. The qwen-vendor lane: `deepseek-implementer`, `qwen-implementer`, `qwen-implementer-high` (effort high, run by QwenCloud at xhigh), `deepseek-researcher`, `qwen-flash-sweeper`. There is deliberately no dedicated reviewer or planner definition on the qwen vendor (`qwen-implementer-high` can still be dispatched for a review round). Both research lanes (`deepseek-researcher`, `glm-flash-researcher`) also take bounded code reviews and fix-delta verifications, following the role file `specializations/roles/bounded-review.md`. The kimi-vendor lane (Kimi K3.1 Pro): `kimi-implementer`, `kimi-reviewer`. Each lane is delivered only when its vendor's key resolves at bundle time; a lane whose key is missing is held back (an earlier copy is kept, never deleted).
+Delivered ONLY when the model gateway is configured on the machine (tri-state module gate); they pin `claude-gw/*` model ids in frontmatter and are dispatched by name with no model override. Every vendor lane runs at `effort: medium`; there are no `-high` variants. The z.ai lane: `glm-implementer`, `glm-reviewer`, `glm-planner`, `glm-flash-researcher`. The qwen-vendor lane: `deepseek-implementer`, `qwen-implementer`, `deepseek-researcher`, `qwen-flash-sweeper`. There is deliberately no dedicated reviewer or planner definition on the qwen vendor (`qwen-implementer` can still be dispatched for a review round). Both research lanes (`deepseek-researcher`, `glm-flash-researcher`) also take bounded code reviews and fix-delta verifications, following the role file `specializations/roles/bounded-review.md`. The kimi-vendor lane (Kimi K3.1 Pro): `kimi-implementer`, `kimi-reviewer`. Each lane is delivered only when its vendor's key resolves at bundle time; a lane whose key is missing is held back (an earlier copy is kept, never deleted).
 
-## Default skills — `skills/` (6 skills)
+## Default skills — `skills/` (7 skills)
 
 Short-form guidance invoked via `/skill-name` or auto-loaded by description match:
 
 | Skill | Role |
 |---|---|
+| `api-review` | One bounded headless Claude Code task (typically a final review) billed to the Claude Console API key, with a cost summary |
 | `context-compress` | /compact pipeline guidance + CONTEXT_STATE.md inspection/maintenance |
 | `fix-issue` | Structured GitHub-issue/bug investigation → fix + regression test |
 | `orchestrator-installer` | Diagnose partially-failed VCO installs; install.py flag advice |
@@ -75,7 +76,7 @@ Other paid features are NOT shipped in this repo. Paid-module code is hosted sep
 
 Known paid modules, handled outside this repo:
 
-- **RL retrieval reranking** — per-project reranker trained over KG/codegraph retrieval. Paid add-on.
+- *(RL retrieval reranking was listed here until v0.2.106. It is now part of this repository — `claude_mcp_servers/rl_reranker` — and needs no licence.)*
 
 The VCT Launcher is the gate: it validates the license, fetches the module from a private distribution server, and installs into `.claude/` or `claude_mcp_servers/`. The free repo only documents these modules' existence for discoverability, never their source.
 
@@ -100,10 +101,11 @@ until a clean render clears it.
 | `{{VENV_PYTHON}}` | The install venv's interpreter (`.venv/bin/python`, `.venv\Scripts\python.exe` on Windows) | agents, skills, project templates, `rendered_root_files.toml` entries |
 | `{{WEAVIATE_URL}}` | Weaviate HTTP URL from this machine's endpoint row | agents, skills, project templates, `rendered_root_files.toml` entries |
 | `{{WEAVIATE_GRPC_PORT}}` | Weaviate gRPC port from this machine's endpoint row | agents, skills, project templates, `rendered_root_files.toml` entries |
-| `{{OLLAMA_URL}}` | Ollama URL from this machine's endpoint row | agents, skills, project templates, `rendered_root_files.toml` entries |
+| `{{LOCAL_MODELS_URL}}` | Local model server URL from this machine's endpoint row | agents, skills, project templates, `rendered_root_files.toml` entries |
 | `{{CODE_EMBED_URL}}` | Code-embedding service URL from this machine's endpoint row | agents, skills, project templates, `rendered_root_files.toml` entries |
 | `{{HUB_PORT}}` | The vct-hub port at render time (`$VCT_HUB_PORT` → `hub.port` → 7700); a snapshot — clients re-resolve that ladder at run time | agents, skills, project templates, `rendered_root_files.toml` entries |
 | `{{MODEL_SELECTION_GRID}}` | The per-task model-selection table, rendered with only the rows for the model providers whose key resolves on this machine; refreshed automatically at launcher startup, on key changes, and at every install/update (vco_lib.model_guidance) | agents, skills, project templates, `rendered_root_files.toml` entries |
+| `{{SECRETS_GUIDE}}` | The secrets section — how an agent resolves and uses VCO secrets (two stores, which reader, injection, exit codes); the one text both CLAUDE.md documents carry (vco_lib.secrets_guide) | agents, skills, project templates, `rendered_root_files.toml` entries |
 | `{{INSTALLED_AT_PATH}}` | boot unit (value from the unit spec, vco_lib/boot_service.py) | boot-unit templates (`templates/systemd`, `launchd`, `windows`) |
 | `{{WORKING_DIR}}` | boot unit (value from the unit spec, vco_lib/boot_service.py) | boot-unit templates (`templates/systemd`, `launchd`, `windows`) |
 | `{{WRAPPER_SCRIPT}}` | boot unit (value from the unit spec, vco_lib/boot_service.py) | boot-unit templates (`templates/systemd`, `launchd`, `windows`) |
@@ -125,7 +127,7 @@ Keep placeholders in templates — do NOT hard-code paths, ports or URLs.
 ## Install flags
 
 ```bash
-python install.py                      # 11 default agents + 6 default skills (+ 8 gateway agents when the model gateway is configured)
+python install.py                      # 11 default agents + 7 default skills (+ the gateway agents whose vendor key resolves, when the model gateway is configured)
 python install.py --no-agents          # skip agent installation
 python install.py --no-skills          # skip skill installation
 ```

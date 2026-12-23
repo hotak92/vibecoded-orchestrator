@@ -337,7 +337,8 @@ impl StepRunner for RealRunner {
         let remote = plan.upstream_remote.as_deref().unwrap_or("vco_upstream");
         let branch = plan.branch.as_deref().unwrap_or("main");
         // Fetch then ff-only pull from the pinned upstream. The launcher's
-        // richer pre-merge gating (installer.rs) is NOT duplicated here — for
+        // richer pre-merge gating (`update_pipeline::pull_to_upstream`) is
+        // NOT duplicated here — for
         // the inverted path the stub set up the remote + the engine does the
         // minimal pull; v0.3.0 may thread more of the gate in.
         let fetch = Command::new("git")
@@ -364,7 +365,12 @@ impl StepRunner for RealRunner {
                 String::from_utf8_lossy(&pull.stderr)
             ));
         }
-        Ok(format!("pulled {}/{} into {}", remote, branch, root.display()))
+        Ok(format!(
+            "pulled {}/{} into {}",
+            remote,
+            branch,
+            root.display()
+        ))
     }
 
     fn install(&self, plan: &UpdatePlan) -> Result<String, String> {
@@ -615,11 +621,7 @@ mod tests {
     // pull/install/migrate.
     #[test]
     fn swap_only_plan_skips_pull_install_migrate() {
-        let plan = UpdatePlan::swap_only(
-            1,
-            vec![],
-            Some(PathBuf::from("/x/vct-launcher")),
-        );
+        let plan = UpdatePlan::swap_only(1, vec![], Some(PathBuf::from("/x/vct-launcher")));
         let runner = ScriptedRunner::default();
         let result = run_plan(&plan, &runner);
         assert!(result.ok);
@@ -639,7 +641,10 @@ mod tests {
         let runner = ScriptedRunner::default();
         let result = run_plan(&plan, &runner);
         assert!(!result.ok);
-        assert!(runner.calls.borrow().is_empty(), "no step runs on a refused plan");
+        assert!(
+            runner.calls.borrow().is_empty(),
+            "no step runs on a refused plan"
+        );
     }
 
     // PER-OS SWAP DISPATCH — the load-bearing constraint. On POSIX (the test

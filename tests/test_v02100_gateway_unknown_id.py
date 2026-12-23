@@ -52,9 +52,9 @@ class UnknownIdRefusalTests(unittest.TestCase):
     def test_an_offered_id_is_suggested_before_a_curated_hidden_one(self) -> None:
         """Q8 (v0.2.106): the undated ``deepseek-v4.1-flash`` is hidden from
         the picker (still routable by name); a refusal names the OFFERED
-        ``deepseek-v4.1-flash-1017`` first — also when the hidden id is the
+        ``deepseek-v4.1-flash-1214`` first — also when the hidden id is the
         exact bare match of what was typed under the wrong namespace."""
-        offered = "claude-gw/qwen/deepseek-v4.1-flash-1017[1m]"
+        offered = "claude-gw/qwen/deepseek-v4.1-flash-1214[1m]"
         hidden = "claude-gw/qwen/deepseek-v4.1-flash[1m]"
         for typed in ("claude-gw/deepseek-v4.1-flash[1m]",
                       "claude-gw/deepseek-v4.1-flash-1018[1m]"):

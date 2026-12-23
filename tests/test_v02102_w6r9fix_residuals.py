@@ -205,21 +205,26 @@ def _template(os_name: str) -> dict:
 
 
 def _drain_cmd(template: dict) -> str:
+    from vco_lib.hooks_settings import hook_command_text
+
     for g in template["hooks"]["Stop"]:
         for h in g["hooks"]:
-            if STEM in h["command"]:
-                return h["command"]
+            cmd = hook_command_text(h)
+            if STEM in cmd:
+                return cmd
     raise AssertionError("the template ships stop-drain-citations on Stop")
 
 
 def _pre_0_2_102(template: dict) -> dict:
     """A pre-0.2.102 settings.json: no SessionEnd event, and no
     stop-drain-citations under SubagentStop (both arrived in v0.2.102)."""
+    from vco_lib.hooks_settings import hook_command_text
+
     user = copy.deepcopy(template)
     user["hooks"].pop("SessionEnd")
     groups = []
     for g in user["hooks"].get("SubagentStop", []):
-        inner = [h for h in g["hooks"] if STEM not in h["command"]]
+        inner = [h for h in g["hooks"] if STEM not in hook_command_text(h)]
         if inner:
             groups.append({**g, "hooks": inner})
     if groups:
@@ -231,18 +236,34 @@ def _pre_0_2_102(template: dict) -> dict:
 
 def _disable_on_stop(user: dict) -> dict:
     """What the launcher's disable does: the Stop entry leaves settings.json."""
+    from vco_lib.hooks_settings import hook_command_text
+
     groups = []
     for g in user["hooks"]["Stop"]:
-        inner = [h for h in g["hooks"] if STEM not in h["command"]]
+        inner = [h for h in g["hooks"] if STEM not in hook_command_text(h)]
         if inner:
             groups.append({**g, "hooks": inner})
     user["hooks"]["Stop"] = groups
     return user
 
 
+def _without_drain(groups: list) -> list:
+    from vco_lib.hooks_settings import hook_command_text
+
+    out = []
+    for g in groups:
+        inner = [h for h in g["hooks"] if STEM not in hook_command_text(h)]
+        if inner:
+            out.append({**g, "hooks": inner})
+    return out
+
+
 def _events_running(settings: dict) -> list:
+    from vco_lib.hooks_settings import hook_command_text
+
     return sorted(ev for ev, groups in settings["hooks"].items()
-                  for g in groups for h in g.get("hooks", []) if STEM in h["command"])
+                  for g in groups for h in g.get("hooks", [])
+                  if STEM in hook_command_text(h))
 
 
 def _readable(*rows: ParkedHook) -> ParkedHooksState:
@@ -277,7 +298,20 @@ def test_a_hook_parked_on_stop_stays_off_on_its_new_events(os_name: str) -> None
     merged = settings_merge.smart_merge_settings(
         user, template, parked=_readable(ParkedHook("Stop", "", cmd)), kept_out=kept)
     assert _events_running(merged) == [], "off everywhere, as the user left it"
-    assert "SessionEnd" not in merged["hooks"], "an event emptied by the filter is not added"
+    # The filter drops ONLY the parked hook: SessionEnd is added with the
+    # template's other SessionEnd hooks (v0.2.107 ships session-worktree-reap
+    # beside the drain), and an event the filter empties is not added at all.
+    rest = _without_drain(template["hooks"]["SessionEnd"])
+    assert merged["hooks"].get("SessionEnd") == (rest or None)
+    from vco_lib.hooks_settings import hook_command_text
+    drain_only = copy.deepcopy(template)
+    drain_only["hooks"]["SessionEnd"] = [
+        {**g, "hooks": [h for h in g["hooks"] if STEM in hook_command_text(h)]}
+        for g in drain_only["hooks"]["SessionEnd"]]
+    emptied = settings_merge.smart_merge_settings(
+        _disable_on_stop(_pre_0_2_102(drain_only)), drain_only,
+        parked=_readable(ParkedHook("Stop", "", cmd)))
+    assert "SessionEnd" not in emptied["hooks"], "an event emptied by the filter is not added"
     carried = sorted((r["event"], r.get("carried_from_event")) for r in kept)
     assert carried == [("SessionEnd", "Stop"), ("Stop", None), ("SubagentStop", "Stop")]
     assert {r["reason"] for r in kept} == {"parked"}

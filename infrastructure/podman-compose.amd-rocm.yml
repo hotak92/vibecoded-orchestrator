@@ -34,8 +34,8 @@
 #   - Podman GPU access:        https://podman-desktop.io/docs/podman/gpu
 
 services:
-  ollama:
-    image: docker.io/ollama/ollama:0.40.5-rocm
+  local_models:
+    image: ghcr.io/ggml-org/llama.cpp:server-rocm@sha256:05ab2bf849128d7c1da625a3e4ce32a6033ebe04a724b77d35764f9f7906085e
     devices:
       - /dev/kfd
       - /dev/dri
@@ -47,6 +47,6 @@ services:
       - keep-groups
 
   # code_embed has no ROCm build path today (CodeSage runs on CUDA or
-  # CPU only). AMD users get the Ollama-based code embedding fallback
+  # CPU only). AMD users get the local-model-server code embedding fallback
   # (jina-v2-base-code) automatically when install.py picks the "cpu"
   # embedding profile.

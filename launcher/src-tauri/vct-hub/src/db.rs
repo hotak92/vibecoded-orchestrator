@@ -6,7 +6,7 @@
 //!   - data_catalog: what data each app exposes (queryable by others)
 //!   - kv_store: arbitrary key-value config per app
 
-use rusqlite::{Connection, Result as SqlResult, params};
+use rusqlite::{params, Connection, Result as SqlResult};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +27,9 @@ pub fn open_db() -> SqlResult<Db> {
     let conn = Connection::open(&path)?;
     // busy_timeout=5000 matches install.py's sqlite3.connect(..., timeout=5.0)
     // so hub and Python scripts wait up to 5 s rather than failing immediately.
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+    )?;
     migrate(&conn)?;
     Ok(Arc::new(Mutex::new(conn)))
 }
@@ -167,22 +169,24 @@ pub fn list_apps(db: &Db) -> SqlResult<Vec<RegisteredApp>> {
          FROM app_registry ORDER BY name"
     )?;
 
-    let rows = stmt.query_map([], |row| {
-        let caps_str: String = row.get(6)?;
-        let meta_str: String = row.get(7)?;
-        Ok(RegisteredApp {
-            app_id: row.get(0)?,
-            name: row.get(1)?,
-            version: row.get(2)?,
-            status: row.get(3)?,
-            api_url: row.get(4)?,
-            pid: row.get(5)?,
-            capabilities: serde_json::from_str(&caps_str).unwrap_or_default(),
-            metadata: serde_json::from_str(&meta_str).unwrap_or_default(),
-            registered_at: row.get(8)?,
-            last_heartbeat: row.get(9)?,
-        })
-    })?.collect::<SqlResult<Vec<_>>>()?;
+    let rows = stmt
+        .query_map([], |row| {
+            let caps_str: String = row.get(6)?;
+            let meta_str: String = row.get(7)?;
+            Ok(RegisteredApp {
+                app_id: row.get(0)?,
+                name: row.get(1)?,
+                version: row.get(2)?,
+                status: row.get(3)?,
+                api_url: row.get(4)?,
+                pid: row.get(5)?,
+                capabilities: serde_json::from_str(&caps_str).unwrap_or_default(),
+                metadata: serde_json::from_str(&meta_str).unwrap_or_default(),
+                registered_at: row.get(8)?,
+                last_heartbeat: row.get(9)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
 
     Ok(rows)
 }
@@ -237,7 +241,12 @@ pub fn send_message(db: &Db, msg: &SendMessage) -> SqlResult<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-pub fn poll_messages(db: &Db, recipient: &str, topic: Option<&str>, limit: u32) -> SqlResult<Vec<Message>> {
+pub fn poll_messages(
+    db: &Db,
+    recipient: &str,
+    topic: Option<&str>,
+    limit: u32,
+) -> SqlResult<Vec<Message>> {
     let conn = db.lock().unwrap();
 
     let query = if let Some(t) = topic {
@@ -261,21 +270,23 @@ pub fn poll_messages(db: &Db, recipient: &str, topic: Option<&str>, limit: u32) 
     };
 
     let mut stmt = conn.prepare(&query)?;
-    let rows = stmt.query_map(params![recipient, limit], |row| {
-        let payload_str: String = row.get(5)?;
-        Ok(Message {
-            id: row.get(0)?,
-            sender: row.get(1)?,
-            recipient: row.get(2)?,
-            msg_type: row.get(3)?,
-            topic: row.get(4)?,
-            payload: serde_json::from_str(&payload_str).unwrap_or_default(),
-            reply_to: row.get(6)?,
-            status: row.get(7)?,
-            created_at: row.get(8)?,
-            expires_at: row.get(9)?,
-        })
-    })?.collect::<SqlResult<Vec<_>>>()?;
+    let rows = stmt
+        .query_map(params![recipient, limit], |row| {
+            let payload_str: String = row.get(5)?;
+            Ok(Message {
+                id: row.get(0)?,
+                sender: row.get(1)?,
+                recipient: row.get(2)?,
+                msg_type: row.get(3)?,
+                topic: row.get(4)?,
+                payload: serde_json::from_str(&payload_str).unwrap_or_default(),
+                reply_to: row.get(6)?,
+                status: row.get(7)?,
+                created_at: row.get(8)?,
+                expires_at: row.get(9)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
 
     // Mark as delivered
     let ids: Vec<i64> = rows.iter().filter_map(|m| m.id).collect();
@@ -324,13 +335,24 @@ pub fn register_data(db: &Db, entry: &DataEntry) -> SqlResult<i64> {
     conn.execute(
         "INSERT INTO data_catalog (app_id, data_type, description, schema, access_url, mcp_tool)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![entry.app_id, entry.data_type, entry.description, schema_json, entry.access_url, entry.mcp_tool],
+        params![
+            entry.app_id,
+            entry.data_type,
+            entry.description,
+            schema_json,
+            entry.access_url,
+            entry.mcp_tool
+        ],
     )?;
 
     Ok(conn.last_insert_rowid())
 }
 
-pub fn query_data_catalog(db: &Db, data_type: Option<&str>, app_id: Option<&str>) -> SqlResult<Vec<DataEntry>> {
+pub fn query_data_catalog(
+    db: &Db,
+    data_type: Option<&str>,
+    app_id: Option<&str>,
+) -> SqlResult<Vec<DataEntry>> {
     let conn = db.lock().unwrap();
 
     let (query, p1, p2) = match (data_type, app_id) {
@@ -353,18 +375,20 @@ pub fn query_data_catalog(db: &Db, data_type: Option<&str>, app_id: Option<&str>
     };
 
     let mut stmt = conn.prepare(query)?;
-    let rows = stmt.query_map(params![p1, p2], |row| {
-        let schema_str: String = row.get(4)?;
-        Ok(DataEntry {
-            id: row.get(0)?,
-            app_id: row.get(1)?,
-            data_type: row.get(2)?,
-            description: row.get(3)?,
-            schema: serde_json::from_str(&schema_str).unwrap_or_default(),
-            access_url: row.get(5)?,
-            mcp_tool: row.get(6)?,
-        })
-    })?.collect::<SqlResult<Vec<_>>>()?;
+    let rows = stmt
+        .query_map(params![p1, p2], |row| {
+            let schema_str: String = row.get(4)?;
+            Ok(DataEntry {
+                id: row.get(0)?,
+                app_id: row.get(1)?,
+                data_type: row.get(2)?,
+                description: row.get(3)?,
+                schema: serde_json::from_str(&schema_str).unwrap_or_default(),
+                access_url: row.get(5)?,
+                mcp_tool: row.get(6)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
 
     Ok(rows)
 }

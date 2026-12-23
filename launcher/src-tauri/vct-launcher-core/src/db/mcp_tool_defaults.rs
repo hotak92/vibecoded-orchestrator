@@ -116,10 +116,7 @@ impl Db {
     /// stable wire output. Used by the hub's `/mcp-tool-grants` route
     /// to assemble the default allowlist before merging with per-project
     /// overrides.
-    pub fn list_mcp_tool_defaults(
-        &self,
-        mcp_name: &str,
-    ) -> Result<Vec<McpToolDefault>, String> {
+    pub fn list_mcp_tool_defaults(&self, mcp_name: &str) -> Result<Vec<McpToolDefault>, String> {
         let guard = self.lock();
         let mut stmt = guard
             .prepare(
@@ -153,10 +150,7 @@ impl Db {
     ///
     /// Returns the number of rows deleted. 0 is normal (module shipped
     /// no MCPs, or its defaults block was empty).
-    pub fn clear_mcp_tool_defaults_for_module(
-        &self,
-        module_id: &str,
-    ) -> Result<usize, String> {
+    pub fn clear_mcp_tool_defaults_for_module(&self, module_id: &str) -> Result<usize, String> {
         let guard = self.lock();
         let n = guard
             .execute(
@@ -184,7 +178,11 @@ mod tests {
     fn reconcile_inserts_fresh_set() {
         let db = empty_db();
         let entries = vec![
-            ("render".to_string(), true, Some("render output".to_string())),
+            (
+                "render".to_string(),
+                true,
+                Some("render output".to_string()),
+            ),
             ("export_png".to_string(), false, None),
         ];
         let n = db
@@ -199,10 +197,7 @@ mod tests {
         assert!(listed[0].description.is_none());
         assert_eq!(listed[1].tool_name, "render");
         assert!(listed[1].default_enabled);
-        assert_eq!(
-            listed[1].description.as_deref(),
-            Some("render output")
-        );
+        assert_eq!(listed[1].description.as_deref(), Some("render output"));
     }
 
     #[test]
@@ -304,13 +299,8 @@ mod tests {
         // if module_a calls reconcile for "mcp-a" it must not clobber
         // module_b's rows for a DIFFERENT mcp ("mcp-b").
         let db = empty_db();
-        db.reconcile_mcp_tool_defaults(
-            "mcp-a",
-            "module_a",
-            &[("t_a".to_string(), true, None)],
-            10,
-        )
-        .unwrap();
+        db.reconcile_mcp_tool_defaults("mcp-a", "module_a", &[("t_a".to_string(), true, None)], 10)
+            .unwrap();
         db.reconcile_mcp_tool_defaults(
             "mcp-b",
             "module_b",

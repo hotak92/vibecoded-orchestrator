@@ -151,7 +151,7 @@
     <div class="dialog-card">
       <h2 id="no-runtime-title">No container runtime found</h2>
       <p class="lead">
-        VCT services (Weaviate, Ollama, code embeddings) need either Podman or
+        VCT services (Weaviate, local models, code embeddings) need either Podman or
         Docker to run. We checked your PATH and found neither.
       </p>
 

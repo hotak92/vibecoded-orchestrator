@@ -358,14 +358,17 @@ def test_hard_deadline_sits_under_every_injection_registration() -> None:
     wrappers = ("prompt-context-inject", "pre-edit-context-inject", "pre-write-context-inject",
                 "pre-bash-context-inject", "read-context-inject", "grep-context-inject",
                 "agent-brief-kg-inject")
+    from vco_lib.hooks_settings import hook_command_text
+
     for tpl in ("settings.json.linux.template", "settings.json.windows.template"):
         doc = json.loads((REPO_ROOT / "templates" / tpl).read_text(encoding="utf-8"))
         seen = set()
         for groups in doc["hooks"].values():
             for g in groups:
                 for h in g.get("hooks", []):
+                    h_cmd = hook_command_text(h)
                     for w in wrappers:
-                        if w in h.get("command", ""):
+                        if w in h_cmd:
                             seen.add(w)
                             assert h.get("timeout", 60) - hard >= 3, (tpl, w, h.get("timeout"))
         assert seen == set(wrappers), (tpl, set(wrappers) - seen)

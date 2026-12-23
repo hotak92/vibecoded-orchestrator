@@ -41,6 +41,10 @@ name: Installer Smoke Test
 
 on:
   push:
+    # v0.2.111: main only. Without a branch filter every push to every PR
+    # branch ran the full smoke suite next to the pull_request run of the
+    # same commit; the pull_request run carries the gate on unmerged branches.
+    branches: [main]
     paths:
       - "install.py"
       # v0.2.54 Track E (Theme 6): broadened from specific vco_lib files
@@ -62,6 +66,8 @@ on:
       - "first-install.sh"
       - "first-install.command"
       - "install.ps1"
+      # v0.2.111: Job 4 runs the heavy-run tests natively on Windows/macOS.
+      - "tests/test_heavy_run.py"
   pull_request:
     paths:
       - "install.py"
@@ -84,14 +90,31 @@ on:
       - "first-install.sh"
       - "first-install.command"
       - "install.ps1"
+      # v0.2.111: Job 4 runs the heavy-run tests natively on Windows/macOS.
+      - "tests/test_heavy_run.py"
   workflow_dispatch: {}
 
 permissions:
   contents: read
 
+# Keyed on the REPO + BRANCH. A release/** branch that also has a PR open to
+# main fires this workflow twice for the same commit (push + pull_request);
+# the push's `github.repository` + ref_name and the PR's head repo + head_ref
+# are the same pair, so the later run replaces the earlier duplicate, AND a
+# newer commit on the branch replaces the older commit's runs. The repo
+# segment keeps a fork PR (a head branch called `main`, or two forks'
+# `patch-1`) out of every other repo's group. Any OTHER event (schedule,
+# workflow_dispatch) gets a group of its own per run, so it can neither
+# cancel an automatic run nor be cancelled by one — GitHub reads
+# cancel-in-progress from the INCOMING run, so a flag-only exclusion would
+# still let a later push cancel such a run in progress. The `branch-` /
+# `event-` prefixes keep a branch NAMED `schedule` or `workflow_dispatch`
+# out of an event group. Pinned by tests/test_ci_concurrency_dedupe.py.
+# Apart from the push trigger being narrowed to `main` (see `on:`), triggers
+# are unchanged; branch protection keeps the same check names.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && format('branch-{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) || format('event-{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: true
 
 jobs:
   # ------------------------------------------------------------------ #
@@ -678,6 +701,17 @@ jobs:
           pip install -e ".[mcp]"
           # weaviate-client included in [mcp]; kept explicit as belt-and-suspenders.
           pip install weaviate-client 2>/dev/null || true
+
+      # v0.2.111: vco-heavy-run's Windows half (Job Object, overlapped
+      # LockFileEx, suspended create + resume, PATHEXT/cmd.exe resolution) and
+      # its macOS exec path only execute on these runners; the Linux pytest job
+      # covers the rest. The file's real-call tests are skipif'd off their OS.
+      - name: heavy-run native tests (${{ matrix.kind }})
+        run: |
+          set -euo pipefail
+          pip install "pytest >= 9.0.3"
+          VCT_STATE_DIR="${{ runner.temp }}/.vct-heavy-run-${{ matrix.kind }}-${{ github.run_id }}" \
+            python -m pytest -q -rs -p no:cacheprovider tests/test_heavy_run.py
 
       # Run install.py with no containers + no models. This exercises:
       #   - Python venv bootstrap

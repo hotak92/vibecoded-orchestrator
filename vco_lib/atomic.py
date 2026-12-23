@@ -23,9 +23,23 @@ Design constraints:
   finding #13. Fsync errors on pseudo-filesystems (procfs, tmpfs in
   containers) are tolerated (caller may opt-out via ``fsync=False``).
 
-* **Cleanup on error**: tempfile is unlinked on any exception before
-  re-raising. No ``.tmp`` leaks on any code path. This is the
-  property that closed CORRECT-1 in v0.2.53.
+* **Cleanup — the precise ".tmp" contract** (v0.2.111; the exception half
+  closed CORRECT-1 in v0.2.53): every exception path — including
+  ``KeyboardInterrupt`` and ``SystemExit`` — unlinks the tempfile before
+  re-raising, and an ``atexit`` registry unlinks any temp still registered
+  at normal interpreter exit. What NO in-process mechanism can cover:
+  ``SIGKILL``, ``SIGTERM`` under the default handler (it exits without
+  running ``atexit``), and power loss — the writer dies between
+  ``mkstemp`` and ``os.replace`` and the sibling stays. For those, the
+  NEXT atomic write to the same target sweeps stale siblings matching
+  this module's own ``mkstemp`` scheme (``<name>.<8 chars>.tmp``, or the
+  caller's ``tmp_prefix``) older than :data:`STALE_TMP_AGE_S`, and
+  :func:`sweep_state_dir` (``python -m vco_lib.atomic sweep``) sweeps a
+  whole VCO state dir on demand. So no ``.tmp`` leak survives the next
+  write to its target: exception paths clean up immediately, kill paths
+  are swept. The sweep is conservative — exact temp-name shape for that
+  target only, regular files only, never symlinks or directories, and a
+  removal failure is logged to stderr, never raised.
 
 Public surface:
 
@@ -62,6 +76,14 @@ Public surface:
   holder proven to be a REUSE — review R5-4). Used by the
   RL citation drain and the subagent alert channel (v0.2.102 W6-C2 fix
   round, reviews R4c-1/R4c-2).
+* :func:`sweep_stale_tmp` / :func:`sweep_state_dir` — the stale-temp sweep
+  (v0.2.111): the first runs automatically before every write in this
+  family, the second is the on-demand whole-state-dir form a doctor pass
+  or session-start hook can call, also exposed as
+  ``python -m vco_lib.atomic sweep [--root DIR] [--max-age-s N] [--dry-run]``.
+  :func:`sweep_stale_tmp` takes a ``suffix`` for a caller-staged temp of
+  another shape, and :func:`registered_temp` holds such a temp in the atexit
+  registry for its whole life (provisioning's ``.part`` download).
 
 v0.2.53 landed the module with these three exports. v0.2.54 Track J
 completed the consolidation this paragraph used to queue: the sibling
@@ -81,16 +103,206 @@ modularity — so the deferral emitter (``vco_lib.deferral_emit``) and
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import errno
+import functools
 import json
 import os
+import re
 import sys
 import shutil
 import stat
 import tempfile
 from pathlib import Path
 from typing import Any, Iterator, Optional
+
+
+# ── v0.2.111: the ".tmp" leak contract — exception cleanup + stale sweep ──
+
+#: A leftover ``<name>.<8 chars>.tmp`` sibling older than this is a dead
+#: writer's and is swept by the next atomic write to that target. 10 minutes:
+#: a LIVE writer's tempfile is seconds old — the largest targets this module
+#: writes (launcher/hub binaries in the tens of MB) copy+fsync in well under
+#: a minute even on a slow disk, and config writes take milliseconds — so the
+#: threshold sits orders of magnitude above any live write while still
+#: reclaiming a killed writer's leftover at the next write.
+STALE_TMP_AGE_S = 600.0
+
+#: Tempfiles this process has created and not yet replaced/unlinked. The
+#: atexit hook below is the last in-process net for a normal interpreter
+#: exit; a signal that cannot be caught (SIGKILL) or that exits without
+#: atexit (SIGTERM under the default handler) is covered by the sweep.
+_LIVE_TEMPS: set[str] = set()
+
+
+def _cleanup_live_temps() -> None:
+    """atexit hook: unlink any tempfile still registered. Never raises."""
+    for tmp in list(_LIVE_TEMPS):
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    _LIVE_TEMPS.clear()
+
+
+atexit.register(_cleanup_live_temps)
+
+
+class _RegisteredTemp:
+    """Context manager behind :func:`registered_temp`; never swallows."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+
+    def __enter__(self) -> Path:
+        _LIVE_TEMPS.add(str(self._path))
+        return self._path
+
+    def __exit__(self, *exc_info: object) -> None:
+        _LIVE_TEMPS.discard(str(self._path))
+
+
+def registered_temp(path: Path) -> _RegisteredTemp:
+    """Hold ``path`` in :data:`_LIVE_TEMPS` for the duration of a ``with`` block.
+
+    For a caller that stages its OWN tempfile over a long operation (a
+    multi-gigabyte download in ``vco_lib.local_model_server.provision``):
+    the atexit net covers the temp for its whole life, not only the final
+    :func:`atomic_replace_staged` step. The caller still removes the temp
+    itself; this only registers it."""
+    return _RegisteredTemp(path)
+
+
+@functools.lru_cache(maxsize=128)
+def _tmp_sibling_re(prefix: str, suffix: str = ".tmp") -> re.Pattern[str]:
+    """EXACT shape of this module's mkstemp sibling for a given prefix:
+    ``<prefix><8 chars><suffix>`` (suffix ``.tmp`` unless a caller-staged
+    temp uses another, e.g. provisioning's ``.part``) where the 8 chars come
+    from CPython tempfile's alphabet ``[a-z0-9_]``. Matching that exact
+    shape — not a loose ``*.tmp`` glob — is what keeps a user's
+    ``notes.tmp`` or ``backup.2026.tmp`` beside the target untouched.
+    ``vco_lib.uninstall_state._MKSTEMP_TMP_RE`` mirrors this shape."""
+    return re.compile(re.escape(prefix) + r"[a-z0-9_]{8}" + re.escape(suffix))
+
+
+#: The same mkstemp shape with ANY base name — :func:`sweep_state_dir`'s
+#: pattern for a whole state dir (the shape ``vco_lib.uninstall_state``
+#: already treats as VCO-owned: ``<owned>.<8 chars>.tmp``). The name alone
+#: is NOT proof of ownership — ``backup.20261214.tmp`` has this shape — so
+#: :func:`sweep_state_dir` also requires mkstemp's footprint (see there).
+_STATE_TMP_RE = re.compile(r".+\.[a-z0-9_]{8}\.tmp")
+
+
+def _is_own_private_file(info: os.stat_result) -> bool:
+    """True when ``info`` carries mkstemp's footprint: owned by this
+    process's uid AND mode exactly 0600. Without POSIX ownership (Windows)
+    nothing can be proven, so nothing qualifies."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    return info.st_uid == getuid() and stat.S_IMODE(info.st_mode) == 0o600
+
+
+def _sweep_entries(
+    entries: list[os.DirEntry[str]],
+    pattern: re.Pattern[str],
+    *,
+    max_age_s: float,
+    dry_run: bool = False,
+    own_private_only: bool = False,
+) -> list[Path]:
+    """The ONE conservative sweep loop: exact name shape, regular files
+    only (never a symlink, a directory or anything else), older than
+    ``max_age_s``; with ``own_private_only`` also owned by this uid with
+    mode 0600 (:func:`_is_own_private_file`); a removal failure is logged
+    to stderr, never raised."""
+    import time  # noqa: PLC0415 — matches this module's deferred-import style
+
+    now = time.time()
+    removed: list[Path] = []
+    for entry in entries:
+        try:
+            if not pattern.fullmatch(entry.name):
+                continue
+            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if now - info.st_mtime < max_age_s:
+                continue
+            if own_private_only and not _is_own_private_file(info):
+                continue
+            if not dry_run:
+                os.unlink(entry.path)
+            removed.append(Path(entry.path))
+        except OSError as exc:
+            sys.stderr.write(
+                f"[vct] atomic: could not remove stale temp {entry.path}: {exc}\n"
+            )
+    return removed
+
+
+def sweep_stale_tmp(
+    target: Path,
+    *,
+    tmp_prefix: Optional[str] = None,
+    suffix: str = ".tmp",
+    max_age_s: float = STALE_TMP_AGE_S,
+) -> list[Path]:
+    """Remove DEAD writers' temp siblings of ``target`` — best effort, never raises.
+
+    Matches ONLY this module's own mkstemp scheme for this target
+    (``<name>.<8 chars>.tmp``, or ``tmp_prefix`` / ``suffix`` when the writer
+    passes them — provisioning's caller-staged ``.<name>.<8 chars>.part``),
+    ONLY regular files older than ``max_age_s``, never symlinks, never
+    directories, never any other name. A removal failure is logged to stderr
+    and skipped. Every writer in this family calls it BEFORE creating its
+    own tempfile, so a writer killed between ``mkstemp`` and ``os.replace``
+    (SIGKILL, SIGTERM, power loss) cannot leak a ``.tmp`` past the next write
+    to the same target. Returns the paths removed.
+    """
+    target = Path(target)
+    prefix = tmp_prefix if tmp_prefix is not None else target.name + "."
+    try:
+        entries = list(os.scandir(target.parent))
+    except OSError:
+        return []
+    return _sweep_entries(entries, _tmp_sibling_re(prefix, suffix), max_age_s=max_age_s)
+
+
+def sweep_state_dir(
+    root: Path,
+    *,
+    max_age_s: float = STALE_TMP_AGE_S,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Sweep stale mkstemp-shaped temps at the TOP level of a VCO state dir.
+
+    The on-demand companion of :func:`sweep_stale_tmp` for a doctor pass or
+    a session-start hook: every ``<base>.<8 chars>.tmp`` regular file older
+    than ``max_age_s`` directly under ``root`` — the exact shape this
+    module's writers create, the same shape ``vco_lib.uninstall_state``
+    treats as VCO-owned — AND carrying mkstemp's footprint: owned by this
+    process's uid with mode exactly 0600. Across a whole directory the name
+    alone is not enough (a user's ``backup.20261214.tmp`` or
+    ``notes.old_copy.tmp`` has the same shape and is normally 0644); the
+    per-target :func:`sweep_stale_tmp` needs no such check because its
+    prefix is the target's own name. Without POSIX ownership (Windows) this
+    sweep removes nothing. Symlinks, directories and every other name are
+    left alone; failures are logged, never raised; nothing below the top
+    level is touched. ``dry_run=True`` reports without removing. Returns the paths
+    removed (or that would be removed). CLI:
+    ``python -m vco_lib.atomic sweep [--root DIR] [--max-age-s N] [--dry-run]``
+    (default root: this machine's ``vct_root_dir()``).
+    """
+    root = Path(root)
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return []
+    return _sweep_entries(
+        entries, _STATE_TMP_RE, max_age_s=max_age_s, dry_run=dry_run, own_private_only=True,
+    )
 
 
 def atomic_write_text(
@@ -118,8 +330,10 @@ def atomic_write_text(
             (chmod is a documented no-op on Windows).
 
     Crash-safety: tempfile is fsync'd to disk before ``os.replace``.
-    On any exception the tempfile is unlinked and the exception
-    re-raised. No ``.tmp`` leftovers on any code path.
+    On any exception (including ``KeyboardInterrupt`` / ``SystemExit``)
+    the tempfile is unlinked and the exception re-raised; a kill no
+    in-process handler can catch is covered by the stale-sibling sweep
+    on the next write — see the module docstring's ".tmp" contract.
     """
     atomic_write_bytes(
         path, body.encode(encoding), fsync=fsync, mode=mode,
@@ -213,12 +427,14 @@ def atomic_write_bytes(
 
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
+    sweep_stale_tmp(target, tmp_prefix=tmp_prefix)
     fd, tmp_path_str = tempfile.mkstemp(
         prefix=tmp_prefix if tmp_prefix is not None else target.name + ".",
         suffix=".tmp",
         dir=str(parent),
     )
     tmp_path = Path(tmp_path_str)
+    _LIVE_TEMPS.add(tmp_path_str)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -237,12 +453,16 @@ def atomic_write_bytes(
             except OSError:
                 # chmod is a no-op on Windows; don't fail.
                 pass
-    except Exception:
+    except BaseException:
+        # BaseException, not Exception: a SIGINT-delivered KeyboardInterrupt
+        # or a SystemExit mid-write must clean the tempfile too (v0.2.111).
         try:
             tmp_path.unlink()
         except OSError:
             pass
         raise
+    finally:
+        _LIVE_TEMPS.discard(tmp_path_str)
     return redirect
 
 
@@ -279,7 +499,9 @@ def atomic_text_stream(
     real files reach hundreds of megabytes) would otherwise have hand-rolled
     the tmp+rename dance a fifth time. Same crash-safety contract as the rest
     of the family: same-directory tempfile, fsync before the rename, tempfile
-    unlinked on any exception, no ``.tmp`` left behind on any path.
+    unlinked on any exception, and a kill no in-process handler can catch
+    covered by the stale-sibling sweep on the next write (the module
+    docstring's ".tmp" contract).
 
     Args:
         path: destination, replaced atomically when the block exits cleanly.
@@ -328,10 +550,12 @@ def atomic_text_stream(
     target = Path(path)
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
+    sweep_stale_tmp(target)
     fd, tmp_path_str = tempfile.mkstemp(
         prefix=target.name + ".", suffix=".tmp", dir=str(parent),
     )
     tmp_path = Path(tmp_path_str)
+    _LIVE_TEMPS.add(tmp_path_str)
     try:
         with os.fdopen(
             fd, "w", encoding=encoding, errors=errors, newline=newline,
@@ -376,6 +600,75 @@ def atomic_text_stream(
         except OSError:
             pass
         raise
+    finally:
+        _LIVE_TEMPS.discard(tmp_path_str)
+
+
+def atomic_replace_staged(
+    staged: Path,
+    target: Path,
+    *,
+    mode: Optional[int] = None,
+) -> None:
+    """The CALLER-STAGED member of this family: rename bytes the caller
+    already produced and verified into place (v0.2.111).
+
+    :func:`atomic_write_bytes` takes the whole body as a value and
+    :func:`atomic_text_stream` yields a handle this module owns; neither
+    fits the streaming-download case, where the bytes arrive over the
+    network into a tempfile the CALLER created and are verified (size AND
+    sha256) before the final name exists —
+    ``vco_lib.local_model_server.provision._place`` stages a multi-gigabyte
+    model file that way, and a hardlinked Ollama blob the same way. This
+    home performs the last step only and creates NO second tempfile.
+
+    The caller guarantees ``staged`` sits in ``target``'s directory (one
+    filesystem, so the rename is atomic) and holds the verified bytes.
+    Here: ``staged`` is fsync'd (best effort — the family's tolerance for
+    pseudo-filesystems), ``os.replace``'d onto ``target``, and ``mode``,
+    when given, applied to the FINAL path after the rename (a chmod
+    ``OSError`` is swallowed, as in :func:`atomic_write_bytes`; chmod is a
+    no-op on Windows). Pass ``mode=None`` to keep the staged file's own
+    mode: a HARDLINKED file must never be chmod'ed, because the mode lives
+    on the inode it shares with the Ollama store's blob.
+
+    ``staged`` is registered in :data:`_LIVE_TEMPS` while in flight, so the
+    atexit net covers it too. On ANY exception (``BaseException`` — a
+    SIGINT-delivered ``KeyboardInterrupt`` included) ``staged`` is unlinked
+    and the exception re-raised; a failed replace leaves ``target``
+    untouched. The rename replaces the NAME, never the inode — nothing is
+    ever written through a file that already existed.
+    """
+    staged = Path(staged)
+    target = Path(target)
+    staged_str = str(staged)
+    _LIVE_TEMPS.add(staged_str)
+    try:
+        try:
+            fd = os.open(staged_str, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            # fsync can fail on pseudo-filesystems; don't fail the
+            # rename over it (same tolerance as the family).
+            pass
+        os.replace(staged_str, str(target))
+        if mode is not None:
+            try:
+                os.chmod(str(target), mode)
+            except OSError:
+                # chmod is a no-op on Windows; don't fail.
+                pass
+    except BaseException:
+        try:
+            staged.unlink()
+        except OSError:
+            pass
+        raise
+    finally:
+        _LIVE_TEMPS.discard(staged_str)
 
 
 def rotate_tail_lines(
@@ -906,8 +1199,10 @@ def machine_slot(
     open file description, it is also released when the holder process exits
     or crashes.
 
-    Best-effort exactly like :func:`exclusive_file_lock`: where ``flock`` does
-    not exist (Windows, or a filesystem without it) the first slot "succeeds"
+    Best-effort exactly like :func:`exclusive_file_lock`: POSIX locks with
+    ``flock`` and Windows with ``msvcrt.locking`` (since v0.2.103), so the slot
+    count holds on both. Only where NEITHER works (a filesystem without
+    ``flock``, a platform with neither module) the first slot "succeeds"
     without exclusion, so the block runs unbounded, as it did before. The
     yielded value is always a slot index (``Optional`` only for callers typed
     against the pre-W6-U contract, which yielded ``None`` on expiry).
@@ -974,6 +1269,112 @@ def machine_slot(
             # then "still queued" once per wait period (floored: wait_s=0 never spams)
             next_notice = (next_notice or started) + max(period, 10 * float(poll_s))
         time.sleep(max(0.05, float(poll_s)))
+
+
+@contextlib.contextmanager
+def try_machine_slot(slot_dir: Path, *, slots: int) -> Iterator[Optional[int]]:
+    """Take a FREE :func:`machine_slot` slot without waiting, or none.
+
+    Yields the slot index when one of ``slots`` was free (held for the block,
+    with the same holder record :func:`machine_slot` writes), else ``None`` —
+    the caller then skips its work and retries at its next chance. For
+    low-priority periodic jobs (v0.2.107 CG-3: the daily code-graph path
+    reconciliation) that must neither run beside a bulk writer nor queue a
+    detached waiter behind one.
+    """
+    for i in range(max(1, int(slots))):
+        cm = exclusive_file_lock(Path(slot_dir) / f"slot-{i}.lock", timeout_s=0)
+        try:
+            cm.__enter__()
+        except LockTimeout:
+            continue
+        holder_path = _slot_holder_path(slot_dir, i)
+        mine = _this_process_holder(takeover=False)
+        _write_slot_holder(holder_path, mine)
+        try:
+            yield i
+        finally:
+            if _read_slot_holder(holder_path) == json.loads(json.dumps(mine)):
+                _write_slot_holder(holder_path, None)
+            cm.__exit__(None, None, None)
+        return
+    yield None
+
+
+#: v0.2.107 (A-003): the ONE pool every machine-wide bulk writer counts
+#: against — the code-graph resync drivers (``codegraph_resync``) and the
+#: owed-work worker (``owed_work``). The directory name predates the second
+#: user and is kept so a resync driver of either version shares the pool.
+BULK_SLOT_DIRNAME = "resync-driver-slots"
+#: Env override for the slot count — the name the resync drivers already read.
+BULK_SLOTS_ENV = "VCO_RESYNC_DRIVER_SLOTS"
+#: Slot count when the machine's RAM cannot be read (the pre-v0.2.107 value).
+BULK_SLOTS_DEFAULT = 2
+#: ``(RAM below GiB, slots)`` — a bulk writer (a KG ``--all``, a code-graph
+#: walk) drives Weaviate's heap and an embedding model at once, so a small
+#: machine runs one at a time. 64 GiB and up: 4.
+_BULK_SLOTS_BY_RAM = ((12.0, 1), (32.0, 2), (64.0, 3))
+_BULK_SLOTS_MAX = 4
+
+
+def bulk_slot_dir() -> Path:
+    """``<vct_root_dir>/state/resync-driver-slots`` — the slot directory
+    :func:`machine_slot` is given by every bulk writer on this machine."""
+    from vco_lib.paths import vct_root_dir  # noqa: PLC0415
+
+    return vct_root_dir() / "state" / BULK_SLOT_DIRNAME
+
+
+def machine_slot_count(*, ram_gb: Optional[float] = None,
+                       env: Optional[Any] = None) -> int:
+    """How many :func:`machine_slot` slots the bulk-writer pool has.
+
+    ``VCO_RESYNC_DRIVER_SLOTS`` (a positive integer) wins; otherwise the count
+    follows the machine's total RAM (``_BULK_SLOTS_BY_RAM``); a RAM figure that
+    cannot be read (``0`` / ``None`` from the probe) gives
+    :data:`BULK_SLOTS_DEFAULT`, the count every driver used before. ``ram_gb``
+    and ``env`` are test seams.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(BULK_SLOTS_ENV) or "").strip()
+    if raw:
+        try:
+            value = int(float(raw))
+        except ValueError:
+            value = 0
+        if value >= 1:
+            return value
+    if ram_gb is None:
+        try:
+            from vco_lib.host_probe import probe_system_ram_gb  # noqa: PLC0415
+
+            ram_gb = probe_system_ram_gb()
+        except Exception:  # noqa: BLE001 — unreadable RAM is the default case
+            ram_gb = 0.0
+    if not ram_gb or ram_gb <= 0:
+        return BULK_SLOTS_DEFAULT
+    for below, slots in _BULK_SLOTS_BY_RAM:
+        if ram_gb < below:
+            return slots
+    return _BULK_SLOTS_MAX
+
+
+def try_machine_slot_free(slot_dir: Path, *, slots: int) -> Optional[int]:
+    """Index of a slot of ``slot_dir`` nobody holds right now, or ``None``.
+
+    A non-blocking PEEK (each lock is taken and released at once), so a
+    caller can decide not to start a wait at all — the owed-work worker
+    leaves its job queued instead of parking a process on a full pool. The
+    answer can be stale a moment later; :func:`machine_slot` stays the
+    one that actually holds a slot.
+    """
+    for i in range(max(1, int(slots))):
+        try:
+            with exclusive_file_lock(Path(slot_dir) / f"slot-{i}.lock", timeout_s=0):
+                return i
+        except LockTimeout:
+            continue
+    return None
 
 
 def claim_once(path: Path, *, stale_after_s: float) -> Optional[bool]:
@@ -1220,3 +1621,66 @@ def move_file(src: Path, dst: Path) -> None:
     src, dst = Path(src), Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.replace(src, dst)
+
+
+def _main(argv: Optional[list[str]] = None) -> int:
+    """CLI: ``python -m vco_lib.atomic sweep [--root DIR] [--max-age-s N]
+    [--dry-run]`` — the on-demand :func:`sweep_state_dir` a doctor pass or a
+    session-start hook can call. Default root: this machine's
+    ``vct_root_dir()``. Prints each removed (or would-be-removed) path and a
+    count + byte total; always exits 0 (the sweep is best-effort by contract).
+    """
+    import argparse  # noqa: PLC0415 — CLI-only import
+
+    parser = argparse.ArgumentParser(
+        prog="python -m vco_lib.atomic",
+        description="Sweep stale atomic-write tempfiles left by killed writers.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    sweep = sub.add_parser(
+        "sweep", help="sweep a VCO state dir (default: this machine's)",
+    )
+    sweep.add_argument(
+        "--root", type=Path, default=None,
+        help="state dir to sweep (default: vct_root_dir())",
+    )
+    sweep.add_argument(
+        "--max-age-s", type=float, default=STALE_TMP_AGE_S,
+        help=f"minimum age in seconds (default {STALE_TMP_AGE_S:g})",
+    )
+    sweep.add_argument(
+        "--dry-run", action="store_true",
+        help="list what would be removed, remove nothing",
+    )
+    args = parser.parse_args(argv)
+    root = args.root
+    if root is None:
+        from vco_lib.paths import vct_root_dir  # noqa: PLC0415
+
+        root = vct_root_dir()
+    # One dry pass first so the byte total is measured while the files still
+    # exist; the real pass then removes exactly what the age rule selects.
+    found = sweep_state_dir(root, max_age_s=args.max_age_s, dry_run=True)
+    total = 0
+    for p in found:
+        try:
+            total += p.stat().st_size
+        except OSError:
+            pass
+    if args.dry_run:
+        removed = found
+        verb = "would remove"
+    else:
+        removed = sweep_state_dir(root, max_age_s=args.max_age_s)
+        verb = "removed"
+    for p in removed:
+        print(p)
+    print(
+        f"[vct] atomic sweep: {verb} {len(removed)} stale temp file(s), "
+        f"{total} bytes, under {root}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

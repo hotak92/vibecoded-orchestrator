@@ -4,7 +4,8 @@
 
 v0.2.97 promise sweep (``V0297-GLM-PROMISE-SWEEP-2026-09-24.md``) found four
 distinct shipped references to scripts nothing provides — ``webhook-dlq``
-(A1), ``upload_docs.py`` (B1), ``start-rl-server.*`` (C4),
+(A1), ``upload_docs.py`` (B1), ``start-rl-server.*`` (C4; v0.2.111: the hook that
+ran it is retired — the RL reranker is the bundled global container),
 ``validate-readonly.sh`` (C10) — each one instructing a user or silently
 gating a hook on a file that never lands in ``.claude/scripts/``.  The
 shipping surface for scripts is ``templates/scripts/`` (materialized to
@@ -57,12 +58,6 @@ _EXCLUDED_PARTS = {"_archive", "__pycache__"}
 #: does not carry.  Every entry MUST state why — an unexplained entry is the
 #: finding this test prevents.
 _ALLOWLIST: dict[str, str] = {
-    # C4: the RL launcher is provided by the PAID RL module when installed.
-    # Nothing in the OSS tree creates it; the hook guards on existence so
-    # its absence is a silent no-op (kept deliberately — do not "fix" by
-    # inventing a script).
-    "start-rl-server.sh": "provided by the paid RL module when installed; guarded no-op otherwise",
-    "start-rl-server.ps1": "provided by the paid RL module when installed; guarded no-op otherwise",
     # Generic path-shape illustrations in shipped-script comments
     # (".claude/scripts/X → .claude → project" in sync_knowledge_graph.py,
     # "<root>/.claude/scripts/foo.py" in analyze_code_graph.py) — they

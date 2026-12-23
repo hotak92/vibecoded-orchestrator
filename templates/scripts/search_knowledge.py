@@ -36,10 +36,11 @@ from weaviate.classes.query import Filter
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
 WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
-# v0.2.18: EMBEDDING_MODEL / OLLAMA_URL are resolved by EmbeddingService at
-# search time (see `_get_or_create_embedding_service` below). v0.2.102 W6-B2:
-# this script's own OLLAMA_URL fed only the legacy direct-Ollama query leg,
-# removed with it (owner ruling 2026-10-10 — no other embedding model).
+# v0.2.18: EMBEDDING_MODEL / the local model server URL are resolved by
+# EmbeddingService at search time (see `_get_or_create_embedding_service`
+# below). v0.2.102 W6-B2: this script's own model-server URL fed only the
+# legacy direct-Ollama query leg, removed with it (owner ruling 2026-10-10 —
+# no other embedding model).
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 
 # v0.2.21 Step 18 (caller migration): resolve KG collection names via the
@@ -207,6 +208,8 @@ try:
         _get_result_verbosity_by_score,
         _format_result_by_tier,
         _load_node_formats,
+        resolve_tier_thresholds,
+        count_discarded,
     )
     HAS_TIER_HELPERS = True
 except Exception:
@@ -1021,6 +1024,30 @@ def search_knowledge(
         else:
             # Tier-aware formatting via the shared helpers when available.
             collections_searched = len(collections_to_query)
+
+            # v0.2.110 P1: resolve the per-embedding-model gate (arctic scores
+            # lower than qwen3) and count how many hits `auto` will DISCARD, so
+            # the header reports what the user actually sees instead of
+            # "Found 3 results" over an empty list.
+            _tier_thresholds = None
+            if HAS_TIER_HELPERS:
+                try:
+                    _tier_thresholds = resolve_tier_thresholds(_query_model)
+                except Exception:
+                    _tier_thresholds = None
+            if HAS_TIER_HELPERS and detail == "auto" and _tier_thresholds is not None:
+                _scores = []
+                for _obj in unique_results:
+                    _dist = (_obj.metadata.distance
+                             if _obj.metadata and _obj.metadata.distance is not None else 1.0)
+                    _scores.append(max(0.0, min(1.0, 1.0 - _dist)))
+                _shown, _dropped = count_discarded(_scores, _tier_thresholds)
+            else:
+                _shown, _dropped = len(unique_results), 0
+            _dropped_note = (
+                f" ({_dropped} dropped below the score gate)" if _dropped else ""
+            )
+
             if collections_searched > 1:
                 # v0.2.92: NAME the collections, don't just count them. "which
                 # collections am I actually searching" was the question users
@@ -1028,13 +1055,13 @@ def search_knowledge(
                 # answer; this answers it from the process that actually ran
                 # the query.
                 print(
-                    f"\n🔍 Found {len(unique_results)} results for: \"{query}\" "
+                    f"\n🔍 Found {_shown} results{_dropped_note} for: \"{query}\" "
                     f"(searched {collections_searched} collections: "
                     f"{', '.join(collections_to_query)})\n"
                 )
             else:
                 print(
-                    f"\n🔍 Found {len(unique_results)} results for: \"{query}\" "
+                    f"\n🔍 Found {_shown} results{_dropped_note} for: \"{query}\" "
                     f"(searched {collections_to_query[0] if collections_to_query else 'nothing'})\n"
                 )
             print("=" * 60)
@@ -1079,7 +1106,7 @@ def search_knowledge(
 
                 # Pick the per-result tier
                 if HAS_TIER_HELPERS and detail == "auto":
-                    tier = _get_result_verbosity_by_score(score)
+                    tier = _get_result_verbosity_by_score(score, _tier_thresholds)
                     if tier == "discard":
                         # Skip noise tier results when in auto mode
                         continue

@@ -22,7 +22,6 @@ runner, so this coverage lives in pytest where the gate actually runs.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -31,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+
+from tests.common.child_env import child_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VCT = REPO_ROOT / "tools" / "vct-secrets" / "vct"
@@ -106,13 +107,14 @@ def _run_vct_miss(tmp_path: Path, hub_port: int, *, disk_token: bool,
     state.mkdir(parents=True, exist_ok=True)
     if disk_token:
         (state / "hub.token").write_text(DISK_TOKEN, encoding="utf-8")
-    env = dict(os.environ)
-    env.update({
-        "VCT_SECRETS_DIR": str(tmp_path / "store"),
-        "VCT_STATE_DIR": str(state),
-        "VCT_HUB_PORT": str(hub_port),
-        "VCT_HUB_TOKEN": ENV_TOKEN,
-    })
+    # child_env scrubs inherited credentials (v0.2.111); the fake ENV_TOKEN
+    # is an explicit override, applied last, so the stale-pin case survives.
+    env = child_env(
+        VCT_SECRETS_DIR=str(tmp_path / "store"),
+        VCT_STATE_DIR=str(state),
+        VCT_HUB_PORT=str(hub_port),
+        VCT_HUB_TOKEN=ENV_TOKEN,
+    )
     env.pop("VCT_HUB_TOKEN_STRICT", None)
     if strict:
         env["VCT_HUB_TOKEN_STRICT"] = "1"

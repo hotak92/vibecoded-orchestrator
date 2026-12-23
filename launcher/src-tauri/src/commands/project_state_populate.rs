@@ -314,6 +314,120 @@ fn is_blocklisted_agent_file(path: &Path) -> bool {
     AGENT_FILE_STEM_BLOCKLIST.iter().any(|b| *b == stem)
 }
 
+// ─── The shipped set: which agent / skill files VCO's bundle delivered ───
+//
+// v0.2.112. populate mirrors every agent and skill it finds in a project and,
+// until now, labelled each one `bundled` — a skill the PROJECT owns included —
+// and warned about a missing `model:` on all of them as if a stale bundle had
+// dropped it ("bundled skill … has no `model:` … re-propagate the bundle").
+//
+// The shipped set is NOT a second name list beside `BUNDLED_MCP_NAMES`: it is
+// the record the bundle engine itself keeps, `<folder>/.claude/.vco-manifest.json`
+// → `files`, the same map "Update bundle" reads to tell an untouched shipped
+// file from a modified one. Same discriminator shape as the MCP rows
+// (`is_bundled_mcp` → `bundled` / `user`): a file the manifest shipped is
+// `bundled`; any other is the project's own (`project`).
+//
+// No manifest at all (the bundle never ran here, or no longer tracks the
+// folder) ships nothing, so every file is the project's own. A manifest that
+// is present but unreadable — it does not parse, or parses without a `files`
+// object — is evidence neither way: rows keep the label they always had,
+// rather than a damaged manifest relabelling VCO's files.
+
+/// The project's shipped set, read once per populate pass.
+#[derive(Debug)]
+enum ShippedSet {
+    /// The manifest's `files` keys (project-relative, `/`-separated).
+    Known(std::collections::HashSet<String>),
+    /// The manifest exists but could not be read or parsed, or carries no
+    /// `files` object.
+    Unreadable,
+}
+
+impl ShippedSet {
+    fn load(folder_path: &Path) -> Self {
+        let path = folder_path.join(".claude").join(".vco-manifest.json");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Self::Known(std::collections::HashSet::new());
+            }
+            Err(_) => return Self::Unreadable,
+        };
+        let manifest: JsonValue = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return Self::Unreadable,
+        };
+        match manifest.get("files").and_then(|v| v.as_object()) {
+            Some(files) => Self::Known(
+                files
+                    .keys()
+                    // Manifest keys can be Windows-shaped (the pack removal
+                    // compares POSIX too): one form for lookup.
+                    .map(|k| k.replace('\\', "/"))
+                    .collect(),
+            ),
+            None => Self::Unreadable,
+        }
+    }
+
+    fn is_shipped(&self, rel: &str) -> bool {
+        matches!(self, Self::Known(files) if files.contains(rel))
+    }
+
+    fn unreadable(&self) -> bool {
+        matches!(self, Self::Unreadable)
+    }
+}
+
+/// The row `source` for an agent / skill file: `bundled` when the bundle
+/// shipped it (or the shipped set could not be read), `project` otherwise.
+fn item_source(shipped: &ShippedSet, rel: &str) -> &'static str {
+    if shipped.unreadable() || shipped.is_shipped(rel) {
+        "bundled"
+    } else {
+        "project"
+    }
+}
+
+/// `config` key + value marking an agent / skill row this scan wrote. A row
+/// registered elsewhere (the GUI's Register form, the hub API, a paid module)
+/// lacks it, and re-registering a row there replaces the whole `config`, so
+/// the marker always names the row's LAST writer. `source` cannot carry this:
+/// a registered row may say `project` too.
+const REGISTERED_BY_KEY: &str = "registered_by";
+const REGISTERED_BY_POPULATE: &str = "populate";
+
+/// The `config` of an agent / skill row this scan writes.
+fn populated_item_config(description: &str) -> JsonValue {
+    serde_json::json!({
+        "description": description,
+        REGISTERED_BY_KEY: REGISTERED_BY_POPULATE,
+    })
+}
+
+/// May the prune consider this row at all? Every `bundled` row, and a
+/// `project` row this scan itself wrote; any other row is its owner's.
+fn row_is_prunable(source: &str, config: &JsonValue) -> bool {
+    match source {
+        "bundled" => true,
+        "project" => {
+            config.get(REGISTERED_BY_KEY).and_then(|v| v.as_str()) == Some(REGISTERED_BY_POPULATE)
+        }
+        _ => false,
+    }
+}
+
+/// A file's key in the manifest's `files` map: its path relative to the
+/// project folder, `/`-separated on every OS (the bundle engine writes POSIX
+/// keys). A path outside the folder keys nothing.
+fn manifest_rel_path(folder_path: &Path, path: &Path) -> String {
+    path.strip_prefix(folder_path)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 fn populate_agents(
     project_id: &str,
     folder_path: &Path,
@@ -330,10 +444,11 @@ fn populate_agents(
             // `.claude/agents/` was deleted wholesale must not keep
             // phantom rows (the prune's disabled-side/file_path checks
             // protect anything still live).
-            prune_bundled_agent_rows(project_id, folder_path, db, report);
+            prune_vanished_agent_rows(project_id, folder_path, db, report);
             return;
         }
     };
+    let shipped = ShippedSet::load(folder_path);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
@@ -349,8 +464,7 @@ fn populate_agents(
         // consistent with `set_project_agent_enabled` and the
         // one-time migration in `vct-launcher-core::db::project_state`.
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-            let (_enabled, disabled) =
-                resolve_kind_paths(folder_path, stem, AgentOrSkill::Agent);
+            let (_enabled, disabled) = resolve_kind_paths(folder_path, stem, AgentOrSkill::Agent);
             if disabled.exists() {
                 report.warnings.push(format!(
                     "agent {} present in both agents/ and agents.disabled/ \
@@ -394,18 +508,15 @@ fn populate_agents(
         };
         let fm = parse_frontmatter(&raw);
         // Prefer `name:` from frontmatter, fall back to file stem.
-        let agent_name = fm
-            .get("name")
-            .cloned()
-            .unwrap_or_else(|| {
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("unknown")
-                    .to_string()
-            });
+        let agent_name = fm.get("name").cloned().unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string()
+        });
         let model = fm.get("model").cloned();
         let description = fm.get("description").cloned().unwrap_or_default();
-        let config = serde_json::json!({ "description": description });
+        let config = populated_item_config(&description);
 
         // v0.2.22 item #19 defensive surface: bundled-source agents whose
         // frontmatter lacks a `model:` line render as `—` in the GUI's
@@ -419,7 +530,12 @@ fn populate_agents(
         // (Claude Code reads model from the frontmatter directly, so
         // missing model just means Claude Code falls back to its own
         // session default).
-        if model.is_none() {
+        //
+        // v0.2.112: only a SHIPPED agent gets that warning. A missing
+        // `model:` is valid for the project's own agent, and "re-propagate
+        // the bundle" is no remedy for it.
+        let source = item_source(&shipped, &manifest_rel_path(folder_path, &path));
+        if model.is_none() && source == "bundled" {
             report.warnings.push(format!(
                 "bundled agent {} has no `model:` frontmatter at {} \
                  — GUI will render Model column as `—`. If unexpected, \
@@ -433,7 +549,7 @@ fn populate_agents(
         if let Err(e) = db.register_project_agent(
             project_id,
             &agent_name,
-            "bundled",
+            source,
             None,
             model.as_deref(),
             Some(&path_str),
@@ -447,27 +563,30 @@ fn populate_agents(
         }
     }
 
-    // v0.2.101 §7.4: after upserting, drop `bundled` rows whose files are
-    // gone from BOTH locations (retired agents, removed pack members).
-    prune_bundled_agent_rows(project_id, folder_path, db, report);
+    // v0.2.101 §7.4: after upserting, drop the rows whose files are gone from
+    // BOTH locations (retired agents, removed pack members, own agents the
+    // user deleted).
+    prune_vanished_agent_rows(project_id, folder_path, db, report);
 }
 
-// ─── Bundled-row prune (v0.2.101 catalogue plan §7.4) ──────────────────
+// ─── Vanished-row prune (v0.2.101 catalogue plan §7.4) ─────────────────
 //
 // Retired agents/skills (and removed pack members) leave the templates
 // tree; `install-bundle --update` deletes their unmodified files from the
 // project. Without a prune here, their `project_agents`/`project_skills`
 // rows linger forever as phantom GUI rows — populate only ever UPSERTs.
 //
-// Rule (deliberately conservative in the KEEP direction): delete a row of
-// source `bundled` ONLY when the item's file exists in NEITHER the enabled
+// Rule (deliberately conservative in the KEEP direction): delete a row this
+// scan owns (`row_is_prunable`: source `bundled`, or — v0.2.112 — a `project`
+// row this scan wrote for the project's own file) ONLY when the item's file exists in NEITHER the enabled
 // NOR the disabled location AND the row's recorded `file_path` (which may
 // name a stem that differs from `agent_name` when frontmatter `name:`
 // overrode the file stem) no longer exists either. Leave-alone cases:
 //   * a DISABLED item — its file sits in `.disabled/`; the row (enabled=0)
 //     must survive or the user's disable choice loses its DB side;
-//   * a user-authored / project / paid-module row (`source != "bundled"`)
-//     — never VCO's to delete, even with a missing file;
+//   * a row registered elsewhere (user, paid module, or a `project` row
+//     without this scan's marker) — never VCO's to delete, even with a
+//     missing file;
 //   * an item present in BOTH locations (corrupt state, warned above) —
 //     files exist, so the row stays for the manual cleanup.
 // Pack members re-delivered by `install-bundle --pack` re-register as
@@ -510,7 +629,8 @@ fn bundled_row_is_live(row_name: &str, file_path: Option<&str>, folder_path: &Pa
 /// Any enabled/disabled location (both kinds) exists for `name`?
 fn any_live_location(folder_path: &Path, name: &str) -> bool {
     let (enabled, disabled) = resolve_kind_paths(folder_path, name, AgentOrSkill::Agent);
-    let (skill_enabled, skill_disabled) = resolve_kind_paths(folder_path, name, AgentOrSkill::Skill);
+    let (skill_enabled, skill_disabled) =
+        resolve_kind_paths(folder_path, name, AgentOrSkill::Skill);
     enabled.exists() || disabled.exists() || skill_enabled.exists() || skill_disabled.exists()
 }
 
@@ -534,8 +654,9 @@ fn file_path_derived_stems(file_path: &str) -> Vec<String> {
 }
 
 /// Agents + skills share the prune body; `list`/`unregister` are injected
-/// because the two tables have different accessors.
-fn prune_bundled_rows<FList, FUnreg>(
+/// because the two tables have different accessors. `list` answers
+/// `(name, row_is_prunable, file_path)` per row.
+fn prune_vanished_rows<FList, FUnreg>(
     project_id: &str,
     folder_path: &Path,
     report: &mut PopulateReport,
@@ -543,7 +664,7 @@ fn prune_bundled_rows<FList, FUnreg>(
     unregister: FUnreg,
     count_pruned: fn(&mut PopulateReport, usize),
 ) where
-    FList: FnOnce(&str) -> Result<Vec<(String, String, Option<String>)>, String>,
+    FList: FnOnce(&str) -> Result<Vec<(String, bool, Option<String>)>, String>,
     FUnreg: Fn(&str, &str) -> Result<(), String>,
 {
     let rows = match list(project_id) {
@@ -551,14 +672,14 @@ fn prune_bundled_rows<FList, FUnreg>(
         Err(e) => {
             report
                 .warnings
-                .push(format!("prune: listing bundled rows failed: {}", e));
+                .push(format!("prune: listing rows failed: {}", e));
             return;
         }
     };
     let mut pruned = 0usize;
-    for (name, source, file_path) in rows {
-        if source != "bundled" {
-            continue; // user / project / paid-module rows are never pruned
+    for (name, prunable, file_path) in rows {
+        if !prunable {
+            continue; // registered elsewhere: never pruned
         }
         if bundled_row_is_live(&name, file_path.as_deref(), folder_path) {
             continue; // a live location (or a file_path-derived one) exists
@@ -574,20 +695,20 @@ fn prune_bundled_rows<FList, FUnreg>(
     count_pruned(report, pruned);
 }
 
-fn prune_bundled_agent_rows(
+fn prune_vanished_agent_rows(
     project_id: &str,
     folder_path: &Path,
     db: &Db,
     report: &mut PopulateReport,
 ) {
-    prune_bundled_rows(
+    prune_vanished_rows(
         project_id,
         folder_path,
         report,
         |pid| {
             db.list_project_agents(pid).map(|rows| {
                 rows.into_iter()
-                    .map(|a| (a.agent_name, a.source, a.file_path))
+                    .map(|a| (a.agent_name, row_is_prunable(&a.source, &a.config), a.file_path))
                     .collect()
             })
         },
@@ -596,20 +717,20 @@ fn prune_bundled_agent_rows(
     );
 }
 
-fn prune_bundled_skill_rows(
+fn prune_vanished_skill_rows(
     project_id: &str,
     folder_path: &Path,
     db: &Db,
     report: &mut PopulateReport,
 ) {
-    prune_bundled_rows(
+    prune_vanished_rows(
         project_id,
         folder_path,
         report,
         |pid| {
             db.list_project_skills(pid).map(|rows| {
                 rows.into_iter()
-                    .map(|s| (s.skill_name, s.source, s.file_path))
+                    .map(|s| (s.skill_name, row_is_prunable(&s.source, &s.config), s.file_path))
                     .collect()
             })
         },
@@ -632,11 +753,12 @@ fn populate_skills(
         Ok(it) => it,
         Err(_) => {
             // Mirror of the agents path: a missing skills dir still prunes
-            // (nothing live can be lost — see prune_bundled_skill_rows).
-            prune_bundled_skill_rows(project_id, folder_path, db, report);
+            // (nothing live can be lost — see prune_vanished_skill_rows).
+            prune_vanished_skill_rows(project_id, folder_path, db, report);
             return;
         }
     };
+    let shipped = ShippedSet::load(folder_path);
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -654,8 +776,7 @@ fn populate_skills(
         // disable choice and must not be silently undone by a
         // re-populate sweep.
         if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-            let (_enabled, disabled) =
-                resolve_kind_paths(folder_path, name, AgentOrSkill::Skill);
+            let (_enabled, disabled) = resolve_kind_paths(folder_path, name, AgentOrSkill::Skill);
             if disabled.exists() {
                 report.warnings.push(format!(
                     "skill {} present in both skills/ and skills.disabled/ \
@@ -677,24 +798,24 @@ fn populate_skills(
         };
         let fm = parse_frontmatter(&raw);
         // Prefer frontmatter `name`; fall back to directory name.
-        let skill_name = fm
-            .get("name")
-            .cloned()
-            .unwrap_or_else(|| {
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("unknown")
-                    .to_string()
-            });
+        let skill_name = fm.get("name").cloned().unwrap_or_else(|| {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string()
+        });
         let model = fm.get("model").cloned();
         let description = fm.get("description").cloned().unwrap_or_default();
-        let config = serde_json::json!({ "description": description });
+        let config = populated_item_config(&description);
 
         // v0.2.22 item #19 defensive surface — mirror of the agent path:
         // bundled SKILL.md files without a `model:` frontmatter render as
         // `—` in the GUI. Emit a warning so the user can correlate to a
         // stale bundle. Registration proceeds; missing model is valid.
-        if model.is_none() {
+        // v0.2.112: only a SHIPPED skill gets that warning — see the
+        // shipped-set notes above `populate_agents`.
+        let source = item_source(&shipped, &manifest_rel_path(folder_path, &skill_md));
+        if model.is_none() && source == "bundled" {
             report.warnings.push(format!(
                 "bundled skill {} has no `model:` frontmatter at {} \
                  — GUI will render Model column as `—`. If unexpected, \
@@ -708,7 +829,7 @@ fn populate_skills(
         if let Err(e) = db.register_project_skill(
             project_id,
             &skill_name,
-            "bundled",
+            source,
             None,
             model.as_deref(),
             Some(&path_str),
@@ -723,7 +844,7 @@ fn populate_skills(
     }
 
     // v0.2.101 §7.4: skills mirror of the agents prune.
-    prune_bundled_skill_rows(project_id, folder_path, db, report);
+    prune_vanished_skill_rows(project_id, folder_path, db, report);
 }
 
 // ─── Hooks ─────────────────────────────────────────────────────────────
@@ -750,12 +871,19 @@ fn strict_settings_hooks(parsed: &JsonValue) -> Vec<SettingsHook> {
     for (event, blocks) in hooks_root {
         for block in blocks.as_array().into_iter().flatten() {
             let matcher = block.get("matcher").and_then(|v| v.as_str()).unwrap_or("");
-            for h in block.get("hooks").and_then(|v| v.as_array()).into_iter().flatten() {
-                if let Some(command) = h.get("command").and_then(|v| v.as_str()) {
+            for h in block
+                .get("hooks")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(command) =
+                    vct_launcher_core::db::project_hooks_settings::hook_item_command_text(h)
+                {
                     out.push(SettingsHook {
                         event: event.clone(),
                         matcher: matcher.to_string(),
-                        command: command.to_string(),
+                        command,
                         timeout_s: h.get("timeout").and_then(|v| v.as_i64()),
                         item: h.clone(),
                     });
@@ -784,12 +912,7 @@ fn listed_settings_hooks(entries: Vec<JsonValue>) -> Vec<SettingsHook> {
         .collect()
 }
 
-fn populate_hooks(
-    project_id: &str,
-    claude_dir: &Path,
-    db: &Db,
-    report: &mut PopulateReport,
-) {
+fn populate_hooks(project_id: &str, claude_dir: &Path, db: &Db, report: &mut PopulateReport) {
     // Hooks are config-driven, source-of-truth = `.claude/settings.json`.
     let settings_path = claude_dir.join("settings.json");
     let raw = match std::fs::read_to_string(&settings_path) {
@@ -828,14 +951,7 @@ fn populate_hooks(
     for h in hooks {
         let timeout_ms = h.timeout_s.map(|s| s.saturating_mul(1000));
         if let Err(e) = db.register_project_hook(
-            project_id,
-            &h.event,
-            &h.matcher,
-            &h.command,
-            "project",
-            None,
-            timeout_ms,
-            &h.item,
+            project_id, &h.event, &h.matcher, &h.command, "project", None, timeout_ms, &h.item,
         ) {
             report.warnings.push(format!(
                 "register_project_hook({}/{}): {}",
@@ -1187,7 +1303,9 @@ fn parse_frontmatter(content: &str) -> std::collections::HashMap<String, String>
     for raw_line in block.lines() {
         let line = raw_line.trim_end();
         // Skip nested-mapping lines (start with whitespace) and list items.
-        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t')
+        if line.is_empty()
+            || line.starts_with(' ')
+            || line.starts_with('\t')
             || line.starts_with('-')
         {
             continue;
@@ -1410,6 +1528,28 @@ mod tests {
         std::fs::write(d.join("SKILL.md"), content).unwrap();
     }
 
+    /// The bundle engine's record of what it shipped into `folder`: a
+    /// `.vco-manifest.json` whose `files` map lists exactly `shipped` (the
+    /// real file also carries a hash + template source per key; populate
+    /// reads the keys only).
+    fn write_shipped_manifest(folder: &Path, shipped: &[&str]) {
+        let files: serde_json::Map<String, JsonValue> = shipped
+            .iter()
+            .map(|rel| {
+                (
+                    (*rel).to_string(),
+                    serde_json::json!({ "sha256": "0".repeat(64), "source": "templates/x" }),
+                )
+            })
+            .collect();
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        std::fs::write(
+            folder.join(".claude").join(".vco-manifest.json"),
+            serde_json::json!({ "schema_version": 1, "files": files, "packs": {} }).to_string(),
+        )
+        .unwrap();
+    }
+
     fn scratch_dir(tag: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
             "vct-populate-{}-{}",
@@ -1428,7 +1568,10 @@ mod tests {
         let raw = "---\nname: example-agent\ndescription: writes code\nmodel: sonnet\ntools: Read, Write\n---\n# body\n";
         let fm = parse_frontmatter(raw);
         assert_eq!(fm.get("name").map(String::as_str), Some("example-agent"));
-        assert_eq!(fm.get("description").map(String::as_str), Some("writes code"));
+        assert_eq!(
+            fm.get("description").map(String::as_str),
+            Some("writes code")
+        );
         assert_eq!(fm.get("model").map(String::as_str), Some("sonnet"));
         // tools is filtered out (not a recognised key).
         assert!(!fm.contains_key("tools"));
@@ -1489,8 +1632,7 @@ mod tests {
         std::fs::write(agents_dir.join("README"), "ignore me").unwrap();
 
         let db = make_db_with_project("p1", "P One");
-        let report =
-            populate_project_state_from_filesystem("p1", "P One", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "P One", &folder, &db);
 
         assert_eq!(report.agents_inserted, 2);
         let rows = db.list_project_agents("p1").unwrap();
@@ -1498,9 +1640,14 @@ mod tests {
         let names: Vec<&str> = rows.iter().map(|a| a.agent_name.as_str()).collect();
         assert!(names.contains(&"example-agent"));
         assert!(names.contains(&"tester"));
-        let example_agent = rows.iter().find(|a| a.agent_name == "example-agent").unwrap();
+        let example_agent = rows
+            .iter()
+            .find(|a| a.agent_name == "example-agent")
+            .unwrap();
         assert_eq!(example_agent.model.as_deref(), Some("sonnet"));
-        assert_eq!(example_agent.source, "bundled");
+        // v0.2.112: this fixture folder has no bundle manifest, so nothing
+        // in it was shipped — the agent is the project's own.
+        assert_eq!(example_agent.source, "project");
         assert!(example_agent.enabled);
         assert!(example_agent
             .file_path
@@ -1520,8 +1667,7 @@ mod tests {
         std::fs::write(agents_dir.join("planner.md"), "# Planner agent\n").unwrap();
 
         let db = make_db_with_project("p1", "P");
-        let report =
-            populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
         assert_eq!(report.agents_inserted, 1);
         let rows = db.list_project_agents("p1").unwrap();
         assert_eq!(rows[0].agent_name, "planner");
@@ -1567,7 +1713,9 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].agent_name, "example-agent");
         assert!(
-            !rows.iter().any(|a| a.agent_name.eq_ignore_ascii_case("readme")),
+            !rows
+                .iter()
+                .any(|a| a.agent_name.eq_ignore_ascii_case("readme")),
             "README must not appear in the agents list"
         );
 
@@ -1600,7 +1748,9 @@ mod tests {
 
         assert_eq!(report.agents_inserted, 1);
         let rows = db.list_project_agents("p1").unwrap();
-        assert!(!rows.iter().any(|a| a.agent_name.eq_ignore_ascii_case("readme")));
+        assert!(!rows
+            .iter()
+            .any(|a| a.agent_name.eq_ignore_ascii_case("readme")));
 
         std::fs::remove_dir_all(&folder).ok();
     }
@@ -1614,7 +1764,12 @@ mod tests {
         let agents_dir = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
         // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-        write_agent_file(&agents_dir, "example-agent.md", "name: example-agent\nmodel: sonnet", "");
+        write_agent_file(
+            &agents_dir,
+            "example-agent.md",
+            "name: example-agent\nmodel: sonnet",
+            "",
+        );
         std::fs::write(agents_dir.join("index.md"), "# index").unwrap();
         std::fs::write(agents_dir.join("TEMPLATE.md"), "# template").unwrap();
 
@@ -1667,7 +1822,12 @@ mod tests {
         let agents_dir = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
         // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-        write_agent_file(&agents_dir, "example-agent.md", "name: example-agent\nmodel: sonnet", "");
+        write_agent_file(
+            &agents_dir,
+            "example-agent.md",
+            "name: example-agent\nmodel: sonnet",
+            "",
+        );
         std::fs::write(agents_dir.join("README.md"), "# Docs").unwrap();
 
         let db = make_db_with_project("p1", "P");
@@ -1696,7 +1856,9 @@ mod tests {
         let _ = populate_project_state_from_filesystem("p1", "P", &folder, &db);
         let rows = db.list_project_agents("p1").unwrap();
         assert!(
-            !rows.iter().any(|a| a.agent_name.eq_ignore_ascii_case("readme")),
+            !rows
+                .iter()
+                .any(|a| a.agent_name.eq_ignore_ascii_case("readme")),
             "legacy README row must be cleaned up after populate"
         );
         assert!(rows.iter().any(|a| a.agent_name == "example-agent"));
@@ -1725,6 +1887,11 @@ mod tests {
             "",
         );
         write_agent_file(&agents_dir, "keeper.md", "name: keeper\nmodel: sonnet", "");
+        // Both agents are SHIPPED ones: their rows are `bundled`.
+        write_shipped_manifest(
+            &folder,
+            &[".claude/agents/retired-agent.md", ".claude/agents/keeper.md"],
+        );
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -1804,7 +1971,10 @@ mod tests {
         let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
         assert_eq!(report.agents_pruned, 0);
         let rows = db.list_project_agents("p1").unwrap();
-        let foo = rows.iter().find(|a| a.agent_name == "foo").expect("row kept");
+        let foo = rows
+            .iter()
+            .find(|a| a.agent_name == "foo")
+            .expect("row kept");
         assert!(!foo.enabled, "the disable toggle must survive re-populate");
 
         std::fs::remove_dir_all(&folder).ok();
@@ -1854,6 +2024,10 @@ mod tests {
         write_skill_dir(&skills_dir, "retired-skill", "name: retired-skill");
         write_skill_dir(&skills_dir, "disabled-skill", "name: disabled-skill");
         write_skill_dir(&disabled_dir, "disabled-skill", "name: disabled-skill");
+        write_shipped_manifest(
+            &folder,
+            &[".claude/skills/retired-skill/SKILL.md"],
+        );
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -1895,6 +2069,7 @@ mod tests {
         let agents_dir = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
         write_agent_file(&agents_dir, "foo.md", "name: foo\nmodel: sonnet", "");
+        write_shipped_manifest(&folder, &[".claude/agents/foo.md"]);
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -1957,8 +2132,16 @@ mod tests {
         let folder = scratch_dir("live-filepath");
         let agents_dir = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
-        write_agent_file(&agents_dir, "file-stem.md", "name: frontmatter-name\nmodel: sonnet", "");
-        let fp = agents_dir.join("file-stem.md").to_string_lossy().to_string();
+        write_agent_file(
+            &agents_dir,
+            "file-stem.md",
+            "name: frontmatter-name\nmodel: sonnet",
+            "",
+        );
+        let fp = agents_dir
+            .join("file-stem.md")
+            .to_string_lossy()
+            .to_string();
         assert!(bundled_row_is_live("frontmatter-name", Some(&fp), &folder));
         std::fs::remove_dir_all(&folder).ok();
     }
@@ -1974,10 +2157,18 @@ mod tests {
         std::fs::create_dir_all(&agents_dir).unwrap();
         std::fs::create_dir_all(&disabled_dir).unwrap();
         // The file USED to live here (that's what file_path recorded)…
-        let stale_enabled = agents_dir.join("file-stem.md").to_string_lossy().to_string();
+        let stale_enabled = agents_dir
+            .join("file-stem.md")
+            .to_string_lossy()
+            .to_string();
         // …but an out-of-band move put it on the disabled side under its
         // stem, and the row is keyed by its frontmatter name.
-        write_agent_file(&disabled_dir, "file-stem.md", "name: frontmatter-name\nmodel: sonnet", "");
+        write_agent_file(
+            &disabled_dir,
+            "file-stem.md",
+            "name: frontmatter-name\nmodel: sonnet",
+            "",
+        );
         assert!(
             bundled_row_is_live("frontmatter-name", Some(&stale_enabled), &folder),
             "the file_path-derived stem (file-stem) must find the disabled-side copy"
@@ -2016,6 +2207,9 @@ mod tests {
     /// `—`. That's a valid render (model is genuinely missing) but
     /// almost always indicates a stale user bundle. The scanner emits
     /// a warning in `report.warnings` so the user can correlate.
+    /// (v0.2.112: the fixture is a SHIPPED agent — the manifest lists it —
+    /// because only a shipped one draws the warning; see
+    /// `populate_labels_and_warns_only_shipped_agents_and_skills`.)
     #[test]
     fn populate_agents_warns_when_model_missing_from_frontmatter() {
         let folder = scratch_dir("agents-no-model");
@@ -2027,6 +2221,7 @@ mod tests {
             "name: stale-bundle\ndescription: bundle without model",
             "# body",
         );
+        write_shipped_manifest(&folder, &[".claude/agents/stale-bundle.md"]);
 
         let db = make_db_with_project("p1", "P");
         let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -2066,6 +2261,7 @@ mod tests {
             "stale-skill",
             "name: stale-skill\ndescription: no model field",
         );
+        write_shipped_manifest(&folder, &[".claude/skills/stale-skill/SKILL.md"]);
 
         let db = make_db_with_project("p1", "P");
         let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
@@ -2073,6 +2269,7 @@ mod tests {
         assert_eq!(report.skills_inserted, 1);
         let rows = db.list_project_skills("p1").unwrap();
         assert!(rows[0].model.is_none());
+        assert_eq!(rows[0].source, "bundled");
 
         let has_warning = report.warnings.iter().any(|w| {
             w.contains("stale-skill")
@@ -2085,6 +2282,274 @@ mod tests {
             report.warnings
         );
 
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    // ─── v0.2.112: the shipped set decides `bundled` and the warning ─────
+
+    /// ACT + LEAVE-ALONE: one shipped skill and one project skill (both
+    /// without `model:`), same for agents. Only the shipped ones are
+    /// `bundled`; the project's own are `project`; only the shipped ones
+    /// draw the "no `model:`" warning — "re-propagate the bundle" is no
+    /// remedy for a file the project itself owns.
+    #[test]
+    fn populate_labels_and_warns_only_shipped_agents_and_skills() {
+        let folder = scratch_dir("shipped-set");
+        let agents_dir = folder.join(".claude/agents");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        write_agent_file(
+            &agents_dir,
+            "shipped-agent.md",
+            "name: shipped-agent\ndescription: shipped, no model",
+            "# body",
+        );
+        write_agent_file(
+            &agents_dir,
+            "own-agent.md",
+            "name: own-agent\ndescription: the project's own, no model",
+            "# body",
+        );
+        write_skill_dir(&skills_dir, "shipped-skill", "name: shipped-skill");
+        write_skill_dir(&skills_dir, "own-skill", "name: own-skill");
+        write_shipped_manifest(
+            &folder,
+            &[
+                ".claude/agents/shipped-agent.md",
+                ".claude/skills/shipped-skill/SKILL.md",
+            ],
+        );
+
+        let db = make_db_with_project("p1", "P");
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        assert_eq!(report.agents_inserted, 2);
+        assert_eq!(report.skills_inserted, 2);
+        let source_of = |name: &str| {
+            db.list_project_agents("p1")
+                .unwrap()
+                .iter()
+                .find(|a| a.agent_name == name)
+                .map(|a| a.source.clone())
+                .or_else(|| {
+                    db.list_project_skills("p1")
+                        .unwrap()
+                        .iter()
+                        .find(|s| s.skill_name == name)
+                        .map(|s| s.source.clone())
+                })
+                .unwrap_or_else(|| panic!("no row for {}", name))
+        };
+        assert_eq!(source_of("shipped-agent"), "bundled");
+        assert_eq!(source_of("shipped-skill"), "bundled");
+        assert_eq!(source_of("own-agent"), "project");
+        assert_eq!(source_of("own-skill"), "project");
+
+        let model_warnings: Vec<&String> = report
+            .warnings
+            .iter()
+            .filter(|w| w.contains("no `model:` frontmatter"))
+            .collect();
+        assert!(
+            model_warnings.iter().any(|w| w.contains("bundled agent shipped-agent ")),
+            "the shipped agent must be warned about: {:?}",
+            report.warnings
+        );
+        assert!(
+            model_warnings
+                .iter()
+                .any(|w| w.contains("bundled skill shipped-skill ")),
+            "the shipped skill must be warned about: {:?}",
+            report.warnings
+        );
+        assert_eq!(
+            model_warnings.len(),
+            2,
+            "only the two shipped files may warn: {:?}",
+            report.warnings
+        );
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("own-agent")),
+            "the project's own agent must not be warned about: {:?}",
+            report.warnings
+        );
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("own-skill")),
+            "the project's own skill must not be warned about: {:?}",
+            report.warnings
+        );
+
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// LEAVE-ALONE: a manifest that is present but unreadable is evidence
+    /// neither way — rows keep the label they always had (`bundled`), so a
+    /// parse error never relabels VCO's own files as the project's.
+    #[test]
+    fn unreadable_manifest_keeps_the_bundled_label() {
+        let folder = scratch_dir("shipped-set-unreadable");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        write_skill_dir(&skills_dir, "some-skill", "name: some-skill\nmodel: haiku");
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        std::fs::write(
+            folder.join(".claude").join(".vco-manifest.json"),
+            "{ not json",
+        )
+        .unwrap();
+
+        let db = make_db_with_project("p1", "P");
+        populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        let rows = db.list_project_skills("p1").unwrap();
+        assert_eq!(rows[0].skill_name, "some-skill");
+        assert_eq!(rows[0].source, "bundled");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// LEAVE-ALONE: a manifest that parses but carries no `files` OBJECT is as
+    /// unreadable as one that does not parse — it names nothing as shipped, so
+    /// it must not relabel VCO's own files as the project's.
+    #[test]
+    fn manifest_without_a_files_object_keeps_the_bundled_label() {
+        for manifest in ["{}", r#"{"files": []}"#, "[]"] {
+            let folder = scratch_dir("shipped-set-no-files");
+            let skills_dir = folder.join(".claude/skills");
+            write_skill_dir(&skills_dir, "some-skill", "name: some-skill\nmodel: haiku");
+            std::fs::write(folder.join(".claude").join(".vco-manifest.json"), manifest).unwrap();
+
+            let db = make_db_with_project("p1", "P");
+            populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+            let rows = db.list_project_skills("p1").unwrap();
+            assert_eq!(rows[0].source, "bundled", "manifest {}", manifest);
+            std::fs::remove_dir_all(&folder).ok();
+        }
+    }
+
+    // ─── v0.2.112: the project's own items leave with their file ─────────
+
+    /// ACT: an own agent and an own skill, with a manifest that does not list
+    /// them and with NO manifest at all (a project the bundle never ran in:
+    /// nothing is shipped, every file is the project's own). Deleting the
+    /// file removes the row on the next populate.
+    #[test]
+    fn prune_removes_own_agent_and_skill_rows_whose_files_vanished() {
+        for bundled_project in [true, false] {
+            let folder = scratch_dir("prune-own-gone");
+            let agents_dir = folder.join(".claude/agents");
+            let skills_dir = folder.join(".claude/skills");
+            std::fs::create_dir_all(&agents_dir).unwrap();
+            write_agent_file(&agents_dir, "own-agent.md", "name: own-agent", "");
+            write_skill_dir(&skills_dir, "own-skill", "name: own-skill");
+            if bundled_project {
+                write_shipped_manifest(&folder, &[".claude/agents/other.md"]);
+            }
+
+            let db = make_db_with_project("p1", "P");
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            assert_eq!(db.list_project_agents("p1").unwrap()[0].source, "project");
+            assert_eq!(db.list_project_skills("p1").unwrap()[0].source, "project");
+            assert!(
+                !report.warnings.iter().any(|w| w.contains("no `model:`")),
+                "own files draw no bundle warning: {:?}",
+                report.warnings
+            );
+
+            std::fs::remove_file(agents_dir.join("own-agent.md")).unwrap();
+            std::fs::remove_dir_all(skills_dir.join("own-skill")).unwrap();
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+            assert_eq!((report.agents_pruned, report.skills_pruned), (1, 1));
+            assert!(db.list_project_agents("p1").unwrap().is_empty());
+            assert!(db.list_project_skills("p1").unwrap().is_empty());
+            std::fs::remove_dir_all(&folder).ok();
+        }
+    }
+
+    /// LEAVE-ALONE: an own agent and an own skill the user DISABLED (their
+    /// files sit on the disabled side) keep their rows and the toggle.
+    #[test]
+    fn prune_keeps_own_items_the_user_disabled() {
+        let folder = scratch_dir("prune-own-disabled");
+        let agents_dir = folder.join(".claude/agents");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        write_agent_file(&agents_dir, "own-agent.md", "name: own-agent", "");
+        write_skill_dir(&skills_dir, "own-skill", "name: own-skill");
+        write_shipped_manifest(&folder, &[".claude/agents/other.md"]);
+
+        let db = make_db_with_project("p1", "P");
+        populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        db.set_project_agent_enabled_with_folder("p1", "own-agent", false, &folder)
+            .unwrap();
+        db.set_project_skill_enabled_with_folder("p1", "own-skill", false, &folder)
+            .unwrap();
+        assert!(!agents_dir.join("own-agent.md").exists());
+        assert!(!skills_dir.join("own-skill").exists());
+
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        assert_eq!((report.agents_pruned, report.skills_pruned), (0, 0));
+        let agents = db.list_project_agents("p1").unwrap();
+        assert_eq!((agents[0].agent_name.as_str(), agents[0].enabled), ("own-agent", false));
+        let skills = db.list_project_skills("p1").unwrap();
+        assert_eq!((skills[0].skill_name.as_str(), skills[0].enabled), ("own-skill", false));
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// LEAVE-ALONE: rows populate did not write survive a missing file,
+    /// whatever source they carry — `project` included (the Register form and
+    /// the hub API accept it) — and so does a row populate wrote that was
+    /// re-registered elsewhere since.
+    #[test]
+    fn prune_keeps_rows_registered_elsewhere_with_a_missing_file() {
+        let folder = scratch_dir("prune-registered");
+        let agents_dir = folder.join(".claude/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        write_agent_file(&agents_dir, "claimed.md", "name: claimed", "");
+        let gone = folder.join(".claude/agents/gone.md").to_string_lossy().to_string();
+
+        let db = make_db_with_project("p1", "P");
+        populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        let config = serde_json::json!({ "description": "mine" });
+        for (name, source) in [
+            ("claimed", "project"),
+            ("reg-project", "project"),
+            ("reg-user", "user"),
+            ("reg-module", "paid-module"),
+        ] {
+            db.register_project_agent("p1", name, source, None, None, Some(&gone), &config)
+                .unwrap();
+            db.register_project_skill("p1", name, source, None, None, Some(&gone), &config)
+                .unwrap();
+        }
+        std::fs::remove_file(agents_dir.join("claimed.md")).unwrap();
+
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        assert_eq!((report.agents_pruned, report.skills_pruned), (0, 0));
+        assert_eq!(db.list_project_agents("p1").unwrap().len(), 4);
+        assert_eq!(db.list_project_skills("p1").unwrap().len(), 4);
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// Manifest keys can be Windows-shaped (`packs.py` compares them POSIX);
+    /// a backslash key must still match the shipped file on every OS.
+    #[test]
+    fn windows_shaped_manifest_keys_match_a_shipped_file() {
+        let folder = scratch_dir("shipped-set-win-keys");
+        let skills_dir = folder.join(".claude/skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        write_skill_dir(&skills_dir, "some-skill", "name: some-skill\nmodel: haiku");
+        write_shipped_manifest(&folder, &[".claude\\skills\\some-skill\\SKILL.md"]);
+
+        let db = make_db_with_project("p1", "P");
+        populate_project_state_from_filesystem("p1", "P", &folder, &db);
+
+        let rows = db.list_project_skills("p1").unwrap();
+        assert_eq!(rows[0].source, "bundled");
         std::fs::remove_dir_all(&folder).ok();
     }
 
@@ -2115,7 +2580,10 @@ mod tests {
         assert_eq!(report.agents_inserted, 1);
         // No missing-model warning.
         assert!(
-            !report.warnings.iter().any(|w| w.contains("no `model:` frontmatter")),
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.contains("no `model:` frontmatter")),
             "model is present; no warning expected, got: {:?}",
             report.warnings
         );
@@ -2152,15 +2620,22 @@ mod tests {
         let folder = scratch_dir("skills-basic");
         let skills_dir = folder.join(".claude/skills");
         std::fs::create_dir_all(&skills_dir).unwrap();
-        write_skill_dir(&skills_dir, "architect", "name: architect\ndescription: design");
+        write_skill_dir(
+            &skills_dir,
+            "architect",
+            "name: architect\ndescription: design",
+        );
         // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-        write_skill_dir(&skills_dir, "example-skill", "name: example-skill\ndescription: test-first");
+        write_skill_dir(
+            &skills_dir,
+            "example-skill",
+            "name: example-skill\ndescription: test-first",
+        );
         // Dir without SKILL.md must be ignored.
         std::fs::create_dir_all(skills_dir.join("not-a-skill")).unwrap();
 
         let db = make_db_with_project("p1", "P");
-        let report =
-            populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
         assert_eq!(report.skills_inserted, 2);
         let rows = db.list_project_skills("p1").unwrap();
@@ -2203,8 +2678,7 @@ mod tests {
             write_agent_file(&agents_dir, "foo.md", "name: foo\nmodel: sonnet", "");
 
             let db = make_db_with_project("p1", "P");
-            let report =
-                populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
             assert_eq!(report.agents_inserted, 1);
             let rows = db.list_project_agents("p1").unwrap();
@@ -2228,16 +2702,10 @@ mod tests {
             std::fs::create_dir_all(&agents_dir).unwrap();
             std::fs::create_dir_all(&disabled_dir).unwrap();
             // Put a file ONLY in the disabled directory.
-            write_agent_file(
-                &disabled_dir,
-                "foo.md",
-                "name: foo\nmodel: sonnet",
-                "",
-            );
+            write_agent_file(&disabled_dir, "foo.md", "name: foo\nmodel: sonnet", "");
 
             let db = make_db_with_project("p1", "P");
-            let report =
-                populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
             // Zero agents registered — the file isn't in `agents/`.
             assert_eq!(report.agents_inserted, 0);
@@ -2273,8 +2741,7 @@ mod tests {
             write_agent_file(&disabled_dir, "foo.md", "name: foo\nmodel: sonnet", "");
 
             let db = make_db_with_project("p1", "P");
-            let report =
-                populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
             // Skipped — the disabled companion wins.
             assert_eq!(report.agents_inserted, 0);
@@ -2284,10 +2751,10 @@ mod tests {
             assert!(disabled_dir.join("foo.md").exists());
             // Warning surfaced for user/operator visibility.
             assert!(
-                report.warnings.iter().any(|w|
-                    w.contains("foo")
-                        && w.contains("agents.disabled/")
-                ),
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("foo") && w.contains("agents.disabled/")),
                 "expected both-locations warning for agent foo, got: {:?}",
                 report.warnings
             );
@@ -2303,11 +2770,14 @@ mod tests {
             let skills_dir = folder.join(".claude/skills");
             std::fs::create_dir_all(&skills_dir).unwrap();
             // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-            write_skill_dir(&skills_dir, "example-skill", "name: example-skill\nmodel: sonnet");
+            write_skill_dir(
+                &skills_dir,
+                "example-skill",
+                "name: example-skill\nmodel: sonnet",
+            );
 
             let db = make_db_with_project("p1", "P");
-            let report =
-                populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
             assert_eq!(report.skills_inserted, 1);
             let rows = db.list_project_skills("p1").unwrap();
@@ -2325,11 +2795,14 @@ mod tests {
             std::fs::create_dir_all(&skills_dir).unwrap();
             std::fs::create_dir_all(&disabled_dir).unwrap();
             // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-            write_skill_dir(&disabled_dir, "example-skill", "name: example-skill\nmodel: sonnet");
+            write_skill_dir(
+                &disabled_dir,
+                "example-skill",
+                "name: example-skill\nmodel: sonnet",
+            );
 
             let db = make_db_with_project("p1", "P");
-            let report =
-                populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
             assert_eq!(report.skills_inserted, 0);
             assert_eq!(db.list_project_skills("p1").unwrap().len(), 0);
@@ -2353,23 +2826,30 @@ mod tests {
             std::fs::create_dir_all(&skills_dir).unwrap();
             std::fs::create_dir_all(&disabled_dir).unwrap();
             // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-            write_skill_dir(&skills_dir, "example-skill", "name: example-skill\nmodel: sonnet");
+            write_skill_dir(
+                &skills_dir,
+                "example-skill",
+                "name: example-skill\nmodel: sonnet",
+            );
             // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-            write_skill_dir(&disabled_dir, "example-skill", "name: example-skill\nmodel: sonnet");
+            write_skill_dir(
+                &disabled_dir,
+                "example-skill",
+                "name: example-skill\nmodel: sonnet",
+            );
 
             let db = make_db_with_project("p1", "P");
-            let report =
-                populate_project_state_from_filesystem("p1", "P", &folder, &db);
+            let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
             assert_eq!(report.skills_inserted, 0);
             assert!(db.list_project_skills("p1").unwrap().is_empty());
             assert!(skills_dir.join("example-skill").join("SKILL.md").exists());
             assert!(disabled_dir.join("example-skill").join("SKILL.md").exists());
             assert!(
-                report.warnings.iter().any(|w|
-                    w.contains("example-skill")
-                        && w.contains("skills.disabled/")
-                ),
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("example-skill") && w.contains("skills.disabled/")),
                 "expected both-locations warning for skill example-skill, got: {:?}",
                 report.warnings
             );
@@ -2412,8 +2892,7 @@ mod tests {
         .unwrap();
 
         let db = make_db_with_project("p1", "P");
-        let report =
-            populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
         // 2 PostToolUse hooks + 1 PostCompact = 3
         assert_eq!(report.hooks_inserted, 3);
@@ -2437,12 +2916,14 @@ mod tests {
         let folder = scratch_dir("hooks-nosettings");
         std::fs::create_dir_all(folder.join(".claude")).unwrap();
         let db = make_db_with_project("p1", "P");
-        let report =
-            populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
         assert_eq!(report.hooks_inserted, 0);
         // KG/codegraph still populate; only hooks are missing.
-        assert!(report.warnings.is_empty(),
-                "no warnings expected for missing settings.json: {:?}", report.warnings);
+        assert!(
+            report.warnings.is_empty(),
+            "no warnings expected for missing settings.json: {:?}",
+            report.warnings
+        );
         std::fs::remove_dir_all(&folder).ok();
     }
 
@@ -2453,8 +2934,7 @@ mod tests {
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(claude.join("settings.json"), "{not json").unwrap();
         let db = make_db_with_project("p1", "P");
-        let report =
-            populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
         assert_eq!(report.hooks_inserted, 0);
         assert!(report
             .warnings
@@ -2492,19 +2972,81 @@ mod tests {
 }
 "#;
         std::fs::write(claude.join("settings.json"), jsonc).unwrap();
-        assert!(serde_json::from_str::<JsonValue>(jsonc).is_err(), "fixture must be JSONC");
+        assert!(
+            serde_json::from_str::<JsonValue>(jsonc).is_err(),
+            "fixture must be JSONC"
+        );
 
         let db = make_db_with_project("p1", "P");
         let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
         assert_eq!(report.hooks_inserted, 3, "warnings: {:?}", report.warnings);
         let rows = db.list_project_hooks("p1").unwrap();
-        let ruff = rows.iter().find(|h| h.command.contains("ruff")).expect("ruff");
-        assert_eq!((ruff.event.as_str(), ruff.matcher.as_str()), ("PostToolUse", "Edit(*.py)"));
+        let ruff = rows
+            .iter()
+            .find(|h| h.command.contains("ruff"))
+            .expect("ruff");
+        assert_eq!(
+            (ruff.event.as_str(), ruff.matcher.as_str()),
+            ("PostToolUse", "Edit(*.py)")
+        );
         assert_eq!(ruff.timeout_ms, Some(5_000));
-        let pyright = rows.iter().find(|h| h.command == "pyright").expect("pyright");
-        assert_eq!(pyright.config.get("background"), Some(&serde_json::json!(true)));
+        let pyright = rows
+            .iter()
+            .find(|h| h.command == "pyright")
+            .expect("pyright");
+        assert_eq!(
+            pyright.config.get("background"),
+            Some(&serde_json::json!(true))
+        );
         let stop = rows.iter().find(|h| h.event == "Stop").expect("Stop");
         assert_eq!(stop.matcher, "");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn populate_hooks_keeps_exec_form_windows_hooks_distinct() {
+        let folder = scratch_dir("hooks-exec-form");
+        let claude = folder.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let body = serde_json::json!({
+            "hooks": {
+                "SessionStart": [{
+                    "matcher": "startup",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "powershell.exe",
+                            "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/ensure-containers.ps1"],
+                            "timeout": 15,
+                            "async": true
+                        },
+                        {
+                            "type": "command",
+                            "command": "powershell.exe",
+                            "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/context-size-check.ps1"],
+                            "timeout": 10
+                        }
+                    ]
+                }]
+            }
+        });
+        std::fs::write(claude.join("settings.json"), body.to_string()).unwrap();
+
+        let db = make_db_with_project("p1", "P");
+        let report = populate_project_state_from_filesystem("p1", "P", &folder, &db);
+        assert_eq!(report.hooks_inserted, 2, "warnings: {:?}", report.warnings);
+        let rows = db.list_project_hooks("p1").unwrap();
+        assert_eq!(
+            rows.len(),
+            2,
+            "exec-form hooks must NOT collide on bare powershell.exe"
+        );
+        assert!(rows
+            .iter()
+            .any(|h| h.command.contains("ensure-containers.ps1")));
+        assert!(rows
+            .iter()
+            .any(|h| h.command.contains("context-size-check.ps1")));
         std::fs::remove_dir_all(&folder).ok();
     }
 
@@ -2514,8 +3056,7 @@ mod tests {
     fn populate_kg_bindings_writes_primary_and_shared() {
         let folder = scratch_dir("kg");
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         assert_eq!(report.kg_bindings_inserted, 2);
 
         let bindings = db.list_project_kg_bindings("p1").unwrap();
@@ -2542,7 +3083,10 @@ mod tests {
         // `http://localhost:8081` literal this writer snapshotted.
         assert_eq!(primary.weaviate_url, None);
         let shared = bindings.iter().find(|b| b.role == "shared").unwrap();
-        assert_eq!(shared.collection_name, "VibeCodedOrchestrator_KnowledgeGraph");
+        assert_eq!(
+            shared.collection_name,
+            "VibeCodedOrchestrator_KnowledgeGraph"
+        );
         assert_eq!(shared.weaviate_url, None);
 
         std::fs::remove_dir_all(&folder).ok();
@@ -2554,8 +3098,7 @@ mod tests {
     fn populate_kg_collection_access_grants_own_and_shared() {
         let folder = scratch_dir("kg-access-default");
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
 
         // 3 default rows: own primary (write), own dev (write), shared (WRITE).
         // v0.2.49 Step F SB2 (L2-SB1): shared default flipped read→write
@@ -2596,8 +3139,7 @@ mod tests {
         db.kg_set_access("p1", "Acme_Development", "write").unwrap();
 
         // Re-run.
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         // No new rows inserted — every default already exists.
         assert_eq!(report.kg_access_rows_inserted, 0);
 
@@ -2623,8 +3165,7 @@ mod tests {
         // can't read its own KG.
         let folder = scratch_dir("kg-access-empty");
         let db = make_db_with_project("p1", "Empty");
-        let report =
-            populate_project_state_from_filesystem("p1", "Empty", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Empty", &folder, &db);
         assert_eq!(report.kg_access_rows_inserted, 3);
         std::fs::remove_dir_all(&folder).ok();
     }
@@ -2633,12 +3174,7 @@ mod tests {
     fn populate_codegraph_binding_uses_sanitized_prefix() {
         let folder = scratch_dir("cg");
         let db = make_db_with_project("p1", "my project name");
-        let report = populate_project_state_from_filesystem(
-            "p1",
-            "my project name",
-            &folder,
-            &db,
-        );
+        let report = populate_project_state_from_filesystem("p1", "my project name", &folder, &db);
         assert_eq!(report.codegraph_bindings_inserted, 1);
         let cg = db.get_project_codegraph_binding("p1").unwrap().unwrap();
         // canonical_class_prefix PascalCases whitespace-separated words.
@@ -2658,8 +3194,7 @@ mod tests {
     fn populate_codegraph_binding_preserves_underscore_prefix() {
         let folder = scratch_dir("cg-underscore");
         let db = make_db_with_project("p1", "Camel_Case");
-        let report =
-            populate_project_state_from_filesystem("p1", "Camel_Case", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Camel_Case", &folder, &db);
         assert_eq!(report.codegraph_bindings_inserted, 1);
         let cg = db.get_project_codegraph_binding("p1").unwrap().unwrap();
         assert_eq!(
@@ -2691,8 +3226,7 @@ mod tests {
             &JsonValue::Null,
         )
         .unwrap();
-        let report =
-            populate_project_state_from_filesystem("p1", "Camel_Case", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Camel_Case", &folder, &db);
         // No new binding inserted (the stored one wins).
         assert_eq!(report.codegraph_bindings_inserted, 0);
         let cg = db.get_project_codegraph_binding("p1").unwrap().unwrap();
@@ -2752,12 +3286,18 @@ mod tests {
         let agents_dir = folder.join(".claude/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
         // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-        write_agent_file(&agents_dir, "example-agent.md", "name: example-agent\nmodel: sonnet", "");
+        write_agent_file(
+            &agents_dir,
+            "example-agent.md",
+            "name: example-agent\nmodel: sonnet",
+            "",
+        );
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
         // User disables it via the GUI.
-        db.set_project_agent_enabled("p1", "example-agent", false).unwrap();
+        db.set_project_agent_enabled("p1", "example-agent", false)
+            .unwrap();
         // Re-run populate (e.g. user re-onboards the project).
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
@@ -2780,7 +3320,8 @@ mod tests {
 
         let db = make_db_with_project("p1", "P");
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
-        db.set_project_skill_enabled("p1", "example-skill", false).unwrap();
+        db.set_project_skill_enabled("p1", "example-skill", false)
+            .unwrap();
         populate_project_state_from_filesystem("p1", "P", &folder, &db);
 
         let skills = db.list_project_skills("p1").unwrap();
@@ -2811,7 +3352,10 @@ mod tests {
 
         let hooks = db.list_project_hooks("p1").unwrap();
         assert_eq!(hooks.len(), 1);
-        assert!(!hooks[0].enabled, "user's disabled flag must survive on hooks too");
+        assert!(
+            !hooks[0].enabled,
+            "user's disabled flag must survive on hooks too"
+        );
         std::fs::remove_dir_all(&folder).ok();
     }
 
@@ -2852,7 +3396,13 @@ mod tests {
 
         // 5 agents — we'll disable 3, leave 2 enabled.
         // Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-        for n in &["example-agent", "planner", "tester", "reviewer", "architect"] {
+        for n in &[
+            "example-agent",
+            "planner",
+            "tester",
+            "reviewer",
+            "architect",
+        ] {
             write_agent_file(
                 &agents_dir,
                 &format!("{}.md", n),
@@ -2888,12 +3438,7 @@ mod tests {
         let db = make_db_with_project("p1", "MultiPreserve");
 
         // First populate — establish baseline.
-        let r1 = populate_project_state_from_filesystem(
-            "p1",
-            "MultiPreserve",
-            &folder,
-            &db,
-        );
+        let r1 = populate_project_state_from_filesystem("p1", "MultiPreserve", &folder, &db);
         assert_eq!(r1.agents_inserted, 5, "baseline: 5 agents seeded");
         assert_eq!(r1.skills_inserted, 4, "baseline: 4 skills seeded");
         assert_eq!(r1.hooks_inserted, 3, "baseline: 3 hooks seeded");
@@ -2913,7 +3458,8 @@ mod tests {
             .iter()
             .find(|h| h.command == "hook-pre")
             .expect("hook-pre seeded");
-        db.set_project_hook_enabled(disabled_hook.id, false).unwrap();
+        db.set_project_hook_enabled(disabled_hook.id, false)
+            .unwrap();
         let disabled_hook_id = disabled_hook.id;
 
         // Sanity snapshot pre-second-populate.
@@ -2939,12 +3485,7 @@ mod tests {
         // Second populate — same on-disk filesystem, simulating the next
         // launcher boot's populate sweep OR the orchestrator-root
         // ensure_orchestrator_root call.
-        let r2 = populate_project_state_from_filesystem(
-            "p1",
-            "MultiPreserve",
-            &folder,
-            &db,
-        );
+        let r2 = populate_project_state_from_filesystem("p1", "MultiPreserve", &folder, &db);
         // Re-run reports hits because the upsert touches every row, but
         // the disabled flag must not have been clobbered. The exact
         // *_inserted counts include re-upsert hits in the underlying
@@ -3063,8 +3604,7 @@ mod tests {
     fn empty_project_folder_still_writes_kg_and_codegraph() {
         let folder = scratch_dir("empty");
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         assert_eq!(report.agents_inserted, 0);
         assert_eq!(report.skills_inserted, 0);
         assert_eq!(report.hooks_inserted, 0);
@@ -3089,7 +3629,7 @@ mod tests {
                 "weaviate-kg": {
                     "command": "/usr/bin/python3",
                     "args": ["-m", "weaviate_mcp.server"],
-                    "env": {"OLLAMA_URL": "http://localhost:11435"}
+                    "env": {"LOCAL_MODELS_URL": "http://localhost:11435"}
                 },
                 "ecosystem-app-1-live": {
                     "command": "/usr/local/bin/ecosystem-app-1-live",
@@ -3104,22 +3644,31 @@ mod tests {
         .unwrap();
 
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
 
         assert_eq!(report.mcp_servers_inserted, 2);
         let mcp = db.list_project_mcp_servers("p1").unwrap();
         assert_eq!(mcp.len(), 2);
-        let by_name: std::collections::HashMap<&str, &crate::db::project_mcp_servers::ProjectMcpServer> =
-            mcp.iter().map(|m| (m.mcp_name.as_str(), m)).collect();
+        let by_name: std::collections::HashMap<
+            &str,
+            &crate::db::project_mcp_servers::ProjectMcpServer,
+        > = mcp.iter().map(|m| (m.mcp_name.as_str(), m)).collect();
         let weaviate = by_name.get("weaviate-kg").expect("weaviate-kg row");
         assert!(!weaviate.is_user_added, "weaviate-kg is bundled");
         assert_eq!(weaviate.source, "bundled");
         assert_eq!(weaviate.command.as_deref(), Some("/usr/bin/python3"));
-        assert_eq!(weaviate.source_file.as_deref(), Some(".claude/settings.json"));
+        assert_eq!(
+            weaviate.source_file.as_deref(),
+            Some(".claude/settings.json")
+        );
 
-        let ecosystem_app = by_name.get("ecosystem-app-1-live").expect("ecosystem-app-1-live row");
-        assert!(ecosystem_app.is_user_added, "ecosystem-app-1-live is user-added");
+        let ecosystem_app = by_name
+            .get("ecosystem-app-1-live")
+            .expect("ecosystem-app-1-live row");
+        assert!(
+            ecosystem_app.is_user_added,
+            "ecosystem-app-1-live is user-added"
+        );
         assert_eq!(ecosystem_app.source, "user");
 
         // Custom MCP tab feed surfaces only the user-added entry.
@@ -3152,8 +3701,7 @@ mod tests {
         .unwrap();
 
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
 
         assert_eq!(report.mcp_servers_inserted, 1);
         let rows = db.list_user_added_mcp_servers("p1").unwrap();
@@ -3197,8 +3745,7 @@ mod tests {
         .unwrap();
 
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
 
         // 4 register calls: 2 from settings.json + 2 from .mcp.json. The
         // shared-name UPSERTs once, so the table has 3 distinct rows but
@@ -3243,7 +3790,8 @@ mod tests {
         let db = make_db_with_project("p1", "Acme");
         populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         // User disables it via the GUI.
-        db.set_project_mcp_server_enabled("p1", "my-mcp", false).unwrap();
+        db.set_project_mcp_server_enabled("p1", "my-mcp", false)
+            .unwrap();
         // Re-run populate — disabled flag must survive.
         populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         let rows = db.list_project_mcp_servers("p1").unwrap();
@@ -3263,8 +3811,7 @@ mod tests {
         // file is not an error condition).
         let folder = scratch_dir("mcp-none");
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         assert_eq!(report.mcp_servers_inserted, 0);
         // The KG/codegraph/access populators run unconditionally and
         // generate no MCP-related warnings.
@@ -3292,8 +3839,7 @@ mod tests {
         std::fs::write(folder.join(".mcp.json"), "{not json").unwrap();
 
         let db = make_db_with_project("p1", "Acme");
-        let report =
-            populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
+        let report = populate_project_state_from_filesystem("p1", "Acme", &folder, &db);
         assert_eq!(report.mcp_servers_inserted, 0);
         assert!(
             report
@@ -3380,19 +3926,18 @@ mod tests {
         .unwrap();
 
         let db = make_db_with_project("acme-id", "Acme");
-        let report = populate_project_state_from_filesystem(
-            "acme-id",
-            "Acme",
-            &folder,
-            &db,
-        );
+        let report = populate_project_state_from_filesystem("acme-id", "Acme", &folder, &db);
 
         assert_eq!(report.agents_inserted, 26);
         assert_eq!(report.skills_inserted, 4);
         assert_eq!(report.hooks_inserted, 2);
         assert_eq!(report.kg_bindings_inserted, 2);
         assert_eq!(report.codegraph_bindings_inserted, 1);
-        assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+        assert!(
+            report.warnings.is_empty(),
+            "warnings: {:?}",
+            report.warnings
+        );
 
         // Snapshot is what the GUI consumes — verify it has everything.
         let snap = db.get_project_state_snapshot("acme-id").unwrap();
@@ -3426,7 +3971,14 @@ mod tests {
         // Add a second project so we can verify access lands on BOTH.
         let folder2 = if cfg!(windows) { r"C:\tmp\y" } else { "/tmp/y" };
         let slug2 = db.generate_unique_slug("P2").unwrap();
-        db.insert_project("p2", "P2", folder2, crate::db::models::ProjectHost::Base, &slug2).unwrap();
+        db.insert_project(
+            "p2",
+            "P2",
+            folder2,
+            crate::db::models::ProjectHost::Base,
+            &slug2,
+        )
+        .unwrap();
 
         let mut report = PopulateReport::default();
         populate_kg_collection_access_for_global_module(
@@ -3437,7 +3989,11 @@ mod tests {
 
         // 1 collection × 2 projects = 2 access rows inserted.
         assert_eq!(report.kg_access_rows_inserted, 2);
-        assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+        assert!(
+            report.warnings.is_empty(),
+            "warnings: {:?}",
+            report.warnings
+        );
 
         let p1_access = db.kg_get_access("p1", "RLMeta_KnowledgeGraph").unwrap();
         let p2_access = db.kg_get_access("p2", "RLMeta_KnowledgeGraph").unwrap();
@@ -3614,11 +4170,7 @@ mod tests {
         let db = Db::open_in_memory().expect("in-memory db");
 
         let mut report = PopulateReport::default();
-        populate_kg_collection_access_for_global_module(
-            &["MetaKG".to_string()],
-            &db,
-            &mut report,
-        );
+        populate_kg_collection_access_for_global_module(&["MetaKG".to_string()], &db, &mut report);
 
         assert_eq!(report.kg_access_rows_inserted, 0);
         assert!(report.warnings.is_empty());
@@ -3656,5 +4208,4 @@ mod standby_tests {
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert_typed_standby(&report.warnings[0]);
     }
-
 }

@@ -1,16 +1,25 @@
 <script lang="ts">
+  // Collection picker at the top of the Knowledge Graph page (approved GUI
+  // mockup, 2026-12-04): one select over every KG collection this project
+  // can see, its access level and note count, the collection's Access…
+  // dialog, and the two refresh buttons. Collections the project cannot
+  // read stay listed (disabled) so the user knows they exist.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import type { KgCollectionAccess } from '$lib/types/project-state';
   import { formatCount, formatCountAge } from '$lib/kg/count-display';
+  import { defaultCollection } from '$lib/kg/kg-view';
 
   let {
     projectId,
+    selected,
     onBrowse,
     onAccess,
   }: {
     projectId: string;
+    /** The collection on screen (null before the first pick). */
+    selected: string | null;
     onBrowse: (collection: string) => void;
     onAccess: (collection: string) => void;
   } = $props();
@@ -23,10 +32,16 @@
   // every collection once and refills that cache.
   let counting = $state(false);
 
+  const current = $derived(collections.find((c) => c.name === selected) ?? null);
+
   async function load() {
     loading = true;
     try {
       collections = await invoke<KgCollectionAccess[]>('kg_list_collections', { projectId });
+      if (!selected || !collections.some((c) => c.name === selected && c.access !== 'none')) {
+        const first = defaultCollection(collections);
+        if (first) onBrowse(first);
+      }
     } catch (e) {
       toast.error(e);
     } finally {
@@ -49,99 +64,87 @@
   onMount(load);
 </script>
 
-<div class="cl-host">
-  <header class="cl-header">
-    <h2>KG Collections</h2>
-    <div class="cl-header-actions">
-      <button
-        class="cl-refresh"
-        onclick={refreshCounts}
-        disabled={counting}
-        title="Count every collection once and refresh the cached counts — this loads every collection on this machine into Weaviate's memory (a page load only counts this project's own, the shared, and the granted collections)"
+<div class="cl-bar">
+  <label class="cl-pick">
+    <span>Collection</span>
+    {#if loading && collections.length === 0}
+      <select disabled><option>Loading…</option></select>
+    {:else if collections.length === 0}
+      <select disabled><option>No Weaviate collections found</option></select>
+    {:else}
+      <select
+        value={selected ?? ''}
+        onchange={(e) => onBrowse((e.target as HTMLSelectElement).value)}
       >
-        {counting ? 'Counting…' : 'Refresh counts'}
-      </button>
-      <button class="cl-refresh" onclick={load}>Refresh</button>
-    </div>
-  </header>
-  {#if loading}
-    <p class="cl-empty">Loading…</p>
-  {:else if collections.length === 0}
-    <p class="cl-empty">No Weaviate collections found.</p>
-  {:else}
-    <div class="cl-grid">
-      {#each collections as col}
-        <article class="cl-card">
-          <header class="cl-card-h">
-            <strong>{col.name}</strong>
-            {#if col.is_shared}<span class="cl-badge cl-badge-shared">shared</span>{/if}
-            <span class="cl-access cl-access-{col.access}">{col.access}</span>
-          </header>
-          <p class="cl-meta">
-            {formatCount(col.node_count)} nodes{col.counted_at
-              ? ` · ${formatCountAge(col.counted_at)}`
-              : ''}
-          </p>
-          <div class="cl-actions">
-            <button onclick={() => onBrowse(col.name)} disabled={col.access === 'none'}>Browse</button>
-            <button onclick={() => onAccess(col.name)}>Access…</button>
-          </div>
-        </article>
-      {/each}
-    </div>
+        {#each collections as col (col.name)}
+          <option value={col.name} disabled={col.access === 'none'}>
+            {col.name}{col.is_shared ? ' (shared)' : ''} · {col.access} · {formatCount(col.node_count)} notes
+          </option>
+        {/each}
+      </select>
+    {/if}
+  </label>
+  {#if current}
+    <span class="cl-access cl-access-{current.access}">{current.access}</span>
+    {#if current.is_shared}<span class="cl-badge">shared</span>{/if}
+    <span class="cl-meta">
+      {formatCount(current.node_count)} notes{current.counted_at ? ` · ${formatCountAge(current.counted_at)}` : ''}
+    </span>
+    <button class="cl-btn" onclick={() => onAccess(current.name)}>Access…</button>
   {/if}
+  <span class="cl-sp"></span>
+  <button
+    class="cl-btn"
+    onclick={refreshCounts}
+    disabled={counting}
+    title="Count every collection once and refresh the cached counts — this loads every collection on this machine into Weaviate's memory (a page load only counts this project's own, the shared, and the granted collections)"
+  >
+    {counting ? 'Counting…' : 'Refresh counts'}
+  </button>
+  <button class="cl-btn" onclick={load} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</button>
 </div>
 
 <style>
-  .cl-host { padding: 16px 24px; }
-  .cl-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-  .cl-header h2 { font-size: 16px; margin: 0; }
-  .cl-header-actions { display: flex; gap: 6px; }
-  .cl-header-actions .cl-refresh:disabled { opacity: 0.5; cursor: default; }
-  .cl-refresh {
-    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
-    color: inherit; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
+  .cl-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
-  .cl-empty { color: #888; padding: 24px; text-align: center; }
-  .cl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-  .cl-card {
-    background: rgba(255,255,255,0.04); padding: 10px 12px; border-radius: 6px;
-    border: 1px solid rgba(255,255,255,0.08);
-  }
-  .cl-card-h {
-    display: flex; align-items: center; gap: 6px;
-    /* No flex-wrap: keep title + badges on one line. Long names
-       truncate with ellipsis instead of pushing badges to a new line
-       (which produced overlapping-text glitches in narrow cards
-       reported 2026-04-28). */
-  }
-  .cl-card-h strong {
-    font-size: 13px; flex: 1 1 auto;
-    /* Truncate-on-overflow pattern: min-width: 0 lets the flex item
-       shrink below its content's intrinsic min size; overflow + ellipsis
-       hide the overflow gracefully. */
+  .cl-pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--color-mid);
     min-width: 0;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  .cl-pick select {
+    max-width: min(520px, 60vw);
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 13px;
+  }
+  .cl-sp { flex: 1; }
+  .cl-meta { font-size: 12px; color: var(--color-mid); }
   .cl-badge {
-    font-size: 10px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10.5px; padding: 2px 7px; border-radius: 8px;
     background: rgba(0,191,166,0.15); color: #0fc;
-    flex-shrink: 0;
   }
   .cl-access {
-    font-size: 10px; padding: 1px 6px; border-radius: 8px; text-transform: uppercase;
-    flex-shrink: 0;
+    font-size: 10.5px; padding: 2px 7px; border-radius: 8px; text-transform: uppercase;
   }
   .cl-access-read { background: rgba(123,95,255,0.2); color: #c4b3ff; }
   .cl-access-write { background: rgba(0,191,166,0.2); color: #0fc; }
   .cl-access-none { background: rgba(255,99,99,0.15); color: #f99; }
-  .cl-meta { font-size: 11px; color: #888; margin: 4px 0 8px; }
-  .cl-actions { display: flex; gap: 6px; }
-  .cl-actions button {
-    flex: 1;
-    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
-    color: inherit; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;
+  .cl-btn {
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+    color: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 12px;
   }
-  .cl-actions button:hover { background: rgba(255,255,255,0.12); }
-  .cl-actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .cl-btn:hover:not(:disabled) { background: rgba(255,255,255,0.1); }
+  .cl-btn:disabled { opacity: 0.5; cursor: default; }
 </style>

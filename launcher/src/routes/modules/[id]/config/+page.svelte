@@ -4,8 +4,8 @@
   // URL: /modules/<module_id>/config
   //
   // Reads the URL's `[id]` param, fetches the module's full ConfigTab
-  // schema via the same `get_module_nav_items` command the Sidebar
-  // uses (no second-source — one source of truth for "what does this
+  // schema via the same `get_module_nav_items` command the nav tabs
+  // use (no second-source — one source of truth for "what does this
   // tab look like"), and hands it off to ModuleConfigTab.svelte for
   // rendering.
   //

@@ -55,7 +55,7 @@ Users install these via their container runtime; we don't redistribute binaries.
 | Component | License | Redistribution status |
 |---|---|---|
 | Weaviate | BSD-3-Clause | User runs container from official image |
-| Ollama | MIT | User runs container from official image |
+| llama.cpp | MIT | User runs the pinned container from the official image |
 | Podman | Apache-2.0 | Installed by user |
 | Docker Engine | Apache-2.0 | Installed by user |
 | Docker Desktop | Proprietary (Docker Inc.) | User chooses; we recommend Podman on Linux for no-commercial-license path |
@@ -71,7 +71,6 @@ Users install these via their container runtime; we don't redistribute binaries.
 | `fastapi` | 0.136.1 | MIT | YES |  |
 | `httpx` | 0.28.1 | BSD-3-Clause | YES |  |
 | `mcp` | 1.27.0 | MIT | YES |  |
-| `ollama` | 0.6.2 | MIT | YES |  |
 | `psutil` | 7.2.2 | BSD-3-Clause | YES |  |
 | `pydantic` | 2.13.4 | MIT | YES |  |
 | `PyYAML` | 6.0.3 | MIT | YES |  |

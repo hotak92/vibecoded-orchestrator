@@ -10,8 +10,10 @@
 // `/project/<id>/settings`. The owner reversed that on 2026-10-15: a
 // plain project open (the card body) must land on the project page
 // `/project/<id>` (its default tab), NOT settings — only the explicit
-// ⚙ Settings action goes to `/project/<id>/settings`. This file pins
-// BOTH wirings so the card can never go inert again silently.
+// ⚙ Settings action goes to the settings (since the 2026-12-04 redesign
+// the project page's Settings section, `/project/<id>?section=settings`).
+// This file pins BOTH wirings so the card can never go inert again
+// silently.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -50,7 +52,9 @@ describe('Projects page — card routing (P299-C3)', () => {
     ).toBe(false);
   });
 
-  it('openSettings() routes to the project SETTINGS page (the explicit ⚙ action)', () => {
+  // GUI redesign 2026-12-04: the settings are the project page's Settings
+  // section; `projectSettingsUrl` is the one home of that URL.
+  it('openSettings() routes to the project SETTINGS section (the explicit ⚙ action)', () => {
     const fn = [...walk((PAGE.instance as Node).content)].find(
       (n) => n.type === 'FunctionDeclaration' && isIdent(n.id, 'openSettings'),
     );
@@ -61,9 +65,9 @@ describe('Projects page — card routing (P299-C3)', () => {
     expect(goto.length, 'openSettings() never navigates').toBe(1);
     expect(
       [...walk(goto[0])].some(
-        (n) => n.type === 'TemplateLiteral' && JSON.stringify(n).includes('/settings'),
+        (n) => n.type === 'CallExpression' && isIdent(n.callee, 'projectSettingsUrl'),
       ),
-      'openSettings() does not route to /settings',
+      'openSettings() does not route through projectSettingsUrl',
     ).toBe(true);
   });
 

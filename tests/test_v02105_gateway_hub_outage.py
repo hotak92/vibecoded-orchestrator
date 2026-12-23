@@ -396,9 +396,54 @@ class ResolverClassificationTests(unittest.TestCase):
     def test_a_timeout_and_a_dropped_connection_are_not(self) -> None:
         import requests
         for exc in (requests.Timeout("slow"), requests.ConnectionError("reset")):
-            with self.subTest(exc=exc):
+            with self.subTest(exc=type(exc).__name__):
                 err = self.PC._transport_error(exc, "x")
                 self.assertNotIsInstance(err, self.PC.HubNotRunning)
+
+
+class HubStoppedByAnUpdateIsQuietTests(unittest.TestCase):
+    """An update stops vct-hub on purpose: the hub-down line drops to INFO,
+    so it no longer buries the run's real error in its stderr tail."""
+
+    def _levels(self, during_update: bool) -> list[int]:
+        import logging
+
+        from vco_lib import update_gate
+
+        resolver = VendorKeyResolver(getter=_hub_down, ttl_s=300, clock=_Clock())
+        records: list[int] = []
+
+        class _Grab(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if "NOT RUNNING" in record.getMessage():
+                    records.append(record.levelno)
+
+        handler = _Grab()
+        target = logging.getLogger("model_router.secrets")
+        target.addHandler(handler)
+        old_level = target.level
+        target.setLevel(logging.DEBUG)
+        os.environ.pop(update_gate.HUB_STOPPED_ENV, None)
+        try:
+            if during_update:
+                update_gate.mark_hub_stopped_for_update()
+            result = resolver.resolve(ACME)
+            self.assertTrue(result.hub_unreachable)
+        finally:
+            update_gate.clear_hub_stopped_for_update()
+            target.removeHandler(handler)
+            target.setLevel(old_level)
+        return records
+
+    def test_info_during_an_update(self) -> None:
+        import logging
+
+        self.assertEqual(self._levels(True), [logging.INFO])
+
+    def test_warning_outside_an_update(self) -> None:
+        import logging
+
+        self.assertEqual(self._levels(False), [logging.WARNING])
 
 
 if __name__ == "__main__":  # pragma: no cover

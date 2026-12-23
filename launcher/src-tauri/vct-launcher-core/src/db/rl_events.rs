@@ -26,8 +26,10 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 
+use super::rl_events_select::{self as select, SqlParams};
 use super::Db;
 
 /// One RL event row. Matches the migration-025 schema (+ the migration-039
@@ -65,6 +67,15 @@ pub struct RlEvent {
 
 /// RL-14: the app_state key guarding the one-time historical marking pass.
 /// Present (any value) ⇒ the backfill already ran on this launcher.db.
+/// What [`Db::insert_rl_event`] returns when `project_id` names no
+/// registered project (migration 053 moved this rule from a foreign key into
+/// the writer). It keeps the words "FOREIGN KEY" on purpose: the hub's POST
+/// handler (`vct-hub/src/rl_events_api.rs`) answers 422 `unknown_project_id`
+/// on exactly that substring, the answer the Python writer re-resolves its
+/// cached project identity on.
+pub const UNKNOWN_PROJECT_ID_ERROR: &str =
+    "insert rl_event: FOREIGN KEY constraint failed (project_id names no registered project)";
+
 pub const QUARANTINE_BACKFILL_STATE_KEY: &str = "rl_events.quarantine_backfill_v1";
 
 /// RL-14: stable reason tag for the historical out-of-range-score class.
@@ -95,7 +106,7 @@ pub const QUARANTINE_REASON_SCORE_OUT_OF_RANGE: &str = "score_out_of_range";
 // `vco_lib/rl_archive.py` is the shared reader (and its `python -m` CLI).
 //
 // CRASH ORDERING: the archive is written to `<name>.jsonl.gz.pending`, fsynced,
-// and VERIFIED (re-read + line count) BEFORE any DELETE. It is renamed to its
+// and VERIFIED (re-read: line count + SHA-256 of the bytes) BEFORE any DELETE. It is renamed to its
 // final `.jsonl.gz` name only AFTER the DELETE succeeds. So a crash between the
 // two leaves a `.pending` file the reader ignores while the rows are still in
 // the DB — no loss, and no double-count. A crash after the DELETE but before
@@ -174,10 +185,13 @@ fn write_pending_archive(dir: &Path, stem: &str, rows: &[RlEvent]) -> Result<Pat
         let _ = std::fs::remove_file(p);
     };
 
-    // Build the gzip stream.
+    // Build the gzip stream. A-014 (v0.2.107): the SHA-256 of the
+    // uncompressed bytes is taken while writing, so the read-back below can
+    // check every byte, not only the line count.
     let file = std::fs::File::create(&pending)
         .map_err(|e| format!("rl archive: create {}: {}", pending.display(), e))?;
     let mut enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    let mut written = Sha256::new();
     for row in rows {
         let line = match archive_line(row) {
             Ok(l) => l,
@@ -187,12 +201,18 @@ fn write_pending_archive(dir: &Path, stem: &str, rows: &[RlEvent]) -> Result<Pat
                 return Err(e);
             }
         };
-        if let Err(e) = enc.write_all(line.as_bytes()).and_then(|_| enc.write_all(b"\n")) {
+        if let Err(e) = enc
+            .write_all(line.as_bytes())
+            .and_then(|_| enc.write_all(b"\n"))
+        {
             let _ = enc.finish();
             cleanup(&pending);
             return Err(format!("rl archive: write {}: {}", pending.display(), e));
         }
+        written.update(line.as_bytes());
+        written.update(b"\n");
     }
+    let written: Vec<u8> = written.finalize().to_vec();
     // finish() flushes the deflate trailer; sync_all() puts the bytes on the
     // platter BEFORE we are allowed to delete the rows they represent.
     let file = match enc.finish() {
@@ -208,19 +228,12 @@ fn write_pending_archive(dir: &Path, stem: &str, rows: &[RlEvent]) -> Result<Pat
     }
     drop(file);
 
-    // VERIFY: re-open, decompress, count lines. An archive we cannot read back
-    // is a delete with extra steps — refuse to proceed on any mismatch.
-    match verify_archive_line_count(&pending) {
-        Ok(n) if n == rows.len() => Ok(pending),
-        Ok(n) => {
-            cleanup(&pending);
-            Err(format!(
-                "rl archive: verify {} — {} lines readable, {} expected",
-                pending.display(),
-                n,
-                rows.len()
-            ))
-        }
+    // VERIFY: re-open, decompress, count lines AND compare the checksum of the
+    // bytes read back with the one taken while writing. An archive we cannot
+    // read back exactly is a delete with extra steps — refuse to proceed on
+    // any mismatch.
+    match check_archive_matches(&pending, rows.len(), &written) {
+        Ok(()) => Ok(pending),
         Err(e) => {
             cleanup(&pending);
             Err(e)
@@ -228,22 +241,53 @@ fn write_pending_archive(dir: &Path, stem: &str, rows: &[RlEvent]) -> Result<Pat
     }
 }
 
-/// Decompress `path` and count newline-terminated records. Used as the
-/// post-write verification gate (and by the archive tests).
-fn verify_archive_line_count(path: &Path) -> Result<usize, String> {
+/// The verification gate in front of every DELETE: the archive at `path`,
+/// read back, holds exactly `rows_expected` records and its bytes hash to
+/// `sum_expected` (taken while writing). Any mismatch or read error is `Err`.
+fn check_archive_matches(
+    path: &Path,
+    rows_expected: usize,
+    sum_expected: &[u8],
+) -> Result<(), String> {
+    let (n, sum) = verify_archive(path)?;
+    if n != rows_expected {
+        return Err(format!(
+            "rl archive: verify {} — {} lines readable, {} expected",
+            path.display(),
+            n,
+            rows_expected
+        ));
+    }
+    if sum != sum_expected {
+        return Err(format!(
+            "rl archive: verify {} — checksum of the bytes read back differs from the bytes written",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Decompress `path`, count its non-empty records and take the SHA-256 of
+/// every line as read back (each followed by the `\n` the writer put after
+/// it). Used as the post-write verification gate: the count must equal the
+/// rows selected and the checksum the one taken while writing.
+fn verify_archive(path: &Path) -> Result<(usize, Vec<u8>), String> {
     use std::io::BufRead;
     let f = std::fs::File::open(path)
         .map_err(|e| format!("rl archive: reopen {}: {}", path.display(), e))?;
     let dec = flate2::read::GzDecoder::new(f);
     let reader = std::io::BufReader::new(dec);
     let mut n = 0usize;
+    let mut sum = Sha256::new();
     for line in reader.lines() {
         let line = line.map_err(|e| format!("rl archive: decode {}: {}", path.display(), e))?;
+        sum.update(line.as_bytes());
+        sum.update(b"\n");
         if !line.trim().is_empty() {
             n += 1;
         }
     }
-    Ok(n)
+    Ok((n, sum.finalize().to_vec()))
 }
 
 /// Row ids recorded in an archive sidecar, in file order.
@@ -284,9 +328,9 @@ fn published_path_for_pending(pending: &Path) -> Result<PathBuf, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .ok_or_else(|| format!("rl archive: {} has no file name", pending.display()))?;
-    let stem = name.strip_suffix(RL_ARCHIVE_PENDING_SUFFIX).ok_or_else(|| {
-        format!("rl archive: {} is not a pending sidecar", pending.display())
-    })?;
+    let stem = name
+        .strip_suffix(RL_ARCHIVE_PENDING_SUFFIX)
+        .ok_or_else(|| format!("rl archive: {} is not a pending sidecar", pending.display()))?;
     let dir = pending
         .parent()
         .ok_or_else(|| format!("rl archive: {} has no parent dir", pending.display()))?;
@@ -301,7 +345,13 @@ fn archive_stem(project_id: Option<&str>, rows: &[RlEvent]) -> String {
         Some(p) if !p.is_empty() => {
             let safe: String = p
                 .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
                 .collect();
             safe
         }
@@ -309,7 +359,14 @@ fn archive_stem(project_id: Option<&str>, rows: &[RlEvent]) -> String {
     };
     let lo = rows.iter().map(|r| r.id).min().unwrap_or(0);
     let hi = rows.iter().map(|r| r.id).max().unwrap_or(0);
-    format!("rl_events-{}-{}-{}-{}-{}rows", ts, scope, lo, hi, rows.len())
+    format!(
+        "rl_events-{}-{}-{}-{}-{}rows",
+        ts,
+        scope,
+        lo,
+        hi,
+        rows.len()
+    )
 }
 
 impl Db {
@@ -365,13 +422,24 @@ impl Db {
         if let Some(id) = existing {
             return Ok(id);
         }
-        guard
+        // A-022 / migration 053: rl_events has no foreign key to `projects`
+        // any more (a project's events outlive its unregister), so the
+        // "project_id names a registered project" rule lives HERE, in the
+        // one writer: the INSERT inserts nothing when ?4 is set and no such
+        // project exists, in the same statement (no check-then-insert window
+        // against a concurrent unregister). The same statement copies the
+        // project's name into project_name when the writer sent none, so a
+        // row stays attributable after its project is gone.
+        let inserted = guard
             .execute(
                 "INSERT INTO rl_events
                     (event_type, schema_version, ts, project_id, project_name,
                      task_id, task_type, embedding_source, embedding_dim,
                      embedding_model, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 SELECT ?1, ?2, ?3, ?4,
+                        COALESCE(?5, (SELECT p.name FROM projects p WHERE p.id = ?4)),
+                        ?6, ?7, ?8, ?9, ?10, ?11
+                  WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = ?4)",
                 params![
                     event_type,
                     schema_version,
@@ -387,6 +455,9 @@ impl Db {
                 ],
             )
             .map_err(|e| format!("insert rl_event: {}", e))?;
+        if inserted == 0 {
+            return Err(UNKNOWN_PROJECT_ID_ERROR.to_string());
+        }
         Ok(guard.last_insert_rowid())
     }
 
@@ -411,70 +482,74 @@ impl Db {
         limit: u32,
         include_quarantined: bool,
     ) -> Result<Vec<RlEvent>, String> {
-        // Build the WHERE clause + params iteratively to keep the prepared
-        // statement cache-friendly across common filter combinations.
-        let mut sql = String::from(
-            "SELECT id, event_type, schema_version, ts, project_id, project_name,
-                    task_id, task_type, embedding_source, embedding_dim,
-                    embedding_model, payload_json, quarantined_at, quarantine_reason
-               FROM rl_events
-              WHERE 1=1",
-        );
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        if let Some(p) = project_id {
-            sql.push_str(" AND project_id = ?");
-            params_vec.push(Box::new(p.to_string()));
-        }
-        if let Some(et) = event_type {
-            sql.push_str(" AND event_type = ?");
-            params_vec.push(Box::new(et.to_string()));
-        }
-        if let Some(s) = since_ms {
-            sql.push_str(" AND ts >= ?");
-            params_vec.push(Box::new(s));
-        }
-        if let Some(u) = until_ms {
-            sql.push_str(" AND ts <= ?");
-            params_vec.push(Box::new(u));
-        }
-        if !include_quarantined {
-            sql.push_str(" AND quarantined_at IS NULL");
-        }
-        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
-        params_vec.push(Box::new(limit as i64));
+        self.list_rl_events_page(
+            project_id,
+            event_type,
+            since_ms,
+            until_ms,
+            None,
+            limit,
+            None,
+            include_quarantined,
+        )
+    }
 
-        let guard = self.lock();
-        let mut stmt = guard
-            .prepare(&sql)
-            .map_err(|e| format!("prepare list_rl_events: {}", e))?;
-        let param_refs: Vec<&dyn rusqlite::ToSql> =
-            params_vec.iter().map(|b| b.as_ref()).collect();
-        let rows = stmt
-            .query_map(param_refs.as_slice(), |row| {
-                Ok(RlEvent {
-                    id: row.get(0)?,
-                    event_type: row.get(1)?,
-                    schema_version: row.get(2)?,
-                    ts_ms: row.get(3)?,
-                    project_id: row.get(4)?,
-                    project_name: row.get(5)?,
-                    task_id: row.get(6)?,
-                    task_type: row.get(7)?,
-                    embedding_source: row.get(8)?,
-                    embedding_dim: row.get(9)?,
-                    embedding_model: row.get(10)?,
-                    payload_json: row.get(11)?,
-                    quarantined_at: row.get(12)?,
-                    quarantine_reason: row.get(13)?,
-                })
-            })
-            .map_err(|e| format!("query list_rl_events: {}", e))?;
-
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(|e| format!("read rl_event row: {}", e))?);
-        }
-        Ok(out)
+    /// One PAGE of [`Db::list_rl_events`] (same filters, same newest-first
+    /// order), for a reader that walks a large window (MCPREAD-05).
+    ///
+    ///   * `before` — keyset cursor `(ts_ms, id)` of the last row of the
+    ///     previous page: only rows strictly older in `(ts, id)` order are
+    ///     returned, so a page boundary never skips or repeats a row that
+    ///     shares a timestamp with its neighbour.
+    ///   * `max_bytes` — the page ends once the `payload_json` bytes it holds
+    ///     reach this many (at least one row is always returned, so a single
+    ///     row larger than the bound still pages forward). Bounds the memory
+    ///     a page costs the hub and the reader, whatever the row size.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_rl_events_page(
+        &self,
+        project_id: Option<&str>,
+        event_type: Option<&str>,
+        since_ms: Option<i64>,
+        until_ms: Option<i64>,
+        before: Option<(i64, i64)>,
+        limit: u32,
+        max_bytes: Option<usize>,
+        include_quarantined: bool,
+    ) -> Result<Vec<RlEvent>, String> {
+        self.with_read_conn(|conn| {
+            let queries = list_queries(
+                conn,
+                project_id,
+                event_type,
+                since_ms,
+                until_ms,
+                before,
+                limit,
+                include_quarantined,
+            )?;
+            let mut out: Vec<RlEvent> = Vec::new();
+            if limit == 0 {
+                return Ok(out);
+            }
+            let mut bytes = 0usize;
+            select::merge_by_ts(
+                conn,
+                &queries,
+                true,
+                |row| {
+                    let e = select::event_from_row(row)?;
+                    Ok(((e.ts_ms, e.id), e))
+                },
+                |_key, e| {
+                    bytes += e.payload_json.len();
+                    out.push(e);
+                    out.len() < limit as usize && !matches!(max_bytes, Some(cap) if bytes >= cap)
+                },
+            )
+            .map_err(|e| format!("list_rl_events: {}", e))?;
+            Ok(out)
+        })
     }
 
     /// v0.2.100 W5R-13: one project's rl_events grouped by
@@ -487,22 +562,27 @@ impl Db {
         &self,
         project_id: &str,
     ) -> Result<Vec<(Option<String>, String, i64)>, String> {
-        let guard = self.lock();
-        let mut stmt = guard
-            .prepare(
-                "SELECT embedding_source, event_type, COUNT(*) FROM rl_events
-                  WHERE project_id = ?1
-                  GROUP BY embedding_source, event_type
-                  ORDER BY embedding_source, event_type",
-            )
-            .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
-        let rows = stmt
-            .query_map(params![project_id], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })
-            .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("count_rl_events_by_source: {}", e))
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT embedding_source, event_type, COUNT(*) FROM rl_events
+                      WHERE project_id = ?1
+                      GROUP BY embedding_source, event_type
+                      ORDER BY embedding_source, event_type",
+                )
+                .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
+            let rows = stmt
+                .query_map(params![project_id], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("count_rl_events_by_source: {}", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("count_rl_events_by_source: {}", e))
+        })
     }
 
     /// Count rl_events for a project / event-type / time-range.
@@ -518,34 +598,14 @@ impl Db {
         since_ms: Option<i64>,
         quarantined: Option<bool>,
     ) -> Result<i64, String> {
-        let mut sql = String::from("SELECT COUNT(*) FROM rl_events WHERE 1=1");
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        if let Some(p) = project_id {
-            sql.push_str(" AND project_id = ?");
-            params_vec.push(Box::new(p.to_string()));
-        }
-        if let Some(et) = event_type {
-            sql.push_str(" AND event_type = ?");
-            params_vec.push(Box::new(et.to_string()));
-        }
-        if let Some(s) = since_ms {
-            sql.push_str(" AND ts >= ?");
-            params_vec.push(Box::new(s));
-        }
-        match quarantined {
-            Some(true) => sql.push_str(" AND quarantined_at IS NOT NULL"),
-            Some(false) => sql.push_str(" AND quarantined_at IS NULL"),
-            None => {}
-        }
-
-        let guard = self.lock();
-        let param_refs: Vec<&dyn rusqlite::ToSql> =
-            params_vec.iter().map(|b| b.as_ref()).collect();
-        let row: Option<i64> = guard
-            .query_row(&sql, param_refs.as_slice(), |row| row.get(0))
-            .optional()
-            .map_err(|e| format!("count_rl_events: {}", e))?;
-        Ok(row.unwrap_or(0))
+        self.with_read_conn(|conn| {
+            let count = |only| select::count(conn, project_id, event_type, since_ms, only);
+            match quarantined {
+                None => count(false),
+                Some(true) => count(true),
+                Some(false) => Ok(count(false)? - count(true)?),
+            }
+        })
     }
 
     /// Prune rl_events by age and/or row-cap (RL-5 retention, v0.2.73).
@@ -568,9 +628,14 @@ impl Db {
     /// no row cap must NEVER delete rows (that would wipe the corpus). The
     /// guard below returns early before any DELETE is prepared.
     ///
-    /// The victim selection runs under the SAME lock guard as the DELETE so a
-    /// concurrent writer cannot interleave a row between the age-selection and
-    /// the row-cap-selection.
+    /// LOCKING (v0.2.112): the selection and the payload read run on a
+    /// read-only connection of their own ([`Db::with_read_conn`]) in ONE read
+    /// snapshot, so no concurrent write can land between the two bounds, and
+    /// the archive is written and verified with no database handle open at all.
+    /// The shared lock is held only for the DELETE transaction, which removes
+    /// exactly the archived ids: a row added meanwhile, to a selected task
+    /// group included, is neither archived nor deleted. The selection reads
+    /// through indexes only (`rl_events_select.rs`), whatever the table size.
     ///
     /// R1 (v0.2.91) — **ARCHIVE-THEN-DELETE**. `archive_dir` is REQUIRED: there
     /// is deliberately no code path that deletes without naming an archive
@@ -589,10 +654,11 @@ impl Db {
     /// any row of a task is selected, every row of that task — inside the same
     /// project scope — moves with it.
     ///
-    /// R1 incrementality: one pass moves at most
+    /// R1 incrementality: one call (one BATCH) moves at most
     /// [`RL_PRUNE_MAX_TASKS_PER_PASS_DEFAULT`] task groups, OLDEST FIRST, so the
     /// archive's in-memory row set stays bounded even on the first prune of a
-    /// long-neglected corpus. The hourly cadence drains the rest.
+    /// long-neglected corpus. [`Db::prune_rl_events_pass`] runs several batches
+    /// per retention pass (A-014); the hourly cadence drains the rest.
     ///
     /// Wave-4 additions, both about a pass that is not alone in the world: every
     /// pass first reconciles stale `.pending` sidecars left by a crashed
@@ -628,80 +694,21 @@ impl Db {
         // write a second sidecar into the same directory.
         self.reconcile_pending_archives(archive_dir)?;
 
-        // ── 1. SELECT the victim set (both bounds) under one guard ─────────
+        // ── 1. SELECT the victim set (both bounds) in one snapshot ─────────
         //
         // Both bounds resolve to a set of `task_id`s; the row set is then every
         // row of those tasks (pair-integrity — see the doc comment). Selecting
         // the ROWS (not just ids) here is what makes the archive possible: the
         // full payload_json is captured before anything is deleted.
-        let cap = prune_max_tasks_per_pass();
-        let cap_i = cap as i64;
-        let victims: Vec<RlEvent> = {
-            let guard = self.lock();
-
-            // Both bound queries select TASK GROUPS, ordered OLDEST-FIRST by the
-            // group's earliest row, and LIMITed to the per-pass cap — so a pass
-            // is bounded in memory and always drains the oldest backlog first.
-            let mut task_ids: Vec<String> = Vec::new();
-            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-            // Age bound → tasks with any row older than the cutoff.
-            if let Some(cutoff) = cutoff_ms {
-                let (sql, p): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match project_id {
-                    Some(pid) => (
-                        "SELECT task_id FROM rl_events
-                          WHERE ts < ?1 AND project_id = ?2
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?3",
-                        vec![Box::new(cutoff), Box::new(pid.to_string()), Box::new(cap_i)],
-                    ),
-                    None => (
-                        "SELECT task_id FROM rl_events
-                          WHERE ts < ?1
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?2",
-                        vec![Box::new(cutoff), Box::new(cap_i)],
-                    ),
-                };
-                collect_task_ids(&guard, sql, &p, "cutoff", &mut task_ids, &mut seen)?;
-            }
-
-            // Row-cap bound → tasks with any row outside the newest `keep`.
-            // Defense-in-depth (matches the guard above): keep <= 0 is NOT a
-            // keep-zero-delete-all — a LIMIT 0 keep-set would wipe the corpus.
-            // Only a positive keep is a real row-cap; 0/negative = disabled.
-            if let Some(keep) = max_rows.filter(|&k| k > 0) {
-                let (sql, p): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match project_id {
-                    Some(pid) => (
-                        "SELECT task_id FROM rl_events
-                          WHERE project_id = ?1
-                            AND id NOT IN (
-                                SELECT id FROM rl_events
-                                 WHERE project_id = ?1
-                                 ORDER BY ts DESC, id DESC
-                                 LIMIT ?2
-                            )
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?3",
-                        vec![Box::new(pid.to_string()), Box::new(keep), Box::new(cap_i)],
-                    ),
-                    None => (
-                        "SELECT task_id FROM rl_events
-                          WHERE id NOT IN (
-                                SELECT id FROM rl_events
-                                 ORDER BY ts DESC, id DESC
-                                 LIMIT ?1
-                            )
-                          GROUP BY task_id ORDER BY MIN(ts) ASC LIMIT ?2",
-                        vec![Box::new(keep), Box::new(cap_i)],
-                    ),
-                };
-                collect_task_ids(&guard, sql, &p, "max_rows", &mut task_ids, &mut seen)?;
-            }
-
-            if task_ids.is_empty() {
-                return Ok(0);
-            }
-            task_ids.truncate(cap);
-            select_rows_for_tasks(&guard, &task_ids, project_id)?
-        };
+        let victims = self.with_read_conn(|conn| {
+            select::select_victims(
+                conn,
+                cutoff_ms,
+                max_rows,
+                project_id,
+                prune_max_tasks_per_pass(),
+            )
+        })?;
 
         if victims.is_empty() {
             return Ok(0);
@@ -768,6 +775,107 @@ impl Db {
         Ok(deleted)
     }
 
+    /// One RETENTION PASS (A-014, v0.2.107): repeat [`Db::prune_rl_events`]
+    /// — each batch archive-verified (row count + SHA-256) before it deletes
+    /// exactly the ids it archived — until a batch moves nothing or
+    /// `max_batches` batches have run, then hand the freed pages back to the
+    /// file system ([`Db::incremental_vacuum`]).
+    ///
+    /// Why a loop: one batch moves at most
+    /// `RL_EVENTS_PRUNE_MAX_TASKS_PER_PASS` task groups (default 500) so its
+    /// in-memory row set stays bounded; with one batch per hourly pass the
+    /// prune moved ≤ 12,000 groups a day, below a busy install's arrival rate,
+    /// and the table only grew. `max_batches` (default 20,
+    /// `RL_EVENTS_PRUNE_MAX_BATCHES_PER_PASS`) keeps the memory bound per batch
+    /// and lets one pass clear 10,000 groups.
+    ///
+    /// Returns the rows deleted. A batch that fails returns its `Err` — the
+    /// batches before it are already archived, published and deleted, and the
+    /// failed one deleted nothing.
+    pub fn prune_rl_events_pass(
+        &self,
+        cutoff_ms: Option<i64>,
+        max_rows: Option<i64>,
+        project_id: Option<&str>,
+        archive_dir: &Path,
+        max_batches: usize,
+    ) -> Result<u64, String> {
+        let mut total: u64 = 0;
+        for _ in 0..max_batches.max(1) {
+            let n = self.prune_rl_events(cutoff_ms, max_rows, project_id, archive_dir)?;
+            if n == 0 {
+                break;
+            }
+            total += n;
+        }
+        if total > 0 {
+            // Best effort: a vacuum that cannot run (busy DB) costs only the
+            // file size, never data; the next pass tries again.
+            let _ = self.incremental_vacuum(RL_INCREMENTAL_VACUUM_MAX_PAGES);
+        }
+        Ok(total)
+    }
+
+    /// Return up to `max_pages` free pages to the file system when the DB
+    /// was created with `auto_vacuum = INCREMENTAL` (every launcher.db created
+    /// since v0.2.107 — `db::mod.rs` sets it before the first table). On an
+    /// older DB the mode is NONE until one full `VACUUM`; this is then a no-op
+    /// and freed pages are reused by later inserts instead (the file stops
+    /// growing but does not shrink). Returns the pages released.
+    pub fn incremental_vacuum(&self, max_pages: i64) -> Result<i64, String> {
+        let mode: i64 = self
+            .lock()
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .map_err(|e| format!("incremental_vacuum (mode): {}", e))?;
+        if mode != 2 {
+            return Ok(0);
+        }
+        // In slices, each under its own short lock: one 100,000-page run would
+        // keep every other database user out for its whole duration.
+        let mut released = 0i64;
+        while released < max_pages.max(1) {
+            let slice = (max_pages.max(1) - released).min(RL_INCREMENTAL_VACUUM_SLICE_PAGES);
+            let n = self.incremental_vacuum_slice(slice)?;
+            if n == 0 {
+                break;
+            }
+            released += n;
+            // The std mutex is not fair: without a pause this loop would take
+            // the lock again before a waiter wakes up.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Ok(released)
+    }
+
+    /// One slice of [`Db::incremental_vacuum`]: up to `pages` pages under one
+    /// lock. Returns the pages released.
+    fn incremental_vacuum_slice(&self, pages: i64) -> Result<i64, String> {
+        let guard = self.lock();
+        let before: i64 = guard
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .map_err(|e| format!("incremental_vacuum (freelist): {}", e))?;
+        // `PRAGMA incremental_vacuum(N)` frees ONE page per step, so it must be
+        // stepped to completion: `execute_batch` steps it once and released a
+        // single page (6,007 free pages left after a 400-row prune).
+        {
+            let mut stmt = guard
+                .prepare(&format!("PRAGMA incremental_vacuum({})", pages))
+                .map_err(|e| format!("incremental_vacuum: {}", e))?;
+            let mut rows = stmt
+                .query([])
+                .map_err(|e| format!("incremental_vacuum: {}", e))?;
+            while rows
+                .next()
+                .map_err(|e| format!("incremental_vacuum: {}", e))?
+                .is_some()
+            {}
+        }
+        let after: i64 = guard
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .map_err(|e| format!("incremental_vacuum (freelist): {}", e))?;
+        Ok((before - after).max(0))
+    }
+
     /// Delete rl_events rows by explicit id, in bounded chunks (SQLite's
     /// variable limit), inside ONE transaction. Returns the rows removed.
     ///
@@ -796,11 +904,7 @@ impl Db {
             .map_err(|e| format!("prune_rl_events (delete txn): {}", e))?;
         let mut deleted: u64 = 0;
         for chunk in ids.chunks(400) {
-            let placeholders = std::iter::repeat("?")
-                .take(chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!("DELETE FROM rl_events WHERE id IN ({})", placeholders);
+            let sql = delete_ids_sql(chunk.len());
             let p: Vec<&dyn rusqlite::ToSql> =
                 chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
             // `?` drops `tx` on the error path → rusqlite ROLLBACKs, so an
@@ -822,25 +926,18 @@ impl Db {
         if ids.is_empty() {
             return Ok(0);
         }
-        let guard = self.lock();
-        let mut present = 0usize;
-        for chunk in ids.chunks(400) {
-            let placeholders = std::iter::repeat("?")
-                .take(chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!(
-                "SELECT COUNT(*) FROM rl_events WHERE id IN ({})",
-                placeholders
-            );
-            let p: Vec<&dyn rusqlite::ToSql> =
-                chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
-            let n: i64 = guard
-                .query_row(&sql, p.as_slice(), |row| row.get(0))
-                .map_err(|e| format!("rl archive: reconcile count: {}", e))?;
-            present += n.max(0) as usize;
-        }
-        Ok(present)
+        self.with_read_conn(|conn| {
+            let mut present = 0usize;
+            for chunk in ids.chunks(400) {
+                let p: Vec<&dyn rusqlite::ToSql> =
+                    chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
+                let n: i64 = conn
+                    .query_row(&count_ids_sql(chunk.len()), p.as_slice(), |row| row.get(0))
+                    .map_err(|e| format!("rl archive: reconcile count: {}", e))?;
+                present += n.max(0) as usize;
+            }
+            Ok(present)
+        })
     }
 
     /// Reconcile stale `.pending` archive sidecars before a prune selects new
@@ -922,9 +1019,8 @@ impl Db {
                      (their DELETE had committed before the crash)"
                 );
             } else if present == ids.len() {
-                std::fs::remove_file(&pending).map_err(|e| {
-                    format!("rl archive: drop orphan {}: {}", pending.display(), e)
-                })?;
+                std::fs::remove_file(&pending)
+                    .map_err(|e| format!("rl archive: drop orphan {}: {}", pending.display(), e))?;
             } else {
                 return Err(format!(
                     "rl archive: {} is MIXED — {} of {} archived rows are still \
@@ -1056,6 +1152,28 @@ impl Db {
 const RL_PRUNE_MAX_TASKS_PER_PASS_DEFAULT: usize = 500;
 pub const RL_PRUNE_MAX_TASKS_ENV: &str = "RL_EVENTS_PRUNE_MAX_TASKS_PER_PASS";
 
+/// A-014: batches of [`RL_PRUNE_MAX_TASKS_ENV`] task groups one retention pass
+/// may run ([`Db::prune_rl_events_pass`]).
+const RL_PRUNE_MAX_BATCHES_PER_PASS_DEFAULT: usize = 20;
+pub const RL_PRUNE_MAX_BATCHES_ENV: &str = "RL_EVENTS_PRUNE_MAX_BATCHES_PER_PASS";
+
+/// Pages one pass's incremental vacuum may release (≈ 400 MB at the 4 KiB
+/// default page size); the rest is released by later passes.
+pub const RL_INCREMENTAL_VACUUM_MAX_PAGES: i64 = 100_000;
+
+/// Pages released per hold of the shared lock (≈ 4 MB).
+const RL_INCREMENTAL_VACUUM_SLICE_PAGES: i64 = 1_000;
+
+/// The batch bound of one retention pass: `$RL_EVENTS_PRUNE_MAX_BATCHES_PER_PASS`
+/// when it is a positive integer, else the default.
+pub fn prune_max_batches_per_pass() -> usize {
+    std::env::var(RL_PRUNE_MAX_BATCHES_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(RL_PRUNE_MAX_BATCHES_PER_PASS_DEFAULT)
+}
+
 fn prune_max_tasks_per_pass() -> usize {
     std::env::var(RL_PRUNE_MAX_TASKS_ENV)
         .ok()
@@ -1064,93 +1182,80 @@ fn prune_max_tasks_per_pass() -> usize {
         .unwrap_or(RL_PRUNE_MAX_TASKS_PER_PASS_DEFAULT)
 }
 
-/// R1 helper: run a task-selection bound query (already ordered oldest-first and
-/// LIMITed) and append its task_ids to `out`, skipping duplicates. `tag` names
-/// the bound for the error message.
-fn collect_task_ids(
-    guard: &rusqlite::Connection,
-    sql: &str,
-    p: &[Box<dyn rusqlite::ToSql>],
-    tag: &str,
-    out: &mut Vec<String>,
-    seen: &mut std::collections::HashSet<String>,
-) -> Result<(), String> {
-    let mut stmt = guard
-        .prepare(sql)
-        .map_err(|e| format!("prune_rl_events ({} select): {}", tag, e))?;
-    let refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(|b| b.as_ref()).collect();
-    let rows = stmt
-        .query_map(refs.as_slice(), |row| row.get::<_, String>(0))
-        .map_err(|e| format!("prune_rl_events ({} select): {}", tag, e))?;
-    for r in rows {
-        let t = r.map_err(|e| format!("prune_rl_events ({} row): {}", tag, e))?;
-        if seen.insert(t.clone()) {
-            out.push(t);
-        }
-    }
-    Ok(())
+pub(super) fn delete_ids_sql(n: usize) -> String {
+    format!(
+        "DELETE FROM rl_events WHERE id IN ({})",
+        select::placeholders(n)
+    )
 }
 
-/// R1 helper: materialize EVERY row belonging to `task_ids` (within the given
-/// project scope) so the archive carries whole retrieval↔citation pairs.
-fn select_rows_for_tasks(
-    guard: &rusqlite::Connection,
-    task_ids: &[String],
+pub(super) fn count_ids_sql(n: usize) -> String {
+    format!(
+        "SELECT COUNT(*) FROM rl_events WHERE id IN ({})",
+        select::placeholders(n)
+    )
+}
+
+/// The queries of one [`Db::list_rl_events_page`], each newest first; their
+/// merge is the page. One when a project or an event type narrows it to an
+/// index, else one per project (`rl_events_select.rs` says why).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_queries(
+    conn: &Connection,
     project_id: Option<&str>,
-) -> Result<Vec<RlEvent>, String> {
-    let mut out: Vec<RlEvent> = Vec::new();
-    let all: Vec<&String> = task_ids.iter().collect();
-    for chunk in all.chunks(400) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut sql = format!(
-            "SELECT id, event_type, schema_version, ts, project_id, project_name,
-                    task_id, task_type, embedding_source, embedding_dim,
-                    embedding_model, payload_json, quarantined_at, quarantine_reason
-               FROM rl_events
-              WHERE task_id IN ({})",
-            placeholders
-        );
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = chunk
-            .iter()
-            .map(|t| Box::new((*t).clone()) as Box<dyn rusqlite::ToSql>)
-            .collect();
-        if let Some(pid) = project_id {
-            sql.push_str(" AND project_id = ?");
-            params_vec.push(Box::new(pid.to_string()));
+    event_type: Option<&str>,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    before: Option<(i64, i64)>,
+    limit: u32,
+    include_quarantined: bool,
+) -> Result<Vec<(String, SqlParams)>, String> {
+    let build = |project: Option<Option<String>>| {
+        let mut sql = format!("SELECT {} FROM rl_events WHERE 1=1", select::EVENT_COLUMNS);
+        let mut p: SqlParams = Vec::new();
+        if let Some(scope) = project {
+            sql.push_str(" AND project_id IS ?");
+            p.push(Box::new(scope));
         }
-        sql.push_str(" ORDER BY id ASC");
-        let mut stmt = guard
-            .prepare(&sql)
-            .map_err(|e| format!("prune_rl_events (victim select): {}", e))?;
-        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-        let rows = stmt
-            .query_map(refs.as_slice(), |row| {
-                Ok(RlEvent {
-                    id: row.get(0)?,
-                    event_type: row.get(1)?,
-                    schema_version: row.get(2)?,
-                    ts_ms: row.get(3)?,
-                    project_id: row.get(4)?,
-                    project_name: row.get(5)?,
-                    task_id: row.get(6)?,
-                    task_type: row.get(7)?,
-                    embedding_source: row.get(8)?,
-                    embedding_dim: row.get(9)?,
-                    embedding_model: row.get(10)?,
-                    payload_json: row.get(11)?,
-                    quarantined_at: row.get(12)?,
-                    quarantine_reason: row.get(13)?,
-                })
-            })
-            .map_err(|e| format!("prune_rl_events (victim select): {}", e))?;
-        for r in rows {
-            out.push(r.map_err(|e| format!("prune_rl_events (victim row): {}", e))?);
+        if let Some(et) = event_type {
+            sql.push_str(" AND event_type = ?");
+            p.push(Box::new(et.to_string()));
         }
-    }
-    Ok(out)
+        if let Some(s) = since_ms {
+            sql.push_str(" AND ts >= ?");
+            p.push(Box::new(s));
+        }
+        // The cursor's own `ts` is an upper bound too. Stated as one, it lets
+        // the index start at the page instead of walking all earlier pages.
+        let upper = match (until_ms, before) {
+            (Some(u), Some((b, _))) => Some(u.min(b)),
+            (u, b) => u.or(b.map(|(ts, _)| ts)),
+        };
+        if let Some(u) = upper {
+            sql.push_str(" AND ts <= ?");
+            p.push(Box::new(u));
+        }
+        if let Some((b_ts, b_id)) = before {
+            sql.push_str(" AND (ts < ? OR (ts = ? AND id < ?))");
+            p.push(Box::new(b_ts));
+            p.push(Box::new(b_ts));
+            p.push(Box::new(b_id));
+        }
+        if !include_quarantined {
+            sql.push_str(" AND quarantined_at IS NULL");
+        }
+        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+        p.push(Box::new(limit as i64));
+        (sql, p)
+    };
+    Ok(match (project_id, event_type) {
+        (Some(pid), _) => vec![build(Some(Some(pid.to_string())))],
+        (None, Some(_)) => vec![build(None)],
+        (None, None) => select::all_scopes(conn)?
+            .into_iter()
+            .map(|s| build(Some(s)))
+            .collect(),
+    })
 }
 
 /// RL-14: does this payload carry any node with `score > 1.0`?
@@ -1246,7 +1351,9 @@ mod tests {
             )
             .expect("re-post must not error");
         assert_eq!(first, second, "a re-post returns the existing row id");
-        let rows = db.list_rl_events(None, None, None, None, 10, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 10, false)
+            .unwrap();
         assert_eq!(rows.len(), 1, "an exact re-post must not double-insert");
     }
 
@@ -1257,22 +1364,55 @@ mod tests {
         // re-emitted event with a fresh ts_ms must both survive.
         let db = fresh_db();
         db.insert_rl_event(
-            "retrieval", 4, 1_700_000_000_000, None, None, "task-pair",
-            Some("mcp_interactive"), None, None, None, r#"{"event":"retrieval"}"#,
+            "retrieval",
+            4,
+            1_700_000_000_000,
+            None,
+            None,
+            "task-pair",
+            Some("mcp_interactive"),
+            None,
+            None,
+            None,
+            r#"{"event":"retrieval"}"#,
         )
         .unwrap();
         db.insert_rl_event(
-            "citation", 4, 1_700_000_001_000, None, None, "task-pair",
-            Some("mcp_interactive"), None, None, None, r#"{"event":"citation"}"#,
+            "citation",
+            4,
+            1_700_000_001_000,
+            None,
+            None,
+            "task-pair",
+            Some("mcp_interactive"),
+            None,
+            None,
+            None,
+            r#"{"event":"citation"}"#,
         )
         .unwrap();
         db.insert_rl_event(
-            "retrieval", 4, 1_700_000_002_000, None, None, "task-pair",
-            Some("mcp_interactive"), None, None, None, r#"{"event":"retrieval"}"#,
+            "retrieval",
+            4,
+            1_700_000_002_000,
+            None,
+            None,
+            "task-pair",
+            Some("mcp_interactive"),
+            None,
+            None,
+            None,
+            r#"{"event":"retrieval"}"#,
         )
         .unwrap();
-        let rows = db.list_rl_events(None, None, None, None, 10, false).unwrap();
-        assert_eq!(rows.len(), 3, "distinct events sharing a task_id must all land");
+        let rows = db
+            .list_rl_events(None, None, None, None, 10, false)
+            .unwrap();
+        assert_eq!(
+            rows.len(),
+            3,
+            "distinct events sharing a task_id must all land"
+        );
     }
 
     #[test]
@@ -1294,7 +1434,9 @@ mod tests {
             )
             .unwrap();
         }
-        let rows = db.list_rl_events(None, None, None, None, 10, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 10, false)
+            .unwrap();
         assert_eq!(rows.len(), 3);
         // Newest-first ordering.
         assert_eq!(rows[0].task_id, "task-2");
@@ -1305,7 +1447,17 @@ mod tests {
     fn filter_by_event_type() {
         let db = fresh_db();
         db.insert_rl_event(
-            "retrieval", 3, 1, None, None, "t1", None, None, None, None, "{}",
+            "retrieval",
+            3,
+            1,
+            None,
+            None,
+            "t1",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .unwrap();
         db.insert_rl_event(
@@ -1340,11 +1492,13 @@ mod tests {
         }
         assert_eq!(db.count_rl_events(None, None, None, None).unwrap(), 5);
         assert_eq!(
-            db.count_rl_events(None, Some("retrieval"), None, None).unwrap(),
+            db.count_rl_events(None, Some("retrieval"), None, None)
+                .unwrap(),
             3
         );
         assert_eq!(
-            db.count_rl_events(None, Some("citation"), None, None).unwrap(),
+            db.count_rl_events(None, Some("citation"), None, None)
+                .unwrap(),
             2
         );
     }
@@ -1353,15 +1507,45 @@ mod tests {
     fn since_ms_filter_excludes_older_rows() {
         let db = fresh_db();
         db.insert_rl_event(
-            "retrieval", 3, 100, None, None, "t1", None, None, None, None, "{}",
+            "retrieval",
+            3,
+            100,
+            None,
+            None,
+            "t1",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .unwrap();
         db.insert_rl_event(
-            "retrieval", 3, 200, None, None, "t2", None, None, None, None, "{}",
+            "retrieval",
+            3,
+            200,
+            None,
+            None,
+            "t2",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .unwrap();
         db.insert_rl_event(
-            "retrieval", 3, 300, None, None, "t3", None, None, None, None, "{}",
+            "retrieval",
+            3,
+            300,
+            None,
+            None,
+            "t3",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .unwrap();
         let recent = db
@@ -1375,13 +1559,24 @@ mod tests {
     /// Helper: insert one event with explicit ts + optional project_id.
     fn insert_at(db: &Db, ts: i64, project_id: Option<&str>, task: &str) -> i64 {
         db.insert_rl_event(
-            "retrieval", 3, ts, project_id, None, task, None, None, None, None, "{}",
+            "retrieval",
+            3,
+            ts,
+            project_id,
+            None,
+            task,
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .unwrap()
     }
 
     /// Helper: seed a `projects` row so an rl_events insert with that
-    /// `project_id` satisfies the FK constraint (project_id → projects.id).
+    /// `project_id` is accepted (`insert_rl_event` refuses an id that names
+    /// no registered project — migration 053 moved that rule from the FK).
     fn seed_project(db: &Db, id: &str) {
         use crate::db::models::ProjectHost;
         db.insert_project(
@@ -1437,9 +1632,13 @@ mod tests {
         insert_at(&db, 300, None, "new-2");
         // Cutoff 200 → delete ts < 200 (the two ts=100,150 rows).
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(Some(200), None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(200), None, None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 2);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 2);
         // Boundary row ts==200 is retained (strict <).
         assert!(rows.iter().all(|r| r.ts_ms >= 200));
@@ -1453,9 +1652,13 @@ mod tests {
         }
         // Keep the newest 2 rows → delete the other 3.
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(None, Some(2), None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(None, Some(2), None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 3);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 2);
         // Newest kept: ts 1004 and 1003.
         assert_eq!(rows[0].task_id, "t-4");
@@ -1473,7 +1676,9 @@ mod tests {
         insert_at(&db, 300, Some("proj-b"), "b-new");
         // Prune proj-a older-than-200 only.
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(Some(200), None, Some("proj-a"), arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(200), None, Some("proj-a"), arch.path())
+            .unwrap();
         assert_eq!(deleted, 1);
         // proj-a lost its old row; proj-b fully intact.
         let a = db
@@ -1495,9 +1700,13 @@ mod tests {
         insert_at(&db, 100, None, "null-old");
         // Scoped prune of proj-a must NOT touch the NULL-project row.
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(Some(200), None, Some("proj-a"), arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(200), None, Some("proj-a"), arch.path())
+            .unwrap();
         assert_eq!(deleted, 1);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].task_id, "null-old");
         assert!(rows[0].project_id.is_none());
@@ -1515,9 +1724,13 @@ mod tests {
         // Cutoff 200 deletes the 2 old rows; then max_rows=3 keeps newest 3
         // of the surviving 5 → deletes 2 more. Total 4.
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(Some(200), Some(3), None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(200), Some(3), None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 4);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].task_id, "keep-4");
         assert_eq!(rows[2].task_id, "keep-2");
@@ -1533,7 +1746,9 @@ mod tests {
         let arch = tmp_archive();
         let deleted = db.prune_rl_events(None, None, None, arch.path()).unwrap();
         assert_eq!(deleted, 0);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 4, "no-op prune must leave all rows intact");
     }
 
@@ -1548,10 +1763,21 @@ mod tests {
             insert_at(&db, 2_000 + i, None, &format!("z-{}", i));
         }
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(None, Some(0), None, arch.path()).unwrap();
-        assert_eq!(deleted, 0, "max_rows=0 must delete NOTHING (row-cap disabled)");
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
-        assert_eq!(rows.len(), 5, "max_rows=0 must leave the whole corpus intact");
+        let deleted = db
+            .prune_rl_events(None, Some(0), None, arch.path())
+            .unwrap();
+        assert_eq!(
+            deleted, 0,
+            "max_rows=0 must delete NOTHING (row-cap disabled)"
+        );
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
+        assert_eq!(
+            rows.len(),
+            5,
+            "max_rows=0 must leave the whole corpus intact"
+        );
     }
 
     #[test]
@@ -1562,9 +1788,13 @@ mod tests {
             insert_at(&db, 3_000 + i, None, &format!("n-{}", i));
         }
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(None, Some(-1), None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(None, Some(-1), None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 0);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 3);
     }
 
@@ -1576,9 +1806,13 @@ mod tests {
         }
         // Keep 100 but only 3 exist → nothing to delete.
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(None, Some(100), None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(None, Some(100), None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 0);
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 3);
     }
 
@@ -1596,14 +1830,24 @@ mod tests {
         // byte-for-byte (embeddings are unrecoverable if re-serialized lossily).
         let payload = r#"{"event":"retrieval","schema_version":3,"query_emb":[0.5,-0.25],"nodes":[{"title":"N","emb":[1.0,2.0]}]}"#;
         db.insert_rl_event(
-            "retrieval", 3, 100, None, Some("VCO_dev"), "old-task",
-            Some("pre_edit_kg_search"), Some("qwen3"), Some(1024),
-            Some("qwen3-embedding:0.6b"), payload,
+            "retrieval",
+            3,
+            100,
+            None,
+            Some("VCO_dev"),
+            "old-task",
+            Some("pre_edit_kg_search"),
+            Some("qwen3"),
+            Some(1024),
+            Some("qwen3-embedding:0.6b"),
+            payload,
         )
         .unwrap();
         insert_at(&db, 500, None, "fresh-task");
 
-        let deleted = db.prune_rl_events(Some(200), None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(200), None, None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 1);
 
         let archived = archived_rows(arch.path());
@@ -1621,13 +1865,17 @@ mod tests {
         assert!(row["id"].is_i64(), "archive must carry the row id");
         // payload_json VERBATIM (string, not re-encoded object).
         assert_eq!(
-            row["payload_json"].as_str().expect("payload_json is a string"),
+            row["payload_json"]
+                .as_str()
+                .expect("payload_json is a string"),
             payload,
             "payload_json must be archived byte-for-byte"
         );
 
         // The un-pruned row is still in the table and NOT in the archive.
-        let left = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let left = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].task_id, "fresh-task");
     }
@@ -1647,7 +1895,11 @@ mod tests {
         std::fs::write(&blocked, b"i am a file, not a directory").unwrap();
 
         let res = db.prune_rl_events(Some(1_000), None, None, &blocked);
-        assert!(res.is_err(), "a failed archive must abort the prune: {:?}", res);
+        assert!(
+            res.is_err(),
+            "a failed archive must abort the prune: {:?}",
+            res
+        );
         let msg = res.unwrap_err();
         assert!(
             msg.contains("rl archive"),
@@ -1656,7 +1908,9 @@ mod tests {
 
         // The whole corpus survives — this is the invariant the pre-R1 bare
         // DELETE could not offer.
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(rows.len(), 4, "a failed archive must delete NOTHING");
     }
 
@@ -1728,7 +1982,11 @@ mod tests {
             .expect("install the mid-sequence failure trigger");
 
         let res = db.prune_rl_events(Some(1_000_000), None, None, arch.path());
-        assert!(res.is_err(), "a failing chunk must fail the prune: {:?}", res);
+        assert!(
+            res.is_err(),
+            "a failing chunk must fail the prune: {:?}",
+            res
+        );
 
         assert_eq!(
             db.count_rl_events(None, None, None, None).unwrap(),
@@ -1793,7 +2051,9 @@ mod tests {
             )
             .expect("install the lost-race trigger");
 
-        let deleted = db.prune_rl_events(Some(1_000), None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 0, "the loser deletes nothing");
         assert!(
             published_files(arch.path()).is_empty(),
@@ -1808,7 +2068,9 @@ mod tests {
         db.lock()
             .execute_batch("DROP TRIGGER rl_events_race")
             .expect("drop the trigger");
-        let deleted = db.prune_rl_events(Some(1_000), None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 4);
         assert_eq!(published_files(arch.path()).len(), 1);
         assert_eq!(archived_rows(arch.path()).len(), 4);
@@ -1831,7 +2093,8 @@ mod tests {
         // Produce a REAL archive of rows that no longer exist, then rename it
         // back to `.pending` — byte-for-byte the state the crash window leaves.
         assert_eq!(
-            db.prune_rl_events(Some(1_000), None, None, arch.path()).unwrap(),
+            db.prune_rl_events(Some(1_000), None, None, arch.path())
+                .unwrap(),
             3
         );
         let published = published_files(arch.path());
@@ -1852,7 +2115,8 @@ mod tests {
         // Any later prune reconciles first — even one that selects no victims.
         insert_at(&db, 9_000, None, "fresh");
         assert_eq!(
-            db.prune_rl_events(Some(200), None, None, arch.path()).unwrap(),
+            db.prune_rl_events(Some(200), None, None, arch.path())
+                .unwrap(),
             0
         );
 
@@ -1878,18 +2142,23 @@ mod tests {
         for i in 0..3 {
             insert_at(&db, 100 + i, None, &format!("live-{}", i));
         }
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
-        let pending =
-            super::write_pending_archive(arch.path(), "rl_events-crashed-early", &rows)
-                .expect("write the stale pending");
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
+        let pending = super::write_pending_archive(arch.path(), "rl_events-crashed-early", &rows)
+            .expect("write the stale pending");
         assert!(pending.exists());
 
         assert_eq!(
-            db.prune_rl_events(Some(50), None, None, arch.path()).unwrap(),
+            db.prune_rl_events(Some(50), None, None, arch.path())
+                .unwrap(),
             0
         );
 
-        assert!(!pending.exists(), "an orphan whose rows all remain must be dropped");
+        assert!(
+            !pending.exists(),
+            "an orphan whose rows all remain must be dropped"
+        );
         assert!(
             published_files(arch.path()).is_empty(),
             "and never promoted — that is the double-count",
@@ -1913,7 +2182,9 @@ mod tests {
         for i in 0..4 {
             insert_at(&db, 100 + i, None, &format!("mix-{}", i));
         }
-        let rows = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         let pending = super::write_pending_archive(arch.path(), "rl_events-mixed", &rows)
             .expect("write the stale pending");
         // Half of the archived rows leave the table — the state only a partial
@@ -1925,13 +2196,19 @@ mod tests {
         let msg = db
             .prune_rl_events(Some(1_000), None, None, arch.path())
             .expect_err("a mixed pending must abort the prune");
-        assert!(msg.contains("MIXED"), "error must name the class, got: {msg}");
+        assert!(
+            msg.contains("MIXED"),
+            "error must name the class, got: {msg}"
+        );
         assert!(
             msg.contains("rl_events-mixed"),
             "error must name the file, got: {msg}"
         );
 
-        assert!(pending.exists(), "left for a human: neither promoted nor dropped");
+        assert!(
+            pending.exists(),
+            "left for a human: neither promoted nor dropped"
+        );
         assert!(published_files(arch.path()).is_empty());
         assert_eq!(
             db.count_rl_events(None, None, None, None).unwrap(),
@@ -1947,15 +2224,18 @@ mod tests {
     fn unreadable_pending_is_left_alone_and_does_not_block_retention() {
         let db = fresh_db();
         let arch = tmp_archive();
-        let junk = arch
-            .path()
-            .join(format!("rl_events-corrupt{}", super::RL_ARCHIVE_PENDING_SUFFIX));
+        let junk = arch.path().join(format!(
+            "rl_events-corrupt{}",
+            super::RL_ARCHIVE_PENDING_SUFFIX
+        ));
         std::fs::write(&junk, b"not gzip at all").unwrap();
         for i in 0..2 {
             insert_at(&db, 100 + i, None, &format!("t-{}", i));
         }
 
-        let deleted = db.prune_rl_events(Some(1_000), None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 2, "one corrupt sidecar must not stop retention");
         assert!(
             junk.exists(),
@@ -1975,7 +2255,17 @@ mod tests {
         // Retrieval at ts=100 (past the cutoff), its citation at ts=900 (inside
         // the retained window) — same task_id.
         db.insert_rl_event(
-            "retrieval", 3, 100, None, None, "pair-1", None, None, None, None, "{}",
+            "retrieval",
+            3,
+            100,
+            None,
+            None,
+            "pair-1",
+            None,
+            None,
+            None,
+            None,
+            "{}",
         )
         .unwrap();
         db.insert_rl_event(
@@ -1985,8 +2275,13 @@ mod tests {
         // An unrelated recent task that must NOT move.
         insert_at(&db, 950, None, "recent-task");
 
-        let deleted = db.prune_rl_events(Some(500), None, None, arch.path()).unwrap();
-        assert_eq!(deleted, 2, "both halves of the pair must be pruned together");
+        let deleted = db
+            .prune_rl_events(Some(500), None, None, arch.path())
+            .unwrap();
+        assert_eq!(
+            deleted, 2,
+            "both halves of the pair must be pruned together"
+        );
 
         let archived = archived_rows(arch.path());
         assert_eq!(archived.len(), 2);
@@ -1994,7 +2289,9 @@ mod tests {
         assert!(archived.iter().any(|r| r["event_type"] == "retrieval"));
         assert!(archived.iter().any(|r| r["event_type"] == "citation"));
 
-        let left = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let left = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].task_id, "recent-task");
     }
@@ -2009,8 +2306,15 @@ mod tests {
             insert_at(&db, 1_000 + i, None, &format!("t-{}", i));
         }
         let arch = tmp_archive();
-        assert_eq!(db.prune_rl_events(None, None, None, arch.path()).unwrap(), 0);
-        assert_eq!(db.prune_rl_events(None, Some(0), None, arch.path()).unwrap(), 0);
+        assert_eq!(
+            db.prune_rl_events(None, None, None, arch.path()).unwrap(),
+            0
+        );
+        assert_eq!(
+            db.prune_rl_events(None, Some(0), None, arch.path())
+                .unwrap(),
+            0
+        );
         // Nothing matched → nothing written (not even a `.pending`).
         let entries: Vec<_> = std::fs::read_dir(arch.path())
             .map(|e| e.flatten().map(|x| x.path()).collect())
@@ -2027,17 +2331,23 @@ mod tests {
         for i in 0..5 {
             insert_at(&db, 100 + i, None, &format!("t-{}", i));
         }
-        let before_list = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let before_list = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         let before_count = db.count_rl_events(None, None, None, None).unwrap();
         assert_eq!(before_list.len(), 5);
         assert_eq!(before_count, 5);
 
         // Prune the two oldest, then re-read: list/count reflect ONLY the
         // deletion — the archive is not a second source the readers can see.
-        let deleted = db.prune_rl_events(Some(102), None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(Some(102), None, None, arch.path())
+            .unwrap();
         assert_eq!(deleted, 2);
         assert_eq!(db.count_rl_events(None, None, None, None).unwrap(), 3);
-        let after = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let after = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(after.len(), 3);
         assert_eq!(after[0].task_id, "t-4", "newest-first ordering preserved");
         // Inserts still append normally after a prune.
@@ -2061,9 +2371,13 @@ mod tests {
             insert_at(&db, 100 + i, None, &format!("task-{}", i));
         }
         // Cutoff past every row: without the cap this would take all 5 at once.
-        let first = db.prune_rl_events(Some(1_000), None, None, arch.path()).unwrap();
+        let first = db
+            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .unwrap();
         assert_eq!(first, 2, "one pass must move at most the capped task count");
-        let left = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let left = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         let names: Vec<&str> = left.iter().map(|r| r.task_id.as_str()).collect();
         assert!(
             !names.contains(&"task-0") && !names.contains(&"task-1"),
@@ -2073,10 +2387,15 @@ mod tests {
         // Successive passes drain the remainder.
         let mut total = first;
         for _ in 0..4 {
-            total += db.prune_rl_events(Some(1_000), None, None, arch.path()).unwrap();
+            total += db
+                .prune_rl_events(Some(1_000), None, None, arch.path())
+                .unwrap();
         }
         assert_eq!(total, 5);
-        assert!(db.list_rl_events(None, None, None, None, 100, false).unwrap().is_empty());
+        assert!(db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap()
+            .is_empty());
         // Every row landed in an archive across the passes.
         assert_eq!(archived_rows(arch.path()).len(), 5);
 
@@ -2133,7 +2452,9 @@ mod tests {
                 "{}",
             )
             .unwrap();
-        let rows = db.list_rl_events(None, None, None, None, 10, false).unwrap();
+        let rows = db
+            .list_rl_events(None, None, None, None, 10, false)
+            .unwrap();
         assert_eq!(rows[0].id, id);
         assert!(rows[0].project_id.is_none());
         assert_eq!(rows[0].project_name.as_deref(), Some("workspace-slug"));
@@ -2167,7 +2488,9 @@ mod tests {
         let marked = db.backfill_quarantine_out_of_range(9_999).unwrap();
         assert_eq!(marked, 1, "exactly the poisoned retrieval row is marked");
 
-        let all = db.list_rl_events(None, None, None, None, 100, true).unwrap();
+        let all = db
+            .list_rl_events(None, None, None, None, 100, true)
+            .unwrap();
         let poisoned = all.iter().find(|r| r.task_id == "poisoned").unwrap();
         assert_eq!(poisoned.quarantined_at, Some(9_999));
         assert_eq!(
@@ -2176,11 +2499,7 @@ mod tests {
         );
         for task in ["clean", "boundary", "malformed", "citation"] {
             let row = all.iter().find(|r| r.task_id == task).unwrap();
-            assert!(
-                row.quarantined_at.is_none(),
-                "{} must be left alone",
-                task
-            );
+            assert!(row.quarantined_at.is_none(), "{} must be left alone", task);
         }
     }
 
@@ -2192,7 +2511,11 @@ mod tests {
         // Second pass: nothing new to mark, timestamp NOT rewritten.
         assert_eq!(db.backfill_quarantine_out_of_range(2_222).unwrap(), 0);
         let rows = db.list_rl_events(None, None, None, None, 10, true).unwrap();
-        assert_eq!(rows[0].quarantined_at, Some(1_111), "first mark timestamp survives");
+        assert_eq!(
+            rows[0].quarantined_at,
+            Some(1_111),
+            "first mark timestamp survives"
+        );
     }
 
     #[test]
@@ -2203,18 +2526,25 @@ mod tests {
         db.backfill_quarantine_out_of_range(5_000).unwrap();
 
         // Default (training) read: poisoned row invisible.
-        let corpus = db.list_rl_events(None, None, None, None, 100, false).unwrap();
+        let corpus = db
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap();
         assert_eq!(corpus.len(), 1);
         assert_eq!(corpus[0].task_id, "clean");
 
         // Inspection read: both visible.
-        let full = db.list_rl_events(None, None, None, None, 100, true).unwrap();
+        let full = db
+            .list_rl_events(None, None, None, None, 100, true)
+            .unwrap();
         assert_eq!(full.len(), 2);
 
         // Count filters: None = all (badge unchanged), Some(true) = doctor's.
         assert_eq!(db.count_rl_events(None, None, None, None).unwrap(), 2);
         assert_eq!(db.count_rl_events(None, None, None, Some(true)).unwrap(), 1);
-        assert_eq!(db.count_rl_events(None, None, None, Some(false)).unwrap(), 1);
+        assert_eq!(
+            db.count_rl_events(None, None, None, Some(false)).unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -2248,7 +2578,271 @@ mod tests {
         assert!(!super::payload_has_out_of_range_score(CLEAN));
         assert!(!super::payload_has_out_of_range_score("not json {"));
         assert!(!super::payload_has_out_of_range_score("{}"));
-        assert!(!super::payload_has_out_of_range_score(r#"{"nodes":"oops"}"#));
-        assert!(!super::payload_has_out_of_range_score(r#"{"nodes":[{"score":"high"}]}"#));
+        assert!(!super::payload_has_out_of_range_score(
+            r#"{"nodes":"oops"}"#
+        ));
+        assert!(!super::payload_has_out_of_range_score(
+            r#"{"nodes":[{"score":"high"}]}"#
+        ));
+    }
+
+    // ── v0.2.107 RL-STORE (A-014 / MCPREAD-05) ──────────────────────────
+
+    fn insert_payload_at(db: &Db, ts: i64, task: &str, etype: &str, payload: &str) -> i64 {
+        db.insert_rl_event(
+            etype, 3, ts, None, None, task, None, None, None, None, payload,
+        )
+        .unwrap()
+    }
+
+    /// The gate in front of every DELETE checks the BYTES, not only the line
+    /// count: an archive whose content changed after writing (same number of
+    /// lines) is refused; the intact one passes.
+    #[test]
+    fn archive_check_refuses_changed_bytes_and_accepts_the_intact_archive() {
+        use std::io::{Read as _, Write as _};
+        let db = fresh_db();
+        insert_payload_at(&db, 100, "t-a", "retrieval", r#"{"query_emb":"f16:AAA="}"#);
+        insert_payload_at(&db, 101, "t-b", "retrieval", r#"{"query_emb":"f16:AAB="}"#);
+        let rows = db.list_rl_events(None, None, None, None, 10, true).unwrap();
+        let arch = tmp_archive();
+        let pending = super::write_pending_archive(arch.path(), "stem", &rows).unwrap();
+        let (n, sum) = super::verify_archive(&pending).unwrap();
+        assert_eq!(n, 2);
+        assert!(
+            super::check_archive_matches(&pending, 2, &sum).is_ok(),
+            "intact archive passes"
+        );
+        assert!(
+            super::check_archive_matches(&pending, 3, &sum).is_err(),
+            "wrong count refused"
+        );
+
+        // Change one byte inside a line, keep the line count, re-compress.
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&pending).unwrap())
+            .read_to_string(&mut text)
+            .unwrap();
+        let changed = text.replacen("AAB", "AAC", 1);
+        assert_ne!(changed, text);
+        let mut enc = flate2::write::GzEncoder::new(
+            std::fs::File::create(&pending).unwrap(),
+            flate2::Compression::default(),
+        );
+        enc.write_all(changed.as_bytes()).unwrap();
+        enc.finish().unwrap();
+        let err = super::check_archive_matches(&pending, 2, &sum).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+    }
+
+    /// A-014: a retention pass keeps up with a busy install. 30,000 rows in a
+    /// day (15,000 retrieval+citation task pairs) are drained by two passes
+    /// at the defaults (500 groups x 20 batches each) — the hourly cadence has
+    /// 24 — every row archived exactly once, and rows newer than the cutoff
+    /// left alone.
+    #[test]
+    fn retention_pass_keeps_up_with_30k_rows_a_day() {
+        let _env_lock = crate::test_env::env_lock();
+        let prev_tasks = std::env::var(super::RL_PRUNE_MAX_TASKS_ENV).ok();
+        let prev_batches = std::env::var(super::RL_PRUNE_MAX_BATCHES_ENV).ok();
+        std::env::remove_var(super::RL_PRUNE_MAX_TASKS_ENV);
+        std::env::remove_var(super::RL_PRUNE_MAX_BATCHES_ENV);
+
+        let db = fresh_db();
+        let arch = tmp_archive();
+        let day_ms: i64 = 86_400_000;
+        {
+            let mut guard = db.lock();
+            let tx = guard.transaction().unwrap();
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO rl_events (event_type, schema_version, ts, task_id, payload_json)
+                         VALUES (?1, 3, ?2, ?3, '{}')",
+                    )
+                    .unwrap();
+                for i in 0..15_000i64 {
+                    let ts = i * day_ms / 15_000;
+                    let task = format!("t{i}");
+                    stmt.execute(rusqlite::params!["retrieval", ts, task])
+                        .unwrap();
+                    stmt.execute(rusqlite::params!["citation", ts + 1, task])
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        // The next day's rows: newer than the cutoff, never touched.
+        for i in 0..50i64 {
+            insert_payload_at(&db, 2 * day_ms + i, &format!("keep{i}"), "retrieval", "{}");
+        }
+        let cutoff = day_ms + 10;
+        let max_batches = super::prune_max_batches_per_pass();
+        assert_eq!(max_batches, 20);
+
+        let first = db
+            .prune_rl_events_pass(Some(cutoff), None, None, arch.path(), max_batches)
+            .unwrap();
+        assert_eq!(first, 20_000, "one pass moves 20 batches of 500 task pairs");
+        let second = db
+            .prune_rl_events_pass(Some(cutoff), None, None, arch.path(), max_batches)
+            .unwrap();
+        assert_eq!(first + second, 30_000, "two passes drain a whole day");
+        assert_eq!(
+            db.prune_rl_events_pass(Some(cutoff), None, None, arch.path(), max_batches)
+                .unwrap(),
+            0
+        );
+        let left = db
+            .list_rl_events(None, None, None, None, 1_000, true)
+            .unwrap();
+        assert_eq!(left.len(), 50);
+        assert!(left.iter().all(|r| r.task_id.starts_with("keep")));
+        let archived = archived_rows(arch.path());
+        assert_eq!(archived.len(), 30_000);
+        let ids: std::collections::HashSet<i64> =
+            archived.iter().map(|r| r["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids.len(), 30_000, "every row archived exactly once");
+
+        match prev_tasks {
+            Some(v) => std::env::set_var(super::RL_PRUNE_MAX_TASKS_ENV, v),
+            None => std::env::remove_var(super::RL_PRUNE_MAX_TASKS_ENV),
+        }
+        match prev_batches {
+            Some(v) => std::env::set_var(super::RL_PRUNE_MAX_BATCHES_ENV, v),
+            None => std::env::remove_var(super::RL_PRUNE_MAX_BATCHES_ENV),
+        }
+    }
+
+    /// A pass stops at its batch bound and leaves the rest for the next one;
+    /// a pass with no bound deletes nothing.
+    #[test]
+    fn retention_pass_stops_at_its_batch_bound() {
+        let _env_lock = crate::test_env::env_lock();
+        let prev = std::env::var(super::RL_PRUNE_MAX_TASKS_ENV).ok();
+        std::env::set_var(super::RL_PRUNE_MAX_TASKS_ENV, "2");
+        let db = fresh_db();
+        let arch = tmp_archive();
+        for i in 0..10 {
+            insert_at(&db, 100 + i, None, &format!("task-{i}"));
+        }
+        assert_eq!(
+            db.prune_rl_events_pass(None, None, None, arch.path(), 3)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.prune_rl_events_pass(Some(1_000), None, None, arch.path(), 3)
+                .unwrap(),
+            6
+        );
+        assert_eq!(
+            db.list_rl_events(None, None, None, None, 100, true)
+                .unwrap()
+                .len(),
+            4
+        );
+        match prev {
+            Some(v) => std::env::set_var(super::RL_PRUNE_MAX_TASKS_ENV, v),
+            None => std::env::remove_var(super::RL_PRUNE_MAX_TASKS_ENV),
+        }
+    }
+
+    /// A launcher.db created by `Db::open` uses incremental auto-vacuum, and
+    /// a retention pass gives the freed pages back: the file shrinks. A DB
+    /// without the mode (an in-memory one here; an older file in the field)
+    /// is left alone.
+    #[test]
+    fn retention_pass_shrinks_a_new_launcher_db() {
+        crate::test_env::with_state_dir(|root| {
+            let db = Db::open().expect("open launcher.db");
+            let mode: i64 = db
+                .lock()
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, 2, "a new launcher.db uses incremental auto-vacuum");
+            let big = format!(r#"{{"query_emb":"f16:{}"}}"#, "A".repeat(60_000));
+            for i in 0..400i64 {
+                insert_payload_at(&db, 100 + i, &format!("t{i}"), "retrieval", &big);
+            }
+            let checkpoint = |db: &Db| {
+                db.lock()
+                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .unwrap();
+            };
+            checkpoint(&db);
+            let path = root.join("launcher.db");
+            let before = std::fs::metadata(&path).unwrap().len();
+            let arch = tmp_archive();
+            let deleted = db
+                .prune_rl_events_pass(Some(10_000), None, None, arch.path(), 20)
+                .unwrap();
+            assert_eq!(deleted, 400);
+            checkpoint(&db);
+            let after = std::fs::metadata(&path).unwrap().len();
+            assert!(
+                after * 4 < before,
+                "file did not shrink: {before} -> {after}"
+            );
+        });
+
+        let mem = fresh_db();
+        assert_eq!(
+            mem.incremental_vacuum(1_000).unwrap(),
+            0,
+            "no auto-vacuum mode: no-op"
+        );
+    }
+
+    /// MCPREAD-05: a page ends at its byte bound (one row at least), and the
+    /// keyset cursor walks a window newest-first without skipping or
+    /// repeating rows that share a timestamp.
+    #[test]
+    fn list_page_is_bounded_in_bytes_and_keyset_paged() {
+        let db = fresh_db();
+        let payload = format!(r#"{{"p":"{}"}}"#, "x".repeat(1_000));
+        for i in 0..9i64 {
+            insert_payload_at(&db, 100 + i / 3, &format!("t{i}"), "retrieval", &payload);
+        }
+        let page = db
+            .list_rl_events_page(None, None, None, None, None, 100, Some(2_500), true)
+            .unwrap();
+        assert_eq!(
+            page.len(),
+            3,
+            "the page stops once 2,500 payload bytes are reached"
+        );
+        let one = db
+            .list_rl_events_page(None, None, None, None, None, 100, Some(1), true)
+            .unwrap();
+        assert_eq!(
+            one.len(),
+            1,
+            "a row larger than the bound still pages forward"
+        );
+
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = db
+                .list_rl_events_page(None, None, None, None, cursor, 2, None, true)
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            let last = page.last().unwrap();
+            cursor = Some((last.ts_ms, last.id));
+            seen.extend(page.iter().map(|r| r.id));
+        }
+        let mut expect: Vec<i64> = db
+            .list_rl_events(None, None, None, None, 100, true)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(seen, expect, "newest first, every row once");
+        expect.sort();
+        expect.dedup();
+        assert_eq!(expect.len(), 9);
     }
 }

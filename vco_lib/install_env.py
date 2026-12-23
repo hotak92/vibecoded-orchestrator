@@ -12,7 +12,10 @@ One writer per concern:
     model / dims / backend, ``CODE_EMBED_*`` service settings,
     ``EMBEDDING_PROVIDER``, ``VCT_TELEMETRY``) are rendered HERE, by
     :func:`render_install_env_tail`, as the text a NEW file starts with.
-    They are user-owned lines from then on: nothing rewrites them.
+    They are user-owned lines from then on: nothing rewrites them, except
+    ``VCT_TELEMETRY``, the telemetry master switch, whose one writer is
+    :func:`vco_lib.telemetry_switch.set_master` (the launcher,
+    ``vct-cli telemetry on|off``).
 
 Before v0.2.97 ``install.py`` wrote the whole file itself on a fresh
 install, appended a managed block with placeholder values
@@ -28,6 +31,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
+
+from vco_lib.cuda_build import code_embed_dockerfile
 
 _SHARED_KG_DEFAULT = "VibeCodedOrchestrator_KnowledgeGraph"
 
@@ -56,7 +61,7 @@ def orchestrator_env_template_keys(
     than none — every shell that sources the file would carry it.
     """
     weaviate_port = environ.get("WEAVIATE_PORT", str(default_weaviate_port))
-    ollama_port = environ.get("OLLAMA_PORT", str(default_ollama_port))
+    ollama_port = environ.get("LOCAL_MODELS_PORT", str(default_ollama_port))
     code_embed_port = environ.get("CODE_EMBED_PORT", str(default_code_embed_port))
     keys: dict[str, str] = {}
     name = (project_name or "").strip()
@@ -75,8 +80,8 @@ def orchestrator_env_template_keys(
         "ACTIVE_EMBEDDING": active_embedding or environ.get("ACTIVE_EMBEDDING", "qwen3"),
         "WEAVIATE_URL": f"http://localhost:{weaviate_port}",
         "WEAVIATE_PORT": weaviate_port,
-        "OLLAMA_URL": f"http://localhost:{ollama_port}",
-        "OLLAMA_PORT": ollama_port,
+        "LOCAL_MODELS_URL": f"http://localhost:{ollama_port}",
+        "LOCAL_MODELS_PORT": ollama_port,
         "CODE_EMBED_URL": f"http://localhost:{code_embed_port}",
         "CODE_EMBED_PORT": code_embed_port,
     })
@@ -133,8 +138,10 @@ def render_install_env_tail(
         # v0.2.77 5c task 2: hardware-derived in-flight cap (honour-explicit).
         *concurrency_lines,
         # v0.2.50 audit F1: NVIDIA hosts opt into the CUDA code-embed image;
-        # the compose file reads ${CODE_EMBED_DOCKERFILE:-Dockerfile}.
-        *(["CODE_EMBED_DOCKERFILE=Dockerfile.cuda"]
+        # the compose file reads ${CODE_EMBED_DOCKERFILE:-Dockerfile} from
+        # infrastructure/.env, which compose_env keeps current; this line is
+        # the same choice for a shell that sources this file.
+        *([f"CODE_EMBED_DOCKERFILE={code_embed_dockerfile(embed_config.get('cuda_build'))}"]
           if embed_config.get("gpu_vendor") == "nvidia" else []),
         "",
         "# Cross-project shared KG (all vco installs on this machine read",

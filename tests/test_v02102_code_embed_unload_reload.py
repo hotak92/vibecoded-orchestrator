@@ -923,7 +923,8 @@ def test_compose_plumbs_the_new_knobs_with_server_defaults(monkeypatch):
         "CODE_EMBED_QUEUE_WAIT_SECS": es._resolve_queue_wait_secs(),
     }
     for var, default in server_defaults.items():
-        assert var in env, f"{var} must be plumbed into code_embed.environment"
+        plumbed = var in env
+        assert plumbed, f"{var} must be plumbed into code_embed.environment"
         match = re.fullmatch(r"\$\{" + re.escape(var) + r":-([^}]*)\}", str(env[var]))
         assert match, f"{var} must use the ${{VAR:-default}} form, got {env[var]!r}"
         assert float(match.group(1)) == default, (

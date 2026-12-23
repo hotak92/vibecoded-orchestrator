@@ -111,7 +111,11 @@ def test_fresh_project_gets_scaffold_and_block(tmp_path: Path) -> None:
     text = (folder / ".env").read_text(encoding="utf-8")
     assert text.startswith("# vibecoded-orchestrator per-project .env\n")
     assert "# OPENAI_API_KEY=\n" in text and "# GITHUB_TOKEN=\n" in text
-    assert f"# RL_PROJECT_ROOT={folder}\n" in text
+    # v0.2.111 (B5-M1): no retired per-project RL server pin is suggested —
+    # uncommenting one produced exactly the stale pin the doctor reports.
+    for retired in ("RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "Pro tier", ":8090"):
+        assert retired not in text, retired
+    assert "vct-rl-reranker" in text
     assert "VIBECODED_TELEMETRY" not in text and "# VCT_TELEMETRY=off\n" in text
     block = text[text.index(ENV_TEMPLATE_BEGIN):]
     assert block.rstrip().endswith(ENV_TEMPLATE_END)
@@ -140,7 +144,7 @@ def test_existing_project_with_legacy_lines_ends_with_one_set(tmp_path: Path) ->
     assert _assignments(text, "OPENAI_API_KEY") == ["sk-user-filled-this-in"]
     # ONE assignment per managed key; the bogus placeholder is gone.
     for key in ("KG_COLLECTION", "DEVELOPMENT_COLLECTION", "SHARED_KG_COLLECTION",
-                "PROJECT_NAME", "ACTIVE_EMBEDDING", "WEAVIATE_URL", "OLLAMA_URL",
+                "PROJECT_NAME", "ACTIVE_EMBEDDING", "WEAVIATE_URL", "LOCAL_MODELS_URL",
                 "CODE_EMBED_URL", "CODE_GRAPH_PROJECT"):
         assert len(_assignments(text, key)) == 1, (key, text)
     assert "<project>\n" not in text
@@ -309,6 +313,20 @@ def test_strip_removes_the_retired_writers_sections(tmp_path: Path) -> None:
     assert (folder / ".env").read_bytes() == b"USER=1\r\n"
     assert outcome == {"removed": ["KG_COLLECTION", "OLLAMA_URL", "PROJECT_NAME"],
                        "left": [], "preserved": []}
+
+
+def test_a_retired_section_that_opens_the_file_leaves_no_blank_block(tmp_path: Path) -> None:
+    """v0.2.111: a legacy section of old-name lines (`OLLAMA_*`) at the very top
+    goes whole under the CURRENT names too, and the blank line after it goes
+    with it — the file never starts with a blank block."""
+    folder = _folder(tmp_path)
+    (folder / ".env").write_bytes(
+        b"# === Service URLs (launcher-resolved) ===\r\n# OLLAMA_URL=\r\n# OLLAMA_PORT=11435\r\n"
+        b"\r\n\r\nUSER=1\r\n"
+    )
+    outcome = strip_project_env(folder, {"LOCAL_MODELS_URL", "LOCAL_MODELS_PORT"})
+    assert (folder / ".env").read_bytes() == b"USER=1\r\n"
+    assert outcome["removed"] == ["LOCAL_MODELS_PORT", "LOCAL_MODELS_URL"]
 
 
 def test_strip_removes_vcos_old_comment_and_leaves_the_old_values(tmp_path: Path) -> None:

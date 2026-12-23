@@ -8,17 +8,32 @@
 // depend on Tauri runtime types (`AppHandle`, `Manager`, `State`,
 // `Window`, `Emitter`) or on this crate's `commands::` Tauri-command
 // surface.
+
+// v0.2.112: on Windows this library's unit-test harness is the one executable of the package that
+// gets no application manifest. `tauri_build` links the manifest into the release binary with
+// `cargo:rustc-link-arg-bins` (binaries only), and cargo routes no build-script directive to a
+// lib's unit-test harness alone (`build.rs` says why a plain `cargo:rustc-link-lib` is not an
+// option: it would put a second manifest into the release binary). Without a manifest the harness
+// loads Common-Controls 5.82 and exits 0xC0000139 before its first test, because
+// `TaskDialogIndirect` does not exist there. So the harness asks for the manifest itself: compiled
+// only under `cfg(test)`, this block adds the manifest-only resource `build.rs` compiles to the
+// harness's link line and to nothing else. The name is the `.rc` stem (`TEST_MANIFEST_RC` in
+// `build.rs`): embed-resource names the compiled file `<name>.lib` (MSVC) / `lib<name>.a` (GNU).
+#[cfg(all(test, windows))]
+#[link(name = "vct_launcher_temp_test_manifest", kind = "static")]
+extern "C" {}
 mod commands;
 mod hub_launcher;
 mod hub_status;
 mod installer_engine;
+mod instance_lock;
 // Shared read-modify-write primitives for USER-OWNED JSON files (advisory
 // lock + atomic rename + pre-write backup). Extracted from
 // `mcp_registration` when `commands::artifact_tool` became the second
 // call-site; both now go through one implementation.
 mod json_file;
-mod project_backfill;
 mod mcp_registration;
+mod project_backfill;
 mod quit_dialog;
 mod tray;
 
@@ -275,7 +290,11 @@ fn cli_register_default_mcps(install_root: &std::path::Path) -> i32 {
             println!(
                 "[vct] MCP registration: wrote {} entr{} to {}",
                 report.success_count(),
-                if report.success_count() == 1 { "y" } else { "ies" },
+                if report.success_count() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
                 report.claude_json_path.display()
             );
             for o in &report.outcomes {
@@ -353,7 +372,11 @@ fn cli_rewrite_stale_mcps(install_root: &std::path::Path, accept_names: &[String
             println!(
                 "[vct] rewrite-stale-mcps: found {} stale entr{}",
                 report.stale_entries_found.len(),
-                if report.stale_entries_found.len() == 1 { "y" } else { "ies" }
+                if report.stale_entries_found.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                }
             );
             for s in &report.stale_entries_found {
                 // [vct-print-contract] CLI output — see handle_cli_args() above.
@@ -397,13 +420,25 @@ fn cli_rewrite_stale_mcps(install_root: &std::path::Path, accept_names: &[String
     }
 }
 
+/// Exit code of `--set-storage-config` for a choice it REFUSED (a validation
+/// verdict, e.g. a bind path overlapping the local model files): install.py
+/// then records nothing and never re-writes the choice through its Python
+/// fallback. MUST MATCH `STORAGE_CLI_REFUSED_EXIT` in `vco_lib/install_storage.py`
+/// (pinned by `storage_cli_refused_exit_matches_install_storage` below).
+const STORAGE_CLI_REFUSED_EXIT: i32 = 3;
+
 /// `vct-launcher --set-storage-config <named|bind|deferred>
-///                  [--bind-path service=path]...`
+///                  [--bind-path service=path]... [--python <interpreter>]`
+///
+/// `--python`: the interpreter running install.py, used to ask the
+/// checkout's `vco_lib` about the local model files when the venv does not
+/// exist yet (install's storage step runs before it is created).
 ///
 /// Exit codes:
 ///   0 — config persisted (or `deferred` no-op).
-///   1 — validation / I/O error (printed to stderr).
+///   1 — the choice could not be decided or written (printed to stderr).
 ///   2 — usage error (missing mode arg).
+///   3 — the choice was refused ([`STORAGE_CLI_REFUSED_EXIT`]).
 fn handle_set_storage_config_cli(rest: &[String]) -> i32 {
     if rest.is_empty() {
         // [vct-print-contract] CLI output — see handle_cli_args() above.
@@ -415,9 +450,13 @@ fn handle_set_storage_config_cli(rest: &[String]) -> i32 {
     }
     let mode = &rest[0];
     let mut bind_paths: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut python: Option<std::path::PathBuf> = None;
     let mut i = 1;
     while i < rest.len() {
-        if rest[i] == "--bind-path" && i + 1 < rest.len() {
+        if rest[i] == "--python" && i + 1 < rest.len() {
+            python = Some(std::path::PathBuf::from(&rest[i + 1]));
+            i += 2;
+        } else if rest[i] == "--bind-path" && i + 1 < rest.len() {
             // Format: `service=/abs/path`. Anything malformed is logged
             // + skipped — the helper's normalizer will reject the call
             // if no valid path survives.
@@ -451,9 +490,14 @@ fn handle_set_storage_config_cli(rest: &[String]) -> i32 {
             i += 1;
         }
     }
-    match commands::storage_ux::set_storage_config_from_cli(mode, bind_paths) {
+    match commands::storage_ux::set_storage_config_from_cli(mode, bind_paths, python.as_deref()) {
         Ok(()) => 0,
-        Err(e) => {
+        Err(commands::storage_ux::StorageCliError::Refused(e)) => {
+            // [vct-print-contract] CLI output — see handle_cli_args() above.
+            eprintln!("refused: {}", e);
+            STORAGE_CLI_REFUSED_EXIT
+        }
+        Err(commands::storage_ux::StorageCliError::Failed(e)) => {
             // [vct-print-contract] CLI output — see handle_cli_args() above.
             eprintln!("error: {}", e);
             1
@@ -555,10 +599,7 @@ fn reap_stale_install_py_lock() {
     // run starts clean.
     match std::fs::remove_file(&lock_path) {
         Ok(()) => {
-            tracing::info!(
-                "[vct] reaped stale install.py.lock from dead PID {}",
-                pid
-            );
+            tracing::info!("[vct] reaped stale install.py.lock from dead PID {}", pid);
         }
         Err(e) => {
             tracing::error!(
@@ -571,7 +612,6 @@ fn reap_stale_install_py_lock() {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // v0.2.95 (ruling R2) — tray-only start
@@ -671,7 +711,7 @@ pub(crate) fn apply_hidden_start(
 /// race. Hiding the window later (what the `tray_start_minimized` preference
 /// does from `setup`) is NOT equivalent: by then the window exists.
 fn hidden_start_context() -> tauri::Context<tauri::Wry> {
-    let mut context = tauri::generate_context!();
+    let mut context = base_context();
     let args: Vec<String> = std::env::args().collect();
     let hidden = start_hidden_requested(&args);
     let changed = apply_hidden_start(&mut context.config_mut().app.windows, hidden);
@@ -684,6 +724,93 @@ fn hidden_start_context() -> tauri::Context<tauri::Wry> {
         );
     }
     context
+}
+
+/// The ONE expansion of `tauri::generate_context!()` (it embeds the frontend
+/// assets — a second expansion would embed them twice).
+fn base_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+/// v0.2.107 LAUNCH-ONCE: take the per-user instance lock, or leave.
+///
+/// Returns only when THIS process is the launcher (it now holds the lock for
+/// its whole life) or the lock cannot be asked at all (an unwritable state
+/// dir — the single-instance plugin then stays the guard, as before). Every
+/// other outcome ends the process here, before `run()` has opened the
+/// database or started anything. See `instance_lock.rs` for the mechanism.
+fn take_instance_lock_or_exit(argv: &[String]) {
+    use instance_lock::{LockAttempt, Step};
+
+    let root = paths::vct_root_dir();
+    let hidden = start_hidden_requested(argv);
+    let relaunch_child = commands::restart::relaunch_parent_pid(argv).is_some();
+    let started = std::time::Instant::now();
+    loop {
+        let attempt = instance_lock::try_acquire(&root);
+        let (lock, ready) = match &attempt {
+            LockAttempt::Acquired(_) => (Some(true), false),
+            LockAttempt::Unavailable(_) => (None, false),
+            LockAttempt::Busy => (
+                Some(false),
+                instance_lock::holder_ready(&root, vct_launcher_core::process::pid_is_alive),
+            ),
+        };
+        match instance_lock::decide(
+            lock,
+            hidden,
+            relaunch_child,
+            ready,
+            started.elapsed(),
+            instance_lock::HAND_OFF_WAIT,
+        ) {
+            Step::Primary => {
+                match attempt {
+                    LockAttempt::Acquired(file) => instance_lock::hold(file, root),
+                    LockAttempt::Unavailable(why) => tracing::warn!(
+                        "[vct] launcher instance lock unavailable ({}) — starting without \
+                         it; the single-instance plugin still refuses a duplicate",
+                        why
+                    ),
+                    LockAttempt::Busy => {}
+                }
+                return;
+            }
+            Step::Exit => {
+                tracing::info!(
+                    "[vct] another launcher is already running for this user ({}) — \
+                     exiting before start-up",
+                    instance_lock::lock_path(&root).display()
+                );
+                std::process::exit(0);
+            }
+            Step::HandOff => hand_off_to_running_instance(),
+            Step::Wait => std::thread::sleep(instance_lock::HAND_OFF_POLL),
+        }
+    }
+}
+
+/// Hand this (user) launch to the running launcher, then exit.
+///
+/// The hand-off is the single-instance plugin's own (it raises the running
+/// launcher's window), run ALONE: the plugin initialises inside
+/// `Builder::build`, finds the running launcher, passes this argv and exits
+/// the process. Nothing else is built — no window (cleared from the config,
+/// and windows are only created by `App::run`, which is never called), no
+/// tray, no database. If the plugin finds nobody (the holder exited between
+/// our check and now) this process still just exits.
+fn hand_off_to_running_instance() -> ! {
+    let mut context = base_context();
+    context.config_mut().app.windows.clear();
+    context.config_mut().app.tray_icon = None;
+    if let Err(e) = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {}))
+        .build(context)
+    {
+        tracing::warn!("[vct] single-instance hand-off could not run: {}", e);
+    }
+    tracing::info!("[vct] another launcher is already running for this user — exiting");
+    std::process::exit(0);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -710,11 +837,16 @@ pub fn run() {
     // to the ordinary single-instance behaviour.
     {
         let argv: Vec<String> = std::env::args().collect();
-        if let Some(parent_pid) =
-            commands::restart::relaunch_parent_pid(&argv)
-        {
+        if let Some(parent_pid) = commands::restart::relaunch_parent_pid(&argv) {
             commands::restart::wait_for_relaunch_parent_before_lock(parent_pid);
         }
+        // v0.2.107 LAUNCH-ONCE: the per-user instance lock, BEFORE any
+        // start-up work below (the reapers, launcher.db, the root
+        // registration, the backfill, the boot exports — and, from `setup`,
+        // the engine autostart and the hub start). A second launcher exits
+        // here, touching nothing. It comes after the relaunch wait so a
+        // relaunch child finds its parent's lock released.
+        take_instance_lock_or_exit(&argv);
     }
 
     // v0.2.49: reap any stale install.py.lock left behind by a crashed
@@ -725,23 +857,6 @@ pub fn run() {
     // EVERY launcher startup after a crash. Soft-fail; runs before
     // any DB / Tauri init so a stale lock never blocks boot.
     reap_stale_install_py_lock();
-
-    // v0.2.71 (P6): steady-state reap of ORPHANED coordination/MCP processes
-    // whose controlling Claude session is gone (dead parent + past the spawn
-    // grace window). Backstops the pre-v0.2.71 `vct-coordination` zombie-poller
-    // (an MCP that ignored stdin-EOF survived session close and accumulated one
-    // CPU-burning orphan per closed surface). The server-side EOF fix makes such
-    // processes self-exit, so on a healthy install this finds nothing — it is
-    // defense-in-depth against any MCP that regresses to ignoring EOF. Strictly
-    // conservative (never reaps an MCP with a live parent), soft-fail, never
-    // blocks boot; runs at startup alongside the install.py-lock reaper.
-    let reaped = crate::commands::update_gate::steady_state_orphaned_mcp_reap();
-    if reaped > 0 {
-        tracing::info!(
-            "[vct] steady-state reaper terminated {} orphaned MCP process(es) at boot",
-            reaped
-        );
-    }
 
     let _initial_registry = registry::load_service_registry();
 
@@ -797,6 +912,29 @@ pub fn run() {
         ),
     }
 
+    // v0.2.71 (P6), conservative since v0.2.108: steady-state reap of
+    // ORPHANED VCO stdio MCP servers whose controlling Claude session is gone.
+    // Backstops the pre-v0.2.71 `vct-coordination` zombie-poller (an MCP that
+    // ignored stdin-EOF survived session close and accumulated one
+    // CPU-burning orphan per closed surface). It ends a process only when it
+    // runs one of THIS install's own server scripts (exact path under the
+    // orchestrator root), is orphaned (dead parent / reparented to a
+    // subreaper) and past the spawn grace window, and has no fresh liveness
+    // heartbeat on itself or a child; one log line per MCP process, ended or
+    // spared. `VCT_LAUNCHER_ORPHAN_MCP_REAP=0` turns it off. Soft-fail, never
+    // blocks boot. It runs HERE, after the install-root cache above is primed
+    // (still after the instance lock): a launcher binary outside the clone
+    // (the Windows / macOS first-install layout) finds the root launcher.db
+    // names exactly as every other launcher path does, instead of sparing
+    // everything for want of one. No resolvable root → everything is spared.
+    let reaped = crate::commands::update_gate::steady_state_orphaned_mcp_reap();
+    if reaped > 0 {
+        tracing::info!(
+            "[vct] steady-state reaper terminated {} orphaned MCP process(es) at boot",
+            reaped
+        );
+    }
+
     // v0.2.92 WP-11: seed the chat-model context table from the ONE shipped
     // seed file when it is empty, then export it to
     // `<vct_root>/model-gateway/chat_model_context.json`.
@@ -816,6 +954,8 @@ pub fn run() {
     // v0.2.105: re-write the gateway's copy of the Claude account registry
     // from the launcher DB (fire-and-forget, soft-fail).
     commands::gateway_accounts::export_on_boot();
+    // v0.2.111: the same for the per-vendor key-name choice.
+    commands::gateway_vendor_keys::export_on_boot();
 
     // v0.2.21 Step 19: launcher-startup project-row backfill. Sweep
     // every registered project and ensure the v0.2.21 resolver
@@ -847,12 +987,14 @@ pub fn run() {
     let local_config = config::LocalConfig::load();
 
     tauri::Builder::default()
-        // v0.2.21: per-user single-instance enforcement. Register BEFORE
-        // any other plugins so the OS-level lock acquire happens before
-        // we start tearing into state-dir setup. If this is the second
-        // launcher process on the same user, the callback below fires in
-        // the FIRST launcher and the second process exits cleanly without
-        // ever creating a window or touching launcher.db.
+        // v0.2.21: per-user single-instance enforcement, registered BEFORE
+        // any other plugin. Since v0.2.107 it is the SECOND line of defence:
+        // the instance lock taken at the top of `run()`
+        // (`take_instance_lock_or_exit`) is what makes a second launcher
+        // exit without ever creating a window or touching launcher.db — this
+        // plugin only runs after that start-up work, so on its own it could
+        // not. It still owns the focus hand-off: when another launch is
+        // attempted the callback below fires in the FIRST launcher.
         //
         // Callback semantics: invoked in the FIRST launcher's runtime when
         // another launch is attempted. Args are the second process's argv;
@@ -949,6 +1091,12 @@ pub fn run() {
             let _ = commands::restart::LAUNCHER_BOOT_TIME
                 .get_or_init(std::time::SystemTime::now);
 
+            // v0.2.107 LAUNCH-ONCE: the plugins (single-instance included)
+            // initialised in `build`, before this hook runs — so a user
+            // launch waiting in `take_instance_lock_or_exit` may now hand
+            // off to this launcher.
+            instance_lock::mark_ready();
+
             // v0.2.53 M-P0-7: augment PATH for graphical-launch contexts
             // BEFORE any subprocess is spawned by the setup hook (sweep
             // for stale binary siblings, container-runtime probe via
@@ -994,7 +1142,8 @@ pub fn run() {
             // or a failed-to-revert pull on any OS. Per file:
             //   1. Parse the pid suffix.
             //   2. Check whether that PID is still alive.
-            //   3. If dead, delete the file.
+            //   3. If dead: restore a `.old-<pid>` whose canonical binary is
+            //      missing (UPDATER-02), delete everything else.
             // Bounded space cost: ≤1 per release in steady state.
             // Soft-fail throughout — sweep failure must NOT block boot.
             if let Ok(exe) = std::env::current_exe() {
@@ -2244,6 +2393,20 @@ pub fn run() {
                 let db_ref = app.state::<crate::db::Db>();
                 commands::licensing::backfill_license_key_from_legacy_file(&db_ref);
             }
+            // v0.2.112: validate a stored key no server ever answered for (the
+            // one just backfilled, or one whose earlier attempts were offline).
+            // Off the setup thread: it is an HTTP call with an 8 s timeout.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tauri::{Emitter, Manager};
+                    let db_ref = handle.state::<crate::db::Db>();
+                    if commands::licensing::validate_root_license_at_boot(&db_ref).await {
+                        // An already mounted badge re-reads the cached tier.
+                        let _ = handle.emit("license://validated", ());
+                    }
+                });
+            }
 
             // v0.2.52 V52-AD: RL reranker auto-enable boot probe. When
             // `rl_events` count has crossed 500 AND the global toggle
@@ -2322,7 +2485,7 @@ pub fn run() {
                     tracing::warn!("[vct] openai startup recheck warning (non-fatal): {}", e);
                 }
             });
-            // Auto-start the shared compose stack (Weaviate / Ollama /
+            // Auto-start the shared compose stack (Weaviate / local model server /
             // code_embed). Runs in the background — must NOT block the
             // tray or main window from rendering. Surfaces progress via
             // the `vct-services-lifecycle` event; surfaces externally-
@@ -2357,6 +2520,11 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 use tauri::Manager;
                 let db = rl_resume_handle.state::<crate::db::Db>();
+                // v0.2.111: an installed bundled module's manifest follows
+                // the checkout at the same version (a manifest fix shipped
+                // without a module version bump reaches existing installs),
+                // BEFORE anything below starts a module from it.
+                crate::commands::bundled_modules::refresh_installed_bundled_manifests();
                 // v0.2.49 Stream A: ALWAYS run the global auto-migration
                 // before the resume sweep. Idempotent — re-running after
                 // a successful migration is a no-op. Resolves manifests
@@ -2921,6 +3089,7 @@ pub fn run() {
             // `flipped` = moved, reconciliation owed. Two different sentences.
             commands::projects_v2::list_live_project_moves_v2,
             commands::projects_v2::delete_project_v2,
+            commands::projects_v2::count_project_rl_events,
             commands::projects_v2::launch_project_in_editor,
             // v0.2.49 Phase 6 S-4 — read-only accessor for the boot
             // folder sanity check's cached verdict. The probe itself
@@ -3103,10 +3272,15 @@ pub fn run() {
             // process, live) and projected to every project as VCO_LOG_LEVEL.
             commands::logging_prefs::get_logging_level,
             commands::logging_prefs::set_logging_level,
-            commands::ollama_lifetime_prefs::get_ollama_idle_unload,
-            commands::ollama_lifetime_prefs::set_ollama_idle_unload,
-            commands::ollama_lifetime_prefs::ollama_models_status,
-            commands::ollama_lifetime_prefs::ollama_unload_model,
+            commands::local_models_lifetime_prefs::get_ollama_idle_unload,
+            commands::local_models_lifetime_prefs::set_ollama_idle_unload,
+            commands::local_models_lifetime_prefs::ollama_models_status,
+            commands::local_models_lifetime_prefs::ollama_unload_model,
+            commands::local_models_lifetime_prefs::list_local_models,
+            // v0.2.111: the Keep loaded list (Preferences → Local model
+            // unloading) — the models the hub never unloads for being idle.
+            commands::local_models_lifetime_prefs::get_local_models_keep_loaded,
+            commands::local_models_lifetime_prefs::set_local_models_keep_loaded,
             // v0.2.71: GUI-only per-project worktree-repo mode (T-WT) — the
             // subagent-git modal's create-local/adopt/opt-out choice.
             commands::worktree_repo_mode::set_worktree_repo_mode,
@@ -3234,6 +3408,9 @@ pub fn run() {
             commands::gateway_accounts::gateway_accounts_set_default,
             commands::gateway_accounts::project_gateway_account_set,
             commands::gateway_accounts::project_gateway_account_status,
+            commands::gateway_vendor_keys::gateway_vendor_keys_show,
+            commands::gateway_vendor_keys::gateway_vendor_keys_set,
+            commands::gateway_vendor_keys::gateway_vendor_keys_clear,
             commands::project_state_cmd::add_project_permission,
             commands::project_state_cmd::delete_project_permission,
             // 0.2.x backlog #5: per-project MCP toggle UI.
@@ -3311,6 +3488,9 @@ pub fn run() {
             commands::claude_env::set_claude_env_value,
             commands::kg_reviewer_model::get_kg_reviewer_model,
             commands::kg_reviewer_model::set_kg_reviewer_model,
+            // v0.2.110: keychain-lock banner — probe + OS unlock button.
+            commands::keychain_unlock::keychain_lock_status,
+            commands::keychain_unlock::keychain_unlock,
             // Secrets + settings
             commands::secrets_cmd::set_secret_v2,
             commands::secrets_cmd::clear_secret_v2,
@@ -3416,6 +3596,7 @@ pub fn run() {
             // Telemetry consent + dashboard
             commands::telemetry_cmd::telemetry_status,
             commands::telemetry_cmd::telemetry_set_consent,
+            commands::telemetry_cmd::telemetry_set_master,
             commands::telemetry_cmd::telemetry_recent_events,
             commands::telemetry_cmd::telemetry_clear_queue,
             commands::telemetry_cmd::telemetry_clear_rl_local_cache,
@@ -3608,6 +3789,8 @@ pub fn run() {
             commands::local_summary_model::get_local_summary_model_status,
             commands::local_summary_model::remove_local_summary_model,
             commands::local_summary_model::download_local_summary_model,
+            // v0.2.107 (A-003): Preferences → Services owed-work queue line.
+            commands::owed_work::get_owed_work_status,
             commands::kg_summary::retry_kg_summary,
             // v0.2.96 WP-7b: the GUI "Recheck summary backend now" action
             // (Preferences → KG Summaries) — shells to
@@ -3706,6 +3889,12 @@ pub fn run() {
             // infra watchdog).
             commands::services_watcher_pref::get_services_watcher_enabled,
             commands::services_watcher_pref::set_services_watcher_enabled,
+            // v0.2.111 (PN-6): the network-exposure switch (`network.bind_host`,
+            // read by install into VCT_BIND_HOST) and the Services page's read of
+            // the cached local-models GPU verdict.
+            commands::network_bind_host::get_network_bind_host,
+            commands::network_bind_host::set_network_bind_host,
+            commands::local_models_gpu_verdict::get_local_models_gpu_verdict,
             // Dashboard: tier, features, MCP management
             commands::dashboard::get_feature_flags,
             commands::dashboard::get_orchestrator_config,
@@ -3773,10 +3962,12 @@ pub fn run() {
         // one clean client disconnect at a controlled moment instead of an
         // abrupt process-teardown mid-op (mitigates the gnome-keyring
         // disconnect-mid-dispatch fragility). BOUNDED: the drain uses a
-        // `try_lock` with a ≤250ms deadline, so if the keychain worker is
-        // mid-op (e.g. parked on a user unlock prompt) the drain is SKIPPED and
-        // the process teardown closes the socket — exit is never stalled on a
-        // prompt. No-op on Windows / macOS.
+        // `try_lock` with a ≤900ms deadline (v0.2.110: long enough for a
+        // normally finishing in-flight op to complete first), so if the
+        // keychain worker is still mid-op past it (e.g. parked on a user
+        // unlock prompt) the drain is SKIPPED and the process teardown closes
+        // the socket — exit is never stalled on a prompt. No-op on Windows /
+        // macOS.
         .build(hidden_start_context())
         .expect("error while building tauri application")
         .run(|_app_handle, event| {
@@ -3805,17 +3996,29 @@ pub(crate) use vct_launcher_core::process::pid_is_alive;
 /// `<binary>.pending-<pid>` siblings from the launcher dist
 /// directory. These are left behind by the pre-pull-rename path in
 /// the update pipeline (Windows) or a failed-revert path on any
-/// OS. The PID suffix is parsed; files whose PID is no longer alive
-/// are deleted. Files with malformed names, unparseable PIDs, or
-/// alive PIDs are skipped.
+/// OS. The PID suffix is parsed; files with malformed names,
+/// unparseable PIDs, or alive PIDs are skipped. Per dead-PID file the
+/// pure `binary_freshness::decide_stale_sibling` decides:
+///
+/// * UPDATER-02 (v0.2.107): a `.old-<pid>` whose canonical binary is
+///   MISSING is the only copy of that binary (an update died between the
+///   pre-pull rename and the refill) — it is renamed BACK to the canonical
+///   name, never deleted. When several backups of one binary qualify, the
+///   newest (by mtime) is restored and the older ones are then deleted.
+/// * every other dead-PID sibling is deleted.
 ///
 /// Soft-fail throughout — sweep MUST NOT block launcher boot.
 fn sweep_stale_binary_siblings(dist_dir: &std::path::Path) {
+    use crate::services::binary_freshness::{decide_stale_sibling, StaleSiblingAction};
+
     let entries = match std::fs::read_dir(dist_dir) {
         Ok(e) => e,
         Err(_) => return, // dist_dir missing or unreadable — skip silently
     };
 
+    // (path, is_old_backup, pid, mtime)
+    let mut candidates: Vec<(std::path::PathBuf, bool, u32, Option<std::time::SystemTime>)> =
+        Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let fname = match path.file_name().and_then(|s| s.to_str()) {
@@ -3825,10 +4028,10 @@ fn sweep_stale_binary_siblings(dist_dir: &std::path::Path) {
         // Match `*.old-<digits>` or `*.pending-<digits>`. The split is
         // on the LAST dot before the suffix so files like
         // `vct-launcher.exe.old-1234` parse correctly.
-        let pid_str = if let Some((_, p)) = fname.rsplit_once(".old-") {
-            p
+        let (is_old, pid_str) = if let Some((_, p)) = fname.rsplit_once(".old-") {
+            (true, p)
         } else if let Some((_, p)) = fname.rsplit_once(".pending-") {
-            p
+            (false, p)
         } else {
             continue;
         };
@@ -3836,21 +4039,62 @@ fn sweep_stale_binary_siblings(dist_dir: &std::path::Path) {
             Ok(n) => n,
             Err(_) => continue, // not a PID-suffixed file, leave alone
         };
-        if pid_is_alive(pid) {
-            continue;
-        }
-        if let Err(e) = std::fs::remove_file(&path) {
-            tracing::warn!(
-                "[vct] boot sweep: could not delete stale sibling {}: {} (will retry next boot)",
-                path.display(),
-                e,
-            );
+        let mtime = entry.metadata().ok().and_then(|m| m.modified().ok());
+        candidates.push((path, is_old, pid, mtime));
+    }
+    // Newest first, so the restore picks the most recent backup of a binary.
+    candidates.sort_by(|a, b| b.3.cmp(&a.3));
+
+    for (path, is_old, pid, _) in candidates {
+        let canonical = if is_old {
+            crate::services::binary_freshness::canonical_path_for_backup(&path)
         } else {
-            tracing::info!(
-                "[vct] boot sweep: removed stale {} (pid {} no longer alive)",
-                path.display(),
-                pid,
-            );
+            None
+        };
+        let canonical_exists = canonical
+            .as_deref()
+            .map(|c| std::fs::symlink_metadata(c).is_ok())
+            .unwrap_or(true);
+        match decide_stale_sibling(
+            is_old && canonical.is_some(),
+            pid_is_alive(pid),
+            canonical_exists,
+        ) {
+            StaleSiblingAction::Keep => {}
+            StaleSiblingAction::RestoreToCanonical => {
+                // `canonical` is Some on this leg (is_old && canonical.is_some()).
+                let Some(canonical) = canonical else { continue };
+                match std::fs::rename(&path, &canonical) {
+                    Ok(()) => tracing::info!(
+                        "[vct] boot sweep: {} was missing; restored it from {} (an update \
+                         ended before the binary was put back)",
+                        canonical.display(),
+                        path.display(),
+                    ),
+                    Err(e) => tracing::warn!(
+                        "[vct] boot sweep: {} is missing and could not be restored from {}: {} \
+                         (will retry next boot)",
+                        canonical.display(),
+                        path.display(),
+                        e,
+                    ),
+                }
+            }
+            StaleSiblingAction::Delete => {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    tracing::warn!(
+                        "[vct] boot sweep: could not delete stale sibling {}: {} (will retry next boot)",
+                        path.display(),
+                        e,
+                    );
+                } else {
+                    tracing::info!(
+                        "[vct] boot sweep: removed stale {} (pid {} no longer alive)",
+                        path.display(),
+                        pid,
+                    );
+                }
+            }
         }
     }
 }
@@ -3888,9 +4132,7 @@ fn consume_install_path_seed_if_present(db: &db::Db) -> bool {
 
     // Step 1: is app_state already warm with a VALID install path?
     if let Ok(Some(cached)) = db.app_state_get(APP_STATE_KEY_INSTALL_PATH) {
-        if !cached.is_empty()
-            && commands::installer::check_install_status(cached.clone())
-        {
+        if !cached.is_empty() && commands::installer::check_install_status(cached.clone()) {
             // DB cache is warm + valid. If a stale seed exists, clean
             // it up so the next install.py write isn't shadowed by
             // an out-of-date one — but only if it disagrees with the
@@ -3989,7 +4231,8 @@ fn process_install_path_seed(db: &db::Db, seed_path: &std::path::Path) -> bool {
         tracing::warn!(
             "[vct] install-path seed: could not write {} to app_state: {} \
              (seed file left in place; will retry next boot)",
-            install_path, e,
+            install_path,
+            e,
         );
         return false;
     }
@@ -4091,7 +4334,9 @@ mod boot_sweep_tests {
         // "broadcast-to-permitted-set" form (kill(-1, 0) returns 0).
         // See the pid_is_alive_returns_false_for_max_pid doc comment.
         let dead_pid_str = (i32::MAX as u32).to_string();
-        let dead = dir.path().join(format!("vct-launcher.old-{}", dead_pid_str));
+        let dead = dir
+            .path()
+            .join(format!("vct-launcher.old-{}", dead_pid_str));
         fs::write(&dead, "stale bytes").unwrap();
 
         // Live-pid file: must be preserved.
@@ -4099,7 +4344,9 @@ mod boot_sweep_tests {
         fs::write(&live, "current pid bytes").unwrap();
 
         // Pending-suffix variant for the same dead pid: also deleted.
-        let dead_pending = dir.path().join(format!("vct-launcher.exe.pending-{}", dead_pid_str));
+        let dead_pending = dir
+            .path()
+            .join(format!("vct-launcher.exe.pending-{}", dead_pid_str));
         fs::write(&dead_pending, "pending stale").unwrap();
 
         // Malformed names: kept.
@@ -4135,6 +4382,64 @@ mod boot_sweep_tests {
         assert!(metadata.exists(), "metadata.json MUST be preserved");
     }
 
+    /// UPDATER-02 ACT: a dead pid's `.old-<pid>` whose canonical binary is
+    /// missing is renamed BACK (never deleted); with two such backups the
+    /// newest wins and the older one is then deleted.
+    #[test]
+    fn sweep_restores_a_dead_pid_backup_when_the_canonical_is_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dead = i32::MAX as u32;
+        let older = dir.path().join(format!("vct-hub.exe.old-{}", dead - 1));
+        fs::write(&older, "older bytes").unwrap();
+        let t_old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&older)
+            .unwrap()
+            .set_modified(t_old)
+            .unwrap();
+        let newest = dir.path().join(format!("vct-hub.exe.old-{}", dead));
+        fs::write(&newest, "newest bytes").unwrap();
+
+        sweep_stale_binary_siblings(dir.path());
+
+        let canonical = dir.path().join("vct-hub.exe");
+        assert_eq!(fs::read_to_string(&canonical).unwrap(), "newest bytes");
+        assert!(
+            !newest.exists(),
+            "the restored backup is now the canonical file"
+        );
+        assert!(
+            !older.exists(),
+            "the older backup is deleted once the canonical is back"
+        );
+    }
+
+    /// UPDATER-02 LEAVE-ALONE: canonical present → the dead backup is deleted
+    /// and the canonical bytes are untouched; a live pid's backup is kept even
+    /// when the canonical is missing (an update in progress owns it).
+    #[test]
+    fn sweep_never_overwrites_a_present_canonical_nor_touches_a_live_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let canonical = dir.path().join("vct-launcher.exe");
+        fs::write(&canonical, "current").unwrap();
+        let dead = dir
+            .path()
+            .join(format!("vct-launcher.exe.old-{}", i32::MAX as u32));
+        fs::write(&dead, "stale").unwrap();
+        let live = dir
+            .path()
+            .join(format!("vct-hub.exe.old-{}", std::process::id()));
+        fs::write(&live, "in-flight").unwrap();
+
+        sweep_stale_binary_siblings(dir.path());
+
+        assert_eq!(fs::read_to_string(&canonical).unwrap(), "current");
+        assert!(!dead.exists());
+        assert!(live.exists());
+        assert!(!dir.path().join("vct-hub.exe").exists());
+    }
+
     /// `sweep_stale_binary_siblings` is a silent no-op on a missing
     /// directory (one of the soft-fail contracts in the helper).
     #[test]
@@ -4164,10 +4469,8 @@ mod install_path_seed_tests {
     /// `installed:true`. The seed file points to THIS directory.
     fn fake_install_with_seed(seed_content: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         use std::fs;
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-v0237-seed-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-v0237-seed-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(tmp.join(".vct")).unwrap();
         fs::create_dir_all(tmp.join("state")).unwrap();
         fs::write(tmp.join("install.py"), "# stub\n").unwrap();
@@ -4186,11 +4489,9 @@ mod install_path_seed_tests {
     #[test]
     fn process_install_path_seed_promotes_valid_path_and_deletes_seed() {
         let db = db::Db::open_in_memory().expect("in-memory db");
-        let (install_dir, seed) =
-            fake_install_with_seed(&format!("{}\n", "TMPDIR_PLACEHOLDER"));
+        let (install_dir, seed) = fake_install_with_seed(&format!("{}\n", "TMPDIR_PLACEHOLDER"));
         // Rewrite seed content with the actual path now that we have it.
-        std::fs::write(&seed, format!("{}\n", install_dir.to_string_lossy()))
-            .unwrap();
+        std::fs::write(&seed, format!("{}\n", install_dir.to_string_lossy())).unwrap();
 
         let consumed = process_install_path_seed(&db, &seed);
         assert!(consumed, "valid seed must be consumed (returns true)");
@@ -4257,10 +4558,8 @@ mod install_path_seed_tests {
     #[test]
     fn process_install_path_seed_drops_empty_seed() {
         let db = db::Db::open_in_memory().expect("in-memory db");
-        let dir = std::env::temp_dir().join(format!(
-            "vct-v0237-empty-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vct-v0237-empty-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let seed = dir.join("seed.txt");
         std::fs::write(&seed, "").unwrap();
@@ -4428,8 +4727,8 @@ mod weights_poll_keychain_shape_tests {
         let src = include_str!("lib.rs");
         let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
         // Assembled from split literals so this test's own source can't match.
-        let needle =
-            String::from("crate::secrets::get_with_context(") + "crate::secrets::SecretScope::Global";
+        let needle = String::from("crate::secrets::get_with_context(")
+            + "crate::secrets::SecretScope::Global";
         assert!(
             flat.contains(needle.as_str()),
             "the weights poll must read the license key via get_with_context \
@@ -4545,9 +4844,7 @@ mod hidden_start_tests {
         let src = include_str!("lib.rs");
         let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            flat.contains(
-                "StateFlags::all()-tauri_plugin_window_state::StateFlags::VISIBLE"
-            ),
+            flat.contains("StateFlags::all()-tauri_plugin_window_state::StateFlags::VISIBLE"),
             "the window-state plugin must be built WITHOUT StateFlags::VISIBLE — \
              with it, every launch is shown and focused by the plugin"
         );
@@ -4560,5 +4857,54 @@ mod hidden_start_tests {
         // Renaming it on one side only would make every launcher read as
         // "too old" — noisy, but never a focus steal. Keep them equal.
         assert_eq!(HIDDEN_START_FLAG, "--start-hidden");
+    }
+}
+
+#[cfg(test)]
+mod storage_cli_tests {
+    use super::*;
+
+    /// Review R2-L5: install.py tells a refusal from a crash by this exit
+    /// code, so the two constants are one value.
+    #[test]
+    fn storage_cli_refused_exit_matches_install_storage() {
+        const INSTALL_STORAGE: &str = include_str!("../../../vco_lib/install_storage.py");
+        let line = INSTALL_STORAGE
+            .lines()
+            .find(|l| l.starts_with("STORAGE_CLI_REFUSED_EXIT = "))
+            .expect("STORAGE_CLI_REFUSED_EXIT in vco_lib/install_storage.py");
+        let value: i32 = line["STORAGE_CLI_REFUSED_EXIT = ".len()..]
+            .trim()
+            .parse()
+            .expect("an integer");
+        assert_eq!(value, STORAGE_CLI_REFUSED_EXIT);
+        assert_ne!(STORAGE_CLI_REFUSED_EXIT, 1);
+    }
+
+    /// The CLI maps a validation refusal to the refused code (and writes
+    /// nothing), a usage error to 2.
+    #[test]
+    fn a_refused_storage_choice_exits_with_the_refused_code() {
+        vct_launcher_core::test_env::with_state_dir(|state| {
+            // A temp install root: even a regressed refusal cannot write the
+            // checkout's compose override.
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("infrastructure")).unwrap();
+            let _root = commands::storage_models_guard::RootForTests::set(root.path());
+            let args: Vec<String> = ["bind", "--bind-path", "weaviate=relative/data"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            assert_eq!(
+                handle_set_storage_config_cli(&args),
+                STORAGE_CLI_REFUSED_EXIT
+            );
+            assert!(!state.join("storage.toml").exists());
+            assert!(!root
+                .path()
+                .join("infrastructure/compose.override.yaml")
+                .exists());
+            assert_eq!(handle_set_storage_config_cli(&[]), 2);
+        });
     }
 }

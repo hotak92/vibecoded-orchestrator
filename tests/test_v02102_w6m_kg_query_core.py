@@ -293,8 +293,11 @@ def test_every_moved_function_is_one_code_object_bound_to_server():
     ]
     # 37 moved by W6-M + `_whole_number` (v0.2.102 W6-R, chunk-count ints)
     # + `_canonicalize_sidecar` / `_sidecar_lookup_key` (v0.2.103 B1,
-    # canonical POSIX sidecar keys).
-    assert len(moved) == 40, moved
+    # canonical POSIX sidecar keys)
+    # + `_is_arctic_embedding` / `resolve_tier_thresholds` / `count_discarded`
+    # (v0.2.110 installer P1, tier-threshold + discarded-count helpers moved
+    # here so server re-exports them from this module).
+    assert len(moved) == 43, moved
     for name in moved:
         fn = getattr(server, name)
         assert _same_code(fn, getattr(core, name)), name

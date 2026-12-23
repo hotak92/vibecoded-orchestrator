@@ -91,6 +91,11 @@ class TestTriStateProbe:
              model_selection.KeyState.ABSENT),
             (secrets.KeyResult(problem="busy", transient=True),
              model_selection.KeyState.UNAVAILABLE),
+            # A hub that is not running never consulted the keychain: that says
+            # nothing about the key (an update stops the hub on purpose), so the
+            # rendered rows must keep the last-known set, not drop the vendor.
+            (secrets.KeyResult(problem="hub not running", hub_unreachable=True),
+             model_selection.KeyState.UNAVAILABLE),
         ]
         for result, expected in cases:
             monkeypatch.setattr(secrets, "VendorKeyResolver",
@@ -129,7 +134,7 @@ class TestTransientKeepsRows:
             sleeper=_no_sleep)
         assert providers == frozenset({"anthropic", "zai", "qwen"})
         md = model_selection.render_grid(providers=providers)
-        assert "| GLM-5.3 (" in md and "Qwen3.8-Max †" in md
+        assert "| GLM-5.3 (" in md and "Qwen4-Max †" in md
         assert "Kimi K3" not in md
 
     def test_unavailable_is_retried_before_the_record_is_consulted(
@@ -248,7 +253,7 @@ class TestTransientKeepsRows:
             md = model_selection.render_grid()
             # Row fragments are the discriminators — the Sonnet note NAMES
             # GLM-5.3 in prose (same trap test_model_selection_grid documents).
-            assert "Kimi K3.1 Pro †" in md and "| GLM-5.3 (" not in md
+            assert "Kimi K3.1 Pro (`" in md and "| GLM-5.3 (" not in md
         finally:
             model_selection.set_provider_override(None)
 
@@ -433,7 +438,7 @@ class TestRefreshEngine:
         assert result["projects"][0]["changed"] is True
         # Row fragments are the discriminators: the rendered grid's Sonnet
         # note NAMES GLM-5.3 in prose (test_model_selection_grid's own trap).
-        assert "| GLM-5.3 (" not in first and "Kimi K3.1 Pro †" not in first
+        assert "| GLM-5.3 (" not in first and "Kimi K3.1 Pro (`" not in first
 
         # The user adds a z.ai key; the next refresh renders the GLM rows.
         states["zai"] = model_selection.KeyState.PRESENT
@@ -488,7 +493,7 @@ class TestRefreshEngine:
         _refresh(root, db, state_path, states, monkeypatch)
         text = claude.read_text(encoding="utf-8")
         assert text.startswith(user_text)
-        assert "Kimi K3.1 Pro †" in text  # the refresh DID change the managed body
+        assert "Kimi K3.1 Pro (`" in text  # the refresh DID change the managed body
 
     def test_a_project_without_managed_markers_is_left_alone(
             self, tmp_path, monkeypatch):
@@ -585,3 +590,84 @@ class TestRefreshEngine:
 
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+class TestHubStoppedForUpdate:
+    """An update stops vct-hub on purpose: its hub-down probes are quiet."""
+
+    def test_marker_round_trip(self, monkeypatch):
+        from vco_lib import update_gate
+
+        monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
+        assert update_gate.hub_stopped_for_update() is False
+        update_gate.mark_hub_stopped_for_update()
+        assert update_gate.hub_stopped_for_update() is True
+        update_gate.clear_hub_stopped_for_update()
+        assert update_gate.hub_stopped_for_update() is False
+
+    @pytest.mark.parametrize("flags, marked", [
+        ({"update": True}, True),
+        ({"update": True, "no_hub": True}, False),
+        ({"update": True, "skip_mcp_registration": True}, False),
+        ({"update": False}, False),
+    ])
+    def test_the_run_start_marks_only_an_update_that_restarts_the_hub(self, monkeypatch, flags,
+                                                                      marked):
+        import argparse
+
+        import install
+        from vco_lib import update_gate
+
+        monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
+        monkeypatch.setattr(install, "_log_install_event", lambda *a, **k: None)
+        args = argparse.Namespace(**{"update": False, "no_hub": False,
+                                     "skip_mcp_registration": False, **flags})
+        try:
+            install._begin_install_session("update", args)
+            assert update_gate.hub_stopped_for_update() is marked
+        finally:
+            update_gate.clear_hub_stopped_for_update()
+
+    @pytest.mark.parametrize("outcome", ["ok", "raises"])
+    def test_step_8_clears_the_marker_whatever_happens(self, monkeypatch, outcome):
+        import argparse
+
+        import install
+        from vco_lib import update_gate
+
+        def deploy(*_a, **_k):
+            if outcome == "raises":
+                raise RuntimeError("no hub binary")
+
+        monkeypatch.setattr(install, "_deploy_and_start_vct_hub", deploy)
+        monkeypatch.setattr(install, "_log_install_event", lambda *a, **k: None)
+        update_gate.mark_hub_stopped_for_update()
+        install._start_hub_step(argparse.Namespace(update=True), None)
+        assert update_gate.hub_stopped_for_update() is False
+
+    def test_a_detached_child_never_inherits_the_marker(self, monkeypatch):
+        from vco_lib import install_companions, update_gate
+
+        monkeypatch.setenv(update_gate.HUB_STOPPED_ENV, "1")
+        assert update_gate.HUB_STOPPED_ENV not in install_companions.detached_child_env()
+
+    @pytest.mark.parametrize("during_update", [True, False])
+    def test_rl_toggle_probe_warns_only_outside_an_update(self, monkeypatch, capsys, tmp_path,
+                                                         during_update):
+        from vco_lib import claude_md_sections, project_config, update_gate
+
+        monkeypatch.setattr("vco_lib.rl_scoring_lock.rl_scoring_lock_reason", lambda: None)
+
+        def _down(_folder):
+            raise RuntimeError("hub GET failed: connection refused")
+
+        monkeypatch.setattr(project_config, "resolve", _down)
+        monkeypatch.delenv(update_gate.HUB_STOPPED_ENV, raising=False)
+        if during_update:
+            update_gate.mark_hub_stopped_for_update()
+        try:
+            assert claude_md_sections._rl_renders(tmp_path) is True  # still renders
+        finally:
+            update_gate.clear_hub_stopped_for_update()
+        err = capsys.readouterr().err
+        assert ("RL per-project toggle probe failed" in err) is (not during_update)

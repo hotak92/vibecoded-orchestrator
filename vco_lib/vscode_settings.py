@@ -363,7 +363,7 @@ SLOT_OVERRIDE_KEYS = (
 #: the incident behind it. Pinned against the shipped context seed by
 #: ``tests/test_vscode_settings.py``, and against the first-party rule by
 #: ``tests/test_v0292_model_gateway_gui_contract.py``.
-DEFAULT_GATEWAY_MODEL = "claude-opus-5"
+DEFAULT_GATEWAY_MODEL = "claude-opus-5-6"
 
 #: Basenames under ``<vct_root>`` for the gateway's port file (written by the
 #: daemon, DELETED on its clean exit) and for the launcher's record of the

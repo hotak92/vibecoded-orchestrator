@@ -746,6 +746,13 @@ APP_STATE_KEY_ACTIVE_EMBEDDING = "embedding.active_profile"
 #:     ::APP_STATE_DEFAULT_TEXT_EMBED (canonical string: "default_text_embedding")
 APP_STATE_KEY_DEFAULT_TEXT_EMBED = "default_text_embedding"
 
+#: v0.2.111 NETX: the host address the compose-published service ports bind —
+#: ``127.0.0.1`` (default; the key may be absent) or ``0.0.0.0`` (the user's
+#: deliberate opt-in). Read by :func:`vco_lib.compose_env.network_bind_host`,
+#: the one reader. The launcher's writer (the Preferences toggle) lands with
+#: plan item PN-6 and carries the Rust mirror constant of this string.
+APP_STATE_KEY_NETWORK_BIND_HOST = "network.bind_host"
+
 # ─── module_settings module id shared with the Rust launcher ──────────────
 #
 # Mirror: launcher/src-tauri/vct-launcher-core/src/db/module_settings_keys.rs
@@ -884,8 +891,8 @@ def read_app_state_active_embedding(
     Reads ``app_state[embedding.active_profile]``. The value, when set,
     is one of:
 
-      * ``"qwen3"`` — local Ollama qwen3-embedding:0.6b (default)
-      * ``"arctic"`` — local Ollama snowflake-arctic-embed2:latest
+      * ``"qwen3"`` — local qwen3-embedding:0.6b (default)
+      * ``"arctic"`` — local snowflake-arctic-embed2:latest
       * ``"openai"`` — OpenAI text-embedding-3-small
       * ``"codesage"`` — CodeSage-Large-v2 (code embeddings; rarely the
         text profile, but accepted for completeness)

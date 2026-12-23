@@ -709,7 +709,7 @@ class HealthTests(GatewayTestBase):
         "catalog_filter", "window_rows", "picker_usage", "catalog_hidden",
         "context_table_source", "context_table_path", "oauth_present",
         "oauth_state", "oauth_expires_in_s", "vendors", "vendor_keys_cached",
-        "vendor_keys_stale",
+        "vendor_keys_stale", "vendor_key_choice",
         "secret_scope",
         "model_echo_mismatches",
         "token_file_permissions", "host_token_file", "usage_ledger", "accounts",
@@ -1411,27 +1411,27 @@ class QwenVendorTests(GatewayTestBase):
             row["id"] for row in body["data"]
             if row["id"].startswith("claude-gw/qwen/")
         }
-        # The owner's advertised four qwen rows (nine declared minus two
-        # latest-hidden minus three curated-hidden; the DeepSeek flash is the
-        # dated 1017 build, owner 2026-11-10). The shared glm id carries
-        # [1m] — the context table keys the bare id and that id's verified
-        # window is 1M, whatever endpoint serves it.
+        # The owner's advertised three qwen rows (ten live-chat ids minus
+        # two latest-hidden minus four curated-hidden minus glm-5.3, hidden
+        # by prefix since 2026-12-22 — GLM's picker home is the z.ai row;
+        # the DeepSeek flash is the dated 1214 build).
         self.assertEqual(ids, {
             qwen_catalog_id("qwen3.8-max"), qwen_catalog_id("qwen3.8-flash"),
-            qwen_catalog_id("glm-5.3"),
-            qwen_catalog_id("deepseek-v4.1-flash-1017"),
+            qwen_catalog_id("deepseek-v4.1-flash-1214"),
         })
         hidden = body["_vct_catalog_hidden"]
-        # The two older same-family siblings plus the three curated-hidden
-        # ids are withheld, namespaced and REPORTED — the filter narrows the
-        # picker, never the router.
+        # The two older same-family siblings plus the curated-hidden ids
+        # (by id and by prefix) are withheld, namespaced and REPORTED — the
+        # filter narrows the picker, never the router.
         for withheld in (
+            qwen_catalog_id("glm-5.3"),
             qwen_catalog_id("qwen3.7-max"), qwen_catalog_id("qwen3.6-flash"),
             qwen_catalog_id("qwen3.7-plus"), qwen_catalog_id("deepseek-v4-pro"),
             qwen_catalog_id("deepseek-v4.1-flash"),
+            qwen_catalog_id("deepseek-v4.1-flash-1017"),
         ):
             self.assertIn(withheld, hidden)
-        # The ten excluded ids (eight non-chat ids plus two un-offered dated builds) are in NEITHER list: exclusion is not
+        # The twelve excluded ids (ten non-chat ids plus two un-offered dated builds) are in NEITHER list: exclusion is not
         # withholding. `hidden` answers "which model am I missing", and a
         # voice/image/router alias is not a model anybody is missing.
         listed = [row["id"] for row in body["data"]] + hidden
@@ -1457,8 +1457,16 @@ class QwenVendorTests(GatewayTestBase):
             row["id"] for row in body["data"]
             if row["id"].startswith("claude-gw/qwen/")
         }
-        self.assertEqual(len(ids), 4)
-        self.assertIn(qwen_catalog_id("qwen3.8-max"), ids)
+        # Three since 2026-12-22: qwen4-max outranks qwen3.8-max in one
+        # qwen-max family, and glm-5.3 is hidden by prefix (both stay
+        # routable and are reported hidden).
+        self.assertEqual(ids, {
+            qwen_catalog_id("qwen4-max"), qwen_catalog_id("qwen3.8-flash"),
+            qwen_catalog_id("deepseek-v4.1-flash-1214"),
+        })
+        hidden = body["_vct_catalog_hidden"]
+        self.assertIn(qwen_catalog_id("qwen3.8-max"), hidden)
+        self.assertIn(qwen_catalog_id("glm-5.3"), hidden)
         # No key, no fetch — the picker must not require the key to exist.
         self.assertEqual(self.qwen_up.requests, [])
 
@@ -1470,7 +1478,8 @@ class QwenVendorTests(GatewayTestBase):
         body = await (await self.both.get("/v1/models", headers=self.auth())).json()
         self.assertEqual(body["_vct_catalog_source"]["qwen"], SOURCE_DECLARED)
         ids = {row["id"] for row in body["data"]}
-        self.assertIn(qwen_catalog_id("qwen3.8-max"), ids)
+        self.assertIn(qwen_catalog_id("qwen4-max"), ids)
+        self.assertNotIn(qwen_catalog_id("qwen3.8-max"), ids)
         # The curated-hidden ids stay out of the picker under both filters
         # but remain reported and routable by name.
         self.assertIn(qwen_catalog_id("qwen3.7-plus"), body["_vct_catalog_hidden"])

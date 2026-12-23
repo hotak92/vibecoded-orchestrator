@@ -33,34 +33,68 @@ pub fn remove_args() -> [&'static str; 3] {
     ["remove", "--yes", "--json"]
 }
 
-async fn run(db: &Db, args: &[&str], what: &str) -> Result<serde_json::Value, String> {
+/// Ceiling for the status read (list reads and one container inspect) — the
+/// vco_lib seam's ordinary 30 s.
+const STATUS_TIMEOUT_SECS: u64 = 30;
+
+/// Ceiling for the removal. It MUST exceed
+/// `vco_lib.local_summary_model.remove_worst_case_s()` (its bounded steps +
+/// the server restart + the wait for the server; a Python parity test reads
+/// this constant): the child is not killed when the ceiling fires, so a
+/// shorter one would show a removal that went on to finish as an error.
+/// Generous on purpose — a slow machine's restart must not decide it.
+pub const REMOVE_TIMEOUT_SECS: u64 = 600;
+
+async fn run(
+    db: &Db,
+    args: &[&str],
+    what: &str,
+    timeout_secs: u64,
+) -> Result<serde_json::Value, String> {
     let os: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
-    crate::commands::project_hooks_settings::run_vco_lib_json(
+    crate::commands::project_hooks_settings::run_vco_lib_json_within(
         db,
         LOCAL_SUMMARY_MODULE,
         &os,
         None,
         what,
+        timeout_secs,
     )
     .await
     .map_err(String::from)
 }
 
-/// `{ok, enabled, source, model, present, size_bytes, approx_size_bytes,
-/// vco_owns_ollama, ...}` — see `vco_lib.local_summary_model.status`.
+/// `{ok, enabled, source, model, store, present, in_store, size_bytes,
+/// approx_size_bytes, vco_owns_ollama, ...}` — see
+/// `vco_lib.local_summary_model.status`.
 #[command]
 pub async fn get_local_summary_model_status(
     db: State<'_, Db>,
 ) -> Result<serde_json::Value, String> {
-    run(&db, &status_args(), "the local summary model status").await
+    run(
+        &db,
+        &status_args(),
+        "the local summary model status",
+        STATUS_TIMEOUT_SECS,
+    )
+    .await
 }
 
-/// Delete the local summary model from VCO's own Ollama. The Python side
-/// refuses (and this returns its reason as the error) unless the switch is
-/// OFF, the model is not in the machine's plan, and VCO owns that Ollama.
+/// Delete the local summary model's file from VCO's `/models` folder, then
+/// restart VCO's local model server so it re-reads the folder. The Python
+/// side refuses (and this returns its reason as the error) unless the switch
+/// is OFF, the model is not in the machine's plan, VCO runs that server, no
+/// model on it is loading or busy, and the model is neither loaded nor on
+/// the Keep-loaded list.
 #[command]
 pub async fn remove_local_summary_model(db: State<'_, Db>) -> Result<serde_json::Value, String> {
-    run(&db, &remove_args(), "the local summary model removal").await
+    run(
+        &db,
+        &remove_args(),
+        "the local summary model removal",
+        REMOVE_TIMEOUT_SECS,
+    )
+    .await
 }
 
 /// "Download now": start the machine's model ensure in the background.

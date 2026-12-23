@@ -106,7 +106,8 @@ pub async fn extract_manifest_from_image(
     // Step 2: create the throw-away container. `create` doesn't run
     // the container — it just materialises the filesystem layer so
     // `cp` can read out of it.
-    let create_out = Command::new(runtime).silent()
+    let create_out = Command::new(runtime)
+        .silent()
         .args(["create", image_ref])
         .output()
         .await
@@ -123,7 +124,9 @@ pub async fn extract_manifest_from_image(
                 .collect::<String>(),
         ));
     }
-    let cid = String::from_utf8_lossy(&create_out.stdout).trim().to_string();
+    let cid = String::from_utf8_lossy(&create_out.stdout)
+        .trim()
+        .to_string();
     if cid.is_empty() {
         return Err(format!(
             "{} create {} returned empty container id (stderr: {})",
@@ -149,7 +152,8 @@ pub async fn extract_manifest_from_image(
     let cp_dst = tmp_path
         .to_str()
         .ok_or_else(|| format!("tmp path not utf8: {}", tmp_path.display()))?;
-    let cp_out = Command::new(runtime).silent()
+    let cp_out = Command::new(runtime)
+        .silent()
         .args(["cp", &cp_src, cp_dst])
         .output()
         .await
@@ -234,7 +238,8 @@ pub async fn extract_manifest_from_image(
             for w in &warnings {
                 tracing::warn!(
                     "[module_manifest_extract] V52-D.3 sanitizer warning for {}: {}",
-                    module_id, w
+                    module_id,
+                    w
                 );
             }
         }
@@ -242,7 +247,8 @@ pub async fn extract_manifest_from_image(
             tracing::warn!(
                 "[module_manifest_extract] V52-D.3 sanitizer bypassed for {}: {} \
                  (Rust runtime sanitizer remains as second line of defense)",
-                module_id, reason
+                module_id,
+                reason
             );
         }
     }
@@ -338,7 +344,8 @@ impl Drop for ContainerCleanup {
             }
         }
 
-        let _ = std::process::Command::new(&self.runtime).silent()
+        let _ = std::process::Command::new(&self.runtime)
+            .silent()
             .args(["rm", &self.cid])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -378,33 +385,40 @@ async fn run_python_manifest_sanitizer(manifest_path: &Path) -> ManifestSanitize
     // skips the subprocess entirely. Used by the existing test
     // fixtures that ship intentionally-malformed manifests through
     // the extract path without our sanitizer rejecting them.
-    if std::env::var("VCT_MANIFEST_SANITIZER_BYPASS").ok().as_deref() == Some("1") {
-        return ManifestSanitizerOutcome::Bypassed(
-            "VCT_MANIFEST_SANITIZER_BYPASS=1".to_string(),
-        );
+    if std::env::var("VCT_MANIFEST_SANITIZER_BYPASS")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        return ManifestSanitizerOutcome::Bypassed("VCT_MANIFEST_SANITIZER_BYPASS=1".to_string());
     }
 
     // Locate the Python interpreter. Prefer the env-pinned path
     // (`MCP_PYTHON` — same variable the launcher uses for MCP server
-    // subprocesses); fall back to `python3` on PATH.
+    // subprocesses); then the ONE vco_lib ladder. The child below runs
+    // `-m vco_lib.manifest_validation`, so it needs an interpreter that can
+    // import `vco_lib` — a system interpreter from PATH cannot (v0.2.112:
+    // until then this fell back to a bare `python3` / `python`, which on a
+    // fresh Windows 11 is the Microsoft Store stub, and elsewhere died on
+    // `No module named 'vco_lib'` and silently Bypassed the sanitizer).
     let python = std::env::var("MCP_PYTHON")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            // Find python3 on PATH.
-            which_python()
-        });
+        .or_else(vct_launcher_core::python_resolve::resolve_python_for_vco_lib_str);
     let python = match python {
         Some(p) => p,
         None => {
             return ManifestSanitizerOutcome::Bypassed(
-                "no python interpreter found (set MCP_PYTHON env or install \
-                 python3 on PATH)".to_string(),
+                "no Python interpreter with vco_lib found for the manifest \
+                 sanitizer (set MCP_PYTHON or $VCT_VENV, or repair the \
+                 orchestrator venv)"
+                    .to_string(),
             );
         }
     };
 
-    let output = Command::new(&python).silent()
+    let output = Command::new(&python)
+        .silent()
         .args(["-m", "vco_lib.manifest_validation"])
         .arg(manifest_path)
         .stdout(Stdio::piped())
@@ -426,7 +440,10 @@ async fn run_python_manifest_sanitizer(manifest_path: &Path) -> ManifestSanitize
     if output.status.code() == Some(2) {
         return ManifestSanitizerOutcome::Bypassed(format!(
             "sanitizer exit 2 (invocation error); stderr={}",
-            String::from_utf8_lossy(&output.stderr).chars().take(200).collect::<String>(),
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(200)
+                .collect::<String>(),
         ));
     }
 
@@ -443,11 +460,18 @@ async fn run_python_manifest_sanitizer(manifest_path: &Path) -> ManifestSanitize
         }
     };
 
-    let is_valid = parsed.get("is_valid").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_valid = parsed
+        .get("is_valid")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let warnings: Vec<String> = parsed
         .get("warnings")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
 
     if is_valid {
@@ -460,24 +484,6 @@ async fn run_python_manifest_sanitizer(manifest_path: &Path) -> ManifestSanitize
             .to_string();
         ManifestSanitizerOutcome::Rejected(reason)
     }
-}
-
-/// Find a python3 interpreter on PATH. Returns `None` if none of the
-/// candidates are executable.
-fn which_python() -> Option<String> {
-    for candidate in ["python3", "python"] {
-        if std::process::Command::new(candidate).silent()
-            .args(["--version"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────
@@ -671,7 +677,6 @@ esac
             .join("vct-test-mod")
             .join("vct-module.json");
         assert_eq!(out.on_disk_path, expected);
-
     }
 
     #[tokio::test]
@@ -699,7 +704,6 @@ esac
             "user-friendly error required, got: {}",
             err
         );
-
     }
 
     #[tokio::test]
@@ -725,7 +729,6 @@ esac
             "invalid-manifest sentinel required, got: {}",
             err
         );
-
     }
 
     #[tokio::test]
@@ -751,7 +754,6 @@ esac
             "id-mismatch sentinel required, got: {}",
             err
         );
-
     }
 
     #[tokio::test]
@@ -775,10 +777,7 @@ esac
         // step 6 of the protocol (the precondition for the rollback
         // to succeed). If step 6 never runs, the rollback can't help
         // — so this assertion is the load-bearing rollback gate.
-        let dest_dir = tmp
-            .path()
-            .join("modules")
-            .join("vct-test-mod");
+        let dest_dir = tmp.path().join("modules").join("vct-test-mod");
         fs::create_dir_all(&dest_dir).unwrap();
         let final_path = dest_dir.join("vct-module.json");
         let prev_body = minimal_manifest_json("vct-test-mod", "0.0.9");
@@ -815,7 +814,6 @@ esac
             bak_contents, prev_body,
             ".bak must hold the pre-rename manifest body"
         );
-
     }
 
     #[tokio::test]
@@ -836,17 +834,12 @@ esac
         .await
         .expect("happy path must succeed");
 
-        let tmp_dir = tmp
-            .path()
-            .join("modules")
-            .join("vct-test-mod")
-            .join(".tmp");
+        let tmp_dir = tmp.path().join("modules").join("vct-test-mod").join(".tmp");
         assert!(
             !tmp_dir.exists(),
             ".tmp/ must be removed after a successful extract (was: {})",
             tmp_dir.display()
         );
-
     }
 
     #[tokio::test]
@@ -891,7 +884,6 @@ esac
             "cleanup must run even on Err — log was: {:?}",
             log
         );
-
     }
 
     #[tokio::test]
@@ -919,7 +911,6 @@ esac
             "create-failure error must surface runtime stderr; got: {}",
             err
         );
-
     }
 
     /// V52-D.3: when the extracted manifest carries the pre-v0.2.49

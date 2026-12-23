@@ -94,6 +94,8 @@
 #                                  effect on the real no-path payload).
 
 # Scrub sensitive env vars before any subprocess spawning.
+# Canonical list: _lib/scrub-env.sh; the inline unset is the fallback for a missing lib.
+{ . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 
 # Global bypass — echo nothing (the harness uses its own default) and exit 0.
@@ -195,10 +197,14 @@ except OSError:
 #            the real payload.
 #   line 3 = repo root hint (cwd / repo_root / ... synonyms) — we always
 #            re-derive the toplevel via git as well.
-# Any JSON error → all three empty.
+#   line 4 = session_id, line 5 = transcript_path (v0.2.111) — the launching
+#            session, stored in the launch record only.
+# Any JSON error → all empty.
 WT_NAME=""
 PROPOSED_PATH=""
 REPO_HINT=""
+LAUNCH_SESSION=""
+LAUNCH_TRANSCRIPT=""
 if [ -n "$HOOK_STDIN" ] && [ -n "${PY:-}" ]; then
     # The single-quoted `-c` body is a Python script — the only `$`/`\n`
     # inside it (the `printf '\n\n'` fallback) is a printf escape, not a
@@ -246,11 +252,19 @@ repo = (
 )
 sys.stdout.write(str(name) + "\n")
 sys.stdout.write(str(path) + "\n")
-sys.stdout.write(str(repo))
+sys.stdout.write(str(repo) + "\n")
+# v0.2.111: the launching session and its transcript, stored in the launch
+# record so the SessionStart sweep can reap the worktree of an agent whose
+# session died before its SubagentStop (never one of the starting session).
+for k in ("session_id", "transcript_path"):
+    v = d.get(k)
+    sys.stdout.write((v if isinstance(v, str) else "").replace("\r", " ").replace("\n", " ") + "\n")
 ' 2>/dev/null || printf '\n\n')
     WT_NAME="$(printf '%s' "$PARSED" | sed -n '1p')"
     PROPOSED_PATH="$(printf '%s' "$PARSED" | sed -n '2p')"
     REPO_HINT="$(printf '%s' "$PARSED" | sed -n '3p')"
+    LAUNCH_SESSION="$(printf '%s' "$PARSED" | sed -n '4p')"
+    LAUNCH_TRANSCRIPT="$(printf '%s' "$PARSED" | sed -n '5p')"
 fi
 
 # norm_path: absolutise best-effort. realpath -m resolves even non-existent
@@ -343,10 +357,13 @@ if [ -f "$SCRIPT_DIR/_lib/worktree-records.sh" ]; then
     . "$SCRIPT_DIR/_lib/worktree-records.sh"
     if [ -n "$PROJECT_ROOT" ]; then wtrec_prune "$PROJECT_ROOT"; fi
 fi
+# record_launch MODE PATH BASE TOPLEVEL [EXTRA_JSON] — the launching session
+# (LAUNCH_SESSION / LAUNCH_TRANSCRIPT from the payload) rides along.
 record_launch() {
     [ -n "$PROJECT_ROOT" ] || return 0
     command -v wtrec_write >/dev/null 2>&1 || return 0
-    wtrec_write "$PROJECT_ROOT" "$WT_NAME" "$@"
+    wtrec_write "$PROJECT_ROOT" "$WT_NAME" "$1" "$2" "$3" "$4" "${5:-}" \
+        "$LAUNCH_SESSION" "$LAUNCH_TRANSCRIPT"
 }
 write_notice() {
     case "$WT_NAME" in
@@ -373,8 +390,8 @@ write_notice() {
 # empty or partial path. MUST MATCH worktree-guard.ps1.
 # No VCO-side time bound here: `git worktree add` on a very large repo can
 # take minutes and must never be killed mid-run. The WorktreeCreate
-# registration carries no `timeout`, so the harness's own command-hook
-# default (600 s) is the outer bound.
+# registration's explicit `timeout` of 600 s (the harness's own command-hook
+# default, stated since v0.2.107) is the outer bound.
 LANE_PENDING="$PROJECT_ROOT/.claude/state/lane-reservations/pending"
 if [ -n "$WT_NAME" ] && ls "$LANE_PENDING"/res-*.json >/dev/null 2>&1; then
     VCO_VENV_PYTHON=""

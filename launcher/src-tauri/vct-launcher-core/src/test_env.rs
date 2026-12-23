@@ -59,6 +59,8 @@ use std::ffi::OsString;
 #[cfg(any(test, debug_assertions))]
 use std::path::Path;
 #[cfg(any(test, debug_assertions))]
+use std::path::PathBuf;
+#[cfg(any(test, debug_assertions))]
 use std::sync::{Mutex, MutexGuard};
 
 /// Workspace-wide serialization mutex for env-var mutations in tests.
@@ -98,9 +100,10 @@ pub fn env_lock() -> EnvLock {
     GLOBAL_ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Run `f` with `VCT_STATE_DIR` set to a fresh tempdir. After `f`
-/// returns (or panics), restore the prior env-var state and drop the
-/// tempdir. Acquires `GLOBAL_ENV_MUTEX` for the duration.
+/// Run `f` with `VCT_STATE_DIR` set to a fresh tempdir — which is also the
+/// test's home ([`TEST_HOME_ENV`]). After `f` returns (or panics), restore
+/// the prior env-var state and drop the tempdir. Acquires
+/// `GLOBAL_ENV_MUTEX` for the duration.
 ///
 /// Usage:
 /// ```ignore
@@ -152,9 +155,9 @@ pub fn with_env_vars<F: FnOnce()>(vars: &[(&str, Option<&str>)], f: F) {
 // at the end" because there is no end to forget.
 // ─────────────────────────────────────────────────────────────────────
 
-/// Restores `VCT_STATE_DIR` to its prior value (set or unset) and
-/// releases [`GLOBAL_ENV_MUTEX`] when dropped. Owns the scratch dir, so
-/// the directory outlives every read the test makes of it.
+/// Restores `VCT_STATE_DIR` and [`TEST_HOME_ENV`] to their prior values
+/// (set or unset) and releases [`GLOBAL_ENV_MUTEX`] when dropped. Owns the
+/// scratch dir, so the directory outlives every read the test makes of it.
 ///
 /// Obtain via [`state_dir_guard`] / [`state_dir_guard_with`].
 #[cfg(any(test, debug_assertions))]
@@ -178,8 +181,8 @@ impl StateDirGuard {
     }
 }
 
-/// Point `VCT_STATE_DIR` at a fresh scratch dir for the lifetime of the
-/// returned guard.
+/// Point `VCT_STATE_DIR` — and the test home, [`TEST_HOME_ENV`] — at a fresh
+/// scratch dir for the lifetime of the returned guard.
 ///
 /// Prefer this over [`with_state_dir`] in `async` tests, and in any test
 /// whose body needs the scratch path in more than one place.
@@ -192,16 +195,16 @@ pub fn state_dir_guard() -> StateDirGuard {
 /// under the SAME lock acquisition.
 ///
 /// `extra` uses the same `(name, Some(value) | None)` shape as
-/// [`with_env_vars`]. `VCT_STATE_DIR` is set to the scratch dir first,
-/// so passing it in `extra` overrides the scratch dir deliberately (the
-/// value is still restored on drop).
+/// [`with_env_vars`]. `VCT_STATE_DIR` and [`TEST_HOME_ENV`] are set to the
+/// scratch dir first, so passing either in `extra` overrides it
+/// deliberately (the value is still restored on drop).
 #[cfg(any(test, debug_assertions))]
 pub fn state_dir_guard_with(extra: &[(&str, Option<&str>)]) -> StateDirGuard {
     let lock = env_lock();
     let tmp = tempfile::tempdir().expect("tempdir for state_dir_guard");
     let path = tmp.path().to_path_buf();
 
-    let mut names: Vec<&str> = vec!["VCT_STATE_DIR"];
+    let mut names: Vec<&str> = vec!["VCT_STATE_DIR", TEST_HOME_ENV];
     names.extend(extra.iter().map(|(k, _)| *k));
     let restore = EnvRestore::capture(&names);
 
@@ -209,6 +212,12 @@ pub fn state_dir_guard_with(extra: &[(&str, Option<&str>)]) -> StateDirGuard {
     // can observe or race these writes.
     unsafe {
         std::env::set_var("VCT_STATE_DIR", &path);
+        // The scratch dir is the test's HOME as well (v0.2.112): every
+        // home-derived path of a guarded test — `~/.claude.json`,
+        // `~/.claude/settings.json`, the sibling `~/.vct*/launcher.db`
+        // walk, … — resolves inside scratch, on Windows too, where a faked
+        // `$HOME` steers nothing.
+        std::env::set_var(TEST_HOME_ENV, &path);
         for (k, v) in extra {
             match v {
                 Some(val) => std::env::set_var(k, val),
@@ -276,6 +285,182 @@ pub fn dead_proxy_env_guard() -> EnvGuard {
     ])
 }
 
+/// The env var `paths::user_home_dir` — the ONE Rust home lookup — answers
+/// first, when set and not blank: the directory a test or debug build
+/// treats as the user's home on every OS. Every home-derived path follows
+/// it (`~/.claude.json` through `mcp_registration::user_claude_json`,
+/// `~/.claude/settings.json`, `~/.vct-secrets`, the sibling
+/// `~/.vct*/launcher.db` walk, …). See that function for why it exists
+/// (Windows resolves home through the known-folder API, which ignores a
+/// faked `$HOME`).
+///
+/// It is ONE key for the whole home, not one per file. It replaces the
+/// file-specific `VCT_CLAUDE_JSON_PATH` of the same cycle: with two keys,
+/// `~/.claude.json` and every other home-derived path could be steered to
+/// two different homes inside one test, and a fixture had to set each key
+/// by hand to be safe — the dashboard fixture set three variables for one
+/// fact. A test that needs a private home takes ONE guard:
+///
+///   * [`state_dir_guard`] / [`state_dir_guard_with`] / [`with_state_dir`]
+///     — the scratch state dir is the test's home too, so every test that
+///     already redirects `VCT_STATE_DIR` is off the real home as well;
+///   * [`home_guard`] / [`with_home`] — a test that fakes the home WITHOUT
+///     a state-dir guard, or wants the two apart.
+///
+/// Set only through those guards (prior value restored, panic-safe).
+/// `tests/state_dir_env_lint.rs` bans a literal `set_var` / `remove_var` of
+/// it anywhere but this file. It is deliberately NOT floored in
+/// `.cargo/config.toml` the way `VCT_STATE_DIR` is (wave A's reason stands):
+/// a repo-wide default hands every test the SAME home directory, where the
+/// tests that fake `$HOME` expect a private one each.
+pub const TEST_HOME_ENV: &str = "VCT_TEST_HOME";
+
+/// The test override for the home directory, when one is set: the
+/// non-blank value of [`TEST_HOME_ENV`]. Blank means "not set", the rule
+/// `VCT_STATE_DIR` follows.
+#[cfg(any(test, debug_assertions))]
+pub fn test_home_override() -> Option<PathBuf> {
+    std::env::var(TEST_HOME_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Run `f` with `dir` as the user's home for the lifetime of the call.
+///
+/// Sets [`TEST_HOME_ENV`] — so [`crate::paths::user_home_dir`] answers `dir`
+/// on every OS — AND `HOME`, so what a faked `$HOME` always steered still
+/// follows: on Linux `directories` itself reads `$HOME`, and the children a
+/// test spawns (git, Python) see the same home. Prior values are restored
+/// after `f` returns (or panics); [`GLOBAL_ENV_MUTEX`] is held throughout.
+#[cfg(any(test, debug_assertions))]
+pub fn with_home<F: FnOnce()>(dir: &Path, f: F) {
+    let _guard = home_guard(dir);
+    f();
+}
+
+/// [`TEST_HOME_ENV`] = `dir` and `HOME` = `dir` for the lifetime of the
+/// returned guard, restoring the prior values (set or unset) on drop —
+/// including on panic. The [`env_guard`] form of "this test's home is
+/// `dir`"; see [`with_home`] for why both variables.
+///
+/// Do not nest with a state-dir guard ([`GLOBAL_ENV_MUTEX`] is not
+/// reentrant): a test that needs both takes [`state_dir_guard`] — its
+/// scratch dir is already the home — or [`state_dir_guard_with`].
+#[cfg(any(test, debug_assertions))]
+pub fn home_guard(dir: &Path) -> EnvGuard {
+    let value = dir.as_os_str().to_string_lossy().into_owned();
+    env_guard(&[(TEST_HOME_ENV, Some(value.as_str())), ("HOME", Some(value.as_str()))])
+}
+
+/// PIN for a fixture about to resolve a home-derived path: `None` when the
+/// resolver answers a test override, `Some(reason)` when it does not — the
+/// test set no override (it dropped or never took its guard), or
+/// `paths::user_home_dir` does not answer the override (the resolver was
+/// bypassed or changed).
+///
+/// Call it while the fixture's guard is held. It takes no lock on purpose
+/// (`GLOBAL_ENV_MUTEX` is not reentrant, and the guard IS the lock). It
+/// does not compare against the real home: on Linux `directories` itself
+/// reads `$HOME`, which [`home_guard`] fakes, so no in-process oracle can
+/// see the real one from inside a guarded test.
+#[cfg(any(test, debug_assertions))]
+pub fn test_home_override_problem() -> Option<String> {
+    let Some(home) = test_home_override() else {
+        return Some(format!(
+            "{TEST_HOME_ENV} is unset or blank: this fixture resolves a home-derived path \
+             with no test home, so on Windows (and in a release build) it reaches the \
+             user's REAL home. Take a `state_dir_guard` / `home_guard` first"
+        ));
+    };
+    if crate::paths::user_home_dir().as_ref() != Some(&home) {
+        return Some(format!(
+            "paths::user_home_dir does not answer {TEST_HOME_ENV}={:?}: the resolver was \
+             bypassed or stopped reading the override",
+            home
+        ));
+    }
+    None
+}
+
+/// The `VCT_STATE_DIR` test-isolation floor, or why it is missing.
+///
+/// The floor is the `[env] VCT_STATE_DIR` row of
+/// `launcher/src-tauri/.cargo/config.toml`: cargo hands every process it
+/// starts a repo-local state dir (`<src-tauri>/target/vct-test-state`), so a
+/// test that never redirects the variable writes THERE and never to the
+/// real `~/.vct`. It reaches the test binaries by the same channel as
+/// `RUST_TEST_THREADS`, and nothing else enforces it — which is why each
+/// crate pins it with a test: remove the row and this answers `Some`.
+///
+/// `None` = the floor holds. `Some(reason)` = it does not:
+///   * the variable is unset or blank in this test binary (the row is gone,
+///     or the binary was not started through cargo);
+///   * the value is the real state dir (`<home>/.vct`) or inside it — an
+///     exported `VCT_STATE_DIR` aimed at the real install wins over the
+///     row (`force = false`), and must be refused here;
+///   * a test that ran earlier in this binary left the variable mutated:
+///     the value now differs from the one recorded at the first call.
+///
+/// "Real state dir" is resolved exactly as `paths::vct_root_dir` resolves
+/// its fallback WITHOUT a test override (`directories::UserDirs::home_dir`,
+/// the known-folder API on Windows), not from `$HOME` and not through
+/// `paths::user_home_dir` — so neither a faked `HOME` nor a set
+/// [`TEST_HOME_ENV`] can hide the real one. This is the one deliberate
+/// direct `UserDirs` call outside the resolver (the lint exempts this file).
+#[cfg(any(test, debug_assertions))]
+pub fn state_dir_floor_problem() -> Option<String> {
+    static FIRST_SEEN: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    let _lock = env_lock();
+    let first = FIRST_SEEN.get_or_init(|| std::env::var_os("VCT_STATE_DIR"));
+    let now = std::env::var_os("VCT_STATE_DIR");
+    if now.as_ref() != first.as_ref() {
+        return Some(format!(
+            "VCT_STATE_DIR was mutated and not restored: this test binary started with \
+             {first:?}, it now reads {now:?}"
+        ));
+    }
+    let Some(raw) = now else {
+        return Some(
+            "VCT_STATE_DIR is unset in this test binary: the `[env] VCT_STATE_DIR` row \
+             of launcher/src-tauri/.cargo/config.toml — the test-isolation floor that \
+             keeps `cargo test` off the real ~/.vct — is missing or was not applied"
+                .to_string(),
+        );
+    };
+    let text = raw.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(format!(
+            "VCT_STATE_DIR is blank ({text:?}) in this test binary: the `[env] \
+             VCT_STATE_DIR` row of launcher/src-tauri/.cargo/config.toml — the \
+             test-isolation floor that keeps `cargo test` off the real ~/.vct — \
+             is missing or was not applied"
+        ));
+    }
+    let floor = PathBuf::from(trimmed);
+    if !floor.is_absolute() {
+        return Some(format!("VCT_STATE_DIR {trimmed:?} is not an absolute path"));
+    }
+    let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()) else {
+        return Some(
+            "the user's home directory cannot be resolved, so the real ~/.vct that \
+             VCT_STATE_DIR must stay clear of is unknown"
+                .to_string(),
+        );
+    };
+    let real = home.join(".vct");
+    if floor == real || floor.starts_with(&real) {
+        return Some(format!(
+            "VCT_STATE_DIR {trimmed:?} is the REAL state dir ({}). An exported value \
+             wins over the config row; unset it before `cargo test`",
+            real.display()
+        ));
+    }
+    None
+}
+
 /// The save-and-restore half, on its own so both guards share ONE
 /// implementation of "put it back exactly as it was".
 ///
@@ -320,20 +505,24 @@ impl Drop for EnvRestore {
 /// Used as a skip guard for tests that subprocess into Python
 /// (e.g. `refresh_project_env_with_db_re_runs_env_writer`). Returns
 /// `true` only if:
-///  1. A `python3` binary is reachable on PATH (or via the VCT venv
-///     resolution chain), AND
+///  1. The vco_lib ladder (`python_resolve::resolve_python_for_vco_lib`)
+///     answers — the ONE interpreter a `vco_lib` child is spawned with, AND
 ///  2. `import vco_lib` succeeds in that interpreter.
 ///
 /// Not gated on `cfg(test)` so it's usable from the launcher crate's
 /// tests too.
+///
+/// v0.2.112: this used to spawn a BARE `python3` and never asked the ladder,
+/// so on Windows it was always `false` (the bare name is the Microsoft Store
+/// stub there) and every test gated on it skipped without saying so.
 #[cfg(any(test, debug_assertions))]
 pub fn python_env_available() -> bool {
-    // Fast path: check whether python3 can import vco_lib.
-    // We use the same interpreter discovery order as
-    // resolve_python_for_vco_lib_local() but do it cheaply without
-    // pulling in that function (which has many deps). A simple `which
-    // python3` + subprocess is sufficient for the probe.
-    let output = std::process::Command::new("python3")
+    use crate::process::CommandExt as _;
+    let Some(python) = crate::python_resolve::resolve_python_for_vco_lib() else {
+        return false;
+    };
+    let output = std::process::Command::new(python)
+        .silent()
         .arg("-c")
         .arg("import vco_lib")
         .stdout(std::process::Stdio::null())
@@ -389,7 +578,11 @@ mod tests {
             let now = std::env::var("VCT_STATE_DIR").unwrap();
             assert_eq!(now, root.to_string_lossy());
         });
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "restored to the baseline");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "restored to the baseline"
+        );
     }
 
     #[test]
@@ -406,7 +599,10 @@ mod tests {
                 assert_eq!(std::env::var("VCT_TEST_BAR").unwrap(), "only-set-here");
             },
         );
-        assert_eq!(read_locked("VCT_TEST_FOO").as_deref(), Some(std::ffi::OsStr::new("before")));
+        assert_eq!(
+            read_locked("VCT_TEST_FOO").as_deref(),
+            Some(std::ffi::OsStr::new("before"))
+        );
         assert!(read_locked("VCT_TEST_BAR").is_none());
         plant("VCT_TEST_FOO", None);
     }
@@ -423,7 +619,11 @@ mod tests {
             );
             assert!(g.path().is_dir(), "scratch dir must exist while held");
         }
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "the PRIOR value must come back");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "the PRIOR value must come back"
+        );
     }
 
     /// The regression this whole module exists for: when a var was UNSET
@@ -446,7 +646,10 @@ mod tests {
             Some(std::ffi::OsStr::new("outer")),
             "the PRIOR value must come back — not an unset"
         );
-        assert!(read_locked("VCT_TEST_RESTORE_UNSET").is_none(), "an unset var is restored to unset");
+        assert!(
+            read_locked("VCT_TEST_RESTORE_UNSET").is_none(),
+            "an unset var is restored to unset"
+        );
         plant("VCT_TEST_RESTORE_SET", None);
     }
 
@@ -459,7 +662,11 @@ mod tests {
             panic!("intentional");
         });
         assert!(caught.is_err(), "panic must propagate");
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "Drop restores during unwind");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "Drop restores during unwind"
+        );
         assert_eq!(
             read_locked("VCT_TEST_PANIC_EXTRA").as_deref(),
             Some(std::ffi::OsStr::new("before-guard-panic"))
@@ -480,7 +687,10 @@ mod tests {
             assert_eq!(std::env::var("VCT_TEST_EXTRA_KEEP").unwrap(), "inner");
             assert_eq!(std::env::var("VCT_TEST_EXTRA_NEW").unwrap(), "only-here");
         }
-        assert_eq!(read_locked("VCT_TEST_EXTRA_KEEP").as_deref(), Some(std::ffi::OsStr::new("outer")));
+        assert_eq!(
+            read_locked("VCT_TEST_EXTRA_KEEP").as_deref(),
+            Some(std::ffi::OsStr::new("outer"))
+        );
         assert!(read_locked("VCT_TEST_EXTRA_NEW").is_none());
         plant("VCT_TEST_EXTRA_KEEP", None);
     }
@@ -511,9 +721,15 @@ mod tests {
                 ("VCT_TEST_GUARD_BAR", Some("only-set-here")),
             ]);
             assert_eq!(std::env::var("VCT_TEST_GUARD_FOO").unwrap(), "during");
-            assert_eq!(std::env::var("VCT_TEST_GUARD_BAR").unwrap(), "only-set-here");
+            assert_eq!(
+                std::env::var("VCT_TEST_GUARD_BAR").unwrap(),
+                "only-set-here"
+            );
         }
-        assert_eq!(read_locked("VCT_TEST_GUARD_FOO").as_deref(), Some(std::ffi::OsStr::new("before")));
+        assert_eq!(
+            read_locked("VCT_TEST_GUARD_FOO").as_deref(),
+            Some(std::ffi::OsStr::new("before"))
+        );
         assert!(read_locked("VCT_TEST_GUARD_BAR").is_none());
         plant("VCT_TEST_GUARD_FOO", None);
     }
@@ -528,7 +744,84 @@ mod tests {
             with_state_dir(|_| panic!("intentional"));
         });
         assert!(caught.is_err(), "panic should propagate");
-        assert_eq!(read_locked("VCT_STATE_DIR"), baseline, "env restored even after panic");
+        assert_eq!(
+            read_locked("VCT_STATE_DIR"),
+            baseline,
+            "env restored even after panic"
+        );
+    }
+
+    /// v0.2.112: a state-dir guard makes its scratch dir the test's HOME
+    /// too — on every OS — and puts the override back afterwards. This is
+    /// what keeps the many tests that already redirect `VCT_STATE_DIR` off
+    /// the real `~/.claude.json` / `~/.claude/settings.json` on Windows,
+    /// where a faked `$HOME` steers nothing.
+    #[test]
+    fn a_state_dir_guard_makes_its_scratch_dir_the_test_home() {
+        let baseline = read_locked(TEST_HOME_ENV);
+        {
+            let g = state_dir_guard();
+            assert_eq!(std::env::var_os(TEST_HOME_ENV), Some(g.path().as_os_str().to_os_string()));
+            assert_eq!(crate::paths::user_home_dir(), Some(g.path().to_path_buf()));
+            assert_eq!(test_home_override_problem(), None, "the pin must hold under the guard");
+        }
+        assert_eq!(
+            read_locked(TEST_HOME_ENV),
+            baseline,
+            "the PRIOR value of the test home must come back"
+        );
+    }
+
+    /// `home_guard` steers the resolver AND `HOME`, restores both, and a
+    /// prior value of each (set, or unset) comes back exactly.
+    #[test]
+    fn home_guard_sets_the_override_and_home_and_restores_both() {
+        let prior_home = read_locked("HOME");
+        let baseline = read_locked(TEST_HOME_ENV);
+        let scratch = tempfile::tempdir().unwrap();
+        {
+            let _g = home_guard(scratch.path());
+            assert_eq!(std::env::var_os("HOME"), Some(scratch.path().as_os_str().to_os_string()));
+            assert_eq!(crate::paths::user_home_dir(), Some(scratch.path().to_path_buf()));
+            assert_eq!(test_home_override_problem(), None);
+        }
+        assert_eq!(read_locked("HOME"), prior_home, "HOME restored");
+        assert_eq!(read_locked(TEST_HOME_ENV), baseline, "override restored");
+    }
+
+    /// `extra` of a state-dir guard may still override the home on purpose.
+    #[test]
+    fn state_dir_guard_with_can_point_the_home_elsewhere() {
+        let _g = state_dir_guard_with(&[(TEST_HOME_ENV, Some("/elsewhere-home"))]);
+        assert_eq!(
+            crate::paths::user_home_dir(),
+            Some(PathBuf::from("/elsewhere-home"))
+        );
+        assert_eq!(std::env::var("VCT_STATE_DIR").unwrap(), _g.path().to_string_lossy());
+    }
+
+    /// The PIN fails when no override is set (the fixture dropped or never
+    /// took its guard). The other way — a resolver that ignores the override —
+    /// is pinned by `paths::tests::user_home_dir_answers_the_test_override`
+    /// and by `tests/state_dir_env_lint.rs`.
+    #[test]
+    fn the_test_home_pin_fails_without_a_guard() {
+        let baseline = read_locked(TEST_HOME_ENV);
+        plant(TEST_HOME_ENV, None);
+        let unguarded = {
+            let _held = env_lock();
+            test_home_override_problem()
+        };
+        assert!(
+            unguarded
+                .as_deref()
+                .is_some_and(|p| p.contains(TEST_HOME_ENV) && p.contains("Take a")),
+            "no override must be a problem, got {unguarded:?}"
+        );
+        plant(
+            TEST_HOME_ENV,
+            baseline.as_deref().and_then(|v| v.to_str()),
+        );
     }
 
     /// `env_lock` is the lock the guards take: while a test holds it, a
@@ -545,12 +838,32 @@ mod tests {
         // On ANOTHER thread — taking a guard on this one would deadlock.
         let waiter = std::thread::spawn(move || take_a_guard_then_signal(tx));
         assert!(
-            rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
             "a guard must not proceed while env_lock() is held"
         );
         drop(held);
-        rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the guard proceeds once released");
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the guard proceeds once released");
         waiter.join().unwrap();
         assert!(read_locked("VCT_TEST_LOCK_PROBE").is_none());
     }
+}
+
+/// v0.2.111 NETX: the local model server's test API key. Every test in a
+/// process that drives a key-gated fake server installs THIS key (one file
+/// per process, created once) — `local_models_key`'s path is process-global,
+/// so two different test keys would race. Returns the key the fake must
+/// demand.
+pub fn install_local_models_test_key() -> &'static str {
+    const KEY: &str = "netx-test-key-0123456789abcdefghijklmnopqrstuv"; // vco-secret-scan: test-placeholder
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("tempdir for the local model server test key");
+        std::fs::write(dir.path().join("local-models.key"), format!("{KEY}\n"))
+            .expect("write the local model server test key");
+        dir
+    });
+    crate::services::local_models_key::set_key_path(dir.path().join("local-models.key"));
+    KEY
 }

@@ -21,8 +21,8 @@ for an install.py run:
 * ``refresh(phase)`` — A-6 (v0.2.73): ``update_gate.write_lockfile``
   recomputes ``expected_completion_by`` from *now*, so re-calling it at
   each long phase boundary keeps the fixed deadline from silently expiring
-  mid-update on weak hardware / cold cache (venv rebuild, multi-GB Ollama
-  pulls, Weaviate seed, cargo build can EACH approach the window). A
+  mid-update on weak hardware / cold cache (venv rebuild, multi-GB model
+  downloads, Weaviate seed, cargo build can EACH approach the window). A
   stale-because-slow lockfile would let an MCP respawn against a mid-swap
   binary — the exact V52-AI fork-bomb the gate exists to prevent. Mirrors
   the Rust ``update_gate.rs::advance_phase`` contract.

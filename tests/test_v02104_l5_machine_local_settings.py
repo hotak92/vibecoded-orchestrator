@@ -116,7 +116,8 @@ def test_db_backed_projection_keeps_machine_values_out_of_settings_json(tmp_path
     assert local_env["WEAVIATE_URL"] == bundle["canonical_env"]["WEAVIATE_URL"]
     # The two files together are exactly the bundle (nothing lost, nothing added).
     merged = {**settings_env, **local_env}
-    assert merged == dict(bundle["canonical_env"])
+    layers_match_bundle = merged == dict(bundle["canonical_env"])
+    assert layers_match_bundle, "the two settings layers together must equal the canonical bundle"
     # .claude/env (git-excluded) still carries every key.
     claude_env = (project / ".claude" / "env").read_text(encoding="utf-8")
     assert 'export VCT_PROJECT_ID="l5-machine-uuid"' in claude_env
@@ -203,8 +204,10 @@ def test_a_removed_machine_key_leaves_the_local_file(tmp_path):
     bundle = _bundle(project)
     del bundle["canonical_env"]["VCT_ORCHESTRATOR_ROOT"]
     cp.apply_project_env(bundle)
-    assert "VCT_ORCHESTRATOR_ROOT" not in _env(project / LOCAL_REL)
-    assert "VCT_ORCHESTRATOR_ROOT" not in _env(project / SETTINGS_REL)
+    root_in_local = "VCT_ORCHESTRATOR_ROOT" in _env(project / LOCAL_REL)
+    assert not root_in_local
+    root_in_settings = "VCT_ORCHESTRATOR_ROOT" in _env(project / SETTINGS_REL)
+    assert not root_in_settings
     assert _env(project / LOCAL_REL)["MY_LOCAL_TOKENLESS"] == "mine"
 
 
@@ -289,7 +292,8 @@ def _only_local(project: Path, env: dict) -> None:
 def test_merged_reader_local_wins_per_key(tmp_path):
     _only_local(tmp_path, {"WEAVIATE_URL": "http://localhost:8081", "KG_COLLECTION": "Local_KG"})
     env = read_settings_env(tmp_path)
-    assert env == {"KG_COLLECTION": "Local_KG", "WEAVIATE_URL": "http://localhost:8081"}
+    local_wins = env == {"KG_COLLECTION": "Local_KG", "WEAVIATE_URL": "http://localhost:8081"}
+    assert local_wins, "the merged reader must let the local layer win per key"
 
 
 def test_disk_env_consumers_see_a_key_only_the_local_file_carries(tmp_path):

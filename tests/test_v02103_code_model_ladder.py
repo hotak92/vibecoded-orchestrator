@@ -32,12 +32,22 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.env import process_state_fixture
 from vco_lib import code_embed_model as cem
 from vco_lib import host_probe
 from vco_lib import gpu_profile
 from vco_lib.embedding_selection import select_code_model_for_host
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# ``_reconcile_install_active_embedding`` writes BOTH ``ACTIVE_EMBEDDING`` and
+# ``EMBEDDING_MODEL`` into ``os.environ`` (install.py, by design). A test that
+# monkeypatches only the one it sets leaves the other in the process for every
+# later file on the xdist worker — ``EMBEDDING_MODEL=snowflake-arctic-embed2:latest``
+# reached ``test_telemetry_orchestrator_v0231`` in the v0.2.111 CI run. The
+# whole env is restored after each test, so a key the helper adds later is
+# covered too, and no test here starts from what another one left behind.
+_isolate_process_state = process_state_fixture("function")
 
 QWEN3 = "qwen3-embedding:0.6b"
 JINA = "unclemusclez/jina-embeddings-v2-base-code:latest"
@@ -207,12 +217,12 @@ def test_the_label_rebuild_keeps_the_profile_prefix_and_serving():
 
     cfg = {"text_model": ARCTIC, "text_dims": 1024, "code_model": JINA,
            "code_dims": 768, "code_backend": "ollama", "active_embedding": "arctic",
-           "description": "Low-resource (Arctic text + Jina V2 code, both via Ollama)"}
+           "description": "Low-resource (Arctic text + Jina V2 code, both via the local model server)"}
     gpu_profile.apply_tier_overrides(
         cfg, code_pick=_CODE_BACKEND_QWEN3, kg_pick=_KG_BACKEND_ARCTIC,
         model_dims={_CODE_BACKEND_QWEN3: 1024, _KG_BACKEND_ARCTIC: 1024},
         text_model_active_embedding={})
-    assert cfg["description"] == "Low-resource (Arctic text + qwen3 code, both via Ollama)"
+    assert cfg["description"] == "Low-resource (Arctic text + qwen3 code, both via the local model server)"
 
 
 def test_an_unswapped_profile_keeps_its_stock_description():
@@ -365,7 +375,7 @@ def test_one_selected_card_feeds_both_install_and_the_resolver(
 
 
 def test_the_suite_pins_the_install_record_rung_to_none(monkeypatch, tmp_path):
-    """R41 L1: rung 3b reads the MACHINE's ``ollama_pull_profile.json`` by
+    """R41 L1: rung 3b reads the MACHINE's ``local_models_profile.json`` by
     default (``VCT_INSTALL_ROOT`` is pinned to the checkout, whose
     ``summary_model._orchestrator_roots`` ladder is consulted) — on an
     installed checkout that record would answer for every test instead of
@@ -431,7 +441,7 @@ def test_the_rebuilt_label_never_says_cpu_only_on_a_gpu_host(install, monkeypatc
         cfg = _choose(install, monkeypatch, vram, 32.0, 8, vendor)
         assert cfg["code_model"] == QWEN3
         assert cfg["description"].startswith("GPU-accelerated ("), cfg["description"]
-        assert "qwen3 code, both via Ollama" in cfg["description"]
+        assert "qwen3 code, both via the local model server" in cfg["description"]
         assert "CPU-only" not in cfg["description"]
 
 

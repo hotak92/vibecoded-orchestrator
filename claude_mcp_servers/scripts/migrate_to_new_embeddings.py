@@ -28,7 +28,7 @@ Usage:
 Environment:
     WEAVIATE_URL            http://localhost:8081
     GRPC_PORT               50052
-    OLLAMA_URL              http://localhost:11435
+    LOCAL_MODELS_URL        http://localhost:11435
     EMBEDDING_MODEL         qwen3-embedding:0.6b
     CODE_EMBED_SERVICE_URL  http://localhost:11440
 """
@@ -44,7 +44,6 @@ from pathlib import Path
 
 import requests
 import weaviate
-from weaviate.classes.config import Configure, Property
 
 # v0.2.91 (Decision #21): honors the global VCO_LOG_LEVEL pref via the
 # shared vco_lib helper instead of a hardcoded INFO level. Bare import —
@@ -60,13 +59,20 @@ from vco_lib.log_setup import configure_logging
 # `vco_lib.log_setup` import above is bare for the reason stated there, so
 # vco_lib is already a hard requirement of this script.
 from vco_lib.weaviate_helpers import weaviate_url_default
+# v0.2.107 (CG-2): every whole-class read goes through the shared cursor. A
+# class that lists nothing while it is not confirmed empty raises - so a
+# migration never drops and recreates a class it could not read.
+from vco_lib.codegraph_cursor import iter_class
 
 configure_logging(format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("migrate_embeddings")
 
 WEAVIATE_URL = weaviate_url_default()
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11435")
+# The ONE reader: LOCAL_MODELS_URL, else localhost:11435.
+from vco_lib.local_model_server.endpoint import base_url as _local_models_base_url  # noqa: E402
+
+OLLAMA_URL = _local_models_base_url()
 # v0.2.97 (lane Y): through the ONE client resolver — explicit →
 # CODE_EMBED_SERVICE_URL → CODE_EMBED_URL (client alias) →
 # http://localhost:<CODE_EMBED_PORT|11440> (vco_lib.code_embed_image).
@@ -109,50 +115,19 @@ NEW_KG_VECTOR = "qwen3_embed"
 NEW_CODE_VECTOR = "codesage_embed"
 
 
-def _fallback_num_ctx(model: str) -> int:
-    """``num_ctx`` for the legacy inline-Ollama legs (v0.2.92 R40, m-R5-4).
+def _fallback_embed(model: str, text: str, *, timeout: float) -> list[float]:
+    """One embed on the inline fallback legs (v0.2.111).
 
-    Routed through the ONE resolver
-    (``vco_lib.embedding_providers.ollama._num_ctx_for_model`` — the same
-    SSOT the canonical adapter uses, which reads
-    ``chunking.MODEL_TOKEN_LIMITS``) instead of a hardcoded 8192. This
-    script re-embeds a whole corpus when the user switches models, so a
-    hard 8192 on a model whose window is larger (qwen3: 10 240) silently
-    truncated tails on every chunk between 8 192 and 10 240 tokens.
-
-    Soft-fail: when ``vco_lib`` isn't importable at all (the half-install
-    case that also sets ``HAS_EMBEDDING_SERVICE = False``), fall back to
-    the pre-v0.2.47 conservative 8192 rather than refusing to run.
+    Goes through the canonical adapter (``OllamaAdapter`` — the local model
+    server's ``/v1/embeddings``), so this script never keeps a second copy of
+    the wire. Without ``vco_lib`` there is no local-model client at all: the
+    import error propagates to the caller's handler (a broken install,
+    reported — never a hand-built body for another server's API).
     """
-    try:
-        from vco_lib.embedding_providers.ollama import _num_ctx_for_model
-        return int(_num_ctx_for_model(model))
-    except Exception:
-        return 8_192
+    from vco_lib.embedding_providers.local_models import OllamaAdapter
 
-
-def _fallback_embed_request_body(model: str, prompt: str) -> dict:
-    """Body for the legacy inline-Ollama legs (v0.2.102 W4-E).
-
-    Routed through the ONE shared builder
-    (``vco_lib.embedding_providers.ollama.embed_request_body``) so this
-    script sends the IDENTICAL load options per model as every other VCO
-    caller (one runner, never a second copy) and carries the shared
-    keep_alive policy. Soft-fail: without vco_lib (the half-install case
-    that also sets ``HAS_EMBEDDING_SERVICE = False``) keep the pre-W4-E
-    conservative shape (explicit SSOT-or-8192 num_ctx, truncate=False, no
-    keep_alive) rather than refusing to run.
-    """
-    try:
-        from vco_lib.embedding_providers.ollama import embed_request_body
-        return embed_request_body(model, prompt=prompt)
-    except Exception:
-        return {
-            "model": model,
-            "prompt": prompt,
-            "options": {"num_ctx": _fallback_num_ctx(model)},
-            "truncate": False,
-        }
+    with requests.Session() as session:
+        return OllamaAdapter(OLLAMA_URL, session, timeout=timeout).embed(model, text)
 
 
 def _active_kg_slot() -> str:
@@ -244,8 +219,8 @@ def get_text_embedding(text: str) -> list[float] | None:
     """Get embedding from the active text backend.
 
     v0.2.18: routes through EmbeddingService.embed_text() — picks
-    Ollama / OpenAI / etc. based on env. Falls back to direct Ollama
-    call (pre-v0.2.18 hardcode) when service unavailable.
+    the local model server / OpenAI / etc. based on env. Falls back to a direct
+    local model server call (pre-v0.2.18 hardcode) when service unavailable.
     """
     if HAS_EMBEDDING_SERVICE:
         try:
@@ -254,21 +229,11 @@ def get_text_embedding(text: str) -> list[float] | None:
         except NoEmbeddingBackendError as e:
             logger.warning("EmbeddingService unavailable for text embed: %s", e)
         except Exception as e:
-            logger.warning("EmbeddingService text embed failed (%s); falling back to inline Ollama", e)
-    # Legacy fallback: direct Ollama call.
+            logger.warning("EmbeddingService text embed failed (%s); falling back to the inline local model server call", e)
+    # Fallback: a direct call to the local model server through the adapter.
     fallback_model = os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b")
     try:
-        resp = requests.post(
-            f"{OLLAMA_URL}/api/embeddings",
-            # v0.2.102 W4-E: ONE shared body builder — identical load options
-            # per model as the canonical adapter (see _fallback_embed_request_body).
-            json=_fallback_embed_request_body(fallback_model, text),
-            timeout=60,
-        )
-        if resp.status_code == 200:
-            return resp.json()["embedding"]
-        logger.warning("Text embedding failed: HTTP %s", resp.status_code)
-        return None
+        return _fallback_embed(fallback_model, text, timeout=60)
     except Exception as e:
         logger.warning("Text embedding error: %s", e)
         return None
@@ -340,100 +305,38 @@ def add_named_vector_to_collection(
     vec_dim: int,
     dry_run: bool = False,
 ) -> bool:
-    """Add a new named vector slot to a collection by recreating it.
+    """Give ``coll_name`` the named vector ``vec_name`` (``vec_dim``).
 
-    WARNING: This deletes and recreates the collection. All data must be
-    backed up first (the caller handles backup/restore).
+    v0.2.107 (S-2): one home, :mod:`vco_lib.named_vector_migration`. A class
+    that already has named vectors gets the slot IN PLACE — nothing is read,
+    dropped or re-inserted. Only a legacy single-vector class is rebuilt, and
+    only after the rows read equal the server's count (else
+    ``MigrationRefused``, nothing dropped); every row keeps its uuid and its
+    flat vector moves to the legacy named slot.
     """
+    from vco_lib import named_vector_migration as nvm
+
     if dry_run:
         logger.info("[DRY RUN] Would add named vector '%s' (%dd) to '%s'", vec_name, vec_dim, coll_name)
         return True
 
+    added = nvm.add_missing_slots_in_place(
+        coll_name, {vec_name: vec_dim}, weaviate_url=WEAVIATE_URL)
+    if added is not None:
+        logger.info("Added named vector(s) %s to '%s' in place", added or "(none missing)", coll_name)
+        return True
+
+    legacy_vec_name = "ollama_code_embed" if is_code_collection(coll_name) else "ollama_embed"
     coll = client.collections.get(coll_name)
-    config = coll.config.get()
-
-    # Determine the legacy vector name for flat-vector collections
-    _is_code = is_code_collection(coll_name)
-    _legacy_vec_name = "ollama_code_embed" if _is_code else "ollama_embed"
-
-    # Read all objects with vectors
-    logger.info("Reading all objects from '%s'...", coll_name)
-    all_objects = []
-    for obj in coll.iterator(include_vector=True):
-        if isinstance(obj.vector, dict):
-            vec_dict = obj.vector
-        elif obj.vector:
-            # Flat vector → map to legacy named vector
-            vec_dict = {_legacy_vec_name: obj.vector}
-        else:
-            vec_dict = {}
-        all_objects.append({
-            "properties": dict(obj.properties),
-            "vector": vec_dict,
-        })
-    logger.info("Read %d objects from '%s'", len(all_objects), coll_name)
-
-    # Clone properties
-    def _clone_prop(prop_obj) -> Property:
-        nested = getattr(prop_obj, "nested_properties", None)
-        kwargs = {
-            "name": prop_obj.name,
-            "data_type": prop_obj.data_type,
-            "description": getattr(prop_obj, "description", None),
-        }
-        if nested:
-            kwargs["nested_properties"] = [_clone_prop(np) for np in nested]
-        return Property(**kwargs)
-
-    existing_props = [_clone_prop(prop) for prop in config.properties]
-
-    # Build vector config — keep existing + add new
-    existing_vec_names = set()
-    if config.vector_config:
-        for vc in config.vector_config:
-            existing_vec_names.add(vc)
-
-    # Always include the legacy vector name so old embeddings are preserved
-    all_vec_names = existing_vec_names | {vec_name, _legacy_vec_name}
-    vectorizer_config = [
-        Configure.NamedVectors.none(name=vn)
-        for vn in sorted(all_vec_names)
-    ]
-
-    # Delete and recreate. Preserve `index_null_state=True` so the
-    # MCP `_stale_filter()` (`valid_until is_none(True) | > now`) keeps
-    # working on KG collections post-migration. CANNOT be retro-added
-    # via Reconfigure on Weaviate ≤1.30, so we must include it here.
-    # Audit finding 2026-04-30 (Code-M2 / KG schema gotchas).
-    logger.info("Recreating '%s' with named vectors: %s", coll_name, sorted(all_vec_names))
-    # v0.2.106: same-name drop + create (safe on replay); recorded for the
-    # case-variant create guard (vco_lib.weaviate_case_history).
-    from vco_lib.fixture_class_guard import record_collection_delete
-    record_collection_delete(client, coll_name)
-    client.collections.create(
-        name=coll_name,
-        properties=existing_props,
-        vectorizer_config=vectorizer_config,
-        inverted_index_config=Configure.inverted_index(index_null_state=True),
-    )
-
-    # Re-insert objects with existing vectors
-    new_coll = client.collections.get(coll_name)
-    inserted = 0
-    for obj_data in all_objects:
-        vectors = {}
-        for vname, vec in obj_data["vector"].items():
-            if vec and vname in all_vec_names:
-                vectors[vname] = vec
-        new_coll.data.insert(
-            properties=obj_data["properties"],
-            vector=vectors if vectors else None,
-        )
-        inserted += 1
-        if inserted % 100 == 0:
-            logger.info("Re-inserted %d/%d objects", inserted, len(all_objects))
-
-    logger.info("Recreated '%s': %d objects with named vectors %s", coll_name, inserted, sorted(all_vec_names))
+    logger.info("Reading all objects from legacy single-vector class '%s'...", coll_name)
+    rows = nvm.snapshot_rows(
+        coll, call_site="migrate_to_new_embeddings.migrate_collection",
+        flat_vector_slot=legacy_vec_name, weaviate_url=WEAVIATE_URL)
+    logger.info("Read %d objects from '%s' (matches the server count)", len(rows), coll_name)
+    inserted = nvm.rebuild_with_named_vectors(
+        client, coll_name, [vec_name, legacy_vec_name], rows, log=logger.info)
+    logger.info("Recreated '%s': %d objects with named vectors %s",
+                coll_name, inserted, sorted({vec_name, legacy_vec_name}))
     return True
 
 
@@ -456,7 +359,8 @@ def backfill_new_embeddings(
 
     if dry_run:
         coll = client.collections.get(coll_name)
-        count = sum(1 for _ in coll.iterator())
+        count = sum(1 for _ in iter_class(
+            coll, "migrate_to_new_embeddings.backfill_dry_run", return_properties=[]))
         logger.info("[DRY RUN] Would backfill %d objects in '%s' with '%s'", count, coll_name, target_vec)
         return {"collection": coll_name, "target": target_vec, "total": count, "dry_run": True}
 
@@ -466,7 +370,8 @@ def backfill_new_embeddings(
     skipped = 0
     errors = 0
 
-    for obj in coll.iterator(include_vector=True):
+    for obj in iter_class(coll, "migrate_to_new_embeddings.backfill_collection",
+                          return_properties=None, include_vector=True):
         total += 1
 
         # Skip if already has the new vector
@@ -584,7 +489,8 @@ def main():
             config = coll.config.get()
             vc = config.vector_config
             vecs = list(vc.keys()) if vc and hasattr(vc, 'keys') else (list(vc) if vc else ["default"])
-            count = sum(1 for _ in coll.iterator())
+            count = sum(1 for _ in iter_class(
+                coll, "migrate_to_new_embeddings.status", return_properties=[]))
             scheme = "code" if is_code_collection(name) else "kg"
             print(f"  {name} ({scheme}): {count} objects, vectors: {vecs}")
         client.close()
@@ -611,17 +517,10 @@ def main():
         # Legacy fallback (pre-v0.2.18 path).
         embedding_model_for_probe = os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b")
         try:
-            resp = requests.post(
-                f"{OLLAMA_URL}/api/embeddings",
-                # v0.2.102 W4-E: ONE shared body builder (see
-                # _fallback_embed_request_body) — identical load options per model.
-                json=_fallback_embed_request_body(embedding_model_for_probe, "test"),
-                timeout=10,
-            )
-            assert resp.status_code == 200, f"Ollama embedding failed: {resp.status_code}"
-            logger.info("Ollama (%s) reachable", embedding_model_for_probe)
+            _fallback_embed(embedding_model_for_probe, "test", timeout=10)
+            logger.info("Local model server (%s) reachable", embedding_model_for_probe)
         except Exception as e:
-            logger.error("Ollama not reachable: %s", e)
+            logger.error("Local model server not reachable: %s", e)
             sys.exit(1)
 
         try:

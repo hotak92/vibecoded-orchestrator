@@ -82,7 +82,10 @@ def _writer(captured: list) -> RLTelemetryWriter:
 
 
 def _payload(envelope: dict) -> dict:
-    return json.loads(envelope["payload_json"])
+    # A-014: the stored vectors are compact strings; read them as the trainer does.
+    from vco_lib.rl_vector_codec import decode_event_vectors
+
+    return decode_event_vectors(json.loads(envelope["payload_json"]))
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +128,54 @@ def test_rl1_shown_rank_reflects_post_rerank_order():
         assert by_title["NodeC"]["shown_rank"] == 0
         assert by_title["NodeA"]["shown_rank"] == 1
         assert "shown_rank" not in by_title["NodeB"]
+    _run(_inner())
+
+
+def test_the_cached_citation_nodes_carry_the_shown_order(monkeypatch):
+    """2026-12-11 method fix: the citation cache — what the answer monitor's
+    online ``/rl_update`` posts to the reranker — carries the SHOWN order too,
+    so the server trains on shown nodes only and judges its gate on
+    citations of nodes plain cosine ranks in its top 10."""
+    from types import SimpleNamespace
+
+    from claude_mcp_servers.rl_client import citation_pending as cp
+
+    staged: list = []
+    monkeypatch.setattr(cp, "stage_pending", lambda **kw: staged.append(kw) or None)
+    monkeypatch.setattr(search_pipeline, "_kg_server", lambda: SimpleNamespace(
+        _try_resolve_project_config=lambda: None, PROJECT_NAME="P"))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+    cands = [{"title": t, "score": s, "emb": [0.1] * 4}
+             for t, s in (("NodeA", 0.9), ("NodeB", 0.8), ("NodeC", 0.5))]
+    search_pipeline._populate_citation_cache(
+        task_id="T", candidates=cands, limit=2, query_emb=[0.1] * 4,
+        embedding_source="qwen3", embedding_dim=4, embedding_model="m",
+        task_type="kg_search_cli", query="q", stage_pending_file=True,
+        cache_in_memory=False, ranked=[cands[2], cands[0]])
+    nodes = {n["title"]: n for n in staged[0]["ctx"]["nodes"]}
+    assert nodes["NodeC"]["shown_rank"] == 0 and nodes["NodeA"]["shown_rank"] == 1
+    assert "shown_rank" not in nodes["NodeB"]
+
+    # rerank_and_emit hands the list it returns to the cache
+    async def _inner():
+        req = _make_request()
+        seen = {}
+
+        def fake_populate(**kw):
+            seen.update(kw)
+
+        async def fake_rerank(**_):
+            return [{"title": "NodeC", "score": 0.55}, {"title": "NodeA", "score": 0.91}]
+
+        with patch.object(search_pipeline, "_resolve_rl_enabled", return_value=True), \
+             patch.object(search_pipeline, "_do_rerank", side_effect=fake_rerank), \
+             patch.object(search_pipeline, "_should_capture_citations", return_value=True), \
+             patch.object(search_pipeline, "_spawn_answer_monitor", return_value=True), \
+             patch.object(search_pipeline, "_populate_citation_cache", side_effect=fake_populate), \
+             patch.object(search_pipeline, "emit_rl_event", return_value=True):
+            result = await search_pipeline.rerank_and_emit(req)
+        assert [n["title"] for n in seen["ranked"]] == ["NodeC", "NodeA"]
+        assert seen["ranked"] == result.ranked
     _run(_inner())
 
 

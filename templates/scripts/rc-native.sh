@@ -45,6 +45,9 @@
 # ~/.cache/rc-native/ (pidfile + log, mode 600).
 
 set -euo pipefail
+# Owner-only like the .ps1 sibling: POSIX gets it from umask 077 + mode 600;
+# the sibling grants its ACL to the process-token SID (v0.2.111 — USERDOMAIN
+# is not a valid principal in SSH/service sessions), which has no POSIX analogue.
 umask 077
 
 DIR="$HOME/.cache/rc-native"

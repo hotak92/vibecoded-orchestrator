@@ -163,11 +163,13 @@ def test_projection_writes_the_selector_machine_locally_and_removes_it(env):
     cp.apply_project_env(cp.project_env_from_db("p-1", db_path=db))
     assert local_env(project)["ANTHROPIC_CUSTOM_HEADERS"] == "x-vco-account: work"
     settings = json.loads((project / SETTINGS).read_text())
-    assert "ANTHROPIC_CUSTOM_HEADERS" not in settings.get("env", {}), "never in the committable file"
+    headers_in_settings = "ANTHROPIC_CUSTOM_HEADERS" in settings.get("env", {})
+    assert not headers_in_settings, "never in the committable file"
 
     ga.save(ga.set_project(reg, "p-1", None), db)
     cp.apply_project_env(cp.project_env_from_db("p-1", db_path=db))
-    assert "ANTHROPIC_CUSTOM_HEADERS" not in local_env(project)
+    headers_in_local = "ANTHROPIC_CUSTOM_HEADERS" in local_env(project)
+    assert not headers_in_local
 
 
 def test_a_users_own_custom_headers_are_kept(env):
@@ -210,7 +212,8 @@ def test_cli_add_set_project_status_remove(env):
 
     code, _ = run_cli(db, "set-project", "--project-id", "p-1", "--default")
     assert code == 0
-    assert "ANTHROPIC_CUSTOM_HEADERS" not in local_env(project)
+    headers_in_local = "ANTHROPIC_CUSTOM_HEADERS" in local_env(project)
+    assert not headers_in_local
     code, out = run_cli(db, "remove", "--id", "work")
     assert code == 0, out
 
@@ -295,8 +298,10 @@ def test_a_tracked_local_layer_never_puts_the_selector_in_settings_json(env, mon
     reg = _assign_work(tmp, db)
     cp.apply_project_env(cp.project_env_from_db("p-1", db_path=db))
     settings = json.loads((project / SETTINGS).read_text())
-    assert "ANTHROPIC_CUSTOM_HEADERS" not in settings.get("env", {})
-    assert "ANTHROPIC_CUSTOM_HEADERS" not in local_env(project)
+    headers_in_settings = "ANTHROPIC_CUSTOM_HEADERS" in settings.get("env", {})
+    assert not headers_in_settings
+    headers_in_local = "ANTHROPIC_CUSTOM_HEADERS" in local_env(project)
+    assert not headers_in_local
     status = ga.project_status(reg, "p-1", project, {"work": {"usable": True}})
     assert status["drift"] is True and status["drift_cause"] == ga.DRIFT_LOCAL_TRACKED
 
@@ -396,7 +401,7 @@ def test_the_session_start_hook_names_the_projects_account(env, sibling, tmp_pat
              str(hooks / "session-start-kg-loader.ps1")])
     env_ = child_env(CLAUDE_PROJECT_DIR=str(project), VCT_VENV=str(venv),
                      VCT_LAUNCHER_DB_PATH=str(db), VCT_STATE_DIR=str(tmp / "vct"),
-                     STDERR_CAP_DISABLE="1", RL_SERVER_LAUNCHER=str(tmp / "none"))
+                     STDERR_CAP_DISABLE="1")
     env_.pop("VCT_DISABLE_HOOKS", None)
     proc = subprocess.run(argv, cwd=project, env=env_, input="{}", capture_output=True,
                           text=True, timeout=120)

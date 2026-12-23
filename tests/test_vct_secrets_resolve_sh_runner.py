@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SUITE = REPO_ROOT / "tests" / "test_vct_secrets_resolve.sh"
 _BASH = shutil.which("bash")
@@ -40,6 +42,9 @@ def test_bash_resolver_chain_suite_passes():
         [_BASH, str(_SUITE)],
         capture_output=True,
         text=True,
+        # The suite exports its own canary tokens; child_env keeps the
+        # developer's real credentials out of the child (v0.2.111).
+        env=child_env(),
         timeout=120,
     )
     assert proc.returncode == 0, (

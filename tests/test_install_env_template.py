@@ -74,7 +74,7 @@ class _InstallRoot(unittest.TestCase):
         env = {k: v for k, v in install.os.environ.items()
                if k not in ("PROJECT_NAME", "CODE_GRAPH_PROJECT", "ACTIVE_EMBEDDING",
                             "VCT_LAUNCHER_DB_PATH",
-                            "WEAVIATE_PORT", "OLLAMA_PORT", "CODE_EMBED_PORT",
+                            "WEAVIATE_PORT", "LOCAL_MODELS_PORT", "OLLAMA_PORT", "CODE_EMBED_PORT",
                             "CODE_EMBED_MAX_CONCURRENT")}
         env.update(_ENV)
         # The --openai-key path stores into the secrets store: never a real
@@ -108,7 +108,7 @@ class TestFreshInstall(_InstallRoot):
         for key in ("KG_COLLECTION", "DEVELOPMENT_COLLECTION", "SHARED_KG_COLLECTION",
                     "SHARED_KG_WRITE_DISABLED", "SHARED_KG_OPT_OUT",
                     "SHARED_KG_READ_DISABLED", "ACTIVE_EMBEDDING", "WEAVIATE_URL",
-                    "WEAVIATE_PORT", "OLLAMA_URL", "OLLAMA_PORT"):
+                    "WEAVIATE_PORT", "LOCAL_MODELS_URL", "LOCAL_MODELS_PORT"):
             self.assertIn(f"\n{key}=", block, key)
             self.assertEqual(len(_assignments(text, key)), 1, key)
         for key in _INSTALL_TIME_KEYS:
@@ -210,7 +210,7 @@ class TestExistingFile(_InstallRoot):
         self.assertEqual(_assignments(text, "EMBEDDING_MODEL"), ["user-choice"])
         block = _block(text)
         self.assertNotIn("\nKG_COLLECTION=", block)
-        self.assertIn("\nOLLAMA_URL=", block)
+        self.assertIn("\nLOCAL_MODELS_URL=", block)
         # The install-time tail is a NEW-file scaffold only.
         self.assertEqual(_assignments(text, "WEAVIATE_GRPC_PORT"), [])
 
@@ -285,8 +285,8 @@ class TestRetiredPlaceholders(_InstallRoot):
         "KG_COLLECTION=Project_KnowledgeGraph\n"
         "# added by vco — DEVELOPMENT_COLLECTION=Project_Development\n"
         "DEVELOPMENT_COLLECTION=Project_Development\n"
-        "# added by vco — OLLAMA_PORT=11435\n"
-        "OLLAMA_PORT=11435\n"
+        "# added by vco — LOCAL_MODELS_PORT=11435\n"
+        "LOCAL_MODELS_PORT=11435\n"
         "# <<< VCO-MANAGED ENV <<<\n"
     )
 
@@ -301,7 +301,7 @@ class TestRetiredPlaceholders(_InstallRoot):
         self.assertEqual(_assignments(text, "DEVELOPMENT_COLLECTION"), ["Gamma_Development"])
         self.assertNotIn("Project", text.replace("# VibeCoded Tools", ""))
         # A real value the old block settled is still kept (fill-only).
-        self.assertEqual(_assignments(text, "OLLAMA_PORT"), ["11435"])
+        self.assertEqual(_assignments(text, "LOCAL_MODELS_PORT"), ["11435"])
 
     def test_a_users_own_project_line_is_theirs(self):
         """Leave-alone: the same text on a line the USER wrote, outside any

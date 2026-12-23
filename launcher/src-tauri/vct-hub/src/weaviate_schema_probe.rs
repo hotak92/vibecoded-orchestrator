@@ -148,7 +148,11 @@ pub fn class_exists(weaviate_url: &str, class_name: &str) -> Option<bool> {
     if !entry.probe_ok {
         return None;
     }
-    Some(entry.lower_to_actual.contains_key(&class_name.to_lowercase()))
+    Some(
+        entry
+            .lower_to_actual
+            .contains_key(&class_name.to_lowercase()),
+    )
 }
 
 /// Look up a candidate in the cache without making any network calls.
@@ -475,7 +479,10 @@ mod tests {
     #[tokio::test]
     async fn class_exists_returns_none_on_cold_cache() {
         _reset_cache_for_test();
-        assert_eq!(class_exists("http://127.0.0.1:1#cold", "X_CodeModule"), None);
+        assert_eq!(
+            class_exists("http://127.0.0.1:1#cold", "X_CodeModule"),
+            None
+        );
         // Empty class name is never answerable either.
         assert_eq!(class_exists("http://127.0.0.1:1#cold", ""), None);
     }
@@ -491,8 +498,7 @@ mod tests {
     #[tokio::test]
     async fn exact_match_returns_candidate_unchanged() {
         _reset_cache_for_test();
-        let (url, _server) =
-            spawn_fake_weaviate(vec!["ExactlyThis_Development".to_string()]).await;
+        let (url, _server) = spawn_fake_weaviate(vec!["ExactlyThis_Development".to_string()]).await;
         let candidate = "ExactlyThis_Development";
         let resolved = resolve_existing_casing_for_class(&url, candidate).await;
         assert_eq!(resolved, candidate);

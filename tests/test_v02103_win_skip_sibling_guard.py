@@ -101,7 +101,62 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: ::test_a_symlinked_checkpoint_is_managed creates a symlink, which needs a
 #: privilege Windows runners lack — a POSIX-only primitive, no .ps1 sibling; the
 #: marker/plain ownership classes were split out and run on Windows too.
-NON_CONVENTION_BASELINE = 193
+#: 193 -> 194 (v0.2.107 audit): tests/test_v02105_hub_supervision.py
+#: ::test_detached_hub_starter_is_reaped reads /proc for a zombie and uses a
+#: `#!/bin/sh` starter — POSIX-only primitives, no .ps1 sibling; the reap itself
+#: (`wait()` called on the starter) is asserted on every OS in
+#: tests/test_v0292_hub_ensure.py::test_real_spawn_invokes_start_if_not_running.
+#: 194 -> 195 (v0.2.107 wave 2): tests/test_v02107_ps1_hook_stdin_utf8.py
+#: ::test_lean_ctx_command_file_holds_the_original_bytes puts a fake
+#: ``#!/usr/bin/env bash`` lean-ctx binary on PATH for the .ps1 hook — a
+#: POSIX-only primitive, and the test IS the .ps1 leg, so there is no sibling
+#: to name. The file's other bash legs use the sibling convention.
+#: 195 -> 196 (v0.2.107 wave 2): tests/test_v02107_rl_drain_single_flight.py
+#: ::test_hook_spawns_exactly_when_the_rule_says drives BOTH hook flavours
+#: (its own [sh]/[ps1] params) through a fake ``#!/bin/sh`` venv python that
+#: records the drain argv — a POSIX-only primitive with no sibling to name. The
+#: spawn rule itself (``session_may_drain``) runs on every OS in
+#: ::test_session_may_drain_rule.
+#: 196 -> 197 (v0.2.107 fix round): tests/test_v02107_fixcg_codegraph.py skips
+#:   the checkout-lock pid-reuse test off Linux — it reads a process start token
+#:   from /proc, a Linux-only primitive with no .ps1 sibling to name.
+#: 197 -> 198 (v0.2.110 HOOKEXEC): tests/test_v02110_hook_prefilter.py skips its
+#:   ``unreadable`` table case off non-root POSIX — it ``chmod 000``s the table
+#:   to prove fail-open, a mode-bit primitive that has no effect on Windows; the
+#:   prefilter's ps1 reader is covered by the same test's ``ps1`` param (which
+#:   runs on Windows), so there is no sibling to name for the skip.
+#: 198 -> 199 (v0.2.111 FINAL fix round): tests/test_v02111_local_model_provision.py's
+#:   ``test_the_copy_never_writes_through_a_name_planted_after_the_link_attempt``
+#:   skips off POSIX — it plants an unprivileged symlink in the freed temp name to
+#:   prove the O_EXCL|O_NOFOLLOW copy fallback refuses it, a POSIX-only primitive
+#:   with no Windows counterpart and no .ps1 sibling to name.
+#: 199 -> 201 (v0.2.111 telemetry upload): tests/test_session_stop_telemetry_upload_hook.py's
+#:   two pwsh legs run the new Stop hook's .ps1 under pwsh when pwsh is installed;
+#:   they are skipped where it is not and on Windows itself (bash cannot drive the
+#:   .sh leg there). The skip is conditioned on the TOOL being absent, not on the
+#:   platform, so it is no bash-leg skip with a sibling to name; the .sh legs of
+#:   the same scenarios run everywhere POSIX.
+#: 201 -> 203 (v0.2.111 telemetry master switch): tests/test_v0111_telemetry_master_switch.py
+#:   runs the shared VCT_TELEMETRY case table through the bash hook (POSIX only: the
+#:   sandbox's fake venv is a ``#!/bin/sh`` stub) and through the .ps1 under pwsh
+#:   (skipped where pwsh is absent and on Windows, as the two legs above). Neither
+#:   has a running Windows sibling to name; the table's resolver leg runs everywhere.
+#: 203 -> 206 (v0.2.111 local-model storage): POSIX-only primitives with no .ps1 sibling --
+#: tests/test_v02111_local_model_provision.py (symlink escape; dir_fd unlink) and
+#: tests/test_v02111_p8_models_guard.py (symlinked models dir). Windows has no dir_fd unlink and
+#: unprivileged symlinks are not creatable there.
+#: 206 -> 207 (v0.2.111 heavy-run): tests/test_heavy_run.py POSIX_ONLY (flock + exec slot
+#: inheritance); the Windows twin is vco_lib/heavy_run_win32.py, tested by its WINDOWS_ONLY marks.
+#: 207 -> 209 (v0.2.111 PN-3/PN-4 review fix 09d0b6e8): tests/test_v02111_gpu_verify.py -- the
+#: doctor test load's process-group stop, exercised through a #!/bin/sh fixture and POSIX process
+#: groups; no .ps1 sibling exists for that Python primitive.
+#: 209 -> 213 (v0.2.112 stale-MCP containment, rounds F1e/F1f): tests/test_v02100_install_root_identity.py --
+#: four POSIX-only probes of the install-root containment rule with no .ps1 sibling: two where a
+#: backslash IS the host separator (``os.path`` is ``ntpath`` on Windows, so the POSIX-literal
+#: expectation cannot be built there) and two symlink probes (a dangling leaf reached through a
+#: trailing slash; a literal directory name) that need unprivileged symlinks. The Windows halves
+#: of the same rule are pinned natively by the Rust tests of ``install_root.rs``.
+NON_CONVENTION_BASELINE = 213
 
 
 # -- which conditions skip on Windows --------------------------------------

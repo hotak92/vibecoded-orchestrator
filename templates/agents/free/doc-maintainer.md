@@ -53,9 +53,15 @@ Organize EXISTING material; do not author new docs unless the brief asks:
 - Route files to the right home: `knowledge/` (reusable patterns, KG nodes
   <300 lines) vs `docs/` (verbose project docs) vs `.claude/context/`
   (working state). No duplicate content across knowledge/ and docs/.
-- Archive outdated docs with date prefixes into the project's archive
-  location (`.claude/context/archive/`, `docs/archive/` — follow the
-  existing convention); never delete user content outright.
+- Archive superseded docs directly (no confirmation round — the requester
+  approves through the commit): move each into the `archive/` subfolder of
+  its own folder (`docs/archive/`, `documents/archive/`,
+  `.claude/context/<sub>/archive/`, `knowledge/<sub>/archive/`), keeping its
+  name or adding a date prefix (`2026-12-10-<name>`), or set
+  `status: archived`. All four folders are indexed and an archived file
+  leaves the search index. `knowledge/` nodes: update > archive > delete
+  (delete only a node completely superseded by a named successor); never
+  delete other user content outright.
 - Fix broken WikiLinks and YAML frontmatter in `knowledge/` nodes; grep for
   references to any file BEFORE moving it and update them in the same pass.
 - Keep root directories lean: move loose files into the structure; flag

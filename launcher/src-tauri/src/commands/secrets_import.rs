@@ -481,9 +481,8 @@ fn is_valid_env_key(s: &str) -> bool {
 /// empty after trimming surrounding whitespace + quotes. The returned
 /// string is the secret value — caller MUST treat it as sensitive.
 fn read_env_value_for_key(path: &Path, key: &str) -> Result<String, String> {
-    let txt = fs::read_to_string(path).map_err(|e| {
-        format!("read env file {}: {}", path.display(), e)
-    })?;
+    let txt =
+        fs::read_to_string(path).map_err(|e| format!("read env file {}: {}", path.display(), e))?;
     for raw in txt.lines() {
         let line = raw.trim_start();
         if line.is_empty() || line.starts_with('#') {
@@ -518,11 +517,7 @@ fn read_env_value_for_key(path: &Path, key: &str) -> Result<String, String> {
         }
         return Ok(val.to_string());
     }
-    Err(format!(
-        "key {:?} not found in {}",
-        key,
-        path.display()
-    ))
+    Err(format!("key {:?} not found in {}", key, path.display()))
 }
 
 /// Read a whole file (~/.vct-secrets/shared/<key>), trim trailing
@@ -538,16 +533,13 @@ fn read_env_value_for_key(path: &Path, key: &str) -> Result<String, String> {
 /// multi-line secrets (PEM/cert/OpenSSH) pass. The error carries the reason
 /// slug + byte-length ONLY — never the value.
 fn read_whole_file_trimmed(path: &Path, key: &str) -> Result<String, String> {
-    let txt = fs::read_to_string(path).map_err(|e| {
-        format!("read vct-secrets file {}: {}", path.display(), e)
-    })?;
+    let txt = fs::read_to_string(path)
+        .map_err(|e| format!("read vct-secrets file {}: {}", path.display(), e))?;
     let trimmed = txt.trim().to_string();
     if trimmed.is_empty() {
         return Err(format!("file {} is empty", path.display()));
     }
-    if let Err(reason) =
-        secret_value_shape::is_single_line_secret(&trimmed, false, key)
-    {
+    if let Err(reason) = secret_value_shape::is_single_line_secret(&trimmed, false, key) {
         // Metadata-only: reason slug + byte-length. NEVER the value.
         return Err(format!(
             "value in {} is not a well-formed single secret (reason: {}, \
@@ -601,7 +593,12 @@ mod tests {
         let keys = parse_env_file_keys(&f);
         assert_eq!(
             keys,
-            vec!["GITHUB_TOKEN", "VERCEL_TOKEN", "SUPABASE_KEY", "VALID_KEY_2"]
+            vec![
+                "GITHUB_TOKEN",
+                "VERCEL_TOKEN",
+                "SUPABASE_KEY",
+                "VALID_KEY_2"
+            ]
         );
         fs::remove_dir_all(&p).ok();
     }
@@ -627,10 +624,7 @@ mod tests {
         .unwrap();
         assert_eq!(read_env_value_for_key(&f, "A").unwrap(), "quoted_value");
         assert_eq!(read_env_value_for_key(&f, "B").unwrap(), "single_quoted");
-        assert_eq!(
-            read_env_value_for_key(&f, "C").unwrap(),
-            "unquoted_trimmed"
-        );
+        assert_eq!(read_env_value_for_key(&f, "C").unwrap(), "unquoted_trimmed");
         fs::remove_dir_all(&p).ok();
     }
 
@@ -727,8 +721,8 @@ mod tests {
     fn parse_source_descriptor_known_schemes() {
         let (p, _) = parse_source_descriptor("env_file:/tmp/foo/.env").unwrap();
         assert_eq!(p, PathBuf::from("/tmp/foo/.env"));
-        let (p, _) = parse_source_descriptor("vct_secrets_shared:/home/x/.vct-secrets/shared/k")
-            .unwrap();
+        let (p, _) =
+            parse_source_descriptor("vct_secrets_shared:/home/x/.vct-secrets/shared/k").unwrap();
         assert_eq!(p, PathBuf::from("/home/x/.vct-secrets/shared/k"));
         assert!(parse_source_descriptor("file:///etc/passwd").is_err());
         assert!(parse_source_descriptor("/etc/passwd").is_err());
@@ -740,14 +734,17 @@ mod tests {
     /// plumbing), so we exercise the allowlist check directly.
     #[test]
     fn source_allowlist_rejects_arbitrary_paths() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let db = Db::open_in_memory().expect("in-memory db");
         let allow = build_source_allowlist(&db);
         // Caller-crafted source pointing at /etc/passwd. Must not appear.
         let evil = "env_file:/etc/passwd".to_string();
         assert!(!allow.contains(&evil));
         // Caller-crafted source with traversal. Must not appear.
-        let traversal = "vct_secrets_shared:/tmp/fake/.vct-secrets/shared/../../../etc/shadow"
-            .to_string();
+        let traversal =
+            "vct_secrets_shared:/tmp/fake/.vct-secrets/shared/../../../etc/shadow".to_string();
         assert!(!allow.contains(&traversal));
     }
 
@@ -758,6 +755,9 @@ mod tests {
     /// runs on Linux / macOS / Windows.
     #[test]
     fn env_allowlist_is_db_driven_empty_db() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let db = Db::open_in_memory().expect("in-memory db");
         let allow = env_file_allowlist(&db);
         assert!(
@@ -773,6 +773,9 @@ mod tests {
     /// files at enumeration time.
     #[test]
     fn env_allowlist_includes_registered_project_env_files() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().expect("in-memory db");
         let folder = tmp(); // unique tempdir
@@ -809,6 +812,9 @@ mod tests {
     /// in the same order.
     #[test]
     fn env_allowlist_enumerates_multiple_projects() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().expect("in-memory db");
         let f_alpha = tmp();
@@ -848,6 +854,9 @@ mod tests {
     /// caller-crafted sources to files that aren't actually project envs.
     #[test]
     fn build_source_allowlist_skips_nonexistent_env_files() {
+        // v0.2.112: the allowlist stats `~/.vct-secrets/shared`; the state-dir
+        // guard makes its scratch dir the home, so the real one is not read.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         use crate::db::models::ProjectHost;
         let db = Db::open_in_memory().expect("in-memory db");
         let folder = tmp();
@@ -978,11 +987,7 @@ mod tests {
         for case in &fix.cases {
             // Predicate parity: (ok, reason) must match expect_ok / expect_reason
             // for each case (allow_multiline=false, per the fixture contract).
-            let got = secret_value_shape::is_single_line_secret(
-                &case.value,
-                false,
-                &case.key_name,
-            );
+            let got = secret_value_shape::is_single_line_secret(&case.value, false, &case.key_name);
             let (got_ok, got_reason): (bool, &str) = match got {
                 Ok(()) => (true, ""),
                 Err(r) => (false, r),

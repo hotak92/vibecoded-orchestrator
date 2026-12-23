@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tauri::{command, AppHandle, Manager, Runtime, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 use crate::db::Db;
 
@@ -32,7 +34,8 @@ const BTN_TRAY: &str = "Reduce to tray";
 const BTN_CANCEL: &str = "Cancel";
 
 const TITLE: &str = "Quit VCT Launcher?";
-const BODY: &str = "Closing the launcher will stop VCT services (Weaviate, Ollama, etc.) \
+const BODY: &str = "Closing the launcher will stop VCT services (Weaviate, the local model \
+                    server, etc.) \
                     and other VibeCoded Tools apps will lose access to them. Are you sure?";
 
 /// Global "skip the dialog" flag. Set by [`force_quit`] before triggering
@@ -171,7 +174,9 @@ fn resolve_pref(db: &Db, app_state_key: &str, legacy_key: Option<&str>, default:
         Err(e) => {
             tracing::warn!(
                 "[vct] tray prefs: reading {} failed ({}) — using default {}",
-                app_state_key, e, default,
+                app_state_key,
+                e,
+                default,
             );
             return default;
         }
@@ -183,7 +188,8 @@ fn resolve_pref(db: &Db, app_state_key: &str, legacy_key: Option<&str>, default:
             .unwrap_or_else(|e| {
                 tracing::warn!(
                     "[vct] tray prefs: legacy lookup for {} failed ({}) — treating as absent",
-                    k, e,
+                    k,
+                    e,
                 );
                 Vec::new()
             }),
@@ -195,7 +201,8 @@ fn resolve_pref(db: &Db, app_state_key: &str, legacy_key: Option<&str>, default:
         tracing::warn!(
             "[vct] tray prefs: could not persist re-homed {} ({}) — value still applies \
              this session",
-            app_state_key, e,
+            app_state_key,
+            e,
         );
     } else if !legacy_rows.is_empty() {
         tracing::info!(
@@ -225,7 +232,12 @@ pub(crate) fn load_tray_window_prefs(db: &Db) -> TrayWindowPrefs {
             DEFAULT_START_MINIMIZED,
         ),
         // New in v0.2.91 — no legacy home to adopt from.
-        minimize_to_tray: resolve_pref(db, APP_STATE_MINIMIZE_TO_TRAY, None, DEFAULT_MINIMIZE_TO_TRAY),
+        minimize_to_tray: resolve_pref(
+            db,
+            APP_STATE_MINIMIZE_TO_TRAY,
+            None,
+            DEFAULT_MINIMIZE_TO_TRAY,
+        ),
     };
     set_cached_tray_window_prefs(prefs);
     prefs
@@ -311,7 +323,10 @@ pub(crate) fn notify_hidden_to_tray_once<R: Runtime>(app: &AppHandle<R>) {
         Ok(Some(true)) => return,
         Ok(_) => {}
         Err(e) => {
-            tracing::warn!("[vct] tray notice: seen-flag read failed ({}) — skipping", e);
+            tracing::warn!(
+                "[vct] tray notice: seen-flag read failed ({}) — skipping",
+                e
+            );
             return;
         }
     }
@@ -334,13 +349,14 @@ pub(crate) fn notify_hidden_to_tray_once<R: Runtime>(app: &AppHandle<R>) {
 
 const TRAY_NOTICE_TITLE: &str = "VCT Launcher is still running";
 const TRAY_NOTICE_BODY: &str = "The launcher window closed to the system tray — VCT services \
-                                (Weaviate, Ollama, the hub) keep running so your other \
+                                (Weaviate, the local model server, the hub) keep \
+                                running so your other \
                                 VibeCoded Tools apps stay connected.\n\n\
                                 • Left-click the tray icon to bring the window back.\n\
                                 • Right-click the tray icon → Quit to exit for real.\n\n\
                                 Prefer the X button to quit instead? Turn off \
-                                \"Close button reduces to tray\" in Preferences → Window \
-                                behaviour. This message is shown only once.";
+                                \"Close button reduces to tray\" in Preferences → General \
+                                → Closing the window. This message is shown only once.";
 
 // ---------------------------------------------------------------------------
 // Tauri commands — the Preferences page's only write path for these prefs
@@ -451,7 +467,10 @@ fn full_shutdown<R: Runtime>(app: AppHandle<R>) {
     force_quit();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = bounded_stop(stop_services(&app), QUIT_STOP_BUDGET).await {
-            tracing::warn!("[vct] stop_services failed during quit: {} (exiting anyway)", e);
+            tracing::warn!(
+                "[vct] stop_services failed during quit: {} (exiting anyway)",
+                e
+            );
         }
         app.exit(0);
     });
@@ -711,7 +730,13 @@ mod tests {
     #[test]
     fn minimize_with_pref_on_hides() {
         assert_eq!(
-            window_event_action(WindowEventKind::Resized, true, true, false, prefs(true, true)),
+            window_event_action(
+                WindowEventKind::Resized,
+                true,
+                true,
+                false,
+                prefs(true, true)
+            ),
             WindowAction::Hide,
         );
     }
@@ -750,7 +775,13 @@ mod tests {
     #[test]
     fn minimize_during_force_quit_does_nothing() {
         assert_eq!(
-            window_event_action(WindowEventKind::Resized, true, true, true, prefs(true, true)),
+            window_event_action(
+                WindowEventKind::Resized,
+                true,
+                true,
+                true,
+                prefs(true, true)
+            ),
             WindowAction::Nothing,
         );
     }
@@ -803,7 +834,10 @@ mod tests {
     #[test]
     fn rows_that_all_match_the_default_adopt_the_default() {
         assert_eq!(adopt_legacy_pref(&[true, true], true), Some(true));
-        assert_eq!(adopt_legacy_pref(&[false, false, false], false), Some(false));
+        assert_eq!(
+            adopt_legacy_pref(&[false, false, false], false),
+            Some(false)
+        );
     }
 
     /// Two projects disagreeing must not make the outcome depend on row

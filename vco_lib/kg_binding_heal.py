@@ -56,7 +56,6 @@ import json
 import re
 import sqlite3
 import time
-import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -95,6 +94,28 @@ _KG_BINDING_PREFIX_ADOPT_SUFFIXES: tuple[str, ...] = (
 )
 
 
+
+def _merge_config_json_sql(key: str, value: str) -> str:
+    """SQL expression for a printed statement: the row's ``config_json``
+    with ``key`` set to ``value``.
+
+    The ONE home for "merge into a binding's config_json" in the statements
+    VCO prints for the user to run. The base must be a JSON object: a
+    binding with no extra config stores the JSON text ``null``, which
+    ``coalesce(config_json, '{}')`` keeps, and ``json_set`` on a non-object
+    writes nothing — the pick is then never recorded and its deferral entry
+    returns on every update. An empty or malformed value made the statement
+    fail outright. Both printed picks (the ambiguity ask and the
+    multi-candidate prefix adopt) use this; tests execute the printed text.
+    """
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "'" in value:
+        raise ValueError(f"refusing to build SQL from {key!r} / {value!r}")
+    return (
+        "json_set(CASE WHEN json_valid(config_json) AND "
+        "json_type(config_json) = 'object' "
+        f"THEN config_json ELSE '{{}}' END, '$.{key}', '{value}')"
+    )
+
 def _is_fixture_shaped(class_name: str) -> bool:
     """Is ``class_name``'s project stem one of VCO's test-fixture names?
 
@@ -114,75 +135,27 @@ def _is_fixture_shaped(class_name: str) -> bool:
 def _count_weaviate_class_objects(
     weaviate_url: str, class_name: str,
 ) -> Optional[int]:
-    """Count objects in ``class_name`` via Weaviate's GraphQL Aggregate.
+    """Object count of ``class_name``, or ``None`` when it could not be read.
+
+    A thin delegate to the ONE count helper,
+    :func:`vco_lib.weaviate_helpers.http_count_objects` (v0.2.107: this was one
+    of four copies that read an error-shaped Aggregate reply as 0).
 
     Returns:
-        int  — object count when the request succeeds (0 for empty class).
-        None — Weaviate unreachable, malformed response, or HTTP error.
+        int  - the server answered an integer count (0 = an empty class).
+        None - Weaviate unreachable, an HTTP error, a GraphQL ``errors``
+               array, a null class field, a malformed reply, a missing class.
                Callers MUST treat ``None`` as "unknown" (not zero) so a
-               transient network blip cannot cause a populated collection
-               to look empty and miss adoption.
+               transient failure cannot make a populated collection look
+               empty and miss adoption.
 
-    Soft-fails throughout: never raises into the caller.
-
-    A falsy ``weaviate_url`` falls back to
-    :func:`vco_lib.weaviate_helpers.weaviate_url_default` — the ONE home for
-    that resolution — rather than to a bare ``http://localhost:8081``. The
-    literal ignored ``WEAVIATE_URL`` *and* ``WEAVIATE_PORT``, so a caller
-    that passed nothing counted objects in whatever Weaviate happened to be
-    on the canonical port — possibly a different install's — and fed that
-    count to an adoption decision.
+    A falsy ``weaviate_url`` resolves through
+    :func:`vco_lib.weaviate_helpers.weaviate_url_default` (inside the helper),
+    never a bare ``http://localhost:8081``. Never raises.
     """
-    from vco_lib.weaviate_helpers import weaviate_url_default
+    from vco_lib.weaviate_helpers import http_count_objects
 
-    base = (weaviate_url or weaviate_url_default()).rstrip("/")
-    # GraphQL injection guard: class_name comes from Weaviate's own schema
-    # endpoint (we filter from existing_classes), so it's already safe. But
-    # validate the shape anyway to fail-closed if a future caller passes
-    # user input.
-    if not class_name or not class_name.replace("_", "").isalnum():
-        return None
-    query = (
-        "{ Aggregate { "
-        f"{class_name} {{ meta {{ count }} }}"
-        " } }"
-    )
-    try:
-        data = json.dumps({"query": query}).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base}/v1/graphql",
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
-            req, timeout=10,
-        )
-    except Exception:
-        return None
-    try:
-        status = resp.getcode()
-    except Exception:
-        status = 0
-    if status != 200:
-        return None
-    try:
-        payload = json.loads(resp.read())
-    except Exception:
-        return None
-    try:
-        agg = payload.get("data", {}).get("Aggregate", {}) or {}
-        rows = agg.get(class_name) or []
-        if not rows:
-            # Aggregate returns empty list for missing class.
-            return 0
-        meta = rows[0].get("meta") or {}
-        count = meta.get("count")
-        if isinstance(count, int):
-            return count
-    except Exception:
-        return None
-    return None
+    return http_count_objects(class_name, weaviate_url)
 
 
 def _rebind_collection_names_to_on_disk_casing(
@@ -1052,8 +1025,7 @@ def emit_ambiguous_evidence_entry(
                 # key or a prefix-adopt sentinel the row may already carry.
                 f"UPDATE project_kg_bindings SET collection_name = "
                 f"'{c.name}', config_json = "
-                f"json_set(coalesce(config_json, '{{}}'), "
-                f"'$.manual_override', 'user-pick'), "
+                f"{_merge_config_json_sql('manual_override', 'user-pick')}, "
                 f"updated_at = strftime('%s','now') * 1000 "
                 f"WHERE project_id = '{r.project_id}' AND role = 'primary';"
             )
@@ -2822,14 +2794,14 @@ def self_heal_kg_bindings(
         for (pid, role, _old, cands) in prefix_multi_candidates:
             for (cand_name, _cnt) in cands:
                 sql_lines.append(
-                    # json_set MERGES into the existing config_json — same
-                    # no-clobber rule as the ambiguity ask's stanza: a
-                    # wholesale overwrite would drop an evidence_repoint
-                    # audit key the row may already carry.
+                    # json_set MERGES into the existing config_json — the
+                    # same no-clobber rule and the SAME expression as the
+                    # ambiguity ask's stanza (one home:
+                    # _merge_config_json_sql): a wholesale overwrite would
+                    # drop an evidence_repoint audit key the row may carry.
                     f"UPDATE project_kg_bindings SET collection_name = "
                     f"'{cand_name}', config_json = "
-                    f"json_set(coalesce(config_json, '{{}}'), "
-                    f"'$.manual_override', 'v0.2.40-prefix-adopt'), "
+                    f"{_merge_config_json_sql('manual_override', 'v0.2.40-prefix-adopt')}, "
                     f"updated_at = strftime('%s','now') * 1000 "
                     f"WHERE project_id = '{pid}' AND role = '{role}';"
                 )

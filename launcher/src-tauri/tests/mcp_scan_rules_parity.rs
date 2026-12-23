@@ -91,6 +91,14 @@ fn accessors_match_on_disk_table() {
         disk.default_mcp_entry_names.as_slice(),
     );
     assert_eq!(
+        mcp_scan_rules::uninstall_scrub_mcp_names(),
+        disk.uninstall_scrub_mcp_names.as_slice(),
+    );
+    assert_eq!(
+        mcp_scan_rules::uninstall_scrub_shape_gated_mcp_names(),
+        disk.uninstall_scrub_shape_gated_mcp_names.as_slice(),
+    );
+    assert_eq!(
         mcp_scan_rules::deprecated_default_mcps(),
         &disk.deprecated_default_mcps,
     );
@@ -113,11 +121,14 @@ fn table_pins_known_values() {
         "the builder-composed default entry names must be pinned"
     );
     assert!(
-        disk.allowed_global_env_keys.contains(&"WEAVIATE_URL".to_string()),
+        disk.allowed_global_env_keys
+            .contains(&"WEAVIATE_URL".to_string()),
         "WEAVIATE_URL must be in the env allowlist"
     );
     assert!(
-        !disk.allowed_global_env_keys.contains(&"KG_COLLECTION".to_string()),
+        !disk
+            .allowed_global_env_keys
+            .contains(&"KG_COLLECTION".to_string()),
         "KG_COLLECTION must NOT be in the global env allowlist (per-project)"
     );
     assert!(

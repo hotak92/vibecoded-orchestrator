@@ -12,7 +12,7 @@
   //
   // Why a third parallel banner instead of squashing all background
   // tasks into one "Pipeline" component: each task has its own failure
-  // mode (Weaviate down vs. Ollama down vs. no `claude` CLI vs. venv
+  // mode (Weaviate down vs. local models down vs. no `claude` CLI vs. venv
   // missing), its own retry semantics, and runs at its own cadence.
   // Combining them would mean either rendering 3 sub-rows inside one
   // banner (no visual benefit over stacking 3 banners) or hiding

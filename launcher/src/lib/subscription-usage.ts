@@ -63,6 +63,22 @@ export interface UsageTokens {
   fetched_at: string;
 }
 
+/**
+ * Mirrors one row of a vendor's `keys` list (`UsageWindows._key_rows`,
+ * v0.2.111): present only when the provider's key choice lists several keys.
+ * Quota windows are read with the key IN USE only; every other key carries
+ * its last reading (`checked`) or none yet (`not_checked`). A NAME, never a
+ * key.
+ */
+export interface UsageKeyRow {
+  name: string;
+  in_use: boolean;
+  state: 'checked' | 'not_checked' | string;
+  checked_at: string | null;
+  plan: string | null;
+  windows: UsageWindow[];
+}
+
 export interface UsageVendor {
   id: string;
   label: string;
@@ -72,22 +88,56 @@ export interface UsageVendor {
   plan: string | null;
   windows: UsageWindow[];
   tokens?: UsageTokens;
+  /** v0.2.111 — absent unless the provider has several keys. */
+  keys?: UsageKeyRow[];
+}
+
+/** One block of bars on the card: the provider's, or one of its keys'. */
+export interface UsageGroup {
+  /** `null` for a provider with one key — the card shows no key line then. */
+  key: string | null;
+  inUse: boolean;
+  /** `false` only for a key never read yet ("not checked"). */
+  checked: boolean;
+  /** ISO time of a kept reading of a key that is not in use, else `null`. */
+  checkedAt: string | null;
+  windows: UsageWindow[];
 }
 
 /**
- * Mirrors one row of the `agents` block of `GET /usage/windows`
- * (`UsageLedger.agent_rows`, v0.2.102 G3): the model that ANSWERED that
- * (session, agent) identity's last turn. `agent` is `null` for the main
- * chat, which is an identity like any other.
+ * The bar blocks of one provider: one per KEY when its key choice lists
+ * several (the key in use first, with the live windows; the others with
+ * their last reading, or "not checked" — no extra quota call is made for
+ * them), one for the provider otherwise. A `keys` list of one or none is the
+ * single-block case, so a provider set up as before renders exactly as before.
  */
-export interface UsageAgentRow {
-  session: string | null;
-  agent: string | null;
-  parent_agent: string | null;
-  model: string;
-  route: string;
-  fallback_from: string;
-  at: string;
+export function usageGroups(vendor: UsageVendor): UsageGroup[] {
+  const keys = vendor.keys ?? [];
+  if (keys.length < 2) {
+    return [{ key: null, inUse: true, checked: true, checkedAt: null, windows: vendor.windows }];
+  }
+  const ordered = [...keys.filter((k) => k.in_use), ...keys.filter((k) => !k.in_use)];
+  return ordered.map((k) => ({
+    key: k.name,
+    inUse: k.in_use,
+    checked: k.in_use || k.state === 'checked',
+    checkedAt: k.in_use ? null : k.checked_at,
+    // The key in use shows the provider's live windows (the same reading
+    // the gateway's other surfaces show); a kept reading shows its own.
+    windows: k.in_use ? vendor.windows : k.windows,
+  }));
+}
+
+/** The line above a key's bars: its name and role. */
+export function keyGroupLabel(group: UsageGroup, nowMs: number): string {
+  if (group.key === null) return '';
+  if (group.inUse) return `${group.key} · in use`;
+  if (!group.checked) return `${group.key} · not checked`;
+  const at = group.checkedAt ? Date.parse(group.checkedAt) : Number.NaN;
+  if (Number.isNaN(at)) return `${group.key} · last reading`;
+  const minutes = Math.max(0, Math.floor((nowMs - at) / 60_000));
+  const ago = minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+  return `${group.key} · last reading ${ago} ago`;
 }
 
 export interface UsageSnapshot {
@@ -96,8 +146,6 @@ export interface UsageSnapshot {
   refreshing: boolean;
   refresh_interval_s: number;
   vendors: UsageVendor[];
-  /** Absent from a gateway older than v0.2.102 — rendered as nothing. */
-  agents?: UsageAgentRow[];
 }
 
 /** Mirrors `vco_lib.gateway_usage` / `commands::gateway_usage`. */
@@ -284,37 +332,4 @@ export function visibleVendors(snapshot: UsageSnapshot): UsageVendor[] {
 export function nextPollMs(result: UsageBridgeResult | null): number {
   if (result?.ok && result.snapshot.refreshing) return USAGE_RETRY_WHILE_REFRESHING_MS;
   return USAGE_POLL_MS;
-}
-
-/**
- * The identities worth a row in the card's attribution list (v0.2.102, G3).
- * The harness's agents GUI shows the SESSION model for every lane
- * (anthropics/claude-code#93324), so this is where VCO says which model
- * actually answered each. A gateway older than v0.2.102 sends no `agents`
- * block — that reads as an empty list, never as an error.
- *
- * Main-chat rows (null agent) are hidden unless a fallback served the turn
- * (owner 2026-10-15): the user already knows their chat's model, and every
- * session's background Haiku calls produced one row each — dozens of
- * identical "main chat / claude-haiku-…" lines that buried the subagent rows
- * this list exists for. A fallback is the one main-chat fact worth showing.
- */
-export function visibleAgents(snapshot: UsageSnapshot): UsageAgentRow[] {
-  return (snapshot.agents ?? []).filter((row) => row.agent !== null || row.fallback_from);
-}
-
-/** The identity's name: the agent id, or "main chat" for the null agent. */
-export function agentIdentity(row: UsageAgentRow): string {
-  return row.agent ?? 'main chat';
-}
-
-/**
- * What answered, and how it was reached: the ANSWERING model — never the
- * requested id — with the fallback escape beside it when the owner's ladder
- * served the turn (no hidden remaps).
- */
-export function agentAnswer(row: UsageAgentRow): string {
-  return row.fallback_from
-    ? `${row.model} (fallback from ${row.fallback_from})`
-    : row.model;
 }

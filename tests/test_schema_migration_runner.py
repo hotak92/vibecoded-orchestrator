@@ -788,6 +788,23 @@ def test_split_sql_respects_literals_and_comments():
     assert "'x;y'" in stmts[1]
 
 
+def test_split_sql_dollar_quoted_body_is_one_statement():
+    """v0.2.111: a `;` inside a PostgreSQL dollar-quoted body (DO $$ … $$) ends
+    nothing; the body stays attached to its statement."""
+    sql = (
+        "DO $$\nBEGIN\n  EXECUTE 'select 1';\n  RAISE NOTICE 'two; parts';\nEND $$;\n"
+        "DO $body$ BEGIN EXECUTE 'select 2'; END $body$;\n"
+        "SELECT 1;\n"
+    )
+    stmts = smr._split_sql_statements(sql)
+    assert len(stmts) == 3
+    assert "two; parts" in stmts[0] and stmts[0].rstrip().endswith("END $$")
+    assert stmts[1].rstrip().endswith("END $body$")
+    assert stmts[2] == "SELECT 1"
+    # A lone `$` that opens nothing (a SQLite parameter) is left alone.
+    assert smr._split_sql_statements("SELECT $x; SELECT $1;") == ["SELECT $x", "SELECT $1"]
+
+
 # ---------------------------------------------------------------------------
 # C4 — register failure accounting
 # ---------------------------------------------------------------------------

@@ -2,14 +2,22 @@
 # Copyright (c) 2026 VibeCoded Tools
 #
 # Wait-loop / polling guard -- THIN WRAPPER (v0.2.102 lane W4-D).
-# OS-PARITY: ports wait-guard.sh. Registered FIVE times; every registration
-# is this one script with a mode:
+# OS-PARITY: ports wait-guard.sh. Registered FIVE times (once per event and
+# matcher); every registration is this one script with a mode:
 #
-#   pretooluse       PreToolUse matchers Bash (if-filtered verb rules),
-#                    PowerShell (NO if: a PowerShell loop keyword is not a
-#                    command, so no if rule could match it -- the module
-#                    judges loops itself; v0.2.102 review W5D-2),
-#                    Read, and ScheduleWakeup|CronCreate
+#   pretooluse       PreToolUse matchers Bash, PowerShell, Read, and
+#                    ScheduleWakeup|CronCreate. v0.2.110: the Bash matcher
+#                    has ONE handler with no `if` (v0.2.102-v0.2.109 had one
+#                    handler per command word, and Claude Code started one
+#                    process per matching handler -- up to 21 of this guard
+#                    for one compound command). A Bash command is first
+#                    checked against the committed table
+#                    _lib/command-prefilter.txt (rendered from
+#                    vco_lib.wait_guard.PREFILTER_SPELLINGS) and a command
+#                    naming none of its words exits before Python starts.
+#                    PowerShell is never prefiltered (a loop keyword is not a
+#                    command; the module judges loops itself, v0.2.102
+#                    review W5D-2)
 #                    (the Monitor tool is deliberately NOT guarded -- it is the
 #                    sanctioned streaming tool, v0.2.104)
 #   record-expansion UserPromptExpansion, matcher loop|schedule (records a
@@ -57,24 +65,38 @@ $PSScriptRootLocal = $PSScriptRoot
 $LibDir = Join-Path $PSScriptRootLocal "_lib"
 
 # Scrub sensitive env before any subprocess.
-$ScrubLib = Join-Path $LibDir "scrub-env.ps1"
-if (Test-Path $ScrubLib) {
-    . $ScrubLib
-    Invoke-VctScrubSecretEnv
-} else {
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
     foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
         if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
     }
 }
 
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+. "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 if ($env:VCO_WAIT_GUARD) {
     $wg = $env:VCO_WAIT_GUARD.Trim().ToLowerInvariant()
     if ($wg -in @('off','0','false','no')) { exit 0 }
 }
 
-try { $HookStdin = [Console]::In.ReadToEnd() } catch { }
+try { $HookStdin = Read-VcoHookStdin } catch { }
 if ([string]::IsNullOrWhiteSpace($HookStdin)) { exit 0 }
+
+# v0.2.110: the prefilter (Bash tool only) -- no Python for a command that
+# names no word the guard can judge. A missing lib never skips the guard.
+$PrefilterLib = Join-Path $LibDir "command-prefilter.ps1"
+if ($Mode -eq 'pretooluse' -and [System.IO.File]::Exists($PrefilterLib)) {
+    . $PrefilterLib
+    if (-not (Test-VcoCommandPrefilter -Hook 'wait-guard' -Tools @('Bash') -Payload $HookStdin)) { exit 0 }
+}
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# rest of the hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'wait-guard' -BudgetS 15 } catch { }
+}
+try {
 
 $FindPy = Join-Path $LibDir "find-python.ps1"
 if (Test-Path $FindPy) { . $FindPy }
@@ -96,3 +118,6 @@ try {
     $HookStdin | & $RunPy -m vco_lib.wait_guard $Mode
 } catch { }
 exit 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

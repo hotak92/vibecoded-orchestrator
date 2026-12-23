@@ -14,6 +14,7 @@ import {
   chipFor,
   indexCensus,
   summaryLine,
+  uncheckedNotice,
   needsAttentionCount,
   undeterminedCensus,
   shouldRecensusOnUpdaterEdge,
@@ -106,7 +107,7 @@ describe('chipFor — the three verdicts render distinctly', () => {
     expect(unk.verdict).not.toBe('stale');
     expect(unk.label.toLowerCase()).not.toContain('current');
     expect(unk.label.toLowerCase()).not.toContain('stale');
-    expect(unk.label.toLowerCase()).toContain('unknown');
+    expect(unk.label).toBe('Not checked yet');
   });
 
   it('carries the per-project reason on the unknown chip', () => {
@@ -142,22 +143,16 @@ describe('chipFor — a failed census is NOT "current"', () => {
   });
 });
 
-describe('summaryLine — could-not-determine is distinguishable from all-current', () => {
-  it('says "could not determine" and NOT "all current" on a failed census', () => {
-    const line = summaryLine(failedCensus('census exited 2: orchestrator root not found'));
-    expect(line.toLowerCase()).toContain('could not determine');
-    expect(line.toLowerCase()).not.toContain('up to date');
-    expect(line).not.toContain('0');
+describe('summaryLine — only what the census proved', () => {
+  it('says nothing (null) on a failed census — never "up to date" or "0 stale"', () => {
+    expect(summaryLine(failedCensus('census exited 2: orchestrator root not found'))).toBeNull();
+    expect(summaryLine(null)).toBeNull();
   });
 
-  it('says "could not determine" when the census payload is absent', () => {
-    expect(summaryLine(null).toLowerCase()).toContain('could not determine');
-  });
-
-  it('reports stale and undetermined populations separately', () => {
+  it('reports the stale population and leaves the unchecked one to the notice', () => {
     const line = summaryLine(threeVerdictCensus());
-    expect(line).toContain('1 stale');
-    expect(line).toContain('1 could not be determined');
+    expect(line).toBe('1 stale of 3 project bundles.');
+    expect(line).not.toContain('determined');
   });
 
   it('reports an all-current population as up to date', () => {
@@ -165,7 +160,15 @@ describe('summaryLine — could-not-determine is distinguishable from all-curren
     census.projects = census.projects.filter((p) => p.verdict === 'current');
     census.summary = { current: 1, stale: 0, unknown: 0 };
     const line = summaryLine(census);
-    expect(line.toLowerCase()).toContain('up to date');
+    expect(line?.toLowerCase()).toContain('up to date');
+  });
+
+  it('never calls a population with unchecked projects "all up to date"', () => {
+    const census = threeVerdictCensus();
+    census.summary = { current: 2, stale: 0, unknown: 1 };
+    expect(summaryLine(census)).toBe('2 of 3 project bundles are up to date.');
+    census.summary = { current: 0, stale: 0, unknown: 1 };
+    expect(summaryLine(census)).toBeNull();
   });
 
   it('an EMPTY determined census is not a failure', () => {
@@ -174,8 +177,43 @@ describe('summaryLine — could-not-determine is distinguishable from all-curren
     census.error = null;
     census.registry = 'launcher.db';
     census.summary = { current: 0, stale: 0, unknown: 0 };
-    const line = summaryLine(census);
-    expect(line.toLowerCase()).not.toContain('could not determine');
+    expect(summaryLine(census)).toContain('No projects are registered');
+    expect(uncheckedNotice(census)).toBeNull();
+  });
+});
+
+describe('uncheckedNotice — plain words for "could not check"', () => {
+  it('is null when every project was checked', () => {
+    const census = threeVerdictCensus();
+    census.summary = { current: 2, stale: 1, unknown: 0 };
+    expect(uncheckedNotice(census)).toBeNull();
+  });
+
+  it('uses the singular for one project, and names it with the reason', () => {
+    const n = uncheckedNotice(threeVerdictCensus())!;
+    expect(n.count).toBe(1);
+    expect(n.title).toBe("We couldn't check whether 1 project is up to date");
+    expect(n.body).toContain('Nothing is broken and nothing was changed.');
+    expect(n.body).toContain('update that project');
+    expect(n.projects).toEqual([{ name: 'Moved', why: 'The project folder could not be found on disk.' }]);
+    expect(n.technicalDetail).toBeNull();
+  });
+
+  it('uses the plural for several projects', () => {
+    const census = threeVerdictCensus();
+    census.summary = { current: 0, stale: 0, unknown: 3 };
+    const n = uncheckedNotice(census)!;
+    expect(n.title).toBe("We couldn't check whether 3 projects are up to date");
+    expect(n.body).toContain('update those projects');
+  });
+
+  it("a census that could not run is \"couldn't check\", never \"up to date\", and keeps the error", () => {
+    const n = uncheckedNotice(failedCensus('census exited 2: orchestrator root not found'))!;
+    expect(n.count).toBeNull();
+    expect(n.title.toLowerCase()).toContain("couldn't check");
+    expect(n.title.toLowerCase()).not.toContain(' is up to date');
+    expect(n.technicalDetail).toContain('orchestrator root not found');
+    expect(uncheckedNotice(null)?.count).toBeNull();
   });
 });
 
@@ -221,7 +259,8 @@ describe('undeterminedCensus — the client-side failure payload', () => {
     expect(c.summary).toBeNull();
     expect(c.error).toContain('not found');
     expect(needsAttentionCount(c)).toBeNull();
-    expect(summaryLine(c).toLowerCase()).toContain('could not determine');
+    expect(summaryLine(c)).toBeNull();
+    expect(uncheckedNotice(c)?.technicalDetail).toContain('not found');
     expect(chipFor(c, 'anything').verdict).toBe('unknown');
   });
 });

@@ -24,7 +24,9 @@ from pathlib import Path
 
 from model_router import catalog as cat
 from model_router.context_table import ContextTable, ModelContext, load_seed
-from model_router.vendors import ANTHROPIC_FAMILY, VENDORS, AnthropicFamily, Vendor
+from model_router.vendors import (
+    ANTHROPIC_FAMILY, VENDORS, AnthropicFamily, Vendor, is_catalog_hidden,
+)
 from model_router.routing import ONE_M_SUFFIX
 
 
@@ -32,6 +34,7 @@ from tests.common.qwen_catalog import (  # noqa: E402
     QWEN_CHAT_IDS,
     QWEN_EXCLUDED,
     QWEN_HIDDEN_IDS,
+    QWEN_HIDDEN_PREFIXES,
     QWEN_RETIRED,
     QWEN_LIVE_MODELS,
     assert_matches_shipped_row,
@@ -703,17 +706,17 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
             len([c for c in calls if "lists.acme.example" in c]), first,
         )
 
-    async def test_the_shipped_row_falls_back_to_its_nine_declared_ids(self) -> None:
+    async def test_the_shipped_row_falls_back_to_its_eleven_declared_ids(self) -> None:
         """The shipped Token-Plan row HAS discovery (``catalog_url``), so
         this drives its fallback: the injected fetch answers nothing, the
         row's declared ids answer instead, under the ``declared`` source.
-        Four rows survive as the owner's final advertised qwen list
-        (older same-family siblings hide under the latest filter; the two
-        curated-hidden ids hide under both filters), and ``all`` publishes
-        the nine declared minus the curated-hidden two. The shared glm ids
-        are published with the ``[1m]`` suffix — the context table keys on
-        the bare id and those ids' verified window is 1M, whatever endpoint
-        serves them."""
+        Three rows survive as the owner's final advertised qwen list
+        (2026-12-22: older same-family siblings hide under the latest
+        filter — qwen4-max now outranks qwen3.8-max in one qwen-max family;
+        the curated-hidden ids, and every glm-* id by prefix, hide under
+        both filters), and ``all`` publishes the eleven declared minus the
+        curated-hidden ones. Published ids carry the ``[1m]`` suffix when
+        the context table's verified window for the bare id is 1M."""
         default_catalog = await _service(
             responses={}, clock=_Clock(), vendor=VENDORS["qwen"],
         ).union(table=load_seed())
@@ -721,8 +724,13 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
             e.id for e in default_catalog.entries
             if e.id.startswith("claude-gw/qwen/")
         ]
-        self.assertEqual(len(ids), 4)
-        self.assertIn("claude-gw/qwen/glm-5.3[1m]", ids)
+        self.assertEqual(sorted(ids), [
+            "claude-gw/qwen/deepseek-v4.1-flash-1214[1m]",
+            "claude-gw/qwen/qwen3.8-flash[1m]",
+            "claude-gw/qwen/qwen4-max[1m]",
+        ])
+        self.assertIn("claude-gw/qwen/glm-5.3[1m]", default_catalog.hidden)
+        self.assertIn("claude-gw/qwen/qwen3.8-max[1m]", default_catalog.hidden)
         self.assertEqual(default_catalog.sources["qwen"], cat.SOURCE_DECLARED)
 
         full_catalog = await _service(
@@ -751,17 +759,16 @@ class CatalogUrlOverrideTests(unittest.IsolatedAsyncioTestCase):
                 "claude-gw/qwen/" + model_id
                 + (ONE_M_SUFFIX if model_id in one_m_ids else "")
                 for model_id in VENDORS["qwen"].static_ids
-                if model_id not in VENDORS["qwen"].catalog_hide_ids
+                if not is_catalog_hidden(VENDORS["qwen"], model_id)
             ),
         )
         self.assertEqual(full_catalog.sources["qwen"], cat.SOURCE_DECLARED)
 
-    def test_the_shipped_static_ids_are_exactly_the_live_chat_set(self) -> None:
-        """The declared fallback is curated from the same probe: the twenty
-        live ids (2026-11-10) minus the ten excluded (eight non-chat ids and
-        two un-offered dated builds) and the retired glm-5.2, with no drift in either direction — a
-        stale fallback would silently differ from the list the
-        endpoint actually serves."""
+    def test_the_shipped_static_ids_are_the_live_chat_set_plus_declared_only(self) -> None:
+        """The declared fallback matches the hand-written current payload:
+        the twenty live ids (2026-11-10) plus 1214 (live Messages probe
+        2026-12-19), minus ten excluded ids and retired glm-5.2, plus the
+        declared-only qwen4-max — with no drift in either direction."""
         assert_matches_shipped_row(self, VENDORS["qwen"])
 
 
@@ -810,12 +817,15 @@ class CatalogExcludePrefixTests(unittest.IsolatedAsyncioTestCase):
                     if e.id.startswith("claude-gw/qwen/")
                 }
                 chat = {"claude-gw/qwen/" + m for m in QWEN_CHAT_IDS}
-                hidden_three = {"claude-gw/qwen/" + m for m in QWEN_HIDDEN_IDS}
-                self.assertTrue(published <= chat - hidden_three, published - chat)
+                hidden_curated = {"claude-gw/qwen/" + m for m in QWEN_HIDDEN_IDS} | {
+                    "claude-gw/qwen/" + m for m in QWEN_CHAT_IDS
+                    if m.startswith(QWEN_HIDDEN_PREFIXES)
+                }
+                self.assertTrue(published <= chat - hidden_curated, published - chat)
                 if catalog_filter == cat.CATALOG_FILTER_ALL:
-                    self.assertEqual(published, chat - hidden_three,
-                                     "all minus the curated-hidden three")
-                for hid in hidden_three:
+                    self.assertEqual(published, chat - hidden_curated,
+                                     "all minus the curated-hidden ids (by id and by prefix)")
+                for hid in hidden_curated:
                     self.assertIn(hid, catalog.hidden)
                 listed = published | set(catalog.hidden)
                 for excluded in (*QWEN_EXCLUDED, *QWEN_RETIRED):
@@ -1186,7 +1196,7 @@ class CatalogHideIdsTests(unittest.TestCase):
         # the latest filter as Haiku 5.5's older sibling, not by the hide
         # list; its plain-row case is pinned in WindowRowsTests.)
         for first_party in (
-            "claude-opus-5-5[1m]", "claude-sonnet-5-5[1m]", "claude-haiku-5-5[1m]",
+            "claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]", "claude-haiku-5-5[1m]",
         ):
             self.assertIn(first_party, published,
                           "a vendor hide list must never reach first party")
@@ -1274,19 +1284,20 @@ class WindowRowsTests(unittest.TestCase):
 
     def test_the_withheld_plain_row_is_reported_not_silently_dropped(self):
         union = self._union()
-        self.assertIn("claude-opus-5-5", union.hidden)
-        self.assertNotIn("claude-opus-5-5", {e.id for e in union.entries})
-        self.assertIn("claude-opus-5-5[1m]", {e.id for e in union.entries})
+        self.assertIn("claude-opus-5-6", union.hidden)
+        self.assertNotIn("claude-opus-5-6", {e.id for e in union.entries})
+        self.assertIn("claude-opus-5-6[1m]", {e.id for e in union.entries})
 
     def test_both_restores_the_plain_row_and_stops_reporting_it(self):
-        # v0.2.102 W4-G: the Opus family's latest in the static snapshot is
-        # claude-opus-5-5 (claude-opus-5 is now its older sibling, withheld
-        # by the latest filter, not by the window_rows knob under test).
+        # 2026-12-22: the Opus family's latest in the static snapshot is
+        # claude-opus-5-6 (claude-opus-5-5 / claude-opus-5 are its older
+        # siblings, withheld by the latest filter, not by the window_rows
+        # knob under test).
         union = self._union(window_rows=cat.WINDOW_ROWS_BOTH)
         ids = {e.id for e in union.entries}
-        self.assertIn("claude-opus-5-5", ids)
-        self.assertIn("claude-opus-5-5[1m]", ids)
-        self.assertNotIn("claude-opus-5-5", union.hidden)
+        self.assertIn("claude-opus-5-6", ids)
+        self.assertIn("claude-opus-5-6[1m]", ids)
+        self.assertNotIn("claude-opus-5-6", union.hidden)
 
 
 if __name__ == "__main__":  # pragma: no cover

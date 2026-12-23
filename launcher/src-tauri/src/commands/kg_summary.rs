@@ -23,14 +23,14 @@
 //!   3. Otherwise: walk `<project>/knowledge/**/*.md` and shell out to
 //!      `<venv-python> generate-kg-summary.py <file>` for each. Stream
 //!      progress to the GUI banner as we go.
-//!   4. The summariser has a built-in fallback chain (claude CLI → Ollama
-//!      → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
+//!   4. The summariser has a built-in fallback chain (claude CLI → the local
+//!      model server, tier id `ollama` → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
 //!      script logs `KG-summary: no backend available` to stdout and
 //!      exits 0; we detect that on the FIRST node, transition the row to
 //!      `skipped` with an actionable error_message, and stop early (no
 //!      point invoking the same script 49 more times).
 //!   5. Env vars (KG_PROJECT_ROOT + KG_COLLECTION + WEAVIATE_URL +
-//!      KG_SUMMARY_OLLAMA_URL + OLLAMA_URL) are passed via Command::env
+//!      KG_SUMMARY_OLLAMA_URL + LOCAL_MODELS_URL) are passed via Command::env
 //!      from a `ProjectEnvSettings::populate(...)` snapshot — the script
 //!      reads `KG_PROJECT_ROOT` to scope its `.node_formats.json` write
 //!      to the launcher-managed project rather than the orchestrator's
@@ -145,7 +145,7 @@ pub async fn get_kg_summary_status(
 /// v0.2.102 W5-D: the machine's local summary model and the tier table it is
 /// chosen from, as `python -m vco_lib.summary_model --json` reports them
 /// (`{"model", "source", "tiers": [{"model", "when"}]}`). The Preferences
-/// page renders `tiers` as its "No Ollama models installed" hint, so the
+/// page renders `tiers` as its "No models on the local model server" hint, so the
 /// models it names come from the ONE tier table
 /// (`vco_lib.embedding_selection.summary_model_tiers`) and never from a
 /// literal list in the UI.
@@ -183,7 +183,11 @@ pub async fn retry_kg_summary(
         Some(chrono::Utc::now().timestamp_millis()),
         None,
         None,
-        0, 0, 0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
         None,
         None,
         None,
@@ -386,8 +390,7 @@ pub async fn recheck_summary_backend(
     db: State<'_, Db>,
 ) -> Result<SummaryRecheckView, String> {
     // Target resolution first — everything after this point needs no DB.
-    let orch_root =
-        crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
+    let orch_root = crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
     let (root, audit_project_id) = match project_id.as_deref() {
         Some(pid) => {
             let project = db
@@ -410,13 +413,12 @@ pub async fn recheck_summary_backend(
         ),
     };
     let python =
-        vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-            .ok_or_else(|| {
-                "no python interpreter found for vco_lib (checked $VCT_VENV, \
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
+            "no python interpreter found for vco_lib (checked $VCT_VENV, \
                  <VCT_INSTALL_ROOT>/.venv, then PATH). Re-run install.py to \
                  rebuild the orchestrator venv."
-                    .to_string()
-            })?;
+                .to_string()
+        })?;
 
     let mut cmd = summary_health_command(&python, orch_root.as_deref(), &root);
     // A dropped wait future does not kill the child by default; opt in so the
@@ -572,9 +574,7 @@ async fn run_recheck_and_audit(
                     // proof of ownership; the child itself dies with `wait`
                     // when this scope ends (`kill_on_drop`).
                     let descendants_killed = match child_pid {
-                        Some(pid) => {
-                            vct_launcher_core::process::kill_descendants(pid, spawned_at)
-                        }
+                        Some(pid) => vct_launcher_core::process::kill_descendants(pid, spawned_at),
                         // `id()` is `None` only once the child has been
                         // reaped, which cannot be true on this arm — and
                         // guessing a PID would be worse than doing nothing.
@@ -629,9 +629,7 @@ async fn run_recheck_and_audit(
                         pending_after: counts.as_ref().map(|c| c.pending_after),
                         spawned: counts.as_ref().map(|c| c.spawned),
                         failures: counts.as_ref().map(|c| c.failures),
-                        code_leg_skipped: counts
-                            .as_ref()
-                            .map_or(false, |c| c.code_leg_skipped),
+                        code_leg_skipped: counts.as_ref().map_or(false, |c| c.code_leg_skipped),
                         summary_line,
                     };
                     if output.status.success() {
@@ -760,17 +758,13 @@ pub fn resume_pending_summaries(
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: lookup for pending kg-summary {}: {}; skipping",
-                    pid, e
+                    pid,
+                    e
                 );
                 continue;
             }
         };
-        spawn_initial_summary(
-            app.clone(),
-            project.id,
-            project.name,
-            project.folder_path,
-        );
+        spawn_initial_summary(app.clone(), project.id, project.name, project.folder_path);
         respawned += 1;
     }
     (swept, respawned)
@@ -813,8 +807,14 @@ async fn run_summary_task(
         Some(started_at),
         None,
         None,
-        0, 0, 0, 0, 0,
-        None, None, None,
+        0,
+        0,
+        0,
+        0,
+        0,
+        None,
+        None,
+        None,
     );
     emit_summary(
         &app,
@@ -844,7 +844,11 @@ async fn run_summary_task(
             Some(started_at),
             Some(finished_at),
             Some(finished_at - started_at),
-            0, 0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0,
+            0,
             None,
             Some("no knowledge/**/*.md files to summarise"),
             None,
@@ -941,7 +945,7 @@ async fn run_summary_task(
     );
 
     // 6. Walk and invoke. Per-node subprocess, sequential — the summariser
-    //    is already async-LLM-bound; running 50 concurrent Haiku calls
+    //    is already async-LLM-bound; running 50 concurrent summary-model calls
     //    would not be faster (rate-limited) and would obliterate the
     //    "current node X of N" progress signal in the GUI.
     let outcome = run_subprocess_loop(
@@ -1060,14 +1064,9 @@ async fn run_subprocess_loop(
             };
         }
 
-        let node_outcome = invoke_summariser_once(
-            venv_python,
-            script,
-            md_file,
-            project_folder,
-            env_settings,
-        )
-        .await;
+        let node_outcome =
+            invoke_summariser_once(venv_python, script, md_file, project_folder, env_settings)
+                .await;
 
         match node_outcome {
             NodeOutcome::Succeeded { backend, log } => {
@@ -1153,10 +1152,7 @@ async fn run_subprocess_loop(
 
     // Everything failed but threshold not hit (e.g. nodes_total <
     // SUBPROCESS_FAIL_FAST_THRESHOLD and they all failed).
-    if counts.nodes_failed > 0
-        && counts.nodes_succeeded == 0
-        && counts.nodes_unchanged == 0
-    {
+    if counts.nodes_failed > 0 && counts.nodes_succeeded == 0 && counts.nodes_unchanged == 0 {
         return LoopOutcome {
             status: summary_status::FAILED.to_string(),
             counts,
@@ -1216,12 +1212,11 @@ async fn invoke_summariser_once(
         .env("PROJECT_NAME", &env_settings.project_name)
         .env("KG_COLLECTION", &env_settings.kg_collection)
         .env("WEAVIATE_URL", &env_settings.weaviate_url)
-        // The summariser reads OLLAMA_URL as a fallback when
-        // KG_SUMMARY_OLLAMA_URL is unset. Pass both so the env-override
-        // path matches the .claude/env block the launcher writes for
-        // the on-edit hook.
+        // The summariser's local tier reads KG_SUMMARY_OLLAMA_URL; the
+        // projected transport name rides along so the child's env matches
+        // the .claude/env block the launcher writes for the on-edit hook.
         .env("KG_SUMMARY_OLLAMA_URL", &env_settings.ollama_url)
-        .env("OLLAMA_URL", &env_settings.ollama_url)
+        .env("LOCAL_MODELS_URL", &env_settings.ollama_url)
         // Suppress Claude Code's auto-memory injection if the summariser
         // falls through to the `claude` CLI backend. Matches the env the
         // PostToolUse hook passes (kg-summary-generator.sh).
@@ -1322,7 +1317,11 @@ async fn invoke_summariser_once(
                 error: format!(
                     "exit {}: {}",
                     exit_code,
-                    if snippet.is_empty() { "no output" } else { &snippet },
+                    if snippet.is_empty() {
+                        "no output"
+                    } else {
+                        &snippet
+                    },
                 ),
             }
         }
@@ -1350,22 +1349,13 @@ async fn invoke_summariser_once(
 ///
 /// Capped at 200 chars, like the banner it feeds.
 fn failure_snippet(stdout: &str, stderr: &str) -> String {
-    let stdout_failure = stdout.lines().rev().find(|l| {
-        !l.trim().is_empty() && (l.contains("non-answer") || l.contains("failed"))
-    });
+    let stdout_failure = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty() && (l.contains("non-answer") || l.contains("failed")));
     stdout_failure
-        .or_else(|| {
-            stderr
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-        })
-        .or_else(|| {
-            stdout
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-        })
+        .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()))
+        .or_else(|| stdout.lines().rev().find(|l| !l.trim().is_empty()))
         .unwrap_or("")
         .chars()
         .take(200)
@@ -1414,7 +1404,7 @@ fn parse_backend_from_stdout(stdout: &str) -> Option<String> {
 /// The install hint — correct only when nothing is installed.
 const NO_BACKEND_INSTALL_HINT: &str =
     "no backend available — install the `claude` CLI (preferred), start \
-     Ollama at the configured URL, or set ANTHROPIC_API_KEY. Summaries will \
+     the local model server at the configured URL, or set ANTHROPIC_API_KEY. Summaries will \
      also generate incrementally as you edit nodes in Claude Code sessions.";
 
 /// Substring that distinguishes "every tier is cooling down" from "nothing
@@ -1481,7 +1471,8 @@ fn upsert_quiet(
     ) {
         tracing::warn!(
             "[vct] warning: kg_summaries upsert failed for {}: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 }
@@ -1502,7 +1493,11 @@ fn finalize_failed(
         Some(started_at),
         Some(finished_at),
         Some(finished_at - started_at),
-        nodes_total, 0, 0, 0, 0,
+        nodes_total,
+        0,
+        0,
+        0,
+        0,
         None,
         Some(&error),
         log_tail.as_deref(),
@@ -1652,10 +1647,7 @@ pub(crate) fn resolve_summary_script(
     // before — the point is that it no longer DEPENDS on that: the day the
     // shipped script grows the ladder, this call site inherits the check
     // instead of silently staying the one unguarded spawn site.
-    crate::commands::codegraph::resolve_bundled_script(
-        project_folder,
-        "generate-kg-summary.py",
-    )
+    crate::commands::codegraph::resolve_bundled_script(project_folder, "generate-kg-summary.py")
 }
 
 /// The interpreter for the per-node summariser spawn (v0.2.103).
@@ -1715,10 +1707,7 @@ mod tests {
 
     #[test]
     fn enumerate_handles_missing_dir() {
-        let bogus = std::env::temp_dir().join(format!(
-            "definitely-not-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let bogus = std::env::temp_dir().join(format!("definitely-not-{}", uuid::Uuid::new_v4()));
         let files = enumerate_markdown_files(&bogus);
         assert!(files.is_empty());
     }
@@ -1780,7 +1769,10 @@ mod tests {
         // dev machine where the orchestrator's .claude/scripts is in
         // PATH. Be tolerant — assert it's NOT the project-local path.
         if let Some(p) = resolved {
-            assert!(!p.starts_with(&d), "should not resolve inside the bare project");
+            assert!(
+                !p.starts_with(&d),
+                "should not resolve inside the bare project"
+            );
         }
         fs::remove_dir_all(&d).ok();
     }
@@ -1900,7 +1892,10 @@ mod tests {
                        \x20 KG-summary: backend 'cli' demoted — rate_limit/429; cooling down 900s\n\
                        \x20 KG-summary: falling through to the next backend tier\n\
                        \x20 KG-summary backend: ollama (qwen3.5:9b)\n";
-        assert_eq!(parse_backend_from_stdout(demoted).as_deref(), Some("ollama"));
+        assert_eq!(
+            parse_backend_from_stdout(demoted).as_deref(),
+            Some("ollama")
+        );
     }
 
     #[test]
@@ -1945,19 +1940,25 @@ mod tests {
         // The LEAVE-ALONE case: a genuinely empty machine still gets told what
         // to install.
         let log = "--- knowledge/a.md ---\n\
-                   \x20 KG-summary: no backend available (no claude CLI, no Ollama at \
+                   \x20 KG-summary: no backend available (no claude CLI, no local model server at \
                    http://localhost:11435, no OPENAI_API_KEY, no ANTHROPIC_API_KEY). \
                    Skipping.\n";
         let reason = no_backend_reason(log);
         assert!(reason.contains("install the `claude` CLI"), "{reason}");
         assert!(reason.contains(NO_BACKEND_MARKER), "{reason}");
         // And a log with no marker at all falls back to the same hint.
-        assert_eq!(no_backend_reason("nothing relevant here"), NO_BACKEND_INSTALL_HINT);
+        assert_eq!(
+            no_backend_reason("nothing relevant here"),
+            NO_BACKEND_INSTALL_HINT
+        );
     }
 
     #[test]
     fn parse_backend_returns_none_when_marker_absent() {
-        assert_eq!(parse_backend_from_stdout("some other output").as_deref(), None);
+        assert_eq!(
+            parse_backend_from_stdout("some other output").as_deref(),
+            None
+        );
         assert_eq!(parse_backend_from_stdout("").as_deref(), None);
     }
 
@@ -2016,10 +2017,7 @@ mod tests {
             "[summary-health] recheck: ??? pending before, x after"
         )
         .is_none());
-        assert!(parse_recheck_summary_line(
-            "[summary-health] recheck: 3 pending before"
-        )
-        .is_none());
+        assert!(parse_recheck_summary_line("[summary-health] recheck: 3 pending before").is_none());
     }
 
     #[test]
@@ -2066,7 +2064,8 @@ mod tests {
         // line here so a rename of the script's message will fail this
         // test (compared to silently mis-classifying every run as
         // "succeeded" or "failed" in production).
-        let canonical = "  KG-summary: no backend available (no claude CLI, no Ollama at \
+        let canonical =
+            "  KG-summary: no backend available (no claude CLI, no local model server at \
                          http://localhost:11435, no ANTHROPIC_API_KEY). Skipping.";
         assert!(canonical.contains(NO_BACKEND_MARKER));
     }
@@ -2141,7 +2140,9 @@ mod tests {
 
         let spawn = recheck_audit_detail(
             "/tmp/p",
-            &RecheckOutcome::SpawnFailed { error: "no such file".into() },
+            &RecheckOutcome::SpawnFailed {
+                error: "no such file".into(),
+            },
         );
         assert_eq!(spawn["outcome"], "spawn_failed");
         assert_eq!(spawn["error"], "no such file");
@@ -2276,7 +2277,6 @@ mod tests {
         assert_eq!(detail["exit_code"], 3);
     }
 
-
     /// C-TIER PARITY LOCK for the `SummaryRecheckView` DTO (v0.2.96 D-6).
     ///
     /// The struct in this file and the `type SummaryRecheckView` in
@@ -2320,8 +2320,7 @@ mod tests {
         assert!(!rust_fields.is_empty(), "serde produced no fields");
 
         // ── TS side: the declaration in the preferences page ────────────
-        const MIRROR_REL: &[&str] =
-            &["src", "routes", "preferences", "+page.svelte"];
+        const MIRROR_REL: &[&str] = &["src", "routes", "preferences", "+page.svelte"];
         let mut mirror = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("CARGO_MANIFEST_DIR (launcher/src-tauri) has a parent")
@@ -2347,7 +2346,11 @@ mod tests {
             )
         }) + DECL.len();
         let len = src[start..].find("\n  };").unwrap_or_else(|| {
-            panic!("the `{}` block in {} is unterminated", DECL, mirror.display())
+            panic!(
+                "the `{}` block in {} is unterminated",
+                DECL,
+                mirror.display()
+            )
         });
         let body = &src[start..start + len];
 
@@ -2361,11 +2364,7 @@ mod tests {
                 continue;
             };
             let name = name.trim().trim_end_matches('?');
-            if !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 ts_fields.push(name.to_string());
             }
         }
@@ -2387,7 +2386,6 @@ mod tests {
             mirror.display()
         );
     }
-
 
     /// v0.2.96 (L-7) WIRING: a timed-out recheck reaps the GRANDCHILDREN
     /// its child left running, not just the child.
@@ -2472,5 +2470,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

@@ -64,18 +64,32 @@ beforeEach(() => invokeMock.mockReset());
 
 describe('which rows offer "Move to another port"', () => {
   it('every VCO-managed core service gets the button', () => {
-    for (const name of ['weaviate', 'ollama', 'code_embed']) {
+    for (const name of ['weaviate', 'local_models', 'code_embed']) {
       expect(moveOffer(state(name, row(name, 'vco_managed')))).toEqual({ kind: 'move', service: name });
     }
   });
 
-  it('an adopted row gets NO button — it says VCO follows the owner’s port', () => {
-    const container = moveOffer(state('ollama', row('ollama', 'adopted_container', { container_name: 'their-ollama' })));
+  it('an adopted Weaviate follows its owner; a legacy adopted Ollama gets no action', () => {
+    const container = moveOffer(state('weaviate', row('weaviate', 'adopted_container', { container_name: 'their-weaviate' })));
     expect(container.kind).toBe('follows_owner');
-    expect(container.kind === 'follows_owner' && container.note).toContain('their-ollama');
+    expect(container.kind === 'follows_owner' && container.note).toContain('their-weaviate');
     expect(container.kind === 'follows_owner' && container.note).toContain('follows the port');
     const external = moveOffer(state('weaviate', row('weaviate', 'adopted_external', { host: 'gpu-box' })));
     expect(external.kind).toBe('follows_owner');
+    expect(moveOffer(state('local_models', row('local_models', 'adopted_container', {
+      container_name: 'their-ollama',
+    })))).toEqual({ kind: 'none' });
+    expect(moveOffer(state('local_models', row('local_models', 'adopted_external')))).toEqual({ kind: 'none' });
+  });
+
+  it('a native local-models row has no move: the hub supervises its fixed-port process', () => {
+    expect(moveOffer(state('local_models', row('local_models', 'vco_managed', { backend: 'native' })))).toEqual({
+      kind: 'none',
+    });
+    expect(moveOffer(state('local_models', row('local_models', 'vco_managed', { backend: 'container' })))).toEqual({
+      kind: 'move',
+      service: 'local_models',
+    });
   });
 
   it('nothing for a row not recorded yet, a pending choice, or a non-core service', () => {

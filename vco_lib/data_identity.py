@@ -30,7 +30,10 @@ up``), and ``service_lifecycle.migrate_managed_service``:
 Verdicts: ``PRESERVES`` (compose mounts exactly the data), ``NOTHING_TO_LOSE``
 (no container and no recorded mount), ``REFUSE_UNKNOWN`` (something could not
 be read), ``REFUSE_DIFFERENT`` (compose would mount something else, or the
-recorded mount is not the live one). A refusal is never followed by an
+recorded mount is not the live one), ``REFUSE_RAFT`` (no raft snapshot for a
+Weaviate move) and ``REFUSE_VERSION`` (v0.2.107: the recreate would change the
+Weaviate version a live container runs — only
+:mod:`vco_lib.container_upgrade`'s protected move does that). A refusal is never followed by an
 ``rm``: the caller leaves the container alone and records
 ``service_recreate_refused_data_unknown``.
 """
@@ -49,6 +52,7 @@ from vco_lib import service_adoption as _sa
 from vco_lib import service_endpoints as _se
 from vco_lib import tool_search_dirs as _tsd
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "PRESERVES",
@@ -56,6 +60,7 @@ __all__ = [
     "REFUSE_UNKNOWN",
     "REFUSE_DIFFERENT",
     "REFUSE_RAFT",
+    "REFUSE_VERSION",
     "CID_RECREATE_REFUSED",
     "LiveMount",
     "Effective",
@@ -77,6 +82,9 @@ REFUSE_DIFFERENT = "refuse_different"
 #: v0.2.106: the recreate would move Weaviate data onto a release with the
 #: 1.37 orphan drop without a raft snapshot (vco_lib.weaviate_raft_guard).
 REFUSE_RAFT = "refuse_raft_snapshot"
+#: v0.2.107: the recreate would change the Weaviate version a live container
+#: runs; only vco_lib.container_upgrade's protected move makes that change.
+REFUSE_VERSION = "refuse_version_move"
 
 CID_RECREATE_REFUSED = "service_recreate_refused_data_unknown"
 
@@ -269,7 +277,10 @@ def effective_compose_mount(infra_dir: Path, service: str, compose_argv: Sequenc
     argv = [*compose_argv, *chain, *(["-p", proj] if proj else []), "--profile", "gpu", "config"]
     _run = run or _tsd.run
     try:
-        res = _run(argv, capture_output=True, text=True, timeout=120, cwd=str(infra))
+        from vco_lib.compose_env import compose_process_env
+
+        res = _run(argv, capture_output=True, **_text_kwargs(), timeout=120, cwd=str(infra),
+                   env=compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return Effective(error=f"`compose config` could not run: {exc}", argv=tuple(argv))
     if res.returncode != 0:
@@ -521,6 +532,7 @@ def guard_recreate(
     names: Optional[Sequence[str]] = None,
     files: Optional[Sequence[Path]] = None,
     project: Optional[str] = None,
+    protected_move: bool = False,
 ) -> GuardResult:
     """May *service*'s container be (re)created without losing its data?
 
@@ -534,7 +546,10 @@ def guard_recreate(
     move its data onto a release with the 1.37 orphan drop, for the raft
     snapshot :func:`_raft_upgrade_guard` takes with its own image first.
     *compose_argv* may be a callable: it is resolved only when ``compose
-    config`` actually has to run."""
+    config`` actually has to run. *protected_move*: the caller is
+    :func:`vco_lib.container_upgrade.protect_weaviate_move` (the one caller
+    that may change the Weaviate version; every other one gets
+    :data:`REFUSE_VERSION` for such a recreate)."""
     infra = Path(infra_dir)
     live = capture_live_mount(service, runtime, run=run, names=names or container_names(service, row))
     early, why, target = _identity(service, row, live)
@@ -549,7 +564,8 @@ def guard_recreate(
             from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
 
             _raft_upgrade_guard(result, infra, runtime, run or _tsd.run,
-                                lambda: _rg.compose_data_mount(infra.parent))
+                                lambda: _rg.compose_data_mount(infra.parent),
+                                protected_move=protected_move)
         return result
     if row is not None:
         result.row = replace(row, data_mount=target)
@@ -592,17 +608,21 @@ def guard_recreate(
                                         if service == "weaviate" else None)
     result.verdict, result.reason = recreate_preserves_data(service, effective_row, live,
                                                             result.effective)
-    _raft_upgrade_guard(result, infra, runtime, run or _tsd.run, target)
+    _raft_upgrade_guard(result, infra, runtime, run or _tsd.run, target,
+                        protected_move=protected_move)
     return result
 
 
 def _raft_upgrade_guard(result: GuardResult, infra: Path, runtime: str, run: RunFn,
-                        data_mount: "Optional[dict] | Callable[[], Optional[dict]]") -> None:
+                        data_mount: "Optional[dict] | Callable[[], Optional[dict]]",
+                        *, protected_move: bool = False) -> None:
     """v0.2.106: a Weaviate recreate that would MOVE the data onto a release
     with the 1.37 orphan drop first gets a raft snapshot taken by the old
     image, or is refused (:func:`vco_lib.weaviate_raft_guard.upgrade_check`;
     the old container is stopped and started again for the snapshot, never
-    removed). Turns a passing verdict into :data:`REFUSE_RAFT`."""
+    removed). Turns a passing verdict into :data:`REFUSE_RAFT` — or, v0.2.107,
+    into :data:`REFUSE_VERSION` when the recreate would change the version a
+    live container runs and the caller is not the protected move."""
     if result.service != "weaviate" or not result.ok:
         return
     import sys  # noqa: PLC0415
@@ -613,8 +633,15 @@ def _raft_upgrade_guard(result: GuardResult, infra: Path, runtime: str, run: Run
     verdict = _rg.upgrade_check(
         service=result.service, live_state=result.live.state, ref=result.live.ref,
         target_image=target_image, data_mount=data_mount, runtime=runtime, run=run,
-        log=lambda m: print(m, file=sys.stderr))
+        log=lambda m: print(m, file=sys.stderr), protected_move=protected_move)
     if verdict.ok:
+        return
+    if verdict.status == _rg.VERSION_MOVE:
+        from vco_lib import container_upgrade as _cu  # noqa: PLC0415
+
+        result.verdict, result.reason = REFUSE_VERSION, verdict.reason
+        result.entry = _cu.version_move_refused_entry(result.live.ref, verdict.move,
+                                                      verdict.reason)
         return
     result.verdict, result.reason = REFUSE_RAFT, verdict.reason
     result.entry = _rg.refusal_entry(result.service, result.live.ref, verdict.reason,
@@ -634,6 +661,7 @@ def guard_compose_set(
     run: Optional[RunFn] = None,
     out: LogFn = print,
     db_path: Optional[Path] = None,
+    during_update: bool = False,
 ) -> set[str]:
     """install.py step 5: the services of *services* compose may NOT touch.
     One :func:`guard_recreate` per named service (``--force-recreate`` applies
@@ -652,7 +680,7 @@ def guard_compose_set(
                            run=run, project=project, db_path=db_path)
         if g.row is not None:
             current[service] = g.row
-        compose_name_conflict(g, will_remove=False)
+        compose_name_conflict(g, will_remove=False, during_update=during_update)
         for note in g.notes:
             out(f"  [data] {service}: {note}")
         if g.ok:
@@ -669,17 +697,31 @@ def guard_compose_set(
     return refused
 
 
-def compose_name_conflict(result: GuardResult, *, will_remove: bool) -> bool:
+def compose_name_conflict(result: GuardResult, *, will_remove: bool,
+                          during_update: bool = False) -> bool:
     """A live container under a name VCO's compose does not create (a
     historical alias, W2R-05) holds the data: compose would create the
     canonical container BESIDE it, on the same data. Unless the caller
     removes the alias first (*will_remove*), turn a passing verdict into
-    ``REFUSE_UNKNOWN`` with that reason. Returns ``True`` when it refused."""
+    ``REFUSE_UNKNOWN`` with that reason. Returns ``True`` when it refused.
+
+    v0.2.111 P7: an Ollama-era container of the local model service gets its
+    own reason and the ``local_models_switch_owed`` row
+    (:mod:`vco_lib.local_models_switch` — only ``install.py --update`` makes
+    that switch)."""
     live = result.live
     if not result.ok or live.state != LIVE_PRESENT or not live.ref or will_remove:
         return False
     if live.ref == _containers.canonical_name(result.service):
         return False
+    from vco_lib import local_models_switch as _lms  # noqa: PLC0415
+
+    if _lms.held_by_ollama_era(result.service, live.ref):
+        result.verdict, result.reason = REFUSE_UNKNOWN, _lms.held_reason(
+            live.ref, during_update=during_update)
+        result.entry = _lms.switch_owed_entry(
+            f"{result.service}: recreate refused — {result.reason}.")
+        return True
     result.verdict, result.reason = REFUSE_UNKNOWN, (
         f"the {result.service} data is held by container '{live.ref}', a name VCO's compose "
         f"does not manage — composing {_containers.canonical_name(result.service)} beside it "

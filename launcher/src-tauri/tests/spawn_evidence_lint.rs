@@ -62,7 +62,13 @@ fn production_lines(src: &str) -> Vec<String> {
     strip_line_comments(src)
         .into_iter()
         .enumerate()
-        .map(|(i, l)| if gated.get(i).copied().unwrap_or(false) { String::new() } else { l })
+        .map(|(i, l)| {
+            if gated.get(i).copied().unwrap_or(false) {
+                String::new()
+            } else {
+                l
+            }
+        })
         .collect()
 }
 
@@ -104,7 +110,9 @@ fn check_source(name: &str, src: &str) -> Vec<String> {
 }
 
 fn rust_files(dir: &Path, acc: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in rd.flatten() {
         let p = entry.path();
         if p.is_dir() {
@@ -132,13 +140,21 @@ fn every_no_stderr_fallback_carries_the_exit_status() {
         assert!(root.is_dir(), "lint root missing: {}", root.display());
         rust_files(&root, &mut files);
     }
-    assert!(files.len() > 50, "suspiciously few sources scanned: {}", files.len());
+    assert!(
+        files.len() > 50,
+        "suspiciously few sources scanned: {}",
+        files.len()
+    );
 
     let mut violations = Vec::new();
     let mut homes = std::collections::BTreeSet::new();
     for f in &files {
         let src = std::fs::read_to_string(f).unwrap();
-        let name = f.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(f).display().to_string();
+        let name = f
+            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+            .unwrap_or(f)
+            .display()
+            .to_string();
         let prod = production_lines(&src);
         if prod.iter().any(|l| l.to_ascii_lowercase().contains(PHRASE)) {
             homes.insert(name.replace('\\', "/").trim_start_matches('/').to_string());
@@ -235,8 +251,14 @@ fn f(stderr: &str) -> String {
     assert!(!check_source("lossy_map", lossy_map).is_empty());
     assert!(!check_source("bare", bare).is_empty());
     assert_eq!(check_source("fixed", fixed), Vec::<String>::new());
-    assert_eq!(check_source("only_in_tests", only_in_tests), Vec::<String>::new());
-    assert_eq!(check_source("only_in_comment", only_in_comment), Vec::<String>::new());
+    assert_eq!(
+        check_source("only_in_tests", only_in_tests),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        check_source("only_in_comment", only_in_comment),
+        Vec::<String>::new()
+    );
     assert!(!check_source("after_test_module", after_test_module).is_empty());
     assert!(!check_source("after_gated_use", after_gated_use).is_empty());
 }

@@ -348,7 +348,10 @@ mod tests {
         .unwrap();
         assert!(outcome.sha256_ok);
         assert_eq!(outcome.signature, SignatureCheck::NotConfigured);
-        assert!(outcome.may_exec(), "sha256-only trust allows exec in v0.2.60");
+        assert!(
+            outcome.may_exec(),
+            "sha256-only trust allows exec in v0.2.60"
+        );
         assert!(
             outcome.detail.contains("NOT configured"),
             "the detail must explicitly state the signature layer is dormant, got: {}",

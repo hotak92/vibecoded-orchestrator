@@ -19,7 +19,7 @@
 //!   - is the re-entrancy LOCK: the row IS the lock — a 2nd setup for a
 //!     project whose row is `pending`/`running` is refused (F7).
 //!
-//! Mirrors the shape of `codegraph::spawn_initial_build` (detach + row +
+//! Mirrors the shape of `codegraph::spawn_build` (detach + row +
 //! event), but the per-mode WORK is supplied as an async CLOSURE
 //! ([`SetupPhaseFn`]) so create and update — which DIVERGE — can each
 //! provide their own phase sequence without a single mega-spawn fork.
@@ -45,6 +45,30 @@ use serde::Serialize;
 /// `project-setup` store registers a module-load `listen()` for this and
 /// drives the global `OperationProgressBanner`.
 pub const SETUP_EVENT: &str = "project://setup-progress";
+
+/// Tauri event: an OLDER failed setup was resolved by a later successful
+/// bundle update. Deliberately NOT a [`SETUP_EVENT`]: a `done` progress event
+/// would raise a fresh "Setup complete" banner (and its toasts) for a project
+/// that is not even on screen. The frontend clears its banner only when the
+/// banner shows THIS project's failed setup.
+pub const SETUP_SUPERSEDED_EVENT: &str = "project://setup-superseded";
+
+/// Payload of [`SETUP_SUPERSEDED_EVENT`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SetupSupersededEvent {
+    pub project_id: String,
+}
+
+/// Tell the frontend an older failed setup of `project_id` was resolved
+/// (soft-fail: an emit error never fails the bundle update that caused it).
+pub fn emit_setup_superseded(app: &AppHandle, project_id: &str) {
+    let _ = app.emit(
+        SETUP_SUPERSEDED_EVENT,
+        SetupSupersededEvent {
+            project_id: project_id.to_string(),
+        },
+    );
+}
 
 /// Re-entrancy live-window: how long a `running` row is presumed alive
 /// before a fresh setup is allowed to supersede it. A setup task that
@@ -159,7 +183,9 @@ impl PhaseReporter {
         ) {
             tracing::warn!(
                 "[vct] warning: project-setup phase update ({}) for {}: {}",
-                phase, self.project_id, e
+                phase,
+                self.project_id,
+                e
             );
         }
         let _ = self.app.emit(
@@ -230,7 +256,7 @@ fn project_still_exists(app: &AppHandle, project_id: &str) -> bool {
 /// Public entry point used by `create_project_v2` (and, later, the update
 /// flow). Owns the detach + row lifecycle + event plumbing + re-entrancy
 /// guard; the per-mode WORK is the `phase_fn` closure. Returns `()` — never
-/// blocks, mirroring `codegraph::spawn_initial_build`.
+/// blocks, mirroring `codegraph::spawn_build`.
 ///
 /// Contract: the caller has ALREADY inserted a `pending` `project_setups`
 /// row (so the GUI can render an immediate "queued" banner and so the
@@ -286,7 +312,8 @@ async fn run_setup_task(
         ) {
             tracing::warn!(
                 "[vct] warning: project-setup running transition for {}: {}",
-                project_id, e
+                project_id,
+                e
             );
         }
     }
@@ -318,8 +345,7 @@ async fn run_setup_task(
 
     let finished_at = chrono::Utc::now().timestamp_millis();
     let terminal_status = classify_terminal_status(&outcome);
-    let warning_strings: Vec<String> =
-        outcome.warnings.iter().map(|w| w.message.clone()).collect();
+    let warning_strings: Vec<String> = outcome.warnings.iter().map(|w| w.message.clone()).collect();
 
     {
         let db = app.state::<Db>();
@@ -336,7 +362,9 @@ async fn run_setup_task(
         ) {
             tracing::warn!(
                 "[vct] warning: project-setup terminal write ({}) for {}: {}",
-                terminal_status, project_id, e
+                terminal_status,
+                project_id,
+                e
             );
         }
     }
@@ -519,7 +547,8 @@ pub fn resume_pending_setups(app: &AppHandle) -> (usize, usize) {
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: lookup for pending project-setup {}: {}; skipping",
-                    pid, e
+                    pid,
+                    e
                 );
                 continue;
             }
@@ -788,9 +817,8 @@ mod tests {
 
     #[test]
     fn classify_warning_bootstrap_deferred_is_info_and_deferral() {
-        let (sev, deferral) = classify_warning(
-            "Weaviate collection bootstrap deferred — Weaviate was unreachable",
-        );
+        let (sev, deferral) =
+            classify_warning("Weaviate collection bootstrap deferred — Weaviate was unreachable");
         assert_eq!(sev, SetupWarningSeverity::Info);
         assert!(deferral);
     }
@@ -806,9 +834,8 @@ mod tests {
 
     #[test]
     fn classify_warning_subprocess_failure_is_error() {
-        let (sev, deferral) = classify_warning(
-            "bootstrap-collections subprocess failed to start: no such file",
-        );
+        let (sev, deferral) =
+            classify_warning("bootstrap-collections subprocess failed to start: no such file");
         assert_eq!(sev, SetupWarningSeverity::Error);
         assert!(!deferral);
     }

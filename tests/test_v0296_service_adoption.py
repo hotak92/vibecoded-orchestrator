@@ -61,6 +61,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import (  # noqa: E402
     code_embed_image,
+    compose_env,
     containers,
     install_services_guard,
     service_adoption,
@@ -108,7 +109,7 @@ services:
       TOMBSTONE_DELETION_CONCURRENCY: "8"
     volumes:
       - weaviate_data:/var/lib/weaviate
-  ollama:
+  local_models:
     image: docker.io/ollama/ollama:0.5.7
     ports:
       - "11435:11434"
@@ -145,7 +146,7 @@ services:
     image: cr.weaviate.io/semitechnologies/weaviate:1.27.0
     volumes:
       - vco_weaviate_data:/var/lib/weaviate
-  ollama:
+  local_models:
     image: docker.io/ollama/ollama:0.5.7
     volumes:
       - {OLLAMA_BIND}:/root/.ollama:Z
@@ -165,8 +166,8 @@ volumes:
 #: Same, with the CDI device declarations the legacy podman-compose home
 #: carries for its GPU services (the second runtime-evidence signal).
 OWNING_COMPOSE_GPU = OWNING_COMPOSE.replace(
-    "  ollama:\n    image: docker.io/ollama/ollama:0.5.7\n",
-    "  ollama:\n    image: docker.io/ollama/ollama:0.5.7\n"
+    "  local_models:\n    image: docker.io/ollama/ollama:0.5.7\n",
+    "  local_models:\n    image: docker.io/ollama/ollama:0.5.7\n"
     "    devices:\n      - nvidia.com/gpu=all\n",
 ).replace(
     "      context: ../code_embedding_service\n",
@@ -178,7 +179,7 @@ OWNING_COMPOSE_GPU = OWNING_COMPOSE.replace(
 #: VCO's own fix (and CANONICAL_ENV_TARGETS) says 10m (24h until v0.2.102 W4-E).
 OWNING_OVERRIDE = """\
 services:
-  ollama:
+  local_models:
     environment:
       OLLAMA_KEEP_ALIVE: 30s
 """
@@ -187,7 +188,7 @@ services:
 #: resources, NOT the CDI ``devices:`` podman-compose cannot-parse-here).
 GPU_SUBCOMMAND_OVERLAY = """\
 services:
-  ollama:
+  local_models:
     deploy:
       resources:
         reservations:
@@ -214,7 +215,7 @@ HEALTHCHECKS = {
         "Test": ["CMD-SHELL", "curl -f http://localhost:8080/v1/.well-known/ready || exit 1"],
         "Interval": 30000000000, "Timeout": 5000000000, "Retries": 5,
     },
-    "vco_ollama": {
+    "vco_local_models": {
         "Test": ["CMD-SHELL", "curl -f http://localhost:11434/api/tags || exit 1"],
         "Interval": 10000000000, "Timeout": 5000000000, "Retries": 5,
     },
@@ -238,7 +239,7 @@ LIVE = {
         ],
         "ports": {"8080/tcp": [{"HostIp": "", "HostPort": "8081"}]},
     },
-    "vco_ollama": {
+    "vco_local_models": {
         "mounts": [{"Type": "bind", "Source": OLLAMA_BIND,
                     "Destination": "/root/.ollama", "Mode": "Z"}],
         "env": ["OLLAMA_KEEP_ALIVE=30s", "OLLAMA_FLASH_ATTENTION=1"],
@@ -255,12 +256,12 @@ LIVE = {
     },
 }
 
-SERVICE_TO_CONTAINER = {"weaviate": "vco_weaviate", "ollama": "vco_ollama",
+SERVICE_TO_CONTAINER = {"weaviate": "vco_weaviate", "local_models": "vco_local_models",
                         "code_embed": "vco_code_embed"}
 #: every container in the owning project, including the ones that STAY
 #: (model_router's DNS dependency is the reason the project is never downed).
 OWNING_PROJECT_CONTAINERS = ["vco_model_router", "vco_neo4j",
-                             "vco_weaviate", "vco_ollama", "vco_code_embed"]
+                             "vco_weaviate", "vco_local_models", "vco_code_embed"]
 
 
 def _cp(argv, rc=0, stdout="", stderr=""):
@@ -273,6 +274,11 @@ class World:
     def __init__(self, tmp, *, gpu=False, owning_exists=True,
                  user_override=False, drop_gpu_overlays=False):
         self.root = Path(tmp) / "root"
+        # The adoption writes launcher.db rows (service_endpoints) under
+        # VCT_STATE_DIR; adopt() pins it here so no borrower of World can
+        # write into the suite's shared redirected launcher.db (v0.2.107: one
+        # that did left the weaviate row at :8081 for the rest of the run).
+        self.state_dir = Path(tmp) / "state"
         self.infra = self.root / "infrastructure"
         self.infra.mkdir(parents=True, exist_ok=True)
         (self.infra / "docker-compose.yml").write_text(BASE_COMPOSE, encoding="utf-8")
@@ -309,6 +315,8 @@ class World:
 
         self.fetched = []               # health URLs probed
         self.all_argv = []              # EVERY runtime call, in order
+        self.compose_envs = []          # child env of each compose invocation
+        self.add_key_mount_on_up = False  # simulate NETX recreation adding the key
         self._label_refused = set()
 
     # -- the run seam ------------------------------------------------------
@@ -338,6 +346,8 @@ class World:
             # its project label, podman-compose's network label is missing).
             return _cp(argv, 0, json.dumps({"com.docker.compose.project": OWN_PROJECT}))
         if rest[0] == "compose":
+            if argv[-1] != "version":
+                self.compose_envs.append(kwargs.get("env"))
             return self._compose(argv)
         raise AssertionError(f"unexpected runtime argv in tests: {argv}")
 
@@ -384,7 +394,14 @@ class World:
         if service in self.fail_up_stderr:
             return _cp(argv, 1, "", self.fail_up_stderr[service])
         # a successful up re-creates the service's container under `project`
-        self.projects[SERVICE_TO_CONTAINER[service]] = project
+        container = SERVICE_TO_CONTAINER[service]
+        self.projects[container] = project
+        if self.add_key_mount_on_up:
+            from vco_lib.local_model_server import api_key
+            mounts = LIVE[container]["mounts"]
+            if not any(m.get("Destination") == api_key.CONTAINER_KEY_PATH for m in mounts):
+                mounts.append({"Type": "bind", "Source": str(api_key.key_path()),
+                               "Destination": api_key.CONTAINER_KEY_PATH, "Mode": "ro"})
         return _cp(argv)
 
     # -- the other seams ---------------------------------------------------
@@ -405,8 +422,9 @@ class World:
         kw.setdefault("fetch", self.fetch)
         lines: list = []
         kw.setdefault("log", lines.append)
-        with mock.patch.object(containers, "find_existing_container",
-                               self.find_existing_container), \
+        with mock.patch.dict(os.environ, {"VCT_STATE_DIR": str(self.state_dir)}), \
+                mock.patch.object(containers, "find_existing_container",
+                                  self.find_existing_container), \
                 mock.patch.object(containers, "_resolve_runtime",
                                   return_value="podman"), \
                 mock.patch.object(service_adoption, "_derive_embed_config",
@@ -465,11 +483,11 @@ class ServicesTomlIOTests(_TempCase):
             {"name": "weaviate", "mode": "adopt"},
             {"name": "model_router", "mode": "external",
              "external_url": "http://localhost:11436"},
-            {"name": "ollama", "mode": "parallel", "parallel_port": 18082},
+            {"name": "local_models", "mode": "parallel", "parallel_port": 18082},
         ]}, path=path)
         rows = service_adoption.read_services_toml(path)["services"]
         self.assertEqual([r["name"] for r in rows],
-                         ["weaviate", "model_router", "ollama"])
+                         ["weaviate", "model_router", "local_models"])
         self.assertEqual(rows[1]["external_url"], "http://localhost:11436")
         self.assertEqual(rows[2]["parallel_port"], 18082)
 
@@ -484,20 +502,20 @@ class MergeComposeSemanticsTests(unittest.TestCase):
     service volume/ports lists REPLACE; environment/networks maps merge."""
 
     def test_volume_list_replaces(self):
-        base = {"services": {"ollama": {
+        base = {"services": {"local_models": {
             "volumes": ["ollama_data:/root/.ollama"],
             "environment": {"A": "1"}}}}
-        over = {"services": {"ollama": {
+        over = {"services": {"local_models": {
             "volumes": ["/bind/path:/root/.ollama:Z"]}}}
         merged = service_adoption.merge_compose(base, over)
-        self.assertEqual(merged["services"]["ollama"]["volumes"],
+        self.assertEqual(merged["services"]["local_models"]["volumes"],
                          ["/bind/path:/root/.ollama:Z"])
 
     def test_environment_map_merges_per_key(self):
-        base = {"services": {"ollama": {"environment": {"A": "1", "B": "2"}}}}
-        over = {"services": {"ollama": {"environment": {"B": "3", "C": "4"}}}}
+        base = {"services": {"local_models": {"environment": {"A": "1", "B": "2"}}}}
+        over = {"services": {"local_models": {"environment": {"B": "3", "C": "4"}}}}
         merged = service_adoption.merge_compose(base, over)
-        self.assertEqual(merged["services"]["ollama"]["environment"],
+        self.assertEqual(merged["services"]["local_models"]["environment"],
                          {"A": "1", "B": "3", "C": "4"})
 
     def test_top_level_volumes_block_merges(self):
@@ -549,19 +567,19 @@ class RenderOverrideDefaultNetworkTests(unittest.TestCase):
         has NO live networks keeps the preserved stanzas verbatim — a preserved
         stanza that carries the service-level `default` leg must still get the
         top-level declaration, or podman-compose refuses the chain again."""
-        preserve = {"services": {"ollama": {"networks": {
-            "default": {}, "vibecoded-network": {"aliases": ["ollama"]}}}}}
+        preserve = {"services": {"local_models": {"networks": {
+            "default": {}, "vibecoded-network": {"aliases": ["local_models"]}}}}}
         doc = self._render(self._plan(restart="unless-stopped"),
                            preserve=preserve, replacing=("code_embed",))
         self.assertIn("default", doc["networks"])
         self.assertEqual(doc["networks"]["default"], {})
-        self.assertIn("default", doc["services"]["ollama"]["networks"])
+        self.assertIn("default", doc["services"]["local_models"]["networks"])
 
     def test_preserved_stanza_without_default_leaves_the_block_alone(self):
         """The scan keys on `default` specifically: a preserved stanza on some
         OTHER network does not drag a `default` declaration in."""
-        preserve = {"services": {"ollama": {"networks": {
-            "vibecoded-network": {"aliases": ["ollama"]}}}}}
+        preserve = {"services": {"local_models": {"networks": {
+            "vibecoded-network": {"aliases": ["local_models"]}}}}}
         doc = self._render(self._plan(restart="unless-stopped"),
                            preserve=preserve, replacing=("code_embed",))
         self.assertNotIn("default", doc["networks"])
@@ -606,7 +624,7 @@ class ReconcileFragmentsTests(_LiveCase):
         self.assertEqual(wea["volume_aliases"], {})
         self.assertEqual(wea["environment"], {})
         # ollama: the bind, carried byte-for-byte
-        oll = plans["ollama"].override_fragments
+        oll = plans["local_models"].override_fragments
         self.assertIn(f"{OLLAMA_BIND}:/root/.ollama:Z", oll["mounts"])
         self.assertEqual(oll["volume_aliases"], {})
         # KEEP_ALIVE canonical 10m — NOT the foreign home's 30s
@@ -634,7 +652,7 @@ class ReconcileFragmentsTests(_LiveCase):
     def test_restart_and_network_leg_are_carried(self):
         world = self.make_world()
         plans, _ = self.plan_for(world)
-        for svc in ("weaviate", "ollama", "code_embed"):
+        for svc in ("weaviate", "local_models", "code_embed"):
             frag = plans[svc].override_fragments
             self.assertEqual(frag["restart"], "always")
             self.assertEqual(frag["networks"], {"vibecoded-network": None})
@@ -690,9 +708,9 @@ class VerifyFinalMountsTests(_LiveCase):
         refused BY NAME — the exact catastrophic replacement the gate
         exists to stop."""
         world, services, top = self._base_doc()
-        live = self._live(world, "vco_ollama")
+        live = self._live(world, "vco_local_models")
         problems = service_adoption._mount_problems(
-            services["ollama"], top, live, "ollama")
+            services["local_models"], top, live, "local_models")
         self.assertEqual(len(problems), 1)
         self.assertIn("live bind would become volume", problems[0])
         self.assertIn("named-volume replacement attempt", problems[0])
@@ -700,10 +718,10 @@ class VerifyFinalMountsTests(_LiveCase):
 
     def test_mount_the_live_container_lacks_is_flagged_as_added(self):
         world, services, top = self._base_doc()
-        live = self._live(world, "vco_ollama")
-        cfg = dict(services["ollama"])
+        live = self._live(world, "vco_local_models")
+        cfg = dict(services["local_models"])
         cfg["volumes"] = ["ollama_data:/root/.ollama", "ollama_data:/extra"]
-        problems = service_adoption._mount_problems(cfg, top, live, "ollama")
+        problems = service_adoption._mount_problems(cfg, top, live, "local_models")
         self.assertTrue(any("would be ADDED" in p for p in problems))
 
 
@@ -717,7 +735,7 @@ class AdoptionFlowTests(_TempCase):
     def test_happy_path_adopts_in_order_and_writes_both_overrides(self):
         world = self.make_world()
         result, _ = world.adopt()
-        self.assertEqual(result.adopted, ["weaviate", "ollama", "code_embed"])
+        self.assertEqual(result.adopted, ["weaviate", "local_models", "code_embed"])
         self.assertEqual(result.failed, {})
         self.assertEqual(result.refused, {})
         for name in ("compose.override.yaml", "docker-compose.override.yml"):
@@ -731,19 +749,19 @@ class AdoptionFlowTests(_TempCase):
     def test_written_override_carries_the_reconciliation(self):
         world = self.make_world()
         result, _ = world.adopt()
-        self.assertEqual(result.adopted, ["weaviate", "ollama", "code_embed"])
+        self.assertEqual(result.adopted, ["weaviate", "local_models", "code_embed"])
         doc = yaml.safe_load(
             (world.infra / "compose.override.yaml").read_text(encoding="utf-8"))
         svcs = doc["services"]
         # the 110 GB bind, pinned byte-for-byte, as a BIND (never a volume)
-        self.assertEqual(svcs["ollama"]["volumes"],
+        self.assertEqual(svcs["local_models"]["volumes"],
                          [f"{OLLAMA_BIND}:/root/.ollama:Z"])
         # the canonical fix value, not the foreign home's 30s
         # v0.2.102 W4-E: canonical 10m (was 24h)
-        self.assertEqual(svcs["ollama"]["environment"]["OLLAMA_KEEP_ALIVE"],
+        self.assertEqual(svcs["local_models"]["environment"]["OLLAMA_KEEP_ALIVE"],
                          "10m")
         self.assertEqual(
-            svcs["ollama"]["environment"]["OLLAMA_FLASH_ATTENTION"], "1")
+            svcs["local_models"]["environment"]["OLLAMA_FLASH_ATTENTION"], "1")
         # identical-volume service gets NO volumes stanza
         self.assertNotIn("volumes", svcs["weaviate"])
         # differently-named volume → external alias in the top-level block
@@ -757,7 +775,7 @@ class AdoptionFlowTests(_TempCase):
         # chain that references an undeclared network).
         self.assertEqual(doc["networks"],
                          {"default": {}, "vibecoded-network": {"external": True}})
-        for svc in ("weaviate", "ollama", "code_embed"):
+        for svc in ("weaviate", "local_models", "code_embed"):
             nets = svcs[svc]["networks"]
             self.assertIn("default", nets)
             self.assertEqual(nets["vibecoded-network"]["aliases"], [svc])
@@ -779,7 +797,7 @@ class AdoptionFlowTests(_TempCase):
         assert base is not None and over is not None
         merged = service_adoption.merge_compose(base, over)
         mounts = service_adoption.config_mounts(
-            merged["services"]["ollama"], merged.get("volumes") or {})
+            merged["services"]["local_models"], merged.get("volumes") or {})
         spec = mounts["/root/.ollama"]
         self.assertEqual(spec.kind, "bind")
         self.assertEqual(spec.source, OLLAMA_BIND)
@@ -810,7 +828,7 @@ class AdoptionFlowTests(_TempCase):
         with mock.patch.object(service_adoption, "render_adoption_override",
                                buggy_render):
             result, _ = world.adopt()
-        self.assertEqual(result.adopted, ["weaviate", "ollama"])
+        self.assertEqual(result.adopted, ["weaviate", "local_models"])
         self.assertIn("would become vco_code_embed_cache",
                       result.refused["code_embed"])
         # the refused service's container was never touched
@@ -819,6 +837,32 @@ class AdoptionFlowTests(_TempCase):
                 self.assertNotEqual(argv[2], "vco_code_embed")
             if argv[-1] == "code_embed":
                 self.fail(f"refused service was brought up: {argv}")
+
+    def test_compose_render_and_up_never_inherit_a_hostile_bind_host(self):
+        world = self.make_world()
+        with mock.patch.dict(os.environ, {"VCT_BIND_HOST": "0.0.0.0"}), \
+                mock.patch.object(compose_env, "network_bind_host", return_value="127.0.0.1"), \
+                mock.patch.object(compose_env, "manual_compose_command",
+                                  wraps=compose_env.manual_compose_command) as formatted:
+            result, _ = world.adopt()
+        self.assertEqual(len(result.adopted), 3)
+        self.assertEqual(formatted.call_count, 3)
+        self.assertTrue(world.compose_envs)
+        self.assertTrue(all(env is not None for env in world.compose_envs))
+        self.assertTrue(all(env["VCT_BIND_HOST"] == "127.0.0.1"
+                            for env in world.compose_envs if env is not None))
+
+    def test_recreation_may_add_exactly_the_read_only_key_mount(self):
+        """End-to-end adoption: a pre-NETX container gains the intended key
+        mount during recreate; post-verification must not roll that back."""
+        world = self.make_world()
+        saved = {name: list(row["mounts"]) for name, row in LIVE.items()}
+        self.addCleanup(lambda: [row.__setitem__("mounts", saved[name])
+                                 for name, row in LIVE.items()])
+        world.add_key_mount_on_up = True
+        result, _ = world.adopt()
+        self.assertEqual(result.failed, {})
+        self.assertEqual(result.adopted, ["weaviate", "local_models", "code_embed"])
 
     def test_up_runs_under_installer_project_with_the_override_in_the_chain(self):
         world = self.make_world()
@@ -862,7 +906,7 @@ class AdoptionFlowTests(_TempCase):
         self.assertEqual(len(result.adopted), 3)
         self.assertIn("http://localhost:8081/v1/.well-known/ready",
                       world.fetched)
-        self.assertIn("http://localhost:11435/api/tags", world.fetched)
+        self.assertIn("http://localhost:11435/v1/models", world.fetched)
         self.assertIn("http://localhost:11440/health", world.fetched)
 
     def test_collateral_containers_are_named_in_the_warning(self):
@@ -892,17 +936,17 @@ class AdoptionFlowTests(_TempCase):
         result, _ = world.adopt(commit_rows=lambda rows: committed.extend(rows))
         self.assertEqual(len(result.adopted), 3)
         by = {r.service: r for r in committed}
-        self.assertEqual(set(by), {"weaviate", "ollama", "code_embed"})
+        self.assertEqual(set(by), {"weaviate", "local_models", "code_embed"})
         for row in committed:
             self.assertEqual(row.mode, "vco_managed")
             self.assertEqual(row.compose_project, OWN_PROJECT)
             self.assertEqual(row.container_name, SERVICE_TO_CONTAINER[row.service])
-        self.assertEqual(by["ollama"].data_mount,
+        self.assertEqual(by["local_models"].data_mount,
                          {"kind": "bind", "source": OLLAMA_BIND,
                           "destination": "/root/.ollama"})
         self.assertEqual(by["weaviate"].data_mount["source"], "vco_weaviate_data")
         self.assertEqual(by["weaviate"].port, 8081)
-        self.assertEqual(by["ollama"].port, 11435)
+        self.assertEqual(by["local_models"].port, 11435)
 
     def test_services_toml_is_not_written_by_the_adoption(self):
         world = self.make_world()
@@ -954,17 +998,17 @@ class AdoptionFlowTests(_TempCase):
         self.assertEqual(world.projects["vco_weaviate"], OWNING_PROJECT)
         # N+1 untouched: no stop/rm/up for ollama or code_embed
         for argv in result.argv_log:
-            if len(argv) > 2 and argv[2] in ("vco_ollama", "vco_code_embed"):
+            if len(argv) > 2 and argv[2] in ("vco_local_models", "vco_code_embed"):
                 self.fail(f"later service touched after failure: {argv}")
-            if argv[-1] in ("ollama", "code_embed") and "up" in argv:
+            if argv[-1] in ("local_models", "code_embed") and "up" in argv:
                 self.fail(f"later service brought up after failure: {argv}")
 
     def test_failure_at_ollama_leaves_code_embed_untouched(self):
         world = self.make_world()
-        world.fail_up_stderr = {"ollama": "Error: port 11435 already bound"}
+        world.fail_up_stderr = {"local_models": "Error: port 11435 already bound"}
         result, _ = world.adopt()
         self.assertEqual(result.adopted, ["weaviate"])
-        self.assertEqual(list(result.failed), ["ollama"])
+        self.assertEqual(list(result.failed), ["local_models"])
         self.assertEqual(world.projects["vco_code_embed"], OWNING_PROJECT)
         for argv in result.argv_log:
             self.assertNotEqual(argv[-1], "code_embed")
@@ -975,7 +1019,7 @@ class AdoptionFlowTests(_TempCase):
         world = self.make_world()
         world.label_refuse_services = {"weaviate"}
         result, _ = world.adopt()
-        self.assertEqual(result.adopted, ["weaviate", "ollama", "code_embed"])
+        self.assertEqual(result.adopted, ["weaviate", "local_models", "code_embed"])
         ups = [a for a in result.argv_log
                if "up" in a and a[-1] == "weaviate"]
         self.assertEqual(len(ups), 2)  # refused once, retried once
@@ -1004,7 +1048,7 @@ class AdoptionFlowTests(_TempCase):
         # ATTACHED network was probed for attachments but NOT removed
         self.assertEqual(list(result.failed), ["weaviate"])
         self.assertEqual(result.adopted, [])
-        self.assertEqual(world.projects["vco_ollama"], OWNING_PROJECT)
+        self.assertEqual(world.projects["vco_local_models"], OWNING_PROJECT)
         self.assertEqual(calls, [["podman", "ps", "-a", "--filter",
                                   f"network={OWN_PROJECT}_default", "-q"]])
         self.assertNotIn(["podman", "network", "rm", f"{OWN_PROJECT}_default"],
@@ -1021,7 +1065,7 @@ class AdoptionFlowTests(_TempCase):
         self.assertEqual(result.adopted, [])
         self.assertEqual(result.failed, {})
         self.assertEqual(set(result.refused),
-                         {"weaviate", "ollama", "code_embed"})
+                         {"weaviate", "local_models", "code_embed"})
         for why in result.refused.values():
             self.assertIn("owning config files missing", why)
         self.assertEqual(result.argv_log, [])
@@ -1029,16 +1073,16 @@ class AdoptionFlowTests(_TempCase):
 
     def test_unreadable_live_state_refuses_only_that_service(self):
         world = self.make_world()
-        world.fail_mounts_for = {"vco_ollama"}
+        world.fail_mounts_for = {"vco_local_models"}
         committed: list = []
         result, _ = world.adopt(commit_rows=lambda rows: committed.extend(rows))
         self.assertEqual(result.adopted, ["weaviate", "code_embed"])
-        self.assertIn("could not positively read", result.refused["ollama"])
+        self.assertIn("could not positively read", result.refused["local_models"])
         # the refused service's container is never touched
         for argv in result.argv_log:
             if len(argv) > 2:
-                self.assertNotEqual(argv[2], "vco_ollama")
-            if argv[-1] == "ollama":
+                self.assertNotEqual(argv[2], "vco_local_models")
+            if argv[-1] == "local_models":
                 self.fail(f"refused service was brought up: {argv}")
         # no row is written for it (it is still foreign)
         self.assertEqual(sorted(r.service for r in committed),
@@ -1065,9 +1109,9 @@ class AdoptionFlowTests(_TempCase):
     def test_gpu_overlay_by_form_enters_the_chain_when_it_parses(self):
         world = self.make_world(gpu=True)
         result, _ = world.adopt()
-        self.assertEqual(result.adopted, ["weaviate", "ollama", "code_embed"])
+        self.assertEqual(result.adopted, ["weaviate", "local_models", "code_embed"])
         ups = [a for a in result.argv_log
-               if "up" in a and a[-1] in ("ollama", "code_embed")]
+               if "up" in a and a[-1] in ("local_models", "code_embed")]
         self.assertEqual(len(ups), 2)
         for up in ups:
             files = [up[i + 1] for i, tok in enumerate(up) if tok == "-f"]
@@ -1085,25 +1129,25 @@ class AdoptionFlowTests(_TempCase):
         world.config_rc = 1
         result, _ = world.adopt()
         self.assertEqual(result.adopted, ["weaviate"])
-        self.assertEqual(set(result.refused), {"ollama", "code_embed"})
+        self.assertEqual(set(result.refused), {"local_models", "code_embed"})
         for why in result.refused.values():
             self.assertIn("does not parse", why)
         for argv in result.argv_log:
-            self.assertNotEqual(argv[-1], "ollama")
+            self.assertNotEqual(argv[-1], "local_models")
             self.assertNotEqual(argv[-1], "code_embed")
 
     def test_missing_overlay_for_the_form_refuses_the_gpu_services(self):
         world = self.make_world(gpu=True, drop_gpu_overlays=True)
         result, _ = world.adopt()
         self.assertEqual(result.adopted, ["weaviate"])
-        self.assertEqual(set(result.refused), {"ollama", "code_embed"})
+        self.assertEqual(set(result.refused), {"local_models", "code_embed"})
         for why in result.refused.values():
             self.assertIn("no overlay matches the compose form", why)
         # the refused GPU services were never touched (weaviate was)
         for argv in result.argv_log:
             if len(argv) > 2:
-                self.assertNotIn(argv[2], ("vco_ollama", "vco_code_embed"))
-            if argv[-1] in ("ollama", "code_embed"):
+                self.assertNotIn(argv[2], ("vco_local_models", "vco_code_embed"))
+            if argv[-1] in ("local_models", "code_embed"):
                 self.fail(f"refused GPU service was brought up: {argv}")
 
 
@@ -1199,9 +1243,14 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
         "compose.yaml,compose.override.yaml")
 
     def test_services_parameter_extends_the_recreate_list(self):
-        cmd = code_embed_image.rebuild_command(
-            "/any/root", "podman compose", self.IDENTITY,
-            services=["code_embed", "weaviate"])
+        with mock.patch("vco_lib.compose_env.manual_compose_command",
+                        wraps=compose_env.manual_compose_command) as formatted:
+            cmd = code_embed_image.rebuild_command(
+                "/any/root", "podman compose", self.IDENTITY,
+                services=["code_embed", "weaviate"])
+        self.assertEqual(formatted.call_count, 1)
+        self.assertIsNone(formatted.call_args.kwargs["cwd"])
+        self.assertNotIn("cd /home/u", cmd)
         self.assertTrue(
             cmd.endswith("--profile gpu up -d --build --force-recreate "
                          "code_embed weaviate"), cmd)
@@ -1216,9 +1265,13 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
         self.assertNotIn("weaviate", cmd)
 
     def test_no_identity_still_uses_the_installers_infrastructure(self):
-        cmd = code_embed_image.rebuild_command(
-            "/any/root", "podman compose", None,
-            services=["code_embed", "weaviate"])
+        with mock.patch("vco_lib.compose_env.manual_compose_command",
+                        wraps=compose_env.manual_compose_command) as formatted:
+            cmd = code_embed_image.rebuild_command(
+                "/any/root", "podman compose", None,
+                services=["code_embed", "weaviate"])
+        self.assertEqual(formatted.call_count, 1)
+        self.assertEqual(formatted.call_args.kwargs["cwd"], Path("/any/root/infrastructure"))
         self.assertIn("/any/root/infrastructure", cmd)
         self.assertTrue(cmd.endswith("--force-recreate code_embed weaviate"),
                         cmd)

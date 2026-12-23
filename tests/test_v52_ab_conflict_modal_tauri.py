@@ -148,9 +148,12 @@ class RustTauriCommandsTests(unittest.TestCase):
         code = read_rust_code(INSTALLER_RS)
         start = code.index("async fn resolve_conflict_and_resume<")
         helper = code[start : code.index("\n}\n", start)]
+        # rustfmt re-wraps the call: compare with every run of whitespace
+        # collapsed (the guarantee is the delegation, not the line breaks).
+        flat_helper = " ".join(helper.split())
         self.assertIn(
-            "continue_update_under_claim(app, &window, UpdateKind::Resume,",
-            helper,
+            "continue_update_under_claim( app, &window, UpdateKind::Resume,",
+            flat_helper,
             "resolve_conflict_and_resume must delegate to the resume tail "
             "(the one pipeline's Resume kind, claim handed over)",
         )

@@ -198,7 +198,8 @@ class TestCitationPending:
             if k not in ("CLAUDE_PROJECT_DIR", "KG_BASE_DIR")
         }
         env = child_env(base, VCT_USER_HOME_OVERRIDE=str(layout.home))
-        assert "CLAUDE_PROJECT_DIR" not in env
+        project_dir_leaked = "CLAUDE_PROJECT_DIR" in env
+        assert not project_dir_leaked
         code = (
             "from claude_mcp_servers.rl_client.citation_pending import stage_pending\n"
             "print(stage_pending(session_id='', task_id='kg_cli_c0ffee00', seq=None,"

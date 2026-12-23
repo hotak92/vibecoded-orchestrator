@@ -147,6 +147,7 @@ from typing import Optional
 
 from vco_lib.env_values import env_float, env_int
 from vco_lib.gateway_accounts import accounts_path
+from vco_lib.gateway_vendor_keys import vendor_keys_path
 from vco_lib.intfile import read_int_line
 from vco_lib.paths import claude_user_dir, vct_root_dir
 
@@ -362,6 +363,17 @@ _TOKEN_BASENAME = "model-gateway.token"
 _PID_BASENAME = "model-gateway.pid"
 _PORT_BASENAME = "model-gateway.port"
 
+#: The daemon's recorded bind host: the effective ``resolve_host()`` it
+#: bound, written beside the port file at the same moment and, like it,
+#: never deleted. The ONE place the daemon's effective host exists: no boot
+#: registration carries ``VCT_MODEL_GATEWAY_HOST``, and a reader that assumes
+#: its own environment equals the daemon's probes an address the gateway may
+#: not serve (``localhost`` and ``::1`` are valid hosts). Read by the Rust
+#: side — ``launcher/src-tauri/vct-launcher-core/src/services/
+#: model_gateway_port.rs`` (``HOST_BASENAME``, pinned there by its parity
+#: test), the hub's gateway watchdog and the launcher's port check.
+_HOST_BASENAME = "model-gateway.host"
+
 #: Record of the port a gateway was last STARTED on. Written on every
 #: successful bind and NEVER deleted — unlike the port file, which is the
 #: running daemon's own and answers "where is it now?". This one answers
@@ -391,7 +403,7 @@ LAST_PORT_BASENAME = "model-gateway.last-port"
 #: 11439 legacy RL server (``RL_SERVER_URL``, ``weaviate_mcp/server.py``)
 #: 11440 code-embedding service (``vco_lib.code_embed_image.DEFAULT_PORT``)
 #: 11442 orchestrator-root RL (``ORCHESTRATOR_ROOT_RL_PORT``, Rust)
-#: 11443 global RL (``GLOBAL_RL_PORT``, Rust)
+#: 11450 global RL (``GLOBAL_RL_PORT``, Rust; the RL module container)
 #: ===== ==================================================================
 #:
 #: A fallback that lands on a reserved port either loses the race to that
@@ -403,6 +415,7 @@ FALLBACK_PORT_RANGE = range(11460, 11469)
 _STATE_SUBDIR = "model-gateway"
 _EXPORT_BASENAME = "chat_model_context.json"
 _USAGE_RESETS_BASENAME = "usage_window_resets.json"
+_NOTICE_LEDGER_BASENAME = "account_notices.json"
 _LOG_BASENAME = "model-gateway.log"
 
 
@@ -416,6 +429,12 @@ def pid_path() -> Path:
 
 def port_path() -> Path:
     return vct_root_dir() / _PORT_BASENAME
+
+
+def host_path() -> Path:
+    """The daemon's recorded bind host. Beside the port file by design:
+    same directory, one more field of the same record."""
+    return vct_root_dir() / _HOST_BASENAME
 
 
 def export_path() -> Path:
@@ -438,6 +457,15 @@ def usage_resets_path() -> Path:
     daemon restart. Removed by the uninstall with the other state files
     (``vco_lib.boot_service.GATEWAY_STATE_FILES``)."""
     return vct_root_dir() / _STATE_SUBDIR / _USAGE_RESETS_BASENAME
+
+
+def notice_ledger_path() -> Path:
+    """Where :class:`model_router.account_notices.NoticeLedger` keeps
+    which turns carried an account-fallback notice, and their answers' digests
+    (owner-only), so the notice is re-appended after a daemon restart.
+    Removed by the uninstall with the other state files
+    (``vco_lib.boot_service.GATEWAY_STATE_FILES``)."""
+    return vct_root_dir() / _STATE_SUBDIR / _NOTICE_LEDGER_BASENAME
 
 
 def log_path() -> Path:
@@ -674,6 +702,12 @@ class GatewayConfig:
     #: (``vco_lib.gateway_accounts.accounts_path`` — one home for the path and
     #: the format). Absent is the normal single-account state.
     accounts_file: Path = field(default_factory=accounts_path)
+    #: The account-fallback notice ledger (:func:`notice_ledger_path`).
+    notice_ledger_file: Path = field(default_factory=notice_ledger_path)
+    #: v0.2.111: the per-vendor key-NAME choice the launcher exports
+    #: (``vco_lib.gateway_vendor_keys.vendor_keys_path``). Absent = every
+    #: vendor uses its declared ``secret_keys``, exactly as before.
+    vendor_keys_file: Path = field(default_factory=vendor_keys_path)
     seed_context_table: Path | None = None
     static_catalog_file: Path | None = None
     catalog_ttl_s: int = DEFAULT_CATALOG_TTL_S
@@ -768,6 +802,8 @@ class GatewayConfig:
             credentials_file=credentials_path(),
             context_table_file=export_path(),
             accounts_file=accounts_path(),
+            notice_ledger_file=notice_ledger_path(),
+            vendor_keys_file=vendor_keys_path(),
             # Positive ints; 0, negatives and garbage keep the default.
             catalog_ttl_s=env_int(
                 "VCT_MODEL_GATEWAY_CATALOG_TTL", DEFAULT_CATALOG_TTL_S, minimum=1,
@@ -858,11 +894,13 @@ __all__ = [
     "GatewayConfig",
     "HostNotLoopbackError",
     "accounts_path",
+    "vendor_keys_path",
     "context_guard_margin",
     "credentials_path",
     "explicit_port",
     "export_path",
     "is_loopback",
+    "host_path",
     "last_port_path",
     "log_path",
     "pid_path",

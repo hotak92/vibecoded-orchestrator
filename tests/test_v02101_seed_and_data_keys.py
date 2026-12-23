@@ -72,8 +72,8 @@ def _keys(infra: Path) -> dict:
 
 def _adopted_ollama(mount=None) -> se.EndpointRow:
     return se.EndpointRow(
-        service="ollama", mode="adopted_container", port=11435,
-        source="live_reconcile", container_name="vco_ollama", data_mount=mount,
+        service="local_models", mode="adopted_container", port=11435,
+        source="live_reconcile", container_name="vco_local_models", data_mount=mount,
     )
 
 
@@ -88,7 +88,7 @@ def _bind(path=MODELS_BIND) -> dict:
 
 def test_adopted_ollama_bind_projects_its_data_knob(tmp_path):
     """The real-machine shape: Ollama adopted, live container binds a host dir."""
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(_bind())},
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     got = _keys(tmp_path)
     assert got["VCT_OLLAMA_DATA_SOURCE"] == MODELS_BIND
@@ -99,7 +99,7 @@ def test_adopted_ollama_volume_projects_the_volume_name(tmp_path):
     """The half-pair semantics survive: a volume states VOLUME_NAME, SOURCE=''."""
     row = _adopted_ollama(
         {"kind": "volume", "source": "legacy_ollama_data", "destination": OLLAMA_DEST})
-    compose_env.write_service_keys(tmp_path, {"ollama": row}, runtime="podman")
+    compose_env.write_service_keys(tmp_path, {"local_models": row}, runtime="podman")
     got = _keys(tmp_path)
     assert got["VCT_OLLAMA_VOLUME_NAME"] == "legacy_ollama_data"
     assert got.get("VCT_OLLAMA_DATA_SOURCE", "") == ""
@@ -113,17 +113,17 @@ def test_adopted_ports_stay_gated_but_the_knob_is_projected(tmp_path):
     by the user's own compose reads the knob. The two halves of this decision
     are asserted TOGETHER so a later edit cannot quietly flip either.
     """
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(_bind())},
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     got = _keys(tmp_path)
-    assert "OLLAMA_PORT" not in got
+    assert "LOCAL_MODELS_PORT" not in got
     assert got["VCT_OLLAMA_DATA_SOURCE"] == MODELS_BIND
 
 
 def test_adopted_row_without_a_mount_states_no_knob_and_keeps_a_user_line(tmp_path):
     """No mount ⇒ no statement, and an outside user line still survives."""
     (tmp_path / ".env").write_text(f"VCT_OLLAMA_DATA_SOURCE={MODELS_BIND}\n", encoding="utf-8")
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(None)}, runtime="podman")
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(None)}, runtime="podman")
     assert _keys(tmp_path)["VCT_OLLAMA_DATA_SOURCE"] == MODELS_BIND
 
 
@@ -133,12 +133,12 @@ def test_the_printed_recipe_resolves_the_real_bind(tmp_path):
     compose's default (empty) named volume."""
     from vco_lib.service_adoption import config_mounts, load_compose_doc
 
-    compose_env.write_service_keys(tmp_path, {"ollama": _adopted_ollama(_bind())},
+    compose_env.write_service_keys(tmp_path, {"local_models": _adopted_ollama(_bind())},
                                     runtime="podman")
     env = _keys(tmp_path)  # exactly what the printed command would read
     doc = load_compose_doc(COMPOSE_FILE, env)
     assert doc is not None
-    mounts = config_mounts(doc["services"]["ollama"], doc.get("volumes") or {})
+    mounts = config_mounts(doc["services"]["local_models"], doc.get("volumes") or {})
     m = mounts[OLLAMA_DEST]
     assert m.kind == "bind", (
         "the printed recreate command would re-point Ollama at the empty "
@@ -365,7 +365,7 @@ def test_full_seed_is_enqueued_and_not_awaited(seed_env, capsys):
         "the whole-tree KG seed must not be awaited in the foreground"
     )
     out = capsys.readouterr().out
-    assert "background" in out and "deferral-retry-*.log" in out, out
+    assert "background" in out and "owed-work-*.log" in out, out
 
 
 def test_enqueued_seed_carries_the_context_triple_and_leaves_one_owed_row(seed_env):
@@ -546,9 +546,16 @@ def test_seed_context_from_env_is_none_without_a_carried_context(monkeypatch):
         "active_embedding": "qwen3", "kg_collection": "", "shared_kg_collection": ""}
 
 
-def test_spawn_detached_overlays_extra_env(tmp_path):
+def test_spawn_detached_overlays_extra_env(tmp_path, monkeypatch):
+    """v0.2.107: the carried env travels WITH the project's queue entry (the
+    worker overlays it while that project's jobs run) — never into the
+    machine-wide worker's own environment, which serves every project."""
     from vco_lib import deferral_retry as dr
+    from vco_lib import owed_work
 
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "state"))
+    project = tmp_path / "proj"
+    project.mkdir()
     captured: dict = {}
 
     class _FakePopen:
@@ -557,12 +564,16 @@ def test_spawn_detached_overlays_extra_env(tmp_path):
             captured["env"] = kwargs["env"]
 
     with mock.patch("subprocess.Popen", _FakePopen):
-        assert dr.spawn_detached(tmp_path, python="python",
+        assert dr.spawn_detached(project, python="python",
                                  extra_env={"VCT_X": "1"}) is True
-    assert captured["env"]["VCT_X"] == "1"
-    assert captured["argv"][-2:] == ["--folder", str(tmp_path)]
+    [entry] = owed_work.read_queue()
+    entry_matches = entry.folder == str(project) and entry.env == {"VCT_X": "1"}
+    assert entry_matches
+    vct_x_leaked = "VCT_X" in captured["env"]
+    assert not vct_x_leaked
+    assert captured["argv"] == ["python", "-m", "vco_lib.owed_work", "worker"]
 
-def test_spawn_detached_never_hands_the_child_a_pipe(tmp_path):
+def test_spawn_detached_never_hands_the_child_a_pipe(tmp_path, monkeypatch):
     """v0.2.96 WP-1's deadlock cannot come back through the detached path.
 
     The v0.2.96 incident (`vco_lib/child_process.py` module docstring, commit
@@ -578,6 +589,7 @@ def test_spawn_detached_never_hands_the_child_a_pipe(tmp_path):
 
     from vco_lib import deferral_retry as dr
 
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "state"))
     captured: dict = {}
 
     class _FakePopen:
@@ -680,7 +692,7 @@ def test_shared_seed_is_enqueued_and_not_awaited(tmp_path, shared_env, capsys):
     assert len(owed) == 1, "the shared enqueue must leave exactly one owed row"
     assert "Shared_KG" in owed[0].title
     out = capsys.readouterr().out
-    assert "background" in out and "deferral-retry-*.log" in out, out
+    assert "background" in out and "owed-work-*.log" in out, out
 
 
 def test_shared_seed_spawn_failure_falls_back_to_the_foreground(tmp_path, shared_env):
@@ -991,11 +1003,13 @@ def test_the_shared_seeds_kg_collection_never_reaches_the_driver(tmp_path, share
     assert len(h.spawns) == 1
     env = h.spawns[0]["env"]
     assert env[dr.SEED_CTX_ENV_SHARED_KG_COLLECTION] == "Shared_KG"
-    assert "KG_COLLECTION" not in env, (
+    kg_collection_leaked = "KG_COLLECTION" in env
+    assert not kg_collection_leaked, (
         "the shared seed's own target must not travel to the DRIVER: its "
         "per-project handler would hand it to the project's child"
     )
-    assert "KG_BASE_DIR" not in env
+    kg_base_dir_leaked = "KG_BASE_DIR" in env
+    assert not kg_base_dir_leaked
     # …and the positive form of the same rule: NOTHING travels but the context
     # markers and the embedding pair (no ambient dependency on what else the
     # session exports).
@@ -1183,6 +1197,8 @@ def test_the_driver_env_cannot_inherit_a_foreign_kg_target(tmp_path, monkeypatch
                        ("KG_BASE_DIR", "/elsewhere"),
                        ("KG_SYNC_PROJECT_ROOT", "/elsewhere")):
         monkeypatch.setenv(key, value)
+    monkeypatch.setenv("VCT_STATE_DIR", str(tmp_path / "state"))
+    from vco_lib import owed_work
 
     captured: dict = {}
 
@@ -1198,11 +1214,14 @@ def test_the_driver_env_cannot_inherit_a_foreign_kg_target(tmp_path, monkeypatch
 
     for key in ("KG_COLLECTION", "SHARED_KG_COLLECTION", "KG_BASE_DIR",
                 "KG_SYNC_PROJECT_ROOT"):
-        assert key not in captured["env"], (
+        key_leaked = key in captured["env"]
+        assert not key_leaked, (
             f"{key} reaches the driver from the caller's shell — the handlers "
             "must resolve the target from --folder"
         )
-    assert captured["env"]["VCT_KG_SEED_CTX_KG_COLLECTION"] == "X", (
+    # v0.2.107: the carried context rides on the project's queue entry.
+    [entry] = owed_work.read_queue()
+    assert entry.env["VCT_KG_SEED_CTX_KG_COLLECTION"] == "X", (
         "an explicitly carried context must survive the strip"
     )
 
@@ -1599,7 +1618,8 @@ def test_the_shared_retry_child_carries_the_marker_and_restores_it(tmp_path, mon
     assert seen["shared_marker"] == "1", (
         "the shared retry's child must carry the marker"
     )
-    assert SHARED_SEED_ENV not in os.environ, "the marker must be restored"
+    shared_seed_leaked = SHARED_SEED_ENV in os.environ
+    assert not shared_seed_leaked, "the marker must be restored"
 
 
 # ── the REAL root topology: KG == SHARED, no marker (batch-7 finding 2) ────

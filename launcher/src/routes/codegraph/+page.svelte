@@ -1,7 +1,9 @@
 <script lang="ts">
-  // Codegraph dashboard — card grid mirroring /kg.
+  // Codegraph dashboard. Filters always visible and a view switcher
+  // (Cards / List / Table) like /kg; filter rules in
+  // `$lib/codegraph/codegraph-view.ts`.
   //
-  // One card per project that has codegraph data, with the five
+  // One card (row) per project that has codegraph data, with the five
   // entity counts (modules / classes / functions / APIs / interactions)
   // and a Browse button that drills into an entity table view.
   // Drill-in TBD; for v0 the Browse button toasts "viewer coming
@@ -21,23 +23,27 @@
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
-  import { formatCount, formatCountAge, sumCounts } from '$lib/kg/count-display';
-
-  interface CodegraphProjectSummary {
-    project_name: string;
-    prefix: string;
-    /** v0.2.105 lazy-load counts: null = never counted (render "—"). */
-    module_count: number | null;
-    class_count: number | null;
-    function_count: number | null;
-    api_count: number | null;
-    interaction_count: number | null;
-    /** Epoch-ms moment the newest count was measured. */
-    counted_at: number | null;
-    access: 'read' | 'write' | 'none';
-  }
+  import { formatCount, formatCountAge } from '$lib/kg/count-display';
+  import ViewSwitcher from '$lib/layout/ViewSwitcher.svelte';
+  import {
+    CODEGRAPH_VIEWS,
+    EMPTY_CODEGRAPH_FILTERS,
+    filterCodegraphs,
+    totalEntities,
+    type CodegraphFilters,
+    type CodegraphProjectSummary,
+    type CodegraphViewId,
+  } from '$lib/codegraph/codegraph-view';
 
   let summaries = $state<CodegraphProjectSummary[]>([]);
+  // Approved GUI mockup (2026-12-04): filters always visible + a view
+  // switcher (Cards / List / Table) over the same per-project summaries.
+  let filters = $state<CodegraphFilters>({ ...EMPTY_CODEGRAPH_FILTERS });
+  let view = $state<CodegraphViewId>('cards');
+  const shown = $derived(filterCodegraphs(summaries, filters));
+  const anyFilter = $derived(
+    filters.text.trim() !== '' || filters.access !== '' || filters.withApis || filters.withInteractions,
+  );
   let loading = $state(true);
   // v0.2.105 lazy-load counts: "Refresh counts" live-counts every
   // collection once (a page load only counts the acting project's own
@@ -56,7 +62,7 @@
       // the dashboard hides collections whose prefix doesn't map to a
       // currently-tracked project (data from since-deleted projects
       // stays in Weaviate but isn't visually cluttering this view).
-      // The advanced /preferences/weaviate-untracked route surfaces
+      // Preferences → Untracked Weaviate collections (advanced) surfaces
       // the full inventory.
       summaries = await invoke<CodegraphProjectSummary[]>('codegraph_list_projects', {
         projectId: acting.id,
@@ -73,16 +79,6 @@
   $effect(() => {
     if (acting) void load();
   });
-
-  function totalEntities(s: CodegraphProjectSummary): number | null {
-    return sumCounts([
-      s.module_count,
-      s.class_count,
-      s.function_count,
-      s.api_count,
-      s.interaction_count,
-    ]);
-  }
 
   async function refreshCounts() {
     counting = true;
@@ -229,8 +225,89 @@
       to finish — see the status pill in the project header).
     </p>
   {:else}
+    <div class="cg-filters" role="search">
+      <input
+        class="cg-input"
+        type="search"
+        bind:value={filters.text}
+        placeholder="Filter by project or prefix"
+        aria-label="Filter code graphs by project or prefix"
+      />
+      <label>Access
+        <select bind:value={filters.access}>
+          <option value="">All</option>
+          <option value="write">Write (own)</option>
+          <option value="read">Read (granted)</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+      <label>Sort
+        <select bind:value={filters.sort}>
+          <option value="name">Name</option>
+          <option value="size">Size (entities)</option>
+        </select>
+      </label>
+      <label class="cg-check"><input type="checkbox" bind:checked={filters.withApis} /> Has APIs</label>
+      <label class="cg-check"><input type="checkbox" bind:checked={filters.withInteractions} /> Has interactions</label>
+      {#if anyFilter}
+        <button class="cg-linkbtn" onclick={() => (filters = { ...EMPTY_CODEGRAPH_FILTERS, sort: filters.sort })}>Reset filters</button>
+      {/if}
+      <span class="cg-sp"></span>
+      <ViewSwitcher views={CODEGRAPH_VIEWS} bind:value={view} label="Code graph view" />
+    </div>
+    <p class="cg-count">{shown.length} of {summaries.length} code graph{summaries.length === 1 ? '' : 's'}</p>
+
+    {#if shown.length === 0}
+      <p class="cg-empty">No code graph matches these filters.</p>
+    {:else if view === 'list'}
+      <div class="cg-panel">
+        {#each shown as s (s.prefix)}
+          <div class="cg-li">
+            <div class="cg-li-main">
+              <strong>{s.project_name}</strong>
+              <code>{s.prefix}_*</code>
+              <span class="cg-card-access cg-card-access-{s.access}">{s.access.toUpperCase()}</span>
+            </div>
+            <span class="cg-li-meta">
+              {formatCount(s.module_count)} modules · {formatCount(s.class_count)} classes · {formatCount(s.function_count)} functions · {formatCount(s.api_count)} APIs · {formatCount(s.interaction_count)} interactions
+            </span>
+            <span class="cg-li-meta">{formatCount(totalEntities(s))} total{s.counted_at ? ` · ${formatCountAge(s.counted_at)}` : ''}</span>
+            <button class="cg-btn" onclick={() => openAssign(s)}>Assign access…</button>
+          </div>
+        {/each}
+      </div>
+    {:else if view === 'table'}
+      <div class="cg-panel cg-scroll">
+        <table class="cg-table">
+          <thead>
+            <tr>
+              <th>Project</th><th>Prefix</th><th>Access</th>
+              <th class="num">Modules</th><th class="num">Classes</th><th class="num">Functions</th>
+              <th class="num">APIs</th><th class="num">Interactions</th><th class="num">Total</th><th>Counted</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each shown as s (s.prefix)}
+              <tr>
+                <td><strong>{s.project_name}</strong></td>
+                <td><code>{s.prefix}_*</code></td>
+                <td><span class="cg-card-access cg-card-access-{s.access}">{s.access.toUpperCase()}</span></td>
+                <td class="num">{formatCount(s.module_count)}</td>
+                <td class="num">{formatCount(s.class_count)}</td>
+                <td class="num">{formatCount(s.function_count)}</td>
+                <td class="num">{formatCount(s.api_count)}</td>
+                <td class="num">{formatCount(s.interaction_count)}</td>
+                <td class="num"><strong>{formatCount(totalEntities(s))}</strong></td>
+                <td class="cg-muted">{s.counted_at ? formatCountAge(s.counted_at) : '—'}</td>
+                <td><button class="cg-btn" onclick={() => openAssign(s)}>Assign access…</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {:else}
     <div class="cg-grid">
-      {#each summaries as s (s.prefix)}
+      {#each shown as s (s.prefix)}
         <article class="cg-card" class:owned={s.access === 'write'}>
           <header class="cg-card-head">
             <h3>{s.project_name}</h3>
@@ -261,6 +338,7 @@
         </article>
       {/each}
     </div>
+    {/if}
   {/if}
 </div>
 
@@ -313,7 +391,46 @@
 {/if}
 
 <style>
-  .cg-page { padding: 24px; max-width: 1200px; margin: 0 auto; }
+  .cg-page { padding: 24px; max-width: 1600px; margin: 0 auto; }
+  .cg-filters {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 10px 12px; margin-bottom: 8px;
+    border: 1px solid var(--color-border); border-radius: 12px;
+    background: rgba(255,255,255,0.03);
+  }
+  .cg-filters label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-mid); }
+  .cg-filters select {
+    padding: 6px 8px; border-radius: 8px; border: 1px solid var(--color-border);
+    background: rgba(0,0,0,0.25); color: var(--color-text); font: inherit; font-size: 12.5px;
+  }
+  .cg-input {
+    width: 240px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--color-border);
+    background: rgba(0,0,0,0.25); color: var(--color-text); font: inherit; font-size: 13px;
+  }
+  .cg-check { cursor: pointer; }
+  .cg-sp { flex: 1; }
+  .cg-linkbtn { background: none; border: none; padding: 0; color: var(--color-teal); cursor: pointer; font: inherit; font-size: 12px; }
+  .cg-count { margin: 0 0 10px; font-size: 12px; color: var(--color-mid); }
+  .cg-panel { border: 1px solid var(--color-border); border-radius: 12px; background: rgba(255,255,255,0.03); padding: 4px 12px; }
+  .cg-scroll { overflow-x: auto; }
+  .cg-li {
+    display: grid; grid-template-columns: minmax(200px, 1.2fr) minmax(0, 2fr) auto auto;
+    gap: 14px; align-items: center; padding: 10px 2px;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+  }
+  .cg-li:last-child { border-bottom: none; }
+  .cg-li-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  .cg-li-main code, .cg-table code { font-family: ui-monospace, monospace; font-size: 11px; color: #888; }
+  .cg-li-meta { font-size: 12px; color: var(--color-mid); }
+  .cg-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .cg-table th { text-align: left; color: var(--color-mid); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; padding: 8px; border-bottom: 1px solid var(--color-border); white-space: nowrap; }
+  .cg-table td { padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); white-space: nowrap; }
+  .cg-table .num { text-align: right; }
+  .cg-muted { color: var(--color-mid); }
+  @media (max-width: 900px) {
+    .cg-li { grid-template-columns: 1fr; }
+    .cg-input { width: 100%; }
+  }
   .cg-header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
   .cg-header h1 { margin: 0; font-size: 22px; flex: 1; }
   .cg-back, .cg-refresh {

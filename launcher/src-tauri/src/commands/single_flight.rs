@@ -43,8 +43,18 @@
 //! `update_all_projects` (manifest-driven bundle reconcile over registered
 //! projects) and the orchestrator update (`update_run::run_update`, the
 //! launcher's own clone) are SEPARATE operations on separate targets. They
-//! get separate keys, so guarding one never blocks the other. Do not merge
-//! them into a single "an update is running" flag. (v0.2.100, owner Q1: a
+//! get separate keys, so a claim on one never reads as the other running. Do
+//! not merge them into a single "an update is running" flag.
+//!
+//! They DO exclude each other (v0.2.107, UPDATER-07), through a separate
+//! mechanism with its own wording: the orchestrator update stops the hub that
+//! "Update all" and its index jobs need, so `embed_admission`'s index-work
+//! exclusion refuses the one while the other runs (see
+//! [`begin_orchestrator_update_or_refuse`]). Only STARTING an update is
+//! refused for index work ([`OrchestratorClaim::StartUpdate`],
+//! [`OrchestratorClaim::StartHardwareReconfig`]); continuing, resuming,
+//! aborting or re-applying one already under way never is
+//! ([`OrchestratorClaim::Continue`]). (v0.2.100, owner Q1: a
 //! third key, for the per-clone file-copy command, was retired with that
 //! command.)
 //!
@@ -104,8 +114,7 @@ pub fn migrate_collections_key(project_id: &str) -> String {
 }
 
 /// The set of claims currently held.
-static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// RAII handle for a claim. Dropping it releases the claim — including on an
 /// early `?` return or a panic unwind, which is why a claim cannot leak and
@@ -113,6 +122,10 @@ static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> =
 #[derive(Debug)]
 pub struct SingleFlightGuard {
     key: String,
+    /// v0.2.107 (UPDATER-07): the orchestrator-update claim also holds its
+    /// side of the index-work exclusion (`embed_admission`); `None` for every
+    /// other key. Released with the claim.
+    _index_exclusion: Option<crate::commands::embed_admission::OrchestratorUpdateExclusion>,
 }
 
 impl Drop for SingleFlightGuard {
@@ -140,7 +153,10 @@ pub fn try_begin(key: impl Into<String>) -> Option<SingleFlightGuard> {
         return None;
     }
     set.insert(key.clone());
-    Some(SingleFlightGuard { key })
+    Some(SingleFlightGuard {
+        key,
+        _index_exclusion: None,
+    })
 }
 
 /// True when `key` is currently claimed.
@@ -152,10 +168,7 @@ pub fn try_begin(key: impl Into<String>) -> Option<SingleFlightGuard> {
 /// "may I proceed".
 #[cfg(test)]
 fn is_in_flight(key: &str) -> bool {
-    IN_FLIGHT
-        .lock()
-        .map(|s| s.contains(key))
-        .unwrap_or(false)
+    IN_FLIGHT.lock().map(|s| s.contains(key)).unwrap_or(false)
 }
 
 /// The refusal a caller surfaces when the claim fails. One phrasing for every
@@ -192,6 +205,37 @@ pub fn begin_or_refuse(key: &str) -> Result<SingleFlightGuard, String> {
 #[cfg(test)]
 pub(crate) static ORCHESTRATOR_CLAIM_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// What a caller of [`begin_orchestrator_update_or_refuse`] is doing — the
+/// one input that decides whether index work may refuse it (v0.2.107, U-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrchestratorClaim {
+    /// Starts a NEW orchestrator update (pull / merge / rebase / reset).
+    /// Refused while "Update all" runs or an index job is queued or running
+    /// — nothing has been changed yet, so waiting is free.
+    StartUpdate,
+    /// Starts a hardware reconfiguration (an `install.py` re-run on the
+    /// clone). Refused like [`Self::StartUpdate`]; the refusal names it (U-6).
+    StartHardwareReconfig,
+    /// Continues, resumes, aborts or re-applies an update ALREADY under way
+    /// (the conflict resolvers, Abort, `Resume`, `ApplyOnly`). Never refused
+    /// for index work: the update is half-applied, and a refusal here had no
+    /// exit — a restart re-queues the jobs at boot. Jobs that have not
+    /// started yet wait for it; running ones continue (as in v0.2.106).
+    Continue,
+}
+
+impl OrchestratorClaim {
+    /// The action a refusal names, or `None` for a claim index work never
+    /// refuses ([`Self::Continue`]).
+    pub fn start_action(self) -> Option<&'static str> {
+        match self {
+            OrchestratorClaim::StartUpdate => Some("Update"),
+            OrchestratorClaim::StartHardwareReconfig => Some("Hardware reconfiguration"),
+            OrchestratorClaim::Continue => None,
+        }
+    }
+}
+
 /// Claim the orchestrator-clone update, or fail with the refusal.
 ///
 /// The ONE entry point for [`OP_UPDATE_ORCHESTRATOR_CLONE`], and it exists
@@ -202,8 +246,25 @@ pub(crate) static ORCHESTRATOR_CLAIM_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// two cannot disagree. Prior review §4.8 is what a disagreement costs: a
 /// MenuBar click and a Preferences click interleaving a `git pull` and an
 /// `install.py --update` on one tree.
-pub fn begin_orchestrator_update_or_refuse() -> Result<SingleFlightGuard, String> {
-    begin_or_refuse(OP_UPDATE_ORCHESTRATOR_CLONE)
+///
+/// v0.2.107 (UPDATER-07): being the ONE entry point is also why the
+/// index-work exclusion lives here — every update surface takes it with the
+/// claim. A START claim is refused (before anything is changed, naming the
+/// refused action — U-6) while "Update all" runs or a code-graph / KG job is
+/// queued or running; a [`OrchestratorClaim::Continue`] (U-2) takes the exclusion
+/// without that check, so a halted update can always be continued or
+/// aborted. Both refuse a second concurrent holder of the key.
+pub fn begin_orchestrator_update_or_refuse(
+    purpose: OrchestratorClaim,
+) -> Result<SingleFlightGuard, String> {
+    let mut claim = begin_or_refuse(OP_UPDATE_ORCHESTRATOR_CLONE)?;
+    // On refusal `claim` drops here, releasing the key again.
+    claim._index_exclusion = Some(
+        crate::commands::embed_admission::begin_orchestrator_update_exclusion(
+            purpose.start_action(),
+        )?,
+    );
+    Ok(claim)
 }
 
 // ---------------------------------------------------------------------------
@@ -257,8 +318,17 @@ enum ExistingLock {
     Live(u32),
 }
 
-fn classify_existing_lock(content: &str, own_pid: u32, is_alive: &dyn Fn(u32) -> bool) -> ExistingLock {
-    let Some(first) = content.lines().next().map(str::trim).filter(|l| !l.is_empty()) else {
+fn classify_existing_lock(
+    content: &str,
+    own_pid: u32,
+    is_alive: &dyn Fn(u32) -> bool,
+) -> ExistingLock {
+    let Some(first) = content
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    else {
         return ExistingLock::Empty;
     };
     match first.parse::<u32>() {
@@ -298,15 +368,19 @@ pub fn acquire_update_lock_at(
     }
     // Two attempts: the second is only ever reached after a reap.
     for _ in 0..2 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
             Ok(mut file) => {
                 // Line 3 (v0.2.102 W6-Z3): the holder's process start token
                 // — `vco_lib/update_lock.py::decide` compares it to tell a
                 // reused pid from the claimant without a wall-clock rule.
                 // Empty when it cannot be read: the reader then falls back to
                 // the two-line (time) rule. MUST MATCH the Python parser.
-                let token = vct_launcher_core::process::process_start_token(own_pid)
-                    .unwrap_or_default();
+                let token =
+                    vct_launcher_core::process::process_start_token(own_pid).unwrap_or_default();
                 let body = format!(
                     "{}\n{}\n{}\n",
                     own_pid,
@@ -427,9 +501,12 @@ mod tests {
             let _t = bundle_engine_turn(&a_path).await;
         });
         // A different project is never held up by `a`.
-        tokio::time::timeout(std::time::Duration::from_secs(5), bundle_engine_turn(b.path()))
-            .await
-            .expect("another folder must not wait");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            bundle_engine_turn(b.path()),
+        )
+        .await
+        .expect("another folder must not wait");
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(!waiter.is_finished(), "same folder must wait for the turn");
         drop(held);
@@ -485,9 +562,12 @@ mod tests {
 
         // ACT arm: the first caller proceeds, the second is refused — a
         // Preferences update while the MenuBar update is mid-`install.py`.
-        let first = begin_orchestrator_update_or_refuse().expect("first update must proceed");
-        let refused = begin_orchestrator_update_or_refuse()
+        let first = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate)
+            .expect("first update must proceed");
+        let refused = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate)
             .expect_err("a second concurrent orchestrator update must be refused");
+        // …and a Continue does not bypass the KEY: only the index-work check.
+        assert!(begin_orchestrator_update_or_refuse(OrchestratorClaim::Continue).is_err());
         assert!(
             refused.contains(OP_UPDATE_ORCHESTRATOR_CLONE),
             "the refusal must name what is already running: {refused}"
@@ -498,9 +578,69 @@ mod tests {
         // process's life after the first successful update — worse than the
         // race it prevents.
         drop(first);
-        let second = begin_orchestrator_update_or_refuse()
+        let second = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate)
             .expect("a sequential re-run must be allowed once the first finished");
         drop(second);
+    }
+
+    /// U-2: with an index job live, a START is refused (and says what runs
+    /// and that it can start afterwards) while a CONTINUE — the conflict
+    /// resolvers, Abort, Resume, ApplyOnly — takes the claim, and jobs that
+    /// have not entered yet wait for it. Act + leave-alone on one state.
+    #[tokio::test]
+    async fn index_work_refuses_a_start_but_never_a_continue() {
+        let _serial = ORCHESTRATOR_CLAIM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let job = crate::commands::embed_admission::enter_index_job().await;
+
+        let refused = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate)
+            .expect_err("a new update must wait for the index job");
+        assert!(
+            refused.contains("code-graph / knowledge-graph job(s)"),
+            "{refused}"
+        );
+        assert!(refused.contains("when they finish"), "{refused}");
+        assert!(
+            !is_in_flight(OP_UPDATE_ORCHESTRATOR_CLONE),
+            "a refusal releases the key"
+        );
+
+        let cont = begin_orchestrator_update_or_refuse(OrchestratorClaim::Continue)
+            .expect("continuing / aborting a halted update is never refused for index work");
+        let waiting = tokio::spawn(crate::commands::embed_admission::enter_index_job());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !waiting.is_finished(),
+            "a job that has not entered waits for the update"
+        );
+        drop(job);
+        drop(cont);
+        let late = tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+            .await
+            .expect("the waiting job proceeds after the update")
+            .expect("join");
+        drop(late);
+        let after = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate)
+            .expect("a start is free once the jobs are done");
+        drop(after);
+    }
+
+    /// U-6: the refusal names the action that was refused.
+    #[tokio::test]
+    async fn the_index_work_refusal_names_the_refused_action() {
+        let _serial = ORCHESTRATOR_CLAIM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let job = crate::commands::embed_admission::enter_index_job().await;
+        let upd = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartUpdate).unwrap_err();
+        assert!(upd.starts_with("Update refused"), "{upd}");
+        let hw = begin_orchestrator_update_or_refuse(OrchestratorClaim::StartHardwareReconfig)
+            .unwrap_err();
+        assert!(hw.starts_with("Hardware reconfiguration refused"), "{hw}");
+        assert!(!hw.contains("Update refused"), "{hw}");
+        assert_eq!(OrchestratorClaim::Continue.start_action(), None);
+        drop(job);
     }
 
     /// The orchestrator claim must not collide with the update-all key, or a
@@ -521,7 +661,11 @@ mod tests {
         std::fs::write(&path, "4242\n1700000000\n").unwrap();
         let dead = |_pid: u32| false;
         let guard = acquire_update_lock_at(&path, 777, &dead).expect("dead holder is reaped");
-        assert_eq!(lock_holder_pid(&path), Some(777), "the file now names the new holder");
+        assert_eq!(
+            lock_holder_pid(&path),
+            Some(777),
+            "the file now names the new holder"
+        );
         drop(guard);
         assert!(!path.exists(), "dropping the guard releases the claim");
     }
@@ -538,9 +682,19 @@ mod tests {
 
         let err = acquire_update_lock_at(&path, 777, &alive_4242)
             .expect_err("a second process must be refused while the first is alive");
-        assert!(err.contains("pid 4242"), "the refusal names the holder: {err}");
-        assert!(err.contains(&path.display().to_string()), "and the file: {err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "holder's claim untouched");
+        assert!(
+            err.contains("pid 4242"),
+            "the refusal names the holder: {err}"
+        );
+        assert!(
+            err.contains(&path.display().to_string()),
+            "and the file: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "holder's claim untouched"
+        );
 
         drop(first);
         let again = acquire_update_lock_at(&path, 777, &alive_4242)
@@ -567,12 +721,21 @@ mod tests {
         assert_eq!(lines[2], token);
         #[cfg(target_os = "linux")]
         assert!(
-            token.strip_prefix("proc:").is_some_and(|t| t.parse::<u64>().is_ok()),
+            token
+                .strip_prefix("proc:")
+                .is_some_and(|t| t.parse::<u64>().is_ok()),
             "{token}"
         );
         #[cfg(not(target_os = "linux"))]
-        assert!(token.starts_with("wall:") && token.ends_with(".000"), "{token}");
-        assert_eq!(lock_holder_pid(&path), Some(me), "the reaper still reads line 1");
+        assert!(
+            token.starts_with("wall:") && token.ends_with(".000"),
+            "{token}"
+        );
+        assert_eq!(
+            lock_holder_pid(&path),
+            Some(me),
+            "the reaper still reads line 1"
+        );
         drop(g);
     }
 
@@ -584,7 +747,10 @@ mod tests {
         std::fs::write(&path, "not-a-pid\n").unwrap();
         let err = acquire_update_lock_at(&path, 777, &|_| false).expect_err("malformed refuses");
         assert!(err.contains("not-a-pid"), "{err}");
-        assert!(path.exists(), "a claim we cannot interpret is never deleted");
+        assert!(
+            path.exists(),
+            "a claim we cannot interpret is never deleted"
+        );
     }
 
     /// Our own pid in the file is a leftover of this process (the in-process
@@ -630,7 +796,10 @@ mod tests {
         let a = migrate_collections_key("proj-a");
         let b = migrate_collections_key("proj-b");
         assert_ne!(a, b);
-        assert_ne!(migrate_collections_key(OP_UPDATE_ALL_PROJECTS), OP_UPDATE_ALL_PROJECTS);
+        assert_ne!(
+            migrate_collections_key(OP_UPDATE_ALL_PROJECTS),
+            OP_UPDATE_ALL_PROJECTS
+        );
 
         let _held_a = try_begin(a.clone()).expect("first claim for A");
         assert!(try_begin(a.clone()).is_none(), "second claim for A refused");

@@ -33,6 +33,13 @@ describe('keyPlaceholder / keyHint — unknown is never absence', () => {
     expect(hint.toLowerCase()).toContain('overwrite');
   });
 
+  it('names the real unlock remedy for Linux and macOS', () => {
+    const hint = keyHint('unknown', 'Required.');
+    expect(hint).toContain('on Linux, click Unlock keychain in the launcher');
+    expect(hint).toContain('on macOS, unlock it in Keychain Access');
+    expect(hint).toContain('reload before re-entering');
+  });
+
   it('treats a not-yet-loaded config as unknown, not as absent', () => {
     // `config?.supabase_key_presence` is `undefined` on first paint. That
     // is "we have not looked", which is the unknown case.

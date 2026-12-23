@@ -42,7 +42,7 @@ HOOKS = REPO / "templates" / "hooks"
 LIB_SH = HOOKS / "_lib" / "ssrf-allowlist.sh"
 LIB_PS1 = HOOKS / "_lib" / "ssrf-allowlist.ps1"
 TABLE = json.loads((REPO / "tests" / "fixtures" / "ssrf_cases.json").read_text(encoding="utf-8"))
-_ENV_KEYS = ("WEAVIATE_URL", "WEAVIATE_PORT", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL",
+_ENV_KEYS = ("WEAVIATE_URL", "WEAVIATE_PORT", "LOCAL_MODELS_URL", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL",
              "VCT_HUB_PORT", "VCT_DISABLE_HOOKS", "PY", "VCT_VENV")
 #: What pre-tool-use.sh (and the stderr cap it sources) shells out to before
 #: the no-Python branch; the no-Python PATH links exactly these.

@@ -75,6 +75,178 @@ pub(crate) fn envelope_kg_or_docs_content_changed(v: &serde_json::Value) -> bool
     false
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// v0.2.107 (UPDATE-ALL, audit A-015) — the envelope STATES the KG fact
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// The path rule above counts ANY changed path under `knowledge/`: a release
+// that edited `knowledge/.node_embeddings.README.txt` (a sidecar the sync never
+// reads) queued `kg-sync --all` in all 11 projects of a machine within 37 s.
+// What the sync ingests is known on the Python side, so `project_init` now
+// writes it into the envelope (`vco_lib/bundle_kg_change.py`, rule A — one
+// home): `kg_content_changed` (bool) + `kg_content_changed_paths`. This side
+// READS that key; the path rule survives only for an envelope without it (an
+// older `project_init`). An older launcher reads only `actions`, so it keeps
+// its path rule against a new envelope — no field it reads changed shape.
+
+/// Envelope key written by `vco_lib.bundle_kg_change.record_kg_content_change`.
+/// MUST MATCH `KG_CONTENT_CHANGED_KEY` there.
+pub(crate) const ENVELOPE_KG_CONTENT_CHANGED_KEY: &str = "kg_content_changed";
+/// Envelope key carrying the changed paths the sync ingests (sorted).
+/// MUST MATCH `KG_CONTENT_CHANGED_PATHS_KEY` in `vco_lib/bundle_kg_change.py`.
+pub(crate) const ENVELOPE_KG_CONTENT_CHANGED_PATHS_KEY: &str = "kg_content_changed_paths";
+
+/// THE kg-content input of the sync gate. Reads the envelope's own statement
+/// when it carries one as a boolean; any other shape (absent key — an older
+/// `project_init` — or a non-boolean value) falls back to the path rule,
+/// [`envelope_kg_or_docs_content_changed`], which is conservative.
+pub(crate) fn envelope_kg_content_changed(v: &serde_json::Value) -> bool {
+    match v
+        .get(ENVELOPE_KG_CONTENT_CHANGED_KEY)
+        .and_then(|x| x.as_bool())
+    {
+        Some(stated) => stated,
+        None => envelope_kg_or_docs_content_changed(v),
+    }
+}
+
+/// The changed node paths the envelope names (empty for an older envelope —
+/// the reason line then falls back to a generic wording).
+pub(crate) fn envelope_kg_content_changed_paths(v: &serde_json::Value) -> Vec<String> {
+    v.get(ENVELOPE_KG_CONTENT_CHANGED_PATHS_KEY)
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| p.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// v0.2.107 (UPDATE-ALL, audit CGWRITE-03) — who walks the code graph
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// A bundle update used to owe a project TWO whole-repo walks: the Python step
+// spawned a detached driver for an owed extractor generation, and the launcher
+// queued its own full pass unconditionally. The envelope now says which side
+// walks, so the launcher's decision (`codegraph::decide_post_bundle_codegraph_pass`)
+// can start at most one:
+//
+//   * `extractor_reindex.status == "launched"` or `codegraph_audits.status ==
+//     "launched"` → a detached driver is walking: `Background`;
+//   * `extractor_reindex.status == "handed_off"` → a forced walk is owed and
+//     the launcher runs it (`VCT_CODEGRAPH_WALK_OWNER=launcher` was set on the
+//     bundle subprocess): `Forced`;
+//   * anything else → nothing owed on the Python axes: `NotOwed`.
+//
+// An older `project_init` never writes `handed_off` or `codegraph_audits`; its
+// `launched` already existed (v0.2.92), so the new launcher yields to an old
+// driver exactly the same way.
+
+/// What the bundle envelope says about the project's code-graph walk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleCodegraphWalk {
+    /// Nothing owed on the Python-decided axes (generation, audits).
+    #[default]
+    NotOwed,
+    /// The bundle step started a detached driver; it is the one walk.
+    Background,
+    /// A forced walk is owed and handed to the launcher's build.
+    Forced,
+}
+
+/// Read [`BundleCodegraphWalk`] plus the reason text the envelope carries.
+pub(crate) fn envelope_codegraph_walk(
+    v: &serde_json::Value,
+) -> (BundleCodegraphWalk, Option<String>) {
+    let status_of = |key: &str| {
+        v.get(key)
+            .and_then(|o| o.get("status"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let reason = v
+        .get("extractor_reindex")
+        .and_then(|o| o.get("reason_text").or_else(|| o.get("reason")))
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let extractor = status_of("extractor_reindex");
+    if extractor == "launched" {
+        return (BundleCodegraphWalk::Background, reason);
+    }
+    if status_of("codegraph_audits") == "launched" {
+        return (
+            BundleCodegraphWalk::Background,
+            Some("one-time code-graph audits are owed".to_string()),
+        );
+    }
+    if extractor == "handed_off" {
+        return (BundleCodegraphWalk::Forced, reason);
+    }
+    (BundleCodegraphWalk::NotOwed, None)
+}
+
+/// The one-line, user-facing account of the kg-sync decision for the
+/// update's notices ("what was queued and why, or that nothing was needed").
+/// `None` when the decision already owes a WARNING (`kg_sync_decision_warning`
+/// says so — one surface per decision, never both).
+pub(crate) fn kg_sync_decision_notice(
+    decision: &KgSyncDecision,
+    changed_paths: &[String],
+) -> Option<String> {
+    let line = match decision {
+        KgSyncDecision::Spawn(KgSyncSpawnReason::ContentChanged) => {
+            if changed_paths.is_empty() {
+                "Knowledge sync queued: the update changed knowledge/docs content.".to_string()
+            } else {
+                let shown: Vec<&str> = changed_paths.iter().take(3).map(String::as_str).collect();
+                let more = changed_paths.len().saturating_sub(shown.len());
+                format!(
+                    "Knowledge sync queued: the update changed {}{}.",
+                    shown.join(", "),
+                    if more > 0 {
+                        format!(" and {} more", more)
+                    } else {
+                        String::new()
+                    }
+                )
+            }
+        }
+        KgSyncDecision::Spawn(KgSyncSpawnReason::InitialCreate) => {
+            "Knowledge sync queued: first sync of this project.".to_string()
+        }
+        KgSyncDecision::Spawn(KgSyncSpawnReason::NeverSucceeded { last_status }) => format!(
+            "Knowledge sync queued: no successful sync is recorded (last status: {}).",
+            last_status
+        ),
+        KgSyncDecision::Spawn(KgSyncSpawnReason::DriftDetected { missing, stale, .. }) => format!(
+            "Knowledge sync queued: the store is missing {} and holds {} stale node(s).",
+            missing, stale
+        ),
+        KgSyncDecision::Spawn(KgSyncSpawnReason::MetadataRepairOwed { .. }) => {
+            "Knowledge sync queued: the one-time metadata repair is owed.".to_string()
+        }
+        KgSyncDecision::Spawn(KgSyncSpawnReason::RechunkOwed { .. }) => {
+            "Knowledge sync queued: the chunker changed and this project is owed one re-chunk."
+                .to_string()
+        }
+        KgSyncDecision::SkipConfirmed { .. } | KgSyncDecision::SkipNoContent { .. } => {
+            "Knowledge sync: nothing needed — no knowledge node changed and the store is complete."
+                .to_string()
+        }
+        KgSyncDecision::SkipInFlight { status } => format!(
+            "Knowledge sync: nothing queued — a sync is already {}.",
+            status
+        ),
+        KgSyncDecision::SkipUnverified { .. } => return None,
+    };
+    Some(line)
+}
+
 /// v0.2.71 Piece 5b — pure decision predicate for the kg-sync spawn gate.
 /// Unit-testable without spawning anything.
 ///
@@ -181,19 +353,25 @@ pub(crate) fn classify_last_kg_sync(
     };
     match row.status.as_str() {
         status::SUCCESS | status::SKIPPED => LastKgSync::Succeeded,
-        status::FAILED => LastKgSync::Failed { status: row.status.clone() },
+        status::FAILED => LastKgSync::Failed {
+            status: row.status.clone(),
+        },
         status::RUNNING | status::PENDING => {
             if heartbeat_is_stale(row.heartbeat_at, row.started_at, now_ms, stale_secs) {
                 LastKgSync::Failed {
                     status: format!("{} (abandoned — no liveness stamp)", row.status),
                 }
             } else {
-                LastKgSync::InFlight { status: row.status.clone() }
+                LastKgSync::InFlight {
+                    status: row.status.clone(),
+                }
             }
         }
         // An unknown status is not evidence of success. Treat it the way the
         // rest of this file treats "could not determine": as owed work.
-        other => LastKgSync::Failed { status: other.to_string() },
+        other => LastKgSync::Failed {
+            status: other.to_string(),
+        },
     }
 }
 
@@ -203,7 +381,11 @@ pub(crate) fn classify_last_kg_sync(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DriftVerdict {
     /// Weaviate is missing, or holds stale copies of, at least one node.
-    Drift { missing: usize, stale: usize, scanned: usize },
+    Drift {
+        missing: usize,
+        stale: usize,
+        scanned: usize,
+    },
     /// Every on-disk node is present in Weaviate at the current content hash.
     Ok { scanned: usize },
     /// No knowledge nodes on disk at all (the binding check's "ok": no
@@ -242,13 +424,23 @@ pub(crate) enum KgSyncSpawnReason {
     InitialCreate,
     ContentChanged,
     /// No `kg_syncs` row, or its last status is `failed`.
-    NeverSucceeded { last_status: String },
-    DriftDetected { missing: usize, stale: usize, scanned: usize },
+    NeverSucceeded {
+        last_status: String,
+    },
+    DriftDetected {
+        missing: usize,
+        stale: usize,
+        scanned: usize,
+    },
     /// The project has never run the v0.2.95 KG metadata-repair pass.
-    MetadataRepairOwed { scanned: usize },
+    MetadataRepairOwed {
+        scanned: usize,
+    },
     /// The project's KG has not been re-chunked under the current chunker
     /// revision (v0.2.106).
-    RechunkOwed { scanned: usize },
+    RechunkOwed {
+        scanned: usize,
+    },
 }
 
 /// The gate's verdict. `Skip` is split so the caller can be honest about which
@@ -257,17 +449,25 @@ pub(crate) enum KgSyncSpawnReason {
 pub(crate) enum KgSyncDecision {
     Spawn(KgSyncSpawnReason),
     /// Positively confirmed: nothing on disk changed AND Weaviate has it all.
-    SkipConfirmed { scanned: usize },
+    SkipConfirmed {
+        scanned: usize,
+    },
     /// Nothing to check: the project has no knowledge nodes on disk. Not a
     /// warning — the store cannot be missing nodes that do not exist.
-    SkipNoContent { detail: String },
+    SkipNoContent {
+        detail: String,
+    },
     /// Nothing on disk changed, but the store's contents could NOT be
     /// confirmed. Logged at WARN — never phrased as "every node present".
-    SkipUnverified { detail: String },
+    SkipUnverified {
+        detail: String,
+    },
     /// A live sync is already running/queued for this project. Not a verdict
     /// about the store at all — and deliberately reached WITHOUT probing, so a
     /// mid-sync probe cannot report the not-yet-written nodes as drift.
-    SkipInFlight { status: String },
+    SkipInFlight {
+        status: String,
+    },
 }
 
 /// THE kg-sync-on-bundle decision (v0.2.94). Pure; every input is a value the
@@ -304,7 +504,9 @@ pub(crate) fn decide_kg_sync_on_bundle(
     // not-yet-written nodes as missing and would manufacture the very "drift"
     // that queues a redundant second run.
     if let LastKgSync::InFlight { status } = last_kg_sync {
-        return KgSyncDecision::SkipInFlight { status: status.clone() };
+        return KgSyncDecision::SkipInFlight {
+            status: status.clone(),
+        };
     }
     // A project that has never succeeded is owed a sync no matter what the
     // bundle touched. A `running` row whose task died reaches here too — see
@@ -323,9 +525,15 @@ pub(crate) fn decide_kg_sync_on_bundle(
         LastKgSync::Succeeded | LastKgSync::InFlight { .. } => {}
     }
     match drift {
-        Some(DriftVerdict::Drift { missing, stale, scanned }) if missing + stale > 0 => {
-            KgSyncDecision::Spawn(KgSyncSpawnReason::DriftDetected { missing, stale, scanned })
-        }
+        Some(DriftVerdict::Drift {
+            missing,
+            stale,
+            scanned,
+        }) if missing + stale > 0 => KgSyncDecision::Spawn(KgSyncSpawnReason::DriftDetected {
+            missing,
+            stale,
+            scanned,
+        }),
         // A `Drift` verdict carrying zero counts is a contradiction; treat it
         // as "no verdict" rather than invent a clean bill of health.
         Some(DriftVerdict::Drift { .. }) => KgSyncDecision::SkipUnverified {
@@ -388,6 +596,116 @@ pub(crate) fn kg_sync_needs_drift_probe(
 }
 
 #[cfg(test)]
+mod v02107_envelope_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A-015 RED-PROOF: the v0.2.106 shape — only the README sidecar under
+    /// `knowledge/` changed. The NEW envelope states `false` → no sync. The
+    /// old path rule (what an old envelope still gets) said `true`.
+    #[test]
+    fn readme_only_envelope_states_no_kg_change() {
+        let v = json!({
+            "actions": {"overwrite": ["knowledge/.node_embeddings.README.txt"]},
+            "kg_content_changed": false,
+            "kg_content_changed_paths": [],
+        });
+        assert!(!envelope_kg_content_changed(&v));
+        assert!(
+            envelope_kg_or_docs_content_changed(&v),
+            "the old rule was the defect"
+        );
+    }
+
+    #[test]
+    fn real_node_envelope_states_a_change_and_names_it() {
+        let v = json!({
+            "actions": {"create": ["knowledge/concepts/x.md"]},
+            "kg_content_changed": true,
+            "kg_content_changed_paths": ["knowledge/concepts/x.md"],
+        });
+        assert!(envelope_kg_content_changed(&v));
+        assert_eq!(
+            envelope_kg_content_changed_paths(&v),
+            vec!["knowledge/concepts/x.md"]
+        );
+    }
+
+    /// New launcher, OLD envelope (no key): today's path rule, both ways.
+    #[test]
+    fn envelope_without_the_key_keeps_the_path_rule() {
+        let touched = json!({"actions": {"overwrite": ["knowledge/TAG_HIERARCHY.md"]}});
+        assert!(envelope_kg_content_changed(&touched));
+        let untouched = json!({"actions": {"overwrite": [".claude/settings.json"]}});
+        assert!(!envelope_kg_content_changed(&untouched));
+        assert!(envelope_kg_content_changed_paths(&untouched).is_empty());
+        // A malformed statement is not a statement: path rule again.
+        let garbled = json!({"actions": {"create": ["docs/a.md"]}, "kg_content_changed": "no"});
+        assert!(envelope_kg_content_changed(&garbled));
+    }
+
+    #[test]
+    fn codegraph_walk_is_read_from_the_envelope() {
+        let launched = json!({"extractor_reindex": {"status": "launched", "reason_text": "r"}});
+        assert_eq!(
+            envelope_codegraph_walk(&launched),
+            (BundleCodegraphWalk::Background, Some("r".to_string()))
+        );
+        let audits = json!({"extractor_reindex": {"status": "skipped"},
+                            "codegraph_audits": {"status": "launched"}});
+        assert_eq!(
+            envelope_codegraph_walk(&audits).0,
+            BundleCodegraphWalk::Background
+        );
+        let forced = json!({"extractor_reindex": {"status": "handed_off",
+                                                   "reason_text": "new rung"}});
+        assert_eq!(
+            envelope_codegraph_walk(&forced),
+            (BundleCodegraphWalk::Forced, Some("new rung".to_string()))
+        );
+        // Audits declined (not owed) or deferred → nothing on the Python axes.
+        let none = json!({"extractor_reindex": {"status": "stamped"},
+                          "codegraph_audits": {"status": "not_owed"}});
+        assert_eq!(
+            envelope_codegraph_walk(&none).0,
+            BundleCodegraphWalk::NotOwed
+        );
+        // An old envelope with neither key.
+        assert_eq!(
+            envelope_codegraph_walk(&json!({})).0,
+            BundleCodegraphWalk::NotOwed
+        );
+    }
+
+    #[test]
+    fn every_kg_decision_but_the_warned_one_owes_a_notice() {
+        let paths = vec!["knowledge/a.md".to_string()];
+        let queued = kg_sync_decision_notice(
+            &KgSyncDecision::Spawn(KgSyncSpawnReason::ContentChanged),
+            &paths,
+        )
+        .unwrap();
+        assert!(
+            queued.contains("queued") && queued.contains("knowledge/a.md"),
+            "{queued}"
+        );
+        let nothing =
+            kg_sync_decision_notice(&KgSyncDecision::SkipConfirmed { scanned: 3 }, &[]).unwrap();
+        assert!(nothing.contains("nothing needed"), "{nothing}");
+        assert_eq!(
+            kg_sync_decision_notice(
+                &KgSyncDecision::SkipUnverified {
+                    detail: "down".into()
+                },
+                &[]
+            ),
+            None,
+            "an unverified skip already owes a WARNING; never both"
+        );
+    }
+}
+
+#[cfg(test)]
 mod v0294_gate_tests {
     use super::*;
     use crate::db::kg_syncs::{status, KgSyncRow};
@@ -417,7 +735,11 @@ mod v0294_gate_tests {
     /// Classify a row of `status` whose liveness stamp is `age_secs` old.
     fn classify(status: &str, age_secs: i64) -> LastKgSync {
         let stamp = NOW - age_secs * 1000;
-        classify_last_kg_sync(Some(&row(status, Some(stamp), Some(stamp))), NOW, STALE_SECS)
+        classify_last_kg_sync(
+            Some(&row(status, Some(stamp), Some(stamp))),
+            NOW,
+            STALE_SECS,
+        )
     }
 
     fn ok_status() -> LastKgSync {
@@ -428,7 +750,10 @@ mod v0294_gate_tests {
     fn create_always_spawns() {
         assert_eq!(
             decide_kg_sync_on_bundle(
-                true, false, &ok_status(), Some(DriftVerdict::Ok { scanned: 9 })
+                true,
+                false,
+                &ok_status(),
+                Some(DriftVerdict::Ok { scanned: 9 })
             ),
             KgSyncDecision::Spawn(KgSyncSpawnReason::InitialCreate)
         );
@@ -460,8 +785,16 @@ mod v0294_gate_tests {
             })
         );
         // ...and no probe is needed to know it.
-        assert!(!kg_sync_needs_drift_probe(false, false, &classify(status::FAILED, 0)));
-        assert!(!kg_sync_needs_drift_probe(false, false, &LastKgSync::Absent));
+        assert!(!kg_sync_needs_drift_probe(
+            false,
+            false,
+            &classify(status::FAILED, 0)
+        ));
+        assert!(!kg_sync_needs_drift_probe(
+            false,
+            false,
+            &LastKgSync::Absent
+        ));
     }
 
     /// THE drift LEG: last sync succeeded, bundle touched nothing, but the
@@ -473,7 +806,11 @@ mod v0294_gate_tests {
                 false,
                 false,
                 &ok_status(),
-                Some(DriftVerdict::Drift { missing: 67, stale: 5, scanned: 78 }),
+                Some(DriftVerdict::Drift {
+                    missing: 67,
+                    stale: 5,
+                    scanned: 78
+                }),
             ),
             KgSyncDecision::Spawn(KgSyncSpawnReason::DriftDetected {
                 missing: 67,
@@ -521,15 +858,17 @@ mod v0294_gate_tests {
             decide_kg_sync_on_bundle(
                 false,
                 false,
-                &LastKgSync::InFlight { status: "running".into() },
+                &LastKgSync::InFlight {
+                    status: "running".into()
+                },
                 Some(DriftVerdict::RechunkOwed { scanned: 78 }),
             ),
             KgSyncDecision::SkipInFlight { .. }
         ));
         assert_eq!(
-            kg_sync_decision_warning(&KgSyncDecision::Spawn(
-                KgSyncSpawnReason::RechunkOwed { scanned: 78 }
-            )),
+            kg_sync_decision_warning(&KgSyncDecision::Spawn(KgSyncSpawnReason::RechunkOwed {
+                scanned: 78
+            })),
             None
         );
     }
@@ -560,10 +899,14 @@ mod v0294_gate_tests {
             decide_kg_sync_on_bundle(
                 false,
                 false,
-                &LastKgSync::InFlight { status: "running".into() },
+                &LastKgSync::InFlight {
+                    status: "running".into()
+                },
                 owed,
             ),
-            KgSyncDecision::SkipInFlight { status: "running".to_string() }
+            KgSyncDecision::SkipInFlight {
+                status: "running".to_string()
+            }
         );
     }
 
@@ -571,7 +914,10 @@ mod v0294_gate_tests {
     fn a_clean_store_is_the_only_confirmed_skip() {
         assert_eq!(
             decide_kg_sync_on_bundle(
-                false, false, &ok_status(), Some(DriftVerdict::Ok { scanned: 78 }),
+                false,
+                false,
+                &ok_status(),
+                Some(DriftVerdict::Ok { scanned: 78 }),
             ),
             KgSyncDecision::SkipConfirmed { scanned: 78 }
         );
@@ -582,8 +928,14 @@ mod v0294_gate_tests {
     #[test]
     fn an_unavailable_check_is_never_a_confirmed_skip() {
         for verdict in [
-            Some(DriftVerdict::Unavailable { detail: "weaviate unreachable".into() }),
-            Some(DriftVerdict::Drift { missing: 0, stale: 0, scanned: 12 }),
+            Some(DriftVerdict::Unavailable {
+                detail: "weaviate unreachable".into(),
+            }),
+            Some(DriftVerdict::Drift {
+                missing: 0,
+                stale: 0,
+                scanned: 12,
+            }),
             None,
         ] {
             let got = decide_kg_sync_on_bundle(false, false, &ok_status(), verdict.clone());
@@ -619,13 +971,17 @@ mod v0294_gate_tests {
             let live = classify(s, 5); // stamped 5 s ago — plainly alive
             assert_eq!(
                 live,
-                LastKgSync::InFlight { status: s.to_string() },
+                LastKgSync::InFlight {
+                    status: s.to_string()
+                },
                 "a freshly-stamped {} row is a LIVE task",
                 s
             );
             assert_eq!(
                 decide_kg_sync_on_bundle(false, false, &live, None),
-                KgSyncDecision::SkipInFlight { status: s.to_string() },
+                KgSyncDecision::SkipInFlight {
+                    status: s.to_string()
+                },
                 "{} must not re-spawn",
                 s
             );
@@ -637,9 +993,15 @@ mod v0294_gate_tests {
                     false,
                     false,
                     &live,
-                    Some(DriftVerdict::Drift { missing: 40, stale: 0, scanned: 40 }),
+                    Some(DriftVerdict::Drift {
+                        missing: 40,
+                        stale: 0,
+                        scanned: 40
+                    }),
                 ),
-                KgSyncDecision::SkipInFlight { status: s.to_string() }
+                KgSyncDecision::SkipInFlight {
+                    status: s.to_string()
+                }
             );
             assert!(
                 !kg_sync_needs_drift_probe(false, false, &live),
@@ -689,8 +1051,7 @@ mod v0294_gate_tests {
     /// abandoned, not live: "cannot show liveness" is not evidence of liveness.
     #[test]
     fn a_running_row_with_no_stamps_is_not_taken_as_live() {
-        let ghost =
-            classify_last_kg_sync(Some(&row(status::RUNNING, None, None)), NOW, STALE_SECS);
+        let ghost = classify_last_kg_sync(Some(&row(status::RUNNING, None, None)), NOW, STALE_SECS);
         assert!(matches!(ghost, LastKgSync::Failed { .. }));
     }
 
@@ -702,13 +1063,23 @@ mod v0294_gate_tests {
             false,
             false,
             &ok_status(),
-            Some(DriftVerdict::Unavailable { detail: "weaviate unreachable".into() }),
+            Some(DriftVerdict::Unavailable {
+                detail: "weaviate unreachable".into(),
+            }),
         );
         let msg = kg_sync_decision_warning(&unverified)
             .expect("an unconfirmed skip owes the user a warning");
         assert!(msg.contains("could NOT confirm"), "{}", msg);
-        assert!(msg.contains("weaviate unreachable"), "the WHY must survive: {}", msg);
-        assert!(msg.contains("--check-drift"), "and it must say what to run: {}", msg);
+        assert!(
+            msg.contains("weaviate unreachable"),
+            "the WHY must survive: {}",
+            msg
+        );
+        assert!(
+            msg.contains("--check-drift"),
+            "and it must say what to run: {}",
+            msg
+        );
         assert!(
             !msg.contains("nothing to re-embed"),
             "an unconfirmed skip must never claim the store is complete: {}",
@@ -718,7 +1089,10 @@ mod v0294_gate_tests {
         // Everything else is either an action or positively confirmed.
         for quiet in [
             decide_kg_sync_on_bundle(
-                false, false, &ok_status(), Some(DriftVerdict::Ok { scanned: 3 }),
+                false,
+                false,
+                &ok_status(),
+                Some(DriftVerdict::Ok { scanned: 3 }),
             ),
             decide_kg_sync_on_bundle(false, true, &ok_status(), None),
             decide_kg_sync_on_bundle(false, false, &classify(status::RUNNING, 5), None),
@@ -766,9 +1140,11 @@ mod v0294_gate_tests {
     fn terminal_statuses_classify_as_expected() {
         assert_eq!(classify(status::SUCCESS, 0), LastKgSync::Succeeded);
         assert_eq!(classify(status::SKIPPED, 0), LastKgSync::Succeeded);
-        assert_eq!(classify_last_kg_sync(None, NOW, STALE_SECS), LastKgSync::Absent);
+        assert_eq!(
+            classify_last_kg_sync(None, NOW, STALE_SECS),
+            LastKgSync::Absent
+        );
         // An unrecognised status is owed work, never silent success.
         assert!(matches!(classify("weird", 0), LastKgSync::Failed { .. }));
     }
 }
-

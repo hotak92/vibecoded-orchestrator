@@ -2,8 +2,17 @@
   "schema_version": 1,
   "generated_at": "2026-09-07T00:00:00Z",
   "source": "shipped-seed",
-  "_comment": "Seed for the chat-model context table. Keys are FULL model ids, never family wildcards: glm-5.3 has a 1M window while glm-5.1 has 200K, so a 'glm-5*' pattern would misreport by 5x. Every row cites the official vendor page it was read from; a row without a citation is a test failure, not a data choice (tests/test_model_router_context_table.py). TWO consumers read these rows. (1) vco_lib.vscode_settings.decorate_1m appends Claude Code's own '[1m]' context hint to a slot/default value naming a 1M model — the client assumes 200K for a plain id like claude-fable-5-1 (field symptom: '0% context remaining' right after compaction), and it reads the 'window_1m' flag. (2) The gateway's /v1/models DOES read these rows, as of v0.2.95: model_router.catalog.resolve_window treats a cited row here as the highest authority below a tombstone, and the 'context_window' it yields decides both the row's description and whether the catalog publishes an '[1m]' companion. (An earlier version of this note said the gateway did not read them and that first-party ids were published verbatim; both were true then and neither is now.) Because the two consumers read DIFFERENT fields, keep 'window_1m' and 'context_window' in agreement — the gateway logs a warning when a row contradicts itself. Window/output figures are the vendor's own decimal-K figures, not powers of two. glm-5.2 is deliberately absent: the owner retired it in v0.2.100 (the gateway refuses it on every route), and glm-5.3 is 1M on BOTH the z.ai and the qwen route (owner-confirmed 2026-10-01), so it carries no per-route override. This file is the FALLBACK: the launcher exports a user-editable table to <vct_root>/model-gateway/chat_model_context.json, and that export wins per ROW when present. Window figures must come from the VENDOR'S PER-MODEL SPEC TABLE: an integration page (e.g. QwenCloud's Claude Code page) quotes the CLIENT's default window (200K) and describes raising it, which is not a per-model window — every qwen-vendor row here read 200000 in v0.2.97 for exactly that reason, understating a real 1M by 5x.",
+  "_comment": "Seed for the chat-model context table. Keys are FULL model ids, never family wildcards: glm-5.3 has a 1M window while glm-5.1 has 200K, so a 'glm-5*' pattern would misreport by 5x. Every row cites the official vendor page it was read from; a row without a citation is a test failure, not a data choice (tests/test_model_router_context_table.py). TWO consumers read these rows. (1) vco_lib.vscode_settings.decorate_1m appends Claude Code's own '[1m]' context hint to a slot/default value naming a 1M model — the client assumes 200K for a plain id like claude-fable-5-1 (field symptom: '0% context remaining' right after compaction), and it reads the 'window_1m' flag. (2) The gateway's /v1/models DOES read these rows, as of v0.2.95: model_router.catalog.resolve_window treats a cited row here as the highest authority below a tombstone, and the 'context_window' it yields decides both the row's description and whether the catalog publishes an '[1m]' companion. (An earlier version of this note said the gateway did not read them and that first-party ids were published verbatim; both were true then and neither is now.) Because the two consumers read DIFFERENT fields, keep 'window_1m' and 'context_window' in agreement — the gateway logs a warning when a row contradicts itself. Window/output figures are the vendor's own decimal-K figures, not powers of two. glm-5.2 is deliberately absent: the owner retired it in v0.2.100 (the gateway refuses it on every route), and so is qwen4-max-preview, retired by the vendor on 2026-11-25 and refused by name since v0.2.110 (its row moved to the production id qwen4-max), and glm-5.3 is 1M on BOTH the z.ai and the qwen route (owner-confirmed 2026-10-01), so it carries no per-route override. This file is the FALLBACK: the launcher exports a user-editable table to <vct_root>/model-gateway/chat_model_context.json, and that export wins per ROW when present. Window figures must come from the VENDOR'S PER-MODEL SPEC TABLE: an integration page (e.g. QwenCloud's Claude Code page) quotes the CLIENT's default window (200K) and describes raising it, which is not a per-model window — every qwen-vendor row here read 200000 in v0.2.97 for exactly that reason, understating a real 1M by 5x.",
   "models": {
+    "glm-5.4": {
+      "vendor": "zai",
+      "context_window": 1000000,
+      "max_output": 128000,
+      "window_1m": true,
+      "text_only": false,
+      "source": "https://docs.z.ai/guides/llm/glm-5.4",
+      "source_note": "v0.2.110 (owner 2026-11-27): the GLM implementer, reviewer and planner lanes pin glm-5.4[1m]. Figures are VENDOR-STATED (pages read 2026-11-27): the cited model page gives 'Context Length 1M' and a 128K maximum output (whether that output budget is shared with thinking is not stated), and the vendor's Claude Code page (https://docs.z.ai/devpack/tool/claude) uses the id glm-5.4[1m] with CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000. text_only=false: unlike glm-5.3, the page lists video, image, text and file input (text output). Live evidence for THIS id is limited to the id itself: a request through the gateway answered HTTP 200 with model=glm-5.4 echoed (2026-11-27), and every Anthropic effort value low/medium/high/xhigh/max plus thinking disabled answered 200 the same day; the window and output figures are not live-probed."
+    },
     "glm-5.3": {
       "vendor": "zai",
       "context_window": 1000000,
@@ -72,6 +81,15 @@
       "window_1m": false,
       "source": "https://docs.z.ai/guides/llm/glm-4.5",
       "source_note": "This model has no page of its own (https://docs.z.ai/guides/llm/glm-4.5-air returns 404); its specification sits on the GLM-4.5 card, which is what the cited URL is. Third-party listings of a 1M variant of this model are NOT official and are deliberately not reflected here."
+    },
+    "qwen4-max": {
+      "vendor": "qwen",
+      "context_window": 983616,
+      "max_output": 262144,
+      "window_1m": true,
+      "text_only": false,
+      "source": "https://docs.qwencloud.com/developer-guides/getting-started/latest-model",
+      "source_note": "The production Qwen4-Max id (v0.2.110: the shipped qwen implementers pin qwen4-max[1m]; it replaces the retired qwen4-max-preview, which the gateway refuses by name). Figures are VENDOR-STATED (page read 2026-11-27): 1,000,000-token context with a maximum input of 983,616 in thinking mode, and 262,144 tokens for thinking plus answer (131,072 non-thinking output) — max_output is that shared thinking-mode ceiling. context_window is 983616, the endpoint's Claude Code ceiling, not the architectural 1M: the vendor's Claude Code page (developer-guides/clients-and-developer-tools/claude-code) sets CLAUDE_CODE_MAX_CONTEXT_TOKENS=983616, and the same ceiling was live-verified on this endpoint for qwen3.8-max (2026-10-06, HTTP 400 InvalidParameter 'Range of input length should be [1, 983616]'). Live evidence for THIS id: a request through the gateway answered HTTP 200 with model=qwen4-max echoed, and every Anthropic effort value low/medium/high/xhigh/max plus thinking disabled answered 200 (2026-11-27); the window and output figures are not live-probed. window_1m stays true (983,616 is far above the client's 200K default; the context guard enforces the delta). text_only=false: the model accepts text, image and video input."
     },
     "qwen3.8-max": {
       "vendor": "qwen",
@@ -149,7 +167,16 @@
       "window_1m": true,
       "text_only": false,
       "source": "https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models",
-      "source_note": "The published DeepSeek flash since v0.2.106 (owner 2026-11-10). The window cited is the V4.1 Flash line's on QwenCloud's per-model table (see deepseek-v4.1-flash above). Also cited: DeepSeek's changelog https://api-docs.deepseek.com/updates/ (2026-10-17), which upgrades V4.1-Flash to V4.1-Flash-1017 with the SAME architecture, tokenizer and prompt format — only the weights changed — so the window, the shared output/thinking budget and the image input of deepseek-v4.1-flash (row above, cited from QwenCloud's per-model table and DeepSeek page) carry over unchanged. QwenCloud lists this id on the subscription's live compatible-mode model list (probe 2026-11-10) and answers it as itself (live 200, model echoed exactly, fixture medium-qwen-deepseek-1017.body)."
+      "source_note": "Legacy DeepSeek flash, hidden from the picker since 2026-12-19 but still routable for rollback. The window cited is the V4.1 Flash line's on QwenCloud's per-model table (see deepseek-v4.1-flash above). Also cited: DeepSeek's changelog https://api-docs.deepseek.com/updates/ (2026-10-17), which upgrades V4.1-Flash to V4.1-Flash-1017 with the SAME architecture, tokenizer and prompt format — only the weights changed — so the window, the shared output/thinking budget and the image input of deepseek-v4.1-flash (row above) carry over unchanged. QwenCloud listed this id on the subscription's live compatible-mode model list (probe 2026-11-10) and answered it as itself (live 200, model echoed exactly, fixture medium-qwen-deepseek-1017.body)."
+    },
+    "deepseek-v4.1-flash-1214": {
+      "vendor": "qwen",
+      "context_window": 1000000,
+      "max_output": 393216,
+      "window_1m": true,
+      "text_only": false,
+      "source": "https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models",
+      "source_note": "The published DeepSeek flash since 2026-12-19. QwenCloud's own model page (the Token Plan provider VCO routes through) lists deepseek-v4.1-flash-1214 with a 1M context, a 384k output budget shared with thinking (393,216 tokens), function calling, and image/video understanding (https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models, read 2026-12-19; image input is the page's claim, not re-probed). Coordinator live check through the running gateway on 2026-12-19: response type message, model echoed exactly, stop_reason end_turn, thinking + text blocks with text OK, and the same usage shape as 1017 (fixture medium-qwen-deepseek-1214-2026-12-19.body). The unsuffixed alias flips to this checkpoint on 2026-12-22, so the dated id stays pinned."
     },
     "k3.1-pro": {
       "vendor": "kimi",
@@ -183,6 +210,22 @@
       "window_1m": true,
       "source": "https://platform.claude.com/docs/en/models/opus-5/overview.md",
       "source_note": "First-party row; its own per-model page is cited. Consumers and the [1m]-decoration rule: see claude-fable-5-1."
+    },
+    "claude-opus-5-6": {
+      "vendor": "anthropic",
+      "context_window": 1000000,
+      "max_output": 128000,
+      "window_1m": true,
+      "source": "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+      "source_note": "First-party row; its own per-model page is cited, which states 1M context window and 128K max output (read 2026-12-22). The id is fixed (no date suffix, no separate alias), per https://platform.claude.com/docs/en/models/opus-5-6/migration-guide (read 2026-12-22). Consumers and the [1m]-decoration rule: see claude-fable-5-1."
+    },
+    "claude-sonnet-5-6": {
+      "vendor": "anthropic",
+      "context_window": 1000000,
+      "max_output": 128000,
+      "window_1m": true,
+      "source": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+      "source_note": "First-party row; its own per-model page is cited, which states 1M context window and 128K max output (read 2026-12-22). The id is fixed (no date suffix, no separate alias), per https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide (read 2026-12-22). Consumers and the [1m]-decoration rule: see claude-fable-5-1."
     },
     "claude-opus-5-5": {
       "vendor": "anthropic",

@@ -3,9 +3,9 @@
 // P1b (v0.2.75 / B-5): single home for the brand accent colors as RGB
 // triplets, for `rgba(<triplet>, α)` consumers (card glows, icon washes).
 //
-// Before this module, THREE components (routes/+page.svelte,
-// routes/store/+page.svelte, lib/components/RightSidebar.svelte) each
-// carried a local `getColorRgb` returning the same three literals. A
+// Before this module, three components (the Home page, the Store page and
+// the since-retired right sidebar) each carried a local `getColorRgb`
+// returning the same three literals. A
 // palette change in app.css would silently NOT propagate to those JS
 // copies — the exact "no per-component palette re-derivation" invariant
 // the brand reference forbids (.claude/references/VCO_BRAND_REFERENCE.md).

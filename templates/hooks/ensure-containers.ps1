@@ -2,8 +2,11 @@
 # Windows PowerShell 5.1 only and has no Bash-side counterpart; every
 # behaviour must match the ensure-containers.sh sibling).
 # Scrub sensitive env vars before any subprocess
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+}
 }
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 
@@ -127,6 +130,30 @@ if (Test-Path $VenvLib) {
 if (-not $RunPy) {
     Write-Output "ensure-containers: no Python interpreter for vco_lib.containers (broken VCO install?); skipping"
     exit 0
+}
+# v0.2.111 PN-4 (parity with vco_spawn_gpu_session_check in the .sh sibling,
+# the rationale is there): `python -m vco_lib.gpu_verify --session` decides
+# everything (CPU rows probe nothing; L1 plus Linux-container L0; never L2),
+# spawned detached on BOTH ways out of the locked run — the end of a resolved
+# run and the no-runtime exit. MUST MATCH ensure-containers.sh.
+function Start-VcoGpuSessionCheck {
+    $GpuPsLib = Join-Path $ScriptDir "_lib\resolve-powershell.ps1"
+    if (-not (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) -and (Test-Path $GpuPsLib)) {
+        try { . $GpuPsLib } catch { }
+    }
+    $GpuVerifyArgs = @('-m', 'vco_lib.gpu_verify', '--session')
+    if (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) {
+        Start-VcoDetachedProcess -FilePath $RunPy -ArgumentList $GpuVerifyArgs -WorkingDirectory $RepoRoot
+    } else {
+        # A damaged hooks folder without the spawn helper: plain hidden
+        # Start-Process, as the engine-start fallback does.
+        try {
+            $startArgs = @{ FilePath = $RunPy; ArgumentList = $GpuVerifyArgs
+                            WorkingDirectory = $RepoRoot; WindowStyle = 'Hidden' }
+            if ($IsWindows -eq $false) { $startArgs.Remove('WindowStyle') }
+            Start-Process @startArgs | Out-Null
+        } catch { }
+    }
 }
 # v0.2.97 (R7a F10, parity with the .sh sibling — the rationale is there):
 # "reconcile -> plan -> act" runs under the per-user session lock shared with
@@ -291,6 +318,7 @@ if ($VcoRt.state -ne "resolved") {
             } catch { }
         }
     }
+    Start-VcoGpuSessionCheck
     exit 0
 }
 $Runtime = $VcoRt.runtime
@@ -345,7 +373,7 @@ Remove-Item $VcoLcErr -ErrorAction SilentlyContinue
 #
 # WinNAT / Hyper-V auto-allocate a dynamic TCP range (e.g. 11410-11509) and
 # mark it EXCLUDED; any port inside can no longer be bound. VCO's default
-# ollama (11435) / code_embed (11440) ports sometimes land inside it. The
+# VCO's default local_models (11435) / code_embed (11440) ports sometimes land inside it. The
 # container then shows "Up" but the host port silently fails to bind and the
 # KG goes mute. The range MOVES across Windows updates/reboots, so a returning
 # user can be bitten even if install worked once.
@@ -363,11 +391,11 @@ function Test-VcoReservedPorts {
     $onWindows = (-not (Test-Path Variable:\IsWindows)) -or $IsWindows
     if (-not $onWindows) { return }
 
-    $ollamaPort = if ($env:OLLAMA_PORT) { [int]$env:OLLAMA_PORT } else { 11435 }
+    $ollamaPort = if ($env:LOCAL_MODELS_PORT) { [int]$env:LOCAL_MODELS_PORT } else { 11435 }
     $codeEmbedPort = if ($env:CODE_EMBED_PORT) { [int]$env:CODE_EMBED_PORT } else { 11440 }
     $weaviatePort = if ($env:WEAVIATE_PORT) { [int]$env:WEAVIATE_PORT } else { 8081 }
     $targets = @(
-        @{ Label = "ollama"; Port = $ollamaPort },
+        @{ Label = "local_models"; Port = $ollamaPort },
         @{ Label = "code_embed"; Port = $codeEmbedPort },
         @{ Label = "weaviate"; Port = $weaviatePort }
     )
@@ -493,11 +521,11 @@ function Write-RecoveryLog {
 
 # ---------------------------------------------------------------------------
 # Test-IsGpuService :: $true for the compose services the GPU-safe wrapper
-# should bring up (ollama, code_embed).
+# should bring up (local_models, code_embed).
 # ---------------------------------------------------------------------------
 function Test-IsGpuService {
     param([string]$Service)
-    return ($Service -eq 'ollama' -or $Service -eq 'code_embed')
+    return ($Service -eq 'local_models' -or $Service -eq 'code_embed')
 }
 
 # ---------------------------------------------------------------------------
@@ -732,12 +760,55 @@ if ($script:ComposeList.Count -gt 0) {
                 Write-RecoveryLog -Container $name -Action "failed" -Reason "removed; compose up failed"
             }
         } else {
-            Write-RecoveryLog -Container $name -Action "left_as_is" -Reason "zombie pid; recreate refused or not run (data identity not proven)"
+            $zRunning = (& $Runtime inspect -f '{{.State.Running}}' $name 2>$null | Out-String).Trim()
+            if ($zRunning -eq "true") {
+                Write-RecoveryLog -Container $name -Action "left_as_is" -Reason "zombie pid; not recreated, started by name instead (a version move is made only by python install.py --update)"
+            } else {
+                Write-RecoveryLog -Container $name -Action "left_as_is" -Reason "zombie pid; recreate refused or not run (data identity not proven or version differs; a version move is made only by python install.py --update)"
+            }
         }
     }
 }
 $recovered = $script:recovered
 
+# v0.2.107: a Weaviate container VCO did not create keeps its own compose, so
+# VCO cannot write a memory limit at create time. ONE Python verb
+# (vco_lib.weaviate_memory, the limit's one home) applies it IN PLACE --
+# `<runtime> update --memory`, never a recreate, never a restart -- and it runs
+# at every ensure because an in-place limit does not survive a restart on
+# podman 4.9. It does nothing for VCO's own container (its compose carries the
+# limit), for a container that already has a limit, or when the user switched
+# it off (VCO_WEAVIATE_FOREIGN_LIMIT=off). It prints one line only when it
+# changed something or could not (`--quiet`: applied, failed, or unreadable).
+& $RunPy -m vco_lib.weaviate_memory ensure-foreign-limit --quiet 2>$null | ForEach-Object { Write-Output $_ }
+
+# v0.2.111: the model listing can stay green while every embed fails. Run ONE
+# bounded real embed probe, detached like the rest of this session-start work;
+# the Python verb owns the verdict, ownership, toggle, pause and rate gates.
+# MUST MATCH ensure-containers.sh.
+# The spawn helper lives in _lib/resolve-powershell.ps1, which the earlier
+# dot-source loads only on the unresolved-runtime branch (that branch exits
+# before this point), so load it here on the resolved path. A damaged hooks
+# folder that lacks it falls back to a plain hidden Start-Process, as the
+# engine-start block above does.
+$OllamaHealthPsLib = Join-Path $ScriptDir "_lib\resolve-powershell.ps1"
+if (-not (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) -and (Test-Path $OllamaHealthPsLib)) {
+    try { . $OllamaHealthPsLib } catch { }
+}
+$OllamaHealthArgs = @('-m', 'vco_lib.local_models_ops', 'ollama-health', '--json')
+if (Get-Command Start-VcoDetachedProcess -ErrorAction SilentlyContinue) {
+    Start-VcoDetachedProcess -FilePath $RunPy -ArgumentList $OllamaHealthArgs -WorkingDirectory $RepoRoot
+} else {
+    try {
+        $startArgs = @{ FilePath = $RunPy; ArgumentList = $OllamaHealthArgs
+                        WorkingDirectory = $RepoRoot; WindowStyle = 'Hidden' }
+        if ($IsWindows -eq $false) { $startArgs.Remove('WindowStyle') }
+        Start-Process @startArgs | Out-Null
+    } catch { }
+}
+
 if ($started -gt 0) { Write-Output "Started $started container(s) via $Runtime" }
 if ($recovered -gt 0) { Write-Output "Recovered $recovered zombie container(s) via $Runtime" }
+# v0.2.111 PN-4: the GPU session check (see Start-VcoGpuSessionCheck).
+Start-VcoGpuSessionCheck
 exit 0

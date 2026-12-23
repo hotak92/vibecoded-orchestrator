@@ -68,18 +68,18 @@ def _frontmatter(path: Path) -> dict:
 
 def test_the_scan_covers_the_whole_shipped_set() -> None:
     """A parametrized test over an empty glob passes vacuously — pin the
-    catalogue the scan must find (11 free + 12 gated + every pack agent the
+    catalogue the scan must find (11 free + 10 gated + every pack agent the
     packs table lists), exactly as ``test_v02100_shipped_frontmatter_parses``
     pins its own scan."""
     from vco_lib import packs
 
     assert len(list(FREE_DIR.glob("*.md"))) == 11
-    assert len(list(GATED_DIR.glob("*.md"))) == len(MODULE_GATEWAY_AGENT_FILES) == 12
+    assert len(list(GATED_DIR.glob("*.md"))) == len(MODULE_GATEWAY_AGENT_FILES) == 10
     listed = sorted(m for p in packs.load_packs(REPO_ROOT).values()
                     for m in p.members if "/agents/" in m)
     assert [f"{p.parent.parent.name}/agents/{p.name}" for p in _pack_agent_files()] == listed
     assert len(listed) == 19
-    assert len(SHIPPED_AGENTS) == 23 + len(listed)
+    assert len(SHIPPED_AGENTS) == 21 + len(listed)
 
 
 @pytest.mark.parametrize("path", SHIPPED_AGENTS, ids=lambda p: p.name)

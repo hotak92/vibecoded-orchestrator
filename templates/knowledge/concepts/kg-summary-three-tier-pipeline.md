@@ -3,7 +3,7 @@ title: KG-Summary Generation Pipeline — Backend Ladder
 type: concept
 tags: [orchestrator, kg, hooks, ollama, claude-code, summarization, low-level-implementation, cross-platform]
 created: 2026-04-27T05:30:00Z
-updated: 2026-10-18T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -13,10 +13,10 @@ Auto-generated 2-3 sentence summaries for every KG node, written to `knowledge/.
 
 ## Backend selection (auto, in order)
 
-1. **`claude` CLI on PATH** — best quality, requires CLI install (Max sub OAuth or API key). Gated by a smoke-test, not just `--version`, so an installed-but-unauthenticated CLI doesn't get picked.
-2. **z.ai GLM (cloud, `zai`)** — selectable only when the z.ai key resolves on this machine, through the model gateway's own vendor registry and key resolver; the model is the gateway fallback ladder's cheap rung for that vendor. No key → the tier is skipped with a log line, never an error.
-3. **QwenCloud (cloud, `qwen`)** — the same shape on the qwen key.
-4. **Ollama (local, FREE)** at `http://localhost:11435` — the machine's ONE generation model (see "Ollama defaults" below). The tier is **skipped** when Ollama does not already hold that model (nothing is pulled at runtime), and **deferred** — the node stays owed for the next run — while a code-graph embedding walk is running or free VRAM is below a floor derived from the model's own size (on-disk weights plus a KV-cache margin; 8192 MB when the size cannot be read; override `KG_SUMMARY_MIN_FREE_VRAM_MB`). A model already resident in Ollama needs no new VRAM, so the floor is not applied to it.
+1. **`claude` CLI on PATH** — best quality, requires CLI install (Max sub OAuth or API key). Gated by a smoke-test, not just `--version`, so an installed-but-unauthenticated CLI doesn't get picked. Since v0.2.112 it asks for Claude Sonnet (the `sonnet` alias) at medium effort.
+2. **z.ai GLM (cloud, `zai`)** — selectable only when the z.ai key resolves on this machine, through the model gateway's own vendor registry and key resolver; the model is the gateway fallback ladder's cheap rung for that vendor (GLM-5.3-Flash), at medium effort. No key → the tier is skipped with a log line, never an error.
+3. **QwenCloud (cloud, `qwen`)** — the same shape on the qwen key, on DeepSeek V4.1 Flash. `medium` effort is sent; QwenCloud's endpoint maps it to `high` on this model itself.
+4. **Local model server** (local, FREE; llama.cpp since v0.2.111, Ollama before — tier id `ollama`) at `http://localhost:11435` — the machine's ONE generation model (see "Local model defaults" below). The tier is **skipped** when the server does not already hold that model (nothing is placed at runtime), and **deferred** — the node stays owed for the next run — while a code-graph embedding walk is running or free VRAM is below a floor derived from the model's own size (on-disk weights plus a KV-cache margin; 8192 MB when the size cannot be read; override `KG_SUMMARY_MIN_FREE_VRAM_MB`). A model already resident on the server needs no new VRAM, so the floor is not applied to it.
 5. **OpenAI API (opt-in)** — needs a key **and** consent: the `kg_summary_openai_consent` app_state key (default false; set via launcher Preferences → KG Summaries; operator bypass `--force-api`). Costs apply. The only consent-gated tier: z.ai and QwenCloud are subscriptions and need no consent.
 6. **`ANTHROPIC_API_KEY` direct** — legacy opt-in fallback, cost warning logged.
 7. **Skip** — friendly log line naming why no tier was selectable; the per-node run exits 0.
@@ -33,28 +33,28 @@ The order above says which tier is preferred. Until v0.2.92 nothing said how to 
 |---|---|---|---|
 | `rate_limit` | 1 occurrence | 900 s (`VCO_SUMMARY_BREAKER_COOLDOWN`) | Retrying cannot succeed, and the clock is not yours to move. |
 | `auth` | 1 occurrence | 120 s (`VCO_SUMMARY_BREAKER_AUTH_COOLDOWN`) | Also unretryable — but *you* are the fix, and after re-authenticating you expect the next node to use the tier. |
-| `quota` / `trust` | 1 occurrence | 18 000 s = 5 h (`VCO_SUMMARY_BREAKER_QUOTA_COOLDOWN`) | Budget exhaustion lasts the account window; an untrusted workspace ends only when a human re-accepts the dialog. A fresh trip also records a `kg_summaries_degraded` deferral naming the pending rows. |
+| `quota` / `trust` | 1 occurrence | 18 000 s = 5 h (`VCO_SUMMARY_BREAKER_QUOTA_COOLDOWN`) | Budget exhaustion lasts the account window; an untrusted workspace ends only when a human re-accepts the dialog. A fresh trip of the **preferred** tier also records a `kg_summaries_degraded` deferral naming the pending rows (a fallback tier tripping while the preferred tier still serves only logs: nothing is degraded). |
 | `capacity` (529/503/timeout) | 3 consecutive (`VCO_SUMMARY_BREAKER_CAPACITY_STRIKES`) | 60 s (`VCO_SUMMARY_BREAKER_CAPACITY_COOLDOWN`) | Transient and self-recovering; a permanent latch on one 529 would be its own bug. |
 | `other` | 3 consecutive (`VCO_SUMMARY_BREAKER_OTHER_STRIKES`) | 18 000 s (`VCO_SUMMARY_BREAKER_OTHER_COOLDOWN`) | One unknown error never demotes, but an unclassified *storm* does (v0.2.96 — before it, a night of 304 consecutive failures never moved the breaker). |
 
 The latch is a JSON file in the VCT state dir, not an in-process dict, because the generator runs **one process per node** — an in-process latch would be re-armed once per node. It expires rather than persisting: a recovered endpoint must work again without the user deleting a file. Kill switch `VCO_SUMMARY_BREAKER=off`. A backend named explicitly via `KG_SUMMARY_BACKEND` is never auto-demoted or substituted.
 
-**2. Non-answer gate — a CONTENT condition.** A reply that is a refusal or a canned prompt-back (`"Ready. What do you need summarized?"`, `"I cannot..."`, an empty or sub-8-character string) is **not** a summary. `is_non_answer()` is prefix-anchored on purpose: a real technical summary may *mention* a refusal phrase, it does not *begin* with one. A non-answer **raises** and is never cached; it deliberately does **not** demote the tier and does **not** fall through to the next one — falling through is what would have hidden the Windows defect below, by quietly re-answering on Ollama. A content refusal (since v0.2.104) is **flagged, not final**: the node gets a `refused` entry in the `.node_formats.json` sidecar with no summary, one plain `REFUSED <path>` line is printed, the run exits 0 and never arms the auto-retry deferral — and the next ordinary sync tries the node again (a model may answer later, and a flagged entry is never treated as a usable summary). Other non-answers keep the old rule: not cached, and the per-node run exits 1.
+**2. Non-answer gate — a CONTENT condition.** A reply that is a refusal or a canned prompt-back (`"Ready. What do you need summarized?"`, `"I cannot..."`, an empty or sub-8-character string) is **not** a summary. `is_non_answer()` is prefix-anchored on purpose: a real technical summary may *mention* a refusal phrase, it does not *begin* with one. A non-answer **raises** and is never cached; it deliberately does **not** demote the tier and does **not** fall through to the next one — falling through is what would have hidden the Windows defect below, by quietly re-answering on the local model server. A content refusal (since v0.2.104) is **flagged, not final**: the node gets a `refused` entry in the `.node_formats.json` sidecar with no summary, one plain `REFUSED <path>` line is printed, the run exits 0 and never arms the auto-retry deferral — and the next ordinary sync tries the node again (a model may answer later, and a flagged entry is never treated as a usable summary). Other non-answers keep the old rule: not cached, and the per-node run exits 1.
 
 The read side matters as much as the write side: the generator (in both its per-node and `--all` modes) treats a *stored* non-answer as **not satisfied**, so poisoned rows regenerate on the next ordinary run with no user action. A stored non-answer chunk summary invalidates its entry; a **missing** chunk summary does not — absent is not poisoned, and treating it as such would re-run two whole-node LLM calls on every sync for any node whose chunk fetch keeps failing.
 
-Observability: every demotion, skipped tier and fallback prints a line naming the tier and the reason, and the sidecar's `backend` field records the tier that ACTUALLY answered — a summary produced by Ollama is never reported as one produced by the CLI.
+Observability: every demotion, skipped tier and fallback prints a line naming the tier and the reason, and the sidecar's `backend` field records the tier that ACTUALLY answered — a summary produced by the local model server is never reported as one produced by the CLI.
 
-## Ollama defaults (per [[uses::Ollama]] family)
+## Local model defaults (per model family — the Ollama-era sampling table, kept for llama.cpp; [[uses::Ollama]] is the lineage)
 
 | Family | temperature | top_p | top_k | num_predict | Notes |
 |---|---|---|---|---|---|
 | qwen3.5 / qwen3 | 0.5 | 0.8 | 20 | 1024 | `repeat_penalty` 1.1; pass `think: false`; `<think>` blocks stripped post-hoc (Ollama 0.5+ recognizes) |
 | gemma4 / gemma3 | 0.8 | 0.95 | 64 | 1024 | No thinking-mode quirks; accepts system prompts |
 
-Any other family gets temperature 0.4, top_p 0.9, num_predict 1024. Override the sampling params via `KG_SUMMARY_OLLAMA_OPTIONS='{...}'`. The context window is not a per-family option: every VCO generation request asks Ollama for the same machine-wide `num_ctx` (8192 by default, `VCO_OLLAMA_GENERATE_NUM_CTX`) so each model stays ONE resident copy; a `num_ctx` inside `KG_SUMMARY_OLLAMA_OPTIONS` is dropped with a stderr note.
+Any other family gets temperature 0.4, top_p 0.9, num_predict 1024. Override the sampling params via `KG_SUMMARY_OLLAMA_OPTIONS='{...}'`. The context window is not a request option: the served window is the local model server's preset (the registry row's `context`, 8192), the same for every caller, so each model stays ONE resident copy; a `num_ctx` inside `KG_SUMMARY_OLLAMA_OPTIONS` is dropped with a stderr note. The former `VCO_OLLAMA_GENERATE_NUM_CTX` override is retired (v0.2.111) and changes nothing.
 
-The model is resolved by `vco_lib.summary_model` (`python -m vco_lib.summary_model` prints it and the rule that chose it): `KG_SUMMARY_OLLAMA_MODEL`, else the Preferences "Ollama model" pick, else the model install recorded and pulled, else the hardware tier — on a GPU, the strongest of `qwen3.5:9b` (≈9.1 GB+ VRAM) and `qwen3.5:4b` (≈4.9 GB+) whose free-VRAM floor the card can hold (the tier table calls the same floor function the runtime guard applies, so it never assigns a model the guard would refuse); `gemma4:e4b` on a capable CPU with no GPU; `qwen3.5:0.8b` otherwise.
+The model is resolved by `vco_lib.summary_model` (`python -m vco_lib.summary_model` prints it and the rule that chose it): `KG_SUMMARY_OLLAMA_MODEL`, else the Preferences "Local model" pick, else the model install recorded and pulled, else the hardware tier — on a GPU, the strongest of `qwen3.5:9b` (≈9.1 GB+ VRAM) and `qwen3.5:4b` (≈4.9 GB+) whose free-VRAM floor the card can hold (the tier table calls the same floor function the runtime guard applies, so it never assigns a model the guard would refuse); `gemma4:e4b` on a capable CPU with no GPU; `qwen3.5:0.8b` otherwise.
 
 ## Title resolution
 

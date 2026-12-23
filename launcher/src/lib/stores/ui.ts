@@ -220,7 +220,7 @@ export async function routeTrayAction(payload: unknown, actions: ShellActions): 
   if (!action) return;
   switch (action.kind) {
     case 'check_updates':
-      await actions.goto('/preferences/updates');
+      await actions.goto('/preferences?section=update-options');
       await actions.manualCheck();
       return;
     case 'open_project':

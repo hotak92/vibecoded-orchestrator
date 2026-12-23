@@ -29,7 +29,7 @@ Backend ladder (in order; one home: templates/scripts/summary_backends.py):
   2. z.ai GLM                  → only when the vendor key resolves through the gateway
                                  registry (subscription — no consent gate).
   3. QwenCloud                 → same rule as z.ai (subscription — no consent gate).
-  4. Ollama (local, FREE)      → http://localhost:11435; skipped when the model is not
+  4. Local model server       → http://localhost:11435; skipped when the model is not
                                  pulled (never pulled at runtime); deferred while a
                                  code-graph walk runs or free VRAM is below the floor
                                  sized from the model (not applied when already loaded).
@@ -46,14 +46,14 @@ Env overrides:
   KG_SUMMARY_BACKEND        → force "cli" | "zai" | "qwen" | "ollama" | "openai" | "api" | "skip"
                               (auto-detect default; "api" = Anthropic, "openai" = OpenAI).
                               Unset: the launcher Preferences backend pin
-  KG_SUMMARY_OLLAMA_MODEL   → Ollama model tag. Unset: the machine's generation
+  KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
                               model (vco_lib.summary_model — Preferences pick,
                               else the model install recorded and pulled, else
                               the hardware tier: the strongest model whose
                               free-VRAM floor the card meets — qwen3.5:9b,
                               else qwen3.5:4b; gemma4:e4b on a capable CPU
                               with no GPU; qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → Ollama base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini — cheapest
                               summary-capable model as of 2026-05-21)
   KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
@@ -141,7 +141,7 @@ def __getattr__(name: str):
     # namespace (the "keep every name reachable" contract above) but is
     # resolved LAZILY on first access — summary_backends resolves the
     # machine's generation model (and, when vco_lib is missing from the
-    # interpreter, prints its stderr line) only when the Ollama tier is
+    # interpreter, prints its stderr line) only when the local tier is
     # actually consulted, not on every per-node import.
     if name == "OLLAMA_DEFAULT_MODEL":
         return getattr(_sb, name)
@@ -670,6 +670,7 @@ def _record_refusal(formats: dict, rel_path: str, title: str, c_hash: str,
         "refusal": str(exc),
         "content_hash": c_hash,
         "backend": _BACKEND_CACHE.get("choice", "?"),
+        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
     }
 
 
@@ -679,8 +680,8 @@ def _process_node_bulk(
     """Process one node in ``--all`` mode. Returns a status string.
 
     Status values: ``"skipped"``, ``"generated"``, ``"dry_run"``,
-    ``"archived"``, ``"archived_dropped"``, ``"refused:<msg>"``,
-    ``"nonanswer:<msg>"``, ``"error:<msg>"`` (the first four keep the
+    ``"archived"``, ``"archived_dropped"``, ``"untitled"``,
+    ``"refused:<msg>"``, ``"nonanswer:<msg>"``, ``"error:<msg>"`` (the first four keep the
     retired bulk generator's contract, so the progress/tally lines callers
     parse are unchanged). Every LLM call goes through the shared ladder.
 
@@ -697,7 +698,11 @@ def _process_node_bulk(
     """
     title, full_text, body = read_node(file_path)
     if not title:
-        return "error:no title (neither frontmatter title nor H1) — skipped"
+        # A property of the user's FILE, not a failure of this run (v0.2.107):
+        # as an ``error:`` it made every ``--all`` exit 1, so kg-sync re-raised
+        # ``kg_node_formats_refresh_failed`` after every sync and no retry
+        # could ever clear it. A named skip, like the single-file mode's.
+        return "untitled"
     rel_path = _sidecar_key(file_path)
 
     # Archived nodes skip the summarization entirely (owner decision
@@ -746,6 +751,7 @@ def _process_node_bulk(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": c_hash,
         "backend": _BACKEND_CACHE.get("choice", "?"),
+        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
     }
 
     chunks = get_chunks_from_weaviate(title, rel_path)
@@ -790,8 +796,10 @@ def _run_bulk(args: argparse.Namespace) -> int:
     * ``0`` — the pass COMPLETED. Nodes may have been skipped (unchanged,
       archived), refused (``refused:`` — flagged in the sidecar, retried by
       the next ordinary sync; owner ruling 2026-10-18) or unanswered
-      (``nonanswer:`` — nothing cached): those ARE success; the tally line
-      names the counts so nothing is invisible.
+      (``nonanswer:`` — nothing cached), or have no title (``untitled`` —
+      nothing to summarize under; each is named, and listed again after the
+      tally): those ARE success; the tally line names the counts so nothing
+      is invisible.
     * ``1`` — a node errored for a non-refusal reason (a tier's transport
       failed, a parse broke). Potentially transient → the bulk callers
       (kg-sync's post-sync refresh, the schema-migration regeneration)
@@ -849,6 +857,7 @@ def _run_bulk(args: argparse.Namespace) -> int:
     total = len(files)
     skipped = generated = errors = dry_count = archived_count = 0
     nonanswers = refused = 0
+    untitled: list = []
     started = time.time()
     for i, file_path in enumerate(files, 1):
         node_start = time.time()
@@ -865,6 +874,12 @@ def _run_bulk(args: argparse.Namespace) -> int:
             # The marker substring is load-bearing (ARCHIVED_SKIP_MARKER —
             # the launcher's ARCHIVED_MARKER matches it).
             print(f"[{i}/{total}] SKIP  {rel} (archived, skipping)")
+        elif status == "untitled":
+            untitled.append(rel)
+            print(
+                f"[{i}/{total}] SKIP  {rel} (no title: neither a frontmatter "
+                f"title nor an H1 — add one to get a summary)"
+            )
         elif status == "dry_run":
             dry_count += 1
             print(f"[{i}/{total}] DRY   {rel}")
@@ -911,7 +926,13 @@ def _run_bulk(args: argparse.Namespace) -> int:
         f"refused: {refused}, "
         f"non-answer: {nonanswers}, "
         f"dry-run: {dry_count}, errors: {errors}, archived: {archived_count}"
+        + (f", no title: {len(untitled)}" if untitled else "")
     )
+    if untitled:
+        print(
+            f"Skipped {len(untitled)} node(s) without a title (not an error; "
+            f"add a frontmatter `title:` or an H1): " + ", ".join(untitled)
+        )
     if not args.dry_run and (generated or archived_count or refused):
         print(f"Sidecar saved incrementally to {FORMATS_PATH}")
     return 1 if errors else 0
@@ -1050,6 +1071,7 @@ def main():
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": c_hash,
         "backend": _BACKEND_CACHE.get("choice", "?"),
+        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
     }
 
     chunks = get_chunks_from_weaviate(title, rel_path)

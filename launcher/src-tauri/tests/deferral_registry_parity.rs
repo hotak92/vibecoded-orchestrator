@@ -120,6 +120,23 @@ fn ownership_sets_are_stable() {
     );
 }
 
+/// The four v0.2.111 native/GPU rows must be present and actionable in the
+/// registry the shipped launcher embeds (an unregistered id would otherwise
+/// inherit the same default class and make a class-only assertion vacuous).
+#[test]
+fn native_gpu_conditions_are_registered_action_required() {
+    let r = &*deferral_registry::REGISTRY;
+    for cid in [
+        "local_models_runtime_missing",
+        "local_models_gpu_unavailable",
+        "local_models_gpu_not_offloading",
+        "local_models_native_unsupervised",
+    ] {
+        assert!(r.get(cid).is_some(), "{cid} is not registered");
+        assert_eq!(r.disposition_for(cid), "action_required", "{cid}");
+    }
+}
+
 /// The table only uses `*` wildcards. The Rust matcher deliberately does not
 /// implement `?` / `[...]`, so a row using them would resolve differently in
 /// the two languages; catch it here rather than in the field.

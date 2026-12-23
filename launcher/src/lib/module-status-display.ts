@@ -267,7 +267,7 @@ export function statusBadgeLabel(status: ModuleStatus): string {
  *
  * Why this exists: the `/modules` ModuleCatalog tile wired per-status
  * buttons (Retry / Update / Start) inline, but the Home Library grid
- * (routes/+page.svelte) and the right detail panel (RightSidebar.svelte)
+ * (routes/+page.svelte) and its old right detail panel (since retired)
  * rendered the SAME status badge ("Reinstall needed", "Update available")
  * as a dead, non-interactive label — so a user seeing "RL Reranker —
  * Reinstall needed" on Home had no way to act on it there. This helper
@@ -316,10 +316,10 @@ export function moduleActionForKind(
 
 /**
  * v0.2.92: project-scoped override for a module card/rail's action.
- * Shared by the Home Library grid (`routes/+page.svelte`) and the
- * right-rail "Quick Actions" panel (`RightSidebar.svelte`) — both render
- * an action button straight off the catalog `kind` and both hit the same
- * bug, so the fix lives here once rather than being duplicated per surface.
+ * Shared by the Home card and the Home details drawer (both resolved once
+ * per card in `routes/+page.svelte`) and the Modules page tile — every
+ * surface renders an action button straight off the catalog `kind` and
+ * would hit the same bug, so the fix lives here once.
  *
  * Why this exists (field report, 2026-08-31): the catalog `kind` that
  * drives `moduleActionForKind` is computed by `lookup_install_state`
@@ -345,15 +345,14 @@ export function moduleActionForKind(
  * creates a fresh row for this project regardless of any other project's
  * install state), so we offer "Install" instead and flag the mismatch via
  * `kindOverride` so the caller's own badge/label vocabulary (Home says
- * "Available", the right-rail Status row says "Not installed" — see
- * `RightSidebar.svelte`'s `statusLabel`) renders the honest string instead
- * of "Update available" next to an Install button.
+ * "Available") renders the honest string instead of "Update available"
+ * next to an Install button.
  *
  * `kindOverride` deliberately carries the neutral catalog-kind value
  * ('available'), not literal display text — each surface already owns its
- * own kind → text mapping (`badgeFor` in +page.svelte, `statusLabel` in
- * RightSidebar.svelte) and should keep using it for every kind, this one
- * included, rather than this helper duplicating either surface's copy.
+ * own kind → text mapping (`homeStatusLabel` in home-catalog-view.ts for the
+ * Home card and its details drawer) and should keep using it for every kind,
+ * this one included, rather than this helper duplicating a surface's copy.
  *
  * The 'broken' / 'error' kinds are NOT touched here: their action
  * (`install_module_for_project`, labelled Reinstall / Retry install) is

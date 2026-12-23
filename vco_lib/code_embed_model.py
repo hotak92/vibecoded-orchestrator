@@ -19,7 +19,8 @@ Owner ruling 2026-10-10 — a selection is APPLIED, automatically and additively
 when the target differs from the record, the ordinary paths (every analyzer run
 that is not a single-file edit, the incremental sync, the launcher build, the
 bundle update's self-heal) add the target's named vector to the collections
-(:func:`vco_lib.weaviate_schema.add_named_vector_slot`, vector-preserving) and
+(:func:`vco_lib.weaviate_schema.add_named_vector_slot`: in place, no class is
+dropped or copied) and
 the walk embeds the rows that lack it (the P299-B5 vectorless veto under
 force-rewalk) while the old vectors stay. Searches keep the recorded model until
 the target slot is COMPLETE (every row has it); then the record flips. Switching
@@ -44,7 +45,7 @@ Target precedence (first hit wins):
 3. the install default — ``app_state[default_code_embedding]`` (install.py's
    hardware ladder; the "Default code embedding" dropdown).
 3b. the install RECORD — the code model of the profile install wrote at step 7
-   (``<orchestrator>/.claude/state/ollama_pull_profile.json``, the same value
+   (``<orchestrator>/.claude/state/local_models_profile.json``, the same value
    the pull plan and compose derive from; v0.2.103 F1).
 4. ``CODE_EMBED_BACKEND`` env — the code_embed CONTAINER's selector, which
    install.py projects into the root's settings env: a default only, never an
@@ -88,7 +89,7 @@ from vco_lib.embedding_service import (
 #: ``APP_STATE_KEY_CODE_EMBED_*`` — MUST MATCH those constants).
 APP_STATE_KEY_CODE_EMBED_OVERRIDE = "code_embed_backend_override"
 APP_STATE_KEY_CODE_EMBED_OPENAI_MODEL = "code_embed_openai_model"
-APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = "code_embed_ollama_model"
+APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = "code_embed_local_model"
 #: install.py's hardware-ladder pick / the "Default code embedding" dropdown.
 from vco_lib.code_embed_serving import APP_STATE_KEY_DEFAULT_CODE_EMBED  # noqa: E402,F401
 
@@ -206,7 +207,7 @@ def code_model_slot(model: str) -> "tuple[str, int]":
     slot, dim = _resolve_code_slot(_to_openai_api_model(model or ""))
     if slot == DEFAULT_CODE_SLOT[0]:
         try:
-            from vco_lib.embedding_providers.ollama import KNOWN_OLLAMA_DIMS
+            from vco_lib.embedding_providers.local_models import KNOWN_OLLAMA_DIMS
 
             dim = int(KNOWN_OLLAMA_DIMS.get(model, dim))
         except Exception:  # noqa: BLE001 — the catalog dim is the fallback
@@ -371,7 +372,7 @@ _SOURCE_LABEL = {
     SOURCE_PROJECT: "this project's Codegraph-tab selection",
     SOURCE_PREFERENCES: f"the Preferences pin ({APP_STATE_KEY_CODE_EMBED_OVERRIDE})",
     SOURCE_DEFAULT: f"the install default ({APP_STATE_KEY_DEFAULT_CODE_EMBED})",
-    SOURCE_INSTALL_RECORD: "the recorded install profile (ollama_pull_profile.json)",
+    SOURCE_INSTALL_RECORD: "the recorded install profile (local_models_profile.json)",
     SOURCE_INSTALL_ENV: "the install-projected CODE_EMBED_BACKEND",
     SOURCE_HARDWARE: "the hardware ladder (vco_lib.embedding_selection)",
     SOURCE_RECORDED: "this project's recorded code-graph model",

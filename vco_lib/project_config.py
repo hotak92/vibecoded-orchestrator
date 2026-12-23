@@ -98,6 +98,11 @@ import requests.adapters
 
 from vco_lib.hub_ensure import DEFAULT_HUB_PORT as _HUB_DEFAULT_PORT
 from vco_lib.hub_ensure import resolve_hub_port
+from vco_lib.native_lifecycle_timing import (
+    HUB_STOP_CLI_TIMEOUT_S,
+    HUB_STOP_TIMEOUT_S,
+    NATIVE_ACTION_CLIENT_TIMEOUT_S,
+)
 from vco_lib.paths import vct_root_dir
 
 
@@ -134,6 +139,10 @@ HUB_DISCOVERY_TTL_SECONDS: float = 5.0
 #: while still failing fast when the launcher isn't running.
 _CONNECT_TIMEOUT_SECONDS: float = 2.0
 _READ_TIMEOUT_SECONDS: float = 5.0
+# The native local model server's lifecycle timeouts (`NATIVE_ACTION_CLIENT_TIMEOUT_S`,
+# `HUB_STOP_TIMEOUT_S`, `HUB_STOP_CLI_TIMEOUT_S`) live in the stdlib-only leaf
+# `vco_lib.native_lifecycle_timing` — `install.py` imports that leaf in-process —
+# and are re-exported here unchanged for the readers that already use this module.
 
 #: v0.2.102 (W6-AB): READ timeout for a SECRET read (``/env`` and the
 #: ``by-path`` lookup that precedes it). The hub answers a secret read from
@@ -626,6 +635,11 @@ class ProjectConfig:
     #: empty string, which callers treat as "unset" (fall through to the
     #: projected ``CODE_EMBED_SERVICE_URL``).
     code_embed_url: str = ""
+    #: v0.2.111 P7: the local model server's URL under its runtime-neutral
+    #: name — the same row as ``ollama_url``, which stays in the body for
+    #: clients already on disk. Additive (``schema_version`` is unchanged): a
+    #: pre-v0.2.111 hub omits it and the parser back-fills ``ollama_url``.
+    local_models_url: str = ""
     #: v0.2.102 W5-A (M3) — what THIS project declared its own on the
     #: launcher's Identity tab (``project_infra_declarations``; see
     #: :mod:`vco_lib.infra_declarations`). Additive: a pre-v0.2.102 hub omits
@@ -1576,6 +1590,7 @@ def _from_hub_body(body: dict[str, Any]) -> ProjectConfig:
                 body.get("code_graph_bound") is True
             ),
             code_embed_url=str(body.get("code_embed_url") or ""),
+            local_models_url=str(body.get("local_models_url") or body["ollama_url"]),
             # v0.2.102 W5-A (M3) additive declaration lists.
             external_collections=_str_list(body.get("external_collections")),
             unmanaged_containers=_str_list(body.get("unmanaged_containers")),
@@ -1879,7 +1894,8 @@ def claude_session_dir_for(workspace_path: Path) -> Path:
 
 
 def hub_post_json(
-    route: str, body: dict[str, Any], *, project_id: str | None = None
+    route: str, body: dict[str, Any], *, project_id: str | None = None,
+    read_timeout: float | None = None,
 ) -> requests.Response:
     """POST ``body`` as JSON to ``/api/v1/<route>`` on the local hub.
 
@@ -1905,6 +1921,7 @@ def hub_post_json(
     ):
         raise HubUnreachable("VCT_DISABLE_HUB_RESOLVER set; hub POST short-circuited")
     route = route.lstrip("/")
+    read_timeout = _READ_TIMEOUT_SECONDS if read_timeout is None else read_timeout
     resp: requests.Response | None = None
     for attempt in range(2):
         port, token = _discover_hub()
@@ -1914,7 +1931,7 @@ def hub_post_json(
                 f"http://127.0.0.1:{port}/api/v1/{route}",
                 json=body,
                 headers={"Authorization": f"Bearer {bearer}"},
-                timeout=(_CONNECT_TIMEOUT_SECONDS, _READ_TIMEOUT_SECONDS),
+                timeout=(_CONNECT_TIMEOUT_SECONDS, read_timeout),
             )
         except requests.RequestException as exc:
             raise HubUnreachable(f"hub POST failed: {exc}") from exc
@@ -1926,7 +1943,7 @@ def hub_post_json(
                         f"http://127.0.0.1:{port}/api/v1/{route}",
                         json=body,
                         headers={"Authorization": f"Bearer {fallback}"},
-                        timeout=(_CONNECT_TIMEOUT_SECONDS, _READ_TIMEOUT_SECONDS),
+                        timeout=(_CONNECT_TIMEOUT_SECONDS, read_timeout),
                     )
                 except requests.RequestException:
                     return resp  # keep the original refusal
@@ -1948,9 +1965,12 @@ __all__ = [
     "FieldNotFound",
     "Forbidden",
     "HUB_DISCOVERY_TTL_SECONDS",
+    "HUB_STOP_CLI_TIMEOUT_S",
+    "HUB_STOP_TIMEOUT_S",
     "HubNotResponding",
     "HubNotRunning",
     "HubUnreachable",
+    "NATIVE_ACTION_CLIENT_TIMEOUT_S",
     "ProjectConfig",
     "SECRET_READ_TIMEOUT_SECONDS",
     "ProjectNotFound",

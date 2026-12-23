@@ -79,12 +79,61 @@ impl CommandExt for tokio::process::Command {
     }
 }
 
+/// What the OS says about a pid — the platform-neutral shape of the probe
+/// behind [`pid_is_alive`], so the DECISION is one function tested on every
+/// OS and each platform only translates its own API into it.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessState {
+    /// Exists and is running.
+    Running,
+    /// Exists as an object, but the process has TERMINATED. Windows only:
+    /// a process object outlives its process for as long as any handle to it
+    /// is open (the parent's undisposed `Child`, a `sysinfo` snapshot, any
+    /// other process), and `OpenProcess` keeps succeeding on its pid
+    /// meanwhile. It is not running and it will never run again.
+    Exited,
+    /// No such process.
+    Gone,
+    /// The OS would not say (an error that is neither "gone" nor "running").
+    Unknown,
+}
+
+/// [`pid_is_alive`]'s decision over a probe answer: running, or unknown, is
+/// "alive"; gone, and EXITED, is "dead".
+///
+/// `Unknown` stays "alive" on purpose — the pre-existing conservative rule
+/// ("the worst case is we keep a stale file for one extra restart").
+/// `Exited` is dead (v0.2.112). The Windows branch used to answer "alive"
+/// for it, because `OpenProcess` succeeding was its only test; so an exited
+/// process whose object was still held — the usual shape right after a
+/// parent has waited a child without dropping the handle, or while any
+/// `sysinfo` snapshot is alive — kept its pid "alive" for every caller: a
+/// dead hub's lockfile was never reclaimed, a terminated server was waited
+/// for until the caller's deadline, a killed process tree read as still up.
+pub(crate) fn alive_from_state(state: ProcessState) -> bool {
+    matches!(state, ProcessState::Running | ProcessState::Unknown)
+}
+
+/// [`pid_is_alive`] over an injected probe — the unit-testable form (the
+/// decision is exercised with probe answers no host can be made to give on
+/// demand, on every OS).
+pub(crate) fn pid_is_alive_with(probe: impl FnOnce(u32) -> ProcessState, pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    alive_from_state(probe(pid))
+}
+
 /// Check whether a given PID is still alive.
 ///
 /// Cross-OS: `kill(pid, 0)` on POSIX (signal 0 means "validate the
 /// target without sending a signal"; ESRCH = dead, success = alive),
-/// `OpenProcess` on Windows (returns NULL when the PID doesn't
-/// exist). Returns `false` on any error (assume dead — the worst case
+/// `OpenProcess` + `GetExitCodeProcess` on Windows: NULL from
+/// `OpenProcess` is dead, and so is a process whose exit code is no longer
+/// `STILL_ACTIVE` — an EXITED process keeps its pid and answers
+/// `OpenProcess` while any handle to it is open (see [`ProcessState::Exited`]).
+/// Returns `false` on any error (assume dead — the worst case
 /// is we keep a stale file for one extra restart).
 ///
 /// Defense in depth: rejects sentinel pids (0, > i32::MAX) before
@@ -94,10 +143,12 @@ impl CommandExt for tokio::process::Command {
 /// a negative pid_t. None of those are the per-process liveness check
 /// callers actually want — so refuse early.
 pub fn pid_is_alive(pid: u32) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
+    pid_is_alive_with(process_state, pid)
+}
 
+/// The platform probe behind [`pid_is_alive`]. Takes a pid the sentinel
+/// guard already accepted.
+fn process_state(pid: u32) -> ProcessState {
     #[cfg(unix)]
     {
         // libc::kill(pid, 0) returns 0 if the process exists. -1 with
@@ -111,39 +162,57 @@ pub fn pid_is_alive(pid: u32) -> bool {
         // or `__error()` (macOS) directly.
         //
         // Safety: kill(pid, 0) is async-signal-safe per POSIX. We
-        // call it before reading errno so the errno value belongs
-        // to this call. The pid guard above ensures the cast to
-        // pid_t is always positive on 32-bit-pid_t systems.
+        // call it before reading errno so the errno value belongs to
+        // this call. The pid guard in `pid_is_alive_with` ensures the
+        // cast to pid_t is always positive on 32-bit-pid_t systems.
         unsafe {
             if libc::kill(pid as libc::pid_t, 0) == 0 {
-                return true;
+                return ProcessState::Running;
             }
         }
         let raw = std::io::Error::last_os_error().raw_os_error();
-        raw != Some(libc::ESRCH)
+        if raw == Some(libc::ESRCH) {
+            ProcessState::Gone
+        } else {
+            ProcessState::Unknown
+        }
     }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        // SAFETY: OpenProcess is a thin FFI call. On failure we get
-        // NULL; on success we close the returned handle immediately.
+        // `STILL_ACTIVE` is the exit code a RUNNING process reports.
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: thin FFI calls. `OpenProcess` gives NULL on failure (no
+        // such pid, or no access — both "gone" to us, as before). On success
+        // the handle is closed on every path.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
-                false
-            } else {
-                CloseHandle(handle);
-                true
+                return ProcessState::Gone;
             }
+            let mut code: u32 = 0;
+            // `GetExitCodeProcess` failing is not evidence of anything: the
+            // process exists, so answer Unknown (conservative "alive").
+            let state = if GetExitCodeProcess(handle, &mut code) != 0 {
+                if code == STILL_ACTIVE {
+                    ProcessState::Running
+                } else {
+                    ProcessState::Exited
+                }
+            } else {
+                ProcessState::Unknown
+            };
+            CloseHandle(handle);
+            state
         }
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
-        true
+        ProcessState::Unknown
     }
 }
 
@@ -356,6 +425,253 @@ pub fn process_start_token(pid: u32) -> Option<String> {
     }
 }
 
+/// [`start_token_verdict`] outcomes — the Rust names of
+/// `vco_lib/deferral_probes.py`'s `IDENTITY_SAME` / `IDENTITY_REUSED`, with
+/// its `IDENTITY_BAND` and `IDENTITY_UNKNOWN` folded into `Unknown` (both
+/// mean "cannot tell", and every caller here treats them alike).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartTokenVerdict {
+    /// The same process instance.
+    Same,
+    /// The pid now names a DIFFERENT process (it was reused).
+    Reused,
+    /// No comparison possible, or a `wall:` gap in the "cannot tell" band.
+    Unknown,
+}
+
+/// A `wall:` start-token gap of at least this many seconds names a
+/// different process. MUST MATCH `vco_lib/deferral_probes.py`
+/// `_WALL_REUSED_MIN_DELTA_S`.
+pub const WALL_REUSED_MIN_DELTA_SECS: f64 = 3.0;
+
+/// Compare a recorded [`process_start_token`] with the current one.
+///
+/// MUST MATCH `vco_lib/deferral_probes.py::process_identity_verdict` (the
+/// Python home of the rule): `proc:` tokens compare exactly; `wall:` tokens
+/// are the same process within 1 s (the Rust writer truncates to whole
+/// seconds, the Python one keeps milliseconds), a different one from
+/// [`WALL_REUSED_MIN_DELTA_SECS`], and "cannot tell" in between. Mixed kinds,
+/// a missing side or a malformed value are `Unknown`.
+pub fn start_token_verdict(recorded: Option<&str>, current: Option<&str>) -> StartTokenVerdict {
+    let (Some(rec), Some(cur)) = (recorded, current) else {
+        return StartTokenVerdict::Unknown;
+    };
+    let (Some((rec_kind, rec_val)), Some((cur_kind, cur_val))) =
+        (rec.split_once(':'), cur.split_once(':'))
+    else {
+        return StartTokenVerdict::Unknown;
+    };
+    if rec_kind != cur_kind {
+        return StartTokenVerdict::Unknown;
+    }
+    if rec_kind == "proc" {
+        return if rec_val == cur_val {
+            StartTokenVerdict::Same
+        } else {
+            StartTokenVerdict::Reused
+        };
+    }
+    let (Ok(a), Ok(b)) = (rec_val.parse::<f64>(), cur_val.parse::<f64>()) else {
+        return StartTokenVerdict::Unknown;
+    };
+    let delta = (a - b).abs();
+    if delta <= 1.0 {
+        StartTokenVerdict::Same
+    } else if delta < WALL_REUSED_MIN_DELTA_SECS {
+        StartTokenVerdict::Unknown
+    } else {
+        StartTokenVerdict::Reused
+    }
+}
+
+/// The executable image currently running as `pid`, or `None` when that
+/// identity cannot be read. Used with a start token when adopting a process:
+/// a pid file's pathname alone is not proof of what the live pid executes.
+pub fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let target = Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
+        return sys.process(target)?.exe().map(std::path::Path::to_path_buf);
+    }
+}
+
+/// The command line of `pid`, or `None` when it cannot be read (gone, no
+/// permission, sentinel pid) or is empty (a zombie, a kernel thread).
+///
+/// Linux reads `/proc/<pid>/cmdline` directly; macOS and Windows go through
+/// `sysinfo`'s process table (the same crate [`kill_descendants`] uses).
+pub fn process_cmdline(pid: u32) -> Option<Vec<String>> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    let args: Vec<String> = {
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        raw.split(|b| *b == 0)
+            .filter(|a| !a.is_empty())
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let args: Vec<String> = {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let target = Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        sys.process(target)?
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    if args.is_empty() {
+        None
+    } else {
+        Some(args)
+    }
+}
+
+/// End the process `pid` that was identified by `start_token`: a graceful
+/// signal first (SIGTERM; `TerminateProcess` on Windows, which has no
+/// graceful signal), then a hard kill after `grace` — but only if the pid
+/// still names that same process ([`start_token_verdict`] `Same`), so a pid
+/// recycled during the grace is never touched. Returns whether the process
+/// is gone afterwards. Best effort: never panics.
+///
+/// The CALLER verifies identity before calling (see
+/// `vct-hub/src/mcp_liveness.rs`); this re-checks it before each signal.
+pub fn terminate_verified(pid: u32, start_token: &str, grace: std::time::Duration) -> bool {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+
+    if pid == 0 || pid > i32::MAX as u32 || pid == std::process::id() {
+        return false;
+    }
+    let same = || {
+        start_token_verdict(Some(start_token), process_start_token(pid).as_deref())
+            == StartTokenVerdict::Same
+    };
+    // A process that has exited but is not yet reaped by its parent (a
+    // zombie, Linux `State: Z`) counts as gone: it holds no pipe any more.
+    let gone = || {
+        if !pid_is_alive(pid) {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some((_, tail)) = raw.rsplit_once(')') {
+                return tail.split_whitespace().next() == Some("Z");
+            }
+        }
+        false
+    };
+    let target = Pid::from_u32(pid);
+    let signal = |hard: bool| -> bool {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
+        let Some(proc) = sys.process(target) else {
+            return false;
+        };
+        if hard {
+            return proc.kill();
+        }
+        match proc.kill_with(sysinfo::Signal::Term) {
+            Some(ok) => ok,
+            None => proc.kill(),
+        }
+    };
+    if !same() {
+        return gone();
+    }
+    signal(false);
+    let deadline = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < deadline {
+        if gone() || !same() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if same() && !gone() {
+        signal(true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    gone() || !same()
+}
+
+/// A process held open by ONE handle (Windows).
+///
+/// While the handle is open the pid cannot be given to another process, so
+/// an identity read after [`PinnedProcess::open`], the wait and the
+/// termination are all about the same process. `pid_is_alive` re-opens the
+/// pid by number and cannot promise that.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct PinnedProcess {
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+impl PinnedProcess {
+    /// Open `pid` for the wait, the identity query and the termination.
+    pub fn open(pid: u32) -> std::io::Result<Self> {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+        // SAFETY: a thin FFI call; a non-null handle is owned from here on.
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self {
+                handle: std::os::windows::io::OwnedHandle::from_raw_handle(handle),
+            })
+        }
+    }
+
+    /// Has the process exited?
+    pub fn has_exited(&self) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is open for as long as `self`.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    /// `TerminateProcess`. A process that has exited meanwhile is a success.
+    pub fn terminate(&self, exit_code: u32) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        // SAFETY: the handle is open for as long as `self`.
+        if unsafe { TerminateProcess(self.handle.as_raw_handle(), exit_code) } != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if self.has_exited() {
+            return Ok(());
+        }
+        Err(e)
+    }
+}
+
 /// Why [`output_bounded`] produced no [`std::process::Output`].
 #[derive(Debug)]
 pub enum BoundedError {
@@ -422,7 +738,11 @@ pub fn output_bounded(
     use std::process::Stdio;
 
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     // Its own process group on POSIX, so the deadline kill reaches what the
     // child started too (`sh -c 'x; sleep 30'`): a surviving grandchild
     // would hold the pipes open and the bound would not be one.
@@ -434,7 +754,10 @@ pub fn output_bounded(
     let mut child = cmd.spawn().map_err(BoundedError::Spawn)?;
 
     type Shared = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
-    fn drain<P: Read + Send + 'static>(pipe: Option<P>, done: std::sync::mpsc::Sender<()>) -> Shared {
+    fn drain<P: Read + Send + 'static>(
+        pipe: Option<P>,
+        done: std::sync::mpsc::Sender<()>,
+    ) -> Shared {
         let buf: Shared = Default::default();
         let sink = buf.clone();
         std::thread::spawn(move || {
@@ -443,7 +766,10 @@ pub fn output_bounded(
                 loop {
                     match p.read(&mut chunk) {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => sink.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                        Ok(n) => sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
                     }
                 }
             }
@@ -497,8 +823,12 @@ pub fn output_bounded(
     };
     // The pipes reach EOF once every holder exits. A detached grandchild that
     // inherited them would keep them open past the child's own exit, so the
-    // wait for EOF is itself bounded; what was read by then is kept.
-    let grace = std::time::Duration::from_secs(2);
+    // wait for EOF is itself bounded; what was read by then is kept. At
+    // most two graces past the outcome (one per pipe, waited for in turn):
+    // that overhead is a term of the native lifecycle timeouts
+    // (`native_lifecycle_timing::PIPE_DRAIN_MS`, which IS this grace), pinned
+    // by the test with a grandchild that keeps both pipes open.
+    let grace = crate::services::native_lifecycle_timing::PIPE_DRAIN_GRACE;
     for _ in 0..2 {
         if done_rx.recv_timeout(grace).is_err() {
             break;
@@ -519,15 +849,26 @@ pub fn output_bounded(
                 },
                 None => None,
             };
-            Ok(BoundedOutput { status, stdout, stderr, stdin_error })
+            Ok(BoundedOutput {
+                status,
+                stdout,
+                stderr,
+                stdin_error,
+            })
         }
-        Err(None) => Err(BoundedError::TimedOut { after: limit, stdout, stderr }),
+        Err(None) => Err(BoundedError::TimedOut {
+            after: limit,
+            stdout,
+            stderr,
+        }),
         Err(Some(e)) => Err(BoundedError::Wait(e)),
     }
 }
 
 /// Kill `child` — on POSIX its whole process group ([`output_bounded`] made
-/// it a group leader) — and reap it.
+/// it a group leader) — and reap it. The reap (`wait`) has no deadline of
+/// its own: it is the one unbounded wait in a run, carried as a term in the
+/// native lifecycle timeouts (`native_lifecycle_timing::KILL_REAP_MS`).
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
@@ -563,7 +904,11 @@ pub const STDERR_LINE_CAP: usize = 300;
 /// `signal: 9 (SIGKILL)` / Windows `exit code: 1`, never a made-up `-1` —
 /// then what stderr said, or `no stderr` when it said nothing. Shape:
 /// `"<status>: <stderr evidence>"`.
-pub fn failure_evidence(status: &std::process::ExitStatus, stderr: &str, keep: StderrKeep) -> String {
+pub fn failure_evidence(
+    status: &std::process::ExitStatus,
+    stderr: &str,
+    keep: StderrKeep,
+) -> String {
     let text = match keep {
         StderrKeep::FirstLine => stderr
             .lines()
@@ -690,9 +1035,7 @@ where
     W: std::future::Future<Output = std::io::Result<std::process::ExitStatus>>,
 {
     let ((), stderr_tail) = tokio::join!(read, drain_stderr);
-    let status = wait
-        .await
-        .map_err(|e| format!("wait analyzer: {}", e))?;
+    let status = wait.await.map_err(|e| format!("wait analyzer: {}", e))?;
     Ok((status, stderr_tail))
 }
 
@@ -776,10 +1119,70 @@ mod tests {
     fn start_token_is_stable_for_a_live_process_and_none_for_sentinels() {
         let me = std::process::id();
         let a = process_start_token(me).expect("own token readable");
-        assert_eq!(process_start_token(me).as_deref(), Some(a.as_str()), "stable");
+        assert_eq!(
+            process_start_token(me).as_deref(),
+            Some(a.as_str()),
+            "stable"
+        );
         assert!(a.starts_with("proc:") || a.starts_with("wall:"), "{a}");
         assert_eq!(process_start_token(0), None);
         assert_eq!(process_start_token(u32::MAX), None);
+    }
+
+    /// Mirror of `vco_lib/deferral_probes.py::process_identity_verdict`
+    /// (`tests/test_v02107_mcp_watchdog.py` pins the Python side of the same
+    /// table).
+    #[test]
+    fn start_token_verdict_matches_the_python_rule() {
+        use StartTokenVerdict::*;
+        let v = |a: Option<&str>, b: Option<&str>| start_token_verdict(a, b);
+        assert_eq!(v(Some("proc:10"), Some("proc:10")), Same);
+        assert_eq!(v(Some("proc:10"), Some("proc:11")), Reused);
+        assert_eq!(v(Some("wall:100.000"), Some("wall:100.900")), Same);
+        assert_eq!(v(Some("wall:100.000"), Some("wall:102.000")), Unknown);
+        assert_eq!(v(Some("wall:100.000"), Some("wall:103.000")), Reused);
+        assert_eq!(v(Some("proc:10"), Some("wall:10.000")), Unknown);
+        assert_eq!(v(None, Some("proc:10")), Unknown);
+        assert_eq!(v(Some("proc:10"), None), Unknown);
+        assert_eq!(v(Some("garbage"), Some("proc:10")), Unknown);
+        assert_eq!(v(Some("wall:x"), Some("wall:1.0")), Unknown);
+    }
+
+    #[test]
+    fn own_cmdline_is_readable_and_sentinels_are_not() {
+        let args = process_cmdline(std::process::id()).expect("own cmdline");
+        assert!(!args.is_empty());
+        assert_eq!(process_cmdline(0), None);
+        assert_eq!(process_cmdline(u32::MAX), None);
+    }
+
+    #[test]
+    fn terminate_verified_refuses_self_sentinels_and_a_wrong_token() {
+        let grace = std::time::Duration::from_millis(10);
+        assert!(!terminate_verified(0, "proc:1", grace));
+        assert!(!terminate_verified(std::process::id(), "proc:1", grace));
+        // A token that does not name the live process: never signalled,
+        // and it is reported as still present.
+        #[cfg(unix)]
+        {
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            assert!(!terminate_verified(pid, "proc:1", grace));
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "a mismatched token must not signal"
+            );
+            let tok = process_start_token(pid).unwrap();
+            assert!(terminate_verified(
+                pid,
+                &tok,
+                std::time::Duration::from_secs(5)
+            ));
+            let _ = child.wait();
+        }
     }
 
     /// The `/proc/<pid>/stat` index matches the Python twin's
@@ -824,12 +1227,61 @@ mod tests {
             .expect("spawn cmd /c exit");
         let pid = child.id();
         let _ = child.wait();
+        // Close OUR handle before asking (v0.2.112). On Windows a process
+        // object outlives the process for as long as one handle to it is
+        // open: with `child` still alive here the pid kept answering
+        // `OpenProcess`, and the test failed on every Windows machine. A
+        // caller that has dropped its `Child` — what production does once
+        // it stops owning the process — sees the pid disappear; the
+        // handle-still-open case is pinned separately below
+        // (`an_exited_process_held_by_an_open_handle_is_dead`).
+        drop(child);
         // Small sleep to let the kernel reap zombie + free the PID
         // slot on Linux. 50ms is enough in practice; the test is
         // tolerant if not (we'd false-positive "alive" rarely, but
         // CI doesn't see PID-recycle pressure on a 50ms scale).
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!pid_is_alive(pid), "pid {} should be dead", pid);
+    }
+
+    /// v0.2.112: the decision over each probe answer, on every OS. The
+    /// `Exited` row is the Windows field bug: an exited process whose object
+    /// is still held (open `Child` handle, `sysinfo` snapshot) used to read
+    /// "alive". Mutation check: make `alive_from_state` count `Exited` as
+    /// alive and this fails.
+    #[test]
+    fn an_exited_process_whose_object_is_still_held_is_dead() {
+        assert!(!pid_is_alive_with(|_| ProcessState::Exited, 4242));
+        assert!(pid_is_alive_with(|_| ProcessState::Running, 4242));
+        assert!(!pid_is_alive_with(|_| ProcessState::Gone, 4242));
+        // Unknown stays conservative: never delete a lockfile on a guess.
+        assert!(pid_is_alive_with(|_| ProcessState::Unknown, 4242));
+        // The sentinel guard runs BEFORE the probe.
+        assert!(!pid_is_alive_with(|_| panic!("probe must not run"), 0));
+        assert!(!pid_is_alive_with(
+            |_| panic!("probe must not run"),
+            u32::MAX
+        ));
+        // And the real probe, on this OS: our own pid is running.
+        assert_eq!(process_state(std::process::id()), ProcessState::Running);
+    }
+
+    /// The same field bug on a REAL process (Windows only): the child has
+    /// exited and been waited, but `child` — our handle — is still open.
+    #[cfg(windows)]
+    #[test]
+    fn an_exited_process_held_by_an_open_handle_is_dead() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .expect("spawn cmd /c exit");
+        let pid = child.id();
+        let status = child.wait().expect("wait");
+        assert!(
+            !pid_is_alive(pid),
+            "pid {} exited with {status} but reads alive",
+            pid
+        );
     }
 
     // ─── kill_descendants (v0.2.96 L-7) ──────────────────────────────────
@@ -856,7 +1308,10 @@ mod tests {
         let pidfile = dir.join("gc.pid");
         let child = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!("sleep 45 & echo $! > '{}'; wait", pidfile.display()))
+            .arg(format!(
+                "sleep 45 & echo $! > '{}'; wait",
+                pidfile.display()
+            ))
             .spawn()
             .expect("spawn sh");
         // The shell writes the pid in its first milliseconds; poll rather
@@ -872,7 +1327,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let _ = std::fs::remove_dir_all(&dir);
-        (child, grandchild.expect("the shell recorded its child's pid"))
+        (
+            child,
+            grandchild.expect("the shell recorded its child's pid"),
+        )
     }
 
     #[cfg(unix)]
@@ -884,7 +1342,10 @@ mod tests {
         // Window open since the epoch: nothing is "too old" here, so the
         // start-time guard cannot be what passes this test.
         let killed = kill_descendants(child.id(), 0);
-        assert!(killed >= 1, "expected at least the grandchild, got {killed}");
+        assert!(
+            killed >= 1,
+            "expected at least the grandchild, got {killed}"
+        );
 
         let mut gone = false;
         for _ in 0..40 {
@@ -938,7 +1399,6 @@ mod tests {
         assert!(now > 1_577_836_800, "{now}");
         assert!(now < 4_102_444_800, "{now}");
     }
-
 }
 
 #[cfg(test)]
@@ -969,9 +1429,16 @@ mod bounded_tests {
     #[test]
     fn a_hung_child_is_killed_at_the_bound() {
         let started = Instant::now();
-        let err = output_bounded(&mut sh("echo partial; sleep 30"), None, Duration::from_millis(400))
-            .expect_err("must time out");
-        assert!(started.elapsed() < Duration::from_secs(10), "bound not honoured");
+        let err = output_bounded(
+            &mut sh("echo partial; sleep 30"),
+            None,
+            Duration::from_millis(400),
+        )
+        .expect_err("must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "bound not honoured"
+        );
         match err {
             BoundedError::TimedOut { stdout, .. } => {
                 assert_eq!(String::from_utf8_lossy(&stdout).trim(), "partial")
@@ -983,7 +1450,8 @@ mod bounded_tests {
     #[cfg(unix)]
     #[test]
     fn stdin_is_delivered_and_closed() {
-        let out = output_bounded(&mut sh("cat"), Some(b"body"), Duration::from_secs(20)).expect("ran");
+        let out =
+            output_bounded(&mut sh("cat"), Some(b"body"), Duration::from_secs(20)).expect("ran");
         assert_eq!(out.stdout, b"body");
     }
 
@@ -1026,9 +1494,14 @@ mod bounded_tests {
     #[test]
     fn a_large_stdin_body_is_delivered_to_a_reading_child() {
         let body = vec![b'y'; 256 * 1024];
-        let out = output_bounded(&mut sh("cat"), Some(&body), Duration::from_secs(20)).expect("ran");
+        let out =
+            output_bounded(&mut sh("cat"), Some(&body), Duration::from_secs(20)).expect("ran");
         assert_eq!(out.stdout, body);
-        assert!(out.stdin_error.is_none(), "stdin error: {:?}", out.stdin_error);
+        assert!(
+            out.stdin_error.is_none(),
+            "stdin error: {:?}",
+            out.stdin_error
+        );
     }
 
     #[cfg(unix)]
@@ -1043,21 +1516,99 @@ mod bounded_tests {
         assert_eq!(out.stdout.len(), 2_000_000);
     }
 
+    /// The runner's REAL overhead past a run's limit, with a detached
+    /// grandchild holding the pipes — the lifecycle timeouts count exactly
+    /// this (`native_lifecycle_timing::PIPE_DRAIN_MS`: two graces at most,
+    /// one per pipe). A `setsid` perl puts each holder in another session,
+    /// where the runner's group kill cannot reach it.
+    #[cfg(unix)]
+    #[test]
+    fn a_grandchild_holding_the_pipes_costs_at_most_two_drain_graces() {
+        use crate::services::native_lifecycle_timing::{PIPE_DRAIN_GRACE, PIPE_DRAIN_MS};
+        let pipe_drain = Duration::from_millis(PIPE_DRAIN_MS);
+        const OTHER_SESSION: &str = "perl -e 'use POSIX qw(setsid); setsid(); ";
+        let limit = Duration::from_millis(200);
+        let slack = Duration::from_secs(3);
+
+        // Both pipes held past the deadline: one full grace is waited, and
+        // the call returns as soon as it runs out — not one grace per pipe.
+        let started = Instant::now();
+        let err = output_bounded(
+            &mut sh(&format!(
+                "{OTHER_SESSION}exec(\"sleep\", \"8\")' & sleep 30"
+            )),
+            None,
+            limit,
+        )
+        .expect_err("must time out");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, BoundedError::TimedOut { .. }), "{err:?}");
+        assert!(
+            elapsed >= limit + PIPE_DRAIN_GRACE,
+            "a pipe still held must cost its full grace: {elapsed:?}"
+        );
+        assert!(
+            elapsed < limit + PIPE_DRAIN_GRACE + slack,
+            "both pipes are waited for together: {elapsed:?}"
+        );
+
+        // stdout released 1 s after the spawn (well past the limit), stderr
+        // still held: the second wait starts when the first pipe closes and
+        // runs its own full grace — more than one grace past the limit in
+        // all, up to two: the figure the timeouts count.
+        let released = Duration::from_secs(1);
+        assert!(released > limit);
+        let started = Instant::now();
+        let err = output_bounded(
+            &mut sh(&format!(
+                "{OTHER_SESSION}exec(\"sleep\", \"1\")' >&1 2>/dev/null & \
+                 {OTHER_SESSION}exec(\"sleep\", \"8\")' >/dev/null & \
+                 sleep 30"
+            )),
+            None,
+            limit,
+        )
+        .expect_err("must time out");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, BoundedError::TimedOut { .. }), "{err:?}");
+        assert!(
+            elapsed >= released + PIPE_DRAIN_GRACE,
+            "the second pipe's grace starts when the first closes: {elapsed:?}"
+        );
+        assert!(
+            elapsed < limit + pipe_drain + slack,
+            "two graces at most: {elapsed:?}"
+        );
+    }
+
     #[test]
     fn a_missing_program_is_a_spawn_error() {
         let mut c = std::process::Command::new("/definitely/not/a/program-vco");
-        assert!(matches!(output_bounded(&mut c, None, Duration::from_secs(5)), Err(BoundedError::Spawn(_))));
+        assert!(matches!(
+            output_bounded(&mut c, None, Duration::from_secs(5)),
+            Err(BoundedError::Spawn(_))
+        ));
     }
 
     #[cfg(unix)]
     #[test]
     fn failure_evidence_carries_the_status_and_the_first_line() {
-        let out = output_bounded(&mut sh("printf '\\n  boom  \\nmore\\n' >&2; exit 3"), None, Duration::from_secs(20))
-            .expect("ran");
+        let out = output_bounded(
+            &mut sh("printf '\\n  boom  \\nmore\\n' >&2; exit 3"),
+            None,
+            Duration::from_secs(20),
+        )
+        .expect("ran");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(failure_evidence(&out.status, &stderr, StderrKeep::FirstLine), "exit status: 3: boom");
+        assert_eq!(
+            failure_evidence(&out.status, &stderr, StderrKeep::FirstLine),
+            "exit status: 3: boom"
+        );
         assert!(failure_evidence(&out.status, &stderr, StderrKeep::Whole).ends_with("boom  \nmore"));
-        assert_eq!(failure_evidence(&out.status, "  \n", StderrKeep::FirstLine), "exit status: 3: no stderr");
+        assert_eq!(
+            failure_evidence(&out.status, "  \n", StderrKeep::FirstLine),
+            "exit status: 3: no stderr"
+        );
     }
 
     #[test]

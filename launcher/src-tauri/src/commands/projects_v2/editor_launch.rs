@@ -23,7 +23,12 @@ pub(crate) fn which_on_path(cmd: &str) -> bool {
 }
 
 pub(crate) fn launch_in_vscode(folder: &str) -> Result<(), String> {
-    let mut cmd = std::process::Command::new("code").silent();
+    // Resolve the runnable file first: on Windows `code` is `code.cmd`, which
+    // `Command::new("code")` never finds (it resolves bare names to `.exe`).
+    let program = vct_launcher_core::paths::which_spawnable("code")
+        .map(|p| p.into_os_string())
+        .unwrap_or_else(|| "code".into());
+    let mut cmd = std::process::Command::new(program).silent();
     cmd.arg(folder);
     match cmd.spawn() {
         Ok(_) => Ok(()),
@@ -42,12 +47,10 @@ pub(crate) fn launch_in_vscode(folder: &str) -> Result<(), String> {
 /// and use the first that works.
 pub(crate) fn launch_in_terminal_with_cli(folder: &str) -> Result<(), String> {
     if !which_on_path("claude") {
-        return Err(
-            "Claude Code CLI not found on PATH. Install from \
+        return Err("Claude Code CLI not found on PATH. Install from \
              https://code.claude.com/docs (the docs home; see the install \
              guide), or open in VS Code instead."
-                .into(),
-        );
+            .into());
     }
 
     // Per-OS terminal command. We use `cd <folder> && claude` as the
@@ -55,17 +58,38 @@ pub(crate) fn launch_in_terminal_with_cli(folder: &str) -> Result<(), String> {
     // shell command and keeps the window open afterwards.
     #[cfg(target_os = "linux")]
     let candidates: &[(&str, &[&str])] = &[
-        ("gnome-terminal", &["--working-directory", folder, "--", "bash", "-lc", "claude; exec bash"]),
-        ("konsole", &["--workdir", folder, "-e", "bash", "-lc", "claude; exec bash"]),
+        (
+            "gnome-terminal",
+            &[
+                "--working-directory",
+                folder,
+                "--",
+                "bash",
+                "-lc",
+                "claude; exec bash",
+            ],
+        ),
+        (
+            "konsole",
+            &[
+                "--workdir",
+                folder,
+                "-e",
+                "bash",
+                "-lc",
+                "claude; exec bash",
+            ],
+        ),
         ("xterm", &["-e", "bash", "-lc"]),
     ];
     #[cfg(target_os = "macos")]
-    let candidates: &[(&str, &[&str])] = &[
-        ("open", &["-a", "Terminal", folder]),
-    ];
+    let candidates: &[(&str, &[&str])] = &[("open", &["-a", "Terminal", folder])];
     #[cfg(target_os = "windows")]
     let candidates: &[(&str, &[&str])] = &[
-        ("wt.exe", &["-d", folder, "powershell", "-NoExit", "-Command", "claude"]),
+        (
+            "wt.exe",
+            &["-d", folder, "powershell", "-NoExit", "-Command", "claude"],
+        ),
         ("powershell", &["-NoExit", "-Command", "claude"]),
     ];
 
@@ -79,8 +103,9 @@ pub(crate) fn launch_in_terminal_with_cli(folder: &str) -> Result<(), String> {
         }
     }
 
-    Err("Could not find a system terminal to spawn (gnome-terminal, konsole, xterm, \
+    Err(
+        "Could not find a system terminal to spawn (gnome-terminal, konsole, xterm, \
          Terminal.app, wt.exe). Install one or open in VS Code instead."
-        .into())
+            .into(),
+    )
 }
-

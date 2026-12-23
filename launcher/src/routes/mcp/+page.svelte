@@ -1,38 +1,51 @@
 <script lang="ts">
+  // Custom MCP servers (approved GUI mockup, 2026-12-04): one row per
+  // server with its status, and a slide-in drawer (DetailsDrawer) for the
+  // selected server's details and actions, or for the "Add custom MCP
+  // server" form. Env VALUES are never rendered (they can be credentials);
+  // the drawer lists the variable names only. Rules: `$lib/mcp/mcp-view.ts`.
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
+  import Term from '$lib/components/Term.svelte';
+  import DetailsDrawer from '$lib/components/DetailsDrawer.svelte';
   // PR-37 (v0.2.12 / 2026-05-16): MCP-page maintenance section.
   // Surfaces re-register + stale-entry rewrite. Backed by
   // commands::maintenance::* Tauri commands.
   import McpMaintenanceSection from '$lib/components/McpMaintenanceSection.svelte';
-
-  // McpServerConfig — see launcher/src-tauri/src/types.rs
-  interface McpServer {
-    id: string;
-    name: string;
-    description: string;
-    enabled: boolean;
-    command: string;
-    args: string[];
-    env: Record<string, string>;
-    min_tier: string;
-    port: number | null;
-    configurable: boolean;
-  }
+  import {
+    commandLine,
+    envKeys,
+    filterMcpServers,
+    parseArgsText,
+    parseEnvText,
+    type McpFilter,
+    type McpServer,
+  } from '$lib/mcp/mcp-view';
 
   let servers = $state<McpServer[]>([]);
   let loading = $state(true);
 
-  let showAdd = $state(false);
+  let query = $state('');
+  let filter = $state<McpFilter>('all');
+  const shown = $derived(filterMcpServers(servers, query, filter));
+
+  // Drawer: a server's details, or the add form.
+  let drawerId = $state<string | null>(null);
+  let adding = $state(false);
+  const drawerServer = $derived(drawerId ? (servers.find((s) => s.id === drawerId) ?? null) : null);
+  const drawerOpen = $derived(adding || drawerServer !== null);
+
   let nId = $state('');
   let nName = $state('');
   let nDescription = $state('');
   let nCommand = $state('');
   let nArgs = $state('');
   let nEnv = $state('');
+  let saving = $state(false);
+  let addError = $state<string | null>(null);
 
   const inTauri = isTauriRuntime();
 
@@ -49,18 +62,29 @@
     }
   }
 
+  function openDetails(id: string) {
+    adding = false;
+    drawerId = id;
+  }
+
+  function openAdd() {
+    drawerId = null;
+    addError = null;
+    adding = true;
+  }
+
+  function closeDrawer() {
+    adding = false;
+    drawerId = null;
+  }
+
   async function add() {
+    addError = null;
     if (!nId.trim() || !nCommand.trim()) {
-      toast.error('id + command required');
+      addError = 'ID and command are required';
       return;
     }
-    const args = nArgs.split('\n').map((s) => s.trim()).filter(Boolean);
-    const env: Record<string, string> = {};
-    for (const line of nEnv.split('\n').map((s) => s.trim()).filter(Boolean)) {
-      const eq = line.indexOf('=');
-      if (eq < 0) continue;
-      env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
-    }
+    saving = true;
     try {
       const updated = await invoke<McpServer[]>('add_custom_mcp_server', {
         server: {
@@ -69,8 +93,8 @@
           description: nDescription.trim(),
           enabled: true,
           command: nCommand.trim(),
-          args,
-          env,
+          args: parseArgsText(nArgs),
+          env: parseEnvText(nEnv),
           min_tier: 'free',
           port: null,
           configurable: true,
@@ -79,10 +103,13 @@
       });
       servers = updated;
       toast.success('Server added');
+      const id = nId.trim();
       nId = nName = nDescription = nCommand = nArgs = nEnv = '';
-      showAdd = false;
+      openDetails(id);
     } catch (e) {
-      toast.error(e);
+      addError = e instanceof Error ? e.message : String(e);
+    } finally {
+      saving = false;
     }
   }
 
@@ -91,6 +118,7 @@
     try {
       const updated = await invoke<McpServer[]>('remove_mcp_server', { mcpId: id });
       servers = updated;
+      if (drawerId === id) closeDrawer();
     } catch (e) { toast.error(e); }
   }
 
@@ -114,33 +142,11 @@
 <div class="mcp-page">
   <header class="mcp-header">
     <button class="mcp-back" onclick={() => goto('/')}>← Back</button>
-    <h1>MCP Servers</h1>
-    <button class="mcp-btn-primary" onclick={() => (showAdd = !showAdd)}>
-      {showAdd ? 'Cancel' : '+ Add custom MCP server'}
+    <h1><Term key="mcp-server">MCP Servers</Term></h1>
+    <button class="mcp-btn-primary" onclick={openAdd} disabled={!inTauri} title={inTauri ? '' : 'Needs the desktop app'}>
+      + Add custom MCP server
     </button>
   </header>
-
-  {#if showAdd}
-    <div class="mcp-form">
-      <div class="mcp-form-grid">
-        <label><span>ID *</span><input bind:value={nId} placeholder="my-mcp" /></label>
-        <label><span>Name</span><input bind:value={nName} placeholder="My MCP" /></label>
-        <label class="mcp-span2"><span>Description</span>
-          <input bind:value={nDescription} placeholder="What this MCP does" />
-        </label>
-        <label class="mcp-span2"><span>Command *</span>
-          <input bind:value={nCommand} placeholder="/path/to/server.py or 'node'" />
-        </label>
-        <label><span>Args (one per line)</span>
-          <textarea bind:value={nArgs} rows="3" placeholder="--port&#10;8080"></textarea>
-        </label>
-        <label><span>Env (KEY=VALUE per line)</span>
-          <textarea bind:value={nEnv} rows="3" placeholder="API_KEY=secret"></textarea>
-        </label>
-      </div>
-      <button class="mcp-btn-primary" onclick={add}>Save server</button>
-    </div>
-  {/if}
 
   {#if !inTauri}
     <p class="mcp-placeholder">
@@ -151,66 +157,140 @@
   {/if}
 
   {#if inTauri}
-    <McpMaintenanceSection />
+    <div class="mcp-maint"><McpMaintenanceSection /></div>
   {/if}
 
-  {#if loading}
-    <p class="mcp-empty">Loading…</p>
-  {:else if servers.length === 0}
-    <p class="mcp-empty">No MCP servers configured.</p>
-  {:else}
-    <main class="mcp-main">
-      {#each servers as s (s.id)}
-        <article class="mcp-card">
-          <header class="mcp-card-h">
-            <strong>{s.name}</strong>
-            <code class="mcp-id">{s.id}</code>
+  <div class="mcp-host">
+    <div class="mcp-toolbar" role="search">
+      <input class="mcp-input" type="search" bind:value={query} placeholder="Filter servers" aria-label="Filter servers" />
+      <label>Show
+        <select bind:value={filter}>
+          <option value="all">All</option>
+          <option value="enabled">Enabled</option>
+          <option value="disabled">Disabled</option>
+          <option value="custom">Custom (yours)</option>
+          <option value="system">System-managed</option>
+        </select>
+      </label>
+      <span class="mcp-count">{shown.length} of {servers.length}</span>
+    </div>
+
+    {#if loading}
+      <p class="mcp-empty">Loading…</p>
+    {:else if servers.length === 0}
+      <p class="mcp-empty">No MCP servers configured.</p>
+    {:else if shown.length === 0}
+      <p class="mcp-empty">No server matches this filter.</p>
+    {:else}
+      <div class="mcp-list" role="list">
+        {#each shown as s (s.id)}
+          <div class="mcp-row" class:on={drawerId === s.id} class:off={!s.enabled} role="listitem">
+            <span class="mcp-dot" class:enabled={s.enabled} aria-hidden="true"></span>
+            <button class="mcp-row-main" onclick={() => openDetails(s.id)} aria-label={`Details: ${s.name}`}>
+              <strong>{s.name}</strong>
+              <code class="mcp-id">{s.id}</code>
+              {#if s.description}<small>{s.description}</small>{/if}
+            </button>
+            <span class="pill" class:ok={s.enabled}>{s.enabled ? 'enabled' : 'disabled'}</span>
             <span class="mcp-tier mcp-tier-{s.min_tier}">{s.min_tier}</span>
-            <input
-              type="checkbox"
-              checked={s.enabled}
-              onchange={(e) => toggle(s.id, (e.target as HTMLInputElement).checked)}
-            />
-          </header>
-          {#if s.description}<p class="mcp-desc">{s.description}</p>{/if}
-          <p class="mcp-cmd"><code>{s.command} {s.args.join(' ')}</code></p>
-          {#if s.configurable}
-            <button class="mcp-btn-link" onclick={() => remove(s.id)}>Remove</button>
-          {:else}
-            <small>System-managed</small>
+            <span class="pill">{s.configurable ? 'custom' : 'system'}</span>
+            <label class="mcp-toggle" title={s.enabled ? 'Disable' : 'Enable'}>
+              <input
+                type="checkbox"
+                checked={s.enabled}
+                onchange={(e) => toggle(s.id, (e.target as HTMLInputElement).checked)}
+                aria-label={`${s.enabled ? 'Disable' : 'Enable'} ${s.name}`}
+              />
+            </label>
+            <button class="mcp-btn" onclick={() => openDetails(s.id)}>Details</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <DetailsDrawer
+      open={drawerOpen}
+      label={adding ? 'Add custom MCP server' : `Details: ${drawerServer?.name ?? ''}`}
+      contentKey={adding ? '__add__' : drawerId}
+      onClose={closeDrawer}
+    >
+      {#if adding}
+        <h2 class="dr-title">Add custom MCP server</h2>
+        <p class="dr-sub">Runs on this machine and is registered for Claude Code.</p>
+        <form class="dr-form" onsubmit={(e) => { e.preventDefault(); void add(); }}>
+          <label><span>ID *</span><input bind:value={nId} placeholder="my-mcp" required /></label>
+          <label><span>Name</span><input bind:value={nName} placeholder="My MCP" /></label>
+          <label><span>Description</span><input bind:value={nDescription} placeholder="What this MCP does" /></label>
+          <label><span>Command *</span><input bind:value={nCommand} placeholder="/path/to/server.py or 'node'" required /></label>
+          <label><span>Args (one per line)</span>
+            <textarea bind:value={nArgs} rows="3" placeholder="--port&#10;8080"></textarea>
+          </label>
+          <label><span>Env (KEY=VALUE per line)</span>
+            <textarea bind:value={nEnv} rows="3" placeholder="API_KEY=secret"></textarea>
+          </label>
+          {#if addError}<p class="dr-error" role="alert">{addError}</p>{/if}
+          <div class="dr-actions">
+            <button type="submit" class="mcp-btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Save server'}</button>
+            <button type="button" class="mcp-btn" onclick={closeDrawer} disabled={saving}>Cancel</button>
+          </div>
+        </form>
+      {:else if drawerServer}
+        {@const s = drawerServer}
+        <h2 class="dr-title">{s.name}</h2>
+        <p class="dr-sub"><code>{s.id}</code></p>
+        <div class="dr-badges">
+          <span class="pill" class:ok={s.enabled}>{s.enabled ? 'enabled' : 'disabled'}</span>
+          <span class="mcp-tier mcp-tier-{s.min_tier}">{s.min_tier}</span>
+          <span class="pill">{s.configurable ? 'custom' : 'system-managed'}</span>
+        </div>
+        {#if s.description}<p class="dr-desc">{s.description}</p>{/if}
+        <dl class="dr-dl">
+          <dt>Command</dt>
+          <dd><code class="dr-code">{commandLine(s)}</code></dd>
+          {#if s.port !== null}
+            <dt>Port</dt>
+            <dd><code>{s.port}</code></dd>
           {/if}
-        </article>
-      {/each}
-    </main>
-  {/if}
+          <dt>Environment</dt>
+          <dd>
+            {#if envKeys(s).length > 0}
+              <div class="dr-env">{#each envKeys(s) as k (k)}<code>{k}</code>{/each}</div>
+              <small class="dr-note">Names only: values are not shown here.</small>
+            {:else}
+              <span class="dr-note">No variables.</span>
+            {/if}
+          </dd>
+        </dl>
+        <div class="dr-actions">
+          <button class="mcp-btn" onclick={() => toggle(s.id, !s.enabled)}>{s.enabled ? 'Disable' : 'Enable'}</button>
+          {#if s.configurable}
+            <button class="mcp-btn danger" onclick={() => remove(s.id)}>Remove</button>
+          {:else}
+            <small class="dr-note">System-managed: installed and updated by the orchestrator, so it cannot be removed here.</small>
+          {/if}
+        </div>
+      {/if}
+    </DetailsDrawer>
+  </div>
 </div>
 
 <Toast />
 
 <style>
   .mcp-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); }
-  .mcp-header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }
-  .mcp-header h1 { font-size: 16px; margin: 0; flex: 1; }
-  .mcp-back, .mcp-btn-primary, .mcp-btn-link {
-    padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 500;
-    border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: inherit;
+  .mcp-header { display: flex; align-items: center; gap: 12px; padding: 14px 24px 10px; }
+  .mcp-header h1 { font-size: 22px; margin: 0; flex: 1; }
+  .mcp-back, .mcp-btn-primary, .mcp-btn {
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 500;
+    border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit;
   }
-  .mcp-btn-primary { background: rgb(0,191,166); border-color: rgb(0,191,166); color: #000; font-weight: 600; }
-  .mcp-btn-link { background: none; border: none; color: #f99; cursor: pointer; font-size: 11px; padding: 0; }
-  .mcp-btn-link:hover { text-decoration: underline; }
-  .mcp-form { background: rgba(255,255,255,0.03); padding: 14px; margin: 14px 24px; border-radius: 6px; }
-  .mcp-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
-  .mcp-span2 { grid-column: span 2; }
-  .mcp-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #888; }
-  .mcp-form-grid input, .mcp-form-grid textarea {
-    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: inherit;
-    padding: 5px 8px; border-radius: 4px; font-size: 12px;
-    font-family: inherit;
-  }
-  .mcp-form-grid textarea { font-family: ui-monospace, monospace; resize: vertical; }
-  .mcp-empty { padding: 40px; text-align: center; color: #888; }
+  .mcp-btn:hover:not(:disabled) { background: rgba(255,255,255,0.1); }
+  .mcp-btn-primary { background: rgb(0,191,166); border-color: rgb(0,191,166); color: #001a17; font-weight: 700; }
+  .mcp-btn-primary:disabled, .mcp-btn:disabled { opacity: 0.5; cursor: default; }
+  .mcp-btn.danger { color: #ff8fa3; border-color: rgba(255,93,115,0.4); }
+  .mcp-maint { padding: 0 24px; }
   .mcp-placeholder {
-    margin: 14px 24px; padding: 12px 14px;
+    margin: 4px 24px 12px; padding: 12px 14px;
     background: rgba(255,159,64,0.08);
     border: 1px solid rgba(255,159,64,0.2);
     border-radius: 8px;
@@ -220,15 +300,67 @@
     font-family: 'JetBrains Mono', 'Fira Code', monospace;
     color: #c4b3ff; font-size: 11px;
   }
-  .mcp-main { padding: 14px 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
-  .mcp-card { background: rgba(255,255,255,0.04); padding: 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.08); }
-  .mcp-card-h { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-  .mcp-card-h strong { font-size: 13px; flex: 1; }
-  .mcp-id { font-family: ui-monospace, monospace; font-size: 10px; color: #888; }
-  .mcp-tier { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #ccc; }
+  .mcp-host { position: relative; margin: 12px 24px 24px; min-height: 480px; }
+  .mcp-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .mcp-toolbar label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-mid); }
+  .mcp-toolbar select, .mcp-input {
+    padding: 7px 10px; border-radius: 8px; border: 1px solid var(--color-border);
+    background: rgba(0,0,0,0.25); color: var(--color-text); font: inherit; font-size: 13px;
+  }
+  .mcp-input { width: 240px; }
+  .mcp-count { font-size: 12px; color: var(--color-mid); }
+  .mcp-empty { padding: 40px; text-align: center; color: #888; }
+  .mcp-list { display: flex; flex-direction: column; gap: 8px; }
+  .mcp-row {
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr) auto auto auto auto auto;
+    gap: 12px; align-items: center;
+    padding: 10px 12px;
+    border: 1px solid var(--color-border); border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+  }
+  .mcp-row.on { border-color: var(--color-teal); }
+  .mcp-row.off { opacity: 0.75; }
+  .mcp-dot { width: 9px; height: 9px; border-radius: 50%; background: #56618a; }
+  .mcp-dot.enabled { background: var(--color-teal); }
+  .mcp-row-main {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+    min-width: 0; background: none; border: none; padding: 0;
+    color: inherit; font: inherit; text-align: left; cursor: pointer;
+  }
+  .mcp-row-main strong { font-size: 13.5px; }
+  .mcp-row-main small { flex-basis: 100%; color: var(--color-mid); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mcp-id { font-family: ui-monospace, monospace; font-size: 11px; color: #888; }
+  .pill { font-size: 10.5px; padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,0.07); color: #c8cfe6; white-space: nowrap; }
+  .pill.ok { background: rgba(0,191,166,0.15); color: #0fc; }
+  .mcp-tier { font-size: 10.5px; padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #ccc; }
   .mcp-tier-free { background: rgba(0,191,166,0.15); color: #0fc; }
   .mcp-tier-pro { background: rgba(123,95,255,0.15); color: #c4b3ff; }
-  .mcp-desc { font-size: 11px; color: #888; margin: 4px 0; line-height: 1.4; }
-  .mcp-cmd code { font-family: ui-monospace, monospace; font-size: 10px; color: #888; word-break: break-all; }
-  .mcp-card small { color: #888; font-size: 10px; }
+  .mcp-toggle { display: flex; align-items: center; cursor: pointer; }
+
+  .dr-title { margin: 0 44px 4px 0; font-size: 18px; }
+  .dr-sub { margin: 0 0 12px; font-size: 12px; color: var(--color-mid); }
+  .dr-sub code, .dr-dl code { font-family: ui-monospace, monospace; }
+  .dr-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .dr-desc { font-size: 13px; color: #d3daf0; line-height: 1.5; }
+  .dr-dl { margin: 12px 0; display: grid; gap: 6px; }
+  .dr-dl dt { font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-mid); margin-top: 6px; }
+  .dr-dl dd { margin: 0; font-size: 12.5px; }
+  .dr-code { display: block; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.3); word-break: break-all; font-size: 11.5px; }
+  .dr-env { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+  .dr-env code { padding: 2px 6px; border-radius: 5px; background: #17224b; color: #aab6dc; font-size: 11px; }
+  .dr-note { color: var(--color-mid); font-size: 11.5px; }
+  .dr-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .dr-form { display: flex; flex-direction: column; gap: 10px; }
+  .dr-form label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--color-mid); }
+  .dr-form input, .dr-form textarea {
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: inherit;
+    padding: 7px 9px; border-radius: 6px; font-size: 12.5px; font-family: inherit;
+  }
+  .dr-form textarea { font-family: ui-monospace, monospace; resize: vertical; }
+  .dr-error { margin: 0; color: #ff8fa3; font-size: 12px; }
+  @media (max-width: 760px) {
+    .mcp-row { grid-template-columns: 10px minmax(0, 1fr) auto; }
+    .mcp-row > .pill, .mcp-row > .mcp-tier { display: none; }
+  }
 </style>

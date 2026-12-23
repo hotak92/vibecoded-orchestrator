@@ -133,12 +133,16 @@ pub struct ArtifactToolState {
 
 /// `~/.claude/settings.json` — Claude Code's USER-scope settings file.
 ///
+/// The home is `vct_launcher_core::paths::user_home_dir`, the ONE Rust home
+/// lookup, so a test's home override steers this file as it does
+/// `~/.claude.json` (`mcp_registration::user_claude_json`).
+///
 /// Falls back to a relative path only when the home directory cannot be
 /// resolved at all, which the caller surfaces as a read error rather than
 /// writing somewhere unexpected.
 pub fn user_claude_settings_json() -> PathBuf {
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".claude").join("settings.json"))
+    vct_launcher_core::paths::user_home_dir()
+        .map(|home| home.join(".claude").join("settings.json"))
         .unwrap_or_else(|| PathBuf::from(".claude").join("settings.json"))
 }
 
@@ -366,6 +370,17 @@ pub async fn set_artifact_tool_enabled(enabled: bool) -> Result<ArtifactToolStat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.112: the ONE home lookup (`paths::user_home_dir`) steers this path,
+    /// so a state-dir guard keeps the test off the real home on every OS.
+    #[test]
+    fn user_claude_settings_json_follows_a_state_dir_guard() {
+        let sd = vct_launcher_core::test_env::state_dir_guard();
+        assert_eq!(
+            user_claude_settings_json(),
+            sd.path().join(".claude").join("settings.json")
+        );
+    }
 
     fn tmp_settings(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -599,8 +614,14 @@ mod tests {
         // Everything the user owns survives, including keys no schema knows.
         assert_eq!(v["model"], "opus[1m]");
         assert_eq!(v["effortLevel"], "xhigh");
-        assert_eq!(v["$schema"], "https://json.schemastore.org/claude-code-settings.json");
-        assert_eq!(v["_comment"], "hand-written note that no schema knows about");
+        assert_eq!(
+            v["$schema"],
+            "https://json.schemastore.org/claude-code-settings.json"
+        );
+        assert_eq!(
+            v["_comment"],
+            "hand-written note that no schema knows about"
+        );
         assert_eq!(v["_hooks_removed_2026-05-16"], "another hand-written key");
         assert_eq!(v["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "100000");
         assert_eq!(v["features"]["autoCommit"], false);
@@ -782,8 +803,7 @@ mod tests {
             );
         }
         assert_eq!(
-            after["permissions"]["allow"],
-            before["permissions"]["allow"],
+            after["permissions"]["allow"], before["permissions"]["allow"],
             "we touch deny, never allow"
         );
 
@@ -883,11 +903,15 @@ mod tests {
         set_artifact_enabled_at(&path, false).unwrap();
         let after = read_back(&path);
 
-        let mut expected: Vec<String> =
-            before.as_object().unwrap().keys().cloned().collect();
+        let mut expected: Vec<String> = before.as_object().unwrap().keys().cloned().collect();
         expected.push(ENABLE_ARTIFACT_KEY.to_string());
         assert_eq!(
-            after.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+            after
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
             expected,
             "CRLF input must not disturb key order"
         );
@@ -953,7 +977,11 @@ mod tests {
     #[test]
     fn the_default_path_is_the_user_scope_settings_file_not_claude_json() {
         let p = user_claude_settings_json();
-        assert!(p.ends_with(Path::new(".claude").join("settings.json")), "{:?}", p);
+        assert!(
+            p.ends_with(Path::new(".claude").join("settings.json")),
+            "{:?}",
+            p
+        );
         assert!(
             !p.to_string_lossy().ends_with(".claude.json"),
             "must never target ~/.claude.json (MCP registrations)"

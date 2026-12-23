@@ -48,7 +48,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from vco_lib.hooks_settings import (
     HooksSettingsError,
-    anchor_hook_command,
+    anchor_hook_item,
+    hook_command_text,
     invoked_script_tokens,
     load_settings,
     normalize_matcher,
@@ -76,14 +77,15 @@ _RELATIVE_SCRIPT_RE = re.compile(r"^(?:\./)?\.claude/scripts/([A-Za-z0-9][A-Za-z
 
 
 def relative_scripts(command: Any) -> List[str]:
-    """Identities of the project scripts ``command`` INVOKES by a relative
+    """Identities of the project scripts ``command`` (a shell command string
+    or an inner-hook dict in shell or exec form) INVOKES by a relative
     path: a ``.claude/hooks/<basename>`` hook contributes its basename; a
     ``.claude/scripts/<subpath>`` script contributes its project-relative path
     (``.claude/scripts/kg-sync``) — a script basename collides across
     subfolders (``lib/x.sh``), so the path is the identity. An already-anchored
-    command, a path that is only an ARGUMENT, and a non-string all yield
-    ``[]``."""
-    if not isinstance(command, str) or not command:
+    command, a path that is only an ARGUMENT, and a non-string/non-dict all
+    yield ``[]``."""
+    if not isinstance(command, (str, dict)) or not command:
         return []
     found: List[str] = []
     for token in invoked_script_tokens(command):
@@ -112,11 +114,16 @@ def find_relative_hook_commands(hooks_block: Any) -> List[Dict[str, Any]]:
             if not isinstance(group, dict):
                 continue
             for item in group.get("hooks") or []:
-                command = item.get("command") if isinstance(item, dict) else None
-                scripts = relative_scripts(command)
-                if not scripts or not isinstance(command, str):
+                if not isinstance(item, dict):
                     continue
-                anchored = anchor_hook_command(command, only=scripts)
+                command = hook_command_text(item)
+                if not command:
+                    continue
+                scripts = relative_scripts(item)
+                if not scripts:
+                    continue
+                anchored_item = anchor_hook_item(item, only=scripts)
+                anchored = hook_command_text(anchored_item)
                 if anchored == command:  # pragma: no cover — defensive
                     continue
                 out.append({"event": event, "matcher": normalize_matcher(group),
@@ -182,15 +189,20 @@ def anchor_relative_hooks(folder: Path, *, dry_run: bool = False) -> Dict[str, A
                 for item in group.get("hooks") or []:
                     if not isinstance(item, dict):
                         continue
-                    command = item.get("command")
-                    scripts = relative_scripts(command)
-                    if not scripts or not isinstance(command, str):
+                    command = hook_command_text(item)
+                    if not command:
                         continue
-                    anchored = anchor_hook_command(command, only=scripts)
+                    scripts = relative_scripts(item)
+                    if not scripts:
+                        continue
+                    anchored_item = anchor_hook_item(item, only=scripts)
+                    anchored = hook_command_text(anchored_item)
                     if anchored != command:
                         done.append({"event": event, "matcher": normalize_matcher(group),
                                      "command": command, "anchored": anchored})
-                        item["command"] = anchored
+                        item["command"] = anchored_item["command"]
+                        if "args" in anchored_item:
+                            item["args"] = anchored_item["args"]
         if not done:
             continue
         if not dry_run:

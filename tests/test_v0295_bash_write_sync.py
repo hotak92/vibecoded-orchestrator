@@ -413,11 +413,14 @@ def test_the_hook_is_registered_on_both_operating_systems() -> None:
     windows = (REPO_ROOT / "templates" / "settings.json.windows.template").read_text(
         encoding="utf-8"
     )
+    from vco_lib.hooks_settings import hook_command_text
+
     for name, text, needle in (
         # Anchored at the project root since v0.2.97 (a relative hook path
-        # fails once the session's cwd moves).
+        # fails once the session's cwd moves); Windows uses exec form since
+        # v0.2.110 (plain unquoted placeholder in args).
         ("linux", linux, 'bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/post-bash-file-sync.sh"'),
-        ("windows", windows, '"${CLAUDE_PROJECT_DIR}/.claude/hooks/post-bash-file-sync.ps1"'),
+        ("windows", windows, "${CLAUDE_PROJECT_DIR}/.claude/hooks/post-bash-file-sync.ps1"),
     ):
         doc = json.loads(text)
         entries = [
@@ -427,7 +430,7 @@ def test_the_hook_is_registered_on_both_operating_systems() -> None:
             # only shell tool on Windows without Git Bash).
             if group.get("matcher") == "Bash|PowerShell"
             for hook in group.get("hooks", [])
-            if needle in hook.get("command", "")
+            if needle in hook_command_text(hook)
         ]
         assert len(entries) == 1, (
             f"{name}: post-bash-file-sync must be registered exactly once on "
@@ -486,10 +489,12 @@ def test_sed_i_on_a_docs_file_routes_to_the_development_collection(
 
 
 @pytest.mark.skipif(not _have_bash(), reason="bash unavailable")
-def test_sed_i_on_a_code_file_queues_the_drain_and_never_calls_kg_sync(
+def test_sed_i_on_a_code_file_queues_nothing_and_never_calls_kg_sync(
     tmp_path: Path,
 ) -> None:
-    """A code file is a code-graph concern, NOT a KG-sync concern."""
+    """A code file is not a KG-sync concern, and since v0.2.107 (CG-3) an edit
+    queues nothing for the code graph either: the commit that carries it
+    does. The routing still runs (the edit reminder lists the file)."""
     project = _project(tmp_path)
     marker = tmp_path / "kg.log"
     _stub_kg_sync(project, marker)
@@ -499,9 +504,12 @@ def test_sed_i_on_a_code_file_queues_the_drain_and_never_calls_kg_sync(
     result = _run_hook(project, "sed -i 's/1/2/' vco_lib/mod.py", session="s-code")
     assert result.returncode == 0, result.stderr
 
-    queue = project / ".claude" / "state" / "codegraph_drain_s-code.txt"
-    assert queue.exists(), result.stderr
-    assert str(module) in queue.read_text(encoding="utf-8")
+    state = project / ".claude" / "state"
+    assert not list(state.glob("codegraph_drain_*")), result.stderr
+    reminder = state / "edit_reminder_s-code.txt"
+    assert reminder.exists() and str(module) in reminder.read_text(encoding="utf-8"), (
+        "the routing must still see the write (the end-of-turn edit reminder)"
+    )
     time.sleep(1)
     assert not marker.exists(), "a .py file must not reach kg-sync"
 

@@ -81,7 +81,8 @@ def test_the_table_is_the_record():
 def test_scrub_removes_the_record_and_nothing_else():
     env = {**RECORD, "PATH": "/bin", "VCT_STATE_DIR": "/s"}
     assert ic.scrub_install_relaunch_env(env) is env
-    assert env == {"PATH": "/bin", "VCT_STATE_DIR": "/s"}
+    scrubbed_matches = env == {"PATH": "/bin", "VCT_STATE_DIR": "/s"}
+    assert scrubbed_matches, "the scrub must remove exactly the relaunch record"
 
 
 def test_detached_child_env_is_scrubbed(polluted):
@@ -109,6 +110,9 @@ def _recording_popen(seen: list, *, stop: bool = False):
         class _Proc:
             pid = 4321
             returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
 
         return _Proc()
 

@@ -32,6 +32,9 @@ pub mod deferral_lock;
 // the launcher (re-exported from its `services::deferral`) and the hub.
 pub mod deferral_bridge;
 
+// v0.2.112: "is this pid the hub?", asked before every forced stop.
+pub mod hub_identity;
+
 // v0.2.97 R12-bis P2-1: the ONE allowlist of env keys a scrubbed child
 // receives after `env_clear()` — the shared home/temp/system family.
 // Three hand-rolled shapes (runtime_verdict's decide child,
@@ -66,12 +69,21 @@ pub mod service_status;
 
 // v0.2.106 (owner ruling 2026-11-11): how long Ollama keeps a model loaded —
 // the shared table, Preferences key and duration parser behind the hub's
-// unloader (`vct_hub::ollama_lifetime`) and the launcher's Preferences field.
-pub mod ollama_lifetime;
+// unloader (`vct_hub::local_models_lifetime`) and the launcher's Preferences field.
+pub mod local_models_lifetime;
+
+// v0.2.111 (llama.cpp migration): the "Keep loaded" list — the models the hub
+// never unloads for being idle — and VCO's model table it names (the rows the
+// hub and the Preferences field read; `vco_lib/local_model_server/registry.py`
+// is the validating reader every Python caller goes through).
+pub mod local_models_keep_loaded;
 
 // v0.2.97 (R7a F7): the ONE service-probe HTTP client rule — no redirect is
 // followed, only a 2xx is "answers" (mirror of vco_lib/service_probe_http.py).
 pub mod probe_http;
+// v0.2.111 NETX: the local model server API key for Rust clients (path via
+// the Python bridge; one `authorize` for every request).
+pub mod local_models_key;
 
 // v0.2.97 (R7b F19): the ONE client for a request to this machine — the hub,
 // the gateway, a module's loopback port, VCO's own services: no proxy, no
@@ -94,6 +106,10 @@ pub mod compose_args;
 // container plumbing (run args, image refs, pulls, the reaper) and the
 // ownership guard.
 pub mod container_runtime;
+// v0.2.111: the global RL reranker's port + embedding space, checked
+// against the shipped manifest / Dockerfile / compose (tests only).
+#[cfg(test)]
+mod rl_global_port_contract;
 // v0.2.106 (review W5 M2): the host-user mapping for module containers —
 // podman-version-aware (`keep-id:uid=` needs podman >= 4.3).
 pub mod host_user_mapping;
@@ -103,13 +119,16 @@ pub mod host_user_mapping;
 // both module-start paths (launcher `module_service`, hub
 // `module_supervisor`).
 pub mod container_build;
+// v0.2.112: the ONE Rust bridge to `vco_lib.cuda_build` (which CUDA PyTorch
+// build the machine's GPU needs), asked by both callers of the build above.
+pub mod cuda_build;
 // v0.2.100 (WP-06, AD-5/AD-12): container ownership from real labels — the ONE
 // Rust home of the compose/launcher label keys, the watchdog's and the
 // reaper's ownership verdicts, and the guarded compose verb's Rust caller.
 pub mod container_ownership;
 // v0.2.100 (WP-06, F-W3-12): the ONE hub liveness probe.
-pub mod hub_health;
 pub mod gpu_mode;
+pub mod hub_health;
 
 // v0.2.95: the model gateway's port/file/service constants and the resolution
 // chain over them. Extracted from THREE Rust copies — the launcher's Services
@@ -132,6 +151,8 @@ pub mod hub_port;
 // implementation as hub.token (the first second-surface consumer was
 // the v0.2.102-deleted diagrams local server's diagrams.token).
 pub mod boot_token;
+// The one current-process SID resolver for Windows ACLs and boot tasks.
+pub mod windows_identity;
 
 // v0.2.62: shared pause-marker mechanism for the hub-side infra watchdog.
 // The CONSUMER (vct-hub::infra_watchdog) and the PRODUCER (the launcher's
@@ -141,10 +162,21 @@ pub mod boot_token;
 // is what makes the deliberate-stop signal actually reach the watchdog —
 // the BLOCKER-1 remediation (marker had a consumer but no producer).
 pub mod watchdog_pause;
+// v0.2.111 PN-5: the supervised-child core (pid file, `/health`, ONE
+// respawn, stop only a held child) shared by the launcher's model-gateway
+// child and the hub's native local model server child.
+pub mod child_supervision;
+// v0.2.111: the hub's native-child stop/probe budgets and the launcher's
+// matching HTTP timeout, derived in one home.
+pub mod native_lifecycle_timing;
 // v0.2.100 WP-02 (AD-2): the ONE install-root resolver (cached root, then a
 // bounded identity-checked exe walk; standby-aware, never writes launcher.db
 // while install.py holds it). Every launcher/hub root resolver delegates here.
 pub mod install_root;
+// The `--rewrite-stale-mcps` CLI and GUI stale-MCP scans share this ONE
+// decision: an existing marker parent is an orchestrator clone, or an absent
+// one belongs to an entry positively identified as VCO's own.
+pub mod stale_mcp;
 // v0.2.102 W6-B2: the ONE `KEY=VALUE` env-file reader — the launcher's
 // `.claude/env` / `infrastructure/.env` reads and the hub watchdog's
 // `CODE_EMBED_IN_STACK` marker read share it.

@@ -19,14 +19,25 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const calls: string[] = [];
+/** What the mocked `services_status` answers (null = no snapshot). */
+let servicesSnapshot: unknown = null;
+/** What the mocked `get_local_models_keep_loaded` answers (null = unreadable). */
+let keepLoadedState: unknown = null;
+/** What the mocked `list_local_models` answers (an Error = the command failed). */
+let localModelsListing: unknown = null;
 vi.mock('$lib/tauri', () => ({
   invoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
+    if (cmd === 'services_status') return servicesSnapshot;
+    if (cmd === 'list_local_models') {
+      if (localModelsListing instanceof Error) throw localModelsListing;
+      return localModelsListing;
+    }
     return cmd === 'get_embedding_catalog' ? { text_models: [], code_models: [], errors: [] } : null;
   }),
   safeInvoke: vi.fn(async (cmd: string) => {
     calls.push(cmd);
-    return null;
+    return cmd === 'get_local_models_keep_loaded' ? keepLoadedState : null;
   }),
   listen: vi.fn(async (event: string) => {
     calls.push(`listen:${event}`);
@@ -41,6 +52,7 @@ vi.mock('@tauri-apps/api/app', () => ({
 }));
 
 import {
+  LOCAL_MODELS_URL,
   PREF_EAGER_IPC_BUDGET,
   PREF_LOADERS,
   PREF_LOADER_KEYS,
@@ -92,6 +104,47 @@ describe('mount budget', () => {
       'listen:vct-openai-key-invalidated',
       'listen:vct-openai-key-restored',
     ]);
+  });
+
+  it('the local-model picker asks the launcher for the listing, never the server directly (v0.2.111 P7 + NETX)', async () => {
+    const real = globalThis.fetch;
+    const fetched: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    try {
+      // The launcher resolves the row's URL and sends the server's API key;
+      // the webview only parses what it answers.
+      localModelsListing = {
+        url: 'http://gpu.lan:21435',
+        data: { object: 'list', data: [{ id: 'qwen3.5-9b' }, { id: 'gemma4-e4b' }, { id: '' }, {}] },
+      };
+      // v0.2.111: the model table rides along (the pickers save VCO ids);
+      // an unreadable table is an empty one, never a failed probe.
+      await expect(PREF_LOADERS.ollamaModels.load()).resolves.toEqual({
+        url: 'http://gpu.lan:21435',
+        models: ['gemma4-e4b', 'qwen3.5-9b'],
+        registry: [],
+      });
+      keepLoadedState = {
+        models: [],
+        registry: [{ id: 'qwen3.5:9b', served_as: 'qwen3.5-9b', role: 'chat' }, { id: 7 }],
+      };
+      await expect(PREF_LOADERS.ollamaModels.load()).resolves.toMatchObject({
+        registry: [{ id: 'qwen3.5:9b', served_as: 'qwen3.5-9b' }],
+      });
+      keepLoadedState = null;
+      // A failed listing (401 without a key, a 500, the server down) is the
+      // section's error, not an empty list.
+      localModelsListing = new Error('HTTP 401');
+      await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 401');
+      expect(fetched).toEqual([]);
+      expect(LOCAL_MODELS_URL).toBe('http://localhost:11435');
+    } finally {
+      globalThis.fetch = real;
+      localModelsListing = null;
+    }
   });
 
   it('the two slow probes are lazy', () => {
@@ -171,7 +224,10 @@ describe('the registry holds every loader exactly once', () => {
     // + `servicesWatcher` (v0.2.106): the shared auto-restart toggle
     // (launcher watcher + hub watchdog), lazy.
     expect(PREF_LOADER_KEYS).toContain('servicesWatcher');
-    expect(PREF_LOADER_KEYS.length).toBe(Object.keys(BEFORE).length + 9);
+    // + `networkBindHost` (v0.2.111 PN-6): the network-exposure switch
+    // (`network.bind_host`), lazy.
+    expect(PREF_LOADER_KEYS).toContain('networkBindHost');
+    expect(PREF_LOADER_KEYS.length).toBe(Object.keys(BEFORE).length + 10);
   });
 
   it('every lazy key is attached to a section of the page', () => {
@@ -181,6 +237,12 @@ describe('the registry holds every loader exactly once', () => {
         new RegExp(`use:lazySection=\\{\\{ loaders, keys: \\[[^\\]]*'${k}'`),
       );
     }
+  });
+
+  it('KG Summaries loads the OpenAI key presence itself (review F3: its consent box reads openaiPresent)', () => {
+    const m = /use:lazySection=\{\{ loaders, keys: \[([^\]]*)\] \}\} aria-labelledby="pr-kgsum-title"/.exec(PAGE);
+    expect(m, 'KG Summaries section').not.toBeNull();
+    expect(m![1]).toContain("'openAi'");
   });
 });
 
@@ -228,6 +290,7 @@ describe('every toggle still reaches its command (set_*/get_* census)', () => {
     ['set_launcher_session_autostart', 'get_launcher_session_autostart'],
     ['set_container_engine_autostart', 'get_container_engine_autostart'],
     ['set_services_watcher_enabled', 'get_services_watcher_enabled'],
+    ['set_network_bind_host', 'get_network_bind_host'],
     ['set_logging_level', 'get_logging_level'],
     ['set_volumes_config_dry_run', 'get_volumes_config'],
     ['migrate_volumes', 'get_volumes_config'],

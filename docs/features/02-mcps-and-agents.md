@@ -26,7 +26,7 @@ Two invariants bound every write: **provenance wins** (a `is_user_added = 1` / `
 
 This replaces the migration-010 follow-up backfill that ran at boot from 2026-05-10 to v0.2.90 and converged nothing: it was gated to projects with zero rows (so stale rows were unreachable) and its only action was to re-run the disk mirror (which inserts nothing once bundled MCPs live in the global `~/.claude.json`). `project_mcp_servers` is the engine's first write-enabled tenant; the other declared tenants (`project_backfill`, `codegraph_bindings`, `module_settings`) are report-only this cycle and keep their own reconcilers until v0.2.92.
 
-**Deliberately NOT MCPs**: Ollama runs as infrastructure only (Weaviate text embeddings + code-embedding CPU fallback) — there is no Ollama MCP; Claude's native reasoning, `Read` tool, and built-in vision serve chat, document-reading, and image use cases at higher quality. Web / academic retrieval is covered by Claude's built-in WebSearch / WebFetch, and no local search proxy runs in the default container stack.
+**Deliberately NOT MCPs**: the local model server runs as infrastructure only (Weaviate text embeddings + code-embedding CPU fallback) — there is no local-model MCP; Claude's native reasoning, `Read` tool, and built-in vision serve chat, document-reading, and image use cases at higher quality. Web / academic retrieval is covered by Claude's built-in WebSearch / WebFetch, and no local search proxy runs in the default container stack.
 
 For agents, skills, and hooks built on top of these MCPs → see [03-agents-skills-hooks.md](03-agents-skills-hooks.md). For the knowledge graph and code graph data layer → see [04-knowledge-and-code-graph.md](04-knowledge-and-code-graph.md).
 
@@ -46,7 +46,7 @@ Params: `query` (natural language), `limit` (default 5), `node_type` (filter: pr
 
 The `detail` param controls token cost. `"auto"` picks a verbosity tier per result from its relevance score (higher-scoring results render richer detail — summary → single chunk → three chunks → full node); the explicit values apply one tier uniformly to every result. Summaries are pre-generated and stored in `knowledge/.node_formats.json`, so summary-tier renders are fast and cheap.
 
-Collections searched: `KG_COLLECTION` + `SHARED_KG_COLLECTION` + `DEVELOPMENT_COLLECTION` (all resolved from env, set per-project in `.claude/settings.json` `env` — the canonical channel; `.vscode/settings.json` `claude-code.env` does not propagate to MCP subprocesses on Linux and is not used). Results are deduplicated across collections. RL reranking applies transparently when `RL_SERVER_URL` is reachable (Pro tier only).
+Collections searched: `KG_COLLECTION` + `SHARED_KG_COLLECTION` + `DEVELOPMENT_COLLECTION` (all resolved from env, set per-project in `.claude/settings.json` `env` — the canonical channel; `.vscode/settings.json` `claude-code.env` does not propagate to MCP subprocesses on Linux and is not used). Results are deduplicated across collections. RL reranking applies transparently when `RL_SERVER_URL` is reachable (no licence needed since v0.2.106 — see "RL Reranking" below).
 
 </details>
 
@@ -84,7 +84,7 @@ Semantic search over code entities (functions, classes, modules, APIs, cross-ser
 
 Params: `query`, `scope` (`"all"` | `"code"` | `"interaction"` | `"config"` — config files, sections and their code links only; `"all"` leaves the config link rows out), `limit` (default 8), `expand_hops` (0/1/2 — follow call/interaction edges from seed nodes), `layer` (architectural layer filter: API/Service/Data/UI/Utility), `project` (override workspace default).
 
-Uses CodeSage-Large-v2 embeddings (2048-dim) via the code embedding service (port 11440 by default). Falls back to Ollama jina-v2-base-code when `CODE_EMBED_BACKEND=ollama`. Top 4 results get full details (body + signature); the rest are compact refs. `expand_hops=1` follows outgoing call edges from seeds.
+Uses CodeSage-Large-v2 embeddings (2048-dim) via the code embedding service (port 11440 by default). Falls back to the local model server's jina-v2-base-code when `CODE_EMBED_BACKEND=ollama`. Top 4 results get full details (body + signature); the rest are compact refs. `expand_hops=1` follows outgoing call edges from seeds.
 
 Collections searched: `CodeFunction`, `CodeClass`, `CodeModule`, `CodeAPI`, `CodeInteraction` — all prefixed with the project name when `CODE_GRAPH_PROJECT` is set.
 
@@ -118,7 +118,7 @@ Use `search_code_graph` first to discover entity names, then `query_code_structu
 </details>
 
 ### RL Reranking (ambient; default follows the bundled weights)
-When RL scoring is on for the project (the user's choice; with none, on only when a trained model is bundled for the active embedding profile — none ships yet, so off by default today) and `RL_SERVER_URL` is reachable, KG search results pass through a reinforcement-learning reranker before being returned. The reranker learns from the project's own citations and reorders its results only while the project's model beats plain cosine ordering on the project's own record of queries scored before the model trained on them (judged on confidence bounds with a 10% total error budget over every check); otherwise, and when the reranker is not reachable, results stay in plain order — no error, no warning. The RL server is part of this repository since v0.2.106 (`claude_mcp_servers/rl_reranker`): the launcher builds its container image locally when you install the "RL Reranker" module. No licence is needed. Details: [Knowledge & Code Graph → Per-project online learning](04-knowledge-and-code-graph.md#per-project-online-learning-opt-in-v02106).
+When RL scoring is on for the project (the user's choice; with none, on only when a trained model is bundled for the active embedding profile — none ships yet, so off by default today) and `RL_SERVER_URL` is reachable, KG search results pass through a reinforcement-learning reranker before being returned. The reranker learns from the project's own citations and reorders its results only while the project's model beats plain cosine ordering on the project's own record of queries scored before the model trained on them (judged on anytime-valid evidence with a 10% total error budget however many checks are made, counting for the cited node only citations of nodes plain cosine ranks in its own top 10); otherwise, and when the reranker is not reachable, results stay in plain order — no error, no warning. The RL server is part of this repository since v0.2.106 (`claude_mcp_servers/rl_reranker`): the launcher builds its container image locally when you install the "RL Reranker" module. No licence is needed. Details: [Knowledge & Code Graph → Per-project online learning](04-knowledge-and-code-graph.md#per-project-online-learning-opt-in-v02106).
 
 ### v0.2.53: case-rebind for the dev-collection suffix swap (NEW-2)
 
@@ -139,32 +139,32 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 | `DEVELOPMENT_COLLECTION` | `""` | Project docs collection |
 | `CODE_GRAPH_PROJECT` | `""` | Project name prefix for code collections |
 | `ACTIVE_EMBEDDING` | `qwen3` | Which embedding model drives search vectors |
-| `RL_SERVER_URL` | `http://localhost:11439` | Optional RL reranking endpoint |
+| `RL_SERVER_URL` | unset | Optional pin of the RL reranker endpoint (default: the port vct-hub reports, the global container on 11450) |
 | `WEAVIATE_URL` | `http://localhost:8081` | Weaviate HTTP endpoint |
-| `OLLAMA_URL` | `http://localhost:11435` | Ollama endpoint for embeddings |
+| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111) |
 
 ---
 
-## Ollama — infrastructure, not an MCP
+## Local model server — infrastructure, not an MCP
 
-Ollama runs as infrastructure, not as an MCP server: it serves `qwen3-embedding:0.6b` for Weaviate text embeddings and acts as a fallback backend for the code-embedding service. KG-summary generation (`generate-kg-summary.py`) can target Ollama directly when the Claude CLI is unavailable. There are no Ollama chat/document/image MCP tools — Claude's own reasoning covers analysis and rewriting, the native `Read` tool with `offset`/`limit` covers large-file extraction, and Claude's built-in vision (pass an image path to `Read`) covers image analysis.
+The local model server runs as infrastructure, not as an MCP server: it serves `qwen3-embedding:0.6b` for Weaviate text embeddings and acts as a fallback backend for the code-embedding service. KG-summary generation (`generate-kg-summary.py`) can target the local model server directly when the Claude CLI is unavailable. There are no local-model chat/document/image MCP tools — Claude's own reasoning covers analysis and rewriting, the native `Read` tool with `offset`/`limit` covers large-file extraction, and Claude's built-in vision (pass an image path to `Read`) covers image analysis.
 
-If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), Ollama runs at `http://localhost:11435` — interact with it via the standard Ollama REST API or a custom MCP adapter outside of VCO's default stack.
+If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), the local model server runs at `http://localhost:11435` — interact with it via its HTTP API or a custom MCP adapter outside of VCO's default stack.
 
 ---
 
 ## Code Embedding Service (`claude_mcp_servers/code_embedding_service/`)
 
-FastAPI service that produces code embeddings via CodeSage-Large-v2 (1.3B params, 2048-dim, Apache 2.0) — preferentially on GPU, with an Ollama fallback for CPU-only users. Used by the Weaviate MCP for `search_code_graph` queries.
+FastAPI service that produces code embeddings via CodeSage-Large-v2 (1.3B params, 2048-dim, Apache 2.0) — preferentially on GPU, with a local-model fallback for CPU-only users. Used by the Weaviate MCP for `search_code_graph` queries.
 
 <details>
 <summary>Details</summary>
 
 API: `POST /embed {"texts": [...], "is_query": false}` → `{"embeddings": [[...]], "dim": 2048}`. `GET /health` returns status, backend, model, and dim.
 
-Two backends: `gpu` (default, sentence-transformers on CUDA/CPU) and `ollama` (delegates to Ollama, e.g. `jina-embeddings-v2-base-code` for CPU-only users). Backend controlled by `CODE_EMBED_BACKEND` env var. Default port: 11440 — the machine's `service_endpoints` row decides the actual host port, and project clients reach the service through the projected `CODE_EMBED_SERVICE_URL` / `CODE_EMBED_URL`.
+Two backends: `gpu` (default, sentence-transformers on CUDA/CPU) and `ollama` (delegates to the local model server, e.g. `jina-embeddings-v2-base-code` for CPU-only users). Backend controlled by `CODE_EMBED_BACKEND` env var. Default port: 11440 — the machine's `service_endpoints` row decides the actual host port, and project clients reach the service through the projected `CODE_EMBED_SERVICE_URL` / `CODE_EMBED_URL`.
 
-The `ensure-code-embed-service.sh` SessionStart hook auto-starts this container if it exists. CPU-only users can leave the `code_embed` service commented out in `compose.yaml` — the MCP falls back to Ollama code embeddings automatically.
+The `ensure-code-embed-service.sh` SessionStart hook auto-starts this container if it exists. CPU-only users can leave the `code_embed` service commented out in `compose.yaml` — the MCP falls back to local-model code embeddings automatically.
 
 Environment vars: `CODE_EMBED_BACKEND`, `CODE_EMBED_MODEL`, `CODE_EMBED_DEVICE`, `CODE_EMBED_DTYPE` (bfloat16 default), `CODE_EMBED_PORT`, `CODE_EMBED_BATCH_SIZE` (32 default), `CODE_EMBED_MAX_CONCURRENT` (4 default — concurrent execution slots; requests beyond them QUEUE FIFO rather than being shed), `CODE_EMBED_QUEUE_WAIT_SECS` (600 default — the queue-wait bound; past it a request gets 503 + `Retry-After`, and client request timeouts must exceed it), `CODE_EMBED_IDLE_UNLOAD_SECS` (300 default — idle window before the GPU weights are unloaded to free VRAM; 0 keeps them resident; the unload measures the freed bytes and keeps the model loaded if a live reference pins it), `CODE_EMBED_LOAD_OOM_RETRIES` / `CODE_EMBED_LOAD_OOM_BACKOFF_SECS` (12 / 30 defaults — a ~6-min CUDA-OOM model-load retry budget, then 503 + `Retry-After` with a fail-fast cooldown shared by queued loaders), `CODE_EMBED_UNLOAD_FREED_MIN_MB` (64 default — freed-VRAM floor for the unload check). Every knob is plumbed through `infrastructure/docker-compose.yml` as `${VAR:-default}`; the per-knob contract lives in the service's `server.py` module docstring and `docs/CONFIGURATION.md` §Embedding configuration.
 
@@ -270,19 +270,19 @@ Point-in-time KG queries — "what did the knowledge graph look like on date X?"
 Integrity checks: orphaned nodes, broken WikiLinks, node timestamps that disagree with the source file (frontmatter `updated:` → stored `updated` property; a file without frontmatter `updated:` is never a timestamp finding — file mtime churns on every checkout, the comparison `kg_metadata_repair` deliberately excludes), WikiLinks missing from the stored `links`/`typed_links`, and required frontmatter fields (the set defined in `sync_knowledge_graph.REQUIRED_FRONTMATTER_FIELDS`) — the last check is REPORT-ONLY in both `--check` and `--fix`: KG files are user data, so the script names the exact missing fields and never rewrites the `.md`. The timestamp and cross-reference checks key every comparison by the row's stored `file_path` (duplicate H1s across files cannot be cross-flagged or damaged); `--fix` repairs the flagged rows IN PLACE (`collection.data.update`) — no deletion (a failed update leaves the row as-is, so a down embedding backend cannot lose a node), no re-embed, never inventing nodes, and one failing row never aborts the rest. `--check` writes nothing. `--fix` / `--rebuild` are refused on the SHARED KG collection (other projects' nodes would read as orphans); `VCO_MAINTAIN_SHARED_KG_CONSENT=1` overrides, accepting that loss.
 
 ### `process_documents.py`
-Auto-chunk uploaded documents in `documents/` to Weaviate `DocumentChunks` collection and create a KG node for the source.
+The KG summary node of a long document in `documents/` (summary, links to related nodes, backlinks). Since v0.2.111 the document itself is indexed by the ordinary sync into the project's Development collection (`doc_kind: document`, Markdown and PDF), on edit and in every `kg-sync --all`; the script's CLI (`<file>` / `--all`) runs that same sync. The old `DocumentChunks` class is retired (no search ever read it).
 
 ### `smart_file_ops.py`
 Context-efficient file operations: `check`, `summary`, `find`, `section`. Avoids reading large files in full. Global script also available at `~/.claude/scripts/smart_file_ops.py`.
 
 ### `generate-kg-summary.py`
-Generates LLM summaries (Claude Haiku) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
+Generates LLM summaries (the summary backend ladder: Claude Sonnet at medium effort through the `claude` CLI, then GLM-5.3-Flash, then DeepSeek V4.1 Flash, then the local model) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
 
 ### `bash_security.py`
 Security scan backend for `pre-tool-use.sh`: SSRF guards, shell injection pattern matching.
 
 ### `detect-project.sh` / `detect-project.ps1`
-Given a file path and the current project root, prints the name of the sibling folder (under the root's parent) that holds the file, or nothing. Its only consumer is the unregistered `code-graph-incremental` hook. It is never used to choose a code graph to search: since v0.2.100 every hook search (pre-edit included) runs as the calling project, with its own prefix (which also holds its extra code-graph paths — the launcher's "Add code folder" folders, where isolated subagents may also get worktrees through lane reservations) and its own code-graph grants, because a folder name is not a grant. (Secrets scoping by a `.vct-project` marker is `vct detect-project`, a different tool.)
+Given a file path and the current project root, prints the name of the sibling folder (under the root's parent) that holds the file, or nothing. No shipped hook calls it since v0.2.107: its last consumer, the per-edit `code-graph-incremental` hook, was retired (the code graph follows commits), and the script is kept for standalone use. It is never used to choose a code graph to search: since v0.2.100 every hook search (pre-edit included) runs as the calling project, with its own prefix (which also holds its extra code-graph paths — the launcher's "Add code folder" folders, where isolated subagents may also get worktrees through lane reservations) and its own code-graph grants, because a folder name is not a grant. (Secrets scoping by a `.vct-project` marker is `vct detect-project`, a different tool.)
 
 ### `get_node_info.py`
 Backend for `kg-info`. Loads a single KG node, parses its frontmatter, and prints metadata + connections.

@@ -1162,7 +1162,7 @@ class TestMigrateDeferralTextV0270(unittest.TestCase):
         # False claim removed.
         self.assertNotIn("drops the collection mid-swap", body)
         # Corrected framing present.
-        self.assertIn("re-embeds every object via Ollama", body)
+        self.assertIn("re-embeds every object via the local model server", body)
         self.assertIn("vectors are regenerated, not preserved", body)
         # The auto-apply-of-additive statement is present.
         self.assertIn("auto-applied without a deferral", body)

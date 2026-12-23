@@ -58,6 +58,11 @@ describe('KG commit reviewer model', () => {
     expect(hint).toContain('VCO_KG_REVIEW_MODEL');
     expect(hint).toContain('knowledge/');
     expect(hint).toContain('never a flash model');
+    // v0.2.110: the fallback names the rungs vco_lib/kg_reviewer_config.toml
+    // declares — the GLM rung is GLM-5.4 (glm-5.3 is no longer listed by the
+    // gateway's default catalogue), in ladder order: Kimi first, then GLM.
+    expect(hint).toContain('Kimi K3.1 Pro, GLM-5.4');
+    expect(hint).not.toContain('GLM-5.3');
     expect(kgReviewerModelToastText('opus')).toContain('opus');
   });
 });

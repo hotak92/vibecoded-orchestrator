@@ -119,9 +119,7 @@ use crate::manifest::{
 /// writes the REAL manifest to `~/.vct/modules/<id>/vct-module.json`
 /// from inside the pulled image. The synth is never persisted, never
 /// rendered for a config-tab, never read by the dispatcher.
-pub fn synthesize_install_manifest_from_l0(
-    l0: &L0CatalogModule,
-) -> Result<ModuleManifest, String> {
+pub fn synthesize_install_manifest_from_l0(l0: &L0CatalogModule) -> Result<ModuleManifest, String> {
     // ─── Guard: load-bearing fields ──────────────────────────────────
     //
     // L0Install requires image / pull_token_endpoint via serde, but an
@@ -292,23 +290,18 @@ pub fn synthesize_install_manifest_from_l0(
     // `resolve_variant_tag` can pick the right tag for the user's GPU
     // mode. Missing keys default to the version-only tag (legacy
     // single-tag path) — same back-compat behaviour as Stage 1B.
-    let gpu_image_variants = l0
-        .runtime_hints
-        .as_ref()
-        .and_then(|hints| {
-            let cpu = hints.gpu_image_variants.get("cpu").cloned();
-            let cuda = hints.gpu_image_variants.get("cuda").cloned();
-            let rocm = hints.gpu_image_variants.get("rocm").cloned();
-            match (cpu, cuda, rocm) {
-                (Some(cpu), Some(cuda), Some(rocm)) => {
-                    Some(GpuImageVariants { cpu, cuda, rocm })
-                }
-                // Partial variants — fall back to the legacy single-tag
-                // path. GpuImageVariants requires all three; we can't
-                // synthesise it from a partial set.
-                _ => None,
-            }
-        });
+    let gpu_image_variants = l0.runtime_hints.as_ref().and_then(|hints| {
+        let cpu = hints.gpu_image_variants.get("cpu").cloned();
+        let cuda = hints.gpu_image_variants.get("cuda").cloned();
+        let rocm = hints.gpu_image_variants.get("rocm").cloned();
+        match (cpu, cuda, rocm) {
+            (Some(cpu), Some(cuda), Some(rocm)) => Some(GpuImageVariants { cpu, cuda, rocm }),
+            // Partial variants — fall back to the legacy single-tag
+            // path. GpuImageVariants requires all three; we can't
+            // synthesise it from a partial set.
+            _ => None,
+        }
+    });
 
     let runtime = RuntimeBlock {
         r#type: "container".into(),
@@ -334,11 +327,7 @@ pub fn synthesize_install_manifest_from_l0(
         // when requirements are present: gpu=false → gpu_optional=true
         // (CPU acceptable). When requirements are absent we default to
         // `gpu_optional=false` (matches the manifest's serde default).
-        gpu_optional: l0
-            .requirements
-            .as_ref()
-            .map(|r| !r.gpu)
-            .unwrap_or(false),
+        gpu_optional: l0.requirements.as_ref().map(|r| !r.gpu).unwrap_or(false),
         gpu_image_variants,
         // L0 carries no image user: a paid image's manifest arrives with
         // the post-install extract, which replaces this synthesized one.
@@ -400,10 +389,10 @@ pub fn synthesize_install_manifest_from_l0(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::InstallScope;
     use crate::commands::module_catalog_client::{
         L0Compatibility, L0Install, L0InstallContainer, L0Requirements, L0RuntimeHints,
     };
+    use crate::manifest::InstallScope;
     use std::collections::HashMap;
 
     /// Canonical L0 fixture for the v0.2.7 RL reranker — mirrors what the
@@ -506,10 +495,7 @@ mod tests {
             vec!["lemonsqueezy-rl-pro".to_string()],
             "variant_ids carry from L0"
         );
-        assert_eq!(
-            m.license.trial_days, 7,
-            "trial_days unwraps Some(7) → 7"
-        );
+        assert_eq!(m.license.trial_days, 7, "trial_days unwraps Some(7) → 7");
         assert!(
             m.license.r#type.is_none(),
             "L0 doesn't carry license.type — must be None on the synth"
@@ -530,7 +516,11 @@ mod tests {
             InstallMethod::ContainerPull,
             "install method pinned to ContainerPull (L0 only advertises this method today)"
         );
-        let c = m.install.container.as_ref().expect("container block present");
+        let c = m
+            .install
+            .container
+            .as_ref()
+            .expect("container block present");
         assert_eq!(c.image, "ghcr.io/hotak92/vct-rl-reranker");
         assert!(c.tag_from_version);
         assert_eq!(c.registry.as_deref(), Some("ghcr.io"));

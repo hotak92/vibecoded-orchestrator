@@ -200,7 +200,9 @@ fn path_parts(path: &str, case_insensitive: bool) -> Vec<String> {
         b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic()
     }
 
-    let mut components = path.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".");
+    let mut components = path
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".");
     let mut out: Vec<String> = Vec::new();
     // Number of leading components `..` may never pop. A drive letter is a
     // root just as `/` is; `ntpath.normpath("C:\\..\\x")` is `C:\\x`.
@@ -273,7 +275,13 @@ pub fn repoint_kg_dir_path(
     old_root: &str,
     new_root: &str,
 ) -> Result<usize, String> {
-    repoint_kg_dir_path_ci(conn, project_id, old_root, new_root, host_is_case_insensitive())
+    repoint_kg_dir_path_ci(
+        conn,
+        project_id,
+        old_root,
+        new_root,
+        host_is_case_insensitive(),
+    )
 }
 
 /// [`repoint_kg_dir_path`] with the case-sensitivity decision injected, so the
@@ -309,8 +317,7 @@ pub fn repoint_kg_dir_path_ci(
     for (role, current) in rows {
         // Equal to the old root, or strictly under it. Anything else is left
         // alone — that is the leave-alone half of the contract.
-        let same = path_parts(&current, case_insensitive)
-            == path_parts(old_root, case_insensitive);
+        let same = path_parts(&current, case_insensitive) == path_parts(old_root, case_insensitive);
         if !same && !is_ancestor(old_root, &current, case_insensitive) {
             continue;
         }
@@ -441,9 +448,7 @@ pub fn commit_collection_rename(
                      WHERE project_id = ?3",
                     rusqlite::params![prefix, now, project_id],
                 )
-                .map_err(|e| {
-                    format!("commit_collection_rename codegraph binding: {}", e)
-                })?;
+                .map_err(|e| format!("commit_collection_rename codegraph binding: {}", e))?;
         }
 
         tx.commit()
@@ -545,7 +550,10 @@ mod rename_tests {
         // its ancestor. A `starts_with` test re-points a sibling project's row.
         assert!(!is_ancestor("/a/proj", "/a/project", false));
         assert!(is_ancestor("/a/proj", "/a/proj/kg", false));
-        assert!(!is_ancestor("/a/proj", "/a/proj", false), "strict, not equal");
+        assert!(
+            !is_ancestor("/a/proj", "/a/proj", false),
+            "strict, not equal"
+        );
     }
 
     #[test]
@@ -708,13 +716,21 @@ mod rename_tests {
     fn repoint_kg_dir_path_rebases_a_value_under_the_old_root() {
         let db = db();
         seed(&db, "p1", "One");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some("/old/p1/knowledge"));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some("/old/p1/knowledge"),
+        );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false)
-            .expect("repoint");
+        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false).expect("repoint");
         drop(guard);
         assert_eq!(n, 1);
-        assert_eq!(kg_dir(&db, "p1", "primary").as_deref(), Some("/new/p1/knowledge"));
+        assert_eq!(
+            kg_dir(&db, "p1", "primary").as_deref(),
+            Some("/new/p1/knowledge")
+        );
     }
 
     #[test]
@@ -734,8 +750,7 @@ mod rename_tests {
             Some("/old/p1/x/../knowledge"),
         );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false)
-            .expect("repoint");
+        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false).expect("repoint");
         drop(guard);
         assert_eq!(n, 1);
         assert_eq!(
@@ -752,12 +767,20 @@ mod rename_tests {
         // user-owned column.
         let db = db();
         seed(&db, "p1", "One");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some("/old/p1/x/../.."));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some("/old/p1/x/../.."),
+        );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false)
-            .expect("repoint");
+        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false).expect("repoint");
         drop(guard);
-        assert_eq!(n, 0, "a path that resolves ABOVE the old root is leave-alone");
+        assert_eq!(
+            n, 0,
+            "a path that resolves ABOVE the old root is leave-alone"
+        );
         assert_eq!(
             kg_dir(&db, "p1", "primary").as_deref(),
             Some("/old/p1/x/../..")
@@ -768,13 +791,24 @@ mod rename_tests {
     fn repoint_kg_dir_path_leaves_a_value_outside_the_old_root_alone() {
         let db = db();
         seed(&db, "p1", "One");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some("/elsewhere/kg"));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some("/elsewhere/kg"),
+        );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false)
-            .expect("repoint");
+        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false).expect("repoint");
         drop(guard);
-        assert_eq!(n, 0, "a deliberate pointer outside the project is the user's");
-        assert_eq!(kg_dir(&db, "p1", "primary").as_deref(), Some("/elsewhere/kg"));
+        assert_eq!(
+            n, 0,
+            "a deliberate pointer outside the project is the user's"
+        );
+        assert_eq!(
+            kg_dir(&db, "p1", "primary").as_deref(),
+            Some("/elsewhere/kg")
+        );
     }
 
     #[test]
@@ -783,13 +817,22 @@ mod rename_tests {
         // the pure helper: `/old/proj` must not capture `/old/project`.
         let db = db();
         seed(&db, "p1", "One");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some("/old/project/kg"));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some("/old/project/kg"),
+        );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/proj", "/new/proj", false)
-            .expect("repoint");
+        let n =
+            repoint_kg_dir_path_ci(&guard, "p1", "/old/proj", "/new/proj", false).expect("repoint");
         drop(guard);
         assert_eq!(n, 0);
-        assert_eq!(kg_dir(&db, "p1", "primary").as_deref(), Some("/old/project/kg"));
+        assert_eq!(
+            kg_dir(&db, "p1", "primary").as_deref(),
+            Some("/old/project/kg")
+        );
     }
 
     #[test]
@@ -798,8 +841,7 @@ mod rename_tests {
         seed(&db, "p1", "One");
         kg_row(&db, "p1", "primary", "One_KnowledgeGraph", None);
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false)
-            .expect("repoint");
+        let n = repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false).expect("repoint");
         drop(guard);
         assert_eq!(n, 0, "an optional column that was never set stays unset");
         assert_eq!(kg_dir(&db, "p1", "primary"), None);
@@ -810,11 +852,22 @@ mod rename_tests {
         let db = db();
         seed(&db, "p1", "One");
         seed(&db, "p2", "Two");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some("/old/p1/kg"));
-        kg_row(&db, "p2", "primary", "Two_KnowledgeGraph", Some("/old/p1/kg"));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some("/old/p1/kg"),
+        );
+        kg_row(
+            &db,
+            "p2",
+            "primary",
+            "Two_KnowledgeGraph",
+            Some("/old/p1/kg"),
+        );
         let guard = db.lock();
-        repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false)
-            .expect("repoint");
+        repoint_kg_dir_path_ci(&guard, "p1", "/old/p1", "/new/p1", false).expect("repoint");
         drop(guard);
         assert_eq!(kg_dir(&db, "p2", "primary").as_deref(), Some("/old/p1/kg"));
     }
@@ -823,26 +876,43 @@ mod rename_tests {
     fn repoint_kg_dir_path_windows_case_variant_is_an_act() {
         let db = db();
         seed(&db, "p1", "One");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some(r"C:\Proj\knowledge"));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some(r"C:\Proj\knowledge"),
+        );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", r"c:\proj", r"D:\Moved", true)
-            .expect("repoint");
+        let n =
+            repoint_kg_dir_path_ci(&guard, "p1", r"c:\proj", r"D:\Moved", true).expect("repoint");
         drop(guard);
         assert_eq!(n, 1, "on Windows a case variant IS the same path");
-        assert_eq!(kg_dir(&db, "p1", "primary").as_deref(), Some(r"D:\Moved/knowledge"));
+        assert_eq!(
+            kg_dir(&db, "p1", "primary").as_deref(),
+            Some(r"D:\Moved/knowledge")
+        );
     }
 
     #[test]
     fn repoint_kg_dir_path_case_variant_is_a_leave_alone_on_linux() {
         let db = db();
         seed(&db, "p1", "One");
-        kg_row(&db, "p1", "primary", "One_KnowledgeGraph", Some("/Proj/knowledge"));
+        kg_row(
+            &db,
+            "p1",
+            "primary",
+            "One_KnowledgeGraph",
+            Some("/Proj/knowledge"),
+        );
         let guard = db.lock();
-        let n = repoint_kg_dir_path_ci(&guard, "p1", "/proj", "/moved", false)
-            .expect("repoint");
+        let n = repoint_kg_dir_path_ci(&guard, "p1", "/proj", "/moved", false).expect("repoint");
         drop(guard);
         assert_eq!(n, 0, "on Linux /Proj and /proj are different directories");
-        assert_eq!(kg_dir(&db, "p1", "primary").as_deref(), Some("/Proj/knowledge"));
+        assert_eq!(
+            kg_dir(&db, "p1", "primary").as_deref(),
+            Some("/Proj/knowledge")
+        );
     }
 
     // ── commit_collection_rename: act AND leave-alone ───────────────────
@@ -853,7 +923,14 @@ mod rename_tests {
         seed(&db, "p1", "Old Name");
         kg_row(&db, "p1", "primary", "OldName_KnowledgeGraph", None);
         db.set_project_codegraph_binding(
-            "p1", "Old_Name", None, None, None, None, true, &serde_json::json!({}),
+            "p1",
+            "Old_Name",
+            None,
+            None,
+            None,
+            None,
+            true,
+            &serde_json::json!({}),
         )
         .expect("codegraph binding");
 
@@ -892,7 +969,13 @@ mod rename_tests {
         seed(&db, "p1", "Old Name");
         seed(&db, "p2", "Peer");
         kg_row(&db, "p1", "primary", "OldName_KnowledgeGraph", None);
-        kg_row(&db, "p2", "primary", "Peer_KnowledgeGraph", Some("/peer/kg"));
+        kg_row(
+            &db,
+            "p2",
+            "primary",
+            "Peer_KnowledgeGraph",
+            Some("/peer/kg"),
+        );
 
         commit_collection_rename(
             &db,
@@ -918,7 +1001,13 @@ mod rename_tests {
         let db = db();
         seed(&db, "p1", "Old Name");
         kg_row(&db, "p1", "primary", "OldName_KnowledgeGraph", None);
-        kg_row(&db, "p1", "shared", "VibeCodedOrchestrator_KnowledgeGraph", None);
+        kg_row(
+            &db,
+            "p1",
+            "shared",
+            "VibeCodedOrchestrator_KnowledgeGraph",
+            None,
+        );
 
         commit_collection_rename(
             &db,
@@ -1015,7 +1104,11 @@ mod rename_tests {
         kg_row(&db, "p1", "primary", "OldName_KnowledgeGraph", None);
 
         let report = commit_collection_rename(
-            &db, "p1", "Old Name", "New Name", "new-name",
+            &db,
+            "p1",
+            "Old Name",
+            "New Name",
+            "new-name",
             &[("primary".to_string(), "NewName_KnowledgeGraph".to_string())],
             Some("New_Name"),
         )

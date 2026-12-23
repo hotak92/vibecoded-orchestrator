@@ -56,7 +56,9 @@ pub(crate) fn resolve_session_autostart(stored: Option<bool>) -> bool {
 /// reader makes the same call on an unreadable `launcher.db`).
 #[command]
 pub async fn get_launcher_session_autostart(db: State<'_, Db>) -> Result<bool, String> {
-    let stored = db.app_state_get_bool(APP_STATE_SESSION_AUTOSTART).unwrap_or(None);
+    let stored = db
+        .app_state_get_bool(APP_STATE_SESSION_AUTOSTART)
+        .unwrap_or(None);
     Ok(resolve_session_autostart(stored))
 }
 

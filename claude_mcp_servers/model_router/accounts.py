@@ -29,44 +29,32 @@ fallback account (the default when that is a different, usable account, else
    which the launcher shows per account and per project;
 3. the MODEL is told: one short notice is appended at the END of the last user
    turn of the first eligible request of each conversation served by a
-   fallback, and not again in that conversation for as long as this gateway
-   process remembers it (:class:`NoticeLedger` — in memory, the last
-   :data:`NOTICE_MEMORY` conversations; a gateway restart may tell a running
-   conversation once more). A turn the upstream did not answer does not count
-   (the server releases the claim, so the retry is told).
+   fallback, and not again in that conversation. A turn the upstream did not
+   answer does not count, so its retry is told.
 
-How "first request of a conversation" is recognised
----------------------------------------------------
-Evidence (probe P1, 2026-11-03, claude 2.1.312, captured on a loopback
-listener): every request carries the header ``x-claude-code-session-id``
-(also inside ``metadata.user_id``). The session id alone is not a
-conversation: a session's subagents, title and summary calls share it. So the
-key is ``(session id, digest of the FIRST message of the request)``: the first
-message of a conversation never changes as the conversation grows, and each
-subagent starts its own. A request is ELIGIBLE for the notice only when it is
-a ``/v1/messages`` call (not ``count_tokens``) whose body was parsed, carries
-tools (side calls — titles, quota probes — carry none) and ends with a user
-turn; an ineligible request leaves the notice pending for the next eligible
-one. Compaction rewrites the first message, so a compacted conversation is a
-new key and is told once more — which is right, because the summary dropped
-the earlier notice. A new fallback EPISODE (the account recovered, then failed
-again) is a new key too.
+A request is ELIGIBLE for the notice only when it is a ``/v1/messages`` call
+(not ``count_tokens``) whose body was parsed, carries tools (side calls —
+titles, quota probes — carry none) and ends with a user turn; an ineligible
+request leaves the notice pending for the next eligible one. A compacted
+conversation is told once more, because the summary dropped the earlier
+notice, and so is one still going when a new fallback EPISODE starts (the
+account recovered, then failed again).
 
 The notice is appended as the LAST content block of the last message, so
 every byte the prompt cache keys on (tools, system, all earlier messages and
-the earlier blocks of the last one) is unchanged; the client does not store
-it, so the next request is byte-identical to what it would have been.
+the earlier blocks of the last one) is unchanged. Every later request of that
+conversation gets the identical block back in the same place, also after the
+fallback has ended; :mod:`model_router.account_notices` says why and how the
+conversation is recognised.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -81,16 +69,13 @@ from vco_lib.gateway_accounts import (
     valid_id,
 )
 
+from .account_notices import NoticeLedger
 from .auth import OAuthReader, OAuthState
 
 logger = logging.getLogger(__name__)
 
 #: A persisting fallback re-WARNs this often (the first one is immediate).
 WARN_REPEAT_S = 600.0
-#: How many conversations the notice ledger remembers (FIFO). A conversation
-#: evicted from it would be told again — bounded memory beats a perfect
-#: memory of conversations nobody is still having.
-NOTICE_MEMORY = 4096
 
 # Fallback reasons (machine words; the access line, the ledger and /health).
 REASON_NOT_REGISTERED = "not_registered"
@@ -192,80 +177,6 @@ class _AccountStats:
     was_unusable: bool = False
 
 
-class NoticeLedger:
-    """Which conversations have already been told about a fallback."""
-
-    def __init__(self, capacity: int = NOTICE_MEMORY) -> None:
-        self._seen: "OrderedDict[tuple, None]" = OrderedDict()
-        self._capacity = capacity
-        self._lock = threading.Lock()
-
-    def claim(self, key: tuple) -> bool:
-        """``True`` exactly once per key: the caller injects the notice."""
-        with self._lock:
-            if key in self._seen:
-                return False
-            self._seen[key] = None
-            while len(self._seen) > self._capacity:
-                self._seen.popitem(last=False)
-            return True
-
-    def release(self, key: tuple) -> None:
-        """Undo a claim whose injection could not be applied."""
-        with self._lock:
-            self._seen.pop(key, None)
-
-
-def conversation_key(session: Optional[str], payload: Mapping[str, Any]) -> Optional[str]:
-    """``<session>:<digest of the first message>`` or ``None`` when the body
-    has no first message to recognise the conversation by."""
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or not messages:
-        return None
-    try:
-        first = json.dumps(messages[0], sort_keys=True, separators=(",", ":"),
-                           ensure_ascii=False)
-    except (TypeError, ValueError):
-        return None
-    digest = hashlib.sha256(first.encode("utf-8")).hexdigest()[:24]
-    return f"{session or '-'}:{digest}"
-
-
-def notice_eligible(payload: Mapping[str, Any]) -> bool:
-    """A conversation turn the model will act on: it carries tools and ends
-    with a user message. Title / quota side calls carry no tools."""
-    tools = payload.get("tools")
-    messages = payload.get("messages")
-    if not isinstance(tools, list) or not tools:
-        return False
-    if not isinstance(messages, list) or not messages:
-        return False
-    last = messages[-1]
-    return isinstance(last, dict) and last.get("role") == "user"
-
-
-def append_notice(payload: Mapping[str, Any], notice: str) -> dict:
-    """A copy of ``payload`` with ``notice`` appended as the LAST content of
-    the LAST user message. Everything before it is left exactly as it was
-    (the prompt-cache prefix). The input is not modified."""
-    out = dict(payload)
-    messages = list(payload["messages"])
-    last = dict(messages[-1])
-    content = last.get("content")
-    if isinstance(content, str):
-        last["content"] = [
-            {"type": "text", "text": content},
-            {"type": "text", "text": notice},
-        ] if content else [{"type": "text", "text": notice}]
-    elif isinstance(content, list):
-        last["content"] = list(content) + [{"type": "text", "text": notice}]
-    else:
-        raise ValueError("the last message has no content to append to")
-    messages[-1] = last
-    out["messages"] = messages
-    return out
-
-
 def notice_text(*, requested: str, requested_label: str, served: str,
                 served_label: str, reason: str, config_dir: Optional[str]) -> str:
     why = {
@@ -287,8 +198,7 @@ def notice_text(*, requested: str, requested_label: str, served: str,
         f"'{requested}' ({requested_label}), but {why}. This conversation is "
         f"therefore being served by, and billed to, the account '{served}' "
         f"({served_label}). {fix} Mention this to the user once, briefly; "
-        f"this notice is not repeated in this conversation unless the gateway "
-        f"restarts."
+        f"this notice is not repeated in this conversation."
     )
 
 
@@ -304,6 +214,7 @@ class AccountService:
         primary_reader: OAuthReader,
         registry_path: Path,
         *,
+        notice_ledger_path: Optional[Path] = None,
         reader_factory: ReaderFactory = OAuthReader,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -313,7 +224,7 @@ class AccountService:
         self._readers: dict[tuple[str, str], OAuthReader] = {}
         self._clock = clock
         self._stats: dict[str, _AccountStats] = {}
-        self.notices = NoticeLedger()
+        self.notices = NoticeLedger(path=notice_ledger_path)
         self._lock = threading.Lock()
 
     # ── lookup ───────────────────────────────────────────────────────────
@@ -457,10 +368,6 @@ class AccountService:
 __all__ = [
     "AccountChoice",
     "AccountService",
-    "NoticeLedger",
     "RegistryLoader",
-    "append_notice",
-    "conversation_key",
-    "notice_eligible",
     "notice_text",
 ]

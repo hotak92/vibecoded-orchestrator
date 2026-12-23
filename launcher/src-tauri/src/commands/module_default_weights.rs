@@ -402,7 +402,11 @@ pub fn managed_marker_suffix() -> &'static str {
 /// file on re-link.
 pub fn managed_marker_path(weights_path: &Path) -> PathBuf {
     let mut p = weights_path.to_path_buf();
-    let stem = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let stem = p
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     p.set_file_name(format!("{}{}", stem, OWNERSHIP.managed_marker_suffix));
     p
 }
@@ -493,11 +497,7 @@ pub async fn link_global_into_project_mount(
                 WeightsOwner::Managed if is_symlink => {
                     // Existing symlink — remove so we can refresh.
                     if let Err(e) = tokio::fs::remove_file(&target).await {
-                        return Err(format!(
-                            "remove stale symlink {}: {}",
-                            target.display(),
-                            e
-                        ));
+                        return Err(format!("remove stale symlink {}: {}", target.display(), e));
                     }
                     // Clean up any stale marker file left from a prior copy-
                     // then-symlink transition (defensive; harmless if absent).
@@ -589,8 +589,14 @@ pub async fn reset_weights_to_global(
     }
 
     // Re-link to global.
-    link_global_into_project_mount(module_id, project_slug, embedding_source, version, global_path)
-        .await
+    link_global_into_project_mount(
+        module_id,
+        project_slug,
+        embedding_source,
+        version,
+        global_path,
+    )
+    .await
 }
 
 /// Platform-specific symlink wrapper. Unix uses `std::os::unix::fs::symlink`;
@@ -626,16 +632,11 @@ fn resolve_license_key() -> Result<String, String> {
     // (was the legacy `VIBECODED_LICENSE_KEY`). The keychain_username_for
     // helper is the single source of truth for the username shape; this
     // call site picks up the canonical value automatically.
-    let username =
-        vct_launcher_core::db::license_keys::keychain_username_for(
-            vct_launcher_core::db::license_keys::ORCHESTRATOR_MODULE_ID,
-        );
-    let key_opt = crate::secrets::get(
-        crate::secrets::SecretScope::Global,
-        "licensing",
-        &username,
-    )
-    .map_err(|e| format!("read license keychain: {}", e))?;
+    let username = vct_launcher_core::db::license_keys::keychain_username_for(
+        vct_launcher_core::db::license_keys::ORCHESTRATOR_MODULE_ID,
+    );
+    let key_opt = crate::secrets::get(crate::secrets::SecretScope::Global, "licensing", &username)
+        .map_err(|e| format!("read license keychain: {}", e))?;
 
     let key = key_opt.ok_or_else(|| {
         "no license key configured — paid-module weights require Pro tier or higher".to_string()
@@ -845,15 +846,15 @@ pub async fn fetch_signed_download_url(
                         requested_source: embedding_source.to_string(),
                         supported_sources: err_body.supported,
                     };
-                    return Err(format!(
-                        "unsupported_embedding_source: {}",
-                        structured,
-                    ));
+                    return Err(format!("unsupported_embedding_source: {}", structured,));
                 }
             }
         }
         let preview = body_text.chars().take(200).collect::<String>();
-        return Err(format!("rl-latest-weights returned {}: {}", status, preview));
+        return Err(format!(
+            "rl-latest-weights returned {}: {}",
+            status, preview
+        ));
     }
 
     let parsed: RlLatestWeightsResponse = resp
@@ -889,7 +890,11 @@ pub async fn download_to_module_dir(
     let final_path = weights_file_path(module_id, embedding_source, &response.version);
     let tmp_path = {
         let mut p = final_path.clone();
-        let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let fname = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         p.set_file_name(format!("{}.tmp", fname));
         p
     };
@@ -999,7 +1004,9 @@ async fn upsert_global_weight_row(
         }
     });
 
-    let client = vct_launcher_core::services::loopback_http::client(Duration::from_secs(HUB_WRITE_TIMEOUT_SECS))?;
+    let client = vct_launcher_core::services::loopback_http::client(Duration::from_secs(
+        HUB_WRITE_TIMEOUT_SECS,
+    ))?;
 
     let resp = client
         .post(&url)
@@ -1045,14 +1052,8 @@ pub async fn module_download_default_weights(
     // form is also called from v0.2.33 Agent D's `tauri_command` step
     // dispatcher in `module_dispatch.rs`, which doesn't have access to
     // a `State<Db>` (it holds an `Arc<Db>` instead).
-    module_download_default_weights_inner(
-        module_id,
-        project_id,
-        embedding_source,
-        db.inner(),
-        &app,
-    )
-    .await
+    module_download_default_weights_inner(module_id, project_id, embedding_source, db.inner(), &app)
+        .await
 }
 
 /// v0.2.33 (Agent D): non-Tauri-command form of
@@ -1091,8 +1092,7 @@ pub async fn module_download_default_weights_inner(
     .await?;
 
     // 2. Stream download + atomic promote.
-    let local_path =
-        download_to_module_dir(&module_id, &embedding_source, &response).await?;
+    let local_path = download_to_module_dir(&module_id, &embedding_source, &response).await?;
 
     // 2.5. v0.2.40 R3: surface the global download into the per-project
     // bind-mount so the running RL container actually sees it. Before
@@ -1116,7 +1116,8 @@ pub async fn module_download_default_weights_inner(
         Err(e) => {
             tracing::warn!(
                 "[module_default_weights] db.get_project({}) failed: {} — skipping bind-mount link",
-                project_id, e
+                project_id,
+                e
             );
             None
         }
@@ -1159,11 +1160,15 @@ pub async fn module_download_default_weights_inner(
     // can derive the global path without requiring the caller to pass them.
     // Best-effort: failure is non-fatal — reset is an optional UX convenience.
     let _ = db.set_setting(
-        &project_id, &module_id, WEIGHTS_LAST_EMBEDDING_SOURCE_KEY,
+        &project_id,
+        &module_id,
+        WEIGHTS_LAST_EMBEDDING_SOURCE_KEY,
         &serde_json::Value::String(embedding_source.clone()),
     );
     let _ = db.set_setting(
-        &project_id, &module_id, WEIGHTS_LAST_VERSION_KEY,
+        &project_id,
+        &module_id,
+        WEIGHTS_LAST_VERSION_KEY,
         &serde_json::Value::String(response.version.clone()),
     );
     // v0.2.42 RT-3: on a successful manual download, clear any stale deferred
@@ -1213,11 +1218,10 @@ pub async fn module_get_runtime_value_inner(
                 .map_err(|e| format!("get project: {}", e))?
                 .ok_or_else(|| format!("project {} not found", project_id))?;
 
-            let resolved =
-                crate::commands::module_service::read_active_embedding_source(&project)
-                    .unwrap_or_else(|| {
-                        crate::commands::module_service::DEFAULT_EMBEDDING_SOURCE.to_string()
-                    });
+            let resolved = crate::commands::module_service::read_active_embedding_source(&project)
+                .unwrap_or_else(|| {
+                    crate::commands::module_service::DEFAULT_EMBEDDING_SOURCE.to_string()
+                });
             Ok(resolved)
         }
         _ => {
@@ -1286,19 +1290,22 @@ pub async fn module_reset_weights_to_global(
     let db = db.inner();
 
     // Derive source + version from the last successful download.
-    let embedding_source = match db.get_setting(&project_id, &module_id, WEIGHTS_LAST_EMBEDDING_SOURCE_KEY)? {
-        Some(serde_json::Value::String(s)) if !s.is_empty() => s,
-        _ => return Err(
-            "no successful weights download recorded yet — \
-             download default weights first, then reset to global".to_string()
-        ),
-    };
+    let embedding_source =
+        match db.get_setting(&project_id, &module_id, WEIGHTS_LAST_EMBEDDING_SOURCE_KEY)? {
+            Some(serde_json::Value::String(s)) if !s.is_empty() => s,
+            _ => {
+                return Err("no successful weights download recorded yet — \
+             download default weights first, then reset to global"
+                    .to_string())
+            }
+        };
     let version = match db.get_setting(&project_id, &module_id, WEIGHTS_LAST_VERSION_KEY)? {
         Some(serde_json::Value::String(v)) if !v.is_empty() => v,
-        _ => return Err(
-            "no successful weights version recorded yet — \
-             download default weights first, then reset to global".to_string()
-        ),
+        _ => {
+            return Err("no successful weights version recorded yet — \
+             download default weights first, then reset to global"
+                .to_string())
+        }
     };
 
     let global_path = weights_file_path(&module_id, &embedding_source, &version);
@@ -1415,11 +1422,7 @@ const WEIGHTS_DOWNLOAD_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000; // 24 h
 ///
 /// Soft-fail: DB errors are treated as "do not skip" (let the
 /// download attempt run; it will fail and re-record the timestamp).
-pub(crate) fn should_skip_r5_poll(
-    db: &crate::db::Db,
-    project_id: &str,
-    module_id: &str,
-) -> bool {
+pub(crate) fn should_skip_r5_poll(db: &crate::db::Db, project_id: &str, module_id: &str) -> bool {
     // Step 1: check deferred flag.
     let deferred = match db.get_setting(project_id, module_id, WEIGHTS_DOWNLOAD_DEFERRED_KEY) {
         Ok(Some(serde_json::Value::Bool(true))) => true,
@@ -1465,10 +1468,12 @@ pub(crate) fn mark_weights_download_deferred(
     // if the DB write errors (extremely unlikely), logging is all we
     // can do; the GUI tile will not show the "click to refresh" hint
     // but the install otherwise succeeded.
-    if let Err(set_err) =
-        db.set_setting(project_id, module_id, WEIGHTS_DOWNLOAD_DEFERRED_KEY,
-            &serde_json::Value::Bool(true))
-    {
+    if let Err(set_err) = db.set_setting(
+        project_id,
+        module_id,
+        WEIGHTS_DOWNLOAD_DEFERRED_KEY,
+        &serde_json::Value::Bool(true),
+    ) {
         tracing::warn!(
             "[module_default_weights] R5: failed to mark deferred flag \
              (best-effort, non-fatal): {}",
@@ -1505,11 +1510,7 @@ pub(crate) fn mark_weights_download_deferred(
 ///
 /// v0.2.42 RT-3: also clears `WEIGHTS_DOWNLOAD_LAST_FAILED_AT_KEY`
 /// so the 24-hour cooldown resets on success (next poll starts fresh).
-pub(crate) fn clear_weights_download_deferred(
-    db: &Db,
-    project_id: &str,
-    module_id: &str,
-) {
+pub(crate) fn clear_weights_download_deferred(db: &Db, project_id: &str, module_id: &str) {
     let _ = db.delete_setting(project_id, module_id, WEIGHTS_DOWNLOAD_DEFERRED_KEY);
     let _ = db.delete_setting(project_id, module_id, WEIGHTS_DOWNLOAD_LAST_FAILED_AT_KEY);
 }
@@ -1562,11 +1563,8 @@ pub async fn apply_default_weights_after_install(
         }
     };
 
-    let embedding_source =
-        crate::commands::module_service::read_active_embedding_source(&project)
-            .unwrap_or_else(|| {
-                crate::commands::module_service::DEFAULT_EMBEDDING_SOURCE.to_string()
-            });
+    let embedding_source = crate::commands::module_service::read_active_embedding_source(&project)
+        .unwrap_or_else(|| crate::commands::module_service::DEFAULT_EMBEDDING_SOURCE.to_string());
 
     // v0.2.42 RT-3: 24-hour cooldown gate. If the deferred flag is set
     // and the last failure was recorded within the last 24 hours, skip
@@ -1583,7 +1581,8 @@ pub async fn apply_default_weights_after_install(
         tracing::warn!(
             "[module_default_weights] R5 auto-trigger: skipping (deferred + \
              within 24-hour cooldown) for project {} module {}",
-            project_id, module_id
+            project_id,
+            module_id
         );
         return Ok(());
     }
@@ -1605,7 +1604,9 @@ pub async fn apply_default_weights_after_install(
             tracing::info!(
                 "[module_default_weights] R5 auto-trigger: downloaded {} ({}) \
                  for project {}",
-                downloaded.local_path, downloaded.version, project_id
+                downloaded.local_path,
+                downloaded.version,
+                project_id
             );
 
             // Best-effort: clear any stale deferred-flag from a prior
@@ -1616,11 +1617,15 @@ pub async fn apply_default_weights_after_install(
             // `module_reset_weights_to_global` can derive the global
             // path without requiring the caller to pass them explicitly.
             let _ = db.set_setting(
-                project_id, module_id, WEIGHTS_LAST_EMBEDDING_SOURCE_KEY,
+                project_id,
+                module_id,
+                WEIGHTS_LAST_EMBEDDING_SOURCE_KEY,
                 &serde_json::Value::String(embedding_source.clone()),
             );
             let _ = db.set_setting(
-                project_id, module_id, WEIGHTS_LAST_VERSION_KEY,
+                project_id,
+                module_id,
+                WEIGHTS_LAST_VERSION_KEY,
                 &serde_json::Value::String(downloaded.version.clone()),
             );
 
@@ -1654,7 +1659,9 @@ pub async fn apply_default_weights_after_install(
             tracing::warn!(
                 "[module_default_weights] R5 auto-trigger soft-fail for \
                  project {} module {}: {}",
-                project_id, module_id, e
+                project_id,
+                module_id,
+                e
             );
 
             mark_weights_download_deferred(db, project_id, module_id, &embedding_source, &e);
@@ -1685,7 +1692,10 @@ mod tests {
     #[test]
     fn sanitize_path_component_blocks_traversal_and_separators() {
         assert_eq!(sanitize_path_component("qwen3"), "qwen3");
-        assert_eq!(sanitize_path_component("qwen3-2026-05-24"), "qwen3-2026-05-24");
+        assert_eq!(
+            sanitize_path_component("qwen3-2026-05-24"),
+            "qwen3-2026-05-24"
+        );
         // `.` is allowed (we want to keep `v1.0` style versions), but
         // `/` and `\` get neutralised. `..` survives as a literal pair
         // of dots — separator removal alone is enough to prevent
@@ -1865,7 +1875,10 @@ mod tests {
 
         // Content assertion: the .pt actually got written.
         let on_disk = tokio::fs::read(&local_path).await.unwrap();
-        assert_eq!(&on_disk, blob_body, "downloaded bytes must match server body");
+        assert_eq!(
+            &on_disk, blob_body,
+            "downloaded bytes must match server body"
+        );
 
         // Version assertion: would-be DownloadDefaultWeightsResult is constructible.
         let result = DownloadDefaultWeightsResult {
@@ -2003,20 +2016,22 @@ mod tests {
             download_url: format!("http://127.0.0.1:{}/blob.pt", blob_port),
             version: "v1".to_string(),
             // Wrong sha — should be rejected.
-            sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-                .to_string(),
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             expires_at: String::new(),
         };
 
         let err = download_to_module_dir("vct-rl-reranker", "qwen3", &response).await;
         assert!(err.is_err(), "sha mismatch must error");
         let msg = err.unwrap_err();
-        assert!(msg.contains("sha256 mismatch"), "error must name the cause: {}", msg);
+        assert!(
+            msg.contains("sha256 mismatch"),
+            "error must name the cause: {}",
+            msg
+        );
 
         // And the .pt MUST NOT exist (mismatch happens before write).
         let target = weights_file_path("vct-rl-reranker", "qwen3", "v1");
         assert!(!target.exists(), "tmp file must not have been promoted");
-
     }
 
     // ─── v0.2.40 R5: first-install auto-trigger tests ───────────────────
@@ -2088,13 +2103,7 @@ mod tests {
         let (db, project_id, module_id) = open_db_with_project();
 
         // Pre-condition: row exists.
-        mark_weights_download_deferred(
-            &db,
-            &project_id,
-            &module_id,
-            "qwen3",
-            "test failure",
-        );
+        mark_weights_download_deferred(&db, &project_id, &module_id, "qwen3", "test failure");
         assert!(
             db.get_setting(&project_id, &module_id, WEIGHTS_DOWNLOAD_DEFERRED_KEY)
                 .unwrap()
@@ -2264,15 +2273,10 @@ mod tests {
             .unwrap();
 
         // Act: link into the per-project bind-mount.
-        let linked = link_global_into_project_mount(
-            "vct-rl-reranker",
-            "acme-corp",
-            "qwen3",
-            "v42",
-            &global,
-        )
-        .await
-        .expect("link must succeed on unix");
+        let linked =
+            link_global_into_project_mount("vct-rl-reranker", "acme-corp", "qwen3", "v42", &global)
+                .await
+                .expect("link must succeed on unix");
 
         // Assert: the symlink is at the container-expected location with
         // the container-expected filename.
@@ -2294,7 +2298,6 @@ mod tests {
         // Assert: reading through the symlink gives the global content.
         let bytes = tokio::fs::read(&linked).await.unwrap();
         assert_eq!(bytes, b"fake-weights-bytes");
-
     }
 
     /// T2: A per-project override (user replaces the symlink with a real
@@ -2319,20 +2322,13 @@ mod tests {
         tokio::fs::create_dir_all(mount.parent().unwrap())
             .await
             .unwrap();
-        tokio::fs::write(&mount, b"USER-OVERRIDE")
-            .await
-            .unwrap();
+        tokio::fs::write(&mount, b"USER-OVERRIDE").await.unwrap();
 
         // Act: re-link (simulates re-running "Download default weights").
-        let result = link_global_into_project_mount(
-            "vct-rl-reranker",
-            "acme-corp",
-            "qwen3",
-            "v1",
-            &global,
-        )
-        .await
-        .expect("re-link must succeed");
+        let result =
+            link_global_into_project_mount("vct-rl-reranker", "acme-corp", "qwen3", "v1", &global)
+                .await
+                .expect("re-link must succeed");
         assert_eq!(result, mount);
 
         // Assert: the override is preserved verbatim.
@@ -2348,7 +2344,6 @@ mod tests {
             !meta.file_type().is_symlink(),
             "override should stay a real file"
         );
-
     }
 
     /// T3: "Reset to latest released weights" wipes any override (real
@@ -2363,7 +2358,9 @@ mod tests {
         tokio::fs::create_dir_all(global.parent().unwrap())
             .await
             .unwrap();
-        tokio::fs::write(&global, b"global-v2-content").await.unwrap();
+        tokio::fs::write(&global, b"global-v2-content")
+            .await
+            .unwrap();
 
         let mount = project_mount_weights_path("vct-rl-reranker", "acme-corp", "qwen3", "v2");
 
@@ -2376,15 +2373,10 @@ mod tests {
             .unwrap();
 
         // Act: reset.
-        let linked = reset_weights_to_global(
-            "vct-rl-reranker",
-            "acme-corp",
-            "qwen3",
-            "v2",
-            &global,
-        )
-        .await
-        .expect("reset must succeed");
+        let linked =
+            reset_weights_to_global("vct-rl-reranker", "acme-corp", "qwen3", "v2", &global)
+                .await
+                .expect("reset must succeed");
 
         // Assert: slot is a symlink again.
         let meta = tokio::fs::symlink_metadata(&linked).await.unwrap();
@@ -2397,7 +2389,6 @@ mod tests {
         // Assert: reading through resolves to the global content.
         let bytes = tokio::fs::read(&linked).await.unwrap();
         assert_eq!(bytes, b"global-v2-content");
-
     }
 
     /// Edge case: refreshing an existing managed symlink. The first
@@ -2434,7 +2425,6 @@ mod tests {
 
         let bytes = tokio::fs::read(&target).await.unwrap();
         assert_eq!(bytes, b"updated");
-
     }
 
     // ─── v0.2.42 RT-3: unsupported_embedding_source UX + cooldown ─────────
@@ -2448,7 +2438,11 @@ mod tests {
             supported_sources: vec!["qwen3".to_string(), "arctic2".to_string()],
         };
         let msg = err.to_string();
-        assert!(msg.contains("matryoshka"), "must mention requested source: {}", msg);
+        assert!(
+            msg.contains("matryoshka"),
+            "must mention requested source: {}",
+            msg
+        );
         assert!(msg.contains("qwen3"), "must list supported: {}", msg);
         assert!(msg.contains("arctic2"), "must list supported: {}", msg);
     }
@@ -2462,7 +2456,10 @@ mod tests {
             supported_sources: vec![],
         };
         let msg = err.to_string();
-        assert!(msg.contains("experimental"), "must mention requested source");
+        assert!(
+            msg.contains("experimental"),
+            "must mention requested source"
+        );
         assert!(!msg.is_empty());
     }
 
@@ -2475,7 +2472,10 @@ mod tests {
         let before_ms = chrono::Utc::now().timestamp_millis();
 
         mark_weights_download_deferred(
-            &db, &project_id, &module_id, "matryoshka",
+            &db,
+            &project_id,
+            &module_id,
+            "matryoshka",
             "unsupported_embedding_source: matryoshka is not supported; available sources: qwen3",
         );
 
@@ -2547,12 +2547,16 @@ mod tests {
         let (db, project_id, module_id) = open_db_with_project();
         // Deferred flag set but timestamp is 25h in the past.
         let _ = db.set_setting(
-            &project_id, &module_id, WEIGHTS_DOWNLOAD_DEFERRED_KEY,
+            &project_id,
+            &module_id,
+            WEIGHTS_DOWNLOAD_DEFERRED_KEY,
             &serde_json::Value::Bool(true),
         );
         let old_ts = chrono::Utc::now().timestamp_millis() - (25 * 60 * 60 * 1000_i64);
         let _ = db.set_setting(
-            &project_id, &module_id, WEIGHTS_DOWNLOAD_LAST_FAILED_AT_KEY,
+            &project_id,
+            &module_id,
+            WEIGHTS_DOWNLOAD_LAST_FAILED_AT_KEY,
             &serde_json::Value::Number(old_ts.into()),
         );
         assert!(
@@ -2594,7 +2598,11 @@ mod tests {
 
         let endpoint = format!("http://127.0.0.1:{}/rl-latest-weights", port);
         let result = fetch_signed_download_url(
-            &endpoint, "fake-key", "deadbeef", "matryoshka", "vct-rl-reranker",
+            &endpoint,
+            "fake-key",
+            "deadbeef",
+            "matryoshka",
+            "vct-rl-reranker",
         )
         .await;
 
@@ -2606,7 +2614,11 @@ mod tests {
             err
         );
         // Must contain the requested source.
-        assert!(err.contains("matryoshka"), "error must name the bad source: {}", err);
+        assert!(
+            err.contains("matryoshka"),
+            "error must name the bad source: {}",
+            err
+        );
         // Must contain at least one supported source.
         assert!(
             err.contains("qwen3") || err.contains("arctic2"),
@@ -2633,7 +2645,10 @@ mod tests {
                   symlink = \"managed\"\nfile_with_marker = \"managed\"\n\
                   file_without_marker = \"user\"\n";
         assert!(parse_weights_ownership(ok).is_ok());
-        assert!(parse_weights_ownership(&ok.replace("format_version = 1", "format_version = 2")).is_err());
+        assert!(
+            parse_weights_ownership(&ok.replace("format_version = 1", "format_version = 2"))
+                .is_err()
+        );
         assert!(parse_weights_ownership(&ok.replace("\".m\"", "\"m/x\"")).is_err());
         assert!(parse_weights_ownership(&ok.replace("\"user\"", "\"nobody\"")).is_err());
     }
@@ -2663,23 +2678,28 @@ mod tests {
         let _tmp = state_dir_guard();
 
         let global = weights_file_path("vct-rl-reranker", "qwen3", "v5");
-        tokio::fs::create_dir_all(global.parent().unwrap()).await.unwrap();
+        tokio::fs::create_dir_all(global.parent().unwrap())
+            .await
+            .unwrap();
         tokio::fs::write(&global, b"updated-weights").await.unwrap();
 
         let target = project_mount_weights_path("vct-rl-reranker", "proj", "qwen3", "v5");
-        tokio::fs::create_dir_all(target.parent().unwrap()).await.unwrap();
+        tokio::fs::create_dir_all(target.parent().unwrap())
+            .await
+            .unwrap();
 
         // Simulate a prior copy-fallback: write the .pt + the marker.
-        tokio::fs::write(&target, b"old-copy-content").await.unwrap();
+        tokio::fs::write(&target, b"old-copy-content")
+            .await
+            .unwrap();
         let marker = managed_marker_path(&target);
         tokio::fs::write(&marker, b"vct-managed").await.unwrap();
 
         // Act: re-link (symlink should now succeed on Unix).
-        let linked = link_global_into_project_mount(
-            "vct-rl-reranker", "proj", "qwen3", "v5", &global,
-        )
-        .await
-        .expect("re-link must succeed");
+        let linked =
+            link_global_into_project_mount("vct-rl-reranker", "proj", "qwen3", "v5", &global)
+                .await
+                .expect("re-link must succeed");
 
         // The old copy and marker must be gone.
         assert!(!marker.exists(), ".vct-managed marker must be cleaned up");
@@ -2694,7 +2714,6 @@ mod tests {
         // Content through the symlink must be the global's content.
         let bytes = tokio::fs::read(&linked).await.unwrap();
         assert_eq!(bytes, b"updated-weights");
-
     }
 
     /// A regular file WITHOUT a `.vct-managed` marker is treated as a user
@@ -2705,21 +2724,26 @@ mod tests {
         let _tmp = state_dir_guard();
 
         let global = weights_file_path("vct-rl-reranker", "qwen3", "v7");
-        tokio::fs::create_dir_all(global.parent().unwrap()).await.unwrap();
+        tokio::fs::create_dir_all(global.parent().unwrap())
+            .await
+            .unwrap();
         tokio::fs::write(&global, b"global-content").await.unwrap();
 
         let target = project_mount_weights_path("vct-rl-reranker", "proj2", "qwen3", "v7");
-        tokio::fs::create_dir_all(target.parent().unwrap()).await.unwrap();
+        tokio::fs::create_dir_all(target.parent().unwrap())
+            .await
+            .unwrap();
 
         // Simulate a user override: regular file, NO marker.
-        tokio::fs::write(&target, b"user-custom-weights").await.unwrap();
+        tokio::fs::write(&target, b"user-custom-weights")
+            .await
+            .unwrap();
 
         // Act: attempt to link.
-        let result = link_global_into_project_mount(
-            "vct-rl-reranker", "proj2", "qwen3", "v7", &global,
-        )
-        .await
-        .expect("must return Ok (user override path)");
+        let result =
+            link_global_into_project_mount("vct-rl-reranker", "proj2", "qwen3", "v7", &global)
+                .await
+                .expect("must return Ok (user override path)");
 
         // The override content must be intact.
         let bytes = tokio::fs::read(&result).await.unwrap();
@@ -2734,6 +2758,5 @@ mod tests {
             !meta.file_type().is_symlink(),
             "user override must remain a regular file"
         );
-
     }
 }

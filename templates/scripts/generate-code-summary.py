@@ -15,7 +15,9 @@ Sidecar contract (FROZEN v1 — plan §3 D1; the consumer codes against this):
   * Key: ``f"{file_path}::{full_name}"`` (composite — bare full_name
     collides across files; F-KEY).
   * Entry: ``{full_name, file_path, collection, one_liner, summary,
-    generated_at, content_hash, backend}`` + optional ``total_chunks`` /
+    generated_at, content_hash, backend, model}`` + optional ``total_chunks`` /
+    (``model`` is additive since v0.2.112: the model the backend asked for;
+    older entries lack it and stay current) /
     ``chunk_summaries`` (multi-chunk entities only). ``collection`` is the
     BASE class ("CodeFunction" / "CodeClass"). ``content_hash`` is the ROW's
     stored ``content_hash`` property — staleness checks need no file reads:
@@ -59,7 +61,7 @@ an empty scan. Properties are fetched per collection from its own schema
 (``n_callers``) no longer fails the CodeClass scan.
 
 Backends: the shared 4-tier ladder (``summary_backends.py`` — claude CLI →
-Ollama → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
+the local model server (tier id ``ollama``) → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
 exits 0 (sidecar untouched; the renderer keeps today's behaviour).
 ``CODE_SUMMARY_BACKEND`` forces the backend, falling back to
 ``KG_SUMMARY_BACKEND``.
@@ -152,9 +154,25 @@ def select_backend() -> str:
     )
 
 
-def call_llm(prompt: str, *, forbid: "tuple[str, ...] | frozenset" = ()) -> str:
+def call_llm(prompt: str, *, forbid: "tuple[str, ...] | frozenset" = (),
+             response_format=None) -> str:
     return _sb.call_llm(prompt, force_api=_FORCE_API, env_keys=_ENV_KEYS,
-                        label=_LABEL, forbid=forbid)
+                        label=_LABEL, forbid=forbid, response_format=response_format)
+
+
+def call_batch(prompt: str) -> str:
+    """One batch envelope; its reply is one JSON object.
+
+    M-1 (v0.2.103 R2): an envelope the local tier's window cannot hold
+    (up to BATCH_CHAR_BUDGET ≈ 12-16k tokens against 8 192) must NEVER
+    descend there — the front of the prompt would be silently truncated,
+    the envelope instructions lost, the parse failed and every entity
+    re-run. ``forbid`` raises instead and the caller splits to per-entity
+    prompts that DO fit. An envelope that fits may land on the local tier,
+    which is the one tier that honours ``response_format`` (llama-server's
+    JSON mode); the other tiers ignore it."""
+    forbid = () if _sb.fits_local_window(prompt) else (_sb.LOCAL_TIER,)
+    return call_llm(prompt, forbid=forbid, response_format={"type": "json_object"})
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -467,6 +485,7 @@ def build_entry(row: dict, collection: str, *, one_liner: str, summary: str,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": str(row.get("content_hash") or ""),
         "backend": backend,
+        "model": _sb.tier_model(backend),
     }
     total_chunks = row.get("total_chunks") or 1
     try:
@@ -602,7 +621,12 @@ def _iter_canonical_rows(client, prefix: str, base: str) -> "list | None":
     body_field = _BODY_FIELD[base]
     rows = []
     try:
-        for obj in coll.iterator(return_properties=row_properties(base, declared)):
+        from vco_lib.codegraph_cursor import iter_class  # the ONE class listing
+
+        for obj in iter_class(
+            coll, "generate-code-summary._iter_canonical_rows",
+            return_properties=row_properties(base, declared),
+        ):
             props = dict(getattr(obj, "properties", None) or {})
             chunk_num = props.get("chunk_num")
             if chunk_num not in (None, 0):
@@ -778,17 +802,13 @@ def run(project: str, *, project_root: Path, max_per_run: int,
             ids = [f"e{i + 1}" for i in range(len(group))]
             answers: dict = {}
             try:
-                # M-1 (v0.2.103 R2): the batch envelope (up to
-                # BATCH_CHAR_BUDGET ≈ 12-16k tokens) must NEVER descend to
-                # the Ollama tier — the shared num_ctx (8 192) would
-                # silently truncate the prompt's front, lose the envelope
-                # instructions, fail the parse and re-run every entity.
-                # `forbid` raises instead, and the per-entity fallback
-                # below splits the work into prompts that DO fit.
-                reply = call_llm(_sb.build_batch_prompt(
+                # An envelope too large for the local tier's window raises
+                # (call_batch, M-1) and the per-entity fallback below splits
+                # the work into prompts that DO fit.
+                reply = call_batch(_sb.build_batch_prompt(
                     BATCH_INSTRUCTIONS,
                     [(item_id, block) for item_id, (_item, block, _c) in zip(ids, group)],
-                ), forbid=("ollama",))
+                ))
                 state.batch_calls += 1
                 answers = _sb.parse_batch_reply(reply, ids)
             except Exception as exc:  # noqa: BLE001 — falls back per entity

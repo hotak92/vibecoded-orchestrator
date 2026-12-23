@@ -64,9 +64,9 @@ git clone https://github.com/hotak92/vibecoded-orchestrator.git && cd vibecoded-
 
 `first-install.{sh,command,bat}` is a thin OS shim that (1) finds a usable Python 3.11+ (offering to install one via Homebrew / apt / dnf / pacman / zypper / apk / winget if missing), (2) runs a read-only system-detection prepass that writes a diagnostic report to `state/logs/bootstrap-prepass.json` — no side effects, and a failure there never blocks the install — then (3) runs `install.py` for the canonical install. On success the launcher GUI auto-starts (pass `--no-auto-launch` to skip). Root install and per-project bundle install share one engine — the orchestrator's own `.claude/` goes through the same code path the launcher uses for your projects. Full detail: [`docs/INSTALL_ARCHITECTURE_v2.md`](docs/INSTALL_ARCHITECTURE_v2.md) and [`docs/INSTALL_PARITY.md`](docs/INSTALL_PARITY.md).
 
-The entry points run end-to-end in CI on Ubuntu 22.04/24.04, Fedora 40, macOS 14, and Windows on every push to main and on installer-touching PRs; a red run blocks release tags.
+The entry points run end-to-end in CI on Ubuntu 22.04/24.04, Fedora 40, macOS 15, and Windows on every push to main and on installer-touching PRs; a red run blocks release tags.
 
-Allow ~5–10 min plus first-run image downloads (~5 GB: Weaviate + Ollama qwen3 weights, +2.5 GB if GPU mode pulls CodeSage-Large-v2).
+Allow ~5–10 min plus first-run image downloads (~5 GB: Weaviate + local-model qwen3 weights, +2.5 GB if GPU mode pulls CodeSage-Large-v2).
 
 If anything fails partway through, paste [`docs/INSTALL_RECOVERY.md`](docs/INSTALL_RECOVERY.md) into Claude Code — it walks Claude through diagnosing and finishing the build.
 
@@ -85,8 +85,8 @@ VCO sits on top of Claude Code rather than replacing your AI assistant. The comp
 | Persistent memory across sessions | No | Yes (Copilot Memory, repo-scoped, 28-day expiry) | Partial (team memory) | Partial (session-bound) | No | No | No | **Yes (KG, no expiry)** |
 | Code graph (AST/tree-sitter, callers, APIs) | Partial (file index, opaque) | Partial (vector index) | Yes (Context Engine) | Yes | No | Yes (repomap) | Partial (Tree-sitter, not persisted) | **Yes (persisted graph)** |
 | Bring your own LLM subscription | Partial (chat only) | No | Partial (BYO agent, not LLM) | No | Yes (OpenAI) | Yes (75+ providers) | Yes (30+ providers) | **Yes (Claude)** |
-| User-extensible (hooks / agents / skills) | Yes (hooks + skills, no marketplace) | No | Limited (MCP only) | No | Limited (skills as prompts) | Yes (open source) | Yes (open source) | **Yes (51 hooks, 7 skills, 11 agents)** |
-| Pricing model | $20/mo SaaS | $10–20/user/mo | BYOA + cloud compute | $20/mo + usage | Per-token OpenAI | Free + your LLM | Free + your LLM | **Free + your Claude sub; €19/mo Pro** |
+| User-extensible (hooks / agents / skills) | Yes (hooks + skills, no marketplace) | No | Limited (MCP only) | No | Limited (skills as prompts) | Yes (open source) | Yes (open source) | **Yes (52 hooks, 7 skills, 11 agents)** |
+| Pricing model | $20/mo SaaS | $10–20/user/mo | BYOA + cloud compute | $20/mo + usage | Per-token OpenAI | Free + your LLM | Free + your LLM | **Free + your Claude sub** |
 | Polished v1 product (vs. alpha) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | **No — alpha** |
 
 **Reading the table**: Cursor, Copilot, Augment, and Devin are closed all-in-ones — they ship the editor, the AI, the context layer, and the cloud, bundled. Aider, Cline, and Codex CLI are open-source / BYOL but lack persistent memory and (in most cases) a structural code graph. VCO is the combination that doesn't otherwise exist: open-source, local, BYO-Claude-subscription, *and* it has both persistent memory and a code graph. The trade you're making for that is product polish — VCO is alpha, the others are stable v1+.
@@ -128,7 +128,7 @@ When you click **Add project** in the launcher GUI, the project is usable the mo
 
 1. **Code graph build** — structural analysis over the project root, populating the `CodeModule` / `CodeClass` / `CodeFunction` / `CodeAPI` / `CodeInteraction` collections.
 2. **KG sync** — walks `knowledge/**/*.md` and `docs/**/*.md` and embeds them into the per-project Weaviate collections.
-3. **KG summaries** — LLM-written node summaries consumed by `hybrid_search`'s `summary` tier (backend fallback: `claude` CLI → local Ollama → `ANTHROPIC_API_KEY` → skip; summaries backfill later as you edit nodes if no backend is available).
+3. **KG summaries** — LLM-written node summaries consumed by `hybrid_search`'s `summary` tier (backend ladder: `claude` CLI → a z.ai / QwenCloud key if you added one → local models → OpenAI (consent-gated) → `ANTHROPIC_API_KEY` → skip; summaries backfill later as you edit nodes if no backend is available — see [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md)).
 
 Each task gets a status banner on the project page (`pending` / `running` / `failed`, with `Show details` and `Retry`); runs interrupted by a crash are marked failed and retryable, and retries are cheap no-ops for already-indexed content. Full walkthrough: [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md#background-tasks-the-launcher-fans-out-on-add-project).
 
@@ -136,35 +136,33 @@ Each task gets a status banner on the project page (`pending` / `running` / `fai
 
 - **Knowledge Graph** — Obsidian-style markdown nodes with typed WikiLinks, indexed in Weaviate via qwen3 embeddings (1024-dim, local). Optional OpenAI embeddings.
 - **Code Graph** — per-language structural analysis across 14 languages, populating `CodeModule`, `CodeClass`, `CodeFunction`, `CodeAPI`, `CodeInteraction` collections. Definitions (classes, functions, methods, exact line ranges) are AST-parsed: Python with the built-in `ast`, and TypeScript, JavaScript (incl. Svelte `<script>` blocks), Rust, Go, Java, C#, C/C++, Ruby, Lua and shell with tree-sitter grammars from the `codegraph-ts` extra, which the installer adds by default (opt out with `VCT_SKIP_CODEGRAPH_TS=1`). PowerShell and Protocol Buffers are parsed with tree-sitter too, through two OPTIONAL parsers that are not installed by default: VCO detects which languages each registered project contains and the launcher offers the missing parsers in a dialog (Install / Not now) and installs the checked ones once for the machine. Call edges (`callers` / `path` queries) use the same grammars (Python via `ast`; proto and PowerShell have none). Without the extra — or for one file tree-sitter cannot parse cleanly (a half-edited file) — those languages fall back to regex definitions (and, without the extra, get no call edges); the rest of the graph is unaffected. A committed ground-truth gate holds every tree-sitter language at >= 95% definition precision and recall.
-- **51 automation hooks** — context injection on prompt submit, KG/code-graph auto-sync on file edit, credential scans, compaction-preserving context replay, security checks. 45 are event-registered in `settings.json`; 4 more (`post-edit-outcome`, `post-bash-context-record`, `kg-summary-generator`, `post-git-commit-kg-sync`) are invoked by the single async `post-tool-use-async` dispatcher instead of being registered individually (v0.2.101 merged the eight async PostToolUse registrations into one so a tool call can no longer grow the session transcript by up to three hook records — each sub-hook stays individually switchable from the launcher's Hooks tab; v0.2.102 retired the diagram-indexer pair `pre-diagram-path-validation` and `post-file-delete` with the diagrams integration, and existing installs lose their registrations at the next bundle update); and 2 ship unwired — `code-graph-incremental` (its per-edit scheduling now lives in `stop-codegraph-drain`) and `kg-sync-on-edit` (an opt-in single-purpose hook superseded by `post-file-edit`'s auto-sync). Every hook ships as `.sh` (Linux/macOS) with a native `.ps1` sibling (Windows). The `vct-hub` background service resolves per-project config for hooks, MCPs, and scripts.
-- **MCP servers (default install)** — 2 registered in `~/.claude.json` at install: `weaviate-kg` (semantic + graph search + code graph) is **enabled by default per project**; `playwright` is **enabled by default**, invoked via `npx -y @playwright/mcp@<pin> --browser chromium` (exact version pinned in `vco_lib/bundled_mcp_versions.toml`; the pinned package and the Chromium revision it needs are pre-cached at install/update, and `vco doctor` reports a missing browser; opt out with `VCT_SKIP_PLAYWRIGHT=1`). That entry needs `npx` resolvable on PATH: without Node.js installed it cannot spawn at all, and Claude Code reports only "Failed to connect". `vco doctor` (and the launcher's MCP registration badge) names that case explicitly. The per-project toggle in the launcher's Permissions tab writes `~/.claude.json` `projects[<project>].disabledMcpServers`, so disabling a server for one project actually reaches Claude Code. (v0.2.101 removed the `search` paper MCP; v0.2.102 removed the `mermaid`/`excalidraw` diagram wrapper MCPs entirely — a leftover entry from an older install is scrubbed automatically by the ordinary install/update, with one notice line.) All local, no per-tool API keys. Ollama (Weaviate vectorizer + embedding fallback) and the code-embedding FastAPI service on port 11440 are backend infrastructure, not MCPs.
+- **52 automation hooks** — context injection on prompt submit, KG auto-sync on file edit, code-graph sync on every commit, credential scans, compaction-preserving context replay, security checks. 47 are event-registered in `settings.json`; 4 more (`post-edit-outcome`, `post-bash-context-record`, `kg-summary-generator`, `post-git-commit-kg-sync`) are invoked by the single async `post-tool-use-async` dispatcher instead of being registered individually (v0.2.101 merged the eight async PostToolUse registrations into one so a tool call can no longer grow the session transcript by up to three hook records — each sub-hook stays individually switchable from the launcher's Hooks tab; v0.2.102 retired the diagram-indexer pair `pre-diagram-path-validation` and `post-file-delete` with the diagrams integration, and existing installs lose their registrations at the next bundle update); and 1 ships unwired — `kg-sync-on-edit` (an opt-in single-purpose hook superseded by `post-file-edit`'s auto-sync). Every hook ships as `.sh` (Linux/macOS) with a native `.ps1` sibling (Windows). The `vct-hub` background service resolves per-project config for hooks, MCPs, and scripts.
+- **MCP servers (default install)** — 2 registered in `~/.claude.json` at install: `weaviate-kg` (semantic + graph search + code graph) is **enabled by default per project**; `playwright` is **enabled by default**, invoked via `npx -y @playwright/mcp@<pin> --browser chromium` (exact version pinned in `vco_lib/bundled_mcp_versions.toml`; the pinned package and the Chromium revision it needs are pre-cached at install/update, and `vco doctor` reports a missing browser; opt out with `VCT_SKIP_PLAYWRIGHT=1`). That entry needs `npx` resolvable on PATH: without Node.js installed it cannot spawn at all, and Claude Code reports only "Failed to connect". `vco doctor` (and the launcher's MCP registration badge) names that case explicitly. The per-project toggle in the launcher's Permissions tab writes `~/.claude.json` `projects[<project>].disabledMcpServers`, so disabling a server for one project actually reaches Claude Code. (v0.2.101 removed the `search` paper MCP; v0.2.102 removed the `mermaid`/`excalidraw` diagram wrapper MCPs entirely — a leftover entry from an older install is scrubbed automatically by the ordinary install/update, with one notice line.) All local, no per-tool API keys. The local model server (Weaviate vectorizer + embedding fallback) and the code-embedding FastAPI service on port 11440 are backend infrastructure, not MCPs.
 - **Secrets primitive** — OS-keychain storage (launcher-managed) plus a chmod-600 file store under `~/.vct-secrets/`, resolved through the `vct` CLI and the `vct-hub` service. Agents inject credentials into child processes by key name (`vct exec --secret KEY=ENV_VAR -- cmd`) instead of printing them; a hook blocks env-grepping for tokens. See [`docs/VCT_SECRETS_PRIMITIVE.md`](docs/VCT_SECRETS_PRIMITIVE.md).
-- **11 default agents + 8 machine-gated gateway agents + 7 skills, plus 11 opt-in packs** — shipped via `install.py` templates. The default agents handle planning, coding, testing, review, doc maintenance, KG maintenance and web/code exploration; the gateway agents cover the vendor models you have keys for; the packs carry the topical specialists (security, k8s, consulting, science, design — install only the ones you want). Skills cover context compression, issue fixing, task breakdown, and the installer / bootstrapper flows.
+- **11 default agents + 10 machine-gated gateway agents + 7 skills, plus 11 opt-in packs** — shipped via `install.py` templates. The default agents handle planning, coding, testing, review, doc maintenance, KG maintenance and web/code exploration; the gateway agents cover the vendor models you have keys for; the packs carry the topical specialists (security, k8s, consulting, science, design — install only the ones you want). Skills cover context compression, issue fixing, task breakdown, and the installer / bootstrapper flows.
 - **Workflow plumbing** — session state tracking (`CONTEXT_STATE.md`), plan files, memory management, pre-/post-compact context replay so a `/compact` doesn't lose your thread.
 
 ## Downloads (Launcher GUI)
 
-The launcher GUI ships as a per-OS standalone artifact on [GitHub Releases](https://github.com/hotak92/vibecoded-orchestrator/releases).
+Each release on [GitHub Releases](https://github.com/hotak92/vibecoded-orchestrator/releases) carries one `.zip` per OS (plus its `.sha256`). The archive is the whole orchestrator — the tagged source tree, minus the developer test suite (`tests/`) and the CI configuration (`.github/`) — with the prebuilt launcher, hub, updater and `vct-cli` binaries for that OS inside `launcher/dist/<os>-<arch>/`, the same place a `git clone` has them. There is no separate launcher installer (no `.exe` setup, AppImage, `.deb` or `.dmg`). Extract it and run the `first-install` entry point for your OS (`first-install.bat`, `first-install.command` or `first-install.sh`). Before a release is published, CI installs from each zip on its own OS.
 
 | OS                                  | Artifact                                              | Notes |
 |-------------------------------------|-------------------------------------------------------|-------|
-| **Windows 10/11 (x64)**             | `vct-launcher-windows-x64.exe`                        | Portable, no installer. Unsigned — SmartScreen → "More info" → "Run anyway" on first run. Code signing on backlog. |
-| **Linux (x64)**                     | `*.AppImage` (portable) or `*.deb`                    | AppImage: `chmod +x VCT_Launcher_*.AppImage && ./VCT_Launcher_*.AppImage`. .deb: `sudo dpkg -i vct-launcher_*.deb`. |
-| **macOS (Apple Silicon)**           | `vct-launcher-macos-arm64.zip` (dist binary at `launcher/dist/macos-arm64/vct-launcher`) | Tier-2. Ad-hoc codesigned, not notarized — Gatekeeper warns once. See [docs/macos-install.md](docs/macos-install.md). |
-
-No GUI yet? The CLI install path (above) covers all three OSes.
+| **Windows 10/11 (x64)**             | `vibecoded-orchestrator-<version>-windows-x64.zip`    | Unsigned — SmartScreen → "More info" → "Run anyway" on first run. Code signing on backlog. |
+| **Linux (x64)**                     | `vibecoded-orchestrator-<version>-linux-x64.zip`      | |
+| **macOS (Apple Silicon)**           | `vibecoded-orchestrator-<version>-macos-arm64.zip`    | Tier-2. Ad-hoc codesigned, not notarized — Gatekeeper warns once. See [docs/macos-install.md](docs/macos-install.md). |
 
 ## Requirements
 
 **Required (install halts and prompts if missing):**
 - **Python 3.11+** (3.12 is what we develop and CI-test on; 3.13 supported). 3.10 and older are rejected — we depend on stdlib `tomllib`.
-- **Docker or Podman** (for Weaviate + Ollama containers), **with a compose provider**: `podman-compose` for Podman, the `docker compose` plugin for Docker.
+- **Docker or Podman** (for Weaviate + local models containers), **with a compose provider**: `podman-compose` for Podman, the `docker compose` plugin for Docker.
 - **Node.js 18+** with `npm` — only when building the launcher GUI from source AND/OR installing the Claude Code CLI. Not needed if you use the bundled prebuilt launcher and the VS Code extension.
 - **A Claude subscription** (Pro / Max / Team / Enterprise) — Claude Code authenticates against your subscription; the orchestrator exists to feed it context. Free Anthropic accounts can browse `claude.ai` but cannot authenticate Claude Code.
 
 **Recommended:**
 - **VS Code with the [Claude Code extension](https://docs.anthropic.com/en/docs/claude-code/ide-integrations)** — primary target.
-- **The standalone Claude Code CLI** (`npm install -g @anthropic-ai/claude-code`) — VCO uses it to summarize new KG nodes when present, falls back to a local Ollama model otherwise.
+- **The standalone Claude Code CLI** (`npm install -g @anthropic-ai/claude-code`) — VCO uses it to summarize new KG nodes when present, falls back to a local model otherwise.
 
 **Auto-installed when needed:**
 - `pnpm` (via `npm install -g`, falls back to plain `npm`).
@@ -183,21 +181,21 @@ The installer auto-selects three backends — code embeddings, KG / text embeddi
 | Tier                       | Backend     | Model                                                       | Notes                                                              |
 |----------------------------|-------------|-------------------------------------------------------------|--------------------------------------------------------------------|
 | GPU, VRAM ≥ 12 GB          | GPU service | `codesage-large-v2` (2048-dim)                              | Best quality. Code-specialised, served from `code_embedding_service`. |
-| GPU, VRAM ≥ 6 GB           | Ollama      | `qwen3-embedding:0.6b` (1024-dim)                           | Generalist; runs comfortably alongside other GPU workloads.        |
-| GPU, VRAM > 2 GB           | Ollama      | `unclemusclez/jina-embeddings-v2-base-code:latest` (768-dim)| Code-specialised, low VRAM footprint.                              |
-| CPU, RAM > 24 GB & 8+ cores¹| Ollama      | `qwen3-embedding:0.6b`                                      | Pure-CPU path on capable workstations.                             |
-| CPU, otherwise             | Ollama      | `unclemusclez/jina-embeddings-v2-base-code:latest`          | Floor — runs on anything that can run Ollama.                      |
+| GPU, VRAM ≥ 6 GB           | Local models | `qwen3-embedding:0.6b` (1024-dim)                           | Generalist; runs comfortably alongside other GPU workloads.        |
+| GPU, VRAM > 2 GB           | Local models | `unclemusclez/jina-embeddings-v2-base-code:latest` (768-dim)| Code-specialised, low VRAM footprint.                              |
+| CPU, RAM > 24 GB & 8+ cores¹| Local models | `qwen3-embedding:0.6b`                                      | Pure-CPU path on capable workstations.                             |
+| CPU, otherwise             | Local models | `unclemusclez/jina-embeddings-v2-base-code:latest`          | Floor — runs on anything that can run the local model server.      |
 | OpenAI API (opt-in)        | OpenAI      | `text-embedding-3-small` (1536-dim)                         | Override only; costs per embedding. Configure via `--openai-key` (stored in the launcher keychain / `~/.vct-secrets`, never `.env`) or launcher Preferences → Secrets. |
 
 **KG / text embeddings** (vectorise knowledge nodes + docs; populates `<KG_COLLECTION>`, shared KG, `<DEVELOPMENT_COLLECTION>`):
 
 | Tier                       | Backend | Model                                       | Notes                                                            |
 |----------------------------|---------|---------------------------------------------|------------------------------------------------------------------|
-| GPU, VRAM > 8 GB           | Ollama  | `qwen3-embedding:0.6b` (1024-dim)           | Default; matches the existing KG schema slot `qwen3_embed`.      |
-| GPU, VRAM 4–8 GB¹          | Ollama  | `snowflake-arctic-embed2:latest` (1024-dim) | Same dims as qwen3 → same schema slot, smaller working set.      |
-| GPU, VRAM < 4 GB (or unsupported) | Ollama | `snowflake-arctic-embed2:latest`     | Falls through to CPU treatment.                                  |
-| CPU, RAM > 24 GB & 8+ cores¹| Ollama  | `qwen3-embedding:0.6b`                      | Pure-CPU path on capable workstations.                           |
-| CPU, otherwise             | Ollama  | `snowflake-arctic-embed2:latest`            | Floor for low-RAM / low-core hosts.                              |
+| GPU, VRAM > 8 GB           | Local models | `qwen3-embedding:0.6b` (1024-dim)           | Default; matches the existing KG schema slot `qwen3_embed`.      |
+| GPU, VRAM 4–8 GB¹          | Local models | `snowflake-arctic-embed2:latest` (1024-dim) | Same dims as qwen3 → same schema slot, smaller working set.      |
+| GPU, VRAM < 4 GB (or unsupported) | Local models | `snowflake-arctic-embed2:latest`     | Falls through to CPU treatment.                                  |
+| CPU, RAM > 24 GB & 8+ cores¹| Local models | `qwen3-embedding:0.6b`                      | Pure-CPU path on capable workstations.                           |
+| CPU, otherwise             | Local models | `snowflake-arctic-embed2:latest`            | Floor for low-RAM / low-core hosts.                              |
 | OpenAI API (opt-in)        | OpenAI  | `text-embedding-3-small` (1536-dim)         | Override only; configure via `--openai-key`.                     |
 
 **KG-summary generation** (LLM-written descriptions + per-chunk summaries used by `hybrid_search`'s `detail="summary"` tier — search still works without these, just with raw KG content):
@@ -205,14 +203,14 @@ The installer auto-selects three backends — code embeddings, KG / text embeddi
 | Tier                                    | Backend          | Model              | Notes                                                              |
 |-----------------------------------------|------------------|--------------------|--------------------------------------------------------------------|
 | `claude` CLI on PATH (authenticated)    | Claude CLI       | `haiku`            | Always preferred; costs come out of your Claude subscription quota.|
-| GPU, VRAM ≥ 9.1 GB                      | Ollama           | `qwen3.5:9b`       | Highest local quality.                                             |
-| GPU, VRAM ≥ 4.9 GB                      | Ollama           | `qwen3.5:4b`       | Small-card rung (~3.2 GB).                                         |
-| No GPU; CPU, RAM ≥ 12 GB & 6+ cores     | Ollama           | `gemma4:e4b`       | Pure-CPU fallback.                                                 |
-| Any other machine                       | Ollama           | `qwen3.5:0.8b`     | Always-pulled floor.                                               |
+| GPU, VRAM ≥ 9.1 GB                      | Local models     | `qwen3.5:9b`       | Highest local quality.                                             |
+| GPU, VRAM ≥ 4.9 GB                      | Local models     | `qwen3.5:4b`       | Small-card rung (~3.2 GB).                                         |
+| No GPU; CPU, RAM ≥ 12 GB & 6+ cores     | Local models     | `gemma4:e4b`       | Pure-CPU fallback.                                                 |
+| Any other machine                       | Local models     | `qwen3.5:0.8b`     | Always-pulled floor.                                               |
+| Local model switched off (`VCT_LOCAL_SUMMARY_MODEL=off`) and no other backend | _none_ | _none_ | Summaries skipped; raw KG content still embedded + searchable.     |
+| OpenAI API (opt-in, requires consent)   | OpenAI           | `gpt-4o-mini`      | Off by default; toggle via Preferences → KG Summaries. Cost warning surfaced on enable. |
 
 The GPU thresholds are not chosen by hand: a GPU rung is picked only when the card can hold the free-VRAM floor the summary runtime checks before loading the model (its on-disk size plus a max(1 GB, 40 %) KV-cache margin, plus ~0.5 GB an idle desktop already uses), so the table never assigns a model the runtime would refuse to load.
-| Anything below those tiers              | _none_           | _none_             | Summaries skipped; raw KG content still embedded + searchable.     |
-| OpenAI API (opt-in, requires consent)   | OpenAI           | `gpt-4o-mini`      | Off by default; toggle via Preferences → KG Summaries. Cost warning surfaced on enable. |
 
 ¹ CPU core thresholds count **physical cores** (not logical/SMT threads), and the 24 GB RAM / 8 GB VRAM cutoffs are strict `>` boundaries — this avoids performance cliffs on hardware sitting exactly at a boundary.
 
@@ -229,7 +227,7 @@ Non-interactive / CI: `python install.py --quiet --no-containers`
 ```
 vibecoded-orchestrator/
 ├── .claude/
-│   ├── hooks/                 # 49 automation hooks (.sh + .ps1 per hook)
+│   ├── hooks/                 # Automation hooks (.sh + .ps1 per hook)
 │   ├── scripts/               # CLI tools for KG and code graph
 │   └── settings.json          # Claude Code configuration
 ├── claude_mcp_servers/
@@ -239,11 +237,11 @@ vibecoded-orchestrator/
 │   # (paper search) MCP was removed in v0.2.101 and the mermaid/excalidraw
 │   # diagram wrapper MCPs in v0.2.102.
 ├── templates/
-│   ├── agents/free/           # 11 default agents (+ machine-gated gateway agents)
-│   ├── skills/                # 6 default skills (+ opt-in pack skills)
+│   ├── agents/free/           # Default agents (+ machine-gated gateway agents)
+│   ├── skills/                # Default skills (+ opt-in pack skills)
 │   └── hooks/                 # Hook sources rendered into .claude/hooks/ at install
 ├── infrastructure/
-│   ├── docker-compose.yml     # Weaviate + Ollama
+│   ├── docker-compose.yml     # Weaviate + local models
 │   └── docker-compose.gpu.yml # NVIDIA overlay
 ├── knowledge/                 # Knowledge graph nodes (your persistent memory)
 ├── docs/                      # Documentation
@@ -256,28 +254,32 @@ The whole repository is AGPL-3.0. The codebase you see here is the Free tier —
 
 | Tier            | Price                | What you get                                                                                  |
 |-----------------|----------------------|-----------------------------------------------------------------------------------------------|
-| **Free**        | €0                   | Full orchestrator: KG, code graph, 51 hooks, 11 agents, 7 skills, all default MCP servers (see [Under the hood](#under-the-hood)). AGPL-3.0. |
+| **Free**        | €0                   | Full orchestrator: KG, code graph, 52 hooks, 11 agents, 7 skills, all default MCP servers (see [Under the hood](#under-the-hood)). AGPL-3.0. |
 | **Enterprise**  | Contact us           | Free + commercial AGPL exemption, priority support, custom SLAs. [team@vibecodedtools.com](mailto:team@vibecodedtools.com) |
 
 The Free tier is the whole repository — no source-level dual licensing, no feature gating in the OSS code. RL retrieval falls back to cosine ordering when the reranker container isn't installed or running.
 
 ## Telemetry
 
-**Telemetry is OPT-IN.** Nothing is sent unless you explicitly enable it during install (or later via Settings → Telemetry). When opted in, we collect ONE thing only:
+**Telemetry is OPT-IN.** Nothing is sent unless two switches are both on: the **Telemetry** master switch (the installer asks, default No; change it any time in the launcher, Preferences → Privacy, or with `vct-cli telemetry on|off` — it is the `VCT_TELEMETRY` line of the orchestrator's `.env`) and the launcher's **Upload retrieval data** toggle beside it. When both are on, after each Claude reply VCO uploads retrieval training data in the background:
 
-- **Retrieval-chunk embeddings** — dense vectors (~2–8 sentences per chunk) produced by the local embedder when it indexes your KG / code graph, paired with which chunks were retrieved and which the user/agent actually used.
+- **Per knowledge-graph search** — the query embedding and the query's length, and for each knowledge-graph entry found: its title (as you wrote it), its embedding and those of its linked context, its scores and rank.
+- **Per answer** — which of those titles the reply cited, their similarity to the answer, and the answer-chunk embeddings with an unsalted hash of each chunk (a hash someone holding a guessed chunk text could confirm).
+- **With every event** — the project name, session and task ids, the embedding model used, a keyed hash of a hardware identifier (salted per install, so it cannot be traced back to the hardware or matched with a licence activation), and your OS, Python and VCO versions.
 
-These are used **exclusively** to refine the RL reranker. The training pipeline is open source (`claude_mcp_servers/` + `state/rl_*`).
+These are used **exclusively** to refine the RL reranker. The training pipeline is open source (`claude_mcp_servers/` + `state/rl_*`). The server deletes events after 30 days.
 
-**Never collected, even with telemetry on:**
-- Raw text of your KG nodes, code, files, or queries
-- File paths, project names, repo identifiers
+**Never sent, even with telemetry on:**
+- Raw text of your queries, of Claude's answers, or of your KG nodes' bodies, code or files
+- Anything from a code search (`query_code_structure`, `search_code_graph`, the code-graph hooks) — its symbol names and file paths stay on your computer
 - API keys, secrets, environment variables
-- Personal info, IP, hostname, machine identifiers
+- Your licence key, account or e-mail
 
-Embeddings are aggregated, irreversible representations — we can't reconstruct the source text from the vectors we receive.
+Embeddings are derived from your text and are not anonymous by construction: approximate reconstruction of content from an embedding is possible in principle. Treat the upload as content-reduced, not content-free. Full details: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
-**Toggle off anytime**: Settings → Telemetry → Disable, or `VCT_TELEMETRY=0` in `.env`. Disabling stops collection immediately; previously-collected data isn't deleted retroactively unless you email `team@vibecodedtools.com`.
+**Toggle off anytime**: turn off the launcher's upload toggle or its Telemetry switch (Preferences → Privacy). Either stops uploads from the next Claude reply on. Turning the upload toggle off discards everything it queued at once, unsent, and turning it on again never sends anything queued before; data queued while the Telemetry switch is off stays on your computer, unsent (the Telemetry page's Clear queue deletes it). An explicit off wins anywhere: `VCT_TELEMETRY=false` (or `VIBECODED_TELEMETRY=false`) in your shell turns telemetry off even when the switch is on, and the launcher then says "Telemetry is turned off by your shell environment". Data already uploaded isn't deleted retroactively unless you email `team@vibecodedtools.com`.
+
+Telemetry is separate from the model traffic: the prompts you send (and any note or code excerpts injected into them) reach whichever model vendor answers them. See the [Privacy notice](docs/PRIVACY-NOTICE.md) for which vendors receive prompts and what stays local.
 
 ## Licensing
 
@@ -334,6 +336,7 @@ Small fixes and bug reports especially welcome. See [CONTRIBUTING.md](CONTRIBUTI
 - [Claude Code compatibility](docs/CLAUDE_CODE_COMPATIBILITY.md) — surface matrix and caveats
 - [Install parity](docs/INSTALL_PARITY.md) — the shared bundle-install engine behind root install, add-project, and update
 - [Secrets primitive](docs/VCT_SECRETS_PRIMITIVE.md) — keychain + file store, `vct` CLI, credential injection
+- [Privacy notice](docs/PRIVACY-NOTICE.md) — which model vendors a prompt can reach, and what stays on your machine
 - [Dependency licenses](docs/DEPENDENCY_LICENSES.md) — transitive licensing audit for the AGPL-3.0 release
 - [Templates README](templates/README.md) — what `install.py` drops into `.claude/`
 

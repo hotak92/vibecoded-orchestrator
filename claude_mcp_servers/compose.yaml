@@ -1,8 +1,9 @@
 # vibecoded-orchestrator services
 #
-# Default config runs Weaviate + Ollama (CPU-friendly). Uncomment the
+# Default config runs Weaviate + the local model server (llama.cpp, CPU-
+# friendly). Uncomment the
 # code_embed service below if you have an NVIDIA GPU and want
-# CodeSage-Large-v2 (2048-dim) for code embeddings — on CPU, Ollama
+# CodeSage-Large-v2 (2048-dim) for code embeddings — on CPU, the local model server
 # serves the embedding model instead.
 #
 # Run:   podman-compose up -d        (or: docker compose up -d)
@@ -38,9 +39,11 @@ services:
     # log) commands self-describing for ad-hoc CLI use.
     container_name: vco_weaviate
     restart: unless-stopped
+    # v0.2.111 NETX: loopback by default, the canonical file's rule
+    # (VCT_BIND_HOST — see infrastructure/docker-compose.yml).
     ports:
-      - "8081:8080"    # HTTP API
-      - "50052:50051"  # gRPC
+      - "${VCT_BIND_HOST:-127.0.0.1}:8081:8080"    # HTTP API
+      - "${VCT_BIND_HOST:-127.0.0.1}:50052:50051"  # gRPC
     environment:
       QUERY_DEFAULTS_LIMIT: 25
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
@@ -147,30 +150,50 @@ services:
     networks:
       - vibecoded-network
 
-  # ── Ollama ──────────────────────────────────────────────────────────
-  # Local LLM + embedding inference. Default config is CPU-friendly.
-  # If you have an NVIDIA GPU, uncomment the `devices:` block below
-  # to enable CUDA acceleration (requires nvidia-container-toolkit).
-  ollama:
-    # Pinned for supply-chain trust + reproducibility (matches
-    # infrastructure/docker-compose.yml). Bump deliberately on a new
-    # ollama release; releases: https://github.com/ollama/ollama/releases
-    image: docker.io/ollama/ollama:0.40.5
+  # ── Local model server ──────────────────────────────────────────────
+  # v0.2.111: llama.cpp `llama-server` in router mode (it replaced Ollama),
+  # the SAME pinned image, arguments and preset as the canonical
+  # infrastructure/docker-compose.yml — see its `local_models` service for the
+  # notes. CPU build; for an NVIDIA GPU use
+  # ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3
+  # (the canonical NVIDIA overlay's pin) and uncomment a `devices:` block.
+  local_models:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
     # Prefixed name avoids collision with bare `ollama` containers — see
     # weaviate above.
-    container_name: vco_ollama
+    container_name: vco_local_models
     restart: unless-stopped
+    command:
+      - "--models-preset"
+      - "/etc/vco/local-models.ini"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "11434"
+      - "--models-max"
+      - "4"
+      - "--no-webui"
+      # v0.2.111 NETX: key-gated like the canonical stanza. This file has no
+      # install-written .env: export VCT_LOCAL_MODELS_KEY_FILE (the path
+      # `python -m vco_lib.local_model_server.api_key ensure` prints).
+      - "--api-key-file"
+      - "/run/vco/local-models.key"
     ports:
-      - "11435:11434"
+      - "${VCT_BIND_HOST:-127.0.0.1}:11435:11434"
     volumes:
-      - ollama_models:/root/.ollama
-    # Uncomment for NVIDIA GPU support — the device syntax is ENGINE-
-    # SPECIFIC (v0.2.54 C-RT-8):
+      # The embedders are read from the model store of the same bytes,
+      # read-only (VCO never writes into it).
+      - ollama_models:/root/.ollama:ro
+      # Align with the canonical stanza: non-store GGUFs are read here.
+      - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
+      - ../infrastructure/local-models.ini:/etc/vco/local-models.ini:ro
+      - ${VCT_LOCAL_MODELS_KEY_FILE:?the local model server key path is not set - run python -m vco_lib.local_model_server.api_key ensure and export VCT_LOCAL_MODELS_KEY_FILE}:/run/vco/local-models.key:ro
+    # Uncomment for NVIDIA GPU support (with the server-cuda image above) —
+    # the device syntax is ENGINE-SPECIFIC (v0.2.54 C-RT-8):
     #   * Podman (CDI form — docker compose can't parse this spec):
     # devices:
     #   - nvidia.com/gpu=all
-    #   * Docker (deploy.resources form — podman-compose ignores it on
-    #     older releases; use the CDI form above instead):
+    #   * Docker (deploy.resources form):
     # deploy:
     #   resources:
     #     reservations:
@@ -178,30 +201,8 @@ services:
     #         - driver: nvidia
     #           count: all
     #           capabilities: [gpu]
-    environment:
-      # NVIDIA_VISIBLE_DEVICES: all
-      # NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      # v0.2.77 Part 9 task 6: keep the embedding model resident so hook-path
-      # context injection doesn't re-pay the ~1.9 s model reload after any idle
-      # gap (measured in the hook-latency audit 2026-07-11). The 30s default
-      # meant any pause > 30s evicted qwen3-embedding; the next injection then
-      # stalled ~1.9 s reloading it. v0.2.102 W4-E (owner ruling 2026-10-08,
-      # after a live 8.3 GB-idle measurement): "24h" → "10m" — idle VRAM is
-      # released after 10 minutes, consecutive calls in a session still share
-      # the resident model. The per-request keep_alive the embedding clients
-      # send (VCO_OLLAMA_KEEP_ALIVE, default 10m) is the primary fix; this
-      # server-side default is the backstop for any Ollama path that doesn't
-      # carry the request-level field.
-      OLLAMA_KEEP_ALIVE: "10m"
-      # v0.2.102 W4-E: projects SHARE one model copy and queue on it; the
-      # default queue cap of 512 503-drops the excess. 1000 (owner: never
-      # lower — kg-sync on a big project). Applies on container recreate.
-      OLLAMA_MAX_QUEUE: "1000"
-      OLLAMA_ORIGINS: "*"
-      OLLAMA_FLASH_ATTENTION: "1"
-      OLLAMA_KV_CACHE_TYPE: "q8_0"
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/11434'"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:11434/health"]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -211,13 +212,13 @@ services:
   # ── Optional: code-embedding service (GPU) ──────────────────────────
   # CodeSage-Large-v2 (2048-dim) for higher-quality code embeddings.
   # Requires NVIDIA GPU + nvidia-container-toolkit. On CPU, leave this
-  # commented — Ollama serves the embedding model instead.
+  # commented — the local model server serves the embedding model instead.
   # First start downloads ~2.5GB of model weights into the cache volume.
   #
   # NOTE (v0.2.54 C-RT-8): the `devices: [nvidia.com/gpu=all]` line in
   # the block below is the PODMAN CDI form. Docker users must replace it
   # with the `deploy.resources.reservations.devices` form shown on the
-  # ollama service above.
+  # local_models service above.
   #
   # code_embed:
   #   build:
@@ -226,7 +227,7 @@ services:
   #   container_name: vco_code_embed
   #   restart: unless-stopped
   #   ports:
-  #     - "11440:11440"
+  #     - "127.0.0.1:11440:11440"
   #   devices:
   #     - nvidia.com/gpu=all
   #   environment:
@@ -270,6 +271,8 @@ volumes:
     name: vco_weaviate_data
   ollama_models:
     name: vco_ollama_models
+  local_models:
+    name: vco_local_models_data
   code_embed_cache:
     name: vco_code_embed_cache
 

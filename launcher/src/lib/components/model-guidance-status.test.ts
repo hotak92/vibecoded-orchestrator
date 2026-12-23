@@ -144,9 +144,11 @@ describe('component + page wiring (AST)', () => {
     expect(calls(mounts[0], 'refresh').length).toBe(1);
   });
 
-  it('the Secrets preferences page mounts <ModelGuidanceStatus />', () => {
+  // The Secrets page renders SecretsPanel, whose "Model providers" section
+  // mounts the status (formerly a box the page drew above the panel).
+  it('the Secrets page (SecretsPanel) mounts <ModelGuidanceStatus />', () => {
     const page = parse(
-      readFileSync(resolve(here, '../../routes/preferences/secrets/+page.svelte'), 'utf8'),
+      readFileSync(resolve(here, 'SecretsPanel.svelte'), 'utf8'),
       { modern: true },
     ) as unknown as Node;
     const mounted = [...walk(page.fragment)].filter(

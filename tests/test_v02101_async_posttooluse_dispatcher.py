@@ -85,6 +85,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from vco_lib import hook_retirements as hr  # noqa: E402
 from vco_lib.git_commit_gate import command_has_git_commit  # noqa: E402
+from vco_lib.hooks_settings import hook_command_text  # noqa: E402
 
 HOOKS = REPO_ROOT / "templates" / "hooks"
 DISPATCHER_SH = HOOKS / "post-tool-use-async.sh"
@@ -230,10 +231,10 @@ def test_exactly_one_async_posttooluse_registration_names_the_dispatcher(os_name
     assert len(async_regs) == 1, (
         f"{os_name}: PostToolUse must carry exactly ONE async registration "
         f"(the merged dispatcher); found {len(async_regs)}: "
-        f"{[r.get('command') for r in async_regs]}"
+        f"{[hook_command_text(r) for r in async_regs]}"
     )
     only = async_regs[0]
-    assert f"post-tool-use-async.{ext}" in only.get("command", ""), only
+    assert f"post-tool-use-async.{ext}" in hook_command_text(only), only
     assert only.get("matcher") == "*", (
         "the dispatcher must fire on every tool call (kg-update-nudge's "
         f"retired registration needed `*`); matcher is {only.get('matcher')!r}"
@@ -266,7 +267,7 @@ def test_sync_posttooluse_registrations_are_untouched(os_name):
     ext = "sh" if os_name == "linux" else "ps1"
     regs = _posttooluse_registrations(TEMPLATES[os_name])
     for stem in SYNC_KEPT_STEMS:
-        mine = [r for r in regs if f"{stem}.{ext}" in r.get("command", "")]
+        mine = [r for r in regs if f"{stem}.{ext}" in hook_command_text(r)]
         assert len(mine) == 1, (
             f"{os_name}: sync registration {stem} must survive the merge "
             f"exactly once; found {len(mine)}"

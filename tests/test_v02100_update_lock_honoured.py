@@ -44,7 +44,8 @@ def test_format_matches_the_rust_writer():
     assert re.search(
         r'format!\(\s*"\{\}\\n\{\}\\n\{\}\\n",\s*own_pid,\s*'
         r'chrono::Utc::now\(\)\.timestamp\(\),\s*token\s*\)', src)
-    assert re.search(r'let token = vct_launcher_core::process::process_start_token\(own_pid\)', src)
+    # Whitespace-tolerant: rustfmt may break the binding after `=`.
+    assert re.search(r'let token\s*=\s*vct_launcher_core::process::process_start_token\(own_pid\)', src)
     assert ul.parse_claim("4242\n1727700000\n") == ul.Claim(4242, 1727700000.0)
     assert ul.parse_claim("4242\n1727700000\nproc:991\n") == ul.Claim(
         4242, 1727700000.0, "proc:991")

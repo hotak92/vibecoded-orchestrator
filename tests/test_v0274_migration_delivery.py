@@ -164,7 +164,8 @@ def test_a1_resolve_inputs_soft_fail_no_binding(db_with_v033):
     )
     assert prefix is None
     assert names == {}
-    assert "CODE_GRAPH_PROJECT" not in aug_env
+    code_graph_leaked = "CODE_GRAPH_PROJECT" in aug_env
+    assert not code_graph_leaked
 
 
 def test_a1_loop_iterates_and_edge_receives_code_graph_project(

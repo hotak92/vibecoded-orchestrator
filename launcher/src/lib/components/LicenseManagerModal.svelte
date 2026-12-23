@@ -2,7 +2,7 @@
   // v0.2.40 L1: per-paid-module license keys.
   //
   // Surfaces the multi-key licensing model in the launcher GUI. Each
-  // paid module (RL Reranker, MAO, future agent packs) gets its own
+  // paid module (MAO, future agent packs) gets its own
   // row with key input + Validate button + status badge. The legacy
   // single-key orchestrator-root slot is rendered at the top as
   // "Orchestrator tier (root)" for users who want to manage it from
@@ -147,8 +147,8 @@
   {#snippet header()}
     <h2 id="license-manager-title">License keys</h2>
     <p class="subtitle">
-      Per-paid-module license keys. Each paid module — RL Reranker, MAO,
-      Specialist Agent Packs, etc. — owns its own key, validation cycle,
+      Per-paid-module license keys. Each paid module — MAO, Specialist
+      Agent Packs, etc. — owns its own key, validation cycle,
       and tier in the cache. Activating a key for one module does not
       touch the others.
     </p>

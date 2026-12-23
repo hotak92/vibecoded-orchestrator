@@ -150,7 +150,9 @@ pub fn resolve_env_from_settings(
     project_id: Option<&str>,
     db: &Db,
 ) -> Vec<(String, String)> {
-    resolve_env_from_settings_with(manifest, project_id, |pid, key| db_row(db, &manifest.id, pid, key))
+    resolve_env_from_settings_with(manifest, project_id, |pid, key| {
+        db_row(db, &manifest.id, pid, key)
+    })
 }
 
 #[cfg(test)]
@@ -212,10 +214,17 @@ mod tests {
         ]);
         assert_eq!(
             resolve(&m, Some("p1"), &table),
-            vec![pair("MODE", "slow"), pair("PORT", "12000"), pair("MACHINE", "m-default")]
+            vec![
+                pair("MODE", "slow"),
+                pair("PORT", "12000"),
+                pair("MACHINE", "m-default")
+            ]
         );
         // Another project: no row of its own → the machine-wide value.
-        assert_eq!(resolve(&m, Some("p2"), &table)[0], pair("MODE", "machine-mode"));
+        assert_eq!(
+            resolve(&m, Some("p2"), &table)[0],
+            pair("MODE", "machine-mode")
+        );
         // A global spawn (no project) never reads a project row.
         assert_eq!(resolve(&m, None, &table)[0], pair("MODE", "machine-mode"));
     }
@@ -229,7 +238,10 @@ mod tests {
             (Some("p1"), "MACHINE", Value::String("project-copy".into())),
             (None, "MACHINE", Value::String("the-one".into())),
         ]);
-        assert_eq!(resolve(&m, Some("p1"), &table), vec![pair("MACHINE", "the-one")]);
+        assert_eq!(
+            resolve(&m, Some("p1"), &table),
+            vec![pair("MACHINE", "the-one")]
+        );
     }
 
     /// Nothing listed → nothing injected, whatever is stored or declared.
@@ -245,7 +257,10 @@ mod tests {
     /// default; a non-env-name key and a repeat are dropped.
     #[test]
     fn undeclared_invalid_and_repeated_keys() {
-        let m = manifest(&["ACTIVE_EMBEDDING", "BAD-NAME", "MODE", "MODE", "UNSET"], SETTINGS);
+        let m = manifest(
+            &["ACTIVE_EMBEDDING", "BAD-NAME", "MODE", "MODE", "UNSET"],
+            SETTINGS,
+        );
         let table = rows(&[(None, "ACTIVE_EMBEDDING", Value::String("qwen3".into()))]);
         assert_eq!(
             resolve(&m, Some("p1"), &table),
@@ -259,8 +274,12 @@ mod tests {
     fn db_backed_resolver_reads_the_machine_wide_row() {
         let db = Db::open_in_memory().expect("db");
         let m = manifest(&["MODE"], SETTINGS);
-        assert_eq!(resolve_env_from_settings(&m, None, &db), vec![pair("MODE", "fast")]);
-        db.set_global_setting("vct-example", "MODE", &Value::String("stored".into())).unwrap();
+        assert_eq!(
+            resolve_env_from_settings(&m, None, &db),
+            vec![pair("MODE", "fast")]
+        );
+        db.set_global_setting("vct-example", "MODE", &Value::String("stored".into()))
+            .unwrap();
         assert_eq!(
             resolve_env_from_settings(&m, Some("no-such-project"), &db),
             vec![pair("MODE", "stored")]

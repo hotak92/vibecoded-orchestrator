@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VibeCoded Tools
 """v0.2.73 RL-10 — container protocol version negotiation.
 
-The MCP RL client and the paid vct-rl-reranker container speak an HTTP wire
+The MCP RL client and the vct-rl-reranker container speak an HTTP wire
 contract. Pre-RL-10 the only compatibility signal was ``extra="allow"`` on both
 schemas, so an incompatible container degraded silently to cosine order. RL-10
 adds an explicit handshake: the container advertises ``protocol_version`` +

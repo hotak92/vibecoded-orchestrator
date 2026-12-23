@@ -14,25 +14,25 @@
 //! (installs, downloads) never holds the DB lock.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LockResult, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use rusqlite::Connection;
 
-pub mod migrations;
-pub mod models;
-pub mod projects;
-pub mod modules;
-pub mod settings;
 pub mod access;
-pub mod tier;
-pub mod project_state;
 pub mod bindings_writer;
-pub mod project_mcp_servers;
-pub mod slug;
 pub mod change_log;
 pub mod code_graph_builds;
-pub mod kg_syncs;
 pub mod kg_summaries;
+pub mod kg_syncs;
+pub mod migrations;
+pub mod models;
+pub mod modules;
+pub mod project_mcp_servers;
+pub mod project_state;
+pub mod projects;
+pub mod settings;
+pub mod slug;
+pub mod tier;
 // Defect B (v0.2.68): per-project async setup status (bootstrap + bundle +
 // post-bundle), backing the detached `create_project_v2` heavy phase. Same
 // row shape + FK-cascade discipline as code_graph_builds / kg_syncs above.
@@ -47,19 +47,19 @@ pub mod secret_grants;
 // module_settings addressing constants (shared by every KG-gate + secrets-gate
 // surface, fixing the 2026-07-14 split-brain) + the env-migration scope policy
 // (S1) and shared-secrets read gate (S2).
-pub mod module_settings_keys;
-pub mod secret_scope_policy;
 pub mod app_state;
 pub mod audit_types;
+pub mod module_settings_keys;
 pub mod orchestrator_root_helpers;
+pub mod secret_scope_policy;
 // module_weights_state removed in v0.2.31 (Agent J): table dropped by
 // migration 020; weights state is now container-owned in rl_weights_state
 // (shipped by vct-rl-reranker v0.2.6 via its module-shipped migration
 // `db/0002_*.sql`). Launcher reads go through the hub's
 // `/api/v1/modules/.../rows/rl_weights_state/...` endpoint.
-pub mod module_ports;
 pub mod deprecation_events;
 pub mod module_db_migrations;
+pub mod module_ports;
 // Migration 022 — the diagrams integration's tables (registry, snapshots,
 // access grants, per-tool MCP grants, per-project module-active flags).
 // v0.2.102 (diagrams dropped): the diagram query functions are gone with
@@ -89,6 +89,11 @@ pub mod license_keys;
 // `POST /api/v1/rl/events` route; the hub is the sole writer (preserves
 // the launcher's single-writer architectural rule).
 pub mod rl_events;
+mod rl_events_select;
+// v0.2.112 — how a database wait stays off the async workers and off the
+// shared mutex: `off_worker` (blocking waits), `read_conn` (long reads).
+mod off_worker;
+mod read_conn;
 // Migration 026 — per-project extra codegraph paths (v0.2.47). Read-only
 // filesystem roots contributing entities to the project's codegraph
 // collection. Tauri command surface in
@@ -160,12 +165,26 @@ fn apply_connection_pragmas(conn: &Connection) -> Result<(), String> {
 /// Thread-safe connection handle stored in Tauri managed state.
 ///
 /// A single `rusqlite::Connection` is NOT `Sync`, so we wrap it in a `Mutex`.
-/// The DB operations here are short (single-digit ms) so lock contention is
-/// not a concern at launcher scale. If it becomes one we'll switch to
-/// `deadpool-sqlite` or similar.
+/// Operations under it must be short: every caller of this process waits for
+/// the holder. A read that may take long goes through [`Db::with_read_conn`],
+/// which leaves the mutex free (WAL readers do not block the writer). Every
+/// accessor waits through one place (`Db::acquire`), which keeps a contended
+/// wait off the async runtime's worker threads.
 pub struct Db(pub Mutex<Connection>);
 
 impl Db {
+    /// Take the mutex. A free one is taken on the spot; a contended one is
+    /// waited for outside the runtime's workers ([`off_worker::run`]), so one
+    /// long holder can no longer park them all and stop every other task of
+    /// the process — the hub's health probe included (v0.2.112).
+    fn acquire(&self) -> LockResult<MutexGuard<'_, Connection>> {
+        match self.0.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(p)) => Err(p),
+            Err(TryLockError::WouldBlock) => off_worker::run(|| self.0.lock()),
+        }
+    }
+
     /// Open the DB, ensure parent dir exists, apply all pending migrations.
     pub fn open() -> Result<Self, String> {
         let path = db_path();
@@ -174,9 +193,17 @@ impl Db {
                 .map_err(|e| format!("create {}: {}", parent.display(), e))?;
         }
 
-        let conn = Connection::open(&path)
-            .map_err(|e| format!("open {}: {}", path.display(), e))?;
+        let conn =
+            Connection::open(&path).map_err(|e| format!("open {}: {}", path.display(), e))?;
 
+        // A-014 (v0.2.107): a NEW launcher.db is created with incremental
+        // auto-vacuum, so the RL retention pass can hand the pages it frees
+        // back to the file system (`Db::incremental_vacuum`). SQLite applies
+        // the mode only before the first table exists; on an existing DB this
+        // statement changes nothing (the mode switches at its next full
+        // VACUUM).
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .map_err(|e| format!("set auto_vacuum: {}", e))?;
         apply_connection_pragmas(&conn)?;
 
         migrations::apply(&conn)?;
@@ -213,8 +240,8 @@ impl Db {
     /// The caller receives a `MutexGuard<Connection>`. Drop it promptly —
     /// do NOT hold it across an `.await`. For async operations, collect
     /// needed data under the lock then release before awaiting.
-    pub fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.0.lock().expect("db mutex poisoned")
+    pub fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.acquire().expect("db mutex poisoned")
     }
 
     /// v0.2.100 WP-02 (L2-F07): the managed connection, but ONLY when it is
@@ -228,8 +255,8 @@ impl Db {
     ///
     /// Poison-tolerant like [`Db::lock_recover`]: callers that adopted the
     /// typed-error API should not be able to panic on a poisoned mutex.
-    pub fn lock_live(&self) -> Result<std::sync::MutexGuard<'_, Connection>, DbStandby> {
-        let guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+    pub fn lock_live(&self) -> Result<MutexGuard<'_, Connection>, DbStandby> {
+        let guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         if conn_is_update_standin(&guard) {
             return Err(DbStandby);
         }
@@ -267,8 +294,8 @@ impl Db {
     /// that), so reading through a recovered guard is sound for the
     /// short read-only queries the watchdog issues. Same poison-recovery
     /// pattern already used by [`Db::close_for_update`].
-    pub fn lock_recover(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    pub fn lock_recover(&self) -> MutexGuard<'_, Connection> {
+        self.acquire().unwrap_or_else(|p| p.into_inner())
     }
 
     /// v0.2.60: release the launcher's OS handle on `launcher.db` for the
@@ -289,6 +316,10 @@ impl Db {
     /// best-effort (flushes/shrinks the `-wal`); a partial checkpoint is
     /// fine since the pollers stand down.
     ///
+    /// Read-only connections lent by [`Db::with_read_conn`] count as handles
+    /// too: they are interrupted and closed first, and refused until the
+    /// reopen.
+    ///
     /// Pair with [`reopen_after_update`] (an RAII guard in the launcher
     /// calls it on every exit path).
     pub fn close_for_update(&self) -> Result<(), String> {
@@ -296,7 +327,12 @@ impl Db {
         let standin = Connection::open_in_memory()
             .map_err(|e| format!("close_for_update: open stand-in: {}", e))?;
 
-        let mut guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let file = read_conn::file_of(&self.lock_recover());
+        if let Some(file) = &file {
+            read_conn::close_readers(file);
+        }
+
+        let mut guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         // Best-effort WAL flush + shrink so install.py sees a consistent
         // main DB and the -wal/-shm aren't left large/open.
         if let Err(e) = guard.pragma_update(None, "wal_checkpoint", "TRUNCATE") {
@@ -341,9 +377,13 @@ impl Db {
         apply_connection_pragmas(&conn)?;
         migrations::apply(&conn)?;
 
-        let mut guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let file = read_conn::file_of(&conn);
+        let mut guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         let standin = std::mem::replace(&mut *guard, conn);
         drop(guard);
+        if let Some(file) = &file {
+            read_conn::allow_readers(file);
+        }
         // The stand-in was in-memory; dropping it is cheap and infallible.
         drop(standin);
         Ok(())
@@ -367,7 +407,7 @@ impl Db {
     /// an empty schema. A probe failure also reports `false` (fail toward
     /// the loud side).
     pub fn is_update_standby(&self) -> bool {
-        let guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.acquire().unwrap_or_else(|p| p.into_inner());
         conn_is_update_standin(&guard)
     }
 
@@ -376,8 +416,7 @@ impl Db {
     /// path. Each call returns a fresh isolated DB.
     #[cfg(any(test, debug_assertions))]
     pub fn open_in_memory() -> Result<Self, String> {
-        let conn = Connection::open_in_memory()
-            .map_err(|e| format!("open in-memory: {}", e))?;
+        let conn = Connection::open_in_memory().map_err(|e| format!("open in-memory: {}", e))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| format!("enable FK: {}", e))?;
         migrations::apply(&conn)?;
@@ -427,9 +466,11 @@ fn conn_is_update_standin(conn: &Connection) -> bool {
     if !in_memory {
         return false;
     }
-    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-        .map(|n| n == 0)
-        .unwrap_or(false)
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|n| n == 0)
+    .unwrap_or(false)
 }
 
 // ─── Audit actor (OS user) ───────────────────────────────────────────────
@@ -507,7 +548,8 @@ mod close_reopen_tests {
                 )
                 .expect("read external write back");
             assert_eq!(seen, "x");
-            db.app_state_set("v0260_probe", "after").expect("managed write after reopen");
+            db.app_state_set("v0260_probe", "after")
+                .expect("managed write after reopen");
         });
     }
 
@@ -594,7 +636,10 @@ mod close_reopen_tests {
         assert!(!db.is_update_standby());
         assert!(db.lock_live().is_ok());
         db.close_for_update().expect("swap to the stand-in");
-        assert!(db.is_update_standby(), "the schema-less stand-in is standby");
+        assert!(
+            db.is_update_standby(),
+            "the schema-less stand-in is standby"
+        );
     }
 
     #[test]

@@ -247,6 +247,8 @@ def test_main_non_interactive_fails_fast_before_the_venv(monkeypatch, capsys):
         monkeypatch.setattr(install, name, noop)
     monkeypatch.setattr(install_companions, "adopt_relaunch", noop)
     monkeypatch.setattr(install_resume, "load_session", noop)
+    # main() stores what the stub returns; undone with the rest of the patch.
+    monkeypatch.setattr(install, "_RESUME_SESSION", install._RESUME_SESSION)
     monkeypatch.setattr(install, "InstallDeferralFlow", _Flow)
     monkeypatch.setattr(install, "InstallUpdateGate", _Gate)
     monkeypatch.setattr(install, "_resolve_adopt_project_mode", lambda *a, **k: "auto")

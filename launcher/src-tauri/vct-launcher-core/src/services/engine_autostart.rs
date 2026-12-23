@@ -44,16 +44,11 @@ pub const APP_STATE_ENGINE_AUTOSTART: &str = "engine.autostart";
 /// Shipped default: ON. MUST MATCH the Python `DEFAULT_ENGINE_AUTOSTART`.
 pub const DEFAULT_ENGINE_AUTOSTART: bool = true;
 
-/// The falsy values that disable auto-start (lowercase). Kept in step with
-/// the Python `_FALSY` set.
-const FALSY: [&str; 4] = ["0", "false", "no", "off"];
-
-/// True unless [`ENV_AUTOSTART`] is set to a falsy value.
+/// True unless [`ENV_AUTOSTART`] is set to a falsy value (the shared switch
+/// reader, [`crate::config::switch_enabled`], whose off set is kept in step
+/// with the Python `_FALSY` set).
 pub fn autostart_enabled() -> bool {
-    match std::env::var(ENV_AUTOSTART) {
-        Ok(v) => !FALSY.contains(&v.trim().to_ascii_lowercase().as_str()),
-        Err(_) => true,
-    }
+    crate::config::switch_enabled(std::env::var(ENV_AUTOSTART).ok().as_deref())
 }
 
 /// The Preferences toggle (review R19 F4): an absent row, an unreadable
@@ -91,7 +86,9 @@ pub const ENGINE_START_STDERR_LOG: &str = "engine-start.stderr.log";
 /// [`ENGINE_START_STDERR_LOG`] under the logs dir of the one root resolver
 /// `crate::paths::vct_root_dir` (the mirror of `vco_lib.paths::vct_root_dir`).
 fn engine_start_stderr_log_path() -> PathBuf {
-    crate::paths::vct_root_dir().join("logs").join(ENGINE_START_STDERR_LOG)
+    crate::paths::vct_root_dir()
+        .join("logs")
+        .join(ENGINE_START_STDERR_LOG)
 }
 
 /// Best-effort truncate handle to [`engine_start_stderr_log_path`] for the
@@ -246,22 +243,46 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn fake_python(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
-        let p = dir.join(name);
-        std::fs::write(&p, body).unwrap();
-        #[cfg(unix)]
+    /// A fake interpreter: a `#!/bin/sh` file on Unix, a `.cmd` batch file
+    /// on Windows (v0.2.112 — the POSIX shim handed to `CreateProcess` fails
+    /// with os error 193, `ERROR_BAD_EXE_FORMAT`, so both spawn tests were
+    /// red there). Production hands this spawner the venv's
+    /// `Scripts\python.exe`, a real PE, so the fixture — not the product —
+    /// was the unportable part. `win_body` is written with CRLF and an
+    /// `@echo off` header; the script finds its files via `%~dp0`, so no
+    /// path is embedded in the text.
+    fn fake_python(dir: &std::path::Path, name: &str, body: &str, win_body: &str) -> PathBuf {
+        #[cfg(windows)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&p).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&p, perms).unwrap();
+            let _ = body;
+            let p = dir.join(format!("{name}.cmd"));
+            let mut lines = vec!["@echo off".to_string()];
+            lines.extend(win_body.lines().map(str::to_string));
+            std::fs::write(&p, lines.join("\r\n")).unwrap();
+            return p;
         }
-        p
+        #[cfg(not(windows))]
+        {
+            let _ = win_body;
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).unwrap();
+            }
+            p
+        }
     }
 
     #[test]
     fn argv_is_the_one_ensure_verb() {
-        assert_eq!(engine_start_argv(), ["-m", "vco_lib.container_engine_start", "ensure"]);
+        assert_eq!(
+            engine_start_argv(),
+            ["-m", "vco_lib.container_engine_start", "ensure"]
+        );
     }
 
     #[test]
@@ -270,9 +291,21 @@ mod tests {
         // DETACHED_PROCESS (0x8) is NOT set (Win32 ignores CREATE_NO_WINDOW
         // when it is), and CREATE_NEW_PROCESS_GROUP (0x200) keeps the child
         // immune to the caller's Ctrl-C.
-        assert_ne!(WINDOWS_CREATION_FLAGS & 0x0800_0000, 0, "CREATE_NO_WINDOW must be set");
-        assert_ne!(WINDOWS_CREATION_FLAGS & 0x0000_0200, 0, "CREATE_NEW_PROCESS_GROUP must be set");
-        assert_eq!(WINDOWS_CREATION_FLAGS & 0x0000_0008, 0, "DETACHED_PROCESS must NOT be set");
+        assert_ne!(
+            WINDOWS_CREATION_FLAGS & 0x0800_0000,
+            0,
+            "CREATE_NO_WINDOW must be set"
+        );
+        assert_ne!(
+            WINDOWS_CREATION_FLAGS & 0x0000_0200,
+            0,
+            "CREATE_NEW_PROCESS_GROUP must be set"
+        );
+        assert_eq!(
+            WINDOWS_CREATION_FLAGS & 0x0000_0008,
+            0,
+            "DETACHED_PROCESS must NOT be set"
+        );
     }
 
     #[test]
@@ -280,12 +313,17 @@ mod tests {
         // R19 F4: absent row → shipped default (ON); an explicit "false"
         // row opts out; an unreadable DB (Err) also reads as the default.
         let db = crate::db::Db::open_in_memory().expect("in-memory db");
-        assert!(pref_enabled(&db), "no row means the shipped default, which is on");
+        assert!(
+            pref_enabled(&db),
+            "no row means the shipped default, which is on"
+        );
 
-        db.app_state_set_bool(APP_STATE_ENGINE_AUTOSTART, false).unwrap();
+        db.app_state_set_bool(APP_STATE_ENGINE_AUTOSTART, false)
+            .unwrap();
         assert!(!pref_enabled(&db), "an explicit off must be honoured");
 
-        db.app_state_set_bool(APP_STATE_ENGINE_AUTOSTART, true).unwrap();
+        db.app_state_set_bool(APP_STATE_ENGINE_AUTOSTART, true)
+            .unwrap();
         assert!(pref_enabled(&db), "an explicit on stays on");
     }
 
@@ -331,13 +369,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vco-engine-autostart-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("argv.log");
-        let body = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > {:?}\nsleep 30\n", marker);
-        let python = fake_python(&dir, "fake-python", &body);
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > {:?}\nsleep 30\n",
+            marker
+        );
+        // Windows twin: `%*` is the whole argv, `ping -n 31` is the 30 s
+        // sleep (`timeout.exe` refuses a redirected / null stdin, which a
+        // detached child has).
+        let python = fake_python(
+            &dir,
+            "fake-python",
+            &body,
+            ">\"%~dp0argv.log\" echo %*\nping -n 31 127.0.0.1 >nul\n",
+        );
 
         let start = std::time::Instant::now();
         let pid = spawn_engine_start_cli_with(&python).expect("spawn must succeed");
         let elapsed = start.elapsed();
-        assert!(elapsed < std::time::Duration::from_secs(10), "spawn must not wait for the child");
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "spawn must not wait for the child"
+        );
         assert!(pid > 0);
 
         // The child writes its argv quickly (before its sleep).
@@ -359,6 +411,13 @@ mod tests {
         unsafe {
             libc::kill(pid as i32, libc::SIGKILL);
         }
+        // Windows: kill the cmd.exe running the shim AND its `ping` child.
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -370,11 +429,18 @@ mod tests {
         // and never into the CLI's rotating engine-start.log. The file is
         // TRUNCATED on every spawn (bounded by construction): a sentinel
         // from a previous run must be GONE once the new child writes.
-        let dir = std::env::temp_dir()
-            .join(format!("vco-engine-autostart-stderr-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "vco-engine-autostart-stderr-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let body = "#!/bin/sh\necho 'fake broken venv: No module named vco_lib' >&2\nexit 1\n";
-        let python = fake_python(&dir, "fake-python", body);
+        let python = fake_python(
+            &dir,
+            "fake-python",
+            body,
+            "1>&2 echo fake broken venv: No module named vco_lib\nexit /b 1\n",
+        );
 
         // Point the one root resolver at a scratch dir through the SANCTIONED
         // helper (sets VCT_STATE_DIR under GLOBAL_ENV_MUTEX and restores the
@@ -393,8 +459,10 @@ mod tests {
         loop {
             if let Ok(text) = std::fs::read_to_string(&stderr_file) {
                 if text.contains(needle) {
-                    assert!(!text.contains("sentinel from a previous spawn"),
-                        "the per-spawn stderr file must be TRUNCATED on every spawn");
+                    assert!(
+                        !text.contains("sentinel from a previous spawn"),
+                        "the per-spawn stderr file must be TRUNCATED on every spawn"
+                    );
                     break;
                 }
             }
@@ -406,8 +474,10 @@ mod tests {
         }
         // The CLI's own rotating log is NOT written by this spawner: only
         // the per-spawn stderr file exists.
-        assert!(!logs.join("engine-start.log").exists(),
-            "the spawner must never write the CLI's own engine-start.log");
+        assert!(
+            !logs.join("engine-start.log").exists(),
+            "the spawner must never write the CLI's own engine-start.log"
+        );
         drop(sd);
         let _ = pid;
         let _ = std::fs::remove_dir_all(&dir);
@@ -423,12 +493,12 @@ mod tests {
         // as a zombie (/proc/<pid> state Z) for the caller's whole
         // lifetime. REAPED means the /proc entry is GONE (a zombie still
         // has one; only wait() removes it).
-        let dir = std::env::temp_dir()
-            .join(format!("vco-engine-autostart-reap-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("vco-engine-autostart-reap-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Exits on its own immediately — there is nothing to wait for but
         // the reap itself.
-        let python = fake_python(&dir, "fake-python", "#!/bin/sh\nexit 0\n");
+        let python = fake_python(&dir, "fake-python", "#!/bin/sh\nexit 0\n", "");
 
         let pid = spawn_engine_start_cli_with(&python).expect("spawn must succeed");
 

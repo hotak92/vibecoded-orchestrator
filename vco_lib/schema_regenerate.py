@@ -63,6 +63,7 @@ from typing import Callable, Mapping, Optional
 from . import remedy_shell
 from . import artifact_version_registry as avr
 from . import schema_versions as sv
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -333,7 +334,7 @@ def _regenerate_shared_kg(
         env=script_env,
         timeout=_REGEN_TIMEOUT,
         capture_output=True,
-        text=True,
+        **_text_kwargs(),
     )
     stderr = proc.stderr or ""
     res.stderr_tail = _stderr_tail(stderr)
@@ -402,7 +403,7 @@ def _regenerate_per_project_collection(
         env=env,
         timeout=_REGEN_TIMEOUT,
         capture_output=True,
-        text=True,
+        **_text_kwargs(),
     )
     stdout = proc.stdout or ""
     stderr = proc.stderr or ""
@@ -484,8 +485,8 @@ def _regenerate_codegraph(
     invoked with ``env=os.environ`` from a CLI that need not carry
     ``CODE_GRAPH_PROJECT``, so without an identity flag a regenerate of a
     moved/renamed project rebuilt the wrong family — and on a basename
-    collision would have dropped another project's. ``--from-resolver`` is the
-    same flag the per-edit hooks and the launcher use;
+    collision would have dropped another project's. ``--from-resolver``
+    resolves the binding prefix the HEAD catch-up and the launcher write under;
     ``vco_lib.codegraph_drop_guard`` (inside ``create_collections``) is the
     run-time backstop when the hub is unreachable and the resolver itself falls
     back. A refusal exits 5 with nothing deleted, surfaced as ``res.error``.
@@ -515,7 +516,7 @@ def _regenerate_codegraph(
         env=env,
         timeout=_REGEN_TIMEOUT,
         capture_output=True,
-        text=True,
+        **_text_kwargs(),
     )
     res.stderr_tail = _stderr_tail(proc.stderr or "")
     if proc.returncode != 0:

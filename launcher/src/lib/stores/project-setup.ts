@@ -114,6 +114,21 @@ export function mergeSetupProgress(
 }
 
 /**
+ * `project://setup-superseded`: the backend resolved an OLDER failed setup of
+ * `projectId` after a later bundle update succeeded. Only a banner that shows
+ * THAT project's failure is cleared; anything else on screen (another
+ * project's setup, a running one, nothing) is left exactly as it is — the
+ * event never raises a banner or a toast of its own.
+ */
+export function clearSupersededFailure(
+  current: ActiveSetup | null,
+  projectId: string,
+): ActiveSetup | null {
+  if (current && current.project_id === projectId && current.status === 'failed') return null;
+  return current;
+}
+
+/**
  * v0.2.100: fold the persisted `get_project_setup_status` row into the same
  * active-setup view-model a live event produces, so a setup that ran while the
  * launcher was closed or reloading is shown instead of vanishing with the
@@ -314,6 +329,10 @@ function createProjectSetupStore() {
           else toast.info(w.message);
         }
       }
+    });
+
+    void listen<{ project_id: string }>('project://setup-superseded', (evt) => {
+      update((s) => ({ ...s, active: clearSupersededFailure(s.active, evt.payload.project_id) }));
     });
   }
 

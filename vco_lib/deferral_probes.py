@@ -1240,6 +1240,21 @@ def kg_primary_still_bound_to_shared(ctx: ProbeContext) -> Optional[bool]:
         return None
 
 
+def rl_server_env_pin_still_stale(ctx: ProbeContext) -> Optional[bool]:
+    """``rl_server_env_pin_stale`` — does a project still pin RL_SERVER_URL /
+    RL_SERVER_PORT to a URL that does not reach a protocol-2 RL server? The
+    SAME reading the doctor probe emits from
+    (:func:`vco_lib.rl_legacy.still_stale`, over the registered projects plus
+    ``ctx.folder``): True while one does, False once none does, None when the
+    project list cannot be read."""
+    from vco_lib import rl_legacy
+
+    try:
+        return rl_legacy.still_stale(Path(ctx.folder))
+    except Exception:  # noqa: BLE001 — a probe defect is not a verdict
+        return None
+
+
 def playwright_browser_still_missing(ctx: ProbeContext) -> Optional[bool]:
     """``playwright_browser_missing`` — is the pinned Playwright MCP's browser
     revision still absent?
@@ -1485,8 +1500,34 @@ def codegraph_extra_rows_missing_probe(ctx: ProbeContext) -> Optional[bool]:
     return bool(missing)
 
 
+def claude_code_below_min_version(ctx: ProbeContext) -> Optional[bool]:
+    """``claude_code_below_min_version`` clear probe (v0.2.110, lane HOOKEXEC).
+
+    Tri-state:
+        True  — Windows (or exec-form hooks present in settings.json) AND
+                ``claude --version`` positively reports ``< 2.1.139``.
+        False — neither Windows nor exec-form hooks present, OR
+                ``claude --version`` positively reports ``>= 2.1.139``.
+        None  — could not determine ``claude --version`` (CLI missing /
+                timed out / unparseable): keep the entry rather than clearing
+                on missing evidence.
+    """
+    from vco_lib import claude_cli as _cc  # noqa: PLC0415
+    import platform as _platform  # noqa: PLC0415
+
+    is_windows = sys.platform == "win32" or _platform.system() == "Windows"
+    if not is_windows and not _cc.has_exec_form_hooks(ctx.folder):
+        return False
+    ver = _cc.probe_claude_version()
+    supported = _cc.supports_hook_exec_form(ver)
+    if supported is None:
+        return None
+    return not supported
+
+
 PROBES: dict[str, ProbeFn] = {
     "bash_env_cleanup_still_owed": bash_env_cleanup_still_owed,
+    "claude_code_below_min_version": claude_code_below_min_version,
     "first_run_setup_sections_still_pending": first_run_setup_sections_still_pending,
     "chunker_resync_still_owed": chunker_resync_still_owed,
     "gateway_exec_still_unrunnable": gateway_exec_still_unrunnable,
@@ -1511,6 +1552,7 @@ PROBES: dict[str, ProbeFn] = {
     "former_launcher_cli_still_on_path": former_launcher_cli_still_on_path,
     "playwright_browser_still_missing": playwright_browser_still_missing,
     "kg_primary_still_bound_to_shared": kg_primary_still_bound_to_shared,
+    "rl_server_env_pin_still_stale": rl_server_env_pin_still_stale,
     "weaviate_raft_replay_still_exposed": weaviate_raft_replay_still_exposed,
     "weaviate_collection_index_still_missing": weaviate_collection_index_still_missing,
     "weaviate_container_still_uncapped": weaviate_container_still_uncapped,

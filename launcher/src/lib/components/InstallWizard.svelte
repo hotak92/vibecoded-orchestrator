@@ -178,7 +178,7 @@
               <label class="toggle-row">
                 <span class="toggle-label">
                   <span class="toggle-name">Use GPU</span>
-                  <span class="toggle-desc">{system.gpu_name} — enables CodeSage code embeddings + faster Ollama</span>
+                  <span class="toggle-desc">{system.gpu_name} — enables CodeSage code embeddings + faster local models</span>
                 </span>
                 <input type="checkbox" class="toggle" bind:checked={useGpu}
                   onchange={() => { if (useGpu) cpuOnly = false; }} />

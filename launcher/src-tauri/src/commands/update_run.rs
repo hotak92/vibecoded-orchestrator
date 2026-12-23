@@ -20,7 +20,7 @@
 //! | 4 | `sweep_and_gate` | MCP kill-sweep + update gate — only after every refusal (L2-F14) |
 //! | 5 | `hub_stop_and_renames` | stop vct-hub, rename binaries aside (Windows) |
 //! | 6 | `git_op` | by kind: fast-forward pull / merge / rebase / resume check / backed-up hard reset / none |
-//! | 7 | `head_advance` | HEAD reached upstream (the v0.2.62 crash class) |
+//! | 7 | `head_advance` | HEAD reached upstream (the v0.2.62 crash class); then every binary path phase 5 emptied and the git operation did not write is refilled from its `.old-<pid>` backup (UPDATER-02) |
 //! | 8 | `install_py` | `install.py --update` inside `DbUpdateClosedGuard`, streamed to the modal |
 //! | 9 | `db_reopen_and_refresh` | cached update state refreshed |
 //! | 10 | `gate_drop_and_hub_restart` | gate dropped BEFORE the binary check; hub restarted (POSIX; Windows after the handoff decision, v0.2.54 C-1) |
@@ -88,6 +88,23 @@ pub enum UpdateKind {
 /// The command argument's type name in the contract.
 pub type UpdateKindDto = UpdateKind;
 
+/// PURE (v0.2.107 U-2): does this kind START an update — refused while index
+/// work runs — or carry on with one already under way (never refused for
+/// it)? `Resume` continues a halted update; `ApplyOnly` re-applies
+/// `install.py --update` to a tree the update already moved. Both must stay
+/// reachable while code-graph / KG jobs run, or a half-applied update has no
+/// way forward.
+pub(crate) fn orchestrator_claim_for(
+    kind: UpdateKind,
+) -> crate::commands::single_flight::OrchestratorClaim {
+    use crate::commands::single_flight::OrchestratorClaim;
+    match kind {
+        UpdateKind::PullFf | UpdateKind::Merge | UpdateKind::Rebase | UpdateKind::ResetHard => {
+            OrchestratorClaim::StartUpdate
+        }
+        UpdateKind::Resume | UpdateKind::ApplyOnly => OrchestratorClaim::Continue,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The phase ledger
@@ -374,7 +391,11 @@ pub(crate) fn decide_binary_refresh(
     }
     let not_published = |dist: &str| BinaryCheck::NotPublished {
         running: running.into(),
-        dist: if dist.is_empty() { "<unknown>".into() } else { dist.into() },
+        dist: if dist.is_empty() {
+            "<unknown>".into()
+        } else {
+            dist.into()
+        },
         source: source.into(),
     };
     let Some(dist) = dist.filter(|d| !d.trim().is_empty()) else {
@@ -413,7 +434,7 @@ pub(crate) fn decide_binary_refresh(
 pub(crate) trait UpdateOps {
     // phase 1-2
     fn resolve_root(&mut self) -> Result<PathBuf, UpdateSurfaceError>;
-    fn claim(&mut self, root: &Path) -> Result<(), UpdateSurfaceError>;
+    fn claim(&mut self, root: &Path, kind: UpdateKind) -> Result<(), UpdateSurfaceError>;
     // phase 3 (read-only probes, then the remote pin)
     fn git_available(&mut self) -> impl Future<Output = bool> + Send;
     fn python_for_install(
@@ -446,6 +467,9 @@ pub(crate) trait UpdateOps {
     ) -> impl Future<Output = Result<GitOpOutcome, GitOpFailure>> + Send;
     fn head_advance(&mut self, root: &Path) -> impl Future<Output = Result<(), String>> + Send;
     fn abort_restore(&mut self, root: &Path, renames: &PrePullRenames);
+    /// UPDATER-02: end of phase 7 — put a binary back at every canonical path
+    /// phase 5 emptied and the git operation did not write.
+    fn refill_binaries(&mut self, root: &Path, renames: &PrePullRenames);
     // phase 8-9
     fn run_install_py(
         &mut self,
@@ -543,7 +567,7 @@ async fn drive_phases<O: UpdateOps + Send>(
     let log_path = update_failure::install_log_path(&root);
 
     // ── 2. claim (in-process + cross-process) ─────────────────────────────
-    if let Err(e) = ops.claim(&root) {
+    if let Err(e) = ops.claim(&root, kind) {
         ledger.fail(Phase::Claim, e.message());
         return Err(e);
     }
@@ -679,6 +703,14 @@ async fn drive_phases<O: UpdateOps + Send>(
             }
         },
     }
+
+    // UPDATER-02: the canonical binary paths are never left empty while
+    // install.py runs. Phase 5 renamed them aside (Windows) so the git
+    // operation could write there; one it did not write (no binary change in
+    // the pulled commits, or ApplyOnly) is refilled now — not at install.py's
+    // late dist repair — so a launcher that dies during install.py leaves a
+    // startable launcher and hub behind. Failure legs above use abort_restore.
+    ops.refill_binaries(&root, &renames);
 
     // ── 8. install.py --update (DB closed, streamed) ──────────────────────
     let run = match ops.run_install_py(&root, &python_cmd).await {
@@ -1020,13 +1052,15 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
         Ok(resolved.path)
     }
 
-    fn claim(&mut self, _root: &Path) -> Result<(), UpdateSurfaceError> {
+    fn claim(&mut self, _root: &Path, kind: UpdateKind) -> Result<(), UpdateSurfaceError> {
         if self.flight.is_none() {
-            let flight = crate::commands::single_flight::begin_orchestrator_update_or_refuse()
-                .map_err(|reason| UpdateSurfaceError::Refused {
-                    code: "already_running",
-                    reason,
-                })?;
+            let flight = crate::commands::single_flight::begin_orchestrator_update_or_refuse(
+                orchestrator_claim_for(kind),
+            )
+            .map_err(|reason| UpdateSurfaceError::Refused {
+                code: "already_running",
+                reason,
+            })?;
             self.flight = Some(flight);
         }
         let lock = crate::commands::single_flight::acquire_update_lock().map_err(|reason| {
@@ -1054,7 +1088,7 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
                 return Err(
                     "Update refused before anything was changed: no Python interpreter was \
                      found, so install.py --update could not run after the pull. Install \
-                     Python 3.10+ (or fix PATH) and try again."
+                     Python 3.11+ (or fix PATH) and try again."
                         .to_string(),
                 );
             }
@@ -1098,8 +1132,7 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
                 // merge is not a refusal here — identity is.
                 return reset_hard_identity_refusal(&root);
             }
-            match crate::commands::update_pipeline::run_preflight_refusals(&root, SURFACE).await
-            {
+            match crate::commands::update_pipeline::run_preflight_refusals(&root, SURFACE).await {
                 Ok(()) if kind == UpdateKind::Resume => resume_refusal(&root).await,
                 Ok(()) => None,
                 Err(err) => {
@@ -1238,6 +1271,10 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
         );
     }
 
+    fn refill_binaries(&mut self, _root: &Path, renames: &PrePullRenames) {
+        crate::commands::update_pipeline::refill_canonical_binaries(renames);
+    }
+
     fn run_install_py(
         &mut self,
         root: &Path,
@@ -1295,7 +1332,11 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
     }
 
     fn restart_hub(&mut self, root: &Path, ctx: HubRestartContext) {
-        self.emit_phase(Phase::GateDropAndHubRestart, "update", "Starting vct-hub...");
+        self.emit_phase(
+            Phase::GateDropAndHubRestart,
+            "update",
+            "Starting vct-hub...",
+        );
         if let Err(e) = crate::commands::installer::ensure_hub_started_after_update(root, ctx) {
             tracing::warn!(
                 "[vct] {}: vct-hub restart reported {} (non-fatal; the next launcher boot \
@@ -1311,7 +1352,11 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
         root: &Path,
         branch: &str,
     ) -> impl Future<Output = BinaryCheck> + Send {
-        self.emit_phase(Phase::BinaryRefresh, "update", "Checking the new launcher binary...");
+        self.emit_phase(
+            Phase::BinaryRefresh,
+            "update",
+            "Checking the new launcher binary...",
+        );
         let root = root.to_path_buf();
         let branch = branch.to_string();
         async move {
@@ -1410,7 +1455,11 @@ impl<'w, R: Runtime> UpdateOps for LiveOps<'w, R> {
         &mut self,
         root: &Path,
     ) -> impl Future<Output = Result<RelaunchOutcome, RelaunchError>> + Send {
-        self.emit_phase(Phase::Relaunch, "restart", "Update applied — restarting launcher...");
+        self.emit_phase(
+            Phase::Relaunch,
+            "restart",
+            "Update applied — restarting launcher...",
+        );
         // W2R-06: a relaunch ends in `app.exit(0)`, which never drops `self`
         // — release both claims NOW (the update is applied and audited), so
         // no `update.lock` naming a dead pid is left behind.
@@ -1612,7 +1661,9 @@ async fn finish_recovery_git_op<R: Runtime>(
 ///
 /// [`update_pipeline::classify_resume`]: crate::commands::update_pipeline::classify_resume
 async fn resume_refusal(root: &Path) -> Option<UpdateSurfaceError> {
-    use crate::commands::update_pipeline::{classify_resume, clear_prior_resume_state, ResumeVerdict};
+    use crate::commands::update_pipeline::{
+        classify_resume, clear_prior_resume_state, ResumeVerdict,
+    };
     match classify_resume(root).await {
         ResumeVerdict::Refuse {
             code,
@@ -1674,8 +1725,7 @@ pub(crate) fn launcher_rename_artefact_canonical(
     if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let stem =
-        crate::services::binary_freshness::canonical_path_for_backup(Path::new(fname))?;
+    let stem = crate::services::binary_freshness::canonical_path_for_backup(Path::new(fname))?;
     let canonical = format!("launcher/dist/{}/{}", platform, stem.to_str()?);
     tracked_at_head.contains(&canonical).then_some(canonical)
 }
@@ -1702,7 +1752,15 @@ async fn rename_artefact_exclusions(
     let tracked: std::collections::HashSet<String> = nul_paths(
         &backup_git(
             root,
-            &["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", "launcher/dist"],
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                "HEAD",
+                "--",
+                "launcher/dist",
+            ],
             &[],
         )
         .await?,
@@ -1793,14 +1851,24 @@ pub(crate) async fn create_reset_backup(
     // The update branch's own tip, when HEAD is not on it and it holds
     // commits that neither HEAD nor upstream has.
     let branch_ref = format!("refs/heads/{}", update_branch);
-    let tip = match backup_git(root, &["rev-parse", "--verify", "--quiet", branch_ref.as_str()], &[])
-        .await
+    let tip = match backup_git(
+        root,
+        &["rev-parse", "--verify", "--quiet", branch_ref.as_str()],
+        &[],
+    )
+    .await
     {
         Ok(t) if !t.is_empty() && t != head => {
             let not_head = format!("^{}", head);
             let only_there: u32 = backup_git(
                 root,
-                &["rev-list", "--count", t.as_str(), not_head.as_str(), not_upstream.as_str()],
+                &[
+                    "rev-list",
+                    "--count",
+                    t.as_str(),
+                    not_head.as_str(),
+                    not_upstream.as_str(),
+                ],
                 &[],
             )
             .await?
@@ -1822,10 +1890,18 @@ pub(crate) async fn create_reset_backup(
 
     // What the snapshot will hold, and what it must leave out.
     let untracked = nul_paths(
-        &backup_git(root, &["ls-files", "--others", "--exclude-standard", "-z"], &[]).await?,
+        &backup_git(
+            root,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+            &[],
+        )
+        .await?,
     );
     let exclusions = rename_artefact_exclusions(root, &untracked).await?;
-    let captured: Vec<&String> = untracked.iter().filter(|p| !exclusions.contains(p)).collect();
+    let captured: Vec<&String> = untracked
+        .iter()
+        .filter(|p| !exclusions.contains(p))
+        .collect();
     let bytes: u64 = captured
         .iter()
         .filter_map(|p| std::fs::metadata(root.join(p)).ok())
@@ -1862,7 +1938,14 @@ pub(crate) async fn create_reset_backup(
         Some(
             backup_git(
                 root,
-                &["commit-tree", tree.as_str(), "-p", head.as_str(), "-m", msg.as_str()],
+                &[
+                    "commit-tree",
+                    tree.as_str(),
+                    "-p",
+                    head.as_str(),
+                    "-m",
+                    msg.as_str(),
+                ],
                 &[],
             )
             .await?,
@@ -2245,7 +2328,9 @@ pub async fn run_orchestrator_update<R: Runtime>(
 pub(crate) fn gui_path_matches_root(gui: &Path, root: &Path) -> bool {
     use vct_launcher_core::services::install_root::strip_windows_verbatim_prefix;
     let canon = |p: &Path| -> Option<String> {
-        dunce::canonicalize(p).ok().map(|c| strip_windows_verbatim_prefix(&c.to_string_lossy()))
+        dunce::canonicalize(p)
+            .ok()
+            .map(|c| strip_windows_verbatim_prefix(&c.to_string_lossy()))
     };
     match (canon(gui), canon(root)) {
         (Some(a), Some(b)) => a == b,
@@ -2282,7 +2367,8 @@ pub(crate) fn require_gui_path_is_resolved_root(
     db: Option<&crate::db::Db>,
     gui_path: &str,
 ) -> Result<PathBuf, String> {
-    let refused = |code: &'static str, reason: String| UpdateSurfaceError::Refused { code, reason }.to_json();
+    let refused =
+        |code: &'static str, reason: String| UpdateSurfaceError::Refused { code, reason }.to_json();
     let db = db.ok_or_else(|| {
         refused(
             "no_database",
@@ -2305,6 +2391,43 @@ pub(crate) fn require_gui_path_is_resolved_root(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// U-2: only the kinds that START an update are refused for index work;
+    /// a resume and an apply-only carry on with an update already under way.
+    /// Exhaustive over `UpdateKind` (a new kind must be classified here).
+    #[test]
+    fn only_starting_kinds_are_refused_for_index_work() {
+        use crate::commands::single_flight::OrchestratorClaim;
+        for kind in [
+            UpdateKind::PullFf,
+            UpdateKind::Merge,
+            UpdateKind::Rebase,
+            UpdateKind::ResetHard,
+            UpdateKind::Resume,
+            UpdateKind::ApplyOnly,
+        ] {
+            let expected = match kind {
+                UpdateKind::PullFf
+                | UpdateKind::Merge
+                | UpdateKind::Rebase
+                | UpdateKind::ResetHard => OrchestratorClaim::StartUpdate,
+                UpdateKind::Resume | UpdateKind::ApplyOnly => OrchestratorClaim::Continue,
+            };
+            assert_eq!(orchestrator_claim_for(kind), expected, "{kind:?}");
+        }
+        assert_eq!(
+            orchestrator_claim_for(UpdateKind::Resume),
+            OrchestratorClaim::Continue
+        );
+        assert_eq!(
+            orchestrator_claim_for(UpdateKind::ApplyOnly),
+            OrchestratorClaim::Continue
+        );
+        assert_eq!(
+            orchestrator_claim_for(UpdateKind::PullFf),
+            OrchestratorClaim::StartUpdate
+        );
+    }
 
     /// A recording fake: every op appends its name; outcomes are scripted.
     struct FakeOps {
@@ -2381,11 +2504,12 @@ pub(crate) mod tests {
     }
 
     /// The ops that change something outside the launcher process's memory.
-    const MUTATING: [&str; 10] = [
+    const MUTATING: [&str; 11] = [
         "arm_gate",
         "stop_hub_and_rename",
         "git_op",
         "abort_restore",
+        "refill_binaries",
         "run_install_py",
         "refresh_after_install",
         "restart_hub",
@@ -2399,7 +2523,7 @@ pub(crate) mod tests {
             self.rec("resolve_root");
             self.root.clone()
         }
-        fn claim(&mut self, _root: &Path) -> Result<(), UpdateSurfaceError> {
+        fn claim(&mut self, _root: &Path, _kind: UpdateKind) -> Result<(), UpdateSurfaceError> {
             self.rec("claim");
             Ok(())
         }
@@ -2495,6 +2619,9 @@ pub(crate) mod tests {
         }
         fn abort_restore(&mut self, _root: &Path, _renames: &PrePullRenames) {
             self.rec("abort_restore");
+        }
+        fn refill_binaries(&mut self, _root: &Path, _renames: &PrePullRenames) {
+            self.rec("refill_binaries");
         }
         fn run_install_py(
             &mut self,
@@ -2665,7 +2792,14 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(pcts.first().map(|x| x.1), Some(INSTALL_PCT_START));
         for w in pcts.windows(2) {
-            assert!(w[1].1 > w[0].1, "{:?} ({}) must be above {:?} ({})", w[1].0, w[1].1, w[0].0, w[0].1);
+            assert!(
+                w[1].1 > w[0].1,
+                "{:?} ({}) must be above {:?} ({})",
+                w[1].0,
+                w[1].1,
+                w[0].0,
+                w[0].1
+            );
         }
         for (p, v) in &pcts[1..] {
             assert!(*v > INSTALL_PCT_END && *v < 100.0, "{p:?} at {v}");
@@ -2767,6 +2901,61 @@ pub(crate) mod tests {
         }
     }
 
+    /// UPDATER-02: on every kind that reaches install.py, the emptied binary
+    /// paths are refilled AFTER the git operation and the HEAD check and
+    /// BEFORE install.py; never on a leg that does not reach install.py (the
+    /// abort tail or the up-to-date heal restores those).
+    #[tokio::test]
+    async fn binaries_are_refilled_after_the_git_op_and_before_install_py() {
+        for kind in [
+            UpdateKind::PullFf,
+            UpdateKind::ApplyOnly,
+            UpdateKind::ResetHard,
+        ] {
+            let mut ops = FakeOps::happy();
+            let (r, _) = run(&mut ops, kind).await;
+            r.expect("happy path");
+            let pos = |n: &str| {
+                ops.calls
+                    .iter()
+                    .position(|c| c == n)
+                    .unwrap_or_else(|| panic!("{kind:?}: {n} not called: {:?}", ops.calls))
+            };
+            assert!(
+                pos("refill_binaries") > pos("stop_hub_and_rename"),
+                "{kind:?}"
+            );
+            assert!(pos("refill_binaries") < pos("run_install_py"), "{kind:?}");
+            if kind != UpdateKind::ApplyOnly {
+                assert!(pos("refill_binaries") > pos("git_op"), "{kind:?}");
+            }
+            if kind == UpdateKind::ResetHard {
+                assert!(pos("refill_binaries") > pos("head_advance"), "{kind:?}");
+            }
+        }
+        // Leave-alone legs: git failure, HEAD check failure, already up to date.
+        let mut ops = FakeOps::happy();
+        ops.git_op = Err(GitOpFailure {
+            error: UpdateSurfaceError::Raw("boom".into()),
+            restored: false,
+        });
+        let _ = run(&mut ops, UpdateKind::PullFf).await;
+        assert!(!ops.called("refill_binaries") && ops.called("abort_restore"));
+        let mut ops = FakeOps::happy();
+        ops.head = Err("not advanced".into());
+        let _ = run(&mut ops, UpdateKind::ResetHard).await;
+        assert!(!ops.called("refill_binaries") && ops.called("abort_restore"));
+        let mut ops = FakeOps::happy();
+        ops.git_op = Ok(GitOpOutcome {
+            already_up_to_date: true,
+            dist_binary_stale: false,
+            branch: "main".into(),
+            reset_backup: None,
+        });
+        let _ = run(&mut ops, UpdateKind::PullFf).await;
+        assert!(!ops.called("refill_binaries"));
+    }
+
     /// ApplyOnly runs no git operation and no HEAD check, but everything else.
     #[tokio::test]
     async fn apply_only_skips_git_and_runs_install() {
@@ -2822,17 +3011,32 @@ pub(crate) mod tests {
     #[test]
     fn decide_binary_refresh_table() {
         let d = decide_binary_refresh;
-        assert_eq!(d("0.2.100", Some("0.2.100"), None, None), BinaryCheck::RunningCurrent);
+        assert_eq!(
+            d("0.2.100", Some("0.2.100"), None, None),
+            BinaryCheck::RunningCurrent
+        );
         // A running binary AHEAD of source is current too — never "restart".
-        assert_eq!(d("0.2.100", Some("0.2.99"), Some("0.2.99"), None), BinaryCheck::RunningCurrent);
-        assert_eq!(d("0.2.99", Some("0.2.100"), Some("0.2.100"), None), BinaryCheck::Ready);
+        assert_eq!(
+            d("0.2.100", Some("0.2.99"), Some("0.2.99"), None),
+            BinaryCheck::RunningCurrent
+        );
+        assert_eq!(
+            d("0.2.99", Some("0.2.100"), Some("0.2.100"), None),
+            BinaryCheck::Ready
+        );
         assert_eq!(
             d("0.2.99", Some("0.2.100"), Some("0.2.100"), Some("0.2.100")),
             BinaryCheck::Ready
         );
         // A dist AHEAD of source satisfies it (the v0.2.48 pin-stale case).
-        assert_eq!(d("0.2.9", Some("0.2.9"), Some("0.2.10"), None), BinaryCheck::RunningCurrent);
-        assert_eq!(d("0.2.8", Some("0.2.9"), Some("0.2.10"), None), BinaryCheck::Ready);
+        assert_eq!(
+            d("0.2.9", Some("0.2.9"), Some("0.2.10"), None),
+            BinaryCheck::RunningCurrent
+        );
+        assert_eq!(
+            d("0.2.8", Some("0.2.9"), Some("0.2.10"), None),
+            BinaryCheck::Ready
+        );
         assert!(matches!(
             d("0.2.98", Some("0.2.100"), Some("0.2.99"), None),
             BinaryCheck::Partial { .. }
@@ -2845,7 +3049,10 @@ pub(crate) mod tests {
             d("0.2.99", Some("0.2.100"), None, None),
             BinaryCheck::NotPublished { .. }
         ));
-        assert!(matches!(d("0.2.99", None, None, None), BinaryCheck::Unknown { .. }));
+        assert!(matches!(
+            d("0.2.99", None, None, None),
+            BinaryCheck::Unknown { .. }
+        ));
         assert!(matches!(
             d("0.2.99", Some("0.2.100-rc1"), None, None),
             BinaryCheck::Unknown { .. }
@@ -2871,7 +3078,10 @@ pub(crate) mod tests {
                 source: "0.2.100".into()
             }
         );
-        assert_eq!(d("0.2.99", Some("0.2.100"), Some("0.2.100"), Some("")), BinaryCheck::Ready);
+        assert_eq!(
+            d("0.2.99", Some("0.2.100"), Some("0.2.100"), Some("")),
+            BinaryCheck::Ready
+        );
         assert_eq!(
             d("0.2.99", Some("0.2.100"), Some("0.2.100"), Some("0.2.101")),
             BinaryCheck::Ready
@@ -2893,8 +3103,16 @@ pub(crate) mod tests {
         };
         let (r, _) = run(&mut ops, UpdateKind::PullFf).await;
         let out = r.expect("applied");
-        assert!(out.message.contains("vct-hub binary on disk (v0.2.99)"), "{}", out.message);
-        assert!(!out.message.contains("launcher binary on disk"), "{}", out.message);
+        assert!(
+            out.message.contains("vct-hub binary on disk (v0.2.99)"),
+            "{}",
+            out.message
+        );
+        assert!(
+            !out.message.contains("launcher binary on disk"),
+            "{}",
+            out.message
+        );
     }
 
     /// ResetHard's identity assertion: ACT (a non-clone is refused) and
@@ -3219,7 +3437,11 @@ pub(crate) mod tests {
             })
             .collect();
         reaching.sort();
-        assert_eq!(reaching, REACHES_RUN_UPDATE.to_vec(), "exactly one command reaches run_update");
+        assert_eq!(
+            reaching,
+            REACHES_RUN_UPDATE.to_vec(),
+            "exactly one command reaches run_update"
+        );
         let lib = code_only(
             &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
                 .unwrap(),
@@ -3266,7 +3488,11 @@ pub(crate) mod tests {
             let (r, ledger) = run(&mut ops, kind).await;
             let out = r.unwrap_or_else(|e| panic!("{kind:?}: {}", e.message()));
             assert!(out.install_py_ran, "{kind:?}");
-            assert!(ops.called(&format!("git_op:{:?}", kind)), "{kind:?}: {:?}", ops.calls);
+            assert!(
+                ops.called(&format!("git_op:{:?}", kind)),
+                "{kind:?}: {:?}",
+                ops.calls
+            );
             for op in ["head_advance", "run_install_py", "relaunch"] {
                 assert!(ops.called(op), "{kind:?}: `{op}` did not run");
             }
@@ -3394,10 +3620,18 @@ pub(crate) mod tests {
         fn quiet(_: &str) {}
 
         fn backup_branches(repo: &Path) -> Vec<String> {
-            out(repo, &["branch", "--list", "vco-backup/*", "--format=%(refname:short)"])
-                .lines()
-                .map(str::to_string)
-                .collect()
+            out(
+                repo,
+                &[
+                    "branch",
+                    "--list",
+                    "vco-backup/*",
+                    "--format=%(refname:short)",
+                ],
+            )
+            .lines()
+            .map(str::to_string)
+            .collect()
         }
 
         /// Merge through the driver: the REAL merge on a diverged clone, a
@@ -3413,7 +3647,10 @@ pub(crate) mod tests {
             let (r, _) = run(&mut ops, UpdateKind::Merge).await;
             let out_ = r.unwrap_or_else(|e| panic!("{}", e.message()));
             assert!(out_.install_py_ran && ops.called("run_install_py"));
-            assert!(is_ancestor(&local, "vco_upstream/main", "HEAD"), "upstream merged");
+            assert!(
+                is_ancestor(&local, "vco_upstream/main", "HEAD"),
+                "upstream merged"
+            );
             assert!(local.join("LOCAL.md").is_file() && local.join("UP.md").is_file());
         }
 
@@ -3430,7 +3667,10 @@ pub(crate) mod tests {
             r.unwrap_or_else(|e| panic!("{}", e.message()));
             assert!(ops.called("run_install_py"));
             assert!(is_ancestor(&local, "vco_upstream/main", "HEAD"));
-            assert_eq!(out(&local, &["rev-list", "--count", "vco_upstream/main..HEAD"]), "1");
+            assert_eq!(
+                out(&local, &["rev-list", "--count", "vco_upstream/main..HEAD"]),
+                "1"
+            );
         }
 
         /// A merge that conflicts stops at phase 6 as a typed `Conflict`
@@ -3443,7 +3683,12 @@ pub(crate) mod tests {
             }
             let (tmp, _remote, local) = init_repo_pair();
             commit_local(&local, "vco_lib/foo.py", "def local(): pass\n");
-            push_upstream_change(&tmp.path().join("seed"), &local, "vco_lib/foo.py", "def up(): pass\n");
+            push_upstream_change(
+                &tmp.path().join("seed"),
+                &local,
+                "vco_lib/foo.py",
+                "def up(): pass\n",
+            );
             let mut ops = FakeOps::happy();
             ops.real_repo = Some(local.clone());
             let (r, ledger) = run(&mut ops, UpdateKind::Merge).await;
@@ -3474,7 +3719,10 @@ pub(crate) mod tests {
             let (tmp, _remote, local) = init_repo_pair();
             assert!(matches!(
                 classify_resume(&local).await,
-                ResumeVerdict::Refuse { code: "resume_not_pending", .. }
+                ResumeVerdict::Refuse {
+                    code: "resume_not_pending",
+                    ..
+                }
             ));
             let h = head(&local);
             crate::commands::installer::write_update_resume_sentinel(&local, "merge", "main", &h);
@@ -3485,7 +3733,10 @@ pub(crate) mod tests {
             push_upstream_change(&tmp.path().join("seed"), &local, "UP.md", "x\n");
             assert!(matches!(
                 classify_resume(&local).await,
-                ResumeVerdict::Refuse { stale_sentinel: true, .. }
+                ResumeVerdict::Refuse {
+                    stale_sentinel: true,
+                    ..
+                }
             ));
             commit_local(&local, "LOCAL.md", "resolved\n");
             assert!(matches!(
@@ -3515,21 +3766,36 @@ pub(crate) mod tests {
             std::fs::write(local.join("notes.txt"), "untracked notes\n").unwrap();
             let backups = tmp.path().join("vct_root").join("backups");
 
-            let g = reset_hard_git_op(&local, &backups, &quiet).await.unwrap_or_else(|f| {
-                panic!("{}", f.error.message())
-            });
+            let g = reset_hard_git_op(&local, &backups, &quiet)
+                .await
+                .unwrap_or_else(|f| panic!("{}", f.error.message()));
             let b = g.reset_backup.expect("backup recorded");
             // The reset happened.
-            assert_eq!(head(&local), out(&local, &["rev-parse", "vco_upstream/main"]));
+            assert_eq!(
+                head(&local),
+                out(&local, &["rev-parse", "vco_upstream/main"])
+            );
             // The commit is saved (branch points at the pre-reset HEAD).
             assert_eq!(out(&local, &["rev-parse", &b.branch]), local_head);
             assert_eq!(b.local_commits, 1);
             // The working tree is saved: the tracked edit and BOTH untracked
             // files, including the one the reset overwrote.
-            let wip = b.uncommitted_branch.clone().expect("dirty tree → wip branch");
-            assert_eq!(out(&local, &["show", &format!("{wip}:NEW.md")]), "mine, untracked");
-            assert_eq!(out(&local, &["show", &format!("{wip}:vco_lib/foo.py")]), "def edited(): pass");
-            assert_eq!(out(&local, &["show", &format!("{wip}:notes.txt")]), "untracked notes");
+            let wip = b
+                .uncommitted_branch
+                .clone()
+                .expect("dirty tree → wip branch");
+            assert_eq!(
+                out(&local, &["show", &format!("{wip}:NEW.md")]),
+                "mine, untracked"
+            );
+            assert_eq!(
+                out(&local, &["show", &format!("{wip}:vco_lib/foo.py")]),
+                "def edited(): pass"
+            );
+            assert_eq!(
+                out(&local, &["show", &format!("{wip}:notes.txt")]),
+                "untracked notes"
+            );
             // The bundle exists and verifies.
             let bundle = b.bundle.clone().expect("bundle");
             assert!(bundle.starts_with(&backups) && bundle.is_file());
@@ -3562,10 +3828,15 @@ pub(crate) mod tests {
             let backups = tmp.path().join("not_a_dir");
             std::fs::write(&backups, "x").unwrap();
 
-            let f = reset_hard_git_op(&local, &backups, &quiet).await.expect_err("refused");
+            let f = reset_hard_git_op(&local, &backups, &quiet)
+                .await
+                .expect_err("refused");
             assert!(matches!(
                 f.error,
-                UpdateSurfaceError::Refused { code: "reset_backup_failed", .. }
+                UpdateSurfaceError::Refused {
+                    code: "reset_backup_failed",
+                    ..
+                }
             ));
             assert!(!f.restored);
             assert_eq!(head(&local), local_head, "nothing was reset");
@@ -3574,7 +3845,11 @@ pub(crate) mod tests {
                 "def edited(): pass\n"
             );
             // W3R-17: the refusal leaves no half-made backup branch behind.
-            assert!(backup_branches(&local).is_empty(), "{:?}", backup_branches(&local));
+            assert!(
+                backup_branches(&local).is_empty(),
+                "{:?}",
+                backup_branches(&local)
+            );
             match f.error {
                 UpdateSurfaceError::Refused { reason, .. } => {
                     assert!(reason.contains("partial backup"), "{}", reason)
@@ -3598,10 +3873,16 @@ pub(crate) mod tests {
                 .expect_err("not a clone");
             assert!(matches!(
                 f.error,
-                UpdateSurfaceError::Refused { code: "reset_target_not_orchestrator", .. }
+                UpdateSurfaceError::Refused {
+                    code: "reset_target_not_orchestrator",
+                    ..
+                }
             ));
             assert_eq!(head(&local), local_head);
-            assert!(backup_branches(&local).is_empty(), "no backup branch either");
+            assert!(
+                backup_branches(&local).is_empty(),
+                "no backup branch either"
+            );
         }
 
         /// Nothing local to lose: the HEAD branch is kept, no bundle is made
@@ -3612,9 +3893,16 @@ pub(crate) mod tests {
                 return;
             }
             let (tmp, _remote, local) = init_repo_pair();
-            let b = create_reset_backup(&local, "vco_upstream/main", "main", &tmp.path().join("b"), "T1", &quiet)
-                .await
-                .expect("backup");
+            let b = create_reset_backup(
+                &local,
+                "vco_upstream/main",
+                "main",
+                &tmp.path().join("b"),
+                "T1",
+                &quiet,
+            )
+            .await
+            .expect("backup");
             assert_eq!(b.local_commits, 0);
             assert!(b.bundle.is_none() && b.uncommitted_branch.is_none());
             assert_eq!(backup_branches(&local), vec!["vco-backup/T1".to_string()]);
@@ -3639,7 +3927,10 @@ pub(crate) mod tests {
             orchestrator_identity(&local);
             commit_local(&local, "README.md", "LOCAL\n");
             push_upstream_change(&tmp.path().join("seed"), &local, "README.md", "UPSTREAM\n");
-            assert!(!git_ok(&local, &[op, "vco_upstream/main"]), "the {op} must conflict");
+            assert!(
+                !git_ok(&local, &[op, "vco_upstream/main"]),
+                "the {op} must conflict"
+            );
             assert!(
                 crate::commands::git_user_editable_merge::merge_or_rebase_in_progress(&local)
                     .is_some()
@@ -3649,7 +3940,9 @@ pub(crate) mod tests {
         }
 
         fn wip_of(repo: &Path) -> Option<String> {
-            backup_branches(repo).into_iter().find(|b| b.ends_with("-wip"))
+            backup_branches(repo)
+                .into_iter()
+                .find(|b| b.ends_with("-wip"))
         }
 
         /// W3R-01 ACT: the abort FAILS on a mid-rebase tree → the reset is
@@ -3672,11 +3965,17 @@ pub(crate) mod tests {
             .await
             .expect_err("refused");
             let reason = match &f.error {
-                UpdateSurfaceError::Refused { code: "reset_abort_failed", reason } => reason.clone(),
+                UpdateSurfaceError::Refused {
+                    code: "reset_abort_failed",
+                    reason,
+                } => reason.clone(),
                 other => panic!("{:?}", other),
             };
             assert!(!f.restored);
-            assert!(reason.contains("Nothing was reset") && reason.contains("vco-backup/"), "{reason}");
+            assert!(
+                reason.contains("Nothing was reset") && reason.contains("vco-backup/"),
+                "{reason}"
+            );
             assert_eq!(head(&local), head_before, "HEAD untouched");
             assert_eq!(out(&local, &["rev-parse", "refs/heads/main"]), main_before);
             assert!(
@@ -3684,7 +3983,10 @@ pub(crate) mod tests {
                     || local.join(".git").join("rebase-apply").exists(),
                 "the rebase state is untouched"
             );
-            assert_eq!(std::fs::read_to_string(local.join("README.md")).unwrap(), "hand-resolved\n");
+            assert_eq!(
+                std::fs::read_to_string(local.join("README.md")).unwrap(),
+                "hand-resolved\n"
+            );
             let _ = git_ok(&local, &["rebase", "--abort"]);
         }
 
@@ -3706,7 +4008,13 @@ pub(crate) mod tests {
             .await
             .expect_err("refused");
             assert!(
-                matches!(f.error, UpdateSurfaceError::Refused { code: "reset_state_not_clear", .. }),
+                matches!(
+                    f.error,
+                    UpdateSurfaceError::Refused {
+                        code: "reset_state_not_clear",
+                        ..
+                    }
+                ),
                 "{:?}",
                 f.error
             );
@@ -3729,29 +4037,43 @@ pub(crate) mod tests {
             let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
             let rec = seen.clone();
             let bdir = backups.clone();
-            let g = reset_hard_git_op_with(&local, &backups, &quiet, move |p: PathBuf| async move {
-                let wip = wip_of(&p).expect("wip branch exists before the abort");
-                assert_eq!(out(&p, &["show", &format!("{wip}:README.md")]), "hand-resolved");
-                let bundle = std::fs::read_dir(&bdir)
-                    .expect("backups dir")
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.extension().is_some_and(|x| x == "bundle"))
-                    .expect("bundle written before the abort");
-                assert!(git_ok(&p, &["bundle", "verify", bundle.to_str().unwrap()]));
-                rec.lock().unwrap().push("abort".into());
-                crate::commands::installer::abort_merge_or_rebase_unclaimed(&p).await
-            })
-            .await
-            .unwrap_or_else(|f| panic!("{}", f.error.message()));
-            assert_eq!(*seen.lock().unwrap(), vec!["abort".to_string()], "abort ran once");
+            let g =
+                reset_hard_git_op_with(&local, &backups, &quiet, move |p: PathBuf| async move {
+                    let wip = wip_of(&p).expect("wip branch exists before the abort");
+                    assert_eq!(
+                        out(&p, &["show", &format!("{wip}:README.md")]),
+                        "hand-resolved"
+                    );
+                    let bundle = std::fs::read_dir(&bdir)
+                        .expect("backups dir")
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.extension().is_some_and(|x| x == "bundle"))
+                        .expect("bundle written before the abort");
+                    assert!(git_ok(&p, &["bundle", "verify", bundle.to_str().unwrap()]));
+                    rec.lock().unwrap().push("abort".into());
+                    crate::commands::installer::abort_merge_or_rebase_unclaimed(&p).await
+                })
+                .await
+                .unwrap_or_else(|f| panic!("{}", f.error.message()));
+            assert_eq!(
+                *seen.lock().unwrap(),
+                vec!["abort".to_string()],
+                "abort ran once"
+            );
             assert!(!local.join(".git").join("MERGE_HEAD").exists());
-            assert_eq!(head(&local), out(&local, &["rev-parse", "vco_upstream/main"]));
+            assert_eq!(
+                head(&local),
+                out(&local, &["rev-parse", "vco_upstream/main"])
+            );
             assert_eq!(out(&local, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
             let b = g.reset_backup.expect("backup");
             assert_eq!(b.local_commits, 1);
             let wip = b.uncommitted_branch.expect("wip");
-            assert_eq!(out(&local, &["show", &format!("{wip}:README.md")]), "hand-resolved");
+            assert_eq!(
+                out(&local, &["show", &format!("{wip}:README.md")]),
+                "hand-resolved"
+            );
         }
 
         /// W3R-02 ACT: from a DETACHED HEAD (holding its own commit, while
@@ -3779,7 +4101,11 @@ pub(crate) mod tests {
                 .unwrap_or_else(|f| panic!("{}", f.error.message()));
             assert_eq!(g.branch, "main");
             let upstream = out(&local, &["rev-parse", "vco_upstream/main"]);
-            assert_eq!(out(&local, &["rev-parse", "--abbrev-ref", "HEAD"]), "main", "attached");
+            assert_eq!(
+                out(&local, &["rev-parse", "--abbrev-ref", "HEAD"]),
+                "main",
+                "attached"
+            );
             assert_eq!(out(&local, &["rev-parse", "refs/heads/main"]), upstream);
             assert_eq!(head(&local), upstream);
             let b = g.reset_backup.expect("backup");
@@ -3796,7 +4122,11 @@ pub(crate) mod tests {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             assert!(git_ok(&local, &args), "PullFf after the reset");
             let later = out(&local, &["rev-parse", "vco_upstream/main"]);
-            assert_eq!(out(&local, &["rev-parse", "refs/heads/main"]), later, "the branch advanced");
+            assert_eq!(
+                out(&local, &["rev-parse", "refs/heads/main"]),
+                later,
+                "the branch advanced"
+            );
             assert_eq!(out(&local, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
         }
 
@@ -3804,8 +4134,18 @@ pub(crate) mod tests {
         fn with_tracked_binaries() -> (tempfile::TempDir, PathBuf) {
             let (tmp, _remote, local) = init_repo_pair();
             let seed = tmp.path().join("seed");
-            push_upstream_change(&seed, &local, "launcher/dist/windows-x64/vct-launcher.exe", "L\n");
-            push_upstream_change(&seed, &local, "launcher/dist/windows-x64/vct-hub.exe", "H\n");
+            push_upstream_change(
+                &seed,
+                &local,
+                "launcher/dist/windows-x64/vct-launcher.exe",
+                "L\n",
+            );
+            push_upstream_change(
+                &seed,
+                &local,
+                "launcher/dist/windows-x64/vct-hub.exe",
+                "H\n",
+            );
             run_git(&local, &["merge", "--ff-only", "vco_upstream/main"]);
             (tmp, local)
         }
@@ -3828,13 +4168,26 @@ pub(crate) mod tests {
             let (tmp, local) = with_tracked_binaries();
             rename_aside(&local);
             // A stale artefact from an earlier run (canonical present).
-            std::fs::write(local.join("launcher/dist/windows-x64/vct-launcher.exe.old-17"), "x").unwrap();
-            let b = create_reset_backup(&local, "vco_upstream/main", "main", &tmp.path().join("b"), "T2", &quiet)
-                .await
-                .expect("backup");
+            std::fs::write(
+                local.join("launcher/dist/windows-x64/vct-launcher.exe.old-17"),
+                "x",
+            )
+            .unwrap();
+            let b = create_reset_backup(
+                &local,
+                "vco_upstream/main",
+                "main",
+                &tmp.path().join("b"),
+                "T2",
+                &quiet,
+            )
+            .await
+            .expect("backup");
             assert_eq!(b.uncommitted_branch, None, "no -wip for artefacts only");
             assert_eq!(b.bundle, None);
-            assert!(b.describe().contains("no local commits or uncommitted changes"));
+            assert!(b
+                .describe()
+                .contains("no local commits or uncommitted changes"));
             assert_eq!(backup_branches(&local), vec!["vco-backup/T2".to_string()]);
         }
 
@@ -3850,7 +4203,11 @@ pub(crate) mod tests {
             let (tmp, local) = with_tracked_binaries();
             rename_aside(&local);
             std::fs::write(local.join("notes.txt"), "mine\n").unwrap();
-            std::fs::write(local.join("launcher/dist/windows-x64/vct-launcher.old-may7"), "copy\n").unwrap();
+            std::fs::write(
+                local.join("launcher/dist/windows-x64/vct-launcher.old-may7"),
+                "copy\n",
+            )
+            .unwrap();
             let bdir = tmp.path().join("b");
             let b = create_reset_backup(&local, "vco_upstream/main", "main", &bdir, "T3", &quiet)
                 .await
@@ -3858,10 +4215,16 @@ pub(crate) mod tests {
             let wip = b.uncommitted_branch.clone().expect("user files → wip");
             let files = out(&local, &["ls-tree", "-r", "--name-only", &wip]);
             assert!(files.lines().any(|l| l == "notes.txt"), "{files}");
-            assert!(files.lines().any(|l| l == "launcher/dist/windows-x64/vct-launcher.old-may7"));
+            assert!(files
+                .lines()
+                .any(|l| l == "launcher/dist/windows-x64/vct-launcher.old-may7"));
             assert!(!files.contains(".old-4242"), "artefacts excluded: {files}");
-            assert!(files.lines().any(|l| l == "launcher/dist/windows-x64/vct-launcher.exe"));
-            assert!(files.lines().any(|l| l == "launcher/dist/windows-x64/vct-hub.exe"));
+            assert!(files
+                .lines()
+                .any(|l| l == "launcher/dist/windows-x64/vct-launcher.exe"));
+            assert!(files
+                .lines()
+                .any(|l| l == "launcher/dist/windows-x64/vct-hub.exe"));
 
             // The bundle carries it: fetch it into a fresh repo that has upstream.
             let bundle = b.bundle.expect("bundle");
@@ -3869,16 +4232,39 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&fresh).unwrap();
             run_git(&fresh, &["init", "--quiet"]);
             let remote = tmp.path().join("remote.git");
-            run_git(&fresh, &["fetch", "--quiet", remote.to_str().unwrap(), "main:refs/remotes/up/main"]);
-            run_git(&fresh, &["fetch", "--quiet", bundle.to_str().unwrap(), "refs/heads/*:refs/remotes/b/*"]);
-            assert_eq!(out(&fresh, &["show", "b/vco-backup/T3-wip:notes.txt"]), "mine");
+            run_git(
+                &fresh,
+                &[
+                    "fetch",
+                    "--quiet",
+                    remote.to_str().unwrap(),
+                    "main:refs/remotes/up/main",
+                ],
+            );
+            run_git(
+                &fresh,
+                &[
+                    "fetch",
+                    "--quiet",
+                    bundle.to_str().unwrap(),
+                    "refs/heads/*:refs/remotes/b/*",
+                ],
+            );
+            assert_eq!(
+                out(&fresh, &["show", "b/vco-backup/T3-wip:notes.txt"]),
+                "mine"
+            );
         }
     }
 
     // ----- F-W3-14: resolvers act only on the resolved root -----
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&o.stdout).to_string()
     }
 
@@ -3891,13 +4277,37 @@ pub(crate) mod tests {
         git(other.path(), &["init", "-q"]);
         std::fs::write(other.path().join("f.txt"), "a\n").unwrap();
         git(other.path(), &["add", "f.txt"]);
-        git(other.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]);
+        git(
+            other.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "x",
+            ],
+        );
         let head = git(other.path(), &["rev-parse", "HEAD"]);
         let err = check_gui_path(other.path(), root.path()).unwrap_err();
         assert_eq!(err.kind(), "Refused");
-        assert!(err.to_json().contains("path_not_install_root"), "{}", err.to_json());
-        assert_eq!(git(other.path(), &["rev-parse", "HEAD"]), head, "HEAD untouched");
-        assert_eq!(git(other.path(), &["status", "--porcelain"]), "", "tree untouched");
+        assert!(
+            err.to_json().contains("path_not_install_root"),
+            "{}",
+            err.to_json()
+        );
+        assert_eq!(
+            git(other.path(), &["rev-parse", "HEAD"]),
+            head,
+            "HEAD untouched"
+        );
+        assert_eq!(
+            git(other.path(), &["status", "--porcelain"]),
+            "",
+            "tree untouched"
+        );
     }
 
     /// LEAVE-ALONE: the same directory (also through a `..` detour or a
@@ -3915,7 +4325,10 @@ pub(crate) mod tests {
             std::os::unix::fs::symlink(root.path(), &l).unwrap();
             assert!(check_gui_path(&l, root.path()).is_ok());
         }
-        assert!(!gui_path_matches_root(Path::new("/nonexistent/vco"), root.path()));
+        assert!(!gui_path_matches_root(
+            Path::new("/nonexistent/vco"),
+            root.path()
+        ));
     }
 
     /// No database → refused (never "assume the GUI path").

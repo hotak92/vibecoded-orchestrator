@@ -3,7 +3,7 @@ title: Gemma 4 E4B
 type: model
 tags: [model, llm, vlm, multimodal, ollama, gemma, google, edge, open-source]
 created: 2026-04-27T18:30:00Z
-updated: 2026-06-25T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
@@ -25,8 +25,8 @@ For `gemma4:e4b` at q4_K_M the orchestrator's `VISION_MODEL_REQUIREMENTS` table 
 ## Where the orchestrator uses it
 
 - **KG-summary generation fallback**: the hardware tier table picks `gemma4:e4b` for hosts with NO GPU and ≥12 GB RAM and ≥6 cores. It is not a GPU rung: its free-VRAM floor (on-disk size, ~9 GB for copies pulled before the tag's 2026-09-29 re-publication, plus a max(1 GB, 40 %) KV margin) is no lower than `qwen3.5:9b`'s, so a card that fits it gets the stronger `qwen3.5:9b`, and 6–9 GB cards get `qwen3.5:4b`.
-- **Bundled by `install.py`**: pulled via `ollama pull` on capable hosts (alongside `qwen3.5:9b`) and as the low-power summary model on hosts that cannot run `qwen3.5:9b`; the `low_resource` preset also lists it in its inference-model override.
-- **Not exposed as an MCP tool**: there is no Ollama MCP — Claude's built-in vision and reasoning handle vision/chat use cases. Gemma 4 E4B remains available via Ollama's REST API for direct use outside VCO's default stack.
+- **Bundled by `install.py`**: placed as a model file checked against its sha256 in `~/.vct/local-models` (since v0.2.111; `ollama pull` before) on capable hosts (alongside `qwen3.5:9b`) and as the low-power summary model on hosts that cannot run `qwen3.5:9b`; the `low_resource` preset also lists it in its inference-model override.
+- **Not exposed as an MCP tool**: there is no MCP server for the local model server — Claude's built-in vision and reasoning handle vision/chat use cases. VCO serves the model through the local model server's OpenAI-compatible API (`http://localhost:11435`; an Ollama of your own serves its Ollama tag as before).
 
 ## Why this model
 

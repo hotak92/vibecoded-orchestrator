@@ -39,6 +39,10 @@ def _agents() -> int:
     return len(list((REPO_ROOT / "templates" / "agents" / "free").glob("*.md")))
 
 
+def _gateway_agents() -> int:
+    return len(list((REPO_ROOT / "templates" / "agents" / "module-gateway").glob("*.md")))
+
+
 def _skills() -> int:
     return len(list((REPO_ROOT / "templates" / "skills").rglob("SKILL.md")))
 
@@ -65,9 +69,13 @@ def _registered(template: str = "linux") -> set[str]:
 def _sites() -> list[tuple[str, str]]:
     """``(path, sentence)`` with the measured counts interpolated."""
     a, s, h, r = _agents(), _skills(), _hooks(), len(_registered())
+    g = _gateway_agents()
     return [
         ("README.md", f"**Yes ({h} hooks, {s} skills, {a} agents)**"),
         ("README.md", f"KG, code graph, {h} hooks, {a} agents, {s} skills"),
+        ("README.md", f"**{h} automation hooks**"),
+        ("README.md", f"{r} are event-registered in `settings.json`"),
+        ("README.md", f"{g} machine-gated gateway agents"),
         ("docs/GETTING_STARTED.md", f"renders {h} hooks (both `.sh` and `.ps1`"),
         ("docs/features/INDEX.md", f"{a} free agents, {s} skills, and {h} hooks."),
         ("docs/features/INDEX.md", f"| {a} free agents, {s} skills, {h} hooks,"),
@@ -75,6 +83,7 @@ def _sites() -> list[tuple[str, str]]:
             "docs/features/03-agents-skills-hooks.md",
             f"{s} skills, and {h} hooks ({r} event-registered",
         ),
+        ("docs/features/03-agents-skills-hooks.md", f"{g} machine-gated gateway agents"),
         ("docs/INSTALL_RECOVERY.md", f"enable/disable for the {h} shipped"),
         ("vct-module.json", f"Hooks: {h} hook scripts"),
         ("vct-module.json", f"Of the {h}, {r} are event-registered"),
@@ -114,6 +123,8 @@ def test_both_settings_templates_register_the_same_hooks() -> None:
 
     The windows template names `.ps1`; compare basenames.
     """
+    from vco_lib.hooks_settings import hook_command_text
+
     windows = json.loads(
         (REPO_ROOT / "templates" / "settings.json.windows.template").read_text(
             encoding="utf-8"
@@ -126,7 +137,7 @@ def test_both_settings_templates_register_the_same_hooks() -> None:
                 win_names.update(
                     re.findall(
                         r"\.claude[/\\]hooks[/\\]([A-Za-z0-9_.-]+)\.ps1",
-                        hook.get("command", ""),
+                        hook_command_text(hook),
                     )
                 )
     assert _registered() == win_names, (

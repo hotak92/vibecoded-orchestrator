@@ -2509,7 +2509,7 @@ class MigrateRequiredDeferralTests(unittest.TestCase):
         # mid-swap" claim must be gone, replaced by the rebuild re-embeds
         # framing.
         self.assertNotIn("drops the collection mid-swap", body)
-        self.assertIn("re-embeds every object via Ollama", body)
+        self.assertIn("re-embeds every object via the local model server", body)
 
     def test_emit_migrate_required_deferral_rebuild_action(self):
         plan = [{"collection": "ArcAgi_KnowledgeGraph", "action": "rebuild"}]

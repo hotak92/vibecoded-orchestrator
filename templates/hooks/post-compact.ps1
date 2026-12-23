@@ -3,10 +3,14 @@
 # behaviour must match the post-compact.sh sibling).
 # Parity-touch 2026-05-08: bash shebang of sibling .sh switched from #!/bin/bash to #!/usr/bin/env bash for macOS portability. PS1 has no shebang to change; this comment is the parity-required modification.
 # Scrub sensitive env vars before any subprocess spawning
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 }
+}
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+. "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 # post-compact.ps1
 # Fires on PostCompact event — after context compaction completes.
 # Logs the event to <metrics dir>/compactions.jsonl and notifies.
@@ -28,10 +32,14 @@ if (Test-Path $FindPy) { . $FindPy }
 # implementation for all four context hooks; see _lib/session-id.ps1.
 $SessionIdLib = Join-Path $LibDir "session-id.ps1"
 if (Test-Path $SessionIdLib) { . $SessionIdLib }
+# One JSON-line builder for the compaction row. A missing helper skips only
+# that row, never the state resets or the notification.
+$JsonEscapeLib = Join-Path $LibDir "json-escape.ps1"
+if (Test-Path -LiteralPath $JsonEscapeLib) { . $JsonEscapeLib }
 
 # Read stdin payload (may be empty).
 $Payload = ""
-try { $Payload = [Console]::In.ReadToEnd() } catch { }
+try { $Payload = Read-VcoHookStdin } catch { }
 
 # `trigger` is a label only (logged + shown in the notification) and never
 # reaches a file path, so it keeps its own lightweight parse. session_id DOES
@@ -63,6 +71,21 @@ $SessionId = if (Get-Command Get-VcoHookSessionId -ErrorAction SilentlyContinue)
 # agent. MUST MATCH post-compact.sh.
 if (Get-Command Get-VcoHookAgentKey -ErrorAction SilentlyContinue) {
     $SessionId = Get-VcoHookAgentKey -Stdin $Payload
+}
+
+# A missing helper above is a BROKEN INSTALL: the hook still does what it can
+# and exits 0, but says so through the shared missing-helper path
+# (_lib/emit-context.ps1 Emit-VcoMissingHookLibNotice: stderr, once per
+# session per file), never by skipping in silence. MUST MATCH post-compact.sh.
+$EmitContextLib = Join-Path $LibDir "emit-context.ps1"
+if (Test-Path -LiteralPath $EmitContextLib) { . $EmitContextLib }
+foreach ($pcLib in @("session-id.ps1", "json-escape.ps1", "metrics-dir.ps1")) {
+    if (Test-Path -LiteralPath (Join-Path $LibDir $pcLib)) { continue }
+    if (Get-Command Emit-VcoMissingHookLibNotice -ErrorAction SilentlyContinue) {
+        $null = Emit-VcoMissingHookLibNotice -HooksDir $PSScriptRoot -ProjectRoot "$ProjectDir" -SessionId "$SessionId" -Lib $pcLib
+    } else {
+        [Console]::Error.WriteLine("[VCO broken install] .claude/hooks/_lib/$pcLib is MISSING (and so is _lib/emit-context.ps1); post-compact skipped what needs it. Update this project's bundle.")
+    }
 }
 
 # Wipe the KG/codegraph injection dedup state for this session — the LLM
@@ -181,9 +204,10 @@ $MetricsLib = Join-Path $PSScriptRoot "_lib/metrics-dir.ps1"
 if (Test-Path -LiteralPath $MetricsLib -PathType Leaf) {
     . $MetricsLib
     $LogDir = Get-VcoMetricsDir
-    if ($LogDir) {
+    if ($LogDir -and (Get-Command ConvertTo-VcoJsonLine -ErrorAction SilentlyContinue)) {
         $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        $line = "{""timestamp"":""$ts"",""project"":""$ProjectName"",""trigger"":""$Trigger""}"
+        $row = [ordered]@{ timestamp = $ts; project = $ProjectName; trigger = $Trigger }
+        $line = ConvertTo-VcoJsonLine -Fields $row
         try { Add-Content -Path (Join-Path $LogDir "compactions.jsonl") -Value $line } catch { }
     }
 }

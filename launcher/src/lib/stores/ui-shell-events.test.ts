@@ -51,7 +51,7 @@ beforeEach(async () => {
 describe('routeTrayAction', () => {
   it('check_updates → the Updates page, THEN the one check', async () => {
     await M.routeTrayAction({ kind: 'check_updates', project_id: null }, actions);
-    expect(order).toEqual(['goto:/preferences/updates', 'check']);
+    expect(order).toEqual(['goto:/preferences?section=update-options', 'check']);
   });
 
   it('open_project → /project/<id>, the id treated as data', async () => {
@@ -112,7 +112,7 @@ describe('registerShellListeners', () => {
   it('a delivered tray action reaches navigation + check', async () => {
     await M.registerShellListeners(fakeListen as never, actions);
     emit(M.TRAY_ACTION_EVENT, { kind: 'check_updates', project_id: null });
-    await vi.waitFor(() => expect(order).toEqual(['goto:/preferences/updates', 'check']));
+    await vi.waitFor(() => expect(order).toEqual(['goto:/preferences?section=update-options', 'check']));
   });
 
   it('each notice event tells the user something specific', async () => {

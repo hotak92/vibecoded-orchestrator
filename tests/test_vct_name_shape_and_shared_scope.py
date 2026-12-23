@@ -32,12 +32,13 @@ already maintains, and drift between them is the failure mode worth pinning.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.common.child_env import child_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _VCT = REPO_ROOT / "tools" / "vct-secrets" / "vct"
@@ -59,7 +60,8 @@ def _hermetic_env(tmp_path) -> dict:
     whatever hub is running on the developer's machine with whatever token
     their shell exported.
     """
-    env = dict(os.environ)
+    # child_env scrubs every inherited credential-shaped name (v0.2.111).
+    env = child_env()
     empty_state = tmp_path / "empty-state"
     empty_state.mkdir(exist_ok=True)
     env["VCT_STATE_DIR"] = str(empty_state)

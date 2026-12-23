@@ -1,4 +1,4 @@
-# Container Recovery — Weaviate, Ollama, code-embed, and port wrangling
+# Container Recovery — Weaviate, local models, code-embed, and port wrangling
 
 > **Audience**: anyone whose item 1 of the
 > [health audit](./POST-INSTALL-HEALTH-AUDIT.md) showed a red
@@ -13,7 +13,7 @@
 |-------------------|-------------------|----------------------------------------|-------------------------------|
 | Weaviate (HTTP)   | 8081              | `/v1/.well-known/ready`                | vector DB                     |
 | Weaviate (gRPC)   | 50052             | TCP open                               | bulk insert                   |
-| Ollama            | 11435             | `/api/tags`                            | embeddings + small LLM        |
+| Local models      | 11435             | `/v1/models`                           | embeddings + small LLM        |
 | code-embed (GPU)  | 11440             | `/health`                              | CodeSage embeddings           |
 | vct-hub           | 7700              | `/api/v1/health`                       | per-project config resolver   |
 
@@ -29,7 +29,8 @@ podman ps --format "{{.Names}} {{.State}} {{.Ports}}" 2>/dev/null \
   || docker ps --format "{{.Names}} {{.State}} {{.Ports}}"
 ```
 
-You should see at least `vco_weaviate`, `vco_ollama`, and (optionally)
+You should see at least `vco_weaviate`, `vco_local_models` (`vco_ollama` on an
+install not yet switched over by `install.py --update`), and (optionally)
 `vco_code_embed` rows (names from `infrastructure/docker-compose.yml`).
 If everything is "Exited" or absent, jump to the next section.
 
@@ -154,8 +155,9 @@ Common offenders:
 
 - **8081**: another Weaviate instance from a different project, or a
   generic dev server.
-- **11435**: a different Ollama install (system-wide vs.
-  orchestrator-managed).
+- **11435**: a third-party Ollama or another local model server install
+  (VCO's own is the container `vco_local_models` on Linux, a native
+  `llama-server` on Windows/macOS since v0.2.111).
 - **11440**: the code-embed service from a sibling project.
 - **7700**: an old `vct-hub` process that didn't exit cleanly.
 

@@ -121,9 +121,7 @@ fn check_cdi_drift_impl() -> CdiDriftReport {
     let effective = if !etc_v.is_empty() { &etc_v } else { &run_v };
 
     if effective == &host_driver {
-        return CdiDriftReport::Ok {
-            host_driver,
-        };
+        return CdiDriftReport::Ok { host_driver };
     }
 
     // Drift confirmed. Build an actionable message tuned to which spec
@@ -165,7 +163,8 @@ pub fn query_amd_gpu_present() -> bool {
     // Path 1: rocminfo (canonical). Set a tight feeling-out: if the
     // binary isn't on PATH, Command::new(...).output() returns Err and
     // we move on without spawning anything else.
-    if Command::new("rocminfo").silent()
+    if Command::new("rocminfo")
+        .silent()
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -199,7 +198,8 @@ pub fn query_amd_gpu_present() -> bool {
 /// with a 3s timeout. Returns the version string (e.g. "595.58.03") or
 /// None if the command isn't on PATH or the call fails.
 fn query_nvidia_smi_driver() -> Option<String> {
-    let output = Command::new("nvidia-smi").silent()
+    let output = Command::new("nvidia-smi")
+        .silent()
         .args(["--query-gpu=driver_version", "--format=csv,noheader"])
         // No native std::process::Command timeout. The launcher's UX
         // can absorb the worst-case ~5s; nvidia-smi normally returns
@@ -256,27 +256,26 @@ fn extract_driver_version_from_cdi_text(content: &str) -> Option<String> {
 
 /// Build the user-facing message. Tuned per-case so the most common
 /// fix (stale /etc/cdi/) gets the spotlight.
-fn build_drift_message(
-    host_driver: &str,
-    etc_v: &str,
-    run_v: &str,
-    stale_etc: bool,
-) -> String {
-    let mut lines: Vec<String> = vec![
-        format!(
-            "You have NVIDIA driver {host_driver} installed, but your CDI \
+fn build_drift_message(host_driver: &str, etc_v: &str, run_v: &str, stale_etc: bool) -> String {
+    let mut lines: Vec<String> = vec![format!(
+        "You have NVIDIA driver {host_driver} installed, but your CDI \
              spec is pinned to a different version. GPU containers will fail \
              to start with `runc: failed to fulfil mount request: ... no such file`."
-        ),
-    ];
+    )];
 
     if !etc_v.is_empty() {
-        lines.push(format!("    /etc/cdi/nvidia.yaml         → {etc_v}  (manual / shadowing)"));
+        lines.push(format!(
+            "    /etc/cdi/nvidia.yaml         → {etc_v}  (manual / shadowing)"
+        ));
     }
     if !run_v.is_empty() {
-        lines.push(format!("    /var/run/cdi/nvidia.yaml     → {run_v}  (auto-managed)"));
+        lines.push(format!(
+            "    /var/run/cdi/nvidia.yaml     → {run_v}  (auto-managed)"
+        ));
     }
-    lines.push(format!("    nvidia-smi driver_version    → {host_driver}  (current host)"));
+    lines.push(format!(
+        "    nvidia-smi driver_version    → {host_driver}  (current host)"
+    ));
     lines.push(String::new());
 
     if stale_etc {

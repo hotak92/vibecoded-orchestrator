@@ -3,7 +3,7 @@
 # Parity: kept in step with kg-summary-generator.ps1 (its UTF-8 BOM serves Windows
 # PowerShell 5.1 only; every behaviour must match the .ps1 sibling).
 # kg-summary-generator.sh — PostToolUse hook
-# Spawns a background Haiku agent to generate/update summaries for KG nodes.
+# Spawns a background generator that creates/updates summaries for KG nodes.
 # Fires on: Edit(knowledge/**/*.md), Write(knowledge/**/*.md), mcp__weaviate-kg__store_knowledge_node
 #
 # Summaries stored in knowledge/.node_formats.json, consumed by:
@@ -15,6 +15,8 @@
 # via $HookStdin like the other hooks. Bash reads stdin directly — nothing to change here.
 
 # Scrub sensitive env vars
+# Canonical list: _lib/scrub-env.sh; the inline unset is the fallback for a missing lib.
+{ . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 VibeCoded Tools
 
-// v0.2.102 W5-D: the "No Ollama models installed" hint names the tier models
+// v0.2.102 W5-D: the "No models on the local model server" hint names the tier models
 // from the ONE tier table (get_summary_model_info), never a literal list.
 
 import { describe, it, expect, vi } from 'vitest';
@@ -68,9 +68,13 @@ describe('wiring', () => {
   });
 
   it('the hint renders the tiers and names no model literally', () => {
-    const hint = PAGE.split('No Ollama models installed')[1].split('</p>')[0];
+    const hint = PAGE.split('No models on the local model server')[1].split('</p>')[0];
     expect(hint).toContain('{#each summaryTiers as tier');
-    expect(hint).toContain('ollama pull {tier.model}');
+    expect(hint).toContain('<code>{tier.model}</code>');
+    // v0.2.111: the server is llama.cpp — `ollama pull` does not exist there;
+    // the hint names the command that places the plan's model files.
+    expect(hint).not.toContain('ollama pull');
+    expect(hint).toContain('python -m vco_lib.embedding_pull_plan ensure');
     expect(hint).not.toMatch(/qwen3\.5|gemma4/);
     expect(PAGE).toContain('summaryTiers = parseSummaryTiers(modelInfo)');
   });

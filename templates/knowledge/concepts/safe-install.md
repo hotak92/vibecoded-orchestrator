@@ -3,13 +3,13 @@ title: Safe-Install — Content-Based Service Detection
 type: concept
 tags: [install, weaviate, ollama, podman, services, low-level-implementation, vibecoded-orchestrator]
 created: 2026-04-27T18:30:00Z
-updated: 2026-09-24T00:00:00Z
+updated: 2026-12-16T12:00:00Z
 status: active
 ---
 
 # Safe-Install — Content-Based Service Detection
 
-`install.py` probes each backing service (Weaviate, Ollama, code-embed) by **fingerprinting the response** rather than checking container names. This lets the orchestrator coexist safely with foreign services on the canonical ports without modifying them.
+`install.py` probes each backing service (Weaviate, the local model server, code-embed) by **fingerprinting the response** rather than checking container names. This lets the orchestrator coexist safely with foreign services on the canonical ports without modifying them.
 
 **Not to be confused with "Safe add"** — a distinct per-project protection mechanism in the project-add flow (`vco_lib/project_init.py`): with Safe add ON, VCO leaves the project-root `.env` untouched (it may be VCS-tracked), writing the full env to `.claude/settings.json` `env` + `.claude/env` instead, and mirroring the intended `.env` keys to an inert `.env.vco.reference` sidecar. Safe-*install* is about backing SERVICES on ports; Safe *add* is about a project's `.env` FILE.
 
@@ -17,7 +17,7 @@ status: active
 
 ## What it is
 
-Before bringing up its own Podman/Docker containers, install.py issues HTTP probes to ports 8081 (Weaviate), 11435 (Ollama), 11440 (code-embed). Each probe inspects the response body and classifies the service into one of four states.
+Before bringing up its own Podman/Docker containers, install.py issues HTTP probes to ports 8081 (Weaviate), 11435 (local model server), 11440 (code-embed). Each probe inspects the response body and classifies the service into one of four states.
 
 ## Decision matrix
 
@@ -25,14 +25,14 @@ Before bringing up its own Podman/Docker containers, install.py issues HTTP prob
 |---|---|---|
 | **not running** | connect refused / timeout | start the orchestrator's container on the port the `service_endpoints` row names |
 | **vct-managed** | response matches AND holds VCO data (marker classes / models), or the launcher.db `service_endpoints` row already points here | auto-adopt, no prompt |
-| **foreign Ollama** | response matches, no VCO marker | adopted unattended (an informational record names it and gives the one command to switch to a VCO copy) |
+| **foreign model server** (an Ollama, or a llama.cpp server that does not serve VCO's models) | response matches, no VCO marker | never adopted (since v0.2.111): described and left alone; VCO starts its own copy on the next free port and the record names both |
 | **foreign Weaviate** | response matches, no VCO data, no row | never adopted or duplicated unattended: interactive runs prompt; unattended runs record the `service_adoption_confirmation_required` deferral until you answer |
 | **incompatible** | port responds but content doesn't match (e.g. Postgres on 8081) | refuse with a clear error |
 
 ## How probing works
 
 - **Weaviate**: `GET /v1/.well-known/ready` + `GET /v1/schema`. Foreign vs vct-managed is decided by whether the schema contains any vct-prefixed collections.
-- **Ollama**: `GET /api/tags`. No vct-specific marker exists, so a live third-party Ollama is adopted unattended (v0.2.97) and named in an informational record.
+- **Local model server**: `GET /v1/models` (answered by llama.cpp's `llama-server` and by an Ollama alike; before v0.2.111 the probe was Ollama's `GET /api/tags`). A server that is not VCO's own llama.cpp preset is foreign and is never adopted (v0.2.111) — VCO runs its own copy beside it.
 - **code-embed**: `GET /health`. Returns `{"model": "CodeSage-Large-v2"}` (or the configured fallback) if it's our service; anything else is foreign.
 
 Probes never depend on container name (`docker ps`, `podman ps`). A user might run Weaviate via Helm, brew, systemd, or a different compose project — the orchestrator only cares about wire-protocol behavior.
@@ -86,7 +86,7 @@ Useful when the user manages their own Weaviate schema or runs in a hermetic CI 
 
 ## Container naming
 
-Compose container names are namespaced (`vco_weaviate`, `vco_ollama`) for collision-free naming when the user already runs other compose stacks.
+Compose container names are namespaced (`vco_weaviate`, `vco_local_models`; `vco_ollama` before v0.2.111) for collision-free naming when the user already runs other compose stacks.
 
 ## Why it matters
 
@@ -94,7 +94,7 @@ Compose container names are namespaced (`vco_weaviate`, `vco_ollama`) for collis
 
 **Multi-machine reuse**: developers with several projects using the orchestrator can share one Weaviate. The vct-managed branch detects "we already started this" through the `service_endpoints` rows (and the VCO data markers) and skips the prompt.
 
-**Foreign-service operators**: someone running Ollama for personal LLM use shouldn't be blocked from using the orchestrator — a third-party Ollama is adopted unattended (v0.2.97). A third-party Weaviate without VCO data waits for an explicit choice (`service_adoption_confirmation_required`), and alt-port remains the lowest-risk answer.
+**Foreign-service operators**: someone running Ollama for personal LLM use shouldn't be blocked from using the orchestrator — a third-party model server (an Ollama) is left alone and never adopted (v0.2.111; it was adopted unattended from v0.2.97 to v0.2.110). A third-party Weaviate without VCO data waits for an explicit choice (`service_adoption_confirmation_required`), and alt-port remains the lowest-risk answer.
 
 ## Files
 

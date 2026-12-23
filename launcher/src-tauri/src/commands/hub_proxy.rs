@@ -14,7 +14,7 @@
 //!
 //! ─── Tier gate (v0.2.91, P2-B4 / plan decision #28) ──────────────────
 //!
-//! `/hub` is the second of the two `proOnly` routes in `Sidebar.svelte`,
+//! `/hub` is the second of the two `proOnly` routes in `nav-items.ts`,
 //! and pre-v0.2.91 that flag gated only the sidebar *link* — a free-tier
 //! user reaching the route by typed URL got the whole cross-app surface.
 //! The FOUR commands the `/hub` page invokes (`hub_info`,
@@ -37,7 +37,7 @@ use crate::commands::dashboard::require_tier;
 use crate::db::Db;
 
 /// Minimum orchestrator tier for the `/hub` route's command surface.
-/// Mirrors `Sidebar.svelte`'s `proOnly` flag on `/hub`; keep the two in
+/// Mirrors `nav-items.ts`'s `proOnly` flag on `/hub`; keep the two in
 /// step (`tests/test_v0291_pro_route_enforcement.py` pins it).
 const MIN_TIER: &str = "pro";
 
@@ -61,16 +61,18 @@ fn hub_token() -> Result<String, String> {
     )
 }
 
+const DEFAULT_HUB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// The hub carries the bearer token: never through a proxy, never
 /// redirected (`vct_launcher_core::services::loopback_http`).
-fn hub_client() -> Result<reqwest::Client, String> {
-    vct_launcher_core::services::loopback_http::client(std::time::Duration::from_secs(8))
+fn hub_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
+    vct_launcher_core::services::loopback_http::client(timeout)
 }
 
 pub(crate) async fn hub_get(path: &str) -> Result<Value, String> {
     let port = hub_port()?;
     let token = hub_token()?;
-    let client = hub_client()?;
+    let client = hub_client(DEFAULT_HUB_TIMEOUT)?;
     let url = format!("http://127.0.0.1:{}/api/v1{}", port, path);
     let resp = client
         .get(&url)
@@ -88,11 +90,21 @@ pub(crate) async fn hub_get(path: &str) -> Result<Value, String> {
 
 /// POST a JSON body to the hub (same discovery + bearer as [`hub_get`]). A
 /// non-2xx reply is an `Err` carrying the hub's error envelope text, so the
-/// GUI can show the reason (e.g. Ollama refused an unload).
+/// GUI can show the reason (e.g. the local model server refused an unload).
 pub(crate) async fn hub_post(path: &str, body: &Value) -> Result<Value, String> {
+    hub_post_with_timeout(path, body, DEFAULT_HUB_TIMEOUT).await
+}
+
+/// POST with an action-specific bound. Native lifecycle uses the shared
+/// stop/probe/spawn timing contract; ordinary hub calls keep the 8 s default.
+pub(crate) async fn hub_post_with_timeout(
+    path: &str,
+    body: &Value,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
     let port = hub_port()?;
     let token = hub_token()?;
-    let client = hub_client()?;
+    let client = hub_client(timeout)?;
     let url = format!("http://127.0.0.1:{}/api/v1{}", port, path);
     let resp = client
         .post(&url)
@@ -100,7 +112,18 @@ pub(crate) async fn hub_post(path: &str, body: &Value) -> Result<Value, String> 
         .json(body)
         .send()
         .await
-        .map_err(|e| format!("hub POST {}: {}", path, e))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                format!(
+                    "hub POST {} exceeded {:.1}s; the hub may still complete the action: {}",
+                    path,
+                    timeout.as_secs_f64(),
+                    e
+                )
+            } else {
+                format!("hub POST {}: {}", path, e)
+            }
+        })?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
@@ -218,7 +241,7 @@ mod tests {
         }
     }
 
-    /// The floor must stay in step with `Sidebar.svelte`'s `proOnly`
+    /// The floor must stay in step with `nav-items.ts`'s `proOnly`
     /// flag on `/hub`.
     ///
     /// The leave-alone half — `get_hub_boot_autostart` /
@@ -239,12 +262,18 @@ mod tests {
     /// without `services::loopback_http`.
     #[tokio::test]
     async fn hub_get_never_goes_through_a_proxy() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = axum::Router::new().route(
             "/api/v1/apps",
             axum::routing::get(|headers: axum::http::HeaderMap| async move {
-                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
                 axum::Json(serde_json::json!({ "auth": auth }))
             }),
         );
@@ -264,7 +293,9 @@ mod tests {
         ]);
         std::fs::write(guard.path().join("hub.port"), format!("{port}\n")).unwrap();
         std::fs::write(guard.path().join("hub.token"), "test-token\n").unwrap();
-        let got = hub_get("/apps").await.expect("direct to the hub, not through the proxy");
+        let got = hub_get("/apps")
+            .await
+            .expect("direct to the hub, not through the proxy");
         assert_eq!(got["auth"], "Bearer test-token");
     }
 }

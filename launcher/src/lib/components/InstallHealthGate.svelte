@@ -1,4 +1,6 @@
 <script lang="ts">
+  // SPDX-License-Identifier: AGPL-3.0-or-later
+  //
   // InstallHealthGate — blocking modal that fires when the launcher binary
   // is running from inside an orchestrator install root, but the install
   // never actually completed (no .venv/, no state/, no .env with
@@ -7,31 +9,32 @@
   // Concern this guards: a user downloads the launcher .exe directly from
   // a GitHub Release asset and skips first-install.{bat,sh,command}. The
   // .exe alone has no Python, no Docker stack, no MCP registration — the
-  // app would silently fail. This modal explains the situation up front
-  // and points the user at the install script.
+  // app would silently fail. This modal explains the situation in plain
+  // words and offers to open the installer.
   //
   // Source of truth for detection: `check_install_health` in
-  // src-tauri/src/commands/installer.rs. This component is purely
-  // presentational — all probes happen in Rust. Developer mode (no install
-  // root found by walking up from current_exe()) returns `all_ok: true`,
-  // so the modal never fires for `cargo run` / `pnpm tauri dev`.
+  // src-tauri/src/commands/installer.rs. All probes happen in Rust; when the
+  // gate shows is decided by `decideInstallGate` ($lib/install-gate-decision,
+  // unit-tested). Developer mode (no install root found by walking up from
+  // current_exe()) returns `all_ok: true`, so the modal never fires for
+  // `cargo run` / `pnpm tauri dev`.
   //
-  // Persistence: the secondary "let me through" button writes
-  // `vct.install_check_dismissed=true` to localStorage so the user is not
-  // re-prompted on every subsequent launch.
+  // Dismissal ("Not now"): hides the gate for the rest of THIS launcher run.
+  // The window-focus re-probe keeps running so a finished install still
+  // clears the gate, but it no longer brings a dismissed gate back. Nothing
+  // is persisted, so the next launch shows the gate again while the install
+  // is still incomplete. Re-check (inside "Learn more") always shows the
+  // fresh result and clears the dismissal.
 
   import { onMount, onDestroy } from 'svelte';
   import { invoke, tauriAvailable } from '$lib/tauri';
   import type { InstallHealth } from '$lib/types/launcher';
   import {
-    getInstallScopedFlag,
-    setInstallScopedFlag,
-  } from '$lib/stores/install-state-store';
+    decideInstallGate,
+    installGateSession,
+    type GateProbeTrigger,
+  } from '$lib/install-gate-decision';
 
-  // M-P1-5: dismiss flag is scoped by install_root so two clones on
-  // the same machine don't share dismissals. Pre-v0.2.53 unscoped
-  // copies are migrated by `getInstallScopedFlag()` on first read.
-  const DISMISSED_KEY = 'vct.install_check_dismissed';
   const README_URL =
     'https://github.com/hotak92/vibecoded-orchestrator/blob/main/README.md#tldr--install--launch';
 
@@ -39,23 +42,16 @@
   let visible = $state(false);
   let opening = $state(false);
   // M-P0-8: track an in-flight probe so the Re-check button + focus
-  // listener can guard against rapid re-entry while still letting the
-  // user click "Re-check" from the same render.
+  // listener can guard against rapid re-entry.
   let rechecking = $state(false);
-  // M-P1-5: current install_root for scoped localStorage operations.
-  // Updated on every check_install_health response (defensive — the
-  // walk-up resolver could in principle return a different root after
-  // a launcher relocates, though in practice it does not).
+  // Install root from the latest check_install_health response; the
+  // installer is opened there.
   let installRoot = $state<string | null>(null);
-  // M-P1-6: state for the "Run installer now" button. `launchError` is
+  // M-P1-6: state for the "Run the installer" button. `launchError` is
   // surfaced inline so the user gets immediate feedback if no terminal
   // emulator is available (e.g. headless Linux box).
   let launchingInstaller = $state(false);
   let launchError = $state<string | null>(null);
-
-  function userDismissedPreviously(): boolean {
-    return getInstallScopedFlag(DISMISSED_KEY, installRoot) === 'true';
-  }
 
   async function openReadme() {
     opening = true;
@@ -74,24 +70,15 @@
     }
   }
 
-  function letMeThrough() {
-    // M-P1-5: persist the dismissal against the active install_root so
-    // a sibling clone retains its own decision.
-    setInstallScopedFlag(DISMISSED_KEY, installRoot, 'true');
+  function notNow() {
+    installGateSession.dismissed = true;
     visible = false;
   }
 
-  /// M-P0-8: run the backend health probe. Used at mount, by the
-  /// explicit "Re-check" button, and by the window-focus listener.
-  /// Updates `health` and `visible` as a side effect.
-  ///
-  /// When `opts.fromFocus` is true (focus listener OR manual Re-check),
-  /// the dismissal flag is IGNORED for an unhealthy install — the user
-  /// explicitly came back to the launcher, so they want to know if
-  /// their install is still broken. At mount-time (no `fromFocus`) a
-  /// prior dismissal still suppresses the gate so the user is not
-  /// re-prompted on every relaunch.
-  async function runHealthCheck(opts?: { fromFocus?: boolean }) {
+  /// M-P0-8: run the backend health probe — at mount, on window focus and
+  /// from the Re-check button — and let `decideInstallGate` say whether
+  /// the gate shows.
+  async function runHealthCheck(trigger: GateProbeTrigger) {
     if (!tauriAvailable()) return;
     if (rechecking) return;
     rechecking = true;
@@ -99,28 +86,19 @@
       const result = await invoke<InstallHealth>('check_install_health');
       health = result;
       installRoot = result.install_root ?? null;
-      if (result.all_ok) {
-        // Self-heal: the install completed in a side terminal while
-        // the launcher was open. Drop the gate without requiring a
-        // launcher restart.
-        visible = false;
-        return;
-      }
-      if (!opts?.fromFocus && userDismissedPreviously()) {
-        visible = false;
-        return;
-      }
-      visible = true;
+      const decision = decideInstallGate({
+        healthy: result.all_ok,
+        trigger,
+        dismissedThisRun: installGateSession.dismissed,
+      });
+      installGateSession.dismissed = decision.dismissedThisRun;
+      visible = decision.visible;
     } catch (err) {
       // Probe failure is non-fatal: don't gate the app on a backend bug.
       console.error('[install-health-gate] check_install_health failed:', err);
     } finally {
       rechecking = false;
     }
-  }
-
-  async function manualRecheck() {
-    await runHealthCheck({ fromFocus: true });
   }
 
   /// M-P1-6: open a terminal at the install_root with the right
@@ -150,20 +128,16 @@
   }
 
   function handleFocus() {
-    // Window-regains-focus signal: the user just came back from a
-    // side terminal (often after running install.py). Re-probe so the
-    // gate either auto-clears or refreshes its details.
-    void runHealthCheck({ fromFocus: true });
+    // Window-regains-focus signal: the user often comes back from the
+    // installer window. Re-probe so a finished install clears the gate
+    // without a restart. A gate dismissed with "Not now" stays hidden.
+    void runHealthCheck('focus');
   }
 
   onMount(async () => {
     // Browser-mode dev preview: nothing to gate.
     if (!tauriAvailable()) return;
-    await runHealthCheck();
-    // M-P0-8: install-state changes during a launcher session (user
-    // runs install.py in a side terminal). Re-probe whenever the
-    // launcher window regains focus so the gate clears without a
-    // launcher restart. Idempotent — runHealthCheck guards re-entry.
+    await runHealthCheck('mount');
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', handleFocus);
     }
@@ -185,30 +159,41 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="install-gate-title"
+    aria-describedby="install-gate-lead"
   >
     <div class="install-gate-card">
-      <h2 id="install-gate-title">Installation incomplete</h2>
-      <p class="lead">
-        It looks like you launched the orchestrator binary directly without
-        running the install script first. The launcher .exe alone is not a
-        complete install — it does not include Python dependencies, the
-        Docker/Podman service stack, or the MCP server registration that
-        the orchestrator needs to function.
+      <div class="mascot" aria-hidden="true">
+        <img src="/mascot/launcher.webp" alt="" width="104" height="104" />
+      </div>
+      <h2 id="install-gate-title">VCO isn't fully installed yet</h2>
+      <p class="lead" id="install-gate-lead">
+        You opened the app before running its installer, so memory, search
+        and some tools won't work.
       </p>
 
-      <p class="lead">
-        Please run the bundled installer for your platform from the
-        repository root, then restart the launcher:
-      </p>
-      <ul class="cmds">
-        <li><code>first-install.bat</code> &nbsp;<span class="dim">(Windows)</span></li>
-        <li><code>./first-install.sh</code> &nbsp;<span class="dim">(Linux)</span></li>
-        <li><code>./first-install.command</code> &nbsp;<span class="dim">(macOS)</span></li>
-      </ul>
+      <div class="rec">
+        <strong>Recommended:</strong> press "Run the installer". A terminal
+        window opens, shows each step and asks before installing anything
+        that is missing on your system. It usually takes 5 to 10 minutes.
+        When it finishes, come back here: this message closes by itself.
+      </div>
 
-      <details class="diag">
-        <summary>What is missing</summary>
-        <ul>
+      <details class="more">
+        <summary>Learn more</summary>
+        <p>
+          The app on its own doesn't include Python, the local database
+          (Weaviate, which keeps the memory and search data) or the
+          connection with Claude Code (the MCP servers). The installer adds
+          them. If you prefer to run it yourself, open a terminal in the
+          folder below and run the installer for your system:
+        </p>
+        <ul class="cmds">
+          <li><code>first-install.bat</code> <span class="dim">(Windows)</span></li>
+          <li><code>./first-install.sh</code> <span class="dim">(Linux)</span></li>
+          <li><code>./first-install.command</code> <span class="dim">(macOS)</span></li>
+        </ul>
+        <p class="sub">What is missing</p>
+        <ul class="diag">
           <li>Python venv (<code>.venv/</code>): {health.has_venv ? 'OK' : 'missing'}</li>
           <li>State directory (<code>state/</code>): {health.has_state_dir ? 'OK' : 'missing'}</li>
           <li>
@@ -218,9 +203,22 @@
             MCP servers (<code>claude_mcp_servers/.venv</code>): {health.mcp_servers_ok ? 'OK' : 'missing'}
           </li>
           {#if health.install_root}
-            <li class="dim">Detected install root: <code>{health.install_root}</code></li>
+            <li class="dim">Install folder: <code>{health.install_root}</code></li>
           {/if}
         </ul>
+        <div class="more-actions">
+          <button
+            class="secondary small"
+            onclick={() => void runHealthCheck('recheck')}
+            disabled={rechecking}
+            data-testid="install-gate-recheck"
+          >
+            {rechecking ? 'Re-checking…' : 'Re-check'}
+          </button>
+          <button class="secondary small" onclick={openReadme} disabled={opening}>
+            {opening ? 'Opening…' : 'Install instructions (README on GitHub)'}
+          </button>
+        </div>
       </details>
 
       {#if launchError}
@@ -236,21 +234,10 @@
           disabled={launchingInstaller || !installRoot}
           data-testid="install-gate-run-installer"
         >
-          {launchingInstaller ? 'Opening terminal…' : 'Run installer now'}
+          {launchingInstaller ? 'Opening the installer…' : 'Run the installer'}
         </button>
-        <button class="secondary" onclick={openReadme} disabled={opening}>
-          {opening ? 'Opening…' : 'Open install instructions'}
-        </button>
-        <button
-          class="secondary"
-          onclick={manualRecheck}
-          disabled={rechecking}
-          data-testid="install-gate-recheck"
-        >
-          {rechecking ? 'Re-checking…' : 'Re-check'}
-        </button>
-        <button class="secondary" onclick={letMeThrough}>
-          I know what I'm doing — let me through anyway
+        <button class="secondary" onclick={notNow} data-testid="install-gate-not-now">
+          Not now
         </button>
       </div>
     </div>
@@ -270,41 +257,102 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
+    overflow-y: auto;
   }
 
   .install-gate-card {
     width: 100%;
     max-width: 560px;
-    background: var(--color-bg, #0e1116);
-    border: 1px solid var(--color-border, rgba(255, 255, 255, 0.12));
-    border-radius: 12px;
-    padding: 28px 28px 24px;
-    color: var(--color-fg, #e6e6e6);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    background: var(--color-bg3, #0d1735);
+    border: 1px solid var(--color-border, rgba(255, 255, 255, 0.08));
+    border-radius: 18px;
+    padding: 26px;
+    color: var(--color-text, #f1f5f9);
+    text-align: center;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  }
+
+  .mascot {
+    width: 120px;
+    height: 120px;
+    margin: 0 auto 10px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(circle, rgba(var(--color-teal-rgb, 0, 191, 166), 0.22), rgba(var(--color-purple-rgb, 123, 95, 255), 0.12) 70%, transparent);
+  }
+  /* The picture has its own square backdrop: clip it to the circle. */
+  .mascot img {
+    width: 104px;
+    height: 104px;
+    border-radius: 50%;
+    object-fit: cover;
   }
 
   h2 {
-    margin: 0 0 12px;
+    margin: 0 0 8px;
     font-size: 20px;
     font-weight: 700;
   }
 
   .lead {
-    margin: 0 0 12px;
+    margin: 0 0 14px;
     font-size: 14px;
-    line-height: 1.5;
-    color: var(--color-fg, #e6e6e6);
+    line-height: 1.55;
+    color: var(--color-mid, #94a3b8);
   }
 
-  ul.cmds {
-    list-style: none;
-    padding: 0;
-    margin: 8px 0 16px;
-    font-size: 14px;
+  .rec {
+    text-align: left;
+    background: rgba(var(--color-teal-rgb, 0, 191, 166), 0.1);
+    border: 1px solid rgba(var(--color-teal-rgb, 0, 191, 166), 0.4);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 13.5px;
+    line-height: 1.55;
   }
 
-  ul.cmds li {
-    margin: 4px 0;
+  .more {
+    margin: 12px 0 0;
+    text-align: left;
+    font-size: 13px;
+    color: var(--color-mid, #94a3b8);
+  }
+  .more summary {
+    cursor: pointer;
+    color: #8db4ff;
+    text-align: center;
+  }
+  .more summary:focus-visible {
+    outline: 2px solid rgba(141, 180, 255, 0.7);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .more p {
+    margin: 8px 0;
+    line-height: 1.55;
+  }
+  .more .sub {
+    margin-top: 12px;
+    font-weight: 600;
+    color: var(--color-text, #f1f5f9);
+  }
+  ul.cmds,
+  ul.diag {
+    margin: 6px 0 0 8px;
+    padding-left: 16px;
+  }
+  ul.cmds li,
+  ul.diag li {
+    margin: 3px 0;
+  }
+  .more-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 12px;
   }
 
   code {
@@ -312,42 +360,30 @@
     padding: 2px 6px;
     border-radius: 4px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 13px;
+    font-size: 12.5px;
+    word-break: break-all;
   }
 
   .dim {
-    color: var(--color-mid, #8a93a3);
+    color: var(--color-mid, #94a3b8);
     font-size: 12px;
-  }
-
-  .diag {
-    margin: 4px 0 18px;
-    font-size: 13px;
-  }
-
-  .diag summary {
-    cursor: pointer;
-    color: var(--color-mid, #8a93a3);
-    margin-bottom: 8px;
-  }
-
-  .diag ul {
-    margin: 6px 0 0 8px;
-    padding-left: 16px;
   }
 
   .actions {
     display: flex;
     gap: 8px;
-    justify-content: flex-end;
-    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+  .actions button {
+    flex: 1;
   }
 
   .error {
-    margin: 4px 0 12px;
+    margin: 12px 0 0;
     padding: 8px 12px;
-    background: rgba(255, 79, 160, 0.08);
-    border: 1px solid rgba(255, 79, 160, 0.32);
+    text-align: left;
+    background: rgba(var(--color-pink-rgb, 255, 79, 160), 0.08);
+    border: 1px solid rgba(var(--color-pink-rgb, 255, 79, 160), 0.32);
     border-radius: 6px;
     color: var(--color-pink, #ff4fa0);
     font-size: 13px;
@@ -355,35 +391,45 @@
 
   button {
     border: none;
-    padding: 9px 16px;
-    border-radius: 6px;
+    min-height: 44px;
+    padding: 11px 16px;
+    border-radius: 9px;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 700;
     cursor: pointer;
     font-family: inherit;
+  }
+  button.small {
+    min-height: 36px;
+    padding: 7px 12px;
+    font-weight: 600;
   }
 
   button:disabled {
     opacity: 0.6;
     cursor: not-allowed;
   }
+  button:focus-visible {
+    outline: 2px solid rgba(var(--color-teal-rgb, 0, 191, 166), 0.8);
+    outline-offset: 2px;
+  }
 
   button.primary {
-    background: linear-gradient(135deg, var(--color-teal, #00bfa6), var(--color-purple, #7c5cff));
-    color: #fff;
+    background: var(--color-teal, #00bfa6);
+    color: #04201c;
   }
 
   button.primary:hover:not(:disabled) {
-    filter: brightness(1.08);
+    background: var(--color-teal-hover, #00d4b8);
   }
 
   button.secondary {
-    background: transparent;
-    border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
-    color: var(--color-fg, #e6e6e6);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--color-border, rgba(255, 255, 255, 0.08));
+    color: var(--color-text, #f1f5f9);
   }
 
-  button.secondary:hover {
-    background: rgba(255, 255, 255, 0.05);
+  button.secondary:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.09);
   }
 </style>

@@ -50,8 +50,9 @@ backend / missing model / wrong-dim vector aborts with a non-zero exit.
 Refused chunks — split, never cut (v0.2.106)
 --------------------------------------------
 The chunk gate counts tokens at ~4 chars/token, so token-DENSE content (JSON,
-tables, LaTeX, CJK) can pass it yet exceed the model's real window; Ollama
-then refuses the embed (HTTP 400, ``truncate: false``). This tool used to ship
+tables, LaTeX, CJK) can pass it yet exceed the model's real window; the server
+then refuses the over-window embed (HTTP 400, the contract Ollama's
+``truncate: false`` gave). This tool used to ship
 a LEADING-WINDOW vector for such a chunk (34 of 188 arctic chunks at the
 v0.2.106 chunker revision). It now embeds through the SAME row driver as
 kg-sync and the MCP store (``vco_lib.embed_split.embed_rows``): a refused
@@ -74,7 +75,7 @@ file is written atomically via ``vco_lib.atomic.atomic_write_text``.
 
 Usage
 -----
-    # Regenerate BOTH canonical slot files (needs local Ollama serving
+    # Regenerate BOTH canonical slot files (needs the local model server serving
     # qwen3-embedding:0.6b AND snowflake-arctic-embed2), then self-verify:
     python scripts/build_shipped_kg_embeddings.py
 
@@ -89,7 +90,7 @@ Usage
     # counts. Non-zero exit on any gap → wire this into the pre-tag battery:
     python scripts/build_shipped_kg_embeddings.py --verify
 
-Env: ``OLLAMA_URL`` overrides the backend URL (default
+Env: ``LOCAL_MODELS_URL`` overrides the backend URL (default
 ``http://localhost:11435``).
 """
 
@@ -102,7 +103,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_KNOWLEDGE = REPO_ROOT / "templates" / "knowledge"
@@ -392,7 +393,53 @@ def render_sidecar_json(data: dict) -> str:
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
-def _build_embedding_service(slot: str, model_id: str):
+def place_model_command(model_id: str, *, install_root=None, row: Any = None) -> str:
+    """The command that places ONE model for VCO's local model server (llama.cpp)
+    and makes the server read it.
+
+    ``python -m vco_lib.embedding_pull_plan ensure`` places the MACHINE's plan,
+    which need not hold the model this run asks for (an explicit ``--model``, or
+    arctic while its secondary opt-in is off). The per-model path is
+    ``python -m vco_lib.local_model_server.provision``. The destination is the
+    directory the shipped resolver answers for THIS install
+    (:func:`vco_lib.local_model_server.provision_wire.models_dir_as_installed`:
+    an install's ``VCT_LOCAL_MODELS_SOURCE``, else ``<vct root>/local-models``
+    under ``VCT_STATE_DIR``), never a typed path; the reload instruction follows
+    the endpoint row's recorded backend (:func:`vco_lib.local_models_ops.reload_hint`).
+    """
+    from vco_lib.local_model_server import provision_wire
+    from vco_lib.local_models_ops import reload_hint
+
+    root = Path(install_root) if install_root is not None else REPO_ROOT
+    dest = (provision_wire.models_dir_as_installed(root / "infrastructure")
+            or provision_wire.default_local_models_dir())
+    return (f"`python -m vco_lib.local_model_server.provision --model {model_id} --dest {dest}`, "
+            f"then {reload_hint(root, row)}")
+
+
+def backend_unreachable_message(model_id: str, url: str, *, row: Any = None) -> str:
+    """The exit text when the embedding backend does not answer: start it, and
+    place THIS model if it is not on it yet."""
+    return (
+        f"❌ embedding backend unreachable at {url} for model "
+        f"{model_id!r}. This is a RELEASE tool: the backend is REQUIRED "
+        f"(start the local model server; if {model_id!r} is not on it yet, "
+        f"place it: {place_model_command(model_id, row=row)})."
+    )
+
+
+def preflight_failure_message(model_id: str, url: str, exc: BaseException, *,
+                              row: Any = None) -> str:
+    """The exit text when the preflight embed fails: the model is usually not
+    placed yet — the remedy names how, and the reload once."""
+    return (
+        f"❌ preflight embed failed for model {model_id!r} at {url}: "
+        f"{exc}\n   (is the model placed for the local model server? "
+        f"{place_model_command(model_id, row=row)})"
+    )
+
+
+def _build_embedding_service(slot: str, model_id: str, *, row: Any = None):
     """Construct the per-slot EmbeddingService with LOUD preflight checks.
 
     Direct construction (NOT ``for_project()``): the model must be exactly
@@ -401,12 +448,12 @@ def _build_embedding_service(slot: str, model_id: str):
     """
     from vco_lib.embedding_service import (
         DEFAULT_CODE_EMBED_URL,
-        DEFAULT_OLLAMA_URL,
         DEFAULT_TEXT_MODEL,
         EmbeddingService,
     )
+    from vco_lib.local_model_server.endpoint import base_url
 
-    ollama_url = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).strip() or DEFAULT_OLLAMA_URL
+    ollama_url = base_url()
     svc = EmbeddingService(
         project_root=REPO_ROOT,
         ollama_url=ollama_url,
@@ -421,20 +468,13 @@ def _build_embedding_service(slot: str, model_id: str):
             f"not {slot!r} (TEXT_SLOT_MAP) — refusing to build a cross-model sidecar"
         )
     if not svc.text_backend_ready():
-        raise SystemExit(
-            f"❌ embedding backend unreachable at {ollama_url} for model "
-            f"{model_id!r}. This is a RELEASE tool: the backend is REQUIRED "
-            f"(start Ollama and `ollama pull {model_id}`)."
-        )
+        raise SystemExit(backend_unreachable_message(model_id, ollama_url, row=row))
     # Preflight embed: proves the MODEL is actually present (reachability
     # alone doesn't) and that the returned dim matches the slot map.
     try:
         probe = svc.embed_text("shipped-kg-embeddings preflight probe")
     except Exception as exc:
-        raise SystemExit(
-            f"❌ preflight embed failed for model {model_id!r} at {ollama_url}: "
-            f"{exc}\n   (is the model pulled? `ollama pull {model_id}`)"
-        )
+        raise SystemExit(preflight_failure_message(model_id, ollama_url, exc, row=row))
     if len(probe) != svc.text_dim:
         raise SystemExit(
             f"❌ model {model_id!r} returned {len(probe)}-dim vectors but the "
@@ -446,9 +486,11 @@ def _build_embedding_service(slot: str, model_id: str):
 def generate_slot(slot: str, model_id: str) -> Path:
     """Embed every current node for *slot* and atomically write its sidecar."""
     from vco_lib.atomic import atomic_write_text
+    from vco_lib.local_models_ops import _machine_ollama_row
 
     print(f"🔨 building {sidecar_path(slot).name} (model={model_id}) …", flush=True)
-    svc = _build_embedding_service(slot, model_id)
+    row = _machine_ollama_row(None)
+    svc = _build_embedding_service(slot, model_id, row=row)
     try:
         data = build_slot_data(slot, model_id, svc.embed_text, svc.text_dim)
     finally:

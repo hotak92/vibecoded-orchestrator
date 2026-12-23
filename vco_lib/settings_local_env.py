@@ -40,6 +40,7 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CID_TRACKED",
@@ -100,7 +101,7 @@ def _git(folder: Path, *args: str) -> Optional[subprocess.CompletedProcess]:
            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     try:
         return subprocess.run(
-            ["git", "-C", str(folder), *args], capture_output=True, text=True,
+            ["git", "-C", str(folder), *args], capture_output=True, **_text_kwargs(),
             timeout=_GIT_TIMEOUT_S, check=False, env=env,
         )
     except FileNotFoundError:

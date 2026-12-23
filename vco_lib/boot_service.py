@@ -69,6 +69,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from vco_lib.paths import user_home, vct_root_dir
 from vco_lib.timeutil import utc_iso_now
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # ---------------------------------------------------------------------------
 # Service identities
@@ -219,7 +220,7 @@ def render_template(
     result = _mz.render(template_text, values, allowed=_mz.BOOT_UNIT_KEYS, escape=escape)
     if label is not None:
         if not result.clean:
-            _mz.warn(label, result)
+            _mz.warn(label, result, recorded=deferral_folder is not None)
         if deferral_folder is not None:
             _mz.settle_deferrals(deferral_folder, {label: result},
                                  surface=BOOT_UNIT_SURFACE)
@@ -295,24 +296,19 @@ def run_quiet(cmd: Sequence[str], timeout: int = 15) -> Optional[int]:
 
 
 def windows_user_id() -> str:
-    """``DOMAIN\\user`` for the Task Scheduler logon trigger, UNESCAPED.
+    """Current process token's user SID for the Task Scheduler ``<UserId>``.
 
-    Escaping happens once, centrally, in :func:`register_windows` — every
-    value substituted into the Task XML goes through the same escape, so a
-    caller cannot forget one and no value can be escaped twice. Before
-    v0.2.92 this function escaped its own result and was the ONLY escaped
-    value, which is how ``WORKING_DIR`` / ``WRAPPER_SCRIPT`` stayed raw: an
-    install path containing ``&`` produced XML that ``schtasks /Create /XML``
-    rejects outright, the same class of defect v0.2.53 W-P1-5 fixed for
-    ``USERDOMAIN`` alone.
+    Task Scheduler accepts a SID, which remains valid in SSH/service sessions
+    where USERDOMAIN is WORKGROUP. Resolution is shared with ACL hardening; a
+    missing SID fails loudly rather than writing a task for a guessed principal.
+    XML escaping remains centralized in :func:`register_windows`.
     """
-    raw_domain = os.environ.get("USERDOMAIN", "")
-    raw_username = os.environ.get("USERNAME", "")
-    user_id = (raw_domain + ("\\" if raw_domain else "") + raw_username).strip("\\")
-    if user_id:
-        return user_id
-    # POSIX-style fallback (CI / WSL / Git Bash).
-    return os.environ.get("USER", "user")
+    from vco_lib.gateway_package import ensure_importable
+
+    ensure_importable()
+    from model_router.fileperms import current_user_sid  # pyright: ignore[reportMissingImports]
+
+    return current_user_sid()
 
 
 def xml_escape_content(value: object) -> str:
@@ -378,6 +374,31 @@ def launchd_plist_path(spec: BootServiceSpec, home: Optional[Path] = None) -> Pa
         (home or user_home()) / "Library" / "LaunchAgents"
         / f"{spec.plist_label}.plist"
     )
+
+
+#: macOS privacy (TCC) protected top-level folders. `launchd` cannot execute a
+#: LaunchAgent whose program/working dir is inside one unless the user grants
+#: Full Disk Access — the job exits 126.
+MACOS_TCC_PROTECTED_DIRS: tuple[str, ...] = ("Documents", "Desktop", "Downloads")
+
+
+def macos_protected_install_dir(path, home: Optional[Path] = None) -> Optional[str]:
+    """The TCC-protected folder *path* lives under, else ``None``.
+
+    Returns ``"Documents"`` / ``"Desktop"`` / ``"Downloads"`` when *path* is at
+    or below ``<home>/<folder>`` (v0.2.110 P2: a LaunchAgent for such an
+    install fails with exit 126). ``home`` is injectable for tests.
+    """
+    try:
+        root = Path(home or user_home()).resolve()
+        target = Path(path).resolve()
+    except OSError:
+        return None
+    for folder in MACOS_TCC_PROTECTED_DIRS:
+        protected = root / folder
+        if target == protected or protected in target.parents:
+            return folder
+    return None
 
 
 def linux_log_file(spec: BootServiceSpec, home: Optional[Path] = None) -> Path:
@@ -523,7 +544,7 @@ def _enable_linger(on_event: EventSink) -> None:
     try:
         probe = subprocess.run(
             [loginctl, "show-user", user, "--property=Linger"],
-            check=False, capture_output=True, text=True, timeout=5,
+            check=False, capture_output=True, **_text_kwargs(), timeout=5,
         )
         already_lingering = "Linger=yes" in probe.stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -601,7 +622,7 @@ def register_macos(
     try:
         proc = subprocess.run(
             [launchctl, "bootstrap", target, str(plist_path)],
-            check=False, capture_output=True, text=True, timeout=10,
+            check=False, capture_output=True, **_text_kwargs(), timeout=10,
         )
         bootstrap_rc = proc.returncode
     except (OSError, subprocess.TimeoutExpired):
@@ -973,7 +994,7 @@ def status(
         try:
             out = subprocess.run(
                 [systemctl, "--user", "is-enabled", spec.unit_name],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.DISABLED
@@ -992,7 +1013,7 @@ def status(
         try:
             out = subprocess.run(
                 [launchctl, "print", f"gui/{uid}/{spec.plist_label}"],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.DISABLED
@@ -1005,7 +1026,7 @@ def status(
         try:
             probe = subprocess.run(
                 [schtasks, "/Query", "/TN", spec.task_name],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.NOT_INSTALLED
@@ -1014,7 +1035,7 @@ def status(
         try:
             detail = subprocess.run(
                 [schtasks, "/Query", "/TN", spec.task_name, "/V", "/FO", "LIST"],
-                check=False, capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             return BootStatus.ENABLED
@@ -2137,6 +2158,8 @@ GATEWAY_STATE_FILES = (
     "model-gateway.token",
     GATEWAY_PID_BASENAME,
     GATEWAY_PORT_BASENAME,
+    # The daemon's recorded bind host (``model_router.config._HOST_BASENAME``).
+    "model-gateway.host",
     "logs/model-gateway.log",
     "model-gateway/chat_model_context.json",
     # Written ONLY when something already occupied the export path before
@@ -2147,6 +2170,9 @@ GATEWAY_STATE_FILES = (
     # The last 5h reset time per quota vendor (model_router.config
     # .usage_resets_path), kept so the Kimi 5h estimate survives a restart.
     "model-gateway/usage_window_resets.json",
+    # Which conversations carry an account-fallback notice, and where
+    # (model_router.config.notice_ledger_path).
+    "model-gateway/account_notices.json",
 )
 
 #: Emptied-then-removed if and only if nothing else is left inside it.

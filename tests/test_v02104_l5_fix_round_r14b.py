@@ -96,7 +96,8 @@ def test_tracked_local_file_gets_no_machine_value(repo: Path):
     assert sle.tracked_still(repo) is False
     cp.apply_project_env(_bundle(repo))
     assert _env(repo / LOCAL)["VCT_PROJECT_ID"] == "r14b-uuid"
-    assert "VCT_PROJECT_ID" not in _env(repo / SETTINGS)
+    project_id_in_settings = "VCT_PROJECT_ID" in _env(repo / SETTINGS)
+    assert not project_id_in_settings
     assert not _has(repo, sle.CID_TRACKED)
 
 
@@ -238,7 +239,8 @@ def test_unregister_clears_every_machine_key_from_the_local_file(tmp_path):
     }])
     bundle = cp.project_env_from_db("unreg-uuid", db_path=db)
     cp.apply_project_env(bundle)
-    assert "VCT_PROJECT_ID" in _env(project / LOCAL)
+    project_id_in_local = "VCT_PROJECT_ID" in _env(project / LOCAL)
+    assert project_id_in_local
     assert "VCT_PROJECT_ID" not in _rust_keys(), "the case this test exists for"
 
     unregister_env.strip_routing_keys(project, _rust_keys(), project_id="unreg-uuid", db_path=db)
@@ -287,7 +289,7 @@ def test_root_install_moves_its_machine_env_to_settings_local(install_py):
 
     moved = _route(mod, root)
 
-    assert set(moved) == {"WEAVIATE_URL", "OLLAMA_URL", "CODE_EMBED_SERVICE_URL", "GRPC_PORT"}
+    assert set(moved) == {"WEAVIATE_URL", "LOCAL_MODELS_URL", "CODE_EMBED_SERVICE_URL", "GRPC_PORT"}
     settings = json.loads((root / SETTINGS).read_text(encoding="utf-8"))
     assert not set(settings["env"]) & set(moved)
     assert settings["env"]["KG_COLLECTION"] == defaults["env"]["KG_COLLECTION"]
@@ -318,7 +320,8 @@ def test_launcher_less_install_writes_kg_base_dir(tmp_path):
     result = _apply_standalone_env(folder, orchestrator_root=None, project_name="Fake")
     assert result["action"] == "applied", result
     assert _env(folder / LOCAL)["KG_BASE_DIR"] == str(folder.resolve())
-    assert "KG_BASE_DIR" not in _env(folder / SETTINGS)
+    kg_base_in_settings = "KG_BASE_DIR" in _env(folder / SETTINGS)
+    assert not kg_base_in_settings
 
 
 def test_continuity_names_the_file_the_value_came_from(tmp_path):
@@ -326,7 +329,7 @@ def test_continuity_names_the_file_the_value_came_from(tmp_path):
 
     (tmp_path / ".claude").mkdir()
     (tmp_path / SETTINGS).write_text(json.dumps({"env": {"WEAVIATE_URL": "http://localhost:8099"}}), encoding="utf-8")
-    (tmp_path / LOCAL).write_text(json.dumps({"env": {"OLLAMA_URL": "http://localhost:11999"}}), encoding="utf-8")
+    (tmp_path / LOCAL).write_text(json.dumps({"env": {"LOCAL_MODELS_URL": "http://localhost:11999"}}), encoding="utf-8")
     got = service_reconcile._continuity(tmp_path)
     assert "settings.json" in repr(got["weaviate"]) and "settings.local.json" not in repr(got["weaviate"])
-    assert "settings.local.json" in repr(got["ollama"])
+    assert "settings.local.json" in repr(got["local_models"])

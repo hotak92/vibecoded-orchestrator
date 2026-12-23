@@ -50,7 +50,7 @@ subsystem) —
                                 (the ``kg_summaries_degraded`` pending set;
                                 REPORTED — the module owns the lifecycle)
     local_summary_model         ``vco_lib.local_summary_model.status`` (the
-                                user's on/off switch + whether Ollama holds
+                                user's on/off switch + whether the local model server holds
                                 the model; informational, never a problem)
 
 v0.2.92 WP-14/WP-7 — what the last five close
@@ -118,9 +118,10 @@ install.py's re-probe pass runs — and one of those may poll the local hub's
 ``/api/v1/health`` on the resolved port. Loopback-only, sub-second, and the
 same verdict install.py would have reached; noted here so the "exactly one"
 sentence above stays about the DOCTOR's own probes, which it still is.
-Likewise ``local_summary_model`` (v0.2.106) asks the machine's own Ollama
-``/api/tags`` (the ``service_endpoints`` URL, bounded at 5 s, read-only)
-whether the summary model is downloaded — a local service, not the wire,
+Likewise ``local_summary_model`` (v0.2.106) asks the machine's own local
+model server's ``/v1/models`` (v0.2.111; the ``service_endpoints`` URL,
+bounded at 5 s, read-only) whether the summary model is downloaded, and
+whether that server is a foreign one (an adopted Ollama) — a local service, not the wire,
 behind the ``local_summary_status`` seam.
 """
 from __future__ import annotations
@@ -141,6 +142,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from vco_lib import remedy_shell
 from vco_lib.paths import msys_drive_path_to_windows
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: Report contract version (the GUI + tests pin it).
 SCHEMA_VERSION = 1
@@ -160,6 +162,11 @@ FIX_DEFER = "defer"
 #: the CLI run. See :data:`PROBES` for what each excludes and why.
 SCOPE_FULL = "full"
 SCOPE_BOOT = "boot"
+#: Context key (v0.2.111 PN-4, owner ruling 2026-12-16): set ONLY by the
+#: on-demand ``vco doctor`` (:func:`run_from_args`). With it, the
+#: ``local_models_gpu`` probe adds L2 — one short llama-server test load;
+#: without it (install's doctor phase, any other caller) it runs L0 + L1 only.
+CTX_GPU_TEST_LOAD = "gpu_test_load"
 
 #: v0.2.95 F4. The exact command that (re)produces the bootstrap envelope a
 #: standalone ``vco doctor`` needs for ``prereqs`` / ``launcher_binary_fresh``.
@@ -267,6 +274,21 @@ from vco_lib.weaviate_raft_guard import CID_INDEX_MISSING as CID_WEAVIATE_INDEX_
 from vco_lib.weaviate_raft_guard import CID_REPLAY_EXPOSED as CID_WEAVIATE_REPLAY_EXPOSED  # noqa: E402
 from vco_lib.weaviate_raft_guard import CID_UNCAPPED as CID_WEAVIATE_UNCAPPED  # noqa: E402
 
+#: v0.2.110 (lane HOOKEXEC): Claude Code version is below 2.1.139, which
+#: introduced exec-form hooks (``args: string[]``). An older client ignores
+#: ``args`` and spawns bare ``powershell.exe`` with no arguments, hanging every
+#: Windows hook until its timeout. Doctor-owned and self-resolving.
+CID_CLAUDE_CODE_BELOW_MIN = "claude_code_below_min_version"
+
+#: v0.2.111: a project's settings env pins RL_SERVER_URL / RL_SERVER_PORT to
+#: a URL that cannot rerank. Probe, entry and cid live in :mod:`vco_lib.rl_legacy`.
+from vco_lib.rl_legacy import CID_ENV_PIN_STALE as CID_RL_ENV_PIN_STALE  # noqa: E402
+
+#: v0.2.111 PN-4: a loaded local model is not offloading its layers to the GPU
+#: (L2 of vco_lib.gpu_verify — it runs only here). Probe + entry live in
+#: :mod:`vco_lib.doctor_infra`; the row's one builder is in ``gpu_verify``.
+from vco_lib.gpu_verify import CID_LOCAL_MODELS_GPU_NOT_OFFLOADING  # noqa: E402
+
 #: condition_ids the DOCTOR owns END-TO-END: it detects them AND emits them.
 #: A cid another component owns (``launcher_binary_stale``) is REPORTED by the
 #: doctor but emitted by its owner — re-emitting it here would fork its
@@ -278,7 +300,8 @@ DOCTOR_OWNED_CIDS: tuple[str, ...] = (
     CID_INSTALL_MARKER_UNBACKED, CID_FORMER_LAUNCHER_CLI,
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
-    CID_WEAVIATE_UNCAPPED,
+    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
 )
 
 #: Doctor-owned cids the doctor also RESOLVES when its own probe reports OK.
@@ -291,7 +314,8 @@ DOCTOR_SELF_RESOLVING_CIDS: tuple[str, ...] = (
     CID_CODE_EMBED_IMAGE_STALE, CID_GATEWAY_UNRUNNABLE,
     CID_COMPOSE_OVERRIDE_PAIR_DIVERGED, CID_PLAYWRIGHT_BROWSER_MISSING,
     CID_KG_PRIMARY_SHARED, CID_WEAVIATE_INDEX_MISSING, CID_WEAVIATE_REPLAY_EXPOSED,
-    CID_WEAVIATE_UNCAPPED,
+    CID_WEAVIATE_UNCAPPED, CID_CLAUDE_CODE_BELOW_MIN, CID_RL_ENV_PIN_STALE,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING,
 )
 
 #: Env override for the free-space floor, in GiB (float). Default
@@ -496,11 +520,69 @@ class DoctorResolvers:
     #: raft / memory-cap probes run from a described Weaviate, no service.
     weaviate_raft_scan: Optional[Callable[[Path], Any]] = None
     weaviate_mem_cap: Optional[Callable[[], Any]] = None
+    #: (test_load=bool) -> ``(row, runtime, verdicts)`` or None (v0.2.111
+    #: PN-4): the local model server's L0/L1 GPU reading, plus the L2 test
+    #: load when ``test_load``. Injected so the probe runs from described
+    #: verdicts — no container exec/inspect, no test load.
+    local_models_gpu: Optional[Callable[..., Any]] = None
+    #: () -> raw ``claude --version`` string or None (v0.2.110, lane HOOKEXEC).
+    #: Injected so the minimum-version probe never shells out to a real CLI.
+    claude_version: Optional[Callable[[], Optional[str]]] = None
+    #: Platform tag (``"win32"``, ``"linux"``, ``"darwin"``). Defaults to
+    #: ``sys.platform``; injected so Windows-only version gating is testable
+    #: on Linux/macOS CI.
+    platform_name: Optional[str] = None
+    #: v0.2.111 RL leftovers (:mod:`vco_lib.rl_legacy`, the ONE reader of
+    #: each): (folder) -> stale env pins or None; () -> RL-server units;
+    #: () -> legacy corpus files; () -> foreign-interpreter MCP rows or None.
+    rl_stale_pins: Optional[Callable[[Path], Optional[list]]] = None
+    rl_units: Optional[Callable[[], list]] = None
+    rl_legacy_corpus: Optional[Callable[[], list]] = None
+    foreign_mcp_rows: Optional[Callable[[], Optional[list]]] = None
+
+    def resolve_rl_stale_pins(self, folder: Path) -> Optional[list]:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        fn = self.rl_stale_pins or (lambda f: _rl.find_stale_pins(folder=f))
+        try:
+            return fn(folder)
+        except Exception:  # noqa: BLE001 — could not look is not a verdict
+            return None
+
+    def resolve_rl_units(self) -> list:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        return (self.rl_units or _rl.find_rl_units)()
+
+    def resolve_rl_legacy_corpus(self) -> list:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        return (self.rl_legacy_corpus or _rl.legacy_corpus)()
+
+    def resolve_foreign_mcp_rows(self) -> Optional[list]:
+        from vco_lib import rl_legacy as _rl  # noqa: PLC0415
+
+        return (self.foreign_mcp_rows or _rl.find_foreign_mcp_rows)()
+
+    def resolve_claude_version(self) -> Optional[str]:
+        if self.claude_version is not None:
+            return self.claude_version()
+        from vco_lib import claude_cli as _cc  # noqa: PLC0415
+
+        return _cc.probe_claude_version()
+
+    def resolve_platform_name(self) -> str:
+        return self.platform_name if self.platform_name is not None else sys.platform
 
     def resolve_weaviate_raft_scan(self, folder: Path):
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
 
         return (self.weaviate_raft_scan or _rg.default_scan)(folder)
+
+    def resolve_local_models_gpu(self, *, test_load: bool = False):
+        from vco_lib import doctor_infra  # noqa: PLC0415
+
+        return (self.local_models_gpu or doctor_infra.default_local_models_gpu)(test_load=test_load)
 
     def resolve_weaviate_mem_cap(self):
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
@@ -1440,6 +1522,105 @@ def probe_rl_telemetry_loss(folder: Path, res: DoctorResolvers, ctx: dict) -> li
     ]
 
 
+def probe_claude_code_version(
+    folder: Path, res: DoctorResolvers, ctx: dict,
+) -> list[Finding]:
+    """Verify Claude Code supports exec-form command hooks (>= 2.1.139) for a
+    project whose settings files actually declare exec-form hooks.
+
+    v0.2.110 (lane HOOKEXEC): VCO's Windows settings template registers every
+    hook in Claude Code's exec form (``"command": "powershell.exe"``,
+    ``"args": [...]``) so hooks spawn PowerShell directly without a Git Bash
+    shell hop. Exec form was introduced in Claude Code 2.1.139; an older
+    client ignores ``args``, spawns bare ``powershell.exe`` with no arguments,
+    and hangs until each hook's timeout.
+
+    Gated strictly on actual exec-form registrations
+    (:func:`vco_lib.claude_cli.has_exec_form_hooks`): a Windows project still
+    on shell-form hooks (or with no hooks) is not currently broken and gets
+    ``STATUS_OK`` with no condition id (so an open preflight deferral is not
+    falsely self-resolved either). The "about to convert" case on bundle
+    install/update is enforced before writing settings in
+    :mod:`vco_lib.bundle_settings_io`.
+    """
+    from vco_lib import claude_cli as _cc  # noqa: PLC0415
+
+    plat = res.resolve_platform_name()
+    if not _cc.has_exec_form_hooks(folder):
+        return [
+            Finding(
+                probe="claude_code_version",
+                status=STATUS_OK,
+                summary="no exec-form hooks registered in this project",
+                detail={"platform": plat, "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION},
+            )
+        ]
+
+    envelope = ctx.get("bootstrap_envelope")
+    version_text: Optional[str] = None
+    if isinstance(envelope, dict):
+        sys_block = envelope.get("system")
+        if isinstance(sys_block, dict):
+            cli_block = sys_block.get("claude_cli")
+            if isinstance(cli_block, dict) and isinstance(cli_block.get("version"), str):
+                version_text = cli_block["version"]
+    if version_text is None:
+        version_text = res.resolve_claude_version()
+
+    parsed = _cc.parse_claude_version(version_text)
+    if parsed is None:
+        return [
+            Finding(
+                probe="claude_code_version",
+                status=STATUS_UNKNOWN,
+                summary=(
+                    "Claude Code CLI version could not be determined; exec-form "
+                    f"hooks require Claude Code >= {_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION}"
+                ),
+                detail={"min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION},
+            )
+        ]
+
+    installed_str = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+    if parsed >= _cc.MIN_EXEC_FORM_CLAUDE_CODE_TUPLE:
+        return [
+            Finding(
+                probe="claude_code_version",
+                status=STATUS_OK,
+                condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+                summary=(
+                    f"Claude Code {installed_str} supports exec-form hooks "
+                    f"(minimum {_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION})"
+                ),
+                detail={
+                    "installed_version": installed_str,
+                    "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION,
+                },
+            )
+        ]
+
+    return [
+        Finding(
+            probe="claude_code_version",
+            status=STATUS_PROBLEM,
+            summary=(
+                f"Claude Code {installed_str} is below the minimum "
+                f"{_cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION} required for exec-form "
+                "hooks (`args: string[]`): an older client ignores `args` and "
+                "spawns bare `powershell.exe` with no arguments, hanging every "
+                "Windows hook until its timeout"
+            ),
+            fix=FIX_DEFER,
+            condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+            command=_cc.CLAUDE_CODE_UPGRADE_COMMAND,
+            detail={
+                "installed_version": installed_str,
+                "min_version": _cc.MIN_EXEC_FORM_CLAUDE_CODE_VERSION,
+            },
+        )
+    ]
+
+
 def probe_prereqs(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
     """Consume the ``--bootstrap`` envelope's ``missing_prereqs``.
 
@@ -2048,6 +2229,16 @@ def probe_code_embed_image(folder: Path, res: DoctorResolvers, ctx: dict) -> lis
 
     root = Path(folder)
     if not (root / "vco_lib" / "__init__.py").is_file():
+        return []
+
+    # v0.2.110 P7: a code_embed container that is NOT part of this install's
+    # stack — `infrastructure/.env` marker CODE_EMBED_IN_STACK=false (a GPU host
+    # serving code through Ollama, or a CPU-only host) — never runs, so a
+    # "service down" / "stale" finding is noise about a service this install
+    # does not have. A pre-v0.2.102 install has NO marker (None): keep the old
+    # probe there (nothing to key on).
+    from vco_lib.compose_env import read_code_embed_in_stack  # noqa: PLC0415
+    if read_code_embed_in_stack(root / "infrastructure") is False:
         return []
 
     state = res.resolve_code_embed_state(root)
@@ -4192,7 +4383,7 @@ def _git_bash_dir_as_windows(posix_dir: str) -> "str | None":
         return None
     try:
         proc = subprocess.run([cygpath, "-w", posix_dir], capture_output=True,
-                              text=True, timeout=10, check=False)
+                              **_text_kwargs(), timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     text = proc.stdout.strip()
@@ -4798,12 +4989,12 @@ def probe_retired_endpoint_env(folder: Path, res: DoctorResolvers, ctx: dict) ->
     rows = se.load_rows()
     in_force = {
         "VCT_WEAVIATE_URL": se.render_url("weaviate", rows.get("weaviate")),
-        "VCT_OLLAMA_URL": se.render_url("ollama", rows.get("ollama")),
+        "VCT_OLLAMA_URL": se.render_url("local_models", rows.get("local_models")),
         "VCT_GRPC_PORT": str(se.render_grpc_port(rows.get("weaviate"))),
     }
     parts = [f"{k}={v} (ignored; in force: {in_force[k]})" for k, v in sorted(found.items())]
     lines = [f"unset {' '.join(sorted(found))}   # and drop them from your shell profile"]
-    for name, service in (("VCT_WEAVIATE_URL", "weaviate"), ("VCT_OLLAMA_URL", "ollama")):
+    for name, service in (("VCT_WEAVIATE_URL", "weaviate"), ("VCT_OLLAMA_URL", "local_models")):
         value = found.get(name)
         if value and value.rstrip("/") != in_force[name]:
             lines.append(f"# only if {value} really is your {service}:")
@@ -4815,6 +5006,67 @@ def probe_retired_endpoint_env(folder: Path, res: DoctorResolvers, ctx: dict) ->
         fix=FIX_DEFER,
         command="\n".join(lines),
         detail={"exported": found, "in_force": {k: in_force[k] for k in found}},
+    )]
+
+
+def probe_codegraph_source_polluters(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Report code-graph rows stamped with a root that is no longer enabled.
+
+    Read-only, exact per-source cursor census over the five CODE collections —
+    never KG/Development and never a tokenized Aggregate/Like. Each finding's
+    command uses the purge CLI's explicit ``--source`` mode, so the printed
+    remedy targets exactly the polluter this probe positively identified.
+    """
+    from vco_lib import codegraph_resync  # noqa: PLC0415
+    from vco_lib import codegraph_source_purge as csp  # noqa: PLC0415
+    from vco_lib import project_config  # noqa: PLC0415
+
+    try:
+        cfg = project_config.resolve(folder)
+        prefix = str(getattr(cfg, "code_graph_collection_prefix", "") or "")
+        if not prefix:
+            return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                            summary="no code-graph collection prefix is bound to this project")]
+        primary = codegraph_resync.primary_sources_for(folder)
+        if primary is None:
+            return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                            summary="the primary project_source forms could not be determined")]
+        # Resolved forms on both sides (v0.2.111 L8): the analyzer stamps
+        # `Path.resolve()`, so a symlinked or differently spelled enabled
+        # folder is still an enabled root, never a polluter.
+        enabled = csp.enabled_extra_forms(cfg)
+        counts = csp.count_rows_by_project_source(prefix)
+    except Exception as exc:  # noqa: BLE001 — unknown is never a false all-clear
+        return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                        summary=f"code-graph source census unavailable: {exc}")]
+    if counts is None:
+        return [Finding(probe="codegraph_source_polluters", status=STATUS_UNKNOWN,
+                        summary="code-graph source census could not list every collection")]
+    allowed = {csp._posix_form(f) for f in primary} | enabled
+    polluters = {
+        source: count for source, count in counts.items()
+        if source and count > 0 and not (csp.source_forms(source) & allowed)
+    }
+    if not polluters:
+        return [Finding(probe="codegraph_source_polluters", status=STATUS_OK,
+                        summary="every code-graph project_source is an enabled root")]
+    summary = "; ".join(
+        f"{source}: {count} object(s)" for source, count in sorted(polluters.items()))
+    # The interpreter running this doctor imports vco_lib, so the printed
+    # command runs as shown; quoting follows the user's shell (remedy_shell).
+    command = remedy_shell.steps(*(
+        remedy_shell.command_line([
+            sys.executable, "-m", "vco_lib.codegraph_source_purge",
+            "--project-root", str(folder), "--source", source, "--json",
+        ])
+        for source in sorted(polluters)
+    ))
+    return [Finding(
+        probe="codegraph_source_polluters",
+        status=STATUS_PROBLEM,
+        summary="code-graph objects from non-enabled root(s): " + summary,
+        command=command,
+        detail={"polluters": polluters},
     )]
 
 
@@ -4853,21 +5105,37 @@ def probe_agent_model_ids(folder: Path, res: DoctorResolvers, ctx: dict) -> list
             status=STATUS_OK,
             summary="every agent definition names a known gateway model id",
         )]
-    parts = []
+    from vco_lib.module_gated_delivery import AGENT_ID_SUPERSEDED  # noqa: PLC0415
+
+    unknown_parts: list[str] = []
+    superseded_parts: list[str] = []
     lines = []
     for pr in problems:
-        hint = (" (did you mean " + " or ".join(pr["suggestions"]) + "?)"
-                if pr.get("suggestions") else "")
-        parts.append(f"{display_path(pr['path'])}: {pr['model']!r}{hint}")
+        if pr.get("kind") == AGENT_ID_SUPERSEDED:
+            superseded_parts.append(
+                f"{display_path(pr['path'])}: {pr['model']!r} "
+                f"(newest: {pr['suggestions'][0]})")
+        else:
+            hint = (" (did you mean " + " or ".join(pr["suggestions"]) + "?)"
+                    if pr.get("suggestions") else "")
+            unknown_parts.append(f"{display_path(pr['path'])}: {pr['model']!r}{hint}")
         fix_line = f"# edit {pr['path']}: model: {pr['model']}"
         if pr.get("suggestions"):
             fix_line += f"  ->  model: {pr['suggestions'][0]}"
         lines.append(fix_line)
+    sentences = []
+    if unknown_parts:
+        sentences.append(
+            f"{len(unknown_parts)} agent definition(s) name a gateway model id "
+            "the router does not know: " + "; ".join(unknown_parts))
+    if superseded_parts:
+        sentences.append(
+            f"{len(superseded_parts)} agent definition(s) pin a gateway model "
+            "superseded by a newer one of its family: " + "; ".join(superseded_parts))
     return [Finding(
         probe="agent_model_ids",
         status=STATUS_PROBLEM,
-        summary=(f"{len(problems)} agent definition(s) name a gateway model id "
-                 "the router does not know: " + "; ".join(parts)),
+        summary=". ".join(sentences),
         fix=FIX_DEFER,
         command="\n".join(lines),
         detail={"agent_id_problems": problems},
@@ -4886,6 +5154,19 @@ def probe_compose_override_pair(folder: Path, res: DoctorResolvers, ctx: dict) -
     from vco_lib import doctor_infra  # noqa: PLC0415
 
     return doctor_infra.probe_compose_override_pair(folder, res, ctx)
+
+
+def probe_local_models_gpu(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Shim — the probe lives in :mod:`vco_lib.doctor_infra` (v0.2.111 PN-4)."""
+    from vco_lib import doctor_infra  # noqa: PLC0415
+
+    return doctor_infra.probe_local_models_gpu(folder, res, ctx)
+
+
+def _local_models_gpu_entry(finding: Finding):
+    from vco_lib import doctor_infra  # noqa: PLC0415
+
+    return doctor_infra.local_models_gpu_entry(finding)
 
 
 def _compose_override_pair_entry(finding: Finding):
@@ -4927,6 +5208,23 @@ def _kg_primary_shared_entry(finding: Finding):
     return kg_primary_shared.doctor_entry(finding)
 
 
+def _rl_legacy_probe(name: str):
+    """Shim factory — the v0.2.111 RL-leftover probes live in
+    :mod:`vco_lib.rl_legacy`."""
+    def probe(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+        from vco_lib import rl_legacy  # noqa: PLC0415
+
+        return getattr(rl_legacy, name)(folder, res, ctx)
+    probe.__name__ = f"rl_legacy_{name}"
+    return probe
+
+
+def _rl_env_pin_entry(finding: Finding):
+    from vco_lib import rl_legacy  # noqa: PLC0415
+
+    return rl_legacy.doctor_entry(finding)
+
+
 def probe_weaviate_raft(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
     """Shim — the probe lives in :mod:`vco_lib.weaviate_raft_guard` (v0.2.106)."""
     from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
@@ -4945,6 +5243,13 @@ def _weaviate_entry(finding: Finding):
     from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
 
     return _rg.doctor_entry(finding)
+
+
+def probe_legacy_document_chunks(folder: Path, res: DoctorResolvers, ctx: dict) -> list[Finding]:
+    """Shim — the probe lives in :mod:`vco_lib.legacy_document_chunks` (v0.2.111)."""
+    from vco_lib import legacy_document_chunks as _ldc  # noqa: PLC0415
+
+    return _ldc.probe(folder, res, ctx)
 
 
 PROBES: dict = {
@@ -5020,6 +5325,14 @@ PROBES: dict = {
     # for the boot-promise reason (the pair changes only through an
     # install/update or a hand edit the next full run reads).
     "compose_override_pair": (probe_compose_override_pair, (SCOPE_FULL,)),
+    # v0.2.111 PN-4: full-only — container inspect/exec (L0, L1), and only in
+    # the on-demand `vco doctor` (CTX_GPU_TEST_LOAD) the L2 test load: one
+    # short llama-server beside the running one, stopped by itself. Owns and
+    # self-resolves only the L2 cid `local_models_gpu_not_offloading` (L2 runs
+    # nowhere else); the L0/L1 cids are REPORTED-not-owned (vco_lib.gpu_verify
+    # emits and resolves them at install and session start). Full-only, so no
+    # boot promise is touched.
+    "local_models_gpu": (probe_local_models_gpu, (SCOPE_FULL,)),
     # v0.2.102 W6-Z4: full-only — a directory scan of the npx cache + two
     # small JSON reads + one marker stat. Doctor-owned, self-resolving
     # `playwright_browser_missing`; full-only for the same boot-promise reason
@@ -5047,6 +5360,9 @@ PROBES: dict = {
     # entry can clear), so the boot counter must never point at it. It runs
     # where it is read: `vco doctor` and install/update's end-of-run report.
     "retired_endpoint_env": (probe_retired_endpoint_env, (SCOPE_FULL,)),
+    # v0.2.111: full-only — an exact cursor census of every code collection.
+    # Read-only; each unexpected source gets an explicit, working purge command.
+    "codegraph_source_polluters": (probe_codegraph_source_polluters, (SCOPE_FULL,)),
     # v0.2.102 W6-U: full-only for the same promise reason — no registered
     # condition (only a clean force walk clears it). Names the files a graph
     # was certified without, so the accepted-failure state is never silent.
@@ -5055,6 +5371,15 @@ PROBES: dict = {
     # ledger's surface (lost hub POSTs, skipped dual-log twins). No registered
     # condition: a loss is a count to watch, not a ledger entry to clear.
     "rl_telemetry_loss": (probe_rl_telemetry_loss, (SCOPE_FULL,)),
+    # v0.2.111: full-only — leftovers of the pre-container RL servers
+    # (vco_lib.rl_legacy). Env pins: doctor-owned, self-resolving
+    # `rl_server_env_pin_stale` (one /health GET per pinned project). Units,
+    # legacy corpus, foreign-interpreter MCP rows: named, no condition (only
+    # the owner's own action clears them; VCO never acts on them).
+    "rl_server_env_pins": (_rl_legacy_probe("probe_env_pins"), (SCOPE_FULL,)),
+    "rl_server_units": (_rl_legacy_probe("probe_units"), (SCOPE_FULL,)),
+    "rl_legacy_corpus": (_rl_legacy_probe("probe_legacy_corpus"), (SCOPE_FULL,)),
+    "mcp_rows_foreign_interpreter": (_rl_legacy_probe("probe_mcp_rows"), (SCOPE_FULL,)),
     # v0.2.100 F-W3-05: full-only — no registered condition (the definitions
     # are the user's files; nothing VCO runs can clear the finding), so the
     # boot counter must never point at it (the v0.2.92 promise reason).
@@ -5063,6 +5388,17 @@ PROBES: dict = {
     # count, total size and oldest age. No registered condition (VCO's own
     # SessionStart sweep cleans it; the count is reported, not graded).
     "scratch_dir": (probe_scratch_dir, (SCOPE_FULL,)),
+    # v0.2.110 (lane HOOKEXEC): full-only — checks Claude Code >= 2.1.139 on
+    # Windows (or whenever settings.json declares exec-form hooks). Reuses
+    # bootstrap_envelope's claude_cli version when injected; no-op on POSIX
+    # projects without exec-form hooks.
+    "claude_code_version": (probe_claude_code_version, (SCOPE_FULL,)),
+    # v0.2.111 (context-index lane): full-only, one GET /v1/schema. Names the
+    # retired `DocumentChunks` class (process_documents' old target) when it
+    # exists AND has that script's schema, with the exact delete command —
+    # never drops it; a foreign class of that name gets no command. No registered
+    # condition (only the user's choice clears it), so never at boot.
+    "legacy_document_chunks": (probe_legacy_document_chunks, (SCOPE_FULL,)),
 }
 
 
@@ -5631,6 +5967,29 @@ def _former_launcher_cli_entry(finding: Finding):
     )
 
 
+def _claude_code_version_entry(finding: Finding):
+    from vco_lib.deferral_report import DeferralEntry
+
+    return DeferralEntry(
+        condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+        title="Claude Code is below 2.1.139 — Windows exec-form hooks will hang",
+        detected=finding.summary,
+        why_deferred=(
+            "Upgrading Claude Code changes the user's global installation, so "
+            "VCO never does it unattended. Since v0.2.110 VCO registers "
+            "Windows hooks in Claude Code's exec form (`command` + `args`, "
+            "introduced in Claude Code 2.1.139) to avoid spawning Git Bash "
+            "for every hook. An older Claude Code ignores `args` and spawns "
+            "bare `powershell.exe`, which hangs until each hook's timeout. "
+            "This entry clears itself on the first run after Claude Code is "
+            "upgraded to >= 2.1.139."
+        ),
+        command_to_apply=finding.command,
+        severity="critical",
+        kg_node_refs=["docs/CLAUDE_CODE_COMPATIBILITY.md"],
+    )
+
+
 _ENTRY_BUILDERS: dict = {
     CID_NPX_MISSING: _npx_entry,
     CID_DISK_SPACE_LOW: _disk_space_entry,
@@ -5647,6 +6006,9 @@ _ENTRY_BUILDERS: dict = {
     CID_WEAVIATE_INDEX_MISSING: _weaviate_entry,
     CID_WEAVIATE_REPLAY_EXPOSED: _weaviate_entry,
     CID_WEAVIATE_UNCAPPED: _weaviate_entry,
+    CID_CLAUDE_CODE_BELOW_MIN: _claude_code_version_entry,
+    CID_RL_ENV_PIN_STALE: _rl_env_pin_entry,
+    CID_LOCAL_MODELS_GPU_NOT_OFFLOADING: _local_models_gpu_entry,
 }
 
 
@@ -5894,13 +6256,13 @@ def run_from_args(args: argparse.Namespace) -> int:
         # reconcile the ledger — with the reconcile honouring --no-emit and
         # the log line silenced (stdout is a machine contract on this path;
         # the cleared cids are observable through the payload's ledger probe).
-        ctx: dict = {}
+        ctx: dict = {CTX_GPU_TEST_LOAD: True}
         supply_missing_install_context(folder, ctx)
         if emit:
             reconcile_probe_cleared(
                 folder, extras=ctx.get("launcher_probe_extras") or {}, log=lambda _l: None
             )
-        report = run_doctor(folder, scope=args.scope, context=ctx or None)
+        report = run_doctor(folder, scope=args.scope, context=ctx)
         if emit:
             emit_findings(folder, report)
         print(json.dumps(report.to_dict()))
@@ -5912,6 +6274,8 @@ def run_from_args(args: argparse.Namespace) -> int:
         # retry dispatch. A retry is a bigger side effect than the entry it
         # would clear, so the quieter flag must not leave it armed.
         sink=None,
+        # The on-demand doctor is the one caller that runs the GPU test load.
+        context={CTX_GPU_TEST_LOAD: True},
         auto_fix=auto_fix and emit,
         emit=emit,
     )

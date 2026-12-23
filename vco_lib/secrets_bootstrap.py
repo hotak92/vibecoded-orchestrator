@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vco_lib.hub_ensure import running_hub_port
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # Soft probe timeout for the git-credential-helper detection.
 # Matches install.py's BOOTSTRAP_PROBE_TIMEOUT_S default.
@@ -66,7 +67,7 @@ def detect_secrets_envelope(
         r = subprocess.run(
             ["git", "config", "--global", "--get-all",
              "credential.https://github.com.helper"],
-            capture_output=True, text=True,
+            capture_output=True, **_text_kwargs(),
             timeout=probe_timeout_s,
         )
         helper_registered = (

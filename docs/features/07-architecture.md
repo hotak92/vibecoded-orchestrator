@@ -19,6 +19,18 @@ The composition contract is one-directional: Launcher writes, Orchestrator reads
 ### Hub API contract (`~/.vct/hub.port`)
 The Launcher writes its IPC port to `~/.vct/hub.port`; the Orchestrator and CLI tools query `http://localhost:<port>/` for per-project module enablement status and to resolve per-project secrets without touching the keychain directly.
 
+### External API contract version (`GET /api/v1/health`)
+Code that lives outside this repository (a MAO runtime, a partner integration, a
+private module) may depend only on the surfaces declared in
+[EXTERNAL_API_CONTRACT.md](../EXTERNAL_API_CONTRACT.md): the three
+`vco_lib` modules `project_config`, `service_endpoints` and `gateway_client`, and
+the `wait_guard` / `bash_security` CLI oracles. Every other `vco_lib` module is
+internal. The contract number is discovered from the hub's unauthenticated
+`GET /api/v1/health` as the additive integer key `api_contract_version`; a
+backward-incompatible change to any declared surface bumps it. It is
+independent of `RESOLVER_PROTOCOL_VERSION` (the `/config` schema version) and of
+the access-check protocol.
+
 ### Launcher as git subtree (`launcher/`)
 The `launcher/` directory is bundled into this repo as a `git subtree`. A single `git clone` gives contributors the full Tauri source without `--recursive`. Direct edits to `launcher/` should land in this repo via normal PRs; upstream subtree pulls (when applicable) use `git subtree pull --prefix=launcher <remote> <branch> --squash`.
 
@@ -112,7 +124,7 @@ All writes to `.claude/settings.json` perform a read-merge-write: only the manag
 The install path contains zero destructive container operations. Audit-tested and confirmed in `CHANGELOG.md [0.1.0] Security`.
 
 ### Local-first by default
-Weaviate and Ollama run on-device. No data leaves the machine unless the user sets `VIBECODED_TELEMETRY=true` or the license validator reaches the configured `validate-tier` endpoint.
+Weaviate and the local model server (llama.cpp; Ollama before v0.2.111) run on-device. No data leaves the machine unless the user sets `VIBECODED_TELEMETRY=true` or the license validator reaches the configured `validate-tier` endpoint.
 
 ---
 
@@ -150,10 +162,10 @@ Enforces LF line endings on all text files (critical for `.sh` scripts, which ba
 
 ## CI / Quality Gates
 
-Three independent CI jobs (Rust / Python / Frontend), no docs-only skip. The matrix is small but the three together cover the trust-critical surfaces: license validator, telemetry PII scrubbing, and the launcher's TypeScript types. Frontend runtime tests are an acknowledged gap at v0.1.0 — Playwright PRs are explicitly invited.
+At v0.1.0 there were three independent CI jobs (Rust / Python / Frontend), no docs-only skip; the current matrix is nine jobs, listed under "CI matrix" below. The three-job matrix was small but the three together cover the trust-critical surfaces: license validator, telemetry PII scrubbing, and the launcher's TypeScript types. Frontend runtime tests are an acknowledged gap at v0.1.0 — Playwright PRs are explicitly invited.
 
-### Three-job CI matrix (Rust + Python + Frontend)
-`.github/workflows/ci.yml` runs three independent jobs on every push to `main` and every PR. No job is skipped for docs-only PRs.
+### CI matrix (Rust + Python + Frontend, plus gates)
+`.github/workflows/ci.yml` runs the Rust, Python and Frontend jobs described below on every push to `main` and every PR, and beside them `python-typecheck`, `python-lint`, `rust-post-build-checks` (managed-paths cross-language consistency + launcher binary leak-check), `leak-gates` and `version-pins`. No job is skipped for docs-only PRs. The sections below were written at v0.1.0 (three jobs); the installer and release gates live in their own workflows (`install-smoke-tri-os.yml`, `installer-smoke.yml`, `hook-parity.yml`, `manifest-validate.yml`, `codeql.yml`, `release.yml`).
 
 ### Rust job: cargo test --lib
 Runs `cargo test --lib --manifest-path launcher/src-tauri/Cargo.toml` on `ubuntu-latest`. Installs Tauri 2 Linux build deps. Full Tauri bundle builds are gated behind the release workflow.
@@ -195,7 +207,7 @@ Branch from the most recent tag (`git checkout -b hotfix/x.y.z+1 vx.y.z`), apply
 `0.2.0-alpha.1`, `0.2.0-beta.1`, `0.2.0-rc.1` pattern. Pre-release GitHub releases are marked as such.
 
 ### Release pre-flight checklist
-Seven items: CI green, local `cargo test --lib`, local `pytest tests/ -q`, local `npm run check`, smoke-test install on clean machine/VM, Ollama image pin is current in both compose files.
+Seven items: CI green, local `cargo test --lib`, local `pytest tests/ -q`, local `npm run check`, smoke-test install on clean machine/VM, the local model server's llama.cpp image pins in the compose files match the native asset release in `vco_lib/local_model_server/native_assets.toml` (one build for both, v0.2.111).
 
 ---
 
@@ -208,7 +220,7 @@ Seven items: CI green, local `cargo test --lib`, local `pytest tests/ -q`, local
 `python install.py --quiet --no-containers` runs without interactive prompts.
 
 ### Hardware-aware install profiles
-Four embedding profiles auto-selected by install flags or hardware detection: NVIDIA GPU (CodeSage-Large-v2 GPU + qwen3 via Ollama), CPU-only (qwen3 for both), OpenAI API key (text-embedding-3-small), `--low-resource` (lightest models). Documented in `README.md` §Hardware table.
+Four embedding profiles auto-selected by install flags or hardware detection: NVIDIA GPU (CodeSage-Large-v2 GPU + qwen3 via the local model server), CPU-only (qwen3 for both), OpenAI API key (text-embedding-3-small), `--low-resource` (lightest models). Documented in `README.md` §Hardware table.
 
 ### Uninstall preserves user code
 The uninstall path removes only orchestrator-managed files. User project code is never touched. Hard path whitelist enforces this.
@@ -221,14 +233,14 @@ The uninstall path removes only orchestrator-managed files. User project code is
 |---|---|
 | `BOOTSTRAP.md` | First-run install playbook — Path A (Launcher) vs Path B (clone) |
 | `CLAUDE.md` | Claude Code project instructions — KG-first policy, hooks reference, workflow discipline |
-| `docs/ARCHITECTURE.md` | High-level system architecture |
+| `docs/features/INDEX.md` | Feature-area index; this page (`docs/features/07-architecture.md`) is the high-level system architecture (a separate `docs/ARCHITECTURE.md` does not exist) |
 | `docs/CONFIGURATION.md` | Configuration philosophy, per-project vs global env vars |
 | `docs/CLAUDE_CODE_COMPATIBILITY.md` | Surface matrix (hooks/agents/MCP by surface) |
 | `docs/TROUBLESHOOTING.md` | Common failure modes with causes and fixes |
 | `docs/DEPENDENCY_LICENSES.md` | Transitive dependency license audit |
 | `docs/VCT_SECRETS_PRIMITIVE.md` | vct-secrets design |
 | `docs/TELEMETRY.md` | Opt-in telemetry model |
-| `docs/ADMIN_LICENSE.md` | Admin tier architecture — both Path A (Vault-token) and Path B (LS variant) with operational runbooks |
+| `docs/ADMIN_LICENSE.md` (maintainers only — not in this repository) | Admin tier architecture — both Path A (Vault-token) and Path B (LS variant) with operational runbooks; public summary in `docs/features/06-license-and-commercial.md` |
 | `SECURITY.md` | Security posture, hardening notes, disclosure process |
 | `CLA.md` | Contributor License Agreement |
 | `CODE_OF_CONDUCT.md` | Contributor Covenant v2.1 |

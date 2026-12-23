@@ -1,9 +1,16 @@
 ﻿# Parity: kept in step with verify-container-ports.sh (this file's UTF-8 BOM serves
 # Windows PowerShell 5.1 only and has no Bash-side counterpart; every
 # behaviour must match the verify-container-ports.sh sibling).
+# Parity-touch 2026-12-13 (v0.2.111): the .sh sibling dropped its private
+# json_str for the shared _lib/json-escape.sh (a carriage return was lost,
+# other control characters written raw). No .ps1-side change: this file
+# already builds the same row with ConvertTo-Json, which escapes them.
 # Scrub sensitive env vars before any subprocess
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+}
 }
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # verify-container-ports.ps1 — host-side container-port watchdog (2026-05-08).
@@ -48,7 +55,8 @@ $script:LogRecovery = [System.Collections.ArrayList]::new()
 function Get-VcoServiceOf {
     param([string]$Name)
     if ($Name -like "*weaviate*") { return "weaviate" }
-    if ($Name -like "*ollama*") { return "ollama" }
+    if ($Name -like "*local_models*") { return "local_models" }
+    if ($Name -like "*ollama*") { return "local_models" }
     if ($Name -like "*code_embed*") { return "code_embed" }
     return ""
 }
@@ -66,7 +74,7 @@ function Write-VcoPortCheckLog {
         # The per-service summary: the most telling state of the service's
         # watched containers (zombie > slow > healthy); absent when none runs.
         $services = [ordered]@{}
-        foreach ($svc in @("weaviate", "ollama", "code_embed")) {
+        foreach ($svc in @("weaviate", "local_models", "code_embed")) {
             $best = $null
             $rank = 0
             foreach ($c in $script:LogContainers) {
@@ -220,17 +228,20 @@ function Get-VcoProbePort {
 # them together.
 function Get-VcoWatchList {
     $wv = Get-VcoProbePort -Service "weaviate" -Default 8081
-    $ol = Get-VcoProbePort -Service "ollama" -Default 11435
+    $ol = Get-VcoProbePort -Service "local_models" -Default 11435
     $ce = Get-VcoProbePort -Service "code_embed" -Default 11440
     return @(
     # Weaviate — canonical first
     @{ Name = "vco_weaviate";        Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
     @{ Name = "weaviate";            Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
     @{ Name = "weaviate_claude";     Port = $wv; Kind = "http"; Endpoint = "/v1/meta" }
-    # Ollama
-    @{ Name = "vco_ollama";          Port = $ol; Kind = "http"; Endpoint = "/api/tags" }
-    @{ Name = "ollama";              Port = $ol; Kind = "http"; Endpoint = "/api/tags" }
-    @{ Name = "ollama_claude";       Port = $ol; Kind = "http"; Endpoint = "/api/tags" }
+    # Local model server (`local_models` service; llama-server since v0.2.111).
+    # /v1/models: the one listing it AND an adopted Ollama answer — MUST
+    # MATCH vco_lib.service_adoption.HEALTH_PATHS["local_models"].
+    @{ Name = "vco_local_models";    Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
+    @{ Name = "vco_ollama";          Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
+    @{ Name = "ollama";              Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
+    @{ Name = "ollama_claude";       Port = $ol; Kind = "httpkey"; Endpoint = "/v1/models" }
     # Code-embedding service
     @{ Name = "vco_code_embed";      Port = $ce; Kind = "tcp";  Endpoint = "" }
     @{ Name = "vct_code_embed";      Port = $ce; Kind = "tcp";  Endpoint = "" }
@@ -252,6 +263,30 @@ function Test-PortHttp {
     param([int]$Port, [string]$Endpoint)
     try {
         $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
+    } catch {
+        return $false
+    }
+}
+
+# v0.2.111 NETX: the local model server's key FILE (its path has ONE home,
+# vco_lib.local_model_server.api_key); the listing needs the key (only
+# /health is public). The key is read in-process, never put in argv. No
+# readable key -> the local-models rows are not probed, with the fix named.
+$LmKeyFile = ""
+try { $LmKeyFile = ((& $RunPy -m vco_lib.local_model_server.api_key path 2>$null | Out-String).Trim()) } catch { $LmKeyFile = "" }
+if (-not $LmKeyFile -or -not (Test-Path -LiteralPath $LmKeyFile -PathType Leaf)) {
+    Write-Output "verify-container-ports: the local model server API key $LmKeyFile is not readable - run python install.py --update; its port is not probed"
+    $LmKeyFile = ""
+}
+
+function Test-PortHttpKey {
+    param([int]$Port, [string]$Endpoint)
+    if (-not $LmKeyFile) { return $false }
+    try {
+        $key = (Get-Content -LiteralPath $LmKeyFile -Raw -ErrorAction Stop).Trim()
+        $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing `
+            -Headers @{ Authorization = "Bearer $key" } -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
         return $false
@@ -313,7 +348,9 @@ foreach ($entry in (Get-VcoWatchList)) {
     # A dead main PID is a zombie whatever its port says; the port is probed
     # only for a live (or uncheckable) PID (parity with the .sh sibling).
     if (Test-ContainerPidAlive $name) {
-        $ok = if ($kind -eq "http") { Test-PortHttp $port $endpoint } else { Test-PortTcp $port }
+        $ok = if ($kind -eq "http") { Test-PortHttp $port $endpoint }
+              elseif ($kind -eq "httpkey") { Test-PortHttpKey $port $endpoint }
+              else { Test-PortTcp $port }
         if ($ok) {
             $script:healthy++
             Add-VcoLogContainer -Name $name -Port $port -Result "healthy"
@@ -457,4 +494,4 @@ foreach ($z in $zombies) {
 }
 Write-VcoPortCheckLog -Action "recovered"
 
-Write-Output "   recovery complete; first KG/Ollama call may take 20-30s while services warm up"
+Write-Output "   recovery complete; first KG/local-model call may take 20-30s while services warm up"

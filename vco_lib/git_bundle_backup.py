@@ -33,6 +33,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = ["BundleResult", "create_verified_bundle", "main"]
 
@@ -106,7 +107,7 @@ def create_verified_bundle(
     ):
         try:
             res = _run(argv, cwd=str(repo), env=sub_env, timeout=timeout_s,
-                       capture_output=True, text=True)
+                       capture_output=True, **_text_kwargs())
         except (OSError, subprocess.TimeoutExpired) as exc:
             result.error = f"`git bundle {verb}` could not run ({exc})."
             _discard(path, result)

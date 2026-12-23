@@ -25,7 +25,7 @@ import { dirname, resolve } from 'node:path';
 import { parse } from 'svelte/compiler';
 // SF-1 (v0.2.101 review): the TS↔Rust field-mirror extractors and the Rust
 // source loader, from their one homes in test-support.
-import { loadRust } from './test-support/source-census';
+import { loadRustFile } from './test-support/source-census';
 import { rustStructFields, tsInterfaceFields } from './test-support/wiring-ast';
 
 type Node = Record<string, unknown>;
@@ -33,7 +33,7 @@ type Node = Record<string, unknown>;
 const here = dirname(fileURLToPath(import.meta.url));
 const PANE = parse(
   readFileSync(
-    resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+    resolve(here, './preferences/ChatModelContext.svelte'),
     'utf8',
   ),
   { modern: true },
@@ -79,7 +79,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
     // the image-capable default. Raw source check because the text lives
     // in Text nodes, not the identifier.
     const source = readFileSync(
-      resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+      resolve(here, './preferences/ChatModelContext.svelte'),
       'utf8',
     );
     expect(source).toContain('text only');
@@ -88,7 +88,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
 
   it('edits the flag through draft.text_only (a user edit cannot drop it)', () => {
     const source = readFileSync(
-      resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+      resolve(here, './preferences/ChatModelContext.svelte'),
       'utf8',
     );
     expect(source).toContain('bind:checked={draft.text_only}');
@@ -96,7 +96,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
 
   it('the table header declares the Input column', () => {
     const source = readFileSync(
-      resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+      resolve(here, './preferences/ChatModelContext.svelte'),
       'utf8',
     );
     expect(source).toMatch(/<th[^>]*>Input<\/th>/);
@@ -112,9 +112,7 @@ describe('chat-model-context pane — text_only is wired (v0.2.101 G4)', () => {
 
 describe('TS ReseedOutcome mirrors the Rust ReseedOutcome struct', () => {
   it('field sets are identical (and the retire counter is among them)', () => {
-    const db = loadRust().find(
-      (f) => f.rel === 'vct-launcher-core/src/db/chat_model_context.rs',
-    );
+    const db = loadRustFile('vct-launcher-core/src/db/chat_model_context.rs');
     expect(db, 'the chat_model_context.rs crate file moved?').toBeTruthy();
     const rust = rustStructFields(db!.text, 'ReseedOutcome');
     const ts = tsInterfaceFields(
@@ -144,7 +142,7 @@ describe('TS ReseedOutcome mirrors the Rust ReseedOutcome struct', () => {
 
 describe('chat-model-context pane — the edited-vs-shipped badge is wired (OD-3)', () => {
   const PANE_SOURCE = readFileSync(
-    resolve(here, '../routes/preferences/chat-model-context/+page.svelte'),
+    resolve(here, './preferences/ChatModelContext.svelte'),
     'utf8',
   );
 
@@ -226,12 +224,10 @@ describe('chat-model-context pane — the edited-vs-shipped badge is wired (OD-3
   });
 
   it('the Rust command exists and is registered in the invoke handler', () => {
-    const cmd = loadRust().find(
-      (f) => f.rel === 'src/commands/chat_model_context.rs',
-    );
+    const cmd = loadRustFile('src/commands/chat_model_context.rs');
     expect(cmd, 'the commands/chat_model_context.rs file moved?').toBeTruthy();
     expect(cmd!.text).toContain('pub async fn chat_model_context_edited_diff');
-    const lib = loadRust().find((f) => f.rel === 'src/lib.rs');
+    const lib = loadRustFile('src/lib.rs');
     expect(lib, 'src/lib.rs moved?').toBeTruthy();
     expect(lib!.text).toContain('commands::chat_model_context::chat_model_context_edited_diff');
   });

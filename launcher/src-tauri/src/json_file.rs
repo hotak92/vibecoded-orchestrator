@@ -81,7 +81,9 @@ fn lock_path(target: &Path) -> PathBuf {
 }
 
 /// Acquire a simple advisory file lock. Blocks up to `max_wait_ms`.
-/// Lock file content is the current PID.
+/// Lock file content is the current PID. A lock whose process is gone (it
+/// crashed while holding it) is removed once the wait is over; without that,
+/// every later writer would fail until someone deleted the file.
 pub fn acquire_lock(target: &Path, max_wait_ms: u64) -> Result<LockGuard, String> {
     let lock = lock_path(target);
     if let Some(parent) = lock.parent() {
@@ -107,14 +109,15 @@ pub fn acquire_lock(target: &Path, max_wait_ms: u64) -> Result<LockGuard, String
                     // Stale lock? If the PID inside is not alive, remove it.
                     if let Ok(content) = fs::read_to_string(&lock) {
                         if let Ok(pid) = content.trim().parse::<u32>() {
-                            if !pid_alive(pid) {
+                            if !vct_launcher_core::process::pid_is_alive(pid) {
                                 let _ = fs::remove_file(&lock);
                                 continue;
                             }
                         }
                     }
                     return Err(format!(
-                        "timed out waiting for lock {} (held by another process)",
+                        "timed out waiting for lock {} (held by another process; if no \
+                         VCO install, update or launcher is running, delete that file)",
                         lock.display()
                     ));
                 }
@@ -123,12 +126,6 @@ pub fn acquire_lock(target: &Path, max_wait_ms: u64) -> Result<LockGuard, String
             Err(e) => return Err(format!("acquire lock {}: {}", lock.display(), e)),
         }
     }
-}
-
-fn pid_alive(_pid: u32) -> bool {
-    // Conservative: assume alive. The cost of a false "alive" is a slightly
-    // longer wait; the cost of a false "dead" is corrupting someone's JSON.
-    true
 }
 
 pub struct LockGuard {
@@ -233,6 +230,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_left_by_a_dead_process_is_removed_and_a_live_one_is_not() {
+        let target = tmp_dir("deadlock").join("doc.json");
+        let lock = lock_path(&target);
+        // Above every OS's maximum pid: provably nobody.
+        fs::write(&lock, format!("{}\n", u32::MAX)).unwrap();
+        drop(acquire_lock(&target, 0).expect("a dead holder's lock is reaped"));
+        for keep in [std::process::id().to_string(), "junk".into(), String::new()] {
+            fs::write(&lock, &keep).unwrap();
+            assert!(acquire_lock(&target, 0).is_err(), "{keep:?}");
+            assert_eq!(fs::read_to_string(&lock).unwrap(), keep);
+        }
+    }
+
+    #[test]
     fn sibling_path_appends_to_the_existing_extension() {
         assert_eq!(
             sibling_path(Path::new("/tmp/settings.json"), "bak"),
@@ -276,17 +287,27 @@ mod tests {
     fn read_object_or_empty_refuses_non_objects_and_accepts_absent() {
         let dir = tmp_dir("object");
         let missing = dir.join("nope.json");
-        assert_eq!(read_object_or_empty(&missing).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            read_object_or_empty(&missing).unwrap(),
+            serde_json::json!({})
+        );
 
         for bad in ["{ not json", r#"["array"]"#, r#""string""#, "42"] {
             let path = dir.join("settings.json");
             fs::write(&path, bad).unwrap();
-            assert!(read_object_or_empty(&path).is_err(), "{:?} must be refused", bad);
+            assert!(
+                read_object_or_empty(&path).is_err(),
+                "{:?} must be refused",
+                bad
+            );
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
         let path = dir.join("settings.json");
         fs::write(&path, r#"{"hooks": {}}"#).unwrap();
-        assert_eq!(read_object_or_empty(&path).unwrap(), serde_json::json!({"hooks": {}}));
+        assert_eq!(
+            read_object_or_empty(&path).unwrap(),
+            serde_json::json!({"hooks": {}})
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

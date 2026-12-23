@@ -37,6 +37,12 @@
 # wins. The value is never logged, cached to disk, or re-exported into
 # any VCO-written file.
 #
+# No caching in this script. The hub is the source-of-truth: a pause applies
+# to the next call (the active flag is re-read on every request). A value
+# rotated or removed in the launcher can still be served for up to 30 s, the
+# hub's in-process value cache (VCT_HUB_SECRET_CACHE_SECS, see
+# docs/CONFIGURATION.md). Must match the bash sibling's note.
+#
 # Usage:
 #   .\vct_secrets_resolve.ps1 <project_id_or_folder> <secret_key>
 #       Print the value of <secret_key> on stdout. Exits with:
@@ -47,7 +53,9 @@
 #         4  key not found in hub response
 #         5  forbidden (hub refused the token on /env; scoped token required)
 #         6  keychain locked/unreadable (hub 503 keychain_locked or
-#            keychain_error; unlock the login keychain or open the launcher)
+#            keychain_error; on Linux, click Unlock keychain in the launcher
+#            or use your desktop's Passwords app; on macOS, use Keychain
+#            Access; then retry)
 #         7  secret store UNAVAILABLE, retryable (v0.2.102): the hub is
 #            running but did not answer in time (timeout, dropped
 #            connection, a 5xx) or its keychain is temporarily unavailable
@@ -776,11 +784,11 @@ function Read-KeyHubEnv {
             } catch { $code503 = "unknown" }
             switch ($code503) {
                 "keychain_locked" {
-                    Write-Err "hub could not read the OS keychain for $Key (project $pid_): the login keychain is locked — unlock the login keychain or open the launcher to restore secret resolution."
+                    Write-Err "hub could not read the OS keychain for $Key (project $pid_): the login keychain is locked — on Linux, click Unlock keychain in the launcher or unlock it from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry."
                     return @{ ExitCode = 6 }
                 }
                 "keychain_error" {
-                    Write-Err "hub could not read the OS keychain for $Key (project $pid_): a per-key keychain read failed (the key may exist but is currently unreadable) — unlock the login keychain or open the launcher to restore secret resolution."
+                    Write-Err "hub could not read the OS keychain for $Key (project $pid_): a per-key keychain read failed (the key may exist but is currently unreadable) — on Linux, click Unlock keychain in the launcher or unlock it from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then retry."
                     return @{ ExitCode = 6 }
                 }
                 "keychain_unavailable" {

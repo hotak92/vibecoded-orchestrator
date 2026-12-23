@@ -47,6 +47,14 @@ from vco_lib import embedding_fidelity as fid  # noqa: E402
 HOOK_SH = REPO_ROOT / "templates" / "hooks" / "embedding-failures-surface.sh"
 
 
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Wire tests use arbitrary fake URLs; NETX owns the origin-policy tests."""
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
+
+
 @pytest.fixture
 def metrics_home(tmp_path, monkeypatch):
     """A private metrics stream for ONE test.
@@ -63,6 +71,9 @@ def metrics_home(tmp_path, monkeypatch):
     (claude / "metrics").mkdir(parents=True)
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
     monkeypatch.setenv("VCT_CLAUDE_DIR", str(claude))
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the local model server's key
     fid.reset_run_state()
     monkeypatch.setattr(fid, "_ATEXIT_REGISTERED", True)  # no real atexit here
     yield state / "metrics" / "embedding_failures.jsonl"
@@ -362,11 +373,12 @@ def test_ps1_hook_spawns_the_same_one_implementation(tmp_path):
 
 
 class _RefusingOllamaSession:
-    """A ``requests.Session`` look-alike whose ``/api/embed`` REFUSES any
-    input longer than ``limit`` with Ollama's own over-window phrasing.
+    """A ``requests.Session`` look-alike whose ``/v1/embeddings`` REFUSES any
+    input longer than ``limit`` with llama-server's own over-window answer.
 
-    This is the field shape ``truncate: false`` produces: the runner does not
-    silently drop the tail, it returns HTTP 400 and the caller must shrink.
+    This is the field shape of the local model server (v0.2.111; the same
+    over-window refusal contract Ollama's ``truncate: false`` gave): the server
+    does not silently drop the tail, it returns HTTP 400 and the caller must shrink.
     """
 
     def __init__(self, limit: int, model: str) -> None:
@@ -391,18 +403,19 @@ class _RefusingOllamaSession:
                     f"HTTP {self.status_code}: {self.text}", response=self)
 
     def get(self, url: str, **kw):
-        return self._Resp(200, {"models": [{"name": self.model}]})
+        return self._Resp(200, {"status": "ok"})
 
     def post(self, url: str, **kw):
+        from tests.common.fake_llama_server import OVERFLOW_BODY
+
         payload = kw.get("json") or {}
-        text = payload.get("input") or payload.get("prompt") or ""
+        text = payload.get("input") or ""
         if isinstance(text, list):
             text = text[0] if text else ""
         if len(text) > self.limit:
-            return self._Resp(
-                400, {"error": "input length exceeds the context length"})
+            return self._Resp(400, OVERFLOW_BODY)
         self.accepted_lengths.append(len(text))
-        return self._Resp(200, {"embeddings": [[0.1, 0.2, 0.3]]})
+        return self._Resp(200, {"data": [{"embedding": [0.1, 0.2, 0.3], "index": 0}]})
 
     def close(self):
         self.closed = True

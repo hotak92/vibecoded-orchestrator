@@ -67,10 +67,12 @@ def _sessionstart(doc: dict) -> list:
 
 
 def _matchers_for(doc: dict, stem: str) -> set:
+    from vco_lib.hooks_settings import hook_command_text
+
     out = set()
     for g in _sessionstart(doc):
         for h in g.get("hooks", []):
-            if f"{stem}." in h.get("command", ""):
+            if f"{stem}." in hook_command_text(h):
                 out.add(g.get("matcher") or "")
     return out
 

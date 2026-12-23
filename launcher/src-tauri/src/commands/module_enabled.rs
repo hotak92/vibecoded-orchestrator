@@ -45,9 +45,9 @@
 //! and continues writing per-project event files. See the
 //! `_rl_cache_and_rerank` call site for the consumer.
 
-use tauri::{command, AppHandle, Emitter, State};
+use tauri::{command, AppHandle, Emitter, Manager, State};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::db::Db;
 use vct_launcher_core::db::settings::ModuleEnableState;
@@ -126,7 +126,10 @@ pub async fn module_set_enabled_for_project(
     if let Err(e) = app.emit(MODULE_ENABLED_EVENT, payload) {
         tracing::warn!(
             "[module_enabled] emit({}) failed for ({}, {}): {}",
-            MODULE_ENABLED_EVENT, project_id, module_id, e
+            MODULE_ENABLED_EVENT,
+            project_id,
+            module_id,
+            e
         );
     }
 
@@ -212,7 +215,9 @@ pub async fn module_set_global_enabled(
     if let Err(e) = app.emit(MODULE_ENABLED_EVENT, payload) {
         tracing::warn!(
             "[module_enabled] emit({}) failed for global flip ({}): {}",
-            MODULE_ENABLED_EVENT, module_id, e
+            MODULE_ENABLED_EVENT,
+            module_id,
+            e
         );
     }
 
@@ -276,7 +281,8 @@ pub async fn module_effective_enabled(
     module_id: String,
     db: State<'_, Db>,
 ) -> Result<bool, String> {
-    db.module_effective_enabled_async(&project_id, &module_id).await
+    db.module_effective_enabled_async(&project_id, &module_id)
+        .await
 }
 
 // ─── v0.2.91 decision #23 — the tri-state per-project control ────────────
@@ -319,7 +325,8 @@ pub async fn module_enable_state(
     if module_id.trim().is_empty() {
         return Err("module_enable_state: module_id required".to_string());
     }
-    db.resolve_module_enable_async(&project_id, &module_id).await
+    db.resolve_module_enable_async(&project_id, &module_id)
+        .await
 }
 
 /// Free-function core of [`module_set_enabled_for_project_v2`] — argument
@@ -425,7 +432,10 @@ pub async fn module_set_enabled_for_project_v2(
     if let Err(e) = app.emit(MODULE_ENABLED_EVENT, payload) {
         tracing::warn!(
             "[module_enabled] emit({}) failed for ({}, {}): {}",
-            MODULE_ENABLED_EVENT, project_id, module_id, e
+            MODULE_ENABLED_EVENT,
+            project_id,
+            module_id,
+            e
         );
     }
 
@@ -444,10 +454,7 @@ pub async fn module_set_enabled_for_project_v2(
 ///
 /// Core split out for the same reason as the per-project setter: testable
 /// without a Tauri runtime.
-pub fn clear_global_enabled_with_db(
-    db: &Db,
-    module_id: &str,
-) -> Result<Option<bool>, String> {
+pub fn clear_global_enabled_with_db(db: &Db, module_id: &str) -> Result<Option<bool>, String> {
     if module_id.trim().is_empty() {
         return Err("module_id must not be empty".to_string());
     }
@@ -488,7 +495,9 @@ pub async fn module_clear_global_enabled(
     if let Err(e) = app.emit(MODULE_ENABLED_EVENT, payload) {
         tracing::warn!(
             "[module_enabled] emit({}) failed for global clear ({}): {}",
-            MODULE_ENABLED_EVENT, module_id, e
+            MODULE_ENABLED_EVENT,
+            module_id,
+            e
         );
     }
 
@@ -556,10 +565,7 @@ pub struct RlAutoEnableAvailablePayload {
 /// debounces toasts with the same key. The "do not re-emit after
 /// the user has dismissed" behavior is owned by the renderer side
 /// (localStorage dismissal token).
-pub fn probe_rl_auto_enable_at_boot(
-    db: &Db,
-    app: &tauri::AppHandle,
-) {
+pub fn probe_rl_auto_enable_at_boot(db: &Db, app: &tauri::AppHandle) {
     use tauri::Emitter;
 
     // Step 1: rl_events count. Soft-fail when the table is missing
@@ -594,10 +600,7 @@ pub fn probe_rl_auto_enable_at_boot(
     let global = match db.module_global_enabled("vct-rl-reranker") {
         Ok(g) => g,
         Err(e) => {
-            tracing::warn!(
-                "[rl-auto-enable] module_global_enabled probe failed: {}",
-                e
-            );
+            tracing::warn!("[rl-auto-enable] module_global_enabled probe failed: {}", e);
             return;
         }
     };
@@ -621,13 +624,15 @@ pub fn probe_rl_auto_enable_at_boot(
     if let Err(e) = app.emit(RL_AUTO_ENABLE_EVENT, payload) {
         tracing::warn!(
             "[rl-auto-enable] emit({}) failed: {}",
-            RL_AUTO_ENABLE_EVENT, e
+            RL_AUTO_ENABLE_EVENT,
+            e
         );
     } else {
         tracing::info!(
             "[rl-auto-enable] threshold met ({} >= {}) and RL scoring is \
              off for projects that have not chosen — prompting user.",
-            count, RL_AUTO_ENABLE_EVENT_THRESHOLD
+            count,
+            RL_AUTO_ENABLE_EVENT_THRESHOLD
         );
     }
 }
@@ -663,9 +668,7 @@ pub fn should_emit_rl_auto_enable(
 /// Manifest resolution mirrors the cold-start chain in
 /// `install_path_manifest_lookup` but is best-effort here: an extracted
 /// on-disk manifest is preferred; absent it, we return `None`.
-fn resolve_manifest_scope_global_best_effort(
-    module_id: &str,
-) -> Option<bool> {
+fn resolve_manifest_scope_global_best_effort(module_id: &str) -> Option<bool> {
     // Prefer the post-install extracted manifest at
     // `~/.vct/modules/<id>/vct-module.json`. This is the canonical path
     // populated by `module_manifest_extract` for container_pull modules
@@ -709,14 +712,14 @@ pub fn seed_enabled_rows_for_new_project(db: &Db, project_id: &str) -> usize {
             tracing::error!(
                 "[module_enabled] seed_enabled_rows_for_new_project({}): \
                  list_projects failed: {}",
-                project_id, e
+                project_id,
+                e
             );
             return 0;
         }
     };
 
-    let mut seen_module_ids: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let mut seen_module_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut seeded = 0usize;
 
     for other_project in &all_projects {
@@ -731,7 +734,9 @@ pub fn seed_enabled_rows_for_new_project(db: &Db, project_id: &str) -> usize {
                 tracing::error!(
                     "[module_enabled] seed_enabled_rows_for_new_project({}): \
                      list_module_installs_for_project({}) failed: {}",
-                    project_id, other_project.id, e
+                    project_id,
+                    other_project.id,
+                    e
                 );
                 continue;
             }
@@ -745,15 +750,15 @@ pub fn seed_enabled_rows_for_new_project(db: &Db, project_id: &str) -> usize {
             // and don't need the toggle.
             match resolve_manifest_scope_global_best_effort(&row.module_id) {
                 Some(true) => {
-                    if let Err(e) = db.module_set_enabled_for_project(
-                        project_id,
-                        &row.module_id,
-                        true,
-                    ) {
+                    if let Err(e) =
+                        db.module_set_enabled_for_project(project_id, &row.module_id, true)
+                    {
                         tracing::error!(
                             "[module_enabled] seed_enabled_rows_for_new_project({}, {}): \
                              write failed: {}",
-                            project_id, row.module_id, e
+                            project_id,
+                            row.module_id,
+                            e
                         );
                     } else {
                         seeded += 1;
@@ -795,7 +800,8 @@ pub fn seed_enabled_rows_for_new_global_module(
             tracing::error!(
                 "[module_enabled] seed_enabled_rows_for_new_global_module({}): \
                  list_projects failed: {}",
-                module_id, e
+                module_id,
+                e
             );
             return 0;
         }
@@ -807,7 +813,9 @@ pub fn seed_enabled_rows_for_new_global_module(
             tracing::error!(
                 "[module_enabled] seed_enabled_rows_for_new_global_module({}, {}): \
                  write failed: {}",
-                project.id, module_id, e
+                project.id,
+                module_id,
+                e
             );
         } else {
             seeded += 1;
@@ -831,7 +839,8 @@ pub fn clear_enabled_rows_for_uninstalled_module(db: &Db, module_id: &str) -> us
             tracing::error!(
                 "[module_enabled] clear_enabled_rows_for_uninstalled_module({}): \
                  delete failed: {}",
-                module_id, e
+                module_id,
+                e
             );
             0
         }
@@ -858,6 +867,7 @@ pub async fn set_project_module_enabled(
     module_name: String,
     enabled: bool,
     db: State<'_, Db>,
+    app: AppHandle,
 ) -> Result<(), String> {
     db.set_project_module_enabled(&project_id, &module_name, enabled)?;
     db.audit(
@@ -887,7 +897,7 @@ pub async fn set_project_module_enabled(
     // the re-rendered CLAUDE.md's claim about it — to whenever the user next
     // updates. The decision of WHAT to deliver stays in Python
     // (`vco_lib.module_gated_delivery`); this only triggers the engine.
-    schedule_bundle_update_for_project(&db, &project_id, spawn_bundle_update);
+    schedule_bundle_update_for_project(&db, &project_id, |id, f| spawn_bundle_update(app, id, f));
 
     Ok(())
 }
@@ -908,6 +918,7 @@ pub async fn clear_project_module(
     project_id: String,
     module_name: String,
     db: State<'_, Db>,
+    app: AppHandle,
 ) -> Result<bool, String> {
     let cleared = db.clear_project_module(&project_id, &module_name)?;
     if !cleared {
@@ -926,7 +937,7 @@ pub async fn clear_project_module(
     // conditional block and the bundle delivery both read the row (or its
     // absence), so both must re-run. Soft-fail throughout.
     spawn_re_render_claude_md(&db, &project_id);
-    schedule_bundle_update_for_project(&db, &project_id, spawn_bundle_update);
+    schedule_bundle_update_for_project(&db, &project_id, |id, f| spawn_bundle_update(app, id, f));
     Ok(true)
 }
 
@@ -934,7 +945,11 @@ pub async fn clear_project_module(
 /// so the "a toggle triggers delivery" wiring is testable without a Tauri
 /// runtime. Soft-fail: an unknown project or a missing folder is logged and
 /// nothing runs (the DB row already landed; the next update delivers).
-fn schedule_bundle_update_for_project(db: &Db, project_id: &str, run: impl FnOnce(String, PathBuf)) {
+fn schedule_bundle_update_for_project(
+    db: &Db,
+    project_id: &str,
+    run: impl FnOnce(String, PathBuf),
+) {
     match db.get_project(project_id) {
         Ok(Some(p)) => {
             let folder = PathBuf::from(&p.folder_path);
@@ -965,10 +980,18 @@ fn schedule_bundle_update_for_project(db: &Db, project_id: &str, run: impl FnOnc
 /// (`single_flight::bundle_engine_turn`, v0.2.100 W3R-06), which "Update all"
 /// and the per-project update share — a toggle during either WAITS and then
 /// delivers, instead of racing it (or being refused and losing the delivery).
-fn spawn_bundle_update(project_id: String, folder: PathBuf) {
+fn spawn_bundle_update(app: AppHandle, project_id: String, folder: PathBuf) {
     tauri::async_runtime::spawn(async move {
+        // The launcher's managed DB (no second connection) and the app handle,
+        // so a stale failed-setup banner on screen is cleared too.
+        let db = app.state::<Db>();
         let (warnings, _summary) =
-            crate::commands::projects_v2::run_install_bundle_update(&folder).await;
+            crate::commands::projects_v2::run_install_bundle_update_with_root(
+                &folder,
+                None,
+                Some((&*db, project_id.as_str(), Some(&app))),
+            )
+            .await;
         for w in &warnings {
             tracing::warn!("[vct] module toggle bundle update ({}): {}", project_id, w);
         }
@@ -1007,7 +1030,8 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
             tracing::warn!(
                 "[vct] re-render-claude-md: db lookup for {} failed: {}; \
                  skipping background re-render",
-                project_id, e
+                project_id,
+                e
             );
             return;
         }
@@ -1023,7 +1047,10 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
         return;
     }
 
-    let python = match resolve_project_python(&folder) {
+    // The child imports `vco_lib`, so it runs under VCO's own interpreter. A
+    // project's `.venv` is the user's: it has no `vco_lib`, and with the
+    // child's output discarded the re-render failed without a trace there.
+    let python = match vct_launcher_core::python_resolve::resolve_python_for_vco_lib() {
         Some(p) => p,
         None => {
             tracing::warn!(
@@ -1041,7 +1068,8 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
     let project_id_str = project_id.to_string();
     let project_name = project.name.clone();
     let folder_str = folder.to_string_lossy().into_owned();
-    let spawn_result = std::process::Command::new(&python).silent()
+    let spawn_result = std::process::Command::new(&python)
+        .silent()
         .arg("-m")
         .arg("vco_lib.project_init")
         .arg("re-render-claude-md")
@@ -1069,42 +1097,11 @@ fn spawn_re_render_claude_md(db: &Db, project_id: &str) {
         Err(e) => {
             tracing::warn!(
                 "[vct] re-render-claude-md: spawn failed for project {} ({}): {}",
-                project_name, project_id_str, e
+                project_name,
+                project_id_str,
+                e
             );
         }
-    }
-}
-
-/// Pick a Python interpreter for the project-folder re-render. Prefers
-/// the project's own `.venv` and the orchestrator's `claude_mcp_servers/.venv`
-/// (the canonical install layout). Falls back to `python3` / `python` on
-/// PATH. Returns `None` only when nothing usable is found — the caller
-/// soft-fails in that case.
-fn resolve_project_python(folder: &Path) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "python.exe" } else { "python" };
-    let bin_dir = if cfg!(windows) { "Scripts" } else { "bin" };
-
-    let candidates = [
-        folder.join(".venv").join(bin_dir).join(exe_name),
-        folder
-            .join("claude_mcp_servers")
-            .join(".venv")
-            .join(bin_dir)
-            .join(exe_name),
-    ];
-    for c in candidates.iter() {
-        if c.is_file() {
-            return Some(c.clone());
-        }
-    }
-    // Last resort: PATH lookup. Use `which`-style on POSIX, where the
-    // PATH chain typically has `python3` first. We avoid shelling out
-    // to `which` directly; the spawn will fail later if PATH lookup is
-    // empty and we'll log a warning then.
-    if cfg!(windows) {
-        Some(PathBuf::from("python.exe"))
-    } else {
-        Some(PathBuf::from("python3"))
     }
 }
 
@@ -1122,6 +1119,7 @@ fn resolve_project_python(folder: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use vct_launcher_core::db::models::ProjectHost;
 
     fn mkdb() -> Db {
@@ -1164,11 +1162,12 @@ mod tests {
         // resolves to None → not global → 0 seeds. This proves the
         // skip-self path doesn't crash on a fresh project_id with no
         // installs.
-        let _ = db.insert_module_install(
-            "i-1", "p1", "vct-coordination", "0.1.0", "/tmp/x",
-        );
+        let _ = db.insert_module_install("i-1", "p1", "vct-coordination", "0.1.0", "/tmp/x");
         let n = seed_enabled_rows_for_new_project(&db, "p2");
-        assert_eq!(n, 0, "no manifest on disk → resolver returns None → no seeds");
+        assert_eq!(
+            n, 0,
+            "no manifest on disk → resolver returns None → no seeds"
+        );
     }
 
     /// clear_enabled_rows_for_uninstalled_module is idempotent and
@@ -1199,10 +1198,25 @@ mod tests {
     /// even in the one cell that would otherwise prompt.
     #[test]
     fn rl_auto_enable_never_prompts_while_locked() {
-        assert!(should_emit_rl_auto_enable(10_000, Some(false), 500, None, || false));
-        assert!(!should_emit_rl_auto_enable(10_000, Some(false), 500, Some("locked"), || false));
+        assert!(should_emit_rl_auto_enable(
+            10_000,
+            Some(false),
+            500,
+            None,
+            || false
+        ));
+        assert!(!should_emit_rl_auto_enable(
+            10_000,
+            Some(false),
+            500,
+            Some("locked"),
+            || false
+        ));
         // v0.2.106: the shipped table is unlocked (owner 2026-11-12, opt-in).
-        assert!(vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(), "ships unlocked");
+        assert!(
+            vct_launcher_core::rl_scoring_lock::rl_scoring_lock().is_none(),
+            "ships unlocked"
+        );
     }
 
     /// v0.2.100 W5R-02: while locked, the per-project setter refuses an
@@ -1216,15 +1230,26 @@ mod tests {
         let err = set_module_enabled_for_project_v2_with_lock(&db, "p1", m, Some(true), lock)
             .unwrap_err();
         assert!(err.contains("locked"), "{err}");
-        assert_eq!(db.resolve_module_enable("p1", m).unwrap().explicit, None, "nothing written");
+        assert_eq!(
+            db.resolve_module_enable("p1", m).unwrap().explicit,
+            None,
+            "nothing written"
+        );
 
-        let st = set_module_enabled_for_project_v2_with_lock(&db, "p1", m, Some(false), lock).unwrap();
+        let st =
+            set_module_enabled_for_project_v2_with_lock(&db, "p1", m, Some(false), lock).unwrap();
         assert_eq!(st.explicit, Some(false));
         let st = set_module_enabled_for_project_v2_with_lock(&db, "p1", m, None, lock).unwrap();
         assert_eq!(st.explicit, None);
 
         // Unlocked modules are unaffected.
-        assert!(set_module_enabled_for_project_v2_with_db(&db, "p1", "vct-coordination", Some(true)).is_ok());
+        assert!(set_module_enabled_for_project_v2_with_db(
+            &db,
+            "p1",
+            "vct-coordination",
+            Some(true)
+        )
+        .is_ok());
     }
 
     /// v0.2.106 (owner 2026-11-12, opt-in): with the shipped lock lifted the
@@ -1236,12 +1261,18 @@ mod tests {
         mkproject(&db, "p1", "p1");
         mkproject(&db, "p2", "p2");
         let m = "vct-rl-reranker";
-        assert!(!db.rl_scoring_enabled_for_project("p1").unwrap(), "off by default");
+        assert!(
+            !db.rl_scoring_enabled_for_project("p1").unwrap(),
+            "off by default"
+        );
         let st = set_module_enabled_for_project_v2_with_db(&db, "p1", m, Some(true)).unwrap();
         assert_eq!(st.explicit, Some(true));
         assert_eq!(st.lock_reason, None, "no lock is reported");
         assert!(db.rl_scoring_enabled_for_project("p1").unwrap());
-        assert!(!db.rl_scoring_enabled_for_project("p2").unwrap(), "another project stays off");
+        assert!(
+            !db.rl_scoring_enabled_for_project("p2").unwrap(),
+            "another project stays off"
+        );
         set_module_enabled_for_project_v2_with_db(&db, "p1", m, Some(false)).unwrap();
         assert!(!db.rl_scoring_enabled_for_project("p1").unwrap());
     }
@@ -1268,7 +1299,13 @@ mod tests {
         assert!(_should_emit_rl_auto_enable(500, None, 500));
         assert!(!should_emit_rl_auto_enable(500, None, 500, None, || true));
         // A host-wide row never asks for the default.
-        assert!(should_emit_rl_auto_enable(500, Some(false), 500, None, || panic!("not asked")));
+        assert!(should_emit_rl_auto_enable(
+            500,
+            Some(false),
+            500,
+            None,
+            || panic!("not asked")
+        ));
     }
 
     /// clear_enabled_rows_for_uninstalled_module deletes only the
@@ -1323,7 +1360,8 @@ mod tests {
     fn tri_state_round_trip_through_the_command_core() {
         let db = mkdb();
         mkproject(&db, "p1", "p1");
-        db.module_set_global_enabled("vct-rl-reranker", false).unwrap();
+        db.module_set_global_enabled("vct-rl-reranker", false)
+            .unwrap();
 
         // Explicit on for this project — beats the host-wide off. Written at
         // the DB layer: an ON row stored before the v0.2.100 RL scoring lock
@@ -1402,10 +1440,9 @@ mod tests {
         let db = mkdb();
         mkproject(&db, "p1", "p1");
 
-        let err = set_module_enabled_for_project_v2_with_db(
-            &db, "ghost", "vct-rl-reranker", Some(true),
-        )
-        .expect_err("unknown project must be refused");
+        let err =
+            set_module_enabled_for_project_v2_with_db(&db, "ghost", "vct-rl-reranker", Some(true))
+                .expect_err("unknown project must be refused");
         assert!(err.contains("not found"), "unhelpful message: {err}");
         assert!(db
             .list_module_settings("ghost", "vct-rl-reranker")
@@ -1422,11 +1459,9 @@ mod tests {
         // scoring lock is set (v0.2.100 W5R-02 — see
         // `locked_setter_refuses_on_and_allows_off_and_clear`).
         assert_eq!(
-            set_module_enabled_for_project_v2_with_db(
-                &db, "p1", "vct-rl-reranker", Some(false)
-            )
-            .expect("valid write must succeed")
-            .explicit,
+            set_module_enabled_for_project_v2_with_db(&db, "p1", "vct-rl-reranker", Some(false))
+                .expect("valid write must succeed")
+                .explicit,
             Some(false),
         );
     }
@@ -1474,7 +1509,10 @@ mod tests {
         schedule_bundle_update_for_project(&db, "missing", |id, f| none.push((id, f)));
         let gone = make_db_with_project("p2", "Gone", &dir.path().join("absent"));
         schedule_bundle_update_for_project(&gone, "p2", |id, f| none.push((id, f)));
-        assert!(none.is_empty(), "nothing may run without a real folder: {none:?}");
+        assert!(
+            none.is_empty(),
+            "nothing may run without a real folder: {none:?}"
+        );
     }
 
     #[test]
@@ -1484,41 +1522,11 @@ mod tests {
         // from the frontend (model_gateway.ts) against the Db read.
         let dir = tempfile::tempdir().unwrap();
         let db = make_db_with_project("p1", "Acme", dir.path());
-        db.set_project_module_enabled("p1", "model_gateway", true).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", true)
+            .unwrap();
         assert!(db.is_module_active("p1", "model_gateway").unwrap());
-        db.set_project_module_enabled("p1", "model_gateway", false).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", false)
+            .unwrap();
         assert!(!db.is_module_active("p1", "model_gateway").unwrap());
-    }
-
-    #[test]
-    fn resolve_project_python_prefers_project_venv() {
-        // Mirror the canonical install layout: <project>/.venv/{bin|Scripts}/python
-        // wins over <project>/claude_mcp_servers/.venv/...
-        let dir = tempfile::tempdir().unwrap();
-        let bin_dir = if cfg!(windows) { "Scripts" } else { "bin" };
-        let exe_name = if cfg!(windows) { "python.exe" } else { "python" };
-        let project_venv_py = dir.path().join(".venv").join(bin_dir).join(exe_name);
-        let mcp_venv_py = dir
-            .path()
-            .join("claude_mcp_servers")
-            .join(".venv")
-            .join(bin_dir)
-            .join(exe_name);
-        std::fs::create_dir_all(project_venv_py.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(mcp_venv_py.parent().unwrap()).unwrap();
-        std::fs::write(&project_venv_py, b"").unwrap();
-        std::fs::write(&mcp_venv_py, b"").unwrap();
-        let picked = resolve_project_python(dir.path()).unwrap();
-        assert_eq!(picked, project_venv_py);
-    }
-
-    #[test]
-    fn resolve_project_python_falls_back_to_path_when_no_venv() {
-        let dir = tempfile::tempdir().unwrap();
-        let picked = resolve_project_python(dir.path()).unwrap();
-        // The fallback is OS-dependent but never None — the caller
-        // soft-fails on spawn if the PATH lookup also misses.
-        let expected = if cfg!(windows) { "python.exe" } else { "python3" };
-        assert_eq!(picked, PathBuf::from(expected));
     }
 }

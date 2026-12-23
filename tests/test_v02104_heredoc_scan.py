@@ -269,15 +269,20 @@ def test_hook_bounds_a_hung_scanner(impl: str, tmp_path: Path) -> None:
     res = _run(impl, proj, "ls -la", tmp_path)
     elapsed = time.monotonic() - t0
     assert res.returncode == 0, res.stderr
-    assert elapsed < 10, elapsed  # unbounded, the stub alone would take 30 s
+    # The structural proof is rc==0 (scanner cut off, command proceeds). The
+    # timing only guards against an UNBOUNDED scanner (the 30 s stub): the 8 s
+    # scanner bound + PowerShell startup + CI-load slack can exceed 10 s, so give
+    # headroom that still catches the 30 s regression (load-immune, v0.2.110).
+    assert elapsed < 20, elapsed
 
 
 @pytest.mark.parametrize("impl", _SHELLS)
 def test_hook_bound_is_one_deadline_when_the_scanner_never_reads(impl: str, tmp_path: Path) -> None:
     """R7 N3 — RED pre-fix on ps1 (~4 s over the baseline): a 200 KiB command
     fills the pipe of a scanner that never reads stdin, so the write blocks;
-    the write wait and the exit wait each got the full 2 s. One deadline now
-    covers both, as `timeout` does on the sh side."""
+    the write wait and the exit wait each got the full bound. One deadline
+    now covers both, as `timeout` does on the sh side (v0.2.110: the
+    scanner bound is 8 s, inside the 15 s registered timeout)."""
     cmd = "echo " + "a" * (200 * 1024)
     fast = _project(tmp_path / "fast", "import sys\nsys.stdin.buffer.read()\nsys.exit(0)\n")
     t0 = time.monotonic()
@@ -288,7 +293,7 @@ def test_hook_bound_is_one_deadline_when_the_scanner_never_reads(impl: str, tmp_
     res = _run(impl, stalled, cmd, tmp_path)
     extra = time.monotonic() - t0 - baseline
     assert res.returncode == 0, res.stderr
-    assert extra < 3.0, (baseline, extra)  # the 2 s scanner bound, plus slack
+    assert extra < 9.0, (baseline, extra)  # the 8 s scanner bound, plus slack
 
 
 @pytest.mark.parametrize("impl", _SHELLS)
@@ -301,7 +306,8 @@ def test_hook_raw_net_is_fast_on_40k_repeats(impl: str, tok: str, tmp_path: Path
     t0 = time.monotonic()
     res = _run(impl, proj, "; ".join([tok] * 40000), tmp_path)
     assert res.returncode == 0, res.stderr[-500:]
-    assert time.monotonic() - t0 < 10
+    # Guards against the ~58 s pathological regex; headroom for CI load.
+    assert time.monotonic() - t0 < 15
 
 
 @pytest.mark.parametrize("impl", _SHELLS)
@@ -312,7 +318,8 @@ def test_hook_handles_a_40k_line_data_heredoc_fast(impl: str, tmp_path: Path) ->
     t0 = time.monotonic()
     res = _run(impl, proj, cmd, tmp_path)
     assert res.returncode == 0, res.stderr[-500:]
-    assert time.monotonic() - t0 < 10
+    # Fast-path guard; headroom for CI load (the pathological case is ~58 s).
+    assert time.monotonic() - t0 < 15
 
 
 # --- R10 F1: a command too large to scan in time is refused -------------------
@@ -337,7 +344,9 @@ def test_hook_refuses_a_large_command_the_scanner_could_not_finish(
     assert _TOO_LARGE_MSG in res.stderr
     assert "Write tool" in res.stderr
     assert "split the command" in res.stderr
-    assert time.monotonic() - t0 < 10
+    # rc==2 + the refusal messages already prove the size-ceiling path fired;
+    # timing only guards against the unbounded 30 s stub. Headroom for CI load.
+    assert time.monotonic() - t0 < 20
 
 
 @pytest.mark.parametrize("impl", _SHELLS)

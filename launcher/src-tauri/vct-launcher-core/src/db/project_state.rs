@@ -129,9 +129,8 @@ pub fn resolve_kind_paths(
 fn move_with_rollback(from: &Path, to: &Path) -> Result<(), String> {
     // Ensure parent dir of destination exists. mkdir -p semantics.
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!("create parent dir {}: {}", parent.display(), e)
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create parent dir {}: {}", parent.display(), e))?;
     }
 
     match std::fs::rename(from, to) {
@@ -330,7 +329,10 @@ fn check_in(label: &str, value: &str, allowed: &[&str]) -> Result<(), String> {
     if allowed.iter().any(|a| *a == value) {
         Ok(())
     } else {
-        Err(format!("invalid {}: '{}' (allowed: {:?})", label, value, allowed))
+        Err(format!(
+            "invalid {}: '{}' (allowed: {:?})",
+            label, value, allowed
+        ))
     }
 }
 
@@ -367,7 +369,14 @@ impl Db {
                     config_json = excluded.config_json,
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, agent_name, source, source_module, model, file_path, cfg, now,
+                    project_id,
+                    agent_name,
+                    source,
+                    source_module,
+                    model,
+                    file_path,
+                    cfg,
+                    now,
                 ],
             )
             .map_err(|e| format!("register_project_agent: {}", e))?;
@@ -451,12 +460,7 @@ impl Db {
         enabled: bool,
     ) -> Result<(), String> {
         let folder = self.lookup_project_folder(project_id)?;
-        self.set_project_agent_enabled_with_folder(
-            project_id,
-            agent_name,
-            enabled,
-            &folder,
-        )
+        self.set_project_agent_enabled_with_folder(project_id, agent_name, enabled, &folder)
     }
 
     /// Lower-level variant of `set_project_agent_enabled` that takes the
@@ -527,7 +531,14 @@ impl Db {
                     config_json = excluded.config_json,
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, skill_name, source, source_module, model, file_path, cfg, now,
+                    project_id,
+                    skill_name,
+                    source,
+                    source_module,
+                    model,
+                    file_path,
+                    cfg,
+                    now,
                 ],
             )
             .map_err(|e| format!("register_project_skill: {}", e))?;
@@ -590,12 +601,7 @@ impl Db {
         enabled: bool,
     ) -> Result<(), String> {
         let folder = self.lookup_project_folder(project_id)?;
-        self.set_project_skill_enabled_with_folder(
-            project_id,
-            skill_name,
-            enabled,
-            &folder,
-        )
+        self.set_project_skill_enabled_with_folder(project_id, skill_name, enabled, &folder)
     }
 
     /// Lower-level variant with explicit project folder. See
@@ -665,8 +671,15 @@ impl Db {
                     config_json = excluded.config_json,
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, event, matcher, command, source, source_module,
-                    timeout_ms, cfg, now,
+                    project_id,
+                    event,
+                    matcher,
+                    command,
+                    source,
+                    source_module,
+                    timeout_ms,
+                    cfg,
+                    now,
                 ],
             )
             .map_err(|e| format!("register_project_hook: {}", e))?;
@@ -931,8 +944,16 @@ impl Db {
                     is_set = COALESCE(?9, project_secret_refs.is_set),
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, secret_key, resolution, file_path, env_name,
-                    source_module, req_json, description, is_set_param, now,
+                    project_id,
+                    secret_key,
+                    resolution,
+                    file_path,
+                    env_name,
+                    source_module,
+                    req_json,
+                    description,
+                    is_set_param,
+                    now,
                 ],
             )
             .map_err(|e| format!("set_project_secret_ref: {}", e))?;
@@ -1048,8 +1069,14 @@ impl Db {
                     config_json = excluded.config_json,
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, role, collection_name, embedding_dim,
-                    kg_dir_path, weaviate_url, cfg, now,
+                    project_id,
+                    role,
+                    collection_name,
+                    embedding_dim,
+                    kg_dir_path,
+                    weaviate_url,
+                    cfg,
+                    now,
                 ],
             )
             .map_err(|e| format!("set_project_kg_binding: {}", e))?;
@@ -1168,8 +1195,14 @@ impl Db {
                 config_json = excluded.config_json,
                 updated_at = excluded.updated_at",
             params![
-                project_id, role, collection_name, embedding_dim,
-                kg_dir_path, weaviate_url, cfg, now,
+                project_id,
+                role,
+                collection_name,
+                embedding_dim,
+                kg_dir_path,
+                weaviate_url,
+                cfg,
+                now,
             ],
         );
 
@@ -1177,7 +1210,10 @@ impl Db {
             // Best-effort rollback; even if it fails, the lock release
             // restores a consistent state at the SQLite WAL level.
             let _ = guard.execute_batch("ROLLBACK");
-            return Err(format!("set_project_kg_binding_with_root_sync: primary write: {}", e));
+            return Err(format!(
+                "set_project_kg_binding_with_root_sync: primary write: {}",
+                e
+            ));
         }
 
         if should_mirror {
@@ -1194,8 +1230,13 @@ impl Db {
                     config_json = excluded.config_json,
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, collection_name, embedding_dim,
-                    kg_dir_path, weaviate_url, mirror_config, now,
+                    project_id,
+                    collection_name,
+                    embedding_dim,
+                    kg_dir_path,
+                    weaviate_url,
+                    mirror_config,
+                    now,
                 ],
             );
             if let Err(e) = mirror_write {
@@ -1250,8 +1291,7 @@ impl Db {
         if should_mirror {
             if let Some(prev_shared) = &old_shared {
                 if prev_shared != collection_name {
-                    if let Err(e) =
-                        self.kg_rename_access(project_id, prev_shared, collection_name)
+                    if let Err(e) = self.kg_rename_access(project_id, prev_shared, collection_name)
                     {
                         tracing::warn!(
                             from = %prev_shared,
@@ -1309,11 +1349,7 @@ impl Db {
             .map_err(|e| format!("collect: {}", e))
     }
 
-    pub fn delete_project_kg_binding(
-        &self,
-        project_id: &str,
-        role: &str,
-    ) -> Result<(), String> {
+    pub fn delete_project_kg_binding(&self, project_id: &str, role: &str) -> Result<(), String> {
         let guard = self.lock();
         guard
             .execute(
@@ -1360,8 +1396,15 @@ impl Db {
                     config_json = excluded.config_json,
                     updated_at = excluded.updated_at",
                 params![
-                    project_id, collection_prefix, embedding_model, embedding_dim,
-                    last_analyzed_commit, last_analyzed_at, enabled as i32, cfg, now,
+                    project_id,
+                    collection_prefix,
+                    embedding_model,
+                    embedding_dim,
+                    last_analyzed_commit,
+                    last_analyzed_at,
+                    enabled as i32,
+                    cfg,
+                    now,
                 ],
             )
             .map_err(|e| format!("set_project_codegraph_binding: {}", e))?;
@@ -1473,10 +1516,7 @@ impl Db {
     /// one card per project (not one per class). Returns None when the
     /// prefix isn't claimed by any project — the dashboard then renders
     /// the prefix as the project name and "none" access.
-    pub fn find_project_by_codegraph_prefix(
-        &self,
-        prefix: &str,
-    ) -> Result<Option<String>, String> {
+    pub fn find_project_by_codegraph_prefix(&self, prefix: &str) -> Result<Option<String>, String> {
         let guard = self.lock();
         guard
             .query_row(
@@ -1603,8 +1643,7 @@ impl Db {
         };
 
         // Step 1: resolve paths (pure).
-        let (enabled_path, disabled_path) =
-            resolve_kind_paths(project_folder, name, kind);
+        let (enabled_path, disabled_path) = resolve_kind_paths(project_folder, name, kind);
 
         // Step 2: read current flag.
         let current = self.read_enabled_flag(project_id, name, kind)?;
@@ -1806,8 +1845,7 @@ impl Db {
 
         // Helper closure: handle one row.
         let handle = |name: &str, kind: AgentOrSkill, report: &mut MigrationReport| {
-            let (enabled_path, disabled_path) =
-                resolve_kind_paths(project_folder, name, kind);
+            let (enabled_path, disabled_path) = resolve_kind_paths(project_folder, name, kind);
             let enabled_exists = enabled_path.exists();
             let disabled_exists = disabled_path.exists();
 
@@ -2125,7 +2163,10 @@ mod tests {
         let refs = db.list_project_secret_refs("p1").unwrap();
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].secret_key, "OPENAI_API_KEY");
-        assert_eq!(refs[0].required_for, vec!["coder".to_string(), "tester".to_string()]);
+        assert_eq!(
+            refs[0].required_for,
+            vec!["coder".to_string(), "tester".to_string()]
+        );
         assert!(!refs[0].is_set);
         // Schema check: the table has no `value` column.
         let guard = db.lock();
@@ -2319,8 +2360,16 @@ mod tests {
     fn kg_binding_resave_keeps_the_retired_embedding_model_value() {
         let db = make_db();
         seed_project(&db, "p1", "Project One");
-        db.set_project_kg_binding("p1", "primary", "P1_KG", Some(1024), None, None, &JsonValue::Null)
-            .unwrap();
+        db.set_project_kg_binding(
+            "p1",
+            "primary",
+            "P1_KG",
+            Some(1024),
+            None,
+            None,
+            &JsonValue::Null,
+        )
+        .unwrap();
         db.lock()
             .execute(
                 "UPDATE project_kg_bindings SET embedding_model = 'historical-model' \
@@ -2339,8 +2388,16 @@ mod tests {
                 .unwrap()
         };
 
-        db.set_project_kg_binding("p1", "primary", "P1_KG", Some(1024), None, None, &JsonValue::Null)
-            .unwrap();
+        db.set_project_kg_binding(
+            "p1",
+            "primary",
+            "P1_KG",
+            Some(1024),
+            None,
+            None,
+            &JsonValue::Null,
+        )
+        .unwrap();
         assert_eq!(stored(&db).as_deref(), Some("historical-model"));
 
         db.set_project_kg_binding_with_root_sync(
@@ -2362,10 +2419,24 @@ mod tests {
         let db = make_db();
         seed_project(&db, "p1", "Project One");
         db.set_project_kg_binding(
-            "p1", "primary", "P1Primary", None, None, None, &JsonValue::Null)
+            "p1",
+            "primary",
+            "P1Primary",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
         db.set_project_kg_binding(
-            "p1", "shared", "SharedKG", None, None, None, &JsonValue::Null)
+            "p1",
+            "shared",
+            "SharedKG",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
         // Both bindings present.
         let bindings = db.list_project_kg_bindings("p1").unwrap();
@@ -2625,8 +2696,12 @@ mod tests {
 
         let bindings = db.list_project_kg_bindings("root3").unwrap();
         assert_eq!(bindings.len(), 2, "both primary and shared rows must exist");
-        assert!(bindings.iter().any(|b| b.role == "primary" && b.collection_name == "FreshRootKG"));
-        assert!(bindings.iter().any(|b| b.role == "shared" && b.collection_name == "FreshRootKG"));
+        assert!(bindings
+            .iter()
+            .any(|b| b.role == "primary" && b.collection_name == "FreshRootKG"));
+        assert!(bindings
+            .iter()
+            .any(|b| b.role == "shared" && b.collection_name == "FreshRootKG"));
     }
 
     // v0.2.46 Decision A/B/C cousin — on-write access-matrix propagation.
@@ -2642,7 +2717,14 @@ mod tests {
         db.kg_set_access("p1", "OldPrimary_KG", "write").unwrap();
         // Seed primary BEFORE the rebind so the OLD name is observable.
         db.set_project_kg_binding(
-            "p1", "primary", "OldPrimary_KG", None, None, None, &JsonValue::Null)
+            "p1",
+            "primary",
+            "OldPrimary_KG",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
 
         // Rebind via the root-sync method (peer slug — no shared mirror).
@@ -2677,7 +2759,14 @@ mod tests {
         seed_project(&db, "p1", "Peer Project");
         // No kg_collection_access row yet.
         db.set_project_kg_binding(
-            "p1", "primary", "OldPrimary_KG", None, None, None, &JsonValue::Null)
+            "p1",
+            "primary",
+            "OldPrimary_KG",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
         db.set_project_kg_binding_with_root_sync(
             "p1",
@@ -2729,7 +2818,14 @@ mod tests {
                 .unwrap();
         }
         db.set_project_kg_binding(
-            "p1", "primary", "OldPrimary_KG", None, None, None, &JsonValue::Null)
+            "p1",
+            "primary",
+            "OldPrimary_KG",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
         // Source has write; pre-existing target at lower privilege.
         db.kg_set_access("p1", "OldPrimary_KG", "write").unwrap();
@@ -2786,10 +2882,24 @@ mod tests {
         }
         // Seed primary + shared both at the old name; seed an access row at the old name.
         db.set_project_kg_binding(
-            "root1", "primary", "OldRoot_KG", None, None, None, &JsonValue::Null)
+            "root1",
+            "primary",
+            "OldRoot_KG",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
         db.set_project_kg_binding(
-            "root1", "shared", "OldRoot_KG", None, None, None, &JsonValue::Null)
+            "root1",
+            "shared",
+            "OldRoot_KG",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
         .unwrap();
         db.kg_set_access("root1", "OldRoot_KG", "write").unwrap();
 
@@ -2901,13 +3011,24 @@ mod tests {
         let db = make_db();
         seed_project(&db, "p1", "One");
         db.set_project_codegraph_binding(
-            "p1", "ProjectOne", Some("codesage-large-v2"), Some(2048), None, None, true,
+            "p1",
+            "ProjectOne",
+            Some("codesage-large-v2"),
+            Some(2048),
+            None,
+            None,
+            true,
             &JsonValue::Null,
         )
         .unwrap();
-        assert!(db.advance_codegraph_binding_analyzed("p1", Some("sha"), 7).unwrap());
+        assert!(db
+            .advance_codegraph_binding_analyzed("p1", Some("sha"), 7)
+            .unwrap());
         let b = db.get_project_codegraph_binding("p1").unwrap().unwrap();
-        assert_eq!(b.last_analyzed_at, None, "the seed must not look like a record");
+        assert_eq!(
+            b.last_analyzed_at, None,
+            "the seed must not look like a record"
+        );
         assert_eq!(b.last_analyzed_commit.as_deref(), Some("sha"));
     }
 
@@ -2918,7 +3039,13 @@ mod tests {
         let db = make_db();
         seed_project(&db, "p1", "One");
         db.set_project_codegraph_binding(
-            "p1", "ProjectOne", None, None, Some("oldsha"), Some(1), true,
+            "p1",
+            "ProjectOne",
+            None,
+            None,
+            Some("oldsha"),
+            Some(1),
+            true,
             &JsonValue::Null,
         )
         .unwrap();
@@ -3028,7 +3155,9 @@ mod fs_disable_tests {
         );
         assert!(
             dis.ends_with(
-                PathBuf::from(".claude").join("agents.disabled").join("coder.md")
+                PathBuf::from(".claude")
+                    .join("agents.disabled")
+                    .join("coder.md")
             ),
             "disabled path: {:?}",
             dis
@@ -3078,7 +3207,10 @@ mod fs_disable_tests {
 
         // Disable: file should move to .disabled/.
         db.set_project_agent_enabled("p1", "coder", false).unwrap();
-        assert!(!enabled_path.exists(), "file should be gone from enabled side");
+        assert!(
+            !enabled_path.exists(),
+            "file should be gone from enabled side"
+        );
         assert!(disabled_path.exists(), "file should be at disabled side");
         let agents = db.list_project_agents("p1").unwrap();
         assert!(!agents[0].enabled);
@@ -3086,7 +3218,10 @@ mod fs_disable_tests {
         // Re-enable: file should move back.
         db.set_project_agent_enabled("p1", "coder", true).unwrap();
         assert!(enabled_path.exists(), "file should be back at enabled side");
-        assert!(!disabled_path.exists(), "file should be gone from disabled side");
+        assert!(
+            !disabled_path.exists(),
+            "file should be gone from disabled side"
+        );
         let agents = db.list_project_agents("p1").unwrap();
         assert!(agents[0].enabled);
     }
@@ -3097,16 +3232,8 @@ mod fs_disable_tests {
     fn skill_disable_then_re_enable_round_trip_preserves_companion_files() {
         let (db, _tmp, folder) = make_project_layout("p1");
 
-        db.register_project_skill(
-            "p1",
-            "tdd",
-            "bundled",
-            None,
-            None,
-            None,
-            &JsonValue::Null,
-        )
-        .unwrap();
+        db.register_project_skill("p1", "tdd", "bundled", None, None, None, &JsonValue::Null)
+            .unwrap();
         let skill_dir = write_skill_dir(&folder, "tdd");
 
         let enabled_dir = folder.join(".claude/skills/tdd");
@@ -3148,7 +3275,10 @@ mod fs_disable_tests {
         db.set_project_agent_enabled("p1", "coder", true).unwrap();
 
         let mtime_after = fs::metadata(&enabled_path).unwrap().modified().unwrap();
-        assert_eq!(mtime_before, mtime_after, "file should not have been touched");
+        assert_eq!(
+            mtime_before, mtime_after,
+            "file should not have been touched"
+        );
     }
 
     // ───── Clobber protection ─────
@@ -3165,7 +3295,9 @@ mod fs_disable_tests {
         fs::create_dir_all(&disabled_dir).unwrap();
         fs::write(disabled_dir.join("coder.md"), "ORPHAN\n").unwrap();
 
-        let err = db.set_project_agent_enabled("p1", "coder", false).unwrap_err();
+        let err = db
+            .set_project_agent_enabled("p1", "coder", false)
+            .unwrap_err();
         assert!(
             err.contains("destination already exists"),
             "expected clobber-refusal error, got: {}",
@@ -3220,14 +3352,19 @@ mod fs_disable_tests {
 
         db.unregister_project_agent("p1", "coder").unwrap();
 
-        let err = db.set_project_agent_enabled("p1", "coder", false).unwrap_err();
+        let err = db
+            .set_project_agent_enabled("p1", "coder", false)
+            .unwrap_err();
         assert!(
             err.contains("not registered"),
             "expected not-registered error, got: {}",
             err
         );
         // FS unchanged.
-        assert!(enabled_path.exists(), "file should still be at enabled side");
+        assert!(
+            enabled_path.exists(),
+            "file should still be at enabled side"
+        );
         assert!(!disabled_path.exists(), "no orphan at disabled side");
     }
 
@@ -3325,12 +3462,36 @@ mod fs_disable_tests {
         // Three agents: two disabled in DB (one with file at enabled
         // side, one with file already at disabled side), one enabled
         // (file at enabled side; migration should not touch it).
-        db.register_project_agent("p1", "needs_move", "bundled", None, None, None, &JsonValue::Null)
-            .unwrap();
-        db.register_project_agent("p1", "already_disabled", "bundled", None, None, None, &JsonValue::Null)
-            .unwrap();
-        db.register_project_agent("p1", "stays_enabled", "bundled", None, None, None, &JsonValue::Null)
-            .unwrap();
+        db.register_project_agent(
+            "p1",
+            "needs_move",
+            "bundled",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
+        .unwrap();
+        db.register_project_agent(
+            "p1",
+            "already_disabled",
+            "bundled",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
+        .unwrap();
+        db.register_project_agent(
+            "p1",
+            "stays_enabled",
+            "bundled",
+            None,
+            None,
+            None,
+            &JsonValue::Null,
+        )
+        .unwrap();
         db.register_project_skill("p1", "tdd", "bundled", None, None, None, &JsonValue::Null)
             .unwrap();
 
@@ -3369,8 +3530,12 @@ mod fs_disable_tests {
         assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
 
         assert!(!folder.join(".claude/agents/needs_move.md").exists());
-        assert!(folder.join(".claude/agents.disabled/needs_move.md").exists());
-        assert!(folder.join(".claude/agents.disabled/already_disabled.md").exists());
+        assert!(folder
+            .join(".claude/agents.disabled/needs_move.md")
+            .exists());
+        assert!(folder
+            .join(".claude/agents.disabled/already_disabled.md")
+            .exists());
         assert!(folder.join(".claude/agents/stays_enabled.md").exists());
         assert!(!folder.join(".claude/skills/tdd").exists());
         assert!(folder.join(".claude/skills.disabled/tdd").exists());
@@ -3379,8 +3544,15 @@ mod fs_disable_tests {
         let report2 = db
             .migrate_disabled_files_to_disabled_dir("p1", &folder)
             .unwrap();
-        assert_eq!(report2.moved, 0, "second run must not move anything: {:?}", report2);
-        assert_eq!(report2.already_disabled, 3, "all three disabled rows present at disabled side");
+        assert_eq!(
+            report2.moved, 0,
+            "second run must not move anything: {:?}",
+            report2
+        );
+        assert_eq!(
+            report2.already_disabled, 3,
+            "all three disabled rows present at disabled side"
+        );
         assert_eq!(report2.stale_rows, 0);
         assert_eq!(report2.both_locations, 0);
     }

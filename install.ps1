@@ -298,8 +298,26 @@ function Find-Python {
     foreach ($cmd in $candidates) {
         $found = Get-Command $cmd -ErrorAction SilentlyContinue
         if ($found) {
-            $version = & $cmd -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
-            if ($version) {
+            # A candidate is judged by its exit code and its stdout only. A
+            # Microsoft Store alias or any other broken candidate is simply
+            # not a usable interpreter; try the next one. The preference is
+            # relaxed around the call because under "Stop" Windows PowerShell
+            # 5.1 turns the first native stderr line into a terminating
+            # error — and a healthy Python may print a startup note there
+            # (a .pth / sitecustomize line).
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $version = $null
+            $probeExit = -1
+            try {
+                $version = & $cmd -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
+                $probeExit = $LASTEXITCODE
+            } catch {
+                $probeExit = -1
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($probeExit -eq 0 -and $version) {
                 $parts = $version.Split(".")
                 $major = [int]$parts[0]
                 $minor = [int]$parts[1]
@@ -313,8 +331,21 @@ function Find-Python {
     $pyLauncher = Get-Command "py" -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         foreach ($ver in @("3.13", "3.12", "3.11")) {
-            $version = & py "-$ver" -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
-            if ($LASTEXITCODE -eq 0 -and $version) {
+            # Same relaxed preference as the candidate loop above, for the
+            # same reason: judged by exit code and stdout, never by stderr.
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $version = $null
+            $probeExit = -1
+            try {
+                $version = & py "-$ver" -c "import sys; sys.stdout.write('%d.%d' % (sys.version_info[0], sys.version_info[1]))" 2>$null
+                $probeExit = $LASTEXITCODE
+            } catch {
+                $probeExit = -1
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($probeExit -eq 0 -and $version) {
                 return @{ Cmd = "py"; Args = @("-$ver") }
             }
         }
@@ -640,16 +671,38 @@ if (-not (Test-Path $prepassDir)) {
     New-Item -ItemType Directory -Path $prepassDir -Force | Out-Null
 }
 $prepassPath = Join-Path $prepassDir "bootstrap-prepass.json"
+# Optional, so a failure never stops the install — but it is never silent:
+# stderr goes to state\logs\bootstrap-prepass.stderr and a failed probe
+# prints its exit code and the end of that error here, before the install
+# step (which usually fails the same way, e.g. a tree without vco_lib\).
+# Same contract as first-install.sh / first-install.command. The preference
+# is relaxed around the call because under "Stop" Windows PowerShell 5.1
+# turns the first native stderr line into a terminating error.
+$prepassErr = Join-Path $prepassDir "bootstrap-prepass.stderr"
+$prepassExit = 0
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 try {
     if ($pythonArgs.Count -gt 0) {
-        & $pythonCmd @pythonArgs install.py --bootstrap --json 2>$null `
+        & $pythonCmd @pythonArgs install.py --bootstrap --json 2> $prepassErr `
             | Out-File -Encoding utf8 $prepassPath
     } else {
-        & $pythonCmd install.py --bootstrap --json 2>$null `
+        & $pythonCmd install.py --bootstrap --json 2> $prepassErr `
             | Out-File -Encoding utf8 $prepassPath
     }
+    $prepassExit = $LASTEXITCODE
 } catch {
-    # Soft-fail: any prepass error is non-blocking.
+    $prepassExit = -1
+    $_.Exception.Message | Out-File -Append -Encoding utf8 $prepassErr
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($prepassExit -ne 0) {
+    Write-Host "[first-install] WARNING: the bootstrap probe (install.py --bootstrap --json) exited $prepassExit; continuing with the install." -ForegroundColor Yellow
+    Write-Host "[first-install] Its error (full text: $prepassErr):" -ForegroundColor Yellow
+    if (Test-Path $prepassErr) {
+        Get-Content -LiteralPath $prepassErr -Tail 20 | ForEach-Object { Write-Host "  $_" }
+    }
 }
 
 # ---- Step 2: full install ----

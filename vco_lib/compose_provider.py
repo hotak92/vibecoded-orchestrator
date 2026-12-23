@@ -62,6 +62,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from vco_lib import containers as _c
 from vco_lib import tool_search_dirs as _tsd
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "ComposeProvider",
@@ -86,6 +87,9 @@ __all__ = [
     "heal_socket",
     "runtime_reachable",
     "podman_machine_init_and_start",
+    "AMD_BACKEND_ROCM",
+    "AMD_BACKEND_VULKAN",
+    "amd_gpu_backend",
     "overlay_candidates",
     "overlay_for_provider",
 ]
@@ -301,7 +305,7 @@ def detect(
                                "docker compose plugin")
     # `podman compose` — ask it which provider it runs (positive evidence).
     try:
-        res = _run([*argv_t, "version"], capture_output=True, text=True,
+        res = _run([*argv_t, "version"], capture_output=True, **_text_kwargs(),
                    timeout=_PROBE_TIMEOUT_S)
         text = f"{res.stdout or ''}\n{res.stderr or ''}"
     except (subprocess.TimeoutExpired, OSError):
@@ -401,7 +405,7 @@ def reported_socket(runtime: str, *, run: Optional[RunFn] = None,
     try:
         res = _run([exe, "info", "--format",
                     "{{.Host.RemoteSocket.Path}}|{{.Host.RemoteSocket.Exists}}"],
-                   capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+                   capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -428,7 +432,7 @@ def _unit_listen_paths(run: RunFn, *, root: bool) -> list[str]:
     argv = (["systemctl", "show", SOCKET_UNIT, "--property=Listen", "--value"] if root
             else ["systemctl", "--user", "show", SOCKET_UNIT, "--property=Listen", "--value"])
     try:
-        res = run(argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+        res = run(argv, capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return []
     if res.returncode != 0:
@@ -523,7 +527,7 @@ def socket_status(
                             detail="socket file missing and systemctl is not available")
     try:
         res = _run(_systemctl_argv("is-active", root=root),
-                   capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+                   capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return SocketStatus(SOCKET_UNKNOWN, path=sock, unit=SOCKET_UNIT,
                             detail="`systemctl is-active podman.socket` could not run")
@@ -602,7 +606,7 @@ def podman_machine_init_and_start(*, run: Optional[RunFn] = None,
     machine_exists = False
     try:
         listed = _run(["podman", "machine", "list", "--format", "json"],
-                      capture_output=True, text=True, timeout=15)
+                      capture_output=True, **_text_kwargs(), timeout=15)
         if listed.returncode == 0:
             try:
                 machines = json.loads(listed.stdout or "[]")
@@ -615,7 +619,7 @@ def podman_machine_init_and_start(*, run: Optional[RunFn] = None,
         _log("  Podman machine not initialized; running `podman machine init` "
              "(this downloads ~500 MB; may take 2-5 min)...")
         try:
-            init = _run(["podman", "machine", "init"], capture_output=True, text=True,
+            init = _run(["podman", "machine", "init"], capture_output=True, **_text_kwargs(),
                         timeout=600)
         except subprocess.TimeoutExpired:
             return False, ("podman machine init timed out after 10 min; network down or VM "
@@ -628,7 +632,7 @@ def podman_machine_init_and_start(*, run: Optional[RunFn] = None,
                            f"{(init.stderr or '').strip()[:300]}")
         _log("  Podman machine initialized.")
     try:
-        start = _run(["podman", "machine", "start"], capture_output=True, text=True,
+        start = _run(["podman", "machine", "start"], capture_output=True, **_text_kwargs(),
                      timeout=120)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return False, f"podman machine start failed: {exc}"
@@ -690,7 +694,7 @@ def heal_socket(
         argv = _systemctl_argv(verb, root=_uid_v == 0)
         actions.append(" ".join(argv))
         try:
-            res = _run(argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+            res = _run(argv, capture_output=True, **_text_kwargs(), timeout=_PROBE_TIMEOUT_S)
         except (subprocess.TimeoutExpired, OSError) as exc:
             return HealResult(False, actions, f"{' '.join(argv)} could not run: {exc}",
                               "compose_socket_heal_failed")
@@ -717,30 +721,64 @@ def heal_socket(
 # ---------------------------------------------------------------------------
 
 
+#: The AMD GPU backends of the local model server (v0.2.111): ROCm needs the
+#: ROCm compute node, Vulkan only the DRM render nodes.
+AMD_BACKEND_ROCM = "rocm"
+AMD_BACKEND_VULKAN = "vulkan"
+
+
+def amd_gpu_backend(dev_dir: Path = Path("/dev")) -> Optional[str]:
+    """Which AMD GPU backend this host can give a container: ``"rocm"`` when
+    the ROCm compute node ``/dev/kfd`` exists, ``"vulkan"`` when only the DRM
+    render nodes (``/dev/dri``) do, ``None`` when neither (CPU). Read-only."""
+    try:
+        if (dev_dir / "kfd").exists():
+            return AMD_BACKEND_ROCM
+        if (dev_dir / "dri").is_dir():
+            return AMD_BACKEND_VULKAN
+    except OSError:
+        return None
+    return None
+
+
 def overlay_candidates(provider: Optional[ComposeProvider],
-                       gpu_vendor: Optional[str]) -> tuple[str, ...]:
+                       gpu_vendor: Optional[str], *,
+                       amd_backend: Optional[str] = None) -> tuple[str, ...]:
     """The overlay file names this provider can parse, preferred first. The
     FILE follows the label family of the engine that parses it (docker-compose
     cannot read ``podman-compose.gpu.yml``'s CDI ``devices:`` spec), never the
-    runtime's name. AMD: the canonical short name, then the legacy one."""
+    runtime's name. AMD (v0.2.111): ROCm — the canonical short name, then the
+    legacy one — and the Vulkan overlay, Vulkan FIRST on a host whose AMD
+    backend is Vulkan (no ``/dev/kfd``: ``amd_backend``, read from the host
+    by :func:`amd_gpu_backend` when not given). An AMD host with NEITHER
+    node gets no overlay at all (``()``: the base file's CPU image) — the
+    ROCm overlay's ``/dev/kfd`` device would stop the container from
+    starting (v0.2.111 review round 2, L1-L1)."""
     family = provider.label_family if provider else "unknown"
     if family == "unknown" and provider is not None:
         implied = provider_from_form(provider.form, runtime=provider.runtime)
         family = implied.label_family if implied else "docker"
     stem = "podman-compose" if family == "podman" else "docker-compose"
     if (gpu_vendor or "").lower() == "amd":
-        return (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml")
+        rocm = (f"{stem}.rocm.yml", f"{stem}.amd-rocm.yml")
+        vulkan = (f"{stem}.vulkan.yml",)
+        backend = amd_backend if amd_backend is not None else amd_gpu_backend()
+        if backend is None:
+            return ()
+        return vulkan + rocm if backend == AMD_BACKEND_VULKAN else rocm + vulkan
     return (f"{stem}.gpu.yml",)
 
 
 def overlay_for_provider(provider: Optional[ComposeProvider], gpu_vendor: Optional[str],
-                         infra_dir: Optional[Path] = None) -> Optional[str]:
+                         infra_dir: Optional[Path] = None, *,
+                         amd_backend: Optional[str] = None) -> Optional[str]:
     """The overlay to add for ``provider``: with ``infra_dir``, the first
     candidate present there (``None`` when none is); without, the preferred
-    name. ``None`` for no provider."""
+    name. ``None`` for no provider, and for an AMD host with no GPU device
+    node (no overlay: CPU)."""
     if provider is None:
         return None
-    cands = overlay_candidates(provider, gpu_vendor)
+    cands = overlay_candidates(provider, gpu_vendor, amd_backend=amd_backend)
     if infra_dir is None:
-        return cands[0]
+        return cands[0] if cands else None
     return next((c for c in cands if (Path(infra_dir) / c).is_file()), None)

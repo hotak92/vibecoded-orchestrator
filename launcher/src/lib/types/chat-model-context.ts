@@ -9,8 +9,8 @@
 // move the impedance mismatch, not remove it.
 //
 // NOT the embedding-model token limits (`weaviate_mcp/chunking.py`
-// `MODEL_TOKEN_LIMITS`): that table covers EMBEDDING models, sets Ollama's
-// `num_ctx` for the chunker, and matches partially on purpose. This one
+// `MODEL_TOKEN_LIMITS`): that table covers EMBEDDING models, sets the local
+// model server's window for the chunker, and matches partially on purpose. This one
 // covers CHAT models, is keyed by EXACT full model id, and only decides what
 // the model gateway advertises to Claude Code.
 

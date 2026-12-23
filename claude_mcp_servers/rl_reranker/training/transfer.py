@@ -1,11 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""Does a reranker transfer? Leave-one-project-out training + online-adaptation simulation.
+"""Does a reranker transfer? Leave-one-project/-user-out training, online-adaptation and replay simulations.
 
-Two sub-commands, both on export shards (``rl_reranker.training.export``)::
+Sub-commands, all on export shards (``rl_reranker.training.export``)::
 
     python -m claude_mcp_servers.rl_reranker.training.transfer lopo  --data <export> --profile qwen3 --out <dir> [training options]
+    python -m claude_mcp_servers.rl_reranker.training.transfer louo  --data <export A> --data <export B> ... --profile qwen3 --out <dir> [training options]
     python -m claude_mcp_servers.rl_reranker.training.transfer adapt --data <export> --profile qwen3 --out <dir> [--base-report <lopo report>] [training options]
+    python -m claude_mcp_servers.rl_reranker.training.transfer replay --data <export> --profile qwen3 --out <dir> [--project <hashed id>]
+
+``louo`` — one fold per USER (an export's ``user`` pseudonym): all of that
+user's projects are held out, the other users' data trains. Its verdict is
+the precondition ``shard_trainer ship`` requires for global weights (owner
+ruling 2026-11-12: data from at least ``ranking_metrics.MIN_GLOBAL_USERS``
+users, evaluated leave-one-user-out).
+
+``replay`` — each project's events, in time order, through the SERVER's own
+per-project online learning and serving gate: the per-project product,
+judged exactly as live.
 
 ``lopo`` — one fold per project with at least ``--min-fold-queries`` queries:
 that project is held out, the smaller judged projects (>= the eval harness'
@@ -140,6 +152,91 @@ def run_lopo(data: st.TrainData, args: argparse.Namespace) -> dict[str, Any]:
             "verdict": lopo_verdict(fold_reports)}
 
 
+# ---------------------------------------------------------------------------
+# Leave-one-USER-out (the global-weights precondition)
+# ---------------------------------------------------------------------------
+
+def louo_verdict(folds: list[dict[str, Any]], users: list[str], *,
+                 min_users: int = eval_harness.MIN_GLOBAL_USERS) -> dict[str, Any]:
+    """Pass only when the data spans at least ``min_users`` users AND every
+    fold — one per user, that user's projects never trained on — clears the
+    bar (both legs, every split and judged project row)."""
+    reasons: list[str] = []
+    if len(users) < min_users:
+        reasons.append(f"{len(users)} distinct users; global weights need at least {min_users}")
+    for f in folds:
+        for r in f["decision"]["reasons"]:
+            reasons.append(f"user {f['holdout_user']} held out: {r}")
+    return {"passes": not reasons, "reasons": reasons, "users": list(users),
+            "min_users": min_users}
+
+
+def run_louo(data: st.TrainData, args: argparse.Namespace) -> dict[str, Any]:
+    """One fold per user: all of that user's projects are the project
+    hold-out (never trained on); the other users' queries train, with the
+    same time split, purge and selection as ``shard_trainer train``.
+
+    Owner ruling 2026-11-12: global weights only from many users, evaluated
+    leave-one-USER-out — projects of one user share habits, a knowledge
+    graph and often the shared KG, so leave-one-PROJECT-out overstates how
+    a model transfers to someone else."""
+    users = data.users
+    if len(users) < 2:
+        raise ValueError(f"leave-one-user-out needs data from >= 2 users; this data spans "
+                         f"{len(users)} ({users}). Add exports from other machines "
+                         "(--data, repeatable).")
+    emb_dim = int(data.vectors.shape[1])
+    fold_reports = []
+    for user in users:
+        t0 = time.time()
+        held = [p for p, u in zip(data.project_names, data.project_users) if u == user]
+        splits = st.make_splits(data, held[0], extra_holdouts=tuple(held[1:]),
+                                time_holdout=args.time_holdout, val=args.val,
+                                purge_hours=args.purge_hours)
+        print(f"[user {user}] " + ", ".join(f"{k}={len(v)}" for k, v in splits.items()),
+              flush=True)
+        init_state = st.resolve_init_state(args, data, splits["train"], emb_dim)
+        best, runs = st.sweep_lrs(data, splits, args, init_state)
+        net = st.new_net(emb_dim, data.device, args.seed, args.arch)
+        net.load_state_dict(best.state_dict)
+        rep = st.evaluate_holdouts(data, net, splits, held[0])
+        decision = eval_harness.ship_decision(rep["time_holdout"], rep["project_holdout"])
+        fold_reports.append({
+            "holdout_user": user, "holdout_projects": held,
+            "splits": {k: int(len(v)) for k, v in splits.items()},
+            "best_lr": best.lr, "best_epoch": best.best_epoch,
+            "selection_bar_met": best.selection_bar_met,
+            "time_holdout": rep["time_holdout"], "project_holdout": rep["project_holdout"],
+            "decision": decision, "runtime_s": round(time.time() - t0, 1),
+        })
+        print(f"[user {user}] {'PASS' if decision['passes'] else 'fail'}: "
+              + "; ".join(decision["reasons"][:3]), flush=True)
+    return {"profile": args.profile, "kind": "louo", "users": users, "folds": fold_reports,
+            "training": st.train_config_record(args),
+            "verdict": louo_verdict(fold_reports, users)}
+
+
+def cmd_louo(args: argparse.Namespace) -> int:
+    data = st.load_training_data([Path(d) for d in args.data], args.profile, args.device)
+    rep = run_louo(data, args)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"louo_{args.profile}.json").write_text(json.dumps(rep, indent=2) + "\n",
+                                                   encoding="utf-8")
+    v = rep["verdict"]
+    lines = [f"# Leave-one-user-out: {rep['profile']} "
+             f"({'PASSES' if v['passes'] else 'does not pass'})", "",
+             f"Users: {len(rep['users'])} (global weights need {v['min_users']}).", ""]
+    lines += [f"- user {f['holdout_user']} ({len(f['holdout_projects'])} projects): "
+              f"{'pass' if f['decision']['passes'] else 'fail'}" for f in rep["folds"]]
+    if v["reasons"]:
+        lines += ["", "Why not:", ""] + [f"- {r}" for r in v["reasons"]]
+    md = "\n".join(lines) + "\n"
+    (out / f"louo_{args.profile}.md").write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
 def _pct(x: Optional[float]) -> str:
     return "n/a" if x is None or not math.isfinite(x) else f"{100 * x:+.2f}%"
 
@@ -229,7 +326,7 @@ def adapt_online(
     online_batch: int,
     loss: st.LossConfig,
     l2sp: float = 0.0,
-    arch: str = "v2",
+    arch: str = st.DEFAULT_NEW_ARCH,
     seed: int = 1234,
 ) -> list[dict[str, Any]]:
     """One online pass over ``stream`` (in order); test-window metrics after each point.
@@ -371,6 +468,7 @@ def export_task(shard: Any, qi: int) -> "tuple[dict[str, Any], np.ndarray]":
     idx = np.arange(lo, lo + int(q["n_samples"][qi]))
     order = idx[np.argsort(-np.nan_to_num(s["score"][idx], nan=-np.inf), kind="stable")]
     vec = shard.vectors
+    logged_shown = bool((s["shown_rank"][idx] >= 0).any())
     nodes: list[dict[str, Any]] = []
     cos: dict[str, float] = {}
     lit: dict[str, bool] = {}
@@ -379,13 +477,20 @@ def export_task(shard: Any, qi: int) -> "tuple[dict[str, Any], np.ndarray]":
         lv = s["linked_vec"][j]
         lt = s["linked_type"][j]
         present = [k for k in range(len(lv)) if lv[k] >= 0]
-        nodes.append({
+        node = {
             "title": title,
             "node_type": _type_name(int(s["node_type"][j])),
             "n_emb": np.asarray(vec[int(s["node_vec"][j])], dtype=np.float32),
             "linked_embs": [np.asarray(vec[int(lv[k])], dtype=np.float32) for k in present],
             "linked_type_names": [_type_name(int(lt[k])) for k in present],
-        })
+        }
+        if logged_shown:
+            # what the agent was shown, as the live /rl_update carries it
+            # (online_learning.shown_flags); absent = truncated out
+            rank = int(s["shown_rank"][j])
+            if rank >= 0:
+                node["shown_rank"] = rank
+        nodes.append(node)
         c = float(s["cos_citation"][j])
         if math.isfinite(c):
             cos[title] = c
@@ -454,8 +559,11 @@ def replay_project(shard: Any, project: str, *, cfg: Any, device: str = "auto",
     qs = qs[np.argsort(q["ts_hour_ms"][qs], kind="stable")]
     dim = int(shard.vectors.shape[1])
     with _seeded_init(cfg.seed, enabled=True):
+        # what the server gives a project with no trained weights to start
+        # from: a fresh network of the default arch (exact cosine at start)
         model = RLModel(emb_dim=dim, state_path=Path("/nonexistent/replay/rl_model.pt"),
-                        device=device, embedding_source=shard.profile)
+                        device=device, embedding_source=shard.profile,
+                        arch_version=st.DEFAULT_NEW_ARCH)
     learner = ProjectLearner(profile=shard.profile, emb_dim=dim, cfg=cfg)
     transitions: list[dict[str, Any]] = []
     tgt_diff = 0.0
@@ -602,6 +710,10 @@ def build_parser() -> argparse.ArgumentParser:
     lo.add_argument("--fold", dest="folds", action="append", default=[],
                     help="run only this fold (hashed project id); repeatable")
     lo.set_defaults(func=cmd_lopo)
+    lu = sub.add_parser("louo", help="leave-one-USER-out training + evaluation (the "
+                                     "precondition of shipping global weights)")
+    st.add_training_options(lu)
+    lu.set_defaults(func=cmd_louo)
     ad = sub.add_parser("adapt", help="simulate online per-project adaptation")
     st.add_training_options(ad)
     ad.add_argument("--min-fold-queries", type=int, default=MIN_FOLD_QUERIES)
@@ -635,8 +747,8 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--batch-queries", type=int, default=None)
     rp.add_argument("--max-steps", type=int, default=None)
     rp.add_argument("--error-budget", type=float, default=None,
-                    help="total false-pass probability over every check "
-                         "(the k-th check runs at 1 - budget / (k (k+1)))")
+                    help="total false-serve probability over every check (both halves' "
+                         "anytime-valid evidence must reach 1 / budget)")
     rp.set_defaults(func=cmd_replay)
     return p
 

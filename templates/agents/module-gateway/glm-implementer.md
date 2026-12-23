@@ -1,7 +1,7 @@
 ---
 name: glm-implementer
-description: Bounded, well-specified code fixes on GLM 5.3 via the claude-gw gateway; brief names files and acceptance criteria; not open-ended design or adversarial review. Worktree lane — research → glm-flash-researcher, review → glm-reviewer.
-model: claude-gw/glm-5.3[1m]
+description: Bounded, well-specified code fixes on GLM 5.4 via the claude-gw gateway; brief names files and acceptance criteria; not open-ended design or adversarial review. Worktree lane — research → glm-flash-researcher, review → glm-reviewer.
+model: claude-gw/glm-5.4[1m]
 effort: medium
 background: true
 autoCompactWindow: 750000

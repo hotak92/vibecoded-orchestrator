@@ -5,7 +5,10 @@
 // Problem the helper solves:
 //   Before v0.2.53, the launcher used unscoped localStorage keys for
 //   per-clone state flags:
-//     - vct.install_check_dismissed       (InstallHealthGate)
+//     - vct.install_check_dismissed       (InstallHealthGate; retired — the
+//                                          gate's "Not now" now lasts one
+//                                          launcher run and is never stored,
+//                                          so nothing reads this key any more)
 //     - vct.onboarding_force              (+layout.svelte)
 //     - vct.show_changelog_after_update   (+layout.svelte)
 //     - vct.update.seen_version           (stores/updater.ts)

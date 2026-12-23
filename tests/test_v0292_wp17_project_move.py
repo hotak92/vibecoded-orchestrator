@@ -588,9 +588,9 @@ class TestChildEnvConstruction(unittest.TestCase):
         }
         env = pm.build_child_env({}, base=base)
         for key in base:
-            self.assertNotIn(
-                key,
-                env,
+            operator_key_leaked = key in env
+            self.assertFalse(
+                operator_key_leaked,
                 f"{key} belongs to whichever project the OPERATOR's shell was "
                 f"configured for; inheriting it is how the field move's first "
                 f"sync ran against a foreign collection",

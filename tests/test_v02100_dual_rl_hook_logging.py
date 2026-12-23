@@ -243,8 +243,14 @@ def test_hook_process_latency_holds_with_a_hung_secondary(tmp_path):
             assert [e["task_id"].endswith(":arctic") for e in out["emitted"]] == [False, True]
         else:  # off: single-log by the gate; hung: twin skipped by the budget
             assert [e["task_id"].endswith(":arctic") for e in out["emitted"]] == [False]
-    # The hung run costs at most the 1 s budget over the fast one, end to end.
-    assert timings["hung"] - timings["fast"] < 1.5, timings
+    # The budget held IN-PROCESS: the hung twin was skipped (asserted above,
+    # `[False]` emitted — the budget path ran). What this test adds is the
+    # PROCESS level: the 30 s embed thread must not keep the interpreter
+    # alive. That regression costs >= ~29 s over the fast run, so the guard
+    # needs headroom only against interpreter start-up under suite/CI load
+    # (the former 1.5 s bound failed on load alone, v0.2.111 review item 20):
+    # 10 s still fails the unbounded case by a wide margin.
+    assert timings["hung"] - timings["fast"] < 10.0, timings
     print(f"\nHOOK-LATENCY {json.dumps({k: round(v, 3) for k, v in timings.items()})}")
 
 

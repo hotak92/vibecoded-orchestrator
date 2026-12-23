@@ -29,12 +29,16 @@ Model chain (owner rulings 2026-10-11, revised 2026-10-15):
    ``claude`` CLI, or its tier is breaker-latched for a REAL signal (quota /
    429 / auth), recorded by the ``record`` subcommand below;
 2. a gateway model of COMPARABLE capability — ``[fallback] gateway_rungs``
-   in ``vco_lib/kg_reviewer_config.toml`` (GLM-5.3, then Kimi K3.1 Pro) — ONLY
+   in ``vco_lib/kg_reviewer_config.toml`` (Kimi K3.1 Pro, then GLM-5.4, then
+   DeepSeek V4.1 Flash 1214 — 1017 until 2026-12-19; v0.2.110 moved the GLM
+   rung from GLM-5.3, which the gateway's default latest-only catalogue no
+   longer lists) — ONLY
    when the local model gateway actually serves it (the catalogue is ASKED
    via ``GET /v1/models``, authenticated with the daemon's host token), its
    tier is not latched, and the ``claude`` CLI the rung spawns is on PATH.
-   Flash models are deliberately not rungs: too weak for this job, so the
-   chain never degrades to one. The gateway spelling of each id is DERIVED
+   The only flash rung is DeepSeek V4.1 Flash 1214 (owner 2026-11-24: capable
+   enough for a review; checkpoint updated 2026-12-19); the cheap GLM/Qwen
+   flash models are not rungs. The gateway spelling of each id is DERIVED
    from model_router's vendor table, never hand-written;
 3. OpenAI — only when the user enabled OpenAI for SUMMARIES (the
    ``kg_summary_openai_consent`` gate from :mod:`summary_backends`); this
@@ -96,6 +100,7 @@ import summary_backends as _sb  # noqa: E402 — sibling in .claude/scripts/
 # silent fallback to an unguarded reviewer.
 try:
     from vco_lib import kg_reviewer_guard as _guard  # noqa: E402
+    from vco_lib import kg_reviewer_archive as _archive  # noqa: E402
     from vco_lib import kg_reviewer_model as _model  # noqa: E402
     from vco_lib import kg_reviewer_pending as _pending  # noqa: E402
     from vco_lib import kg_reviewer_prompt as _prompt  # noqa: E402
@@ -369,7 +374,7 @@ def select_reviewer_backend(
                           "summaries consent granted (degraded: review "
                           "only, no KG writes)"}
     log("every rung unavailable — commit not reviewed this time (no "
-        "flash-model fallback, by design)")
+        "comparable-model fallback)")
     return {"mode": "skip", "model": "", "base_url": None,
             "reason": "no rung available"}
 
@@ -848,6 +853,11 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
         else:
             log("commit skipped: the run's writes could not be attributed "
                 "to the reviewer")
+        # v0.2.111: the ARCHIVE / DELETE requests of the reviewer's answer
+        # (rule 14 of the prompt) — carried out here, checked, committed.
+        if writes is not None and exit_code == 0:
+            archive_superseded(root, snap, stdout, commit, model, started,
+                               log, resync=_guard.resync_with(root, log))
         # v0.2.105 L-KGREV (brief item 3): whatever the review left
         # uncommitted is surfaced to the session once -- not once per prompt.
         # The ledger lives in vco_lib.kg_reviewer_pending; the row rides the
@@ -860,6 +870,44 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     finally:
         snap.cleanup()
     return exit_code
+
+
+def archive_superseded(root: Path, snap: Any, stdout: str, commit: Any,
+                       model: str, started: float, log: Callable[[str], None],
+                       resync: "Optional[Callable[..., None]]" = None) -> Any:
+    """Carry out the run's ARCHIVE / DELETE requests
+    (:mod:`vco_lib.kg_reviewer_archive`): move/delete what passes the checks,
+    commit the tracked ones as one reviewer commit, then re-sync every
+    touched path so the archived files' rows leave Weaviate. Never raises —
+    a failure is logged and the review still counts."""
+    try:
+        result = parse_run_result(stdout) or {}
+        directives = _archive.parse_directives(str(result.get("result") or ""))
+        if not directives:
+            return None
+        # The commit check runs BEFORE any tracked file is touched (a blocked
+        # commit leaves nothing staged), and once more before committing.
+        outcome = _archive.execute(
+            root, directives, dirty_before=snap.dirty_before,
+            run_started=started, log=log,
+            commit_block=lambda paths: _guard.commit_block_reason(snap, paths, True))
+        block = (_guard.commit_block_reason(snap, outcome.staged, True)
+                 if outcome.staged else None)
+        _archive.commit(root, outcome, block=block, short=commit.short,
+                        subject=commit.subject, model=model, log=log)
+        # Every request's outcome reaches the session once (the reviewer's
+        # alert row, `_pending.surface` below in `run`), and the
+        # session-start line until then.
+        _pending.record_archive_events(
+            root, outcome.events({d.rel: d.action for d in directives}),
+            short=commit.short)
+        touched = outcome.touched()
+        if touched and resync is not None:
+            resync(touched)
+        return outcome
+    except Exception as exc:  # noqa: BLE001 — never fail the review on it
+        log(f"archive requests not carried out: {exc}")
+        return None
 
 
 #: The most passes ONE backend process runs: its own commit plus coalesced

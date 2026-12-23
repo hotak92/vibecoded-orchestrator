@@ -68,8 +68,8 @@ per-key:
   * ``WEAVIATE_URL`` / ``WEAVIATE_PORT``
                                — service endpoint; needed for direct
                                  weaviate-client calls from shell.
-  * ``OLLAMA_URL`` / ``OLLAMA_PORT``
-                               — same, for the local LLM.
+  * ``LOCAL_MODELS_URL`` / ``LOCAL_MODELS_PORT``
+                               — same, for the local model server.
   * ``CODE_EMBED_URL`` / ``CODE_EMBED_PORT``
                                — same, for the code-embedding service.
 
@@ -286,8 +286,8 @@ _CANONICAL_ENV_TEMPLATE_KEYS: tuple[str, ...] = (
     # Service endpoints
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
 )
@@ -1045,7 +1045,9 @@ _LEGACY_UPDATE_NOTE = re.compile(
 # The order both legacy writers emitted keys in. A body is the run of key
 # lines in NON-DECREASING order of this list: a line out of order (or a
 # key not in it) is not theirs — e.g. the user's ``echo KG_COLLECTION=…
-# >> .env`` right under an append block — and ends the body.
+# >> .env`` right under an append block — and ends the body. Historical: the
+# names are what those writers emitted (``OLLAMA_*`` included), not the
+# names written today.
 _LEGACY_KEY_ORDER: tuple[str, ...] = (
     "WEAVIATE_URL", "WEAVIATE_PORT", "OLLAMA_URL", "OLLAMA_PORT",
     "CODE_EMBED_URL", "CODE_EMBED_PORT",
@@ -1055,6 +1057,12 @@ _LEGACY_KEY_ORDER: tuple[str, ...] = (
     "RL_SERVER_URL", "RL_SERVER_PORT", "RL_PROJECT_ROOT", "VCT_TELEMETRY",
 )
 _KEY_LINE = re.compile(r"^(#\s*)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+#: Old names of block keys that the retired writers emitted: such a line, in
+#: one of THEIR sections, is the renamed key's line.
+_RENAMED_KEY_INPUTS: dict[str, str] = {
+    "OLLAMA_URL": "LOCAL_MODELS_URL",
+    "OLLAMA_PORT": "LOCAL_MODELS_PORT",
+}
 _PLACEHOLDER_TOKEN = "<project>"
 #: Exact ``(KEY, value)`` pairs the retired writers MADE UP when they did not
 #: know the project's name: the pre-v0.2.97 install.py re-install block
@@ -1135,8 +1143,15 @@ def _legacy_line_is_retired(
         return None
     active = not key.group(1)
     placeholder = _is_placeholder(key.group(2), key.group(3))
-    if key.group(2) in owned or (active and placeholder):
-        return key.group(2), key.group(3) if active and not placeholder else None
+    # A legacy line under an OLD name of a block key is that key's line: it is
+    # removed with the section and an active value carries into the block under
+    # the current name (a port the user moved survives the rename). A caller
+    # that names the old key itself (the unregister strip's key list) owns the
+    # line under THAT name — both names retire it, so the section goes whole.
+    current = _RENAMED_KEY_INPUTS.get(key.group(2), key.group(2))
+    name = key.group(2) if key.group(2) in owned else current
+    if name in owned or (active and placeholder):
+        return name, key.group(3) if active and not placeholder else None
     return None
 
 
@@ -1188,10 +1203,17 @@ def _migrate_legacy_sections(
         if any(_KEY_LINE.match(k.rstrip("\r")) for k in kept):
             out.append(lines[i])
             out.extend(kept)
-        elif out and not out[-1].strip():
-            # The whole section is gone: drop the blank line its writer
-            # put in front of it too, so migration leaves no gap behind.
-            out.pop()
+        else:
+            if out and not out[-1].strip():
+                # The whole section is gone: drop the blank line its writer
+                # put in front of it too, so migration leaves no gap behind.
+                out.pop()
+            if not out:
+                # It opened the text: drop the blank lines after it instead,
+                # so the text never starts with a blank block (the last
+                # element is the empty string after the final newline).
+                while end < len(lines) - 1 and not lines[end].strip():
+                    end += 1
         i = end
     return "\n".join(out), removed
 
@@ -1334,10 +1356,9 @@ _PROJECT_ENV_SCAFFOLD = _PROJECT_ENV_SCAFFOLD_HEADER + """\
 # === GitHub access for code-search MCP (optional) ===
 # GITHUB_TOKEN=
 
-# === RL retrieval module (Pro tier — uncomment when installed) ===
-# RL_SERVER_URL=http://localhost:8090
-# RL_SERVER_PORT=8090
-# RL_PROJECT_ROOT={project_root}
+# === RL retrieval reranker ===
+# Nothing to set: vct-hub runs the reranker as the vct-rl-reranker
+# container and every project reaches it through the hub.
 
 # === Telemetry (off by default; on=opt-in only) ===
 # VCT_TELEMETRY=off
@@ -1356,11 +1377,17 @@ _REFERENCE_BANNER = """\
 """
 
 
-def render_project_env_scaffold(project_folder: Path) -> str:
+def render_project_env_scaffold() -> str:
     """The text a new project ``.env`` starts with (see
-    :data:`_PROJECT_ENV_SCAFFOLD`); ``RL_PROJECT_ROOT``'s placeholder
-    carries the real folder."""
-    return _PROJECT_ENV_SCAFFOLD.format(project_root=str(project_folder))
+    :data:`_PROJECT_ENV_SCAFFOLD`).
+
+    v0.2.111: the scaffold no longer carries the commented per-project RL
+    server lines (``RL_SERVER_URL`` / ``RL_SERVER_PORT`` / ``RL_PROJECT_ROOT``
+    with the folder filled in). They described the retired per-project RL
+    server, superseded by the hub-managed ``vct-rl-reranker`` container, and
+    uncommenting them created the stale pin ``rl_server_env_pin_stale``
+    reports — so the text no longer depends on the project folder."""
+    return _PROJECT_ENV_SCAFFOLD
 
 
 def write_env_reference(keys: Mapping[str, str], *, project_folder: Path) -> Path:
@@ -1374,7 +1401,7 @@ def write_env_reference(keys: Mapping[str, str], *, project_folder: Path) -> Pat
     project_folder.mkdir(parents=True, exist_ok=True)
     sidecar = project_folder / (".env" + SAFE_ADD_SIDECAR_SUFFIX)
     body = _merge_managed_block(
-        render_project_env_scaffold(project_folder), _build_managed_block(keys)
+        render_project_env_scaffold(), _build_managed_block(keys)
     )
     _atomic_write_text(sidecar, _REFERENCE_BANNER + body)
     return sidecar
@@ -1423,7 +1450,7 @@ def _cli_apply(args: argparse.Namespace) -> int:
     folder = Path(args.project_folder)
     try:
         report = apply_env_template(
-            keys, project_folder=folder, scaffold=render_project_env_scaffold(folder)
+            keys, project_folder=folder, scaffold=render_project_env_scaffold()
         )
     except (OSError, UnicodeDecodeError, ConfigProjectionError) as exc:
         _cli_error("apply_failed", str(exc))

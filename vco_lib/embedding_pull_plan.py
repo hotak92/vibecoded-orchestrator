@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""The ONE home for "which Ollama models does this machine need" (v0.2.100 AD-6).
+"""The ONE home for "which local models does this machine need" (v0.2.100 AD-6).
 
 Owner rule (2026-09-29): pull ONLY the models VCO actually uses —
 
 * **KG** — its active text embedder (``qwen3-embedding:0.6b`` /
-  ``snowflake-arctic-embed2:latest``; OpenAI = no Ollama model), PLUS the
+  ``snowflake-arctic-embed2:latest``; OpenAI = no local model), PLUS the
   second KG embedder ONLY when the user opted into dual embeddings;
 * **code graph** — exactly ONE embedder, never dual: CodeSage runs in the
-  code_embed service (NO Ollama model); otherwise jina or qwen3 (shared with
+  code_embed service (NO local model); otherwise jina or qwen3 (shared with
   the KG);
 * **text generation** — the ONE model of the host's capability tier (no
   lower rungs);
@@ -16,7 +16,7 @@ Owner rule (2026-09-29): pull ONLY the models VCO actually uses —
 
 Before v0.2.100 the pull list had four homes (``EMBEDDING_CONFIGS``' static
 lists, ``gpu_profile.apply_tier_overrides`` appending, ``install.py``'s
-``_build_ollama_pull_list`` and the embedding service's write set), so a
+``_build_local_model_pull_list`` and the embedding service's write set), so a
 replayed ``cpu`` profile pulled jina while qwen3 served code, and nothing
 pulled arctic when the dual opt-in was switched on (L1-F11/F12).
 
@@ -56,7 +56,11 @@ _KG_PROFILE_MODEL: Mapping[str, Optional[str]] = {
 }
 
 #: Where install.py records the profile this machine was installed with.
-RECORD_REL = Path(".claude") / "state" / "ollama_pull_profile.json"
+RECORD_REL = Path(".claude") / "state" / "local_models_profile.json"
+#: The record's name before v0.2.111 (P7, D8): :func:`read_record` reads it
+#: when the new file does not exist yet — the one-release read fallback,
+#: deleted in v0.2.112. Nothing writes it any more.
+LEGACY_RECORD_REL = Path(".claude") / "state" / "ollama_pull_profile.json"
 
 CODE_EMBED_UNAVAILABLE_CID = "code_embed_backend_unavailable"
 #: The same outage for a code_embed VCO does not run (an adopted service, or a
@@ -67,9 +71,9 @@ CODE_EMBED_ADOPTED_UNAVAILABLE_CID = "code_embed_adopted_backend_unavailable"
 
 @dataclass(frozen=True)
 class PullPlan:
-    """The exact Ollama model set, split by consequence of a failed pull.
+    """The exact local model set, split by consequence of a failed pull.
 
-    ``embedding`` are every Ollama embedding model; of them only the
+    ``embedding`` are every local embedding model; of them only the
     knowledge graph's (:attr:`kg_embedding`) are load-bearing — a failed pull
     aborts the install — while a failed CODE-graph embedder
     (``code_embedding``) is recorded and the run continues (W3R-09).
@@ -133,8 +137,8 @@ def _is_openai(model: str) -> bool:
 
 
 def kg_model_for(active: str) -> Optional[str]:
-    """Ollama model for a KG active embedder given as a profile name
-    (``qwen3``/``arctic``/``openai``) or a model id; None when not Ollama."""
+    """Local model for a KG active embedder given as a profile name
+    (``qwen3``/``arctic``/``openai``) or a model id; None when it is not one."""
     if active in _KG_PROFILE_MODEL:
         return _KG_PROFILE_MODEL[active]
     return None if (not active or _is_openai(active)) else active
@@ -149,7 +153,7 @@ def kg_secondary_models(
     calls this): nothing without ``DUAL_EMBEDDING_WRITE_ALL_SLOTS``; with it,
     qwen3 unless qwen3 is already active, plus arctic when
     ``DUAL_EMBEDDING_ARCTIC_SECONDARY`` is also on and arctic is not active.
-    (The OpenAI secondary needs no Ollama model and stays in the service.)
+    (The OpenAI secondary needs no local model and stays in the service.)
     """
     if not write_all:
         return ()
@@ -183,7 +187,7 @@ def plan(
     ``_inference_models_for_capability``); ``profile_override`` is a profile's
     explicit inference cap (``low_resource``), which wins over the tier.
     ``code_embed_reachable=False`` flags a down CodeSage backend — it never
-    adds an Ollama code model in its place.
+    adds a local code model in its place.
     """
     why: list[str] = []
     kg = kg_model_for(kg_active)
@@ -197,9 +201,9 @@ def plan(
     code: Optional[str] = None
     unavailable = False
     if code_backend == "openai" or _is_openai(code_model):
-        why.append("code embedder: OpenAI (no Ollama model)")
+        why.append("code embedder: OpenAI (no local model)")
     elif code_model == CODE_CODESAGE:
-        why.append("code embedder: CodeSage via the code_embed service (no Ollama model)")
+        why.append("code embedder: CodeSage via the code_embed service (no local model)")
         if code_embed_reachable is False:
             unavailable = True
             why.append("code_embed service unreachable — reported, no substitute embedder")
@@ -253,27 +257,73 @@ def _merged_code_embedding(plans: Sequence[PullPlan]) -> tuple[str, ...]:
 # ── the recorded profile ────────────────────────────────────────────────────
 
 
+#: The native local model server runtime keys of the record (v0.2.111 PN-3,
+#: plan §6 "Placement"), written by install step [2c]
+#: (:mod:`vco_lib.local_model_server.native`) through :func:`record_runtime`:
+#: ``backend`` (``native``), ``release`` (the llama.cpp tag), ``asset`` and
+#: ``sha256`` (the placed server archive), ``gpu`` (``cuda`` | ``hip`` |
+#: ``vulkan`` | ``metal`` | ``cpu``) and ``exe`` (the placed ``llama-server``).
+#: Step 7's :func:`record_profile` keeps them.
+RUNTIME_KEYS = ("backend", "release", "asset", "sha256", "gpu", "exe")
+
+
+def _write_record(root: Path, rec: Mapping[str, Any]) -> None:
+    path = Path(root) / RECORD_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    from vco_lib.atomic import atomic_write_text
+
+    atomic_write_text(path, json.dumps(dict(rec), indent=2) + "\n")
+
+
 def record_profile(root: Path, embed_config: Mapping[str, Any],
                    capability_tier: Sequence[str]) -> dict[str, Any]:
-    """Persist the install profile the plan derives from (install step 7)."""
-    rec = {
+    """Persist the install profile the plan derives from (install step 7).
+    The runtime keys step [2c] recorded (:data:`RUNTIME_KEYS`) are kept."""
+    rec: dict[str, Any] = {
         "text_model": embed_config.get("text_model"),
         "code_backend": embed_config.get("code_backend"),
         "code_model": embed_config.get("code_model"),
         "capability_tier": list(capability_tier),
         "profile_override": list(embed_config.get("inference_models_override") or []),
     }
-    path = Path(root) / RECORD_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    from vco_lib.atomic import atomic_write_text
-
-    atomic_write_text(path, json.dumps(rec, indent=2) + "\n")
+    prior = _read_new_record(root)
+    rec.update({k: prior[k] for k in RUNTIME_KEYS if k in prior})
+    _write_record(root, rec)
     return rec
 
 
-def read_record(root: Path) -> Optional[dict[str, Any]]:
+def record_runtime(root: Path, runtime: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge the native runtime keys (:data:`RUNTIME_KEYS`, nothing else) into
+    the recorded profile, keeping every other key (install step [2c])."""
+    unknown = set(runtime) - set(RUNTIME_KEYS)
+    if unknown:
+        raise ValueError(f"not runtime keys of the profile record: {sorted(unknown)}")
+    rec = _read_new_record(root)
+    rec.update(runtime)
+    _write_record(root, rec)
+    return rec
+
+
+def _read_new_record(root: Path) -> dict[str, Any]:
+    """The current record file (never the legacy one), ``{}`` when absent or
+    unreadable — the merge base of the two writers above."""
     try:
         rec = json.loads((Path(root) / RECORD_REL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def read_record(root: Path) -> Optional[dict[str, Any]]:
+    """The recorded install profile: :data:`RECORD_REL`, else — only while
+    that file does not exist — the pre-v0.2.111 :data:`LEGACY_RECORD_REL`
+    (one-release fallback, deleted in v0.2.112). An unreadable new file is
+    ``None``, never a silent fall back to the older record."""
+    path = Path(root) / RECORD_REL
+    if not path.exists():
+        path = Path(root) / LEGACY_RECORD_REL
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return rec if isinstance(rec, dict) else None
@@ -459,7 +509,7 @@ def plan_for_install(
     detail = ""
     managed = True
     if embed_config.get("code_model") == CODE_CODESAGE:
-        from vco_lib import ollama_pull as _op
+        from vco_lib import local_models_ops as _op
 
         if code_embed_row is _ROW_FROM_DB:
             code_embed_row = _code_embed_row(launcher_db)
@@ -537,14 +587,14 @@ def _repo_root() -> Path:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m vco_lib.embedding_pull_plan",
-        description="Show or ensure the exact Ollama model set this machine uses.",
+        description="Show or ensure the exact local model set this machine uses.",
     )
     ap.add_argument("verb", choices=("show", "ensure"))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--root", type=Path, default=None, help="install root")
     ap.add_argument("--launcher-db", type=Path, default=None)
     ap.add_argument("--wait-s", type=float, default=30.0,
-                    help="ensure: bounded wait for Ollama to answer")
+                    help="ensure: bounded wait for the local model server to answer")
     args = ap.parse_args(argv)
     root = args.root or _repo_root()
     try:
@@ -554,9 +604,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verb == "show":
         return _emit(args.json, {"ok": True, "plan": pp.to_json()},
                      "\n".join([*pp.models, "", *pp.rationale]), 0)
-    from vco_lib import ollama_pull
+    from vco_lib import local_models_ops
 
-    out = ollama_pull.ensure_for_machine(pp, root, launcher_db=args.launcher_db,
+    out = local_models_ops.ensure_for_machine(pp, root, launcher_db=args.launcher_db,
                                          wait_s=args.wait_s, quiet=args.json)
     out["plan"] = pp.to_json()
     return _emit(args.json, out, out.get("error") or "ok", 0 if out["ok"] else 1)
@@ -574,7 +624,7 @@ __all__ = [
     "CODE_EMBED_ADOPTED_UNAVAILABLE_CID", "CODE_EMBED_UNAVAILABLE_CID",
     "KgSelection", "PlanUnavailable", "PullPlan", "code_embed_unavailable_entry",
     "kg_model_for", "kg_secondary_models", "machine_kg_selections", "merge", "plan",
-    "plan_for_install", "plan_from_machine", "read_record", "record_profile",
+    "plan_for_install", "plan_from_machine", "read_record", "record_profile", "record_runtime",
 ]
 
 if __name__ == "__main__":  # pragma: no cover

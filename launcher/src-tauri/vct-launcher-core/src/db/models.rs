@@ -51,8 +51,9 @@ pub struct ProjectRow {
     pub slug: String,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Per-project RL reranker server port (Pro-tier vct-rl-reranker module,
-    /// v0.2.21 / migration 014). `None` for projects created before the
+    /// Per-project RL reranker server port (the per-project vct-rl-reranker
+    /// containers of v0.2.21-v0.2.48, migration 014; since v0.2.49 one global
+    /// container listens on GLOBAL_RL_PORT). `None` for projects created before the
     /// migration ran AND for projects where `set_project_rl_port` has not
     /// run yet. Allocated in 11500..=11900 on first RL install for the
     /// project (fixed 11442 for `host='orchestrator_root'`). Persisted via

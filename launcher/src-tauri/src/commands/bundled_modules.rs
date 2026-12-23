@@ -97,10 +97,22 @@ pub fn read_bundled_manifest(module_id: &str) -> Option<Result<(ModuleManifest, 
 }
 
 fn read_and_validate(path: &Path, module_id: &str) -> Result<ModuleManifest, String> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("bundled module {}: read {}: {}", module_id, path.display(), e))?;
-    let manifest = ModuleManifest::from_json(&raw)
-        .map_err(|e| format!("bundled module {}: parse {}: {}", module_id, path.display(), e))?;
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "bundled module {}: read {}: {}",
+            module_id,
+            path.display(),
+            e
+        )
+    })?;
+    let manifest = ModuleManifest::from_json(&raw).map_err(|e| {
+        format!(
+            "bundled module {}: parse {}: {}",
+            module_id,
+            path.display(),
+            e
+        )
+    })?;
     if manifest.id != module_id {
         return Err(format!(
             "bundled module {}: {} declares id {:?}",
@@ -161,7 +173,7 @@ pub fn bundled_versions() -> Vec<(String, String)> {
 // pre-existing caller (installer_engine, the tests below) keeps compiling
 // against these re-exports.
 pub use vct_launcher_core::services::container_build::{
-    build_inputs, container_build, variant_build_arg,
+    build_inputs, build_variant, container_build_reporting,
 };
 
 /// Make `install_dir` (`~/.vct/modules/<id>/`) mirror the module
@@ -182,10 +194,22 @@ pub fn materialize_install_dir(
 
     let dest_manifest = install_dir.join(MANIFEST_FILE);
     let tmp = install_dir.join(format!("{}.new", MANIFEST_FILE));
-    std::fs::copy(&src_manifest, &tmp)
-        .map_err(|e| format!("copy {} -> {}: {}", src_manifest.display(), tmp.display(), e))?;
-    std::fs::rename(&tmp, &dest_manifest)
-        .map_err(|e| format!("rename {} -> {}: {}", tmp.display(), dest_manifest.display(), e))?;
+    std::fs::copy(&src_manifest, &tmp).map_err(|e| {
+        format!(
+            "copy {} -> {}: {}",
+            src_manifest.display(),
+            tmp.display(),
+            e
+        )
+    })?;
+    std::fs::rename(&tmp, &dest_manifest).map_err(|e| {
+        format!(
+            "rename {} -> {}: {}",
+            tmp.display(),
+            dest_manifest.display(),
+            e
+        )
+    })?;
 
     let src_db = module_dir.join("db");
     let dest_db = install_dir.join("db");
@@ -196,8 +220,8 @@ pub fn materialize_install_dir(
     if src_db.is_dir() {
         std::fs::create_dir_all(&dest_db)
             .map_err(|e| format!("create {}: {}", dest_db.display(), e))?;
-        let entries = std::fs::read_dir(&src_db)
-            .map_err(|e| format!("read {}: {}", src_db.display(), e))?;
+        let entries =
+            std::fs::read_dir(&src_db).map_err(|e| format!("read {}: {}", src_db.display(), e))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("read {}: {}", src_db.display(), e))?;
             let path = entry.path();
@@ -211,18 +235,111 @@ pub fn materialize_install_dir(
     Ok(())
 }
 
+/// What [`refresh_installed_manifest_in`] did for one bundled module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestRefresh {
+    /// The module is not installed (no installed manifest): nothing to do.
+    NotInstalled,
+    /// The installed manifest already equals the checkout's.
+    Current,
+    /// Same version, different content: the installed copy was replaced.
+    Refreshed,
+    /// The checkout carries another version: the module's own update owns
+    /// it (that path rebuilds the image too), so it is left alone here.
+    VersionDiffers,
+}
+
+/// v0.2.111: keep an installed bundled module's manifest in step with the
+/// checkout at the SAME version. Everything that starts the module reads the
+/// installed copy (`<vct root>/modules/<id>/vct-module.json` — the hub's
+/// `lookup_manifest_by_id`, the launcher's `find_installed_manifest`), and it
+/// was written only at install / module upgrade; a manifest fix shipped
+/// without a module version bump (v0.2.111: the RL reranker's
+/// `{RL_SERVER_PORT}` host port and its `ACTIVE_EMBEDDING` env) therefore
+/// never reached an existing install. A changed version is left to the
+/// module update, which also rebuilds the image.
+pub fn refresh_installed_manifest_in(
+    root: &Path,
+    modules_dir: &Path,
+    module_id: &str,
+) -> Result<ManifestRefresh, String> {
+    let entry = bundled_entry(module_id)
+        .ok_or_else(|| format!("module {}: not a bundled module", module_id))?;
+    let install_dir = modules_dir.join(module_id);
+    let installed_path = install_dir.join(MANIFEST_FILE);
+    if !installed_path.is_file() {
+        return Ok(ManifestRefresh::NotInstalled);
+    }
+    let module_dir = root.join(entry.dir);
+    let checkout_path = module_dir.join(MANIFEST_FILE);
+    let checkout = read_and_validate(&checkout_path, module_id)?;
+    let installed_raw = std::fs::read_to_string(&installed_path)
+        .map_err(|e| format!("read {}: {}", installed_path.display(), e))?;
+    // An unparseable installed copy is replaced: the checkout's is valid.
+    if let Ok(installed) = ModuleManifest::from_json(&installed_raw) {
+        if installed.version != checkout.version {
+            return Ok(ManifestRefresh::VersionDiffers);
+        }
+    }
+    let checkout_raw = std::fs::read_to_string(&checkout_path)
+        .map_err(|e| format!("read {}: {}", checkout_path.display(), e))?;
+    if checkout_raw == installed_raw {
+        return Ok(ManifestRefresh::Current);
+    }
+    materialize_install_dir(&module_dir, &install_dir, module_id)?;
+    Ok(ManifestRefresh::Refreshed)
+}
+
+/// [`refresh_installed_manifest_in`] for every bundled module, against this
+/// binary's checkout and `<vct root>/modules`. Run at launcher startup —
+/// after an orchestrator update the launcher always restarts — before the
+/// resume sweep starts any module. Soft-fail: a module that cannot be
+/// refreshed is logged and keeps its installed manifest.
+pub fn refresh_installed_bundled_manifests() {
+    let root = match checkout_root() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(
+                "[bundled_modules] manifest refresh skipped: no checkout ({})",
+                e
+            );
+            return;
+        }
+    };
+    let modules_dir = crate::paths::vct_root_dir().join("modules");
+    for m in BUNDLED_MODULES {
+        match refresh_installed_manifest_in(&root, &modules_dir, m.id) {
+            Ok(ManifestRefresh::Refreshed) => tracing::info!(
+                module_id = m.id,
+                "[bundled_modules] installed manifest refreshed from the checkout (same version)"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                module_id = m.id,
+                error = %e,
+                "[bundled_modules] installed manifest not refreshed"
+            ),
+        }
+    }
+}
+
 /// The install/upgrade step for a `container_build` module, shared by
 /// `installer_engine::run_install_inner` and `refetch_artifact`: build the
 /// variant image from the checkout, then materialise `install_dir`.
 /// Returns the image tag that was built (the `container_pull` paths return
-/// the pulled tag the same way).
+/// the pulled tag the same way). `on_progress` receives the build's
+/// progress messages (see `container_build_reporting`).
 pub async fn build_and_materialize(
     manifest: &ModuleManifest,
     install_dir: &Path,
     gpu_mode: GpuMode,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<String, String> {
     let entry = bundled_entry(&manifest.id).ok_or_else(|| {
-        format!("module {}: container_build is only for modules bundled in the checkout", manifest.id)
+        format!(
+            "module {}: container_build is only for modules bundled in the checkout",
+            manifest.id
+        )
     })?;
     let root = checkout_root()?;
     let inputs = build_inputs(&root, manifest)?;
@@ -237,9 +354,16 @@ pub async fn build_and_materialize(
     let tag = image_ref
         .rsplit_once(':')
         .map(|(_, t)| t.to_string())
-        .ok_or_else(|| format!("module {}: image reference without a tag: {}", manifest.id, image_ref))?;
+        .ok_or_else(|| {
+            format!(
+                "module {}: image reference without a tag: {}",
+                manifest.id, image_ref
+            )
+        })?;
     let runtime = crate::installer_engine::detect_container_runtime().await?;
-    container_build(&runtime, &image_ref, variant_build_arg(gpu_mode), &inputs).await?;
+    let gpu = vct_launcher_core::services::cuda_build::ask(&root);
+    let variant = build_variant(Some(gpu_mode), gpu).await?;
+    container_build_reporting(&runtime, &image_ref, &variant, &inputs, on_progress).await?;
     materialize_install_dir(&root.join(entry.dir), install_dir, &manifest.id)?;
     Ok(tag)
 }
@@ -249,7 +373,9 @@ mod tests {
     use super::*;
     // Test-only consumers of the moved build machinery (the lib target
     // re-exports only the names the crate itself uses).
-    use vct_launcher_core::services::container_build::{build_argv, BuildInputs};
+    use vct_launcher_core::services::container_build::{
+        build_argv, variant_build_arg, BuildInputs, BuildVariant,
+    };
 
     const MANIFEST: &str = r#"{
         "manifest_version": 1,
@@ -330,7 +456,8 @@ mod tests {
         assert_eq!(inputs.context_dir, root.path().join("."));
         assert_eq!(
             inputs.dockerfile,
-            root.path().join("claude_mcp_servers/rl_reranker/Dockerfile")
+            root.path()
+                .join("claude_mcp_servers/rl_reranker/Dockerfile")
         );
 
         for bad in ["../outside", "/abs/path", "claude_mcp_servers/../../x"] {
@@ -356,7 +483,9 @@ mod tests {
         ))
         .unwrap();
         assert!(m.install.container.as_ref().unwrap().dockerfile.is_none());
-        assert!(build_inputs(root.path(), &m).unwrap_err().contains("Dockerfile not found"));
+        assert!(build_inputs(root.path(), &m)
+            .unwrap_err()
+            .contains("Dockerfile not found"));
     }
 
     #[test]
@@ -373,13 +502,32 @@ mod tests {
             context_dir: PathBuf::from("/ctx"),
             dockerfile: PathBuf::from("/ctx/claude_mcp_servers/rl_reranker/Dockerfile"),
         };
-        let argv = build_argv("localhost/vco-rl-reranker:0.3.0-cuda", "cuda", &inputs);
+        let cpu = BuildVariant {
+            variant: "cpu",
+            cuda_build: None,
+        };
+        let argv = build_argv("img:1-cpu", &cpu, &inputs);
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("CUDA_BUILD") || a == "--label"),
+            "{argv:?}"
+        );
+        let cuda = BuildVariant {
+            variant: "cuda",
+            cuda_build: Some("cu128".into()),
+        };
+        let argv = build_argv("localhost/vco-rl-reranker:0.3.0-cuda", &cuda, &inputs);
         assert_eq!(
             argv,
             vec![
                 "build",
                 "--build-arg",
                 "VARIANT=cuda",
+                "--build-arg",
+                "CUDA_BUILD=cu128",
+                "--label",
+                "com.vibecodedtools.cuda_build=cu128",
                 "--file",
                 "/ctx/claude_mcp_servers/rl_reranker/Dockerfile",
                 "--tag",
@@ -404,7 +552,53 @@ mod tests {
             MANIFEST
         );
         assert!(install_dir.join("db/0001_a.sql").is_file());
-        assert!(!install_dir.join("db/0099_stale.sql").exists(), "stale migration must go");
+        assert!(
+            !install_dir.join("db/0099_stale.sql").exists(),
+            "stale migration must go"
+        );
+    }
+
+    /// v0.2.111: an installed manifest follows the checkout at the same
+    /// version (act), and is left alone when absent, current, or on another
+    /// version — the module update owns that case (leave alone).
+    #[test]
+    fn the_installed_manifest_follows_the_checkout_at_the_same_version() {
+        let fixed = MANIFEST.replace(
+            "\"runtime\": { \"type\": \"service\" }",
+            "\"runtime\": { \"type\": \"service\", \"env_derived\": \
+             { \"ACTIVE_EMBEDDING\": \"{active_embedding}\" } }",
+        );
+        assert_ne!(fixed, MANIFEST);
+        let root = checkout_with(&fixed);
+        let modules = tempfile::tempdir().unwrap();
+        let installed = modules.path().join("vct-rl-reranker/vct-module.json");
+
+        let refresh =
+            || refresh_installed_manifest_in(root.path(), modules.path(), "vct-rl-reranker");
+        assert_eq!(refresh().unwrap(), ManifestRefresh::NotInstalled);
+        assert!(
+            !installed.exists(),
+            "a module that is not installed is not installed by this"
+        );
+
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, MANIFEST).unwrap();
+        assert_eq!(refresh().unwrap(), ManifestRefresh::Refreshed);
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), fixed);
+        assert!(modules
+            .path()
+            .join("vct-rl-reranker/db/0001_a.sql")
+            .is_file());
+        assert_eq!(refresh().unwrap(), ManifestRefresh::Current);
+
+        let older = MANIFEST.replace("\"0.3.0\"", "\"0.2.9\"");
+        std::fs::write(&installed, &older).unwrap();
+        assert_eq!(refresh().unwrap(), ManifestRefresh::VersionDiffers);
+        assert_eq!(
+            std::fs::read_to_string(&installed).unwrap(),
+            older,
+            "left to the module update"
+        );
     }
 
     #[test]

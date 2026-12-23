@@ -113,6 +113,20 @@ DEFAULT_JITTER_S = 60.0
 #: silently stopped updating (a source that has been failing for half an hour
 #: is not "31 %" any more — it is "we do not know").
 STALE_AFTER_S = 30 * 60
+#: How old a vendor usage reading may be and still be called CURRENT when the
+#: gateway refuses a request outright instead of passing the vendor's wait on
+#: (:meth:`UsageWindows.exhausted_windows`). One full refresh interval
+#: (:data:`DEFAULT_REFRESH_S` + :data:`DEFAULT_JITTER_S`, the interval
+#: :meth:`UsageWindows._schedule_if_due` spaces refreshes by): a reading
+#: younger than that was taken while the cache was due to be re-read, one
+#: older may simply have stopped updating. Deliberately far stricter than
+#: :data:`STALE_AFTER_S`, which only decides whether a NUMBER may be SHOWN.
+EXHAUSTED_READING_MAX_AGE_S = DEFAULT_REFRESH_S + DEFAULT_JITTER_S
+#: Percent USED at which a window counts as definitively exhausted for the
+#: fail-fast decision. The full hundred, not :meth:`UsageWindows.known_reset`'s
+#: 99.5: a key may cool on a near-full window, but a request is refused
+#: outright only on one the vendor reported as full.
+EXHAUSTED_PERCENT_USED = 100.0
 #: Per-fetch bound. The refresh task runs off every request path, so this only
 #: bounds how long one refresh can take, never how long a user waits.
 FETCH_TIMEOUT_S = 10.0
@@ -874,8 +888,19 @@ class UsageWindows:
         kimi_5h_budget: Optional[int] = None,
         resets_path: Callable[[], Optional[Path]] = usage_resets_path,
         accounts: Optional[AccountsSource] = None,
+        vendor_key_named: Optional[
+            Callable[[Vendor], Awaitable["tuple[Optional[str], Optional[str]]"]]
+        ] = None,
+        key_names: Optional[Callable[[str], "tuple[str, ...]"]] = None,
     ) -> None:
         self._anthropic_upstream = anthropic_upstream.rstrip("/")
+        #: v0.2.111: ``vendor -> (key in use, its NAME)``; when given, quota
+        #: readings are remembered per key name. ``key_names`` answers the
+        #: names a vendor's entry lists (empty without one).
+        self._vendor_key_named = vendor_key_named
+        self._key_names: Callable[[str], "tuple[str, ...]"] = key_names or (lambda _vid: ())
+        self._key_readings: dict[tuple[str, str], "tuple[list[Window], Optional[str], float]"] = {}
+        self._key_in_use: dict[str, str] = {}
         self._vendors = vendors
         self._oauth_token = oauth_token
         self._vendor_key = vendor_key
@@ -1127,11 +1152,16 @@ class UsageWindows:
 
     async def _refresh_quota_vendor(self, vendor: Vendor) -> None:
         usage = self._usage[vendor.vendor_id]
-        key = await self._vendor_key(vendor)
+        key_name: Optional[str] = None
+        if self._vendor_key_named is not None:
+            key, key_name = await self._vendor_key_named(vendor)
+        else:
+            key = await self._vendor_key(vendor)
         if not key:
+            names = self._key_names(vendor.vendor_id) or tuple(vendor.secret_keys)
             usage.problem = (
                 f"no key resolved for {vendor.vendor_id} "
-                f"(tried: {', '.join(vendor.secret_keys)})"
+                f"(tried: {', '.join(names)})"
             )
             if not usage.windows:
                 usage.state = STATE_UNCONFIGURED
@@ -1148,6 +1178,7 @@ class UsageWindows:
                 usage, status, payload, vendor.vendor_id,
                 lambda body: parse(body, now=self._clock()),
             )
+            self._remember_key_reading(vendor.vendor_id, key_name, status, usage)
             return
         # A user-agent-gated endpoint: asked as a relayed client, never an
         # invented one (vendor ToS). With none relayed yet the fetch is NOT
@@ -1197,6 +1228,101 @@ class UsageWindows:
             usage, status, payload, vendor.vendor_id,
             lambda body: parse(body, now=self._clock()),
         )
+        self._remember_key_reading(vendor.vendor_id, key_name, status, usage)
+
+    # ── v0.2.111: readings per key NAME ──────────────────────────────────
+    def _remember_key_reading(self, vendor_id: str, key_name: Optional[str],
+                              status: Optional[int], usage: VendorUsage) -> None:
+        """Keep the reading just taken under the NAME of the key it was
+        taken with. Only the key in use is ever read — a vendor's other keys
+        keep their last reading, or none ("not checked"): no quota call is
+        added for them."""
+        if not key_name:
+            return
+        self._key_in_use[vendor_id] = key_name
+        if status == 200 and usage.problem is None and usage.windows:
+            self._key_readings[(vendor_id, key_name)] = (
+                list(usage.windows), usage.plan, self._clock(),
+            )
+
+    def known_reset(self, vendor_id: str, key_name: str, *,
+                    now: Optional[float] = None) -> Optional[float]:
+        """When the EXHAUSTED window of ``key_name``'s last reading resets
+        (epoch seconds), or ``None`` when no reading of that key shows a full
+        window with a future reset. Memory only — never a quota call."""
+        reading = self._key_readings.get((vendor_id, key_name))
+        if reading is None:
+            return None
+        moment = self._clock() if now is None else now
+        resets = [
+            w.resets_at for w in reading[0]
+            if w.percent is not None and w.percent >= 99.5
+            and w.resets_at is not None and w.resets_at > moment
+        ]
+        return max(resets) if resets else None
+
+    def exhausted_windows(
+        self, vendor_id: str, key_name: str, *, now: Optional[float] = None,
+    ) -> list[Window]:
+        """The windows that DEFINITIVELY explain a refusal of ``key_name``.
+
+        The fail-fast evidence (owner, 2026-12-21), and nothing weaker may
+        answer: a window is returned only when ALL of this holds — its percent
+        USED is at :data:`EXHAUSTED_PERCENT_USED` or more (the reading is
+        "used", never "remaining", and one decimal of rounding is not
+        tightened here), its reset time is known and still ahead, and the
+        reading is CURRENT (taken within
+        :data:`EXHAUSTED_READING_MAX_AGE_S`). Anything else — no reading, an
+        unknown or malformed window, an older reading, a window already past
+        its reset, a percent below full — answers ``[]``, which the caller
+        reads as "no evidence" and relays the refusal as it always did.
+
+        Whose reading: the one remembered under ``key_name`` (v0.2.111: quota
+        is read with the key in use and kept per key NAME). A NAMED key with
+        no reading of its own ("not checked") gets none — the vendor row was
+        read with a different key and must not condemn this one. Only a
+        vendor with no key names at all (``key_name`` empty) reads its vendor
+        row. Memory only — never a quota call. The ledger ESTIMATE never
+        reaches here: it is this gateway's own count, not the vendor's
+        reading, and it lives outside both sources this reads.
+        """
+        if key_name:
+            reading = self._key_readings.get((vendor_id, key_name))
+            if reading is None:
+                return []
+            windows: list[Window] = reading[0]
+        else:
+            usage = self._usage.get(vendor_id)
+            if usage is None:
+                return []
+            windows = usage.windows
+        moment = self._clock() if now is None else now
+        return [
+            w for w in windows
+            if w.percent is not None and w.percent >= EXHAUSTED_PERCENT_USED
+            and w.resets_at is not None and w.resets_at > moment
+            and 0 <= moment - w.observed_at <= EXHAUSTED_READING_MAX_AGE_S
+        ]
+
+    def _key_rows(self, vendor_id: str, now: float) -> Optional[list[dict]]:
+        """Per-key rows for a vendor whose entry names several keys."""
+        names = self._key_names(vendor_id)
+        if len(names) < 2:
+            return None
+        in_use = self._key_in_use.get(vendor_id)
+        rows = []
+        for name in names:
+            reading = self._key_readings.get((vendor_id, name))
+            rows.append({
+                "name": name,
+                "in_use": name == in_use,
+                "state": "checked" if reading is not None else "not_checked",
+                "checked_at": _iso(reading[2]) if reading is not None else None,
+                "plan": reading[1] if reading is not None else None,
+                "windows": ([_window_dict(w, now) for w in reading[0]]
+                            if reading is not None else []),
+            })
+        return rows
 
     def _apply(
         self,
@@ -1388,6 +1514,9 @@ class UsageWindows:
             ):
                 # The endpoint failed but the relayed headers answered.
                 entry["state"] = STATE_OK
+            key_rows = self._key_rows(usage.id, now)
+            if key_rows is not None:
+                entry["keys"] = key_rows
             if usage.tokens is not None:
                 t = usage.tokens
                 entry["tokens"] = {
@@ -1607,6 +1736,8 @@ __all__ = [
     "DEFAULT_JITTER_S",
     "DEFAULT_KIMI_5H_TOKEN_BUDGET",
     "DEFAULT_REFRESH_S",
+    "EXHAUSTED_PERCENT_USED",
+    "EXHAUSTED_READING_MAX_AGE_S",
     "KIMI_5H_BUDGET_ENV",
     "KIMI_5H_ESTIMATE_FIELDS",
     "LedgerMonthCounter",

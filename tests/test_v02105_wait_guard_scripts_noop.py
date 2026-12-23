@@ -156,7 +156,9 @@ class TestScriptFiles:
         "source poll.sh",
         ". ./poll.sh",
         "cat poll.sh | bash",
-        "timeout 3600 bash poll.sh",
+        # v0.2.110: `timeout 3600 bash poll.sh` moved to the ALLOWED side —
+        # a whole-command literal timeout bounds the poll
+        # (tests/test_v02110_wait_guard_false_positives.py).
         "make && bash poll.sh && echo done",
         "bash busy.sh",
         "bash watch.sh",

@@ -22,6 +22,7 @@
   // sentence, and a button that navigates to the surface that owns the detail
   // (Preferences → Updates) rather than duplicating the list in a popover.
 
+  import { isOutsideClick } from '$lib/click-outside';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { deferrals } from '$lib/stores/deferrals';
@@ -60,14 +61,14 @@
   });
 
   function handleClickOutside(e: MouseEvent) {
-    if (popoverOpen && wrapperEl && !wrapperEl.contains(e.target as Node)) {
+    if (popoverOpen && isOutsideClick(e, wrapperEl)) {
       popoverOpen = false;
     }
   }
 
   function openLedger() {
     popoverOpen = false;
-    void goto('/preferences/updates');
+    void goto('/preferences?section=update-options');
   }
 </script>
 
@@ -178,7 +179,7 @@
   }
   .dfb-popover {
     position: fixed;
-    top: 52px;
+    top: var(--menu-bar-height);
     right: 16px;
     width: 320px;
     background: rgba(13, 23, 53, 0.97);

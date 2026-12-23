@@ -51,8 +51,9 @@ export function keyHint(
     return (
       'Could not read the keychain (locked, or the daemon did not answer), ' +
       'so we cannot tell whether a value is stored. This is NOT the same as ' +
-      '"not set" — unlock your login keychain and reload before re-entering ' +
-      'a value, or you may overwrite a working one.'
+      '"not set" — on Linux, click Unlock keychain in the launcher or unlock it ' +
+      "from your desktop's Passwords app; on macOS, unlock it in Keychain Access; then " +
+      'reload before re-entering a value, or you may overwrite a working one.'
     );
   }
   return emptyHint;

@@ -75,7 +75,9 @@ async fn get_chat_model_context(State(db): State<LauncherDbHandle>) -> impl Into
         // — the models are what the caller came for.
         Ok(rows) => Json(export_document(
             &rows,
-            &db.0.list_chat_model_context_tombstones().unwrap_or_default(),
+            &db.0
+                .list_chat_model_context_tombstones()
+                .unwrap_or_default(),
             &now_iso8601_utc(),
         ))
         .into_response(),
@@ -204,12 +206,7 @@ mod tests {
     /// per-project, so it lives under the ordinary global-token regime.
     #[tokio::test]
     async fn a_project_scoped_token_is_refused() {
-        let base = spawn(app(
-            db_handle(),
-            "global-token",
-            &[("p1", "project-token")],
-        ))
-        .await;
+        let base = spawn(app(db_handle(), "global-token", &[("p1", "project-token")])).await;
 
         let resp = reqwest::Client::new()
             .get(format!("{}/api/v1/chat-model-context", base))
@@ -299,9 +296,16 @@ mod tests {
     #[tokio::test]
     async fn write_methods_are_not_routed() {
         let base = spawn(app(db_handle(), "global-token", &[])).await;
-        for method in [reqwest::Method::POST, reqwest::Method::DELETE, reqwest::Method::PUT] {
+        for method in [
+            reqwest::Method::POST,
+            reqwest::Method::DELETE,
+            reqwest::Method::PUT,
+        ] {
             let resp = reqwest::Client::new()
-                .request(method.clone(), format!("{}/api/v1/chat-model-context", base))
+                .request(
+                    method.clone(),
+                    format!("{}/api/v1/chat-model-context", base),
+                )
                 .header("Authorization", "Bearer global-token")
                 .send()
                 .await

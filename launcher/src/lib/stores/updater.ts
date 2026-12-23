@@ -307,7 +307,7 @@ interface UpdaterState {
   /** v0.2.88 (DEFECT 2): when non-null, render the autostash-pop-conflict modal
    *  (keep updated / keep local) instead of mislabeling it a merge failure. */
   autostashPop: OrchestratorAutostashPopConflictPayload | null;
-  /** v0.2.83 (WP-A2 / D6): a `manualCheck()` (RightSidebar "Check Update"
+  /** v0.2.83 (WP-A2 / D6): a `manualCheck()` (CheckUpdateButton "Check Update"
    *  button, or the badge's "Retry now") is in flight. Drives the button's
    *  "Checking…" label so the user gets honest feedback instead of the old
    *  setTimeout fake. Distinct from `updating`, which means an actual
@@ -1196,7 +1196,7 @@ function createUpdaterStore() {
 
     /**
      * v0.2.83 (WP-A2 / D6): the ONE real update-check entry point behind
-     * every manual "check for updates" surface — RightSidebar's "Check
+     * every manual "check for updates" surface — CheckUpdateButton's "Check
      * Update" button (which used to be a setTimeout fake, A-RC5) and the
      * UpdateBadge amber-state "Retry now" button. Runs the actual backend
      * check and reports the outcome so the caller can render honest copy.

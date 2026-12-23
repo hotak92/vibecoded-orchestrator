@@ -16,8 +16,9 @@
 # ONE HOME, NOT A SECOND COPY
 # ---------------------------
 # The routing itself — knowledge/ → kg-sync, docs/ → the development
-# collection, code files → the end-of-turn code-graph drain queue, each
-# access-gated and debounced —
+# collection, code files → the end-of-turn edit reminder only (the code
+# graph follows commits, not edits — v0.2.107 CG-3), each access-gated and
+# debounced —
 # lives in _lib/route-touched-path.sh and is called by BOTH this hook and
 # post-file-edit.sh. Nothing about the routing is re-implemented here.
 #
@@ -50,9 +51,9 @@
 #    Python nor the scan. Before v0.2.95 it did both, and re-routed every
 #    knowledge/docs file touched in the previous 300 s, files the Edit tool
 #    had already synced included.
-# 2. CODE files written that way are a REAL MISS and are NOT scanned: a
-#    whole-repo walk on every Bash call is an unbounded cost, and the next
-#    Edit/Write of that file re-queues it for the code-graph drain anyway.
+# 2. CODE files written that way are NOT scanned: they reach the code graph
+#    through the commit that carries them (the HEAD catch-up), never through
+#    this hook; only the end-of-turn edit reminder misses them.
 # 3. A relative path written after a `cd` the parser cannot resolve
 #    (`cd "$D"`, `cd -`, a subshell `cd`) is DROPPED rather than guessed —
 #    doing nothing beats routing the wrong file into the KG.
@@ -78,6 +79,8 @@
 # LLM-visible text goes through emit_additional_context).
 
 # Scrub sensitive env vars before any subprocess spawning
+# Canonical list: _lib/scrub-env.sh; the inline unset is the fallback for a missing lib.
+{ . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
 
@@ -110,6 +113,12 @@ PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 # notices below. Conditional source, same discipline as the libs above.
 # shellcheck source=_lib/session-id.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/session-id.sh" ] && . "$SCRIPT_DIR/_lib/session-id.sh"
+# The ONE JSON escaper for the kg-summary re-dispatch payload below (v0.2.111
+# replaced this hook's private `\`/`"` sed chain, which wrote a tab or another
+# control character of a path raw and broke the payload for json.loads).
+# Conditional source, same discipline as the libs above.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+[ -f "$SCRIPT_DIR/_lib/json-escape.sh" ] && . "$SCRIPT_DIR/_lib/json-escape.sh"
 
 # ---------------------------------------------------------------------------
 # Hook input
@@ -212,6 +221,26 @@ PATHS=$(vco_bash_write_targets "$COMMAND" "$PROJECT_ROOT" "$SCAN_STATE" "$TOOL_N
 
 [ -z "$PATHS" ] && exit 0
 
+# A real target needs the summary payload below. Without the escaper, skip
+# before routing (whose missing-helper diagnostics may also need this lib) and
+# report the broken install once per session instead of dispatching an empty
+# file_path to kg-summary-generator.sh.
+if ! command -v vco_json_escape >/dev/null 2>&1; then
+    if command -v vco_report_missing_hook_lib >/dev/null 2>&1; then
+        _NOTICE_KEY="$SESSION_ID"
+        if [ -n "$AGENT_ID" ] && command -v vco_hook_agent_key_from_ids >/dev/null 2>&1; then
+            _NOTICE_KEY="$(vco_hook_agent_key_from_ids "$SESSION_ID" "$AGENT_ID")"
+        fi
+        vco_report_missing_hook_lib "$SCRIPT_DIR" "$PROJECT_ROOT" \
+            "$_NOTICE_KEY" "json-escape.sh"
+        if [ -n "${VCO_MISSING_LIB_NOTICE:-}" ] \
+            && command -v emit_additional_context >/dev/null 2>&1; then
+            emit_additional_context "$VCO_MISSING_LIB_NOTICE" PostToolUse
+        fi
+    fi
+    exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # Route each path through the SHARED home
 # ---------------------------------------------------------------------------
@@ -239,11 +268,6 @@ fi
 
 vco_route_init "$SCRIPT_DIR" "$PROJECT_ROOT" "$PY"
 
-# JSON-escape a path for the kg-summary re-dispatch payload below.
-_pbfs_json_esc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
-}
-
 while IFS= read -r _pbfs_path; do
     [ -z "$_pbfs_path" ] && continue
     vco_route_touched_path "$_pbfs_path" "$SESSION_ID" "$AGENT_ID"
@@ -259,7 +283,7 @@ while IFS= read -r _pbfs_path; do
         "$PROJECT_ROOT"/knowledge/*.md)
             if [ -f "$SCRIPT_DIR/kg-summary-generator.sh" ]; then
                 printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' \
-                    "$(_pbfs_json_esc "$_pbfs_path")" \
+                    "$(vco_json_escape "$_pbfs_path")" \
                     | bash "$SCRIPT_DIR/kg-summary-generator.sh" >/dev/null 2>&1 &
             fi
             ;;

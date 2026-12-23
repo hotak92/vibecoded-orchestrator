@@ -342,8 +342,8 @@ _CANONICAL_KEYS: tuple[str, ...] = (
     # :data:`SHELL_DEFAULTED_ENV_KEYS`.
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     # v0.2.97: the code-embed URL under the name its clients actually read.
@@ -476,8 +476,8 @@ MACHINE_LOCAL_ENV_KEYS: frozenset[str] = frozenset({
     # machine service endpoints
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     "CODE_EMBED_SERVICE_URL",
@@ -564,7 +564,7 @@ _USER_SECRET_PROJECT_ID_SHARED = "_user_shared_"
 _USER_SECRET_PROJECT_ID_GLOBAL = "_global_"
 _USER_SECRET_MODULE_ID = "user"
 
-# WP-Q item 3 (G6): the RL reranker paid-module id, keyed in ``module_ports``
+# WP-Q item 3 (G6): the RL reranker module id, keyed in ``module_ports``
 # for the per-project RL serving port projection (RL_SERVER_PORT / RL_SERVER_URL).
 _RL_RERANKER_MODULE_ID = "vct-rl-reranker"
 
@@ -1122,7 +1122,7 @@ def _resolve_dual_flags_cascade(
 
     Plan §F #25: NOTHING here consults ``module_installs`` or any
     module-enabled flag. ``dual_rl_log_enabled`` is addressed under module_id
-    ``vct-rl-reranker``, but the paid module gates RERANKING, never
+    ``vct-rl-reranker``, but the module gates RERANKING, never
     COLLECTION — a project without the module resolves identically.
     """
 
@@ -1862,7 +1862,7 @@ def project_env_from_db(
             it — the ``service_endpoints`` row, else ``localhost:8081`` — the
             same answer the hub's ``/config`` serves. The launcher pins it
             with its own Rust resolution of the same row.
-        ollama_url_override: Same shape, for OLLAMA_URL.
+        ollama_url_override: Same shape, for LOCAL_MODELS_URL.
         active_embedding_override: Pin ACTIVE_EMBEDDING; otherwise read
             from ``module_settings`` (orchestrator-core /
             active_embedding), defaulting to "qwen3".
@@ -1894,7 +1894,7 @@ def project_env_from_db(
             this machine has NO ``weaviate`` row (``None`` = 8081); a row
             always wins. ``WEAVIATE_PORT`` is the row's port (or this value
             when the URL is pinned).
-        ollama_port_default: Same, for OLLAMA_URL / OLLAMA_PORT
+        ollama_port_default: Same, for LOCAL_MODELS_URL / LOCAL_MODELS_PORT
             (``None`` = 11435).
         code_embed_port_default: Same, for CODE_EMBED_URL /
             CODE_EMBED_SERVICE_URL / CODE_EMBED_PORT (``None`` = 11440).
@@ -2168,7 +2168,7 @@ def project_env_from_db(
     # differ).
     _service_endpoints.warn_absent(endpoint_rows)
     weaviate_row = endpoint_rows.get("weaviate")
-    ollama_row = endpoint_rows.get("ollama")
+    ollama_row = endpoint_rows.get("local_models")
     code_embed_row = endpoint_rows.get("code_embed")
     if weaviate_url_override:
         weaviate_url = weaviate_url_override
@@ -2185,13 +2185,13 @@ def project_env_from_db(
             "weaviate", weaviate_row, default_port=weaviate_port_default,
         )
     ollama_port = _service_endpoints.render_port(
-        "ollama", ollama_row, default_port=ollama_port_default,
+        "local_models", ollama_row, default_port=ollama_port_default,
     )
     code_embed_port = _service_endpoints.render_port(
         "code_embed", code_embed_row, default_port=code_embed_port_default,
     )
     ollama_url = ollama_url_override or _service_endpoints.render_url(
-        "ollama", ollama_row, default_port=ollama_port_default,
+        "local_models", ollama_row, default_port=ollama_port_default,
     )
     code_embed_url = _service_endpoints.render_url(
         "code_embed", code_embed_row, default_port=code_embed_port_default,
@@ -2290,8 +2290,14 @@ def project_env_from_db(
     # See SHELL_DEFAULTED_ENV_KEYS.)
     _set("WEAVIATE_URL", weaviate_url)
     _set("WEAVIATE_PORT", str(weaviate_port))
-    _set("OLLAMA_URL", ollama_url)
-    _set("OLLAMA_PORT", str(ollama_port))
+    # v0.2.111 P7: the local model server's transport under its runtime-neutral
+    # names. A project file that still carries the pre-v0.2.111 ``OLLAMA_URL``
+    # / ``OLLAMA_PORT`` keeps it: those names are no longer canonical, and the
+    # JSON surfaces never touch a non-canonical key (``_write_json_env_block``).
+    # The value is inert: no VCO reader honours the old names since v0.2.112
+    # (``vco_lib.local_model_server.endpoint``).
+    _set("LOCAL_MODELS_URL", ollama_url)
+    _set("LOCAL_MODELS_PORT", str(ollama_port))
     _set("CODE_EMBED_URL", code_embed_url)
     _set("CODE_EMBED_PORT", str(code_embed_port))
     # v0.2.97: the name every code-embed CLIENT reads
@@ -3076,10 +3082,12 @@ def classify_json_env_secrets(
     launcher-known user secret / ``GITHUB_TOKEN`` (verdict by value evidence,
     :func:`_stored_secret_value`, compared with :func:`hmac.compare_digest`) or
     merely secret-SHAPED (:func:`vco_lib.secrets_audit.is_secret_shaped_env_key`
-    — ``never_stored``). VCO's other canonical keys are never candidates.
+    — ``never_stored``) with a value that is not a path, number or flag
+    (:func:`vco_lib.secrets_audit.is_non_secret_value`: a credential-FILE path
+    is not a secret in the tree). VCO's other canonical keys are never candidates.
     Values are compared and dropped; only verdicts leave this function.
     """
-    from vco_lib.secrets_audit import is_secret_shaped_env_key
+    from vco_lib.secrets_audit import is_non_secret_value, is_secret_shaped_env_key
 
     folder = Path(folder)
     vco_names = _vco_secret_names(folder, known_keys)
@@ -3092,7 +3100,7 @@ def classify_json_env_secrets(
                 continue
             if name in vco_names:
                 verdict = _value_verdict(name, value, folder, lookups)
-            elif is_secret_shaped_env_key(name):
+            elif is_secret_shaped_env_key(name) and not is_non_secret_value(value):
                 verdict = EVIDENCE_NEVER_STORED
             else:
                 continue
@@ -3540,7 +3548,9 @@ def reproject_all_registered_projects(
                         "VCT_CODE_GRAPH_ACCESS_LIST may still carry stale "
                         "slug-form entries — cross-project code-graph reads "
                         "from it will silently return zero peer rows until "
-                        "re-projection succeeds."
+                        "re-projection succeeds. Its files also keep the service "
+                        "addresses they had: if a service was moved off its default "
+                        "port, this project's scripts do not reach it until then."
                     ),
                     command_to_apply=(
                         "python -m vco_lib.config_projection reproject-all"

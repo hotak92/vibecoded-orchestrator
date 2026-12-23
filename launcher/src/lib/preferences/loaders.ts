@@ -5,7 +5,7 @@
 //
 // Before this, `routes/preferences/+page.svelte` fired ~35 IPC calls from
 // `onMount` — every section's reads, including two slow probes
-// (`detect_existing_services`, which walks containers, and the Ollama tags
+// (`detect_existing_services`, which walks containers, and the local model listing
 // fetch) — whether or not the user ever scrolled to that section.
 //
 // Now every read the page makes lives in `PREF_LOADERS` below, ONE entry per
@@ -15,6 +15,10 @@
 //                      The eager set is budgeted: ≤ PREF_EAGER_IPC_BUDGET IPC
 //                      calls in total (`loaders.test.ts` measures it by
 //                      running every eager loader against a counting mock).
+//                      The budget covers THESE loaders only: the section
+//                      shown first (Updates, `UpdateOptions.svelte`) makes
+//                      its own local reads when it mounts, outside this
+//                      registry, so the page as a whole makes more.
 //   * `eager: false` — runs the first time its section scrolls into view
 //                      (`lazySection` action), then again only on an explicit
 //                      reload (a button, a save, `refresh()`).
@@ -27,11 +31,15 @@
 // a missing handler a type error), one `use:lazySection` on the section.
 
 import { invoke, safeInvoke, listen } from '$lib/tauri';
+import { DEFAULT_LOCAL_MODELS_URL } from '$lib/api/service_endpoints';
+import type { NetworkBindHostState } from '$lib/network-bind-host';
 import { getVersion } from '@tauri-apps/api/app';
 import { getModuleUpdateAutoCheckEnabled } from '$lib/api/module_updates';
 import type { KgReviewerModelInfo } from './kg_reviewer_model';
+import type { ModelNameRow } from './local_model_options';
 
-/** The most IPC calls the page may make at mount through eager loaders. */
+/** The most IPC calls the eager loaders may make at mount (the section on
+ *  screen, a component of its own, is not counted here). */
 export const PREF_EAGER_IPC_BUDGET = 8;
 
 // ── app_state keys the page reads here AND writes in the page ────────────
@@ -42,10 +50,10 @@ export const APP_STATE_KEY_RL_ONLINE_TRAINING_DISABLED_GLOBAL = 'rl.online_train
 export const APP_STATE_KEY_KG_SUMMARY_CONSENT = 'kg_summary_openai_consent';
 export const APP_STATE_KEY_KG_SUMMARY_MODEL = 'kg_summary_openai_model';
 export const APP_STATE_KEY_KG_SUMMARY_OVERRIDE = 'kg_summary_backend_override';
-export const APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL = 'kg_summary_ollama_model';
+export const APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL = 'kg_summary_local_model';
 export const APP_STATE_KEY_CODE_EMBED_OVERRIDE = 'code_embed_backend_override';
 export const APP_STATE_KEY_CODE_EMBED_OPENAI_MODEL = 'code_embed_openai_model';
-export const APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = 'code_embed_ollama_model';
+export const APP_STATE_KEY_CODE_EMBED_OLLAMA_MODEL = 'code_embed_local_model';
 // v0.2.102 W6-B2 (owner ruling 2026-10-10): OpenAI EMBEDDINGS (KG text + code
 // graph) have their own consent, separate from the summaries one above.
 // MUST MATCH vco_lib/openai_consent.py APP_STATE_KEY_OPENAI_EMBEDDINGS_CONSENT.
@@ -61,10 +69,20 @@ export const APP_STATE_KEY_ACTIVE_EMBEDDING = 'embedding.active_profile';
 export const APP_STATE_KEY_GATEWAY_API_KEY_FALLBACK = 'model_gateway.api_key_fallback';
 export const APP_STATE_KEY_HARDWARE_SNAPSHOT = 'launcher.hardware_snapshot';
 
-/** Default Ollama URL. The launcher pins this to 11435 (not 11434) to avoid
- *  collisions with users' pre-existing Ollama installs — see CLAUDE.md
- *  "Default ports". */
-export const OLLAMA_URL = 'http://localhost:11435';
+/** The local model server's compiled-default URL (11435, not 11434, so it
+ *  never collides with a user's own Ollama — see CLAUDE.md "Default ports").
+ *  Shown until the probe has resolved the service's real URL. */
+export const LOCAL_MODELS_URL = DEFAULT_LOCAL_MODELS_URL;
+
+/** What the local-model probe returns: the URL it asked (the service's
+ *  resolved endpoint), the router model names it lists, sorted, and VCO's
+ *  model table (id ↔ served name, `./local_model_options.ts`; empty when the
+ *  launcher could not read it — the names are then shown as listed). */
+export interface LocalModelList {
+  url: string;
+  models: string[];
+  registry: ModelNameRow[];
+}
 
 /** `app_state_get`'s row shape. */
 export interface AppStateRow {
@@ -160,8 +178,8 @@ export const PREF_LOADERS = {
         appStateGet(APP_STATE_KEY_KG_SUMMARY_MODEL),
         appStateGet(APP_STATE_KEY_KG_SUMMARY_OVERRIDE),
         appStateGet(APP_STATE_KEY_KG_SUMMARY_OLLAMA_MODEL),
-        // v0.2.102 W5-D: the tier table the "No Ollama models installed"
-        // hint names (soft: null when the resolver cannot run).
+        // v0.2.102 W5-D: the tier table the "No models on the local model
+        // server" hint names (soft: null when the resolver cannot run).
         safeInvoke<unknown>('get_summary_model_info'),
       ]),
   },
@@ -200,14 +218,31 @@ export const PREF_LOADERS = {
   ollamaModels: {
     eager: false,
     slow: true,
-    section: 'KG Summaries + Code Graph Embeddings (shared Ollama tags probe)',
-    /** Plain HTTP to the local Ollama, not IPC — but it can hang for the
-     *  connect timeout when Ollama is down, so it is lazy. */
-    load: async (): Promise<string[]> => {
-      const resp = await fetch(`${OLLAMA_URL}/api/tags`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data: { models?: Array<{ name: string }> } = await resp.json();
-      return (data.models ?? []).map((m) => m.name).sort();
+    section: 'KG Summaries + Code Graph Embeddings (shared local model list probe)',
+    /** v0.2.111 P7: `GET /v1/models` — the llama.cpp router's listing (the
+     *  Ollama-only `/api/tags` this probed before answers 404 there) — at the
+     *  service's launcher.db row, so a moved or adopted server is asked where
+     *  it is. v0.2.111 NETX: asked by the launcher (`list_local_models`), not
+     *  by this webview, because the server needs its API key and the key
+     *  stays in Rust; the command resolves the row itself. Lazy: the request
+     *  can hang for the connect timeout while the server is down. */
+    load: async (): Promise<LocalModelList> => {
+      const reply = await invoke<{ url: string; data: { data?: Array<{ id?: unknown }> } }>(
+        'list_local_models',
+      );
+      const url = reply.url;
+      const data = reply.data ?? {};
+      const models = (data.data ?? [])
+        .map((m) => m.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .sort();
+      // VCO's model table, compiled into the launcher (the Keep loaded read
+      // serves it): the pickers save VCO ids, the server lists served names.
+      const kept = await safeInvoke<{ registry?: ModelNameRow[] }>('get_local_models_keep_loaded');
+      const registry = (kept?.registry ?? []).filter(
+        (r) => typeof r?.id === 'string' && typeof r?.served_as === 'string',
+      );
+      return { url, models, registry };
     },
   },
   stateDir: {
@@ -309,6 +344,11 @@ export const PREF_LOADERS = {
     eager: false,
     section: 'Services (automatic restarts)',
     load: () => invoke<boolean>('get_services_watcher_enabled'),
+  },
+  networkBindHost: {
+    eager: false,
+    section: 'Services (network exposure)',
+    load: () => invoke<NetworkBindHostState>('get_network_bind_host'),
   },
   services: {
     eager: false,

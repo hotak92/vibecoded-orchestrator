@@ -79,7 +79,8 @@ def test_act_prunes_only_legacy_keys(tmp_path: Path) -> None:
     env = data["claude-code.env"]
     # The 4 legacy keys gone.
     for k in ("MCP_PYTHON", "MCP_WEAVIATE_SERVER", "MCP_OLLAMA_SERVER", "MCP_PYTHONPATH"):
-        assert k not in env, f"{k} should have been pruned"
+        pruned_key_leaked = k in env
+        assert not pruned_key_leaked, f"{k} should have been pruned"
     # The sibling env key survives.
     assert env["WEAVIATE_URL"] == "http://localhost:8081"
 

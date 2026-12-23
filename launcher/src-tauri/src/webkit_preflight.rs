@@ -82,8 +82,11 @@ const EGL_PLATFORM_GBM_KHR: u32 = 0x31D7;
 type EglDisplay = *mut c_void;
 type EglBoolean = u32;
 // Function signatures from the EGL spec.
-type EglGetPlatformDisplayFn =
-    unsafe extern "C" fn(platform: u32, native_display: *mut c_void, attribs: *const i32) -> EglDisplay;
+type EglGetPlatformDisplayFn = unsafe extern "C" fn(
+    platform: u32,
+    native_display: *mut c_void,
+    attribs: *const i32,
+) -> EglDisplay;
 type EglInitializeFn =
     unsafe extern "C" fn(dpy: EglDisplay, major: *mut i32, minor: *mut i32) -> EglBoolean;
 type EglTerminateFn = unsafe extern "C" fn(dpy: EglDisplay) -> EglBoolean;
@@ -219,10 +222,9 @@ unsafe fn probe_egl_via_gbm() -> Result<(), ProbeError> {
         .map_err(|_| ProbeError::LibrariesMissing("libEGL.so.1"))?;
 
     // The four EGL functions we need.
-    let egl_get_platform_display: libloading::Symbol<EglGetPlatformDisplayFn> =
-        lib_egl
-            .get(b"eglGetPlatformDisplay\0")
-            .map_err(|_| ProbeError::LibrariesMissing("eglGetPlatformDisplay"))?;
+    let egl_get_platform_display: libloading::Symbol<EglGetPlatformDisplayFn> = lib_egl
+        .get(b"eglGetPlatformDisplay\0")
+        .map_err(|_| ProbeError::LibrariesMissing("eglGetPlatformDisplay"))?;
     let egl_initialize: libloading::Symbol<EglInitializeFn> = lib_egl
         .get(b"eglInitialize\0")
         .map_err(|_| ProbeError::LibrariesMissing("eglInitialize"))?;
@@ -492,7 +494,10 @@ mod tests {
     #[test]
     fn is_wayland_session_returns_false_when_no_wayland_env() {
         let _env = env_guard(&[("WAYLAND_DISPLAY", None), ("XDG_SESSION_TYPE", Some("x11"))]);
-        assert!(!is_wayland_session(), "x11 session should not be detected as Wayland");
+        assert!(
+            !is_wayland_session(),
+            "x11 session should not be detected as Wayland"
+        );
     }
 
     /// User-set override is respected — the probe returns

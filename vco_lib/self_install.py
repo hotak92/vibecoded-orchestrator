@@ -42,6 +42,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 
 # --------------------------------------------------------------------------
@@ -270,7 +271,7 @@ def run_root_bundle_install(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            **_text_kwargs(),
             env=_env,
         )
 
@@ -384,7 +385,7 @@ def route_root_machine_env(
     ``install.py``'s ``_build_vco_settings_defaults`` and the managed-block
     merge that applies it (hooks included) stay as they are: this runs AFTER
     that write and moves only the machine keys whose value EQUALS what the
-    defaults put there (``expected_env()`` — ``WEAVIATE_URL``, ``OLLAMA_URL``,
+    defaults put there (``expected_env()`` — ``WEAVIATE_URL``, ``LOCAL_MODELS_URL``,
     ``CODE_EMBED_SERVICE_URL``, ``GRPC_PORT``), the evidence rule, so a value
     the user set stays. Nothing moves through a symlinked ``.claude/`` or
     ``settings.json``, or while git tracks the local file or cannot say (then a
@@ -490,7 +491,8 @@ def replace_all_settings(install_root: Path, defaults: dict, sentinel: str) -> d
 
     fresh = fresh_settings_from_template(
         settings_template_path(install_root),
-        parked=read_parked_hooks(Path(install_root)), kept_out=[])
+        parked=read_parked_hooks(Path(install_root)), kept_out=[],
+        project_root=Path(install_root), preflight_claude_version=True)
     return adopt_bundle_created_settings(fresh, defaults, sentinel)
 
 

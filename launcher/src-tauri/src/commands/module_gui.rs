@@ -35,7 +35,9 @@ use tauri::{command, State};
 
 use crate::db::Db;
 use crate::manifest::{ConfigTab, ModuleManifest};
-use vct_launcher_core::module_setting_bindings::{LiveSource, SettingBinding, BUNDLED_SETTING_BINDINGS};
+use vct_launcher_core::module_setting_bindings::{
+    LiveSource, SettingBinding, BUNDLED_SETTING_BINDINGS,
+};
 use vct_launcher_core::module_settings_schema::{self, DeclOrigin, FoundSetting};
 
 // ─── Wire types ─────────────────────────────────────────────────────────
@@ -82,7 +84,9 @@ pub struct ModuleNavItem {
 /// of fs::read_dir gymnastics that used to live here are gone.
 fn manifest_scan_paths(db: &Db) -> Vec<PathBuf> {
     let mut paths = crate::commands::installed_modules::installed_module_manifest_paths(db);
-    paths.extend(crate::commands::installed_modules::dev_paid_modules_paths(db));
+    paths.extend(crate::commands::installed_modules::dev_paid_modules_paths(
+        db,
+    ));
 
     // Orchestrator-core's own config-tab feed. Lives at
     // `<install_root>/vct-module.json`. NOT a paid module — this is
@@ -113,9 +117,7 @@ fn resolve_route(module_id: &str, route: Option<&str>) -> String {
 /// manifest failures (unreadable, malformed) are logged + skipped so a
 /// single bad file can't break the sidebar for every other module.
 #[command]
-pub async fn get_module_nav_items(
-    db: State<'_, Db>,
-) -> Result<Vec<ModuleNavItem>, String> {
+pub async fn get_module_nav_items(db: State<'_, Db>) -> Result<Vec<ModuleNavItem>, String> {
     let mut items: Vec<ModuleNavItem> = Vec::new();
     let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -140,7 +142,9 @@ pub async fn get_module_nav_items(
             continue;
         }
         let Some(gui) = manifest.gui else { continue };
-        let Some(config_tab) = gui.config_tab else { continue };
+        let Some(config_tab) = gui.config_tab else {
+            continue;
+        };
 
         let route = resolve_route(&manifest.id, config_tab.route.as_deref());
         items.push(ModuleNavItem {
@@ -174,13 +178,21 @@ fn declared_setting(db: &Db, module_id: &str, key: &str) -> Option<FoundSetting>
     // settings; it keeps the installed origin it always had.
     let dev = crate::commands::installed_modules::dev_paid_modules_paths(db);
     for path in manifest_scan_paths(db) {
-        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        let Ok(manifest) = ModuleManifest::from_json(&raw) else { continue };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(manifest) = ModuleManifest::from_json(&raw) else {
+            continue;
+        };
         if manifest.id != module_id {
             continue;
         }
         if let Some(d) = manifest.settings.iter().find(|s| s.key == key).cloned() {
-            let origin = if dev.contains(&path) { DeclOrigin::DevPassthrough } else { DeclOrigin::Installed };
+            let origin = if dev.contains(&path) {
+                DeclOrigin::DevPassthrough
+            } else {
+                DeclOrigin::Installed
+            };
             return Some(FoundSetting::in_manifest(&manifest, d, origin));
         }
     }
@@ -211,7 +223,9 @@ fn parse_manifests(paths: impl Iterator<Item = PathBuf>) -> Vec<ModuleManifest> 
         .filter_map(|p| {
             let raw = std::fs::read_to_string(&p).ok()?;
             ModuleManifest::from_json(&raw)
-                .map_err(|e| tracing::warn!("[module_gui] skip {} (parse error): {}", p.display(), e))
+                .map_err(|e| {
+                    tracing::warn!("[module_gui] skip {} (parse error): {}", p.display(), e)
+                })
                 .ok()
         })
         .collect()
@@ -269,7 +283,11 @@ pub async fn set_module_setting(
 pub async fn list_module_settings(
     db: State<'_, Db>,
 ) -> Result<Vec<module_settings_schema::ListedModuleSettings>, String> {
-    module_settings_schema::list_module_settings(&db, &installed_manifests(&db), &dev_passthrough_manifests(&db))
+    module_settings_schema::list_module_settings(
+        &db,
+        &installed_manifests(&db),
+        &dev_passthrough_manifests(&db),
+    )
 }
 
 /// The live value of one setting whose home is not `module_settings`.
@@ -302,7 +320,12 @@ fn live_values(db: &Db, project_id: Option<&str>) -> Vec<LiveSettingValue> {
         .filter_map(|(module_id, key, binding)| match binding {
             SettingBinding::Elsewhere { live, .. } => {
                 let (value, note) = resolve_live(db, *live, project_id);
-                Some(LiveSettingValue { module_id: (*module_id).into(), key: (*key).into(), value, note })
+                Some(LiveSettingValue {
+                    module_id: (*module_id).into(),
+                    key: (*key).into(),
+                    value,
+                    note,
+                })
             }
             SettingBinding::Stored { .. } => None,
         })
@@ -311,7 +334,11 @@ fn live_values(db: &Db, project_id: Option<&str>) -> Vec<LiveSettingValue> {
 
 /// Resolve one [`LiveSource`] through the SAME function its real reader
 /// uses (no re-derivation here).
-fn resolve_live(db: &Db, live: LiveSource, project_id: Option<&str>) -> (Option<String>, Option<String>) {
+fn resolve_live(
+    db: &Db,
+    live: LiveSource,
+    project_id: Option<&str>,
+) -> (Option<String>, Option<String>) {
     match live {
         LiveSource::ProjectKgCollection => {
             let Some(pid) = project_id.filter(|p| !p.is_empty()) else {
@@ -357,7 +384,10 @@ fn resolve_live(db: &Db, live: LiveSource, project_id: Option<&str>) -> (Option<
 /// installer, `vco_lib.compose_env`), else the compose default `gpu`.
 fn code_embed_backend(db: &Db) -> (Option<String>, Option<String>) {
     let Some(root) = crate::commands::installer::resolve_install_root_sync(db) else {
-        return (None, Some("The orchestrator folder could not be located.".into()));
+        return (
+            None,
+            Some("The orchestrator folder could not be located.".into()),
+        );
     };
     code_embed_backend_from(&root.join("infrastructure").join(".env"))
 }
@@ -369,7 +399,10 @@ fn code_embed_backend_from(env_file: &std::path::Path) -> (Option<String>, Optio
             Some("gpu".into()),
             Some("Not set in infrastructure/.env — the compose default applies.".into()),
         ),
-        Err(e) => (None, Some(format!("Could not read infrastructure/.env: {e}"))),
+        Err(e) => (
+            None,
+            Some(format!("Could not read infrastructure/.env: {e}")),
+        ),
     }
 }
 
@@ -395,8 +428,15 @@ pub(crate) fn write_setting(
     value: &serde_json::Value,
 ) -> Result<(), String> {
     let found = declared_setting(db, module_id, key);
-    module_settings_schema::write_module_setting(db, found.as_ref(), module_id, key, project_id, value)
-        .map_err(|e| format!("set_module_setting: {e}"))
+    module_settings_schema::write_module_setting(
+        db,
+        found.as_ref(),
+        module_id,
+        key,
+        project_id,
+        value,
+    )
+    .map_err(|e| format!("set_module_setting: {e}"))
 }
 
 #[cfg(test)]
@@ -433,10 +473,7 @@ mod tests {
 
     #[test]
     fn resolve_route_accepts_rooted_override() {
-        assert_eq!(
-            resolve_route("foo", Some("/custom/path")),
-            "/custom/path"
-        );
+        assert_eq!(resolve_route("foo", Some("/custom/path")), "/custom/path");
     }
 
     #[test]
@@ -483,22 +520,55 @@ mod tests {
         let (db, project_id) = open_db_with_project();
         let port = serde_json::json!(8802);
         write_setting(&db, "vct-hub-api", "VCT_HUB_PORT", None, &port).expect("valid global write");
-        assert_eq!(db.get_global_setting("vct-hub-api", "VCT_HUB_PORT").unwrap(), Some(port.clone()));
+        assert_eq!(
+            db.get_global_setting("vct-hub-api", "VCT_HUB_PORT")
+                .unwrap(),
+            Some(port.clone())
+        );
         assert_eq!(
             read_setting(&db, "vct-hub-api", "VCT_HUB_PORT", Some(&project_id)).unwrap(),
             port,
             "any project reads the machine-wide value"
         );
 
-        let err = write_setting(&db, "vct-hub-api", "VCT_HUB_PORT", None, &serde_json::json!(80)).unwrap_err();
+        let err = write_setting(
+            &db,
+            "vct-hub-api",
+            "VCT_HUB_PORT",
+            None,
+            &serde_json::json!(80),
+        )
+        .unwrap_err();
         assert!(err.contains("at least 1024"), "{err}");
-        let err = write_setting(&db, "vct-hub-api", "VCT_HUB_PORT", None, &serde_json::json!("8803")).unwrap_err();
+        let err = write_setting(
+            &db,
+            "vct-hub-api",
+            "VCT_HUB_PORT",
+            None,
+            &serde_json::json!("8803"),
+        )
+        .unwrap_err();
         assert!(err.contains("whole number"), "{err}");
-        let err = write_setting(&db, "vct-hub-api", "VCT_HUB_PORT", Some(&project_id), &serde_json::json!(8804))
-            .unwrap_err();
+        let err = write_setting(
+            &db,
+            "vct-hub-api",
+            "VCT_HUB_PORT",
+            Some(&project_id),
+            &serde_json::json!(8804),
+        )
+        .unwrap_err();
         assert!(err.contains("machine-wide"), "{err}");
-        assert_eq!(db.get_global_setting("vct-hub-api", "VCT_HUB_PORT").unwrap(), Some(port), "unchanged");
-        assert_eq!(db.get_setting(&project_id, "vct-hub-api", "VCT_HUB_PORT").unwrap(), None);
+        assert_eq!(
+            db.get_global_setting("vct-hub-api", "VCT_HUB_PORT")
+                .unwrap(),
+            Some(port),
+            "unchanged"
+        );
+        assert_eq!(
+            db.get_setting(&project_id, "vct-hub-api", "VCT_HUB_PORT")
+                .unwrap(),
+            None
+        );
     }
 
     /// Round 2: a bundled setting whose live value lives elsewhere (here
@@ -507,12 +577,28 @@ mod tests {
     #[test]
     fn set_module_setting_refuses_a_setting_that_lives_elsewhere() {
         let (db, project_id) = open_db_with_project();
-        let err = write_setting(&db, "vct-kg", "KG_COLLECTION", Some(&project_id), &serde_json::json!("X_KnowledgeGraph"))
-            .unwrap_err();
+        let err = write_setting(
+            &db,
+            "vct-kg",
+            "KG_COLLECTION",
+            Some(&project_id),
+            &serde_json::json!("X_KnowledgeGraph"),
+        )
+        .unwrap_err();
         assert!(err.contains("not stored in module settings"), "{err}");
-        assert_eq!(db.get_setting(&project_id, "vct-kg", "KG_COLLECTION").unwrap(), None);
-        let err = write_setting(&db, "vct-code-embedding", "CODE_EMBED_BACKEND", None, &serde_json::json!("ollama"))
-            .unwrap_err();
+        assert_eq!(
+            db.get_setting(&project_id, "vct-kg", "KG_COLLECTION")
+                .unwrap(),
+            None
+        );
+        let err = write_setting(
+            &db,
+            "vct-code-embedding",
+            "CODE_EMBED_BACKEND",
+            None,
+            &serde_json::json!("ollama"),
+        )
+        .unwrap_err();
         assert!(err.contains("infrastructure/.env"), "{err}");
     }
 
@@ -523,28 +609,53 @@ mod tests {
     fn live_values_resolve_from_the_canonical_homes() {
         let (db, project_id) = open_db_with_project();
         let values = live_values(&db, Some(&project_id));
-        let keys: Vec<String> = values.iter().map(|v| format!("{}/{}", v.module_id, v.key)).collect();
+        let keys: Vec<String> = values
+            .iter()
+            .map(|v| format!("{}/{}", v.module_id, v.key))
+            .collect();
         let expected_elsewhere: Vec<String> = BUNDLED_SETTING_BINDINGS
             .iter()
             .filter(|(_, _, b)| !b.is_stored())
             .map(|(m, k, _)| format!("{m}/{k}"))
             .collect();
         assert_eq!(keys, expected_elsewhere);
-        assert!(!keys.iter().any(|k| k.ends_with("VCT_HUB_PORT")), "stored settings are edited, not shown live");
+        assert!(
+            !keys.iter().any(|k| k.ends_with("VCT_HUB_PORT")),
+            "stored settings are edited, not shown live"
+        );
 
-        let get = |m: &str, k: &str| values.iter().find(|v| v.module_id == m && v.key == k).unwrap().clone();
+        let get = |m: &str, k: &str| {
+            values
+                .iter()
+                .find(|v| v.module_id == m && v.key == k)
+                .unwrap()
+                .clone()
+        };
         let row = db.get_project(&project_id).unwrap().unwrap();
-        let expected_kg =
-            crate::collection_naming::resolve_project_collections(&db, Some(&project_id), &row.name, Some(&row.slug)).kg;
+        let expected_kg = crate::collection_naming::resolve_project_collections(
+            &db,
+            Some(&project_id),
+            &row.name,
+            Some(&row.slug),
+        )
+        .kg;
         assert_eq!(get("vct-kg", "KG_COLLECTION").value, Some(expected_kg));
         assert_eq!(
             get("vct-code-embedding", "CODE_EMBED_PORT").value,
             Some(crate::commands::project_env_settings::resolve_code_embed_port(&db).to_string())
         );
-        assert_eq!(get("vct-code-embedding", "CODE_EMBED_DEVICE").value.as_deref(), Some("auto"));
+        assert_eq!(
+            get("vct-code-embedding", "CODE_EMBED_DEVICE")
+                .value
+                .as_deref(),
+            Some("auto")
+        );
         // Without a project the per-project KG collection is not guessed.
         let no_project = live_values(&db, None);
-        let kg = no_project.iter().find(|v| v.key == "KG_COLLECTION").unwrap();
+        let kg = no_project
+            .iter()
+            .find(|v| v.key == "KG_COLLECTION")
+            .unwrap();
         assert!(kg.value.is_none() && kg.note.is_some());
     }
 
@@ -553,9 +664,16 @@ mod tests {
     fn code_embed_backend_reads_the_infrastructure_env_file() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join(".env");
-        assert_eq!(code_embed_backend_from(&f).0.as_deref(), Some("gpu"), "absent → compose default");
+        assert_eq!(
+            code_embed_backend_from(&f).0.as_deref(),
+            Some("gpu"),
+            "absent → compose default"
+        );
         std::fs::write(&f, "# managed\nCODE_EMBED_BACKEND=ollama\n").unwrap();
-        assert_eq!(code_embed_backend_from(&f), (Some("ollama".to_string()), None));
+        assert_eq!(
+            code_embed_backend_from(&f),
+            (Some("ollama".to_string()), None)
+        );
     }
 
     /// A per-project bundled setting needs a project, is validated, and
@@ -563,23 +681,49 @@ mod tests {
     #[test]
     fn set_module_setting_validates_a_per_project_bundled_setting() {
         let (db, project_id) = open_db_with_project();
-        write_setting(&db, "vct-session-state", "MEMORY_MAX_LINES", Some(&project_id), &serde_json::json!(150))
-            .expect("valid");
+        write_setting(
+            &db,
+            "vct-session-state",
+            "MEMORY_MAX_LINES",
+            Some(&project_id),
+            &serde_json::json!(150),
+        )
+        .expect("valid");
         assert_eq!(
-            db.get_setting(&project_id, "vct-session-state", "MEMORY_MAX_LINES").unwrap(),
+            db.get_setting(&project_id, "vct-session-state", "MEMORY_MAX_LINES")
+                .unwrap(),
             Some(serde_json::json!(150))
         );
-        assert!(write_setting(&db, "vct-session-state", "MEMORY_MAX_LINES", Some(&project_id), &serde_json::json!(5000))
-            .unwrap_err()
-            .contains("at most 2000"));
-        assert!(write_setting(&db, "vct-session-state", "MEMORY_MAX_LINES", None, &serde_json::json!(150))
-            .unwrap_err()
-            .contains("project is required"));
-        let err = write_setting(&db, "vct-session-state", "MEMORY_MAX_LINES", Some(&project_id), &serde_json::json!("150"))
-            .unwrap_err();
+        assert!(write_setting(
+            &db,
+            "vct-session-state",
+            "MEMORY_MAX_LINES",
+            Some(&project_id),
+            &serde_json::json!(5000)
+        )
+        .unwrap_err()
+        .contains("at most 2000"));
+        assert!(write_setting(
+            &db,
+            "vct-session-state",
+            "MEMORY_MAX_LINES",
+            None,
+            &serde_json::json!(150)
+        )
+        .unwrap_err()
+        .contains("project is required"));
+        let err = write_setting(
+            &db,
+            "vct-session-state",
+            "MEMORY_MAX_LINES",
+            Some(&project_id),
+            &serde_json::json!("150"),
+        )
+        .unwrap_err();
         assert!(err.contains("whole number"), "{err}");
         assert_eq!(
-            db.get_setting(&project_id, "vct-session-state", "MEMORY_MAX_LINES").unwrap(),
+            db.get_setting(&project_id, "vct-session-state", "MEMORY_MAX_LINES")
+                .unwrap(),
             Some(serde_json::json!(150)),
             "a refused write left the stored value alone"
         );
@@ -595,9 +739,17 @@ mod tests {
         for marker in ["CLAUDE.md", "install.py"] {
             std::fs::write(root.path().join(marker), "").unwrap();
         }
-        std::fs::write(root.path().join("vct-module.json"), r#"{"id": "orchestrator"}"#).unwrap(); // W1R-06
+        std::fs::write(
+            root.path().join("vct-module.json"),
+            r#"{"id": "orchestrator"}"#,
+        )
+        .unwrap(); // W1R-06
         std::fs::create_dir_all(root.path().join("state")).unwrap();
-        std::fs::write(root.path().join("state/install-manifest.json"), r#"{"installed": true}"#).unwrap();
+        std::fs::write(
+            root.path().join("state/install-manifest.json"),
+            r#"{"installed": true}"#,
+        )
+        .unwrap();
         let module_dir = root.path().join("paid-modules").join("vct-dev-probe");
         std::fs::create_dir_all(&module_dir).unwrap();
         std::fs::write(
@@ -622,12 +774,28 @@ mod tests {
         )
         .unwrap();
 
-        write_setting(&db, "vct-dev-probe", "DEV_LIMIT", Some(&project_id), &serde_json::json!(4))
-            .expect("a dev module's save is stored");
-        assert_eq!(db.get_setting(&project_id, "vct-dev-probe", "DEV_LIMIT").unwrap(), Some(serde_json::json!(4)));
-        assert!(write_setting(&db, "vct-dev-probe", "DEV_LIMIT", Some(&project_id), &serde_json::json!(40))
-            .unwrap_err()
-            .contains("at most 10"));
+        write_setting(
+            &db,
+            "vct-dev-probe",
+            "DEV_LIMIT",
+            Some(&project_id),
+            &serde_json::json!(4),
+        )
+        .expect("a dev module's save is stored");
+        assert_eq!(
+            db.get_setting(&project_id, "vct-dev-probe", "DEV_LIMIT")
+                .unwrap(),
+            Some(serde_json::json!(4))
+        );
+        assert!(write_setting(
+            &db,
+            "vct-dev-probe",
+            "DEV_LIMIT",
+            Some(&project_id),
+            &serde_json::json!(40)
+        )
+        .unwrap_err()
+        .contains("at most 10"));
 
         let listed = module_settings_schema::list_module_settings(
             &db,
@@ -635,7 +803,10 @@ mod tests {
             &dev_passthrough_manifests(&db),
         )
         .unwrap();
-        let dev = listed.iter().find(|m| m.module_id == "vct-dev-probe").expect("listed");
+        let dev = listed
+            .iter()
+            .find(|m| m.module_id == "vct-dev-probe")
+            .expect("listed");
         assert_eq!(dev.origin, DeclOrigin::DevPassthrough);
         assert_eq!(dev.projects, None);
     }
@@ -646,8 +817,24 @@ mod tests {
     fn set_module_setting_leaves_undeclared_config_tab_state_unvalidated() {
         let (db, project_id) = open_db_with_project();
         let v = serde_json::json!({ "selected": ["a"] });
-        write_setting(&db, "vct-rl-reranker", "global_train_projects", Some(&project_id), &v).expect("stored");
-        assert_eq!(read_setting(&db, "vct-rl-reranker", "global_train_projects", Some(&project_id)).unwrap(), v);
+        write_setting(
+            &db,
+            "vct-rl-reranker",
+            "global_train_projects",
+            Some(&project_id),
+            &v,
+        )
+        .expect("stored");
+        assert_eq!(
+            read_setting(
+                &db,
+                "vct-rl-reranker",
+                "global_train_projects",
+                Some(&project_id)
+            )
+            .unwrap(),
+            v
+        );
         assert!(write_setting(&db, "vct-rl-reranker", "global_train_projects", None, &v).is_err());
         assert!(read_setting(&db, "vct-rl-reranker", "global_train_projects", Some("")).is_err());
     }
@@ -660,8 +847,13 @@ mod tests {
         let (db, project_id) = open_db_with_project();
         let val = serde_json::json!({ "selected": ["a", "b", "c"], "enabled": true });
 
-        db.set_setting(&project_id, "vct-rl-reranker", "global_train_projects", &val)
-            .expect("set");
+        db.set_setting(
+            &project_id,
+            "vct-rl-reranker",
+            "global_train_projects",
+            &val,
+        )
+        .expect("set");
 
         let got = db
             .get_setting(&project_id, "vct-rl-reranker", "global_train_projects")
@@ -704,12 +896,10 @@ mod tests {
         // `commands::installed_modules::dev_paid_modules_paths` — pin
         // it here so the privacy discipline (no CARGO_MANIFEST_DIR
         // baked into shipped binaries) survives the refactor.
-        let sites = [
-            ProductionSite {
-                file: "src/commands/installed_modules.rs",
-                fn_name: "dev_paid_modules_paths",
-            },
-        ];
+        let sites = [ProductionSite {
+            file: "src/commands/installed_modules.rs",
+            fn_name: "dev_paid_modules_paths",
+        }];
         let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         // NOTE: the env!("CARGO_MANIFEST_DIR") use right above is the
         // only such use in this test file. It's compile-time-only path

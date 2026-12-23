@@ -58,7 +58,7 @@ pub mod http_error;
 pub mod identity;
 // v0.2.62: continuous infra-container watchdog. Spawned from
 // `server::start_hub_server`; restarts down `vco_weaviate` /
-// `vco_ollama` / `vco_code_embed` that VCO manages (not user-adopted /
+// `vco_local_models` / `vco_code_embed` that VCO manages (not user-adopted /
 // paused), with crash-loop backoff. The launcher-only path used to be
 // the sole restarter (boot-time + SessionStart hook), so a mid-session
 // infra death went unhealed until the launcher restarted.
@@ -66,24 +66,62 @@ pub mod infra_watchdog;
 pub mod lifecycle;
 pub mod lifecycle_api;
 pub mod lockfile;
+// v0.2.107: ends a stdio MCP server that is alive with a stale heartbeat
+// (runs inside the infra watchdog's tick).
+pub mod mcp_liveness;
 pub mod mcp_tool_grants_api;
 pub mod module_identity;
+// v0.2.111: a running global module container follows its manifest env.
+pub mod module_env_follow;
 // v0.2.97 (lane V): the `runtime.health_check` poller — module up/down/unknown.
+pub mod module_db_api;
 pub mod module_health;
 pub mod module_supervisor;
-pub mod module_db_api;
 pub mod modules_api;
 // v0.2.106 (owner ruling 2026-11-11): the hub owns how long Ollama keeps a
 // model loaded — unloads idle models, serves the Services card's model list.
-pub mod ollama_lifetime;
+pub mod local_models_lifetime;
+// v0.2.111 PN-5: the hub holds the NATIVE local model server (Windows /
+// macOS) as its child when the `local_models` row is `backend = 'native'`:
+// starts it from `launch.json`, restarts it once, then records a deferral.
+pub mod local_models_native;
 // v0.2.76 Part 4 — per-project resolver tokens (`hub.token.<id>`) minted
 // at startup so `/env` + `/config` callers present a project-scoped
 // credential instead of the coarse hub-wide `hub.token`.
-pub mod project_tokens;
 pub mod project_state_api;
+pub mod project_tokens;
 pub mod retrieval_tuning_io;
 pub mod rl_events_api;
 pub mod secrets_api;
 pub mod server;
+// v0.2.112 (fix wave C): the hub's ONE in-process shutdown trigger — set by
+// the signal path and by `POST /api/v1/internal/shutdown`, awaited by the
+// binary's `main.rs` before the one graceful shutdown sequence.
+pub mod shutdown;
+// v0.2.112 (fix wave C): `vct-hub --stop` — the shutdown request `--stop`
+// sends on Windows and the stop decision both OSes run (`lifecycle::stop`).
+pub(crate) mod stop_request;
 pub mod weaviate_probe;
 pub mod weaviate_schema_probe;
+
+/// Helpers shared by the hub crate's test modules.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// PIN (v0.2.112): `/projects/{id}/env` and the secrets migration walk
+    /// the home for sibling launcher databases
+    /// (`secret_active::discover_other_launcher_dbs`) on every request. A
+    /// fixture that serves them must be spawned while a
+    /// `vct_launcher_core::test_env` state-dir guard is held — its scratch
+    /// dir is the test home — or each request opens the developer's REAL
+    /// `~/.vct*/launcher.db` (measured on Windows 11: 82 rewrites of the real
+    /// `launcher.db-shm` in one run). Fails, naming the fixture, when the
+    /// test took no guard. Call it first thing in the fixture.
+    pub(crate) fn require_test_home(fixture: &str) {
+        assert_eq!(
+            vct_launcher_core::test_env::test_home_override_problem(),
+            None,
+            "{fixture}: this fixture serves the sibling-launcher walk; take a \
+             `vct_launcher_core::test_env::state_dir_guard()` BEFORE calling it"
+        );
+    }
+}

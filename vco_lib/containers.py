@@ -3,7 +3,8 @@
 """vco_lib.containers — canonical container-name registry.
 
 Single source of truth for the names VCO uses for its infrastructure
-containers (Weaviate, Ollama, the code-embedding service). Centralised
+containers (Weaviate, the local-model service, the code-embedding service).
+Centralised
 here so that install.py, MCP servers, hooks, tests, and any future
 launcher Python code can ask one module "what container do I look for?"
 and stay in lockstep with the actual `container_name:` fields shipped
@@ -37,6 +38,12 @@ and ``volume_role`` mapping pinned it). v0.2.15 renames it to
 ``vct_code_embed`` is kept in ``HISTORICAL_ALIASES`` so existing
 installs migrate cleanly (the find-existing-container path still
 recognises it).
+
+Renamed in v0.2.111: ``vco_ollama`` → ``vco_local_models``
+-----------------------------------------------------------
+The local-model service no longer names a runtime. ``vco_ollama`` remains
+its most recent historical alias so the data-identity guard and install-time
+switch find the existing container instead of composing a duplicate beside it.
 
 Usage
 -----
@@ -83,6 +90,7 @@ from typing import Callable, Mapping, Optional, Sequence
 # ~/bin or /opt/homebrew/bin as absent. Every default ``which`` / ``run`` below
 # goes through it; an injected probe is the whole world, as before.
 from vco_lib import tool_search_dirs as _tsd
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CANONICAL_CONTAINERS",
@@ -136,9 +144,9 @@ __all__ = [
 # hook will try to start the wrong container.
 # ---------------------------------------------------------------------------
 CANONICAL_CONTAINERS: dict[str, str] = {
-    "weaviate":   "vco_weaviate",
-    "ollama":     "vco_ollama",
-    "code_embed": "vco_code_embed",
+    "weaviate":     "vco_weaviate",
+    "local_models": "vco_local_models",
+    "code_embed":   "vco_code_embed",
 }
 
 
@@ -151,7 +159,7 @@ CANONICAL_CONTAINERS: dict[str, str] = {
 #
 # Per-service ordering:
 #   weaviate:   canonical | v0.1.x unprefixed | maintainer-era
-#   ollama:     canonical | v0.1.x unprefixed | maintainer-era
+#   local_models: canonical | v0.2.x Ollama-era | v0.1.x unprefixed | maintainer-era
 #   code_embed: canonical | v0.2.x vct-prefix | v0.1.x unprefixed | maintainer-era
 #
 # The canonical name IS NOT duplicated here — `all_known_names()` prepends
@@ -159,9 +167,9 @@ CANONICAL_CONTAINERS: dict[str, str] = {
 # name but might exist" registry.
 # ---------------------------------------------------------------------------
 HISTORICAL_ALIASES: dict[str, list[str]] = {
-    "weaviate":   ["weaviate", "weaviate_claude"],
-    "ollama":     ["ollama",   "ollama_claude"],
-    "code_embed": ["vct_code_embed", "code_embed", "code_embed_claude"],
+    "weaviate":     ["weaviate", "weaviate_claude"],
+    "local_models": ["vco_ollama", "ollama", "ollama_claude"],
+    "code_embed":   ["vct_code_embed", "code_embed", "code_embed_claude"],
 }
 
 
@@ -329,7 +337,7 @@ def find_existing_container(
             res = _tsd.run(
                 [bin_name, "container", "inspect",
                  "--format", "{{.Name}}", name],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, **_text_kwargs(), timeout=10,
             )
         except (subprocess.TimeoutExpired, OSError):
             # Don't let a single hung/missing probe poison the whole
@@ -390,7 +398,7 @@ def inspect_container_entry(
     try:
         res = (run or _tsd.run)(
             [runtime, "inspect", "--type", "container", name],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return None, "error", _tail(str(exc))
@@ -588,7 +596,7 @@ def compose_identity_of(
     argv = [bin_name, "inspect", "--type", "container", "--format", fmt, container]
     try:
         res = (run or _tsd.run)(
-            argv, capture_output=True, text=True, timeout=10,
+            argv, capture_output=True, **_text_kwargs(), timeout=10,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -646,7 +654,7 @@ def list_external_containers(
     try:
         res = (run or _tsd.run)(
             [runtime, "ps", "-a", "--external", "--format", "json"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -1011,8 +1019,8 @@ def runtime_command_hint(
     env: Optional[Mapping[str, str]] = None, which: Optional[WhichFn] = None,
     install_root: object = _DEFAULT_ROOT,
 ) -> str:
-    """``"<runtime> <args>"`` — e.g. ``runtime_command_hint("start vco_ollama")``
-    → ``"docker start vco_ollama"`` on a docker machine. *runtime* overrides
+    """``"<runtime> <args>"`` — e.g. ``runtime_command_hint("start vco_local_models")``
+    → ``"docker start vco_local_models"`` on a docker machine. *runtime* overrides
     the detection (a caller that already resolved it)."""
     rt = runtime or hint_runtime(env=env, which=which, install_root=install_root)
     return f"{rt} {args}"
@@ -1024,7 +1032,7 @@ def _probe(
     """``True`` exit 0, ``False`` non-zero, ``None`` when the probe could not
     run at all (timeout / OSError) — the UNKNOWN input."""
     try:
-        res = run(list(argv), capture_output=True, text=True, timeout=timeout)
+        res = run(list(argv), capture_output=True, **_text_kwargs(), timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return None
     return res.returncode == 0
@@ -1482,7 +1490,7 @@ def selinux_enforcing(
     getenforce = _which("getenforce")
     if getenforce:
         try:
-            res = _run([getenforce], capture_output=True, text=True, timeout=5)
+            res = _run([getenforce], capture_output=True, **_text_kwargs(), timeout=5)
             if res.returncode == 0:
                 return (res.stdout or "").strip().lower() == "enforcing"
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):

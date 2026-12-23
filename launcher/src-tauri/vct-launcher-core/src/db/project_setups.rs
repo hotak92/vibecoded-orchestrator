@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use super::Db;
 
+pub const STALE_SETUP_SUPERSEDED_WARNING: &str =
+    "Earlier setup failure superseded: a later bundle update succeeded.";
+
 /// Lifecycle states for a project's async setup task.
 ///
 /// `pending`  → row inserted, background task not yet picked up.
@@ -70,8 +73,8 @@ pub struct ProjectSetupRow {
     pub log_tail: Option<String>,
 }
 
-pub use super::log_tail::LOG_TAIL_MAX_BYTES;
 use super::log_tail::cap_log_tail;
+pub use super::log_tail::LOG_TAIL_MAX_BYTES;
 
 impl Db {
     /// UPSERT the setup row for a project. Used by every transition
@@ -97,18 +100,13 @@ impl Db {
         // clear error rather than a SQLite "constraint failed".
         if !matches!(
             status,
-            status::PENDING
-                | status::RUNNING
-                | status::DONE
-                | status::DEFERRED
-                | status::FAILED
+            status::PENDING | status::RUNNING | status::DONE | status::DEFERRED | status::FAILED
         ) {
             return Err(format!("invalid project-setup status: {}", status));
         }
 
-        let warnings_json: Option<String> = warnings.map(|w| {
-            serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string())
-        });
+        let warnings_json: Option<String> =
+            warnings.map(|w| serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string()));
         let log_tail_capped: Option<String> = log_tail.map(cap_log_tail);
 
         let guard = self.lock();
@@ -143,10 +141,46 @@ impl Db {
         Ok(())
     }
 
-    pub fn get_project_setup(
+    /// Resolve a failed setup only when a bundle update that STARTED after
+    /// the failure finished succeeded.
+    ///
+    /// `done` is the existing terminal state whose restored banner expires;
+    /// keeping the original `finished_at` means an already-old failure does
+    /// not reappear as a fresh completion. The error is cleared and a note is
+    /// appended to the warning history. The single conditional UPDATE leaves
+    /// a failure that landed during or after the run, a pending/running row,
+    /// a missing row, and a `post_bundle` failure (indexing, which a bundle
+    /// success says nothing about — its Retry stays) untouched.
+    pub fn supersede_stale_failed_project_setup(
         &self,
         project_id: &str,
-    ) -> Result<Option<ProjectSetupRow>, String> {
+        successful_run_started_at: i64,
+    ) -> Result<usize, String> {
+        let note = STALE_SETUP_SUPERSEDED_WARNING;
+        let guard = self.lock();
+        let affected = guard
+            .execute(
+                "UPDATE project_setups
+                    SET status = 'done',
+                        warnings = json_insert(COALESCE(warnings, '[]'), '$[#]', ?3),
+                        error_message = NULL
+                  WHERE project_id = ?1
+                    AND status = 'failed'
+                    AND finished_at IS NOT NULL
+                    AND finished_at < ?2
+                    AND (phase IS NULL OR phase != ?4)",
+                params![
+                    project_id,
+                    successful_run_started_at,
+                    note,
+                    phase::POST_BUNDLE
+                ],
+            )
+            .map_err(|e| format!("supersede stale failed project_setup: {}", e))?;
+        Ok(affected)
+    }
+
+    pub fn get_project_setup(&self, project_id: &str) -> Result<Option<ProjectSetupRow>, String> {
         let guard = self.lock();
         guard
             .query_row(
@@ -328,8 +362,18 @@ mod tests {
     #[test]
     fn upsert_overwrites_on_state_transition() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_project_setup(&pid, status::PENDING, None, Some(1), None, None, None, None, None)
-            .unwrap();
+        db.upsert_project_setup(
+            &pid,
+            status::PENDING,
+            None,
+            Some(1),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.upsert_project_setup(
             &pid,
             status::RUNNING,
@@ -388,8 +432,18 @@ mod tests {
             let folder = fixture_path(&format!("setup-mixed-{}", idx));
             db.insert_project(&id, label, &folder, ProjectHost::Base, &slug)
                 .unwrap();
-            db.upsert_project_setup(&id, st, None, Some(idx as i64), None, None, None, None, None)
-                .unwrap();
+            db.upsert_project_setup(
+                &id,
+                st,
+                None,
+                Some(idx as i64),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             ids.insert(*label, id);
         }
         (db, ids)
@@ -417,8 +471,8 @@ mod tests {
         db.upsert_project_setup(
             &pid,
             status::PENDING,
-            None,          // phase: none — the heavy phase never started
-            Some(1000),    // started_at
+            None,       // phase: none — the heavy phase never started
+            Some(1000), // started_at
             None,
             None,
             None,
@@ -427,7 +481,10 @@ mod tests {
         )
         .unwrap();
 
-        let row = db.get_project_setup(&pid).unwrap().expect("early claim row");
+        let row = db
+            .get_project_setup(&pid)
+            .unwrap()
+            .expect("early claim row");
         assert_eq!(row.status, "pending");
         assert_eq!(row.phase, None, "no phase should have run before the crash");
         assert_eq!(row.finished_at, None);
@@ -504,13 +561,25 @@ mod tests {
         assert!(row.finished_at.is_some());
 
         // Terminal + pending states left untouched.
-        let pending = db.get_project_setup(ids.get("pending_a").unwrap()).unwrap().unwrap();
+        let pending = db
+            .get_project_setup(ids.get("pending_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(pending.status, "pending");
-        let done = db.get_project_setup(ids.get("done_a").unwrap()).unwrap().unwrap();
+        let done = db
+            .get_project_setup(ids.get("done_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(done.status, "done");
-        let deferred = db.get_project_setup(ids.get("deferred_a").unwrap()).unwrap().unwrap();
+        let deferred = db
+            .get_project_setup(ids.get("deferred_a").unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(deferred.status, "deferred");
-        assert!(db.list_orphaned_running_project_setups().unwrap().is_empty());
+        assert!(db
+            .list_orphaned_running_project_setups()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -523,10 +592,205 @@ mod tests {
     }
 
     #[test]
+    fn successful_later_bundle_update_supersedes_only_the_stale_failure() {
+        let (db, pid) = fresh_db_with_project();
+        let old_warnings = vec!["original setup warning".to_string()];
+        db.upsert_project_setup(
+            &pid,
+            status::FAILED,
+            Some(phase::BUNDLE),
+            Some(500),
+            Some(1_000),
+            Some(500),
+            Some(&old_warnings),
+            Some("old install-bundle failure"),
+            Some("old log tail"),
+        )
+        .unwrap();
+
+        let affected = db
+            .supersede_stale_failed_project_setup(&pid, 2_000)
+            .unwrap();
+        assert_eq!(affected, 1);
+
+        let row = db.get_project_setup(&pid).unwrap().unwrap();
+        assert_eq!(row.status, status::DONE);
+        assert_eq!(
+            row.finished_at,
+            Some(1_000),
+            "keep the old finish time so the restored done banner stays expired"
+        );
+        assert_eq!(row.error_message, None);
+        let warnings = row.warnings.unwrap();
+        assert!(warnings.contains(&"original setup warning".to_string()));
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("later bundle update succeeded")));
+    }
+
+    #[test]
+    fn successful_bundle_update_leaves_current_or_active_setup_rows_alone() {
+        let (db, newer_pid) = fresh_db_with_project();
+        db.upsert_project_setup(
+            &newer_pid,
+            status::FAILED,
+            Some(phase::BUNDLE),
+            Some(2_500),
+            Some(3_000),
+            Some(500),
+            None,
+            Some("current failure"),
+            None,
+        )
+        .unwrap();
+
+        let running_pid = uuid::Uuid::new_v4().to_string();
+        let running_slug = db.generate_unique_slug("Running").unwrap();
+        db.insert_project(
+            &running_pid,
+            "Running",
+            &fixture_path("setup-running"),
+            ProjectHost::Base,
+            &running_slug,
+        )
+        .unwrap();
+        db.upsert_project_setup(
+            &running_pid,
+            status::RUNNING,
+            Some(phase::BUNDLE),
+            Some(1_000),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let no_row_pid = uuid::Uuid::new_v4().to_string();
+        let no_row_slug = db.generate_unique_slug("No row").unwrap();
+        db.insert_project(
+            &no_row_pid,
+            "No row",
+            &fixture_path("setup-no-row"),
+            ProjectHost::Base,
+            &no_row_slug,
+        )
+        .unwrap();
+
+        assert_eq!(
+            db.supersede_stale_failed_project_setup(&newer_pid, 2_000)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.supersede_stale_failed_project_setup(&running_pid, 2_000)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.supersede_stale_failed_project_setup(&no_row_pid, 2_000)
+                .unwrap(),
+            0
+        );
+
+        let newer = db.get_project_setup(&newer_pid).unwrap().unwrap();
+        assert_eq!(newer.status, status::FAILED);
+        assert_eq!(newer.error_message.as_deref(), Some("current failure"));
+        let running = db.get_project_setup(&running_pid).unwrap().unwrap();
+        assert_eq!(running.status, status::RUNNING);
+        assert!(db.get_project_setup(&no_row_pid).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_indexing_failure_keeps_its_retry_after_a_bundle_success() {
+        // A post_bundle failure (KG / code-graph indexing) says nothing a
+        // bundle success fixes: it stays failed, with its Retry.
+        let (db, pid) = fresh_db_with_project();
+        db.upsert_project_setup(
+            &pid,
+            status::FAILED,
+            Some(phase::POST_BUNDLE),
+            Some(500),
+            Some(1_000),
+            Some(500),
+            None,
+            Some("kg sync failed"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            db.supersede_stale_failed_project_setup(&pid, 2_000)
+                .unwrap(),
+            0
+        );
+        let row = db.get_project_setup(&pid).unwrap().unwrap();
+        assert_eq!(row.status, status::FAILED);
+        assert_eq!(row.error_message.as_deref(), Some("kg sync failed"));
+    }
+
+    #[test]
+    fn a_failure_that_lands_during_the_run_is_not_older_than_it() {
+        // The boundary is the run's START: a failure finishing after the
+        // successful run began is not superseded by it.
+        let (db, pid) = fresh_db_with_project();
+        db.upsert_project_setup(
+            &pid,
+            status::FAILED,
+            Some(phase::BUNDLE),
+            Some(1_500),
+            Some(2_500),
+            Some(1_000),
+            None,
+            Some("concurrent failure"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            db.supersede_stale_failed_project_setup(&pid, 2_000)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.get_project_setup(&pid).unwrap().unwrap().status,
+            status::FAILED
+        );
+        // A NULL phase (rows written before phases existed) is still superseded.
+        let (db2, pid2) = fresh_db_with_project();
+        db2.upsert_project_setup(
+            &pid2,
+            status::FAILED,
+            None,
+            Some(100),
+            Some(200),
+            Some(100),
+            None,
+            Some("old"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            db2.supersede_stale_failed_project_setup(&pid2, 2_000)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
     fn cascade_delete_removes_setup_row() {
         let (db, pid) = fresh_db_with_project();
-        db.upsert_project_setup(&pid, status::PENDING, None, None, None, None, None, None, None)
-            .unwrap();
+        db.upsert_project_setup(
+            &pid,
+            status::PENDING,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         db.delete_project(&pid).unwrap();
         let got = db.get_project_setup(&pid).unwrap();
         assert!(got.is_none(), "row should cascade-delete with project");

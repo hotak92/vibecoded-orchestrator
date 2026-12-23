@@ -118,12 +118,14 @@ def test_frozen_v1_entry_shape(gen, monkeypatch, tmp_path):
     assert set(entry) == {
         "full_name", "file_path", "collection", "one_liner", "summary",
         "generated_at", "content_hash", "backend",
+        "model",   # v0.2.112: additive, beside the backend
     }
     assert entry["full_name"] == "m.f"
     assert entry["file_path"] == "src/m.py"
     assert entry["collection"] == "CodeFunction"
     assert entry["content_hash"] == "h1"
     assert entry["backend"] == "cli"
+    assert entry["model"] == "sonnet"
     assert entry["one_liner"] and entry["summary"]
 
 

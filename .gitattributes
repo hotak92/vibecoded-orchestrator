@@ -8,6 +8,8 @@
 # Shell scripts must be LF (bash cannot parse CRLF line endings)
 *.sh        text eol=lf
 *.bash      text eol=lf
+# Hook prefilter and allowlist data tables (read line-by-line by bash hooks)
+templates/hooks/_lib/*.txt text eol=lf
 
 # PowerShell: LF works fine but CRLF is also accepted; prefer LF for consistency
 *.ps1       text eol=lf

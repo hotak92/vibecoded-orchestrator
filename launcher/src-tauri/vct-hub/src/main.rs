@@ -6,8 +6,10 @@
 //!   1. Claim the lockfile (refuse to start if another live hub holds it).
 //!   2. Start the HTTP server (server::start_hub_server — already
 //!      ported in Step 4).
-//!   3. Park the main task on SIGTERM/SIGINT (Unix) or Ctrl-C (Windows).
-//!   4. On shutdown signal, release the lockfile + exit 0.
+//!   3. Park the main task until the shutdown trigger is set — by
+//!      SIGTERM/SIGINT (Unix) or Ctrl-C (Windows), or by an authenticated
+//!      `POST /api/v1/internal/shutdown` (`vct_hub::shutdown`).
+//!   4. Then run the one graceful shutdown sequence: exit 0.
 //!
 //! Subcommand paths delegate to `vct_hub::lifecycle::*` and translate
 //! their `LifecycleResult` into a process exit code.
@@ -43,8 +45,7 @@ fn main() {
     // same, HERE — before the tokio runtime exists, so no other thread can
     // be reading the environment while it changes.
     vct_launcher_core::services::runtime::augment_path_for_graphical_launch();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
+    server::hub_runtime_builder()
         .build()
         .expect("vct-hub: could not build the tokio runtime")
         .block_on(async_main());
@@ -150,17 +151,42 @@ async fn run_foreground() {
     };
     tracing::info!(port, "[vct-hub] listening on http://127.0.0.1:{}", port);
 
-    // Park until SIGTERM / SIGINT (Unix) or Ctrl-C (Windows).
-    wait_for_shutdown_signal().await;
+    // Park until SIGTERM / SIGINT (Unix), Ctrl-C (Windows), or the
+    // authenticated shutdown route. Both set the SAME trigger; the signal
+    // path sets it here, the route's handler sets it itself. The sequence
+    // below then runs once, for either caller.
+    tokio::select! {
+        _ = wait_for_shutdown_signal() => {}
+        _ = vct_hub::shutdown::trigger().wait() => {
+            tracing::info!("[vct-hub] shutdown requested via /api/v1/internal/shutdown");
+        }
+    }
+    vct_hub::shutdown::trigger().request();
+    vct_hub::shutdown::trigger().wait().await;
 
+    graceful_shutdown().await;
+}
+
+/// The one graceful shutdown sequence, for every way the trigger is set:
+/// an in-flight native local model server action finishes within its own
+/// budget (`shutdown` waits for the supervisor), the hub's child is
+/// stopped, the keychain closes, the lockfile is released, exit 0.
+async fn graceful_shutdown() {
     tracing::info!("[vct-hub] shutting down");
+    // v0.2.111 PN-5: stop the native local model server this hub holds
+    // BEFORE the lockfile goes — uninstall's quiesce (`vct-hub --stop`) relies
+    // on it, and a server left behind would hold the runtime root open. Off
+    // the runtime: it waits (bounded) for the child to exit.
+    let _ = tokio::task::spawn_blocking(vct_hub::local_models_native::shutdown).await;
     // v0.3.0 (WP-K): best-effort graceful close of the persistent keychain
     // Secret-Service connection (Linux). One clean client disconnect at a
     // controlled moment instead of an abrupt teardown mid-op — a mitigation of
     // the gnome-keyring disconnect-mid-dispatch fragility. BOUNDED: the drain
-    // uses a `try_lock` with a ≤250ms deadline, so a keychain worker mid-op
-    // (e.g. parked on a user unlock prompt) is left to the abrupt process
-    // teardown rather than stalling hub shutdown. No-op on Windows / macOS.
+    // uses a `try_lock` with a ≤900ms deadline (v0.2.110: long enough for a
+    // normally finishing in-flight op to complete first), so a keychain worker
+    // still mid-op past it (e.g. parked on a user unlock prompt) is left to the
+    // abrupt process teardown rather than stalling hub shutdown. No-op on
+    // Windows / macOS.
     vct_launcher_core::secrets::shutdown_keychain_connection();
     // F-6 (v0.2.73): pid-owned release — never remove a lockfile that a
     // NEWER hub has since claimed (stale-version takeover while we were

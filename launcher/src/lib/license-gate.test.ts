@@ -309,9 +309,9 @@ describe('bannerCopy', () => {
 
 // ─── P2-B4 (v0.2.91, decision #28): Pro-ROUTE deny predicate ──────────
 //
-// `hasProTier` drives BOTH the sidebar link gate and the two route deny
+// `hasProTier` drives BOTH the nav link gate (`nav-items.ts`) and the two route deny
 // layouts (`routes/coordination/+layout.svelte`, `routes/hub/+layout.svelte`).
-// Pre-fix the predicate was inlined in `Sidebar.svelte` and the routes had
+// Pre-fix the predicate was inlined in the old `Sidebar.svelte` and the routes had
 // no gate at all; these tests pin the shared definition so a free-tier
 // user can never be handed the route chrome.
 describe('hasProTier (Pro-route deny predicate)', () => {
@@ -342,7 +342,7 @@ describe('hasProTier (Pro-route deny predicate)', () => {
     expect(hasProTier('ADMIN')).toBe(true);
   });
 
-  it('agrees with the license cache the sidebar reads', () => {
+  it('agrees with the license cache the nav tabs read', () => {
     expect(hasProTier(mkCache({ orchestrator_tier: 'free' }).orchestrator_tier)).toBe(false);
     expect(hasProTier(mkCache({ orchestrator_tier: 'pro' }).orchestrator_tier)).toBe(true);
   });

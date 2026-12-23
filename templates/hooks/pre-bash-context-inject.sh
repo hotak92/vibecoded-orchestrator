@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Parity-touch 2026-12-13 (v0.2.111): the .ps1 sibling dropped its private
+# targets/symbols JSON builder for _lib/json-escape.ps1
+# (ConvertTo-VcoJsonStringArray). No .sh-side change: the same arrays are
+# built here by Python's json.dumps.
 # Pre-bash context injection hook — THIN WRAPPER (v0.2.101 injection redesign,
 # PLAN-V02101 §C1). Fires BEFORE the Bash tool executes.
 #
@@ -20,13 +24,18 @@
 #     same task_id join).
 #   * the emit_additional_context envelope around the router's text.
 #
-# One run per tool call (v0.2.101 N2): the §C1 if-group spawns this wrapper
-# once per MATCHING rule, so a multi-match command (`cat x | grep y`) runs it
-# twice, concurrently, for ONE call. `--claim` makes the router take an
-# O_CREAT|O_EXCL claim per call before any side effect; the losing spawn's
-# router exits 0 with no output and no intent file, so this wrapper injects
-# nothing, writes no state and emits no event for it — silently, because it
-# is a duplicate of a run already in flight, not a failure.
+# One process per tool call (v0.2.110): the hook is registered ONCE, with no
+# `if` rules. v0.2.101–v0.2.109 registered one handler per command word, and
+# Claude Code started one process per MATCHING handler — up to 29 of this
+# wrapper for one compound command on a measured Windows machine, enough to
+# starve the security hook beside it. The words now live in the committed
+# table _lib/command-prefilter.txt (rendered from vco_lib.inject_intent's
+# verb tables) and _lib/command-prefilter.sh checks them BEFORE any Python
+# starts: a command naming none of them (`git status`, `npm test`) exits at
+# once. `--claim` stays: the router takes an O_CREAT|O_EXCL claim per call
+# before any side effect, so a second registration of this hook (a user's
+# settings that still carry an old copy) cannot inject or record a call twice
+# — the losing run exits silently.
 #
 # RETIRED here (v0.2.101, owner-approved §C1): the 500-char threshold
 # (VCT_BASH_KG_THRESHOLD_CHARS — classification replaces it; the knob no
@@ -45,6 +54,8 @@
 # MUST MATCH pre-bash-context-inject.ps1.
 
 # Scrub sensitive env vars (this hook doesn't need credentials)
+# Canonical list: _lib/scrub-env.sh; the inline unset is the fallback for a missing lib.
+{ . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
 
@@ -53,6 +64,21 @@ unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_A
 # One home: _lib/hook-start.sh (MUST MATCH the .ps1 sibling's call).
 # shellcheck source=_lib/hook-start.sh disable=SC1091
 [ -f "$(dirname "${BASH_SOURCE[0]}")/_lib/hook-start.sh" ] && . "$(dirname "${BASH_SOURCE[0]}")/_lib/hook-start.sh" && vco_mark_hook_start
+
+# Hook input arrives as JSON on stdin per Claude Code v2.1.x spec (parsed
+# below; read here so the prefilter can see the command first).
+HOOK_STDIN=$(cat 2>/dev/null || echo "")
+# v0.2.110: the prefilter — no Python for a command that names nothing the
+# classifier can use (see the header). A missing lib never skips the hook.
+if [ -f "${BASH_SOURCE[0]%/*}/_lib/command-prefilter.sh" ]; then
+    # shellcheck source=_lib/command-prefilter.sh disable=SC1091
+    . "${BASH_SOURCE[0]%/*}/_lib/command-prefilter.sh"
+    vco_command_prefilter pre-bash-context-inject "Bash PowerShell" "$HOOK_STDIN" || exit 0
+fi
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.sh; 10 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates).
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-bash-context-inject 10; } 2>/dev/null || true
 
 # VCO-CENTRALIZED-KG: read-side delegator (PR #171 / 0.1.7). v0.2.101: the
 #   delegate is claude_mcp_servers/scripts/hook_context_router.py (KG +
@@ -85,14 +111,13 @@ if command -v vco_inject_profile_off >/dev/null 2>&1 && vco_inject_profile_off; 
     exit 0
 fi
 
-# Hook input arrives as JSON on stdin per Claude Code v2.1.x spec. The FULL
+# The hook input (read into HOOK_STDIN above) is JSON. The FULL
 # payload is forwarded to the router untouched (it resolves session_id /
 # prompt_id / transcript_path / cwd / tool_input itself — query text never
 # travels through argv, R31 privacy discipline). This parse extracts only
 # what the WRAPPER needs: the tool guard, the session id and the command
 # (for the pairing hash). transcript_path stays a PATH the router threads to
 # the producers; its contents are never read in this shell.
-HOOK_STDIN=$(cat 2>/dev/null || echo "")
 _PARSED=$(printf '%s' "$HOOK_STDIN" | "$PY" -c "
 import json, sys
 try:

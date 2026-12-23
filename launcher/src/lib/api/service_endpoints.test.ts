@@ -13,9 +13,14 @@ import {
   adoptActionFor,
   adoptNeedsKgConfirm,
   buildCandidateReport,
+  containerOf,
+  containerOwnership,
   CORE_SERVICES,
   describeDataMount,
+  formatMemoryLimit,
   modeBadge,
+  ownershipLine,
+  uncappedBanner,
   parseDataMount,
   pendingServices,
   rowUrl,
@@ -72,16 +77,94 @@ describe('the three modes render three badges', () => {
       modeBadge(state('weaviate', row('weaviate', 'adopted_container', { container_name: 'their_weaviate' }))).label,
     ).toBe('Using your container their_weaviate');
     expect(
-      modeBadge(state('ollama', row('ollama', 'adopted_external', { host: 'gpu.lan', port: 11434 }))).label,
+      modeBadge(state('local_models', row('local_models', 'adopted_external', { host: 'gpu.lan', port: 11434 }))).label,
     ).toBe('Using http://gpu.lan:11434');
-    expect(modeBadge(state('ollama', null)).tone).toBe('pending');
+    expect(modeBadge(state('local_models', null)).tone).toBe('pending');
   });
 
   it('renders a URL the way the Rust/Python mirror does (default port omitted)', () => {
-    expect(rowUrl(row('ollama', 'adopted_external', { scheme: 'https', host: 'o.example', port: 443 }))).toBe(
+    expect(rowUrl(row('local_models', 'adopted_external', { scheme: 'https', host: 'o.example', port: 443 }))).toBe(
       'https://o.example',
     );
-    expect(rowUrl(row('ollama', 'adopted_external', { host: '[::1]', port: 11434 }))).toBe('http://[::1]:11434');
+    expect(rowUrl(row('local_models', 'adopted_external', { host: '[::1]', port: 11434 }))).toBe('http://[::1]:11434');
+  });
+});
+
+describe('managed / foreign and the memory limit (v0.2.107)', () => {
+  const GIB = 1024 ** 3;
+  const managed = state('weaviate', row('weaviate', 'vco_managed', { container_name: 'vco_weaviate' }));
+  const foreign = state('weaviate', row('weaviate', 'adopted_container', { container_name: 'their_weaviate' }));
+  const report = (name: string, limit: number | null | undefined): DetectionReport => ({
+    schema: 1,
+    candidates: {
+      weaviate: [
+        { service: 'weaviate', url: 'http://localhost:9999', host: 'localhost', port: 9999, container: { name: 'other' } },
+        {
+          service: 'weaviate',
+          url: 'http://localhost:8081',
+          host: 'localhost',
+          port: 8081,
+          container: { name, memory_limit_bytes: limit },
+        },
+      ],
+    },
+  });
+
+  it('a row is managed, foreign, or neither', () => {
+    expect(containerOwnership(managed)).toBe('managed');
+    expect(containerOwnership(foreign)).toBe('foreign');
+    expect(containerOwnership(state('local_models', row('local_models', 'adopted_external')))).toBeNull();
+    expect(containerOwnership(state('local_models', null))).toBeNull();
+  });
+
+  it('finds the container the row names, not another candidate’s', () => {
+    expect(containerOf(report('vco_weaviate', 5), managed)?.memory_limit_bytes).toBe(5);
+    expect(containerOf(report('someone_else', 5), managed)).toBeNull();
+    expect(containerOf(null, managed)).toBeNull();
+    expect(containerOf({ error: 'no runtime' }, managed)).toBeNull();
+  });
+
+  it('shows the limit, and says so when there is none', () => {
+    expect(ownershipLine(managed, { name: 'vco_weaviate', memory_limit_bytes: 24 * GIB })).toMatchObject({
+      text: 'managed · memory limit 24.0 GiB',
+      tone: 'ok',
+    });
+    expect(ownershipLine(foreign, { name: 'their_weaviate', memory_limit_bytes: 0 })).toMatchObject({
+      text: 'foreign · no memory limit',
+      tone: 'warn',
+    });
+    expect(formatMemoryLimit(2816 * 1024 ** 2)).toBe('2.8 GiB');
+    expect(formatMemoryLimit(512 * 1024 ** 2)).toBe('512 MiB');
+  });
+
+  it('a limit that was not read is never shown as "no limit"', () => {
+    expect(ownershipLine(managed, null)?.text).toBe('managed');
+    expect(ownershipLine(managed, { name: 'vco_weaviate', memory_limit_bytes: null })?.text).toBe('managed');
+    expect(ownershipLine(managed, { name: 'vco_weaviate' })?.text).toBe('managed');
+  });
+
+  it('only Weaviate carries a limit line; a URL endpoint has no ownership line', () => {
+    const ollama = state('local_models', row('local_models', 'vco_managed', { container_name: 'vco_local_models' }));
+    expect(ownershipLine(ollama, { name: 'vco_local_models', memory_limit_bytes: 0 })?.text).toBe('managed');
+    expect(ownershipLine(state('weaviate', row('weaviate', 'adopted_external')), null)).toBeNull();
+  });
+
+  it('the banner appears only for an uncapped Weaviate container and says what VCO does', () => {
+    const snap = (s: ServiceRuntimeState) => ({
+      services: [s],
+      runtime: 'podman',
+      needs_podman_machine_start: false,
+      endpoints_missing: false,
+    });
+    expect(uncappedBanner(snap(managed), report('vco_weaviate', 0))).toContain('next orchestrator update recreates it');
+    const text = uncappedBanner(snap(foreign), report('their_weaviate', 0));
+    expect(text).toContain('never recreated');
+    expect(text).toContain('VCO_WEAVIATE_FOREIGN_LIMIT=off');
+    // leave-alone: capped, unread, no report, no snapshot.
+    expect(uncappedBanner(snap(managed), report('vco_weaviate', 6 * GIB))).toBeNull();
+    expect(uncappedBanner(snap(managed), report('vco_weaviate', null))).toBeNull();
+    expect(uncappedBanner(snap(managed), null)).toBeNull();
+    expect(uncappedBanner(null, report('vco_weaviate', 0))).toBeNull();
   });
 });
 
@@ -114,20 +197,22 @@ describe('row actions', () => {
     ]);
   });
 
-  it('an adopted container gets lifecycle by name; "Let VCO manage it" only where the snapshot offers it', () => {
+  it('an adopted Weaviate gets lifecycle by name; a legacy adopted Ollama gets no action', () => {
     // Offered (Rust `hand_to_vco_offered`: VCO's compose name).
-    const offered = state('ollama', row('ollama', 'adopted_container', { container_name: 'vco_ollama' }), {
+    const offered = state('weaviate', row('weaviate', 'adopted_container', { container_name: 'vco_weaviate' }), {
       hand_to_vco_offered: true,
     });
     expect(serviceActions(offered)).toEqual(['start', 'stop', 'restart', 'change', 'hand_to_vco']);
     // Not offered: a container under another name (the verb would refuse it).
-    const foreign = state('ollama', row('ollama', 'adopted_container', { container_name: 'legacy_ollama' }), {
+    const foreign = state('weaviate', row('weaviate', 'adopted_container', { container_name: 'their_weaviate' }), {
       hand_to_vco_offered: false,
     });
     expect(serviceActions(foreign)).toEqual(['start', 'stop', 'restart', 'change']);
-    // An older snapshot without the field offers nothing.
-    const legacy = state('ollama', row('ollama', 'adopted_container', { container_name: 'vco_ollama' }));
-    expect(serviceActions(legacy)).not.toContain('hand_to_vco');
+    // A foreign Ollama is left alone even if a stale snapshot offers hand-over.
+    const legacy = state('local_models', row('local_models', 'adopted_container', { container_name: 'vco_local_models' }), {
+      hand_to_vco_offered: true,
+    });
+    expect(serviceActions(legacy)).toEqual([]);
   });
 
   it('the page never re-derives the hand-over rule from the row', () => {
@@ -141,8 +226,8 @@ describe('row actions', () => {
     expect(serviceActions(url)).toContain('hand_to_vco');
   });
 
-  it('an adopted URL has no lifecycle — only Change…', () => {
-    expect(serviceActions(state('ollama', row('ollama', 'adopted_external')))).toEqual(['change']);
+  it('a legacy adopted Ollama URL has no lifecycle or adoption action', () => {
+    expect(serviceActions(state('local_models', row('local_models', 'adopted_external')))).toEqual([]);
   });
 
   it('a service waiting for your choice offers only the choice (no Start on a disabled row)', () => {
@@ -152,6 +237,39 @@ describe('row actions', () => {
 
   it('a stuck container offers Recover', () => {
     expect(serviceActions(state('code_embed', row('code_embed', 'vco_managed'), { zombie: true }))).toContain('recover');
+  });
+});
+
+describe('a native local-models row (PN-1)', () => {
+  const native = (enabled = true) =>
+    state(
+      'local_models',
+      row('local_models', 'vco_managed', { backend: 'native', enabled, container_name: 'vco_ollama' }),
+    );
+
+  it('offers real lifecycle actions on an enabled row, without container recovery', () => {
+    expect(serviceActions(native())).toEqual(['start', 'stop', 'restart']);
+    expect(serviceActions({ ...native(), zombie: true })).toEqual(['start', 'stop', 'restart']);
+    expect(containerOwnership(native())).toBeNull();
+    const b = modeBadge(native());
+    expect(b.label).toBe('VCO-managed (native)');
+    expect(b.title).toContain('native process supervised by the hub');
+    expect(b.title).toContain('Start, Stop and Restart');
+    const off = modeBadge(native(false));
+    expect(off.label).toBe('VCO-managed (native, disabled)');
+    expect(off.title).toContain('disabled');
+    expect(off.title).not.toContain('VCO runs this');
+    expect(serviceActions(native(false))).toEqual([]);
+  });
+
+  it('a container-backed or pre-PN-1 row keeps its container actions', () => {
+    const container = state('local_models', row('local_models', 'vco_managed', { backend: 'container' }));
+    const legacy = state('local_models', row('local_models', 'vco_managed'));
+    for (const s of [container, legacy]) {
+      expect(serviceActions(s)).toContain('restart');
+      expect(containerOwnership(s)).toBe('managed');
+      expect(modeBadge(s).label).toBe('VCO-managed');
+    }
   });
 });
 
@@ -176,7 +294,7 @@ describe('the adoption dialog', () => {
         pending_consent: true,
         candidates: [{ url: 'http://localhost:8080', container_name: 'their_weaviate', compatible: true }],
       },
-      ollama: { row: row('ollama', 'adopted_external', { port: 11434 }), pending_consent: false, candidates: [] },
+      local_models: { row: row('local_models', 'adopted_external', { port: 11434 }), pending_consent: false, candidates: [] },
     },
   };
 
@@ -191,11 +309,9 @@ describe('the adoption dialog', () => {
       service: 'weaviate',
       container: 'their_weaviate',
     });
-    expect(adoptActionFor('ollama', { url: 'http://localhost:11434', kind: 'process' })).toEqual({
-      action: 'adopt',
-      service: 'ollama',
-      url: 'http://localhost:11434',
-    });
+    expect(() => adoptActionFor('local_models', { url: 'http://localhost:11434', kind: 'process' })).toThrow(
+      'cannot be adopted',
+    );
   });
 
   it('leaving a Weaviate that holds VCO data needs the KG confirmation (I6)', () => {
@@ -210,9 +326,9 @@ describe('the adoption dialog', () => {
     expect(vcoCopyNeedsKgConfirm('weaviate', { ...current, candidates: [] })).toBe(true);
     // No row yet (nothing to leave) and Ollama never need it.
     expect(vcoCopyNeedsKgConfirm('weaviate', { row: null, candidates: [] })).toBe(false);
-    expect(vcoCopyNeedsKgConfirm('ollama', current)).toBe(false);
+    expect(vcoCopyNeedsKgConfirm('local_models', current)).toBe(false);
     expect(vcoCopyAction('weaviate', true)).toEqual({ action: 'use_vco_copy', service: 'weaviate', accept_empty_kg: true });
-    expect(vcoCopyAction('ollama', false)).toEqual({ action: 'use_vco_copy', service: 'ollama' });
+    expect(vcoCopyAction('local_models', false)).toEqual({ action: 'use_vco_copy', service: 'local_models' });
   });
 });
 
@@ -251,15 +367,15 @@ describe('from the detector’s reply to the dialog', () => {
           reason: 'version 1.19 is below 1.24',
         },
       ],
-      ollama: [
-        { service: 'ollama', url: 'http://127.0.0.1:11434', host: '127.0.0.1', port: 11434, live: true, has_vco_data: true, vco_markers: ['qwen3-embedding:0.6b'], compatible: true },
+      local_models: [
+        { service: 'local_models', url: 'http://127.0.0.1:11434', host: '127.0.0.1', port: 11434, live: true, has_vco_data: true, vco_markers: ['qwen3-embedding:0.6b'], compatible: true },
       ],
     },
   };
   const pendingWeaviate = row('weaviate', 'vco_managed', { enabled: false });
 
   it('maps candidates, asks about the pending service, recommends a usable one', () => {
-    const r = buildCandidateReport(detection, { weaviate: pendingWeaviate, ollama: row('ollama', 'adopted_external', { host: 'localhost', port: 11434 }) }, ['weaviate']);
+    const r = buildCandidateReport(detection, { weaviate: pendingWeaviate, local_models: row('local_models', 'adopted_external', { host: 'localhost', port: 11434 }) }, ['weaviate']);
     expect(pendingServices(r)).toEqual(['weaviate']);
     const w = r.services.weaviate!;
     expect(w.reason).toMatch(/did not start/);
@@ -274,8 +390,8 @@ describe('from the detector’s reply to the dialog', () => {
     });
     expect(w.candidates[1]).toMatchObject({ kind: 'process', compatible: false, incompatible_reason: 'version 1.19 is below 1.24' });
     // The Ollama row points at 11434 on localhost == 127.0.0.1: that one is in use.
-    expect(r.services.ollama!.candidates[0].current).toBe(true);
-    expect(r.services.ollama!.pending_consent).toBe(false);
+    expect(r.services.local_models!.candidates[0].current).toBe(true);
+    expect(r.services.local_models!.pending_consent).toBe(false);
   });
 
   it('the placeholder "confirmation pending" row holds no data to leave', () => {

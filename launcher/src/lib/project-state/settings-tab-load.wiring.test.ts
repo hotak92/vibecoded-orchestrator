@@ -34,13 +34,14 @@ const TAB = parse(
   readFileSync(resolve(here, 'SettingsTab.svelte'), 'utf8'),
   { modern: true },
 ) as unknown as Node;
-const ROUTE = parse(
-  readFileSync(
-    resolve(here, '../../routes/project/[id]/settings/+page.svelte'),
-    'utf8',
-  ),
+const PROJECT_PAGE = parse(
+  readFileSync(resolve(here, '../../routes/project/[id]/+page.svelte'), 'utf8'),
   { modern: true },
 ) as unknown as Node;
+const ROUTE_LOAD = readFileSync(
+  resolve(here, '../../routes/project/[id]/settings/+page.ts'),
+  'utf8',
+);
 
 /** True when an IfBlock testing `errorState` contains, WITHIN THAT
  *  BRANCH'S OWN CONTENT, a button whose handler calls `loadFn`. */
@@ -104,18 +105,29 @@ describe('SettingsTab — load failure UX (v0.2.103)', () => {
   });
 });
 
-describe('Settings standalone route — load failure UX (v0.2.103)', () => {
+// GUI redesign 2026-12-04: the standalone Settings route was folded into
+// the project page as its "Settings" section, and its URL now redirects
+// there. The route's load-failure UX moved with it, so the same three pins
+// now hold on the project page (its loader is `loadProject`).
+describe('Project page (hosts the Settings section) — load failure UX (v0.2.103)', () => {
   it('tracks a load error in state', () => {
-    expect(stateNames(ROUTE.instance as Node)).toContain('loadError');
+    expect(stateNames(PROJECT_PAGE.instance as Node)).toContain('loadError');
   });
 
   it('a failed load surfaces the error and offers Retry INSIDE the error branch', () => {
     expect(
-      errorBranchWithRetry(ROUTE.fragment as Node, 'loadHeader', 'loadError'),
+      errorBranchWithRetry(PROJECT_PAGE.fragment as Node, 'loadProject', 'loadError'),
     ).toBe(true);
   });
 
-  it('the SettingsTab mount is wrapped in a svelte:boundary whose failed snippet retries via reset() (R8 M2)', () => {
-    expect(boundaryWithReset(ROUTE.fragment as Node)).toBe(true);
+  it('the sections (SettingsTab among them) are wrapped in a svelte:boundary whose failed snippet retries via reset() (R8 M2)', () => {
+    expect(boundaryWithReset(PROJECT_PAGE.fragment as Node)).toBe(true);
+  });
+});
+
+describe('Old /project/<id>/settings URL', () => {
+  it('redirects to the Settings section through projectSettingsUrl', () => {
+    expect(ROUTE_LOAD).toContain('redirect(');
+    expect(ROUTE_LOAD).toContain('projectSettingsUrl(params.id');
   });
 });

@@ -133,9 +133,7 @@ pub struct HandoffResult {
 /// Returns `Err(String)` ONLY for truly unrecoverable errors (e.g.
 /// install_root not a directory).
 #[command]
-pub async fn prepare_windows_update_handoff(
-    install_root: String,
-) -> Result<HandoffResult, String> {
+pub async fn prepare_windows_update_handoff(install_root: String) -> Result<HandoffResult, String> {
     // The command is a thin wrapper. `relaunch: true` is the UPDATE
     // semantic: the user asked for an update, so the updater brings the
     // launcher back once the swap lands.
@@ -211,10 +209,7 @@ pub(crate) fn prepare_update_handoff_impl(
             return Ok(HandoffResult {
                 handoff_active: false,
                 lock_path: None,
-                skip_reason: Some(format!(
-                    "updater_missing: {}",
-                    updater_path.display()
-                )),
+                skip_reason: Some(format!("updater_missing: {}", updater_path.display())),
             });
         }
 
@@ -282,10 +277,7 @@ pub(crate) fn prepare_update_handoff_impl(
 #[allow(dead_code)] // exercised by tests + the Windows path
 fn with_new_suffix(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     parent.join(format!("{}.new", name))
 }
 
@@ -295,12 +287,11 @@ fn with_new_suffix(path: &Path) -> PathBuf {
 #[allow(dead_code)] // exercised by tests + the Windows path
 fn write_lock_file(path: &Path, lock: &UpdateLock) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
     }
     let tmp = path.with_extension("json.tmp");
-    let content = serde_json::to_string_pretty(lock)
-        .map_err(|e| format!("serialize lock: {}", e))?;
+    let content =
+        serde_json::to_string_pretty(lock).map_err(|e| format!("serialize lock: {}", e))?;
     fs::write(&tmp, &content).map_err(|e| format!("write tmp {}: {}", tmp.display(), e))?;
     fs::rename(&tmp, path).map_err(|e| format!("rename {}: {}", path.display(), e))?;
     Ok(())
@@ -500,8 +491,7 @@ pub fn poll_update_lock_on_boot() -> UpdateRecoveryReport {
     let is_stale = match lock.started_at.as_deref() {
         Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
             Ok(dt) => {
-                let age_secs = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc))
-                    .num_seconds();
+                let age_secs = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_seconds();
                 age_secs > STALE_LOCK_MAX_AGE_SECS
             }
             Err(_) => true, // unparseable timestamp → treat as stale
@@ -819,10 +809,8 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_handoff_errors_on_missing_install_root() {
-        let result = prepare_windows_update_handoff(
-            "/this/path/does/not/exist/anywhere".to_string(),
-        )
-        .await;
+        let result =
+            prepare_windows_update_handoff("/this/path/does/not/exist/anywhere".to_string()).await;
         assert!(result.is_err());
     }
 }

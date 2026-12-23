@@ -110,7 +110,9 @@ class TestStaticPatterns:
             "while true; do tail -n 1 /tmp/app.log; sleep 5; done",
             "until curl -s localhost:8080; do sleep 2; done",
             "timeout 30 bash -c 'sleep 30'",
-            "timeout 30 bash -c 'while true; do sleep 1; done'",
+            # v0.2.110: `timeout 30 bash -c 'while true; do sleep 1; done'`
+            # moved to the ALLOWED side — a whole-command literal timeout
+            # bounds the loop (tests/test_v02110_wait_guard_false_positives.py).
         ],
     )
     def test_foreground_polling_denied(self, tmp_path, command):
@@ -666,36 +668,15 @@ class TestWrapperParity:
 # Settings registrations + skillOverrides merge
 # ═══════════════════════════════════════════════════════════════════════
 
-#: The Bash if-prefilter rules: one per pattern/verb class the guard can
-#: deny, verb-anchored like the v0.2.101 §C1 shapes (leading-wildcard `if`
-#: support could not be verified — the vendor doc download was absent — so
-#: the harness prefilter covers the verb-anchored shapes and the MODULE's
-#: own analysis still checks the whole command).
-WAIT_GUARD_BASH_RULES = [
-    "Bash(sleep *)",
-    "Bash(watch *)",
-    "Bash(tail *)",
-    "Bash(while *)",
-    "Bash(until *)",
-    "Bash(timeout *)",
-    "Bash(cat *)",
-    "Bash(head *)",
-    "Bash(ls *)",
-    "Bash(wc *)",
-    "Bash(grep *)",
-    # v0.2.105: script files and stdin code a shell runs, code in a
-    # variable, case/coproc wrappers, and the no-op wait detector.
-    "Bash(bash *)",
-    "Bash(sh *)",
-    "Bash(source *)",
-    "Bash(. *)",
-    "Bash(./*)",
-    "Bash(eval *)",
-    "Bash(coproc *)",
-    "Bash(case *)",
-    "Bash(true)",
-    "Bash(:)",
-    "Bash(echo *)",
+#: v0.2.110: the Bash registration is ONE handler (it was one handler per
+#: `if` rule, and Claude Code started one process per matching rule). The
+#: verbs the old rules named are still the core of the hook's own prefilter
+#: (vco_lib.wait_guard.PREFILTER_SPELLINGS → _lib/command-prefilter.txt);
+#: every v0.2.109 rule's verb must still be there.
+WAIT_GUARD_V02109_RULE_WORDS = [
+    "sleep", "watch", "tail", "while", "until", "timeout", "cat", "head",
+    "ls", "wc", "grep", "bash", "sh", "source", ".", "./*", "eval",
+    "coproc", "case", "true", ":", "echo",
 ]
 
 
@@ -704,9 +685,11 @@ def _load(path: Path) -> dict:
 
 
 def _wait_guard_groups(doc: dict, event: str, matcher: str | None = None):
+    from vco_lib.hooks_settings import hook_command_text
+
     out = []
     for g in doc.get("hooks", {}).get(event, []):
-        cmds = [h.get("command", "") for h in g.get("hooks", [])]
+        cmds = [hook_command_text(h) for h in g.get("hooks", [])]
         if any("wait-guard" in c for c in cmds):
             if matcher is None or g.get("matcher") == matcher:
                 out.append(g)
@@ -715,28 +698,30 @@ def _wait_guard_groups(doc: dict, event: str, matcher: str | None = None):
 
 @pytest.mark.parametrize("tpl", [LINUX, WINDOWS], ids=["linux", "windows"])
 class TestRegistrations:
-    def test_bash_group_if_rules(self, tpl):
-        # v0.2.102 W5-D (review W5D-2): the Bash group keeps matcher Bash
-        # and exactly these rules; the PowerShell tool has its own if-less
-        # group (pinned in tests/test_v02102_powershell_hooks.py).
+    def test_bash_registration_is_one_handler(self, tpl):
+        # v0.2.110: one handler, no `if`; the hook prefilters the command
+        # itself (tests/test_v02110_hook_prefilter.py). The PowerShell tool
+        # has its own if-less group (tests/test_v02102_powershell_hooks.py).
+        from vco_lib.wait_guard import PREFILTER_SPELLINGS
+
         (g,) = _wait_guard_groups(_load(tpl), "PreToolUse", "Bash")
-        rules = [h.get("if") for h in g["hooks"]]
-        assert rules == WAIT_GUARD_BASH_RULES
-        for h in g["hooks"]:
-            assert h.get("timeout") == 10
-            assert h.get("type") == "command"
+        (h,) = g["hooks"]
+        assert "if" not in h
+        assert h.get("timeout") == 15
+        assert h.get("type") == "command"
+        assert set(WAIT_GUARD_V02109_RULE_WORDS) <= set(PREFILTER_SPELLINGS)
 
     def test_read_registration(self, tpl):
         (g,) = _wait_guard_groups(_load(tpl), "PreToolUse", "Read")
         (h,) = g["hooks"]
         assert h.get("if") == "Read(*)"
-        assert h.get("timeout") == 10
+        assert h.get("timeout") == 15
 
     def test_self_wake_matcher_registration(self, tpl):
         (g,) = _wait_guard_groups(_load(tpl), "PreToolUse",
                                   "ScheduleWakeup|CronCreate")
         (h,) = g["hooks"]
-        assert h.get("timeout") == 10
+        assert h.get("timeout") == 15
 
     def test_user_prompt_expansion_recorder_registration(self, tpl):
         groups = _wait_guard_groups(_load(tpl), "UserPromptExpansion")
@@ -746,9 +731,11 @@ class TestRegistrations:
             "the documented event matches on command_name; the matcher IS "
             "the prefilter"
         )
+        from vco_lib.hooks_settings import hook_command_text
+
         (h,) = g["hooks"]
-        assert "record-expansion" in h["command"]
-        assert h.get("timeout") == 10
+        assert "record-expansion" in hook_command_text(h)
+        assert h.get("timeout") == 15
 
     def test_no_user_prompt_submit_recorder_survives(self, tpl):
         doc = _load(tpl)

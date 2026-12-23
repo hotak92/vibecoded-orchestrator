@@ -20,11 +20,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.common.env import EnvIsolationMixin
 
@@ -260,35 +262,236 @@ class FilePermissionTests(_TmpCase):
         self.assertEqual(fileperms.owner_only_state(target), "owner_only")
         self.assertEqual(fileperms.owner_only_state(self.dir / "absent"), "unknown")
 
-    def test_the_windows_classifier_is_unit_testable_on_any_os(self) -> None:
-        """The ACL PARSE is OS-independent even though the ACL CALL is not, so
-        the Windows decision logic is covered on every CI leg."""
+    def test_the_windows_classifier_compares_principals_by_sid(self) -> None:
+        """icacls prints account names even when the grant used a SID."""
         path = r"C:\Users\someone\.vct\model-gateway.token"
+        owner_sid = "S-1-5-21-111-222-333-1001"
         owner_only = (
-            f"{path} SOMEHOST\\someone:(R,W)\n"
+            f"{path} WORKGROUP\\marti:(R,W)\n"
             "                          NT AUTHORITY\\SYSTEM:(F)\n"
             "\nSuccessfully processed 1 files; Failed processing 0 files\n"
         )
         shared = owner_only.replace(
-            "NT AUTHORITY\\SYSTEM:(F)", "SOMEHOST\\otheruser:(R)",
+            "NT AUTHORITY\\SYSTEM:(F)", "WORKGROUP\\otheruser:(R)",
         )
+        sids = {
+            "workgroup\\marti": owner_sid,
+            "workgroup\\otheruser": "S-1-5-21-111-222-333-1002",
+            "nt authority\\system": "S-1-5-18",
+        }
         self.assertEqual(
-            fileperms._classify_icacls_output(owner_only, "somehost\\someone", path),
+            fileperms._classify_icacls_output(
+                owner_only, owner_sid, path, sid_resolver=sids.get,
+            ),
             "owner_only",
         )
         self.assertEqual(
-            fileperms._classify_icacls_output(shared, "somehost\\someone", path),
+            fileperms._classify_icacls_output(
+                shared, owner_sid, path, sid_resolver=sids.get,
+            ),
             "broader",
         )
         self.assertEqual(
-            fileperms._classify_icacls_output("", "somehost\\someone", path),
+            fileperms._classify_icacls_output(
+                owner_only, owner_sid, path, sid_resolver=lambda _name: None,
+            ),
             "unknown",
         )
+        self.assertEqual(
+            fileperms._classify_icacls_output("", owner_sid, path), "unknown",
+        )
+
+    def test_ctypes_token_user_dereferences_the_sid_at_offset_zero(self) -> None:
+        """Run the REAL Win32 body: TOKEN_USER starts with a PSID, not a SID."""
+        import ctypes
+        from ctypes import wintypes
+        from types import SimpleNamespace
+
+        owner_sid = "S-1-5-21-111-222-333-1001"
+        sid_storage = ctypes.create_string_buffer(16)
+        sid_address = ctypes.addressof(sid_storage)
+        wide_sid = ctypes.create_unicode_buffer(owner_sid)
+        converted = []
+        advapi32 = SimpleNamespace()
+        kernel32 = SimpleNamespace()
+
+        def get_current_process():
+            return 1
+
+        def open_process_token(_process, _access, token_ptr):
+            ctypes.cast(token_ptr, ctypes.POINTER(ctypes.c_void_p))[0] = 99
+            return 1
+
+        def get_token_information(_token, _kind, buffer, _length, size_ptr):
+            ctypes.cast(size_ptr, ctypes.POINTER(wintypes.DWORD))[0] = ctypes.sizeof(ctypes.c_void_p)
+            if buffer is None:
+                return 0
+            ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0] = sid_address
+            return 1
+
+        def convert_sid(sid, text_ptr):
+            converted.append(sid)
+            if sid != sid_address:
+                return 0
+            ctypes.cast(text_ptr, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(wide_sid)
+            return 1
+
+        def close_handle(_handle):
+            return 1
+
+        def local_free(_pointer):
+            return None
+
+        kernel32.GetCurrentProcess = get_current_process
+        kernel32.CloseHandle = close_handle
+        kernel32.LocalFree = local_free
+        advapi32.OpenProcessToken = open_process_token
+        advapi32.GetTokenInformation = get_token_information
+        advapi32.ConvertSidToStringSidW = convert_sid
+        with (
+            mock.patch.object(fileperms, "_windows_sid_apis", return_value=(advapi32, kernel32)),
+            mock.patch.object(fileperms, "_set_last_windows_error"),
+            mock.patch.object(fileperms, "_last_windows_error", return_value=122),
+        ):
+            self.assertEqual(fileperms._current_user_sid_ctypes(), owner_sid)
+        self.assertEqual(converted, [sid_address])
+
+    def test_windows_benign_aces_are_matched_by_sid_in_any_locale(self) -> None:
+        path = r"C:\state\key"
+        owner_sid = "S-1-5-21-111-222-333-1001"
+        output = (
+            f"{path} MartinoC\\marti:(R,W)\n"
+            " NT AUTHORITY\\SYSTEM:(F)\n"
+            " BUILTIN\\Administratori:(F)\n"
+            " DIRITTI PROPRIETARIO:(F)\n"
+        )
+        sids = {
+            "martinoc\\marti": owner_sid,
+            "nt authority\\system": "S-1-5-18",
+            "builtin\\administratori": "S-1-5-32-544",
+            "diritti proprietario": "S-1-3-4",
+        }
+        self.assertEqual(
+            fileperms._classify_icacls_output(
+                output, owner_sid, path, sid_resolver=sids.get,
+            ),
+            "owner_only",
+        )
+
+    def test_default_sid_resolver_is_used_for_nonempty_icacls_output(self) -> None:
+        target = self.dir / "f"
+        target.write_text("x", encoding="utf-8")
+        self.set_env("SystemRoot", r"C:\Windows")
+        with (
+            mock.patch.object(fileperms, "_IS_WINDOWS", True),
+            mock.patch.object(
+                fileperms, "_current_user_sid", return_value="S-1-5-21-111-222-333-1001",
+            ),
+            mock.patch.object(fileperms, "_windows_principal_sid", side_effect=OSError("unmapped")) as resolve,
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                [], 0, f"{target} WORKGROUP\\marti:(R,W)\n", "",
+            )
+            self.assertEqual(fileperms.owner_only_state(target), "unknown")
+        resolve.assert_called_once_with("workgroup\\marti")
+
+    def test_malformed_whoami_sid_row_raises(self) -> None:
+        self.set_env("SystemRoot", r"C:\Windows")
+        with (
+            mock.patch.object(fileperms, "_current_user_sid_ctypes", side_effect=OSError("no token")),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                [], 0, '"WORKGROUP\\marti","not-a-sid"\n', "",
+            )
+            with self.assertRaises(fileperms.PermissionHardeningError):
+                fileperms._windows_grant_identity()
+
+    def test_whoami_never_falls_back_to_a_cwd_searched_executable(self) -> None:
+        self.set_env("SystemRoot", None)
+        with (
+            mock.patch.object(fileperms, "_current_user_sid_ctypes", side_effect=OSError("no token")),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                [], 0, '"HOST\\user","S-1-5-18"\n', "",
+            )
+            with self.assertRaises(fileperms.PermissionHardeningError):
+                fileperms._windows_grant_identity()
+        run.assert_not_called()
+
+    def test_windows_acl_grant_uses_the_process_token_sid(self) -> None:
+        target = self.dir / "f"
+        target.write_text("x", encoding="utf-8")
+        sid = "S-1-5-21-111-222-333-1001"
+        self.set_env("USERDOMAIN", "WORKGROUP")
+        self.set_env("USERNAME", "marti")
+        self.set_env("SystemRoot", r"C:\Windows")
+        with (
+            mock.patch.object(fileperms, "_IS_WINDOWS", True),
+            mock.patch.object(fileperms, "_current_user_sid", return_value=sid),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, "", "")
+            fileperms.restrict_to_owner(target)
+        self.assertEqual(
+            run.call_args.args[0],
+            [r"C:\Windows\System32\icacls.exe", str(target), "/inheritance:r", "/grant:r", f"*{sid}:(R,W)"],
+        )
+
+    def test_windows_owner_probe_compares_icacls_names_by_sid(self) -> None:
+        target = self.dir / "f"
+        target.write_text("x", encoding="utf-8")
+        self.set_env("SystemRoot", r"C:\Windows")
+        sid = "S-1-5-21-111-222-333-1001"
+        output = f"{target} WORKGROUP\\marti:(R,W)\n"
+        with (
+            mock.patch.object(fileperms, "_IS_WINDOWS", True),
+            mock.patch.object(fileperms, "_current_user_sid", return_value=sid),
+            mock.patch.object(fileperms, "_windows_principal_sid", return_value=sid),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, output, "")
+            self.assertEqual(fileperms.owner_only_state(target), "owner_only")
+
+    def test_whoami_is_the_fallback_when_ctypes_sid_lookup_fails(self) -> None:
+        sid = "S-1-5-21-111-222-333-1001"
+        self.set_env("SystemRoot", r"C:\Windows")
+        with (
+            mock.patch.object(
+                fileperms, "_current_user_sid_ctypes", side_effect=OSError("no token"),
+            ),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                [], 0, f'"WORKGROUP\\marti","{sid}","User"\n', "",
+            )
+            self.assertEqual(fileperms._windows_grant_identity(), f"*{sid}")
+        self.assertEqual(run.call_args.args[0], [r"C:\Windows\System32\whoami.exe", "/user", "/fo", "csv", "/nh"])
+
+    def test_ctypes_sid_lookup_is_preferred_over_whoami(self) -> None:
+        sid = "S-1-5-21-111-222-333-1001"
+        with (
+            mock.patch.object(fileperms, "_current_user_sid_ctypes", return_value=sid),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            self.assertEqual(fileperms._windows_grant_identity(), f"*{sid}")
+        run.assert_not_called()
 
     def test_a_windows_identity_cannot_be_guessed(self) -> None:
-        self.set_env("USERNAME", "")
-        with self.assertRaises(fileperms.PermissionHardeningError):
-            fileperms._windows_grant_identity()
+        self.set_env("USERDOMAIN", "WORKGROUP")
+        self.set_env("USERNAME", "marti")
+        self.set_env("SystemRoot", r"C:\Windows")
+        with (
+            mock.patch.object(
+                fileperms, "_current_user_sid_ctypes", side_effect=OSError("no token"),
+            ),
+            mock.patch.object(fileperms.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 1, "", "")
+            with self.assertRaises(fileperms.PermissionHardeningError):
+                fileperms._windows_grant_identity()
 
 
 class HostTokenStampTests(_TmpCase):
@@ -344,9 +547,10 @@ class ConfigResolutionTests(_TmpCase):
         of them together."""
         for path in (
             config.token_path(), config.pid_path(), config.port_path(),
+            config.host_path(),
             config.export_path(), config.log_path(),
         ):
-            with self.subTest(path=path):
+            with self.subTest(path=str(path)):
                 self.assertTrue(str(path).startswith(str(self.dir)), str(path))
 
     def test_port_defaults_to_the_documented_value(self) -> None:

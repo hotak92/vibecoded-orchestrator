@@ -87,7 +87,8 @@ def test_hands_off_with_a_private_record_and_the_relaunch_stamp(tmp_path, monkey
         assert data["decisions"] == state["decisions"]
     finally:
         record.unlink(missing_ok=True)
-    assert ic.ENV_POST_VENV_HANDOFF not in os.environ, "this process's own env is untouched"
+    handoff_leaked = ic.ENV_POST_VENV_HANDOFF in os.environ
+    assert not handoff_leaked, "this process's own env is untouched"
 
 
 def test_a_handoff_child_never_hands_off_again(tmp_path, monkeypatch, clean_record):

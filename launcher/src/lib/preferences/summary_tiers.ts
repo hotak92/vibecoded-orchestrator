@@ -7,7 +7,7 @@
 // whose `tiers` come from the ONE tier table
 // (`vco_lib.embedding_selection.summary_model_tiers` — the same thresholds
 // install's pull list and the runtime resolver use). The Preferences page's
-// "No Ollama models installed" hint renders them, so it can never name a
+// "No models on the local model server" hint renders them, so it can never name a
 // different set of models than the machine would pull — no literal list here.
 
 /** One local generation tier: the model and when a machine uses it. */

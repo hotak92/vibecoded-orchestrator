@@ -71,6 +71,7 @@ from vco_lib.powershell_command import (
     BASH_TOOL,
     POWERSHELL_TOOL,
     command_for_bash_readers,
+    aliases_for_bash_verbs,
     spellings_for_bash_verbs,
 )
 from vco_lib.bash_write_targets import (
@@ -136,13 +137,17 @@ class BashIntent:
 
 # Verb tables (the §2.1 / plan-v0300 seed list; deliberately explicit).
 #
-# MUST MATCH the Bash ``if``-rule group of pre-bash-context-inject in BOTH
-# templates/settings.json.{linux,windows}.template (one handler per verb:
-# ``Bash(<verb> *)``, ``Bash(git <sub>*)``). The harness spawns the hook only
-# for a command matching a rule, so a verb here without a rule is a dead
-# classifier branch on every install (v0.2.101 review S1), and a rule without
-# a verb spawns a hook that can only answer MECHANICAL. Locked both ways by
-# tests/test_v02101_settings_if_filters.py::TestIfRulesMatchClassifier.
+# v0.2.110: these tables are the SOURCE of pre-bash-context-inject's command
+# prefilter (:func:`prefilter_spellings` → the committed rule table
+# templates/hooks/_lib/command-prefilter.txt, rendered by
+# ``python -m vco_lib.hook_prefilter render``). The hook is registered ONCE
+# (no ``if`` rules — v0.2.101–v0.2.109 registered one handler per verb, and
+# Claude Code started one process per matching handler: up to 29 for one
+# compound command on a measured Windows machine) and spawns the router only
+# for a command naming one of these verbs; a verb here missing from the table
+# would be a dead classifier branch, a table word with no verb a spawn that
+# can only answer MECHANICAL. Locked both ways by
+# tests/test_v02110_hook_prefilter.py.
 _READ_VERBS = frozenset({
     "cat", "head", "tail", "less", "more", "diff", "bat", "nl", "sed", "awk",
 })
@@ -194,6 +199,22 @@ def powershell_rule_spellings() -> List[str]:
     exactly like the Bash ones)."""
     verbs = _READ_VERBS | _SEARCH_VERBS | _EDIT_RULE_VERBS | _CHAIN_RULE_VERBS
     return spellings_for_bash_verbs(sorted(verbs)) + sorted(_PS_NATIVE_RULE_VERBS)
+
+
+def prefilter_spellings() -> List[str]:
+    """Every command spelling that may reach a live classifier branch, for
+    pre-bash-context-inject's prefilter (v0.2.110, see the verb-table
+    comment above): the Bash verbs, ``git <sub>*`` (a trailing ``*`` is a
+    PREFIX spelling — ``git show*`` also covers ``git show-branch``, exactly
+    like the retired ``Bash(git show*)`` rule), the PowerShell cmdlet names
+    and their aliases (an ``if`` rule relied on Claude Code's alias
+    canonicalization; the prefilter sees what was typed). Sorted, unique."""
+    verbs = _READ_VERBS | _SEARCH_VERBS | _EDIT_RULE_VERBS | _CHAIN_RULE_VERBS
+    out = set(verbs)
+    out |= {f"git {sub}*" for sub in _GIT_READ_SUBS | _GIT_SEARCH_SUBS}
+    out |= set(powershell_rule_spellings())
+    out |= set(aliases_for_bash_verbs(sorted(verbs)))
+    return sorted(out, key=str.lower)
 
 _SINK_NOISE = REDIRECT_NOISE  # one home: the bash_write_targets strip list
 
@@ -305,6 +326,57 @@ def _split_rev_path(tok: str) -> Optional[Tuple[str, str]]:
 #: before this moved into the classifier (wave-3, review of the demotion).
 _DOT_EXT_TOKEN_RE = re.compile(r"\.[A-Za-z0-9]+$")
 
+#: v0.2.110 INJECT 1a — words that name a SHELL BUILTIN or a COMMON UNIX
+#: TOOL. A lookup key taken from a command word is never one of these: the
+#: field session injected "callers of `sort`" for a build command whose grep
+#: pattern held `| sort -u | paste` inside a command substitution (the
+#: pattern passed the gate on an unrelated snake_case path, and the
+#: word-wise retry then took the plain word `sort`). The same shape turned
+#: `grep -n 'awk('`, `grep 'def sed'` and the like into structure queries.
+#: ONE table, read by ONE predicate (:func:`_is_shell_word`) at every site
+#: that lifts a key out of command text (:func:`_recover_clean_symbol`,
+#: :func:`search_symbol_for_pattern` — the bash SEARCH segment and the Grep
+#: tool both). A file's OWN def named like a word (`def sort` in a file the
+#: model reads — :func:`file_pub_symbols`) is not a command word and is not
+#: touched. Exact, case-sensitive match on the WHOLE cleaned identifier:
+#: `Sed` and `std::sort` are identifiers, `sed` and `sort` are the words.
+#: Names that are far more often identifiers than commands (`file`, `open`,
+#: `go`, `split`, `join`) are deliberately absent. A method genuinely named
+#: like a word is still reachable by its qualified name.
+#: The rule is for a word RECOVERED from command text. A word that a
+#: DECLARATION names is not recovered, it is stated: `grep -rn 'def find'`,
+#: `class test`, `fn sort` search for a real function of that name, and the
+#: keyword settles that the word is code. That ONE word is exempt from the
+#: table (:func:`_declared_name`); a shell word anywhere else in the same
+#: pattern (`def x | sort`) is still refused.
+SHELL_WORD_STOPLIST: frozenset = frozenset("""
+    alias bg bind break builtin caller cd command compgen complete continue
+    declare dirs disown echo enable eval exec exit export fc fg getopts hash
+    help history jobs kill let local logout mapfile popd printf pushd pwd
+    read readarray readonly return set shift shopt source suspend test times
+    trap type umask unset wait
+    awk basename bat cat chmod chown clang cmake comm cp curl cut df diff
+    dirname docker dotnet du env find gcc gh git grep gunzip gzip head
+    hostname java jq killall less ln ls make man mkdir more mv ninja
+    node npm npx paste patch pgrep ping podman ps python python3 rm rmdir
+    rsync sed seq sleep sort ssh stat sudo tail tar tee timeout top touch tr
+    uname uniq unzip uptime vim wc wget which xargs zip
+""".split())
+
+
+def _is_shell_word(cand: str, *, declared: bool = False) -> bool:
+    """True when ``cand`` may not be a code-graph lookup key because it is
+    a shell word: an option flag (a leading ``-``) or a name in
+    :data:`SHELL_WORD_STOPLIST`. The flag arm is explicit even though
+    :func:`clean_identifier` already refuses a leading ``-`` — the rule is
+    "never from a flag", and it lives here rather than in a regex's
+    side-effect. ``declared``: the candidate is the word an explicit
+    declaration names (:func:`_declared_name`) — then only the flag arm
+    applies, because the keyword already said this is code."""
+    if not cand:
+        return False
+    return cand.startswith("-") or (not declared and cand in SHELL_WORD_STOPLIST)
+
 
 def _recover_clean_symbol(tokens: Sequence[str]) -> str:
     """The first identifier-SHAPED clean symbol among the tokens, or "".
@@ -315,13 +387,14 @@ def _recover_clean_symbol(tokens: Sequence[str]) -> str:
     (regex fragments like ``pub(crate)`` still fail). FILE-shaped tokens are
     skipped: a filename is a target (the file_pub_symbols lookup is its
     query path), never a structure-callers key. Git rev tokens never reach
-    this helper — git segments are classified separately.
+    this helper — git segments are classified separately. A shell word
+    (:data:`SHELL_WORD_STOPLIST`) is never the key.
     """
     for tok in tokens:
         if "/" in tok or language_for_path(tok) or _DOT_EXT_TOKEN_RE.search(tok):
             continue
         cand = clean_identifier(extract_symbol(tok))
-        if cand:
+        if cand and not _is_shell_word(cand):
             return cand
     return ""
 
@@ -590,6 +663,32 @@ def _classify_segment(tokens: List[str], cwd: str,
 #: SF-3: `grep 'def authenticate'` is THE canonical exact-lookup shape).
 _KEYWORD_PREFIXES = frozenset({"def", "class", "fn", "function", "func"})
 
+#: words a declaration may carry AHEAD of its keyword (`async def`, `pub
+#: fn`, `static fn`, `export function`). They change nothing about the name
+#: the keyword introduces.
+_DECL_MODIFIERS = frozenset({
+    "async", "pub", "pub(crate)", "pub(super)", "static", "export", "extern",
+    "virtual", "override", "abstract", "final",
+})
+
+
+def _declared_name(pattern: str) -> str:
+    """The word an explicit DECLARATION names in a search pattern, or "".
+
+    The pattern LEADS with a code keyword (:data:`_KEYWORD_PREFIXES`), after
+    a regex start anchor and any declaration modifiers, and the word right
+    behind it is the declared name: ``def find`` -> ``find``, ``async def
+    sort(`` -> ``sort(``. Anything else is "": ``pub(crate) fn`` (no word
+    behind the keyword), ``sort | def`` (the keyword does not lead). Only
+    THAT word is exempt from :data:`SHELL_WORD_STOPLIST` — see
+    :func:`search_symbol_for_pattern`."""
+    words = pattern.lstrip("^").split()
+    while words and words[0].lower() in _DECL_MODIFIERS:
+        words = words[1:]
+    if not words or words[0].lower() not in _KEYWORD_PREFIXES:
+        return ""
+    return words[1] if len(words) > 1 else ""
+
 
 def search_symbol_for_pattern(pattern: str) -> str:
     """The exact-lookup symbol a SEARCH pattern yields, or "".
@@ -606,12 +705,24 @@ def search_symbol_for_pattern(pattern: str) -> str:
     regex fragment is the ``pub(crate)`` noise class the redesign kills).
     SF-3: for a multi-word pattern the leading code keyword is stripped and
     the words are retried individually — ``def authenticate`` yields
-    ``authenticate`` instead of falling through to ""."""
+    ``authenticate`` instead of falling through to "". The retry takes the
+    first word that is a usable key, and a shell word never is one
+    (:func:`_is_shell_word`, v0.2.110 INJECT 1a): in ``'rename_files| sort
+    -u'`` the gate opens on ``rename_files`` and the retry walks past
+    ``sort`` instead of querying its callers. The ONE exception is the word
+    a declaration names (:func:`_declared_name`): ``def find``, ``class
+    test`` and ``fn sort`` are searches for a function that is really
+    called that, and they yield ``find``, ``test`` and ``sort``."""
     if not pattern or not pattern_gate(pattern):
         return ""
+    declared = _declared_name(pattern)
     sym = clean_identifier(extract_symbol(pattern)) or clean_identifier(pattern)
+    if _is_shell_word(sym):
+        sym = ""
     if not sym and re.search(r"\s", pattern):
         words = pattern.split()
+        while words and words[0].lower() in _DECL_MODIFIERS:
+            words = words[1:]
         if words and words[0].lower() in _KEYWORD_PREFIXES:
             words = words[1:]
         for w in words:
@@ -624,8 +735,9 @@ def search_symbol_for_pattern(pattern: str) -> str:
             # Re-review nit-2: junk-rescue bound — a single character or an
             # all-underscore word is never a lookup key (`def _`, `class A`).
             if cand and len(cand) >= 2 and cand.strip("_"):
-                sym = cand
-                break
+                if not _is_shell_word(cand, declared=(w == declared)):
+                    sym = cand
+                    break
     return sym
 
 

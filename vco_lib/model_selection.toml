@@ -20,18 +20,32 @@
 # GLM-5.3-Flash notes name the agent that carries that role (reach_via is
 # unchanged: it already names those agents, and it stays a plain
 # " / "-separated list of shipped agent names).
+# v0.2.112 (owner 2026-12-22): the grid keeps only the NEWEST model of each
+# line — Opus 5.6 and Sonnet 5.6 replace the 5.5 rows, re-scored from the
+# 2026-12-22 model-card research (vendor announcement + system card, the
+# independent index's v5.1 per-effort figures, CursorBench 4.1). Haiku 5.5
+# and Fable 5.2 are still the newest of their lines and stay.
 # Scores are copied EXACTLY and are pinned by
 # tests/test_model_selection_grid.py — edit both together.
 #
 # `reach_via` names only agents that SHIP in templates/agents/: the gateway
 # rows name the templates/agents/module-gateway/*.md agents that pin that
-# model, the Claude rows name the `model:` value to dispatch with.
+# model, the Claude rows name the `model:` value to dispatch with. A gateway
+# row no shipped agent pins (GLM-5.3 since v0.2.110) names its gateway id
+# instead (`claude-gw/...`), the spelling a user picks it by.
+#
+# `reach_via_by_provider` (v0.2.110) is for a gateway-id row that more than
+# one vendor serves, when the vendors spell the model differently: a table of
+# { provider = gateway id } for the providers whose spelling differs from
+# `reach_via`; a provider without an entry uses `reach_via`. The renderer
+# lists only the entries whose provider is reachable on this machine, in the
+# row's `providers` order — a key outside `providers` is refused at load.
 #
 # `providers` names who can SERVE the row: "anthropic" rows always render;
 # a vendor row renders when the model gateway can resolve that vendor's key
 # at render time (vco_lib/model_selection.py). GLM-5.3 is served by BOTH
 # vendors (z.ai's own endpoint and the QwenCloud Token Plan both list it);
-# GLM-5.3-Flash by z.ai only; the DeepSeek and Qwen rows by the qwen vendor
+# GLM-5.4 and GLM-5.3-Flash by z.ai only; the DeepSeek and Qwen rows by the qwen vendor
 # only; Kimi K3.1 Pro by the kimi vendor (Kimi Code) only.
 #
 # A score is "1".."10" within this set, AT MEDIUM EFFORT. "*" marks an
@@ -64,14 +78,23 @@ column_legend = "Columns: Code = agentic multi-file implementation · Debug = de
 general_notes = [
   "No benchmark measures code review for these versions; that column leans on user comparison reports.",
   "Re-check a row when that model's minor version changes — scores are tied to the exact versions above.",
+  "Index figures in the notes come from different versions of the independent index (a v5.1 rescale separates the Opus 5.6 / Sonnet 5.6 figures from the older ones) — do not compare them across notes.",
 ]
 
+# Opus 5.6 (v0.2.112, owner 2026-12-22; `claude-opus-5-6`, 1M context)
+# replaces the Opus 5.5 row. Code, Debug and Cost rest on medium-effort
+# figures (FrontierCode 2.0 56.0% vs 5.5's 31.4%; independent index 59 at
+# ≈$1.62/task, ≈4.6 min); Tools and Vision on max-effort ones
+# (Terminal-Bench 4.1 73.0%), with 5.5 already at 10 on both. `*` marks
+# the cells carried from Opus 5.5 (Review, Plan, Bulk, Instr, LongCtx, Docs):
+# no benchmark covers them yet, and ProgramBench (vendor) shows a long-context
+# regression (78.6% vs 5.5's 91.2%). No dagger: medium-effort data exists.
 [[row]]
 id = "opus"
-model = "Opus 5.5"
+model = "Opus 5.6"
 reach_via = "model: opus"
 providers = ["anthropic"]
-scores = ["10", "10", "9", "9", "5", "10", "8", "10", "9", "10", "4"]
+scores = ["10", "10", "9*", "9*", "5*", "10", "8*", "10*", "9*", "10", "4"]
 
 # v0.2.106 (owner 2026-11-10): Claude Code 2.1.321 makes the `fable` alias
 # Claude Fable 5.2 (`claude-fable-5-2`, 1M context); the row is re-scored from
@@ -84,12 +107,34 @@ reach_via = "model: fable"
 providers = ["anthropic"]
 scores = ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"]
 
+# GLM-5.4 (v0.2.110, owner 2026-11-27): the GLM implementer, reviewer and
+# planner lanes run on it. v0.2.111 re-score (2026-12-15) from three lane
+# surveys (~70 GLM-5.4 lanes, 2026-12-10..15) blended with the owner's
+# sustained use: a strong verifier (Review 8, reproductions of its own), real
+# root-cause finds (Debug 7), two hard-rule slips (Instr 6), verbose (Docs 6,
+# Bulk 5) and a quota that burns fast (Cost 6). Every cell is measured except
+# Vision, still 7*: the vendor states image input and no image lane ran. No
+# published benchmark or per-token API price exists yet; no dagger.
+[[row]]
+id = "glm-5.4"
+model = "GLM-5.4"
+reach_via = "glm-implementer / glm-reviewer / glm-planner"
+providers = ["zai"]
+scores = ["7", "7", "8", "6", "5", "6", "6", "7", "6", "7*", "6"]
+
 [[row]]
 id = "glm-5.3"
 model = "GLM-5.3"
 # No dagger since 2026-10-16 (owner): this setup's own ~110 reviewed GLM-5.3
 # lanes, all at medium effort, are real medium-effort evidence.
-reach_via = "glm-implementer / glm-implementer-high / glm-reviewer / glm-planner"
+# v0.2.110: no shipped agent pins it any more (the lanes moved to GLM-5.4);
+# it stays a row as the measured reference, routable by name on both routes.
+# The two routes spell it differently and do not route to each other:
+# `reach_via` is the z.ai spelling, `reach_via_by_provider` the QwenCloud one
+# (the z.ai spelling on a QwenCloud-only machine fails with a missing-key
+# error), and the renderer lists whichever this machine's keys can route.
+reach_via = "claude-gw/glm-5.3[1m]"
+reach_via_by_provider = { qwen = "claude-gw/qwen/glm-5.3[1m]" }
 providers = ["zai", "qwen"]
 # Review 7 -> 8 (owner 2026-10-08): this setup's own reviewed-lane record now
 # has more than three rows of GLM-5.3 reviews catching blockers / HIGH
@@ -110,46 +155,63 @@ scores = ["7", "5", "8", "6", "6", "6", "7*", "7", "7", "—", "8"]
 # to high) and thinking cannot be switched off. `*` = no benchmark and fewer
 # than 3 reports (Plan and Instr). The hallucination improvement is
 # vendor-reported only, so Review is unchanged until own lanes exist.
+# v0.2.110 (2026-11-27 refresh): the dagger is DROPPED — a high-effort
+# v0.2.111 re-score (2026-12-15) from three lane surveys (~60 K3.1 lanes,
+# 2026-12-10..15) blended with the owner's sustained use: review findings real
+# with one false positive (Review 9); largest accepted lanes in the window;
+# quota deaths scored as availability, not quality. Measured output speed is
+# still ~31 tok/s (a third of Opus), so Bulk 4 / Cost 4.
 [[row]]
 id = "kimi-k3.1-pro"
 model = "Kimi K3.1 Pro"
-dagger = true
 reach_via = "kimi-implementer / kimi-reviewer"
 providers = ["kimi"]
-scores = ["8", "6", "6", "6*", "3", "8", "7*", "8", "8", "8", "3"]
+scores = ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"]
 
 [[row]]
 id = "deepseek-v4.1-flash"
-model = "DeepSeek V4.1 Flash (1017)"
+model = "DeepSeek V4.1 Flash 1214"
+dagger = true
 reach_via = "deepseek-researcher / deepseek-implementer"
 providers = ["qwen"]
-# Review 6 -> 7 (2026-10-16): four read-only verify rounds of fix deltas,
-# every finding real, none overturned. Instr `*` dropped (own reports > 3).
-# Docs 6 -> 7 (owner 2026-10-08): its research / synthesis lanes in this
-# setup's reviewed-lane record were verified accurate, each with an explicit
-# could-not-verify list.
-# v0.2.106 (owner 2026-11-10): the shipped DeepSeek lanes pin the dated
-# build deepseek-v4.1-flash-1017 (same architecture, new weights). Tools
-# 6 -> 7 from DeepSeek's own figures for that build, vendor-reported
-# (https://api-docs.deepseek.com/updates/, 2026-10-17): Terminal-Bench 4.0
-# 31.2 -> 42.3, Automation-Bench 54.8 -> 60.5. Every other cell unchanged.
+# 2026-12-19: the dated 1214 checkpoint replaces 1017 on the same provider.
+# Code, Bulk and Tools move on the 2026-12-19 research (Code/Tools up on the
+# independent index and terminal results, Bulk down for ~50% more output
+# tokens); Debug stays at 1017's 6 (no debugging-specific evidence). The
+# dagger marks that every published 1214 result is at max effort; `*` marks
+# cells carried over without a new benchmark or three comparison reports.
+# Earlier own-lane evidence below was measured on 1017, not 1214.
 # The row `id` stays the model line's key (notes and tests reference it).
-scores = ["7", "6", "7", "6", "9", "7", "7", "8", "7", "7", "10"]
+scores = ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"]
 
+# Sonnet 5.6 (v0.2.112, owner 2026-12-22; `claude-sonnet-5-6`, 1M context)
+# replaces the Sonnet 5.5 row. Code and Cost rest on medium-effort figures
+# (FrontierCode 2.0 46.6% vs 5.5's 15.0%; independent index 49 at ≈$0.74/task,
+# ≈3.5 min). `*`: Review, Instr and LongCtx are carried from Sonnet 5.5;
+# Debug, Plan, Bulk and Docs are raised by inference from the coding gain and
+# vendor/tester statements, with no benchmark of their own. Its default effort
+# is medium where 5.5's was high. No dagger: medium-effort data exists.
 [[row]]
 id = "sonnet"
-model = "Sonnet 5.5"
+model = "Sonnet 5.6"
 reach_via = "model: sonnet"
 providers = ["anthropic"]
-scores = ["6", "6", "5*", "5", "6", "5", "6*", "7", "7", "8*", "6"]
+scores = ["8", "7*", "5*", "6*", "7*", "7", "6*", "7*", "8*", "9", "7"]
 
+# Qwen4-Max (v0.2.110): the shipped qwen implementers pin the production id
+# qwen4-max; the vendor retired the preview id on 2026-11-25 (v0.2.108 pinned
+# it). Scores are the Qwen4-Max re-score of 2026-11-17 (independent agent-test
+# and Terminal-Bench evidence) with Cost 5 -> 6 (2026-11-27): the independent
+# index re-measured it at about twice the speed (≈110 tok/s, ≈60 s to the
+# first answer token, ≈16 min per task, was 54 tok/s / ≈180 s / ≈32 min). The
+# dagger stays: every published result is at xhigh.
 [[row]]
-id = "qwen3.8-max"
-model = "Qwen3.8-Max"
+id = "qwen4-max"
+model = "Qwen4-Max"
 dagger = true
-reach_via = "qwen-implementer / qwen-implementer-high"
+reach_via = "qwen-implementer"
 providers = ["qwen"]
-scores = ["6", "6", "5", "6*", "4", "5", "8", "8", "9", "8", "3"]
+scores = ["7", "5", "5*", "7", "3", "7", "8", "7*", "8", "8", "6"]
 
 [[row]]
 id = "glm-5.3-flash"
@@ -193,20 +255,20 @@ scores = ["4", "4", "3*", "3", "8", "5", "6*", "7", "4*", "6", "9"]
 # so the Flash guidance never renders for a table that lacks the Flash row.
 [[note]]
 models = ["opus"]
-text = "**Opus 5.5** leads at medium on almost every axis and costs less per task than Fable 5.2 at medium (≈$2.45 vs ≈$3.80 on the same independent index); as a fix-round implementer it converges reliably, but its first-pass lanes still need an independent review."
+text = "**Opus 5.6** — at medium the strongest model on the board (independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per task at max) and far more concise than Opus 5.5. Two regressions to watch: long context (in a vendor test it ran out of context on 52% of one long coding benchmark's tasks, but scored 95.4% when shown how many tokens it had left) and document-style deliverables. Its first-pass lanes still need an independent review."
+
+[[note]]
+models = ["opus", "fable"]
+all_of = true
+text = "At medium, **Opus 5.6** outscores **Fable 5.2** on the independent index (59 vs 54 on its v5.1 rescale — a vendor chart, not re-read on the index's own Fable page)."
 
 [[note]]
 models = ["fable"]
-text = "**Fable 5.2** — effort decides both the score and the bill: at medium it scores above Opus 5.5 at high for about the same cost per task (independent index: 56.4 at ≈$3.80/task); at high ≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× the output tokens). Keep final reviews at high, not max. Its own work still needs an independent review; a Fable delta review after each fix wave has kept finding issues that every per-lane review missed."
+text = "**Fable 5.2** — effort decides both the score and the bill: at medium ≈$3.80/task; at high ≈$9/task; at max ≈$26.5/task (about twice Fable 5.1, from ~1.7× the output tokens). Keep final reviews at high, not max. Its own work still needs an independent review; a Fable delta review after each fix wave has kept finding issues that every per-lane review missed."
 
 [[note]]
 models = ["sonnet"]
-text = "**Sonnet 5.5** is the most effort-sensitive model: near Opus at max, but well behind it on coding at medium. Not a default choice."
-
-[[note]]
-models = ["sonnet", "glm-5.3", "deepseek-v4.1-flash"]
-all_of = true
-text = "At medium, **Sonnet 5.5** also trails GLM-5.3 and DeepSeek V4.1 Flash (1017) on coding."
+text = "**Sonnet 5.6** — at medium it codes close to where the previous Opus did at medium (independent index 49, against 45 for that Opus on a vendor chart; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can carry a default implementer lane. Its default effort dropped to medium (5.5 defaulted to high), so numbers quoted against 5.5 are effort-mismatched unless the effort is set. One regression: terminal work, a hair below 5.5."
 
 [[note]]
 models = ["haiku"]
@@ -219,11 +281,15 @@ text = "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on code.
 
 [[note]]
 models = ["deepseek-v4.1-flash"]
-text = "**DeepSeek V4.1 Flash (1017)** — fastest (≈209 tok/s, ≈1 s to first token) and cheapest per task: default for research, surveys, bulk and bounded implementation. The 1017 build is better on agentic and terminal work and writes shorter answers than the first V4.1 Flash (vendor-reported). Users report fragile tool calls / loops on long runs — keep tasks bounded. Accurate as a read-only verifier of bounded fix deltas: `deepseek-researcher` takes fix-delta verifications and bounded code reviews."
+text = "**DeepSeek V4.1 Flash 1214** — the cheapest lane per task and the default for research, surveys, bulk and bounded implementation. At max effort (the only published measurements) it runs at ≈233 tok/s for ≈$0.43 per task on Artificial Analysis's coding-agent index, and its index score rose from 31 (1017) to 41 — though independent testing confirmed only about half of the vendor's claimed gain, and it writes about 50% more output tokens per task than 1017 at that effort. Keep tasks bounded: users reported fragile tool calls and loops on long runs with 1017, and third-party reports say Alibaba's Anthropic-compatible path can hang for DeepSeek models. On VCO's own lanes (measured on 1017) it was accurate as a read-only verifier of bounded fix deltas, so `deepseek-researcher` still takes fix-delta verifications and bounded code reviews."
+
+[[note]]
+models = ["glm-5.4"]
+text = "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, 1M context, about a third fewer plan credits than GLM-5.3) and the model the GLM lanes pin. In sustained use it is a strong verifier (it reproduces what it reports, with its own simulations) and competent on bounded implementation, a step below Opus (measured against 5.5), but verbose: it says and reasons more than the task needs, which costs tokens and reading time — ask for terse output in the brief. Name the project's hard rules (no network, no private names in tests) in every brief: it has slipped on both. It still has no published benchmarks or per-token API price; Vision stays an assumption (vendor-stated image input). GLM-5.3 stays routable by name as the measured reference."
 
 [[note]]
 models = ["glm-5.3"]
-text = "**GLM-5.3** — the non-Claude model users route review/audit to; text-only."
+text = "**GLM-5.3** — the measured reference row for the GLM family: no shipped agent pins it since v0.2.110 (the GLM lanes moved to the newer GLM generation), and it stays routable by name on the z.ai route and on the QwenCloud route; text-only."
 
 [[note]]
 models = ["glm-5.3"]
@@ -231,12 +297,12 @@ text = "**GLM-5.3 as implementer** — strong on bounded lanes whose brief names
 
 [[note]]
 models = ["kimi-k3.1-pro"]
-text = "**Kimi K3.1 Pro** — a real step up on long-horizon coding (Terminal-Bench 4.0 about level with Opus 5.5) and a much lower hallucination rate (vendor-reported), but every published result is at max effort; `medium` maps to high and thinking cannot be switched off, so it is slower and more token-hungry than K3 (≈32 tok/s, minutes to the first answer token on hard tasks) and wrong for bulk. Give it small, bounded lanes or audits, queue its work, and still demand quoted evidence in its reviews. Start a new conversation rather than switching an existing one to it."
+text = "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude model in this set: close to Opus (measured against 5.5) on review (its findings are real and come with a mechanism), coding and debugging, and it follows detailed briefs well. Two practical limits: it is slow per token (about a third of Opus's output speed), so a long lane takes long in wall time, and when an attempt fails it can keep retrying the same thing until prompted. Give it bounded lanes or audits and put \"after two identical failures, stop and report\" in the brief. Its efforts are low / high / max (`medium` maps to high, thinking cannot be switched off), and the 1M window needs a higher Kimi Code plan (the Plus plan caps it at 256K)."
 
 [[note]]
 models = ["glm-5.3-flash"]
-text = "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier — tests, a diff review or a stronger second pass; retries help it, more effort does not (longer runs helped it only 46% of the time, below chance). Keep it off shared-component extractions, where one un-migrated call-site leaves the suite green while defeating the change, and never give it unsupervised writes to a green test suite (it broke a passing baseline test in 6.9% of rollouts). `glm-flash-researcher` takes bounded code reviews and fix-delta verifications; a large first-pass review stays on GLM-5.3."
+text = "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier — tests, a diff review or a stronger second pass; retries help it, more effort does not (longer runs helped it only 46% of the time, below chance). Keep it off shared-component extractions, where one un-migrated call-site leaves the suite green while defeating the change, and never give it unsupervised writes to a green test suite (it broke a passing baseline test in 6.9% of rollouts). `glm-flash-researcher` takes bounded code reviews and fix-delta verifications; a large first-pass review stays on `glm-reviewer`."
 
 [[note]]
-models = ["qwen3.8-max"]
-text = "**Qwen3.8-Max** — best prose and literal instruction-following, but it defaults to xhigh effort (≈$5.4 per task there) and users report it leaves work half-done and skips tests unless asked: state \"add tests and run them\"."
+models = ["qwen4-max"]
+text = "**Qwen4-Max** — a clear step over Qwen3.8-Max on agentic work (on an independent agent test it passed all 59 hidden tests, where Qwen3.8-Max finished none; Terminal-Bench 4.0 48.5%: above GLM-5.3 and DeepSeek, below Kimi) at 25% less per token. Verbose and step-hungry: ≈110 tok/s and ≈60 s to the first answer token on the independent index — not for bulk. Every published score is at xhigh while the API default is high and medium maps to high, so treat the scores as an upper bound. The vendor retired the preview id (`qwen4-max-preview`) on 2026-11-25; the gateway refuses it by name and suggests `qwen4-max`. In sustained use it is relatively good at writing and at coordinating multi-step work (plans, briefs, synthesis)."

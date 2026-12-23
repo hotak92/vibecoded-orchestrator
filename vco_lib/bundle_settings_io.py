@@ -27,19 +27,24 @@ import json
 from pathlib import Path
 from typing import Callable, Optional
 
-from vco_lib import settings_refusal
+from vco_lib import claude_cli, deferral_emit, settings_refusal
+from vco_lib.deferral_report import DeferralEntry
+from vco_lib.hooks_settings import render_settings_hooks_as_shell_form
 from vco_lib.mcp_scan_rules import retired_settings_allow_patterns
 from vco_lib.parked_hooks import ParkedHooksState
 from vco_lib.settings_merge import smart_merge_settings
 
-__all__ = ["REFUSAL_SURFACE", "STATUS_EDIT_REFUSED", "STATUS_UNPARSEABLE",
-           "fresh_settings_from_template", "merge_settings_template", "retry_command",
-           "settings_template_path"]
+__all__ = ["CID_CLAUDE_CODE_BELOW_MIN", "REFUSAL_SURFACE", "STATUS_EDIT_REFUSED",
+           "STATUS_UNPARSEABLE", "fresh_settings_from_template",
+           "merge_settings_template", "retry_command", "settings_template_path"]
 
 #: ``settings_write_refused_<surface>`` family member for this writer.
 REFUSAL_SURFACE = "bundle_claude_settings_json"
 STATUS_UNPARSEABLE = "unchanged (user file unparseable)"
 STATUS_EDIT_REFUSED = "unchanged (JSONC edit refused)"
+#: Shared with :data:`vco_lib.claude_cli.CID_CLAUDE_CODE_BELOW_MIN` and
+#: :data:`vco_lib.doctor.CID_CLAUDE_CODE_BELOW_MIN`.
+CID_CLAUDE_CODE_BELOW_MIN = "claude_code_below_min_version"
 
 #: ``write(target, data) -> redirect`` — ``project_init._write_file_atomic``.
 Writer = Callable[[Path, bytes], Optional[Path]]
@@ -64,11 +69,110 @@ def retry_command(project_root: Path) -> str:
             f"--folder '{project_root}' --update")
 
 
+def _exec_form_preflight_entry(
+    version_text: Optional[str], root: Path
+) -> DeferralEntry:
+    """Build the ``claude_code_below_min_version`` deferral emitted when a
+    bundle install/update keeps Windows hooks in shell form because Claude Code
+    is below :data:`vco_lib.claude_cli.MIN_EXEC_FORM_CLAUDE_CODE_VERSION` or
+    its version could not be determined."""
+    min_ver = claude_cli.MIN_EXEC_FORM_CLAUDE_CODE_VERSION
+    parsed = claude_cli.parse_claude_version(version_text)
+    if parsed is not None:
+        installed = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+        title = f"Claude Code {installed} is below {min_ver} — Windows hooks kept in shell form"
+        detected = (
+            f"Claude Code {installed} is below the minimum {min_ver} required "
+            "for exec-form hooks (`args: string[]`); VCO kept Windows hooks in "
+            "shell form so existing sessions continue working."
+        )
+    else:
+        title = f"Claude Code version could not be verified (>= {min_ver} required) — Windows hooks kept in shell form"
+        detected = (
+            "Claude Code CLI version could not be determined (`claude --version` "
+            "unavailable or unparseable); VCO kept Windows hooks in shell form "
+            f"because exec-form hooks (`args: string[]`) require Claude Code >= {min_ver}."
+        )
+    return DeferralEntry(
+        condition_id=CID_CLAUDE_CODE_BELOW_MIN,
+        title=title,
+        detected=detected,
+        why_deferred=(
+            "Upgrading Claude Code changes the user's global installation, so "
+            "VCO never does it unattended. Exec-form hooks (`command` + `args`, "
+            f"introduced in Claude Code {min_ver}) remove the Git Bash hop on "
+            "Windows, but an older Claude Code ignores `args` and hangs. VCO "
+            "therefore rendered this update's hooks in shell form instead. "
+            f"After upgrading Claude Code to >= {min_ver}, re-run the bundle "
+            "update to switch hooks to exec form and clear this entry."
+        ),
+        command_to_apply=(
+            f"{claude_cli.CLAUDE_CODE_UPGRADE_COMMAND}\n"
+            "# Then re-run the bundle update to convert Windows hooks to exec form:\n"
+            f"{retry_command(root)}"
+        ),
+        severity="warning",
+        kg_node_refs=["docs/CLAUDE_CODE_COMPATIBILITY.md"],
+    )
+
+
+def _preflight_exec_form_template(
+    template_data: dict, *, root: Optional[Path], dry_run: bool,
+    existing_data: Optional[dict] = None,
+) -> dict:
+    """Preflight Claude Code version before writing a template that contains
+    exec-form hooks (v0.2.110, lane HOOKEXEC).
+
+    Templates without exec-form hooks (e.g. Linux/macOS) pass straight through
+    without invoking ``claude --version``. When the template contains exec-form
+    hooks:
+      * Claude Code positively ``>= 2.1.139`` -> keep exec form and (on a real
+        run) clear any open ``claude_code_below_min_version`` deferral.
+      * Claude Code positively ``< 2.1.139`` -> render the template's hooks
+        back to shell form via :func:`render_settings_hooks_as_shell_form` and
+        (on a real run) emit ``claude_code_below_min_version`` with actionable
+        upgrade instructions.
+      * Probe UNKNOWN (``None`` — CLI absent, timed out, or unparseable): keep
+        exec form when the project's CURRENT settings (``existing_data``) are
+        ALREADY exec form — a failed/timed-out probe must never downgrade a
+        working exec-form install back to shell form. Only a POSITIVE
+        below-min answer may downgrade. With no existing exec-form settings (a
+        fresh install) unknown falls back to shell form, the safe default that
+        cannot hang an old Claude Code.
+    """
+    if not claude_cli.dict_has_exec_form_hooks(template_data):
+        return template_data
+    version_text = claude_cli.probe_claude_version()
+    supported = claude_cli.supports_hook_exec_form(version_text)
+    if supported is True:
+        if not dry_run and root is not None:
+            try:
+                deferral_emit.resolve_conditions(root, [CID_CLAUDE_CODE_BELOW_MIN])
+            except Exception:  # noqa: BLE001 — never block settings merge on ledger I/O
+                pass
+        return template_data
+    if supported is None and claude_cli.dict_has_exec_form_hooks(existing_data):
+        # Unknown version, but this project is already running exec-form hooks
+        # (an earlier update landed them). Do NOT downgrade on a probe that
+        # merely failed or timed out — only a positive below-min answer can.
+        return template_data
+    if not dry_run and root is not None:
+        try:
+            deferral_emit.emit(root, _exec_form_preflight_entry(version_text, root))
+        except Exception:  # noqa: BLE001 — never block settings merge on ledger I/O
+            pass
+    return render_settings_hooks_as_shell_form(template_data)
+
+
 def fresh_settings_from_template(
     template_path: Path,
     *,
     parked: Optional[ParkedHooksState] = None,
     kept_out: Optional[list] = None,
+    project_root: Optional[Path] = None,
+    dry_run: bool = False,
+    preflight_claude_version: bool = False,
+    _template_data: Optional[dict] = None,
 ) -> dict:
     """The settings a project gets when it has no ``settings.json`` yet: the
     shipped template, minus the hooks the launcher has parked for it (only
@@ -83,7 +187,17 @@ def fresh_settings_from_template(
     parsed — a missing shipped template is a broken install, never a case to
     paper over.
     """
-    template_data = json.loads(template_path.read_text(encoding="utf-8"))
+    if _template_data is None:
+        raw_template = json.loads(template_path.read_text(encoding="utf-8"))
+        template_data = (
+            _preflight_exec_form_template(
+                raw_template, root=project_root, dry_run=dry_run
+            )
+            if preflight_claude_version
+            else raw_template
+        )
+    else:
+        template_data = _template_data
     return smart_merge_settings(
         {}, template_data, kept_out=kept_out,
         parked=parked if parked is not None and parked.readable else None)
@@ -100,6 +214,7 @@ def merge_settings_template(
     kept_out: Optional[list] = None,
     duplicate_groups: Optional[list] = None,
     project_root: Optional[Path] = None,
+    preflight_claude_version: bool = False,
 ) -> tuple[str, Optional[Path]]:
     """Merge the template into ``target_path``; see the shim's docstring in
     ``project_init`` for the full status contract.
@@ -110,19 +225,33 @@ def merge_settings_template(
     recorded at ``project_root`` (default: the parent of the ``.claude``
     directory) on a real run only — a dry run reports, it never writes the
     ledger.
+
+    ``preflight_claude_version`` (v0.2.110, lane HOOKEXEC): set to ``True`` by
+    the bundle engine (``project_init.install_project_bundle``) so a template
+    containing exec-form hooks is checked against ``claude --version`` before
+    writing. A positive ``< 2.1.139`` renders the hooks back to shell form with
+    a ``claude_code_below_min_version`` deferral; an UNKNOWN probe (timeout /
+    unparseable) downgrades only when the project is NOT already exec-form, so
+    a failed probe never breaks a working exec-form install.
     """
-    template_data = json.loads(template_path.read_text(encoding="utf-8"))
+    root = project_root if project_root is not None else target_path.parent.parent
+    raw_template = json.loads(template_path.read_text(encoding="utf-8"))
 
     if not target_path.exists():
+        template_data = (
+            _preflight_exec_form_template(raw_template, root=root, dry_run=dry_run)
+            if preflight_claude_version
+            else raw_template
+        )
         created = fresh_settings_from_template(
-            template_path, parked=parked, kept_out=kept_out)
+            template_path, parked=parked, kept_out=kept_out,
+            project_root=root, dry_run=dry_run, _template_data=template_data)
         if dry_run:
             return "would-create", None
         target_path.parent.mkdir(parents=True, exist_ok=True)
         return "created", write(
             target_path, (json.dumps(created, indent=2) + "\n").encode("utf-8"))
 
-    root = project_root if project_root is not None else target_path.parent.parent
     loaded = settings_refusal.load_for_edit(target_path)
     if not isinstance(loaded, tuple):  # a Refusal — the file exists (checked above)
         if loaded is not None and not dry_run:
@@ -130,6 +259,16 @@ def merge_settings_template(
                                     retry_command=retry_command(root))
         return STATUS_UNPARSEABLE, None
     existing, raw = loaded
+
+    # v0.2.110 M2: the merge path KNOWS the current settings, so a failed or
+    # timed-out version probe must not downgrade an already-exec-form project
+    # back to shell form (only a positive below-min answer may).
+    template_data = (
+        _preflight_exec_form_template(
+            raw_template, root=root, dry_run=dry_run, existing_data=existing)
+        if preflight_claude_version
+        else raw_template
+    )
 
     merged = smart_merge_settings(
         existing, template_data, retired_removed=retired_removed,

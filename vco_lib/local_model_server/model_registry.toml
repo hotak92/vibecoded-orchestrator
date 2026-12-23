@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+#
+# The ONE rule table for the models VCO serves through its local model server
+# (upstream llama.cpp `llama-server` in router mode, v0.2.111). Read by
+# vco_lib/local_model_server/registry.py — the only reader in Python; the
+# server preset (models.ini, P2) and the provisioner (P3) are generated from
+# these rows, never written by hand.
+#
+# Columns
+#   id            VCO's model id. BYTE-IDENTICAL to the pre-llama.cpp Ollama
+#                 tag: stored vectors, named-vector slots and the per-collection
+#                 "which model embedded this" records are keyed on this string
+#                 (embedding_service.TEXT_SLOT_MAP / CODE_SLOT_MAP,
+#                 kg_embed_model, code_embed_model). Never rename a row's id.
+#   aliases       other spellings VCO already accepts for the same model
+#                 (chunking.MODEL_TOKEN_LIMITS carries the bare names).
+#   role          "embed" or "chat".
+#   served_as     the router's model name (the models.ini section header) —
+#                 what goes in the request's "model" field on the wire.
+#   file          GGUF file name in VCO's model directory. The server reads
+#                 every row at /models/<file>, whichever source placed it.
+#   sources       where the provisioner (P3) obtains that file when it is
+#                 absent: an ORDERED list, tried first to last; the first
+#                 candidate whose bytes verify is placed, and a row fails only
+#                 when every candidate failed (each one's reason is reported).
+#                 One candidate is { location, sha256, size_bytes }:
+#                   location    "ollama-blob:<tag>" — reuse the blob an Ollama
+#                               store already holds (hardlinked into the model
+#                               directory, copied where the disk refuses a
+#                               link; the store is never written) — or
+#                               "hf:<repo>/<file>" — download it.
+#                   sha256      the digest those bytes must have, checked
+#                               before the file is put in place: a mismatch is
+#                               refused and never placed. An ollama-blob
+#                               candidate's is the blob digest of the SAME bytes
+#                               (survey Appendix B), so no vector is re-embedded.
+#                   size_bytes  their size.
+#                 Every candidate is THIS row's model — never a different model
+#                 as a fallback: an ollama-blob candidate names the row's own tag
+#                 (its id or an alias), and no location or digest may be a
+#                 candidate of two rows. Two candidates may still be different
+#                 bytes of the same model, each pinned by its own digest (jina).
+#   dim           embedding dimension (embed rows).
+#   slot          the named-vector slot the id resolves to (embed rows).
+#   context       the served window (`c` in the preset). Embed rows MUST MATCH
+#                 claude_mcp_servers/weaviate_mcp/chunking.py MODEL_TOKEN_LIMITS
+#                 (the client-side bound); chat rows MUST MATCH
+#                 vco_lib/ollama_generate.py GENERATE_NUM_CTX_DEFAULT. A parity
+#                 test pins both (tests/test_v02111_local_model_server.py).
+#   ubatch        physical batch (`ub` in the preset). Embed rows: at least
+#                 the context — a pooled embedding cannot be split across
+#                 ubatches, so an input longer than `ub` is refused ("too large
+#                 to process") even when it fits the window.
+#   batch         logical batch (`b` in the preset). Embed rows: at least the
+#                 ubatch — llama.cpp clamps `ub` to `b`, so the default b=2048
+#                 would silently cap a 10240 window at 2048 tokens and the
+#                 refusal would look like an ordinary window overflow. The
+#                 reader enforces batch >= ubatch >= context for every embed
+#                 row, so P2's preset is generated from valid rows.
+#   pooling       "last" | "mean" | "cls" (embed rows).
+#   embd_normalize  2 = L2 (embed rows; llama.cpp's own default, written so
+#                 the preset is self-documenting).
+#   tier          which VCO machine tier selects the row (informational —
+#                 the tier logic stays in vco_lib/embedding_selection.py).
+#   sampling      chat rows: the Ollama params-blob sampling, carried so the
+#                 summary output does not silently change sampling with the
+#                 runtime.
+#   reasoning     chat rows: "off" is REQUIRED for the Qwen3.5 family —
+#                 llama.cpp otherwise puts the whole answer budget in
+#                 reasoning_content and leaves content empty (P0 spike §4.4).
+#   loads_on_pinned_build  false on a row whose file the pinned llama.cpp
+#                 build is known NOT to load (measured). The row stays in the
+#                 table (its id keeps its stored vectors and its slot), but
+#                 nothing reports it present and the health layer never
+#                 treats its load failure as a crashed server: a restart
+#                 cannot fix a model the build cannot read. Absent = true.
+#   finalise      set on a row a later phase must still verify before it
+#                 ships (P3 provisioning: download/load/validate). Absent =
+#                 verified: on the P0 spike machine, or by P3 (downloaded,
+#                 loaded, validated).
+
+schema = 1
+
+# ── Embedding models (the "no re-embed" set) ────────────────────────────────
+# qwen and jina reuse the Ollama blob where the machine has one and are
+# downloaded from Hugging Face where it has none (owner 2026-12-14: the
+# model's official repos); arctic is always downloaded.
+
+[[model]]
+id = "qwen3-embedding:0.6b"
+aliases = ["qwen3-embedding"]
+role = "embed"
+served_as = "qwen3-embedding-0.6b"
+file = "qwen3-embedding-0.6b.gguf"
+# Ollama's blob and Qwen's own Q8_0 file are the SAME bytes (one digest,
+# checked against the Hugging Face API 2026-12-14).
+sources = [
+  { location = "ollama-blob:qwen3-embedding:0.6b", sha256 = "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439", size_bytes = 639150592 },
+  { location = "hf:Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", sha256 = "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439", size_bytes = 639150592 },
+]
+dim = 1024
+slot = "qwen3_embed"
+context = 10240
+ubatch = 10240
+batch = 10240
+pooling = "last"
+embd_normalize = 2
+tier = "kg-text-default"
+
+[[model]]
+id = "unclemusclez/jina-embeddings-v2-base-code:latest"
+aliases = ["jina-embeddings-v2-base-code"]
+role = "embed"
+served_as = "jina-embeddings-v2-base-code"
+file = "jina-embeddings-v2-base-code.gguf"
+# jinaai publishes no GGUF, and the Ollama blob (an F16 conversion) matches no
+# published file. A machine without that blob downloads second-state's F16
+# conversion of the same model (owner 2026-12-14): other bytes, so its own
+# digest; the same preset flags.
+sources = [
+  { location = "ollama-blob:unclemusclez/jina-embeddings-v2-base-code:latest", sha256 = "33a8a1b6a1cbba662f292d32bb55f8d109c0e6cb02de2d243a1b70705ea20986", size_bytes = 322997312 },
+  # PLACEHOLDER sha256 (all zeros): the file's real digest is not pinned yet.
+  # No file hashes to it, so this candidate is refused at verification and
+  # never placed; tests/test_v02111_local_model_server.py::
+  # test_no_source_pins_the_placeholder_digest fails until it is replaced.
+  { location = "hf:second-state/jina-embeddings-v2-base-code-GGUF/jina-embeddings-v2-base-code-f16.gguf", sha256 = "ca9829b369c715e486e9fdf7ec9bee3f91ad91028d867220bb686732947b65a5", size_bytes = 322997920 },
+]
+dim = 768
+slot = "jina_embed"
+context = 2048
+ubatch = 2048
+batch = 2048
+# The GGUF's own pooling type (mean) — the spike verified it and wrote no
+# pooling line; P2 may emit it explicitly, the value is the same.
+pooling = "mean"
+embd_normalize = 2
+tier = "code-cpu"
+
+[[model]]
+id = "snowflake-arctic-embed2:latest"
+aliases = ["snowflake-arctic-embed2", "snowflake-arctic-embed2:568m"]
+role = "embed"
+served_as = "snowflake-arctic-embed2"
+file = "snowflake-arctic-embed2.gguf"
+# A 16-bit GGUF of Snowflake's arctic-embed-l-v2.0 (revision ac6544c8), made
+# with llama.cpp's own converter and published on Hugging Face by a community
+# publisher (Snowflake ships safetensors and ONNX only). It replaces the
+# Ollama blob the pinned build cannot read: the same 389 tensors byte for
+# byte, and cosine at least 0.99976 against Ollama's vectors over 300 texts
+# with the nearest neighbour unchanged on 300/300 (P3, 2026-12-14, CUDA and
+# CPU builds), so nothing is re-embedded. One known difference: text
+# containing the literal "<mask>" is tokenized differently. On LONG chunks the
+# agreement is lower: over the shipped KG's 156 chunks (up to ~2.6k tokens)
+# cosine to the Ollama-made vectors is 0.954-0.996 (median 0.983), yet every
+# chunk's nearest old vector is still its own (156/156) and top-5 neighbours
+# overlap 88% (2026-12-17) — stored vectors stay usable.
+sources = [
+  { location = "hf:hherb/snowflake-arctic-embed-l-v2.0-gguf/snowflake-arctic-embed-l-v2.0-F16.gguf", sha256 = "19227acecdaead5b4272216bda90c9025fa25c243f2abffe755cf89c7fc1b719", size_bytes = 1157672160 },
+]
+dim = 1024
+slot = "arctic2_embed"
+context = 4096
+ubatch = 4096
+batch = 4096
+# arctic-embed-l-v2.0 is a CLS-pooled XLM-R model.
+pooling = "cls"
+embd_normalize = 2
+tier = "kg-text-secondary"
+
+# ── Chat models (re-provisioned from Hugging Face; Ollama blobs do not load) ─
+
+[[model]]
+id = "qwen3.5:9b"
+role = "chat"
+served_as = "qwen3.5-9b"
+file = "Qwen3.5-9B-Q4_K_M.gguf"
+sources = [
+  { location = "hf:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf", sha256 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8", size_bytes = 5680522464 },
+]
+context = 8192
+tier = "summary-gpu"
+reasoning = "off"
+sampling = { temperature = 1.0, top_k = 20, top_p = 0.95, presence_penalty = 1.5 }
+
+[[model]]
+id = "qwen3.5:4b"
+role = "chat"
+served_as = "qwen3.5-4b"
+file = "Qwen3.5-4B-Q4_K_M.gguf"
+sources = [
+  { location = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf", sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", size_bytes = 2740937888 },
+]
+context = 8192
+tier = "summary-gpu-small"
+reasoning = "off"
+sampling = { temperature = 1.0, top_k = 20, top_p = 0.95, presence_penalty = 1.5 }
+
+[[model]]
+id = "gemma4:e4b"
+role = "chat"
+served_as = "gemma4-e4b"
+# Google's own QAT q4_0 file (first-party, ungated), chosen over the Q4_K_M
+# conversion the P0 spike had resolved. Loaded and answered on llama.cpp
+# b13119, CUDA and CPU images (P3, 2026-12-14).
+file = "gemma-4-E4B_q4_0-it.gguf"
+sources = [
+  { location = "hf:google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf", sha256 = "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee", size_bytes = 5154941280 },
+]
+context = 8192
+tier = "summary-cpu"
+reasoning = "off"
+sampling = { temperature = 1.0, top_k = 64, top_p = 0.95 }
+
+[[model]]
+id = "qwen3.5:0.8b"
+role = "chat"
+served_as = "qwen3.5-0.8b"
+file = "Qwen3.5-0.8B-Q4_K_M.gguf"
+sources = [
+  { location = "hf:unsloth/Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-Q4_K_M.gguf", sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517", size_bytes = 532517120 },
+]
+context = 8192
+tier = "summary-floor"
+reasoning = "off"
+sampling = { temperature = 1.0, top_k = 20, top_p = 0.95, presence_penalty = 1.5 }

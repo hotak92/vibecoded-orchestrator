@@ -42,9 +42,51 @@ pub fn vct_root_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    directories::UserDirs::new()
-        .map(|d| d.home_dir().join(".vct"))
+    user_home_dir()
+        .map(|home| home.join(".vct"))
         .unwrap_or_else(|| PathBuf::from(".vct"))
+}
+
+/// The user's home directory: the ONE lookup through the OS home API in the
+/// launcher workspace; every path derived from it goes through here (`~/.vct`'s fallback, `~/.claude.json`, `~/.claude/…`,
+/// `~/.vibecoded/…`, `~/.vct-secrets`, `~/.claude/projects`, the sibling
+/// `~/.vct*/launcher.db` walk, `{HOME}` in module manifests). No other file
+/// asks the OS for the home — `tests/state_dir_env_lint.rs` fails a direct
+/// `directories::UserDirs` / `dirs::home_dir` / `env::home_dir` /
+/// known-folder call in product code.
+///
+/// Two answers:
+///
+///   * **Debug builds** (`cfg(debug_assertions)`, which is what a test
+///     binary is): the test override when one is set —
+///     [`crate::test_env::TEST_HOME_ENV`], set only through the `test_env`
+///     guards — else the OS home.
+///   * **Release builds, and any test that set no override:**
+///     `directories::UserDirs::home_dir()`, exactly as before.
+///
+/// The override read is gated on `debug_assertions` and nothing else — the
+/// same rule as PR #446's for `mcp_registration`: `test_env` exists only
+/// under `cfg(any(test, debug_assertions))`, so a product line naming it
+/// outside that gate fails the RELEASE build (CI, v0.2.112).
+///
+/// Why the override exists (v0.2.112, measured on a real Windows 11
+/// machine): on Linux `UserDirs::home_dir()` reads `$HOME`, so a test that
+/// fakes `HOME` sandboxes every home-derived path. On Windows the same call
+/// is the known-folder API, which IGNORES `HOME`, `USERPROFILE` and
+/// `HOMEDRIVE`/`HOMEPATH` — so a faked `HOME` steers nothing there, and the
+/// launcher crate's unit tests rewrote the machine's real `~/.claude.json`
+/// and `~/.claude/settings.json` while the hub's suite opened the real
+/// `~/.vct/launcher.db` on every `/projects/{id}/env` request. One variable
+/// read inside the resolver is the one seam a test can steer on every OS.
+///
+/// It is honoured in debug builds as well as tests because the guards live
+/// in `test_env`, which is compiled into exactly those configurations.
+pub fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(home) = crate::test_env::test_home_override() {
+        return Some(home);
+    }
+    directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
 }
 
 /// Path to the "finetune in flight" sentinel for a global module
@@ -66,7 +108,13 @@ pub fn vct_root_dir() -> PathBuf {
 pub fn finetune_sentinel_path(module_id: &str) -> PathBuf {
     let safe: String = module_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     vct_root_dir().join(format!("{}.finetuning", safe))
 }
@@ -113,6 +161,36 @@ pub fn which_on_path(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The file to hand `Command::new` to RUN the program `name` found on PATH,
+/// or `None` when there is none.
+///
+/// Differs from [`which_on_path`] on Windows only: there `CreateProcess` runs
+/// `.exe`/`.cmd`/`.bat` but resolves a bare name to `name.exe` alone, so a
+/// program shipped as a `.cmd` shim (VS Code's `code`) is "not found" by
+/// `Command::new("code")`; and an extensionless file next to the shim (VS
+/// Code's `bin/code` is a POSIX shell script) is not runnable either. So this
+/// probes only the runnable suffixes, in `.exe`, `.cmd`, `.bat` order per PATH
+/// directory. On POSIX it is [`which_on_path`].
+pub fn which_spawnable(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let paths = lookup_path()?;
+        for dir in std::env::split_paths(&paths) {
+            for ext in ["exe", "cmd", "bat"] {
+                let p = dir.join(format!("{name}.{ext}"));
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        which_on_path(name)
+    }
 }
 
 /// The directories every launcher PATH lookup walks ([`which_on_path`], the
@@ -172,7 +250,8 @@ pub fn with_lookup_path<T>(path: Option<&std::ffi::OsStr>, f: impl FnOnce() -> T
             INJECTED_LOOKUP_PATH.with(|cell| *cell.borrow_mut() = prior);
         }
     }
-    let prior = INJECTED_LOOKUP_PATH.with(|cell| cell.replace(Some(path.map(|p| p.to_os_string()))));
+    let prior =
+        INJECTED_LOOKUP_PATH.with(|cell| cell.replace(Some(path.map(|p| p.to_os_string()))));
     let _restore = Restore(prior);
     f()
 }
@@ -216,8 +295,7 @@ pub(crate) fn current_injected_lookup_path() -> Option<std::ffi::OsString> {
 /// `../../..` covers the shipped `launcher/dist/<target>/` layout;
 /// `../../../..` covers a cargo dev build at `launcher/src-tauri/target/<profile>/`.
 /// Order is nearest-first: a genuinely adjacent clone still wins.
-pub const ORCHESTRATOR_HOP_SUFFIXES: [&str; 5] =
-    [".", "..", "../..", "../../..", "../../../.."];
+pub const ORCHESTRATOR_HOP_SUFFIXES: [&str; 5] = [".", "..", "../..", "../../..", "../../../.."];
 
 /// Resolve a bundled `.claude/scripts/<bin>` helper via the canonical
 /// four-tier ladder, or `None` if it isn't found anywhere.
@@ -318,6 +396,42 @@ pub fn resolve_orchestrator_script(bin: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// `which_spawnable` returns the runnable shim, never the extensionless
+    /// sibling (VS Code ships both `bin/code` and `bin/code.cmd` on Windows),
+    /// and finds nothing when only an unrunnable file is present.
+    #[test]
+    fn which_spawnable_picks_the_runnable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vct-fake-code"), b"#!/bin/sh").unwrap();
+        #[cfg(windows)]
+        {
+            let none = with_lookup_path(Some(dir.path().as_os_str()), || {
+                which_spawnable("vct-fake-code")
+            });
+            assert!(
+                none.is_none(),
+                "an extensionless file is not runnable on Windows"
+            );
+            let shim = dir.path().join("vct-fake-code.cmd");
+            std::fs::write(&shim, b"@echo off").unwrap();
+            let hit = with_lookup_path(Some(dir.path().as_os_str()), || {
+                which_spawnable("vct-fake-code")
+            });
+            assert_eq!(hit.as_deref(), Some(shim.as_path()));
+        }
+        #[cfg(not(windows))]
+        {
+            let hit = with_lookup_path(Some(dir.path().as_os_str()), || {
+                which_spawnable("vct-fake-code")
+            });
+            assert_eq!(
+                hit.as_deref(),
+                Some(dir.path().join("vct-fake-code").as_path())
+            );
+        }
+        assert!(with_lookup_path(None, || which_spawnable("vct-fake-code")).is_none());
+    }
+
     // The environment is process-wide: a test that changes it goes through
     // `test_env` (GLOBAL_ENV_MUTEX + restore-on-drop). v0.2.97 review R6:
     // this module used its own mutex, which ordered only its own tests.
@@ -409,9 +523,13 @@ mod tests {
         // R31 L-6 parity with `vco_lib.paths.vct_root_dir` (`.strip()`):
         // surrounding whitespace is stripped, and a whitespace-only value
         // means "not set" (home fallback) — never a literal "  " dir.
-        with_env("VCT_STATE_DIR", Some("  /tmp/vct-test-override  \n"), || {
-            assert_eq!(vct_root_dir(), PathBuf::from("/tmp/vct-test-override"));
-        });
+        with_env(
+            "VCT_STATE_DIR",
+            Some("  /tmp/vct-test-override  \n"),
+            || {
+                assert_eq!(vct_root_dir(), PathBuf::from("/tmp/vct-test-override"));
+            },
+        );
         with_env("VCT_STATE_DIR", Some("   "), || {
             let resolved = vct_root_dir();
             assert!(
@@ -432,6 +550,74 @@ mod tests {
                 resolved
             );
         });
+    }
+
+    /// The OS home, asked of the OS directly — the oracle for the two
+    /// resolver tests below, which must not use the resolver to check itself.
+    fn os_home() -> Option<PathBuf> {
+        directories::UserDirs::new().map(|d| d.home_dir().to_path_buf())
+    }
+
+    /// v0.2.112: with no test override set, `user_home_dir` IS the OS home
+    /// (`directories::UserDirs`), so a release build — and a test that never
+    /// took a guard — behave exactly as before the resolver existed.
+    #[test]
+    fn user_home_dir_is_the_os_home_when_no_override_is_set() {
+        with_env(crate::test_env::TEST_HOME_ENV, None, || {
+            assert_eq!(user_home_dir(), os_home());
+        });
+    }
+
+    /// v0.2.112: with the override set through the sanctioned guard, the
+    /// resolver answers the override — on every OS, which a faked `$HOME`
+    /// is not (Windows resolves home through the known-folder API).
+    /// Red against a resolver that goes straight to `directories::UserDirs`.
+    #[test]
+    fn user_home_dir_answers_the_test_override() {
+        let scratch = tempfile::tempdir().unwrap();
+        // ONE guard for both variables: `GLOBAL_ENV_MUTEX` is not reentrant.
+        crate::test_env::with_env_vars(
+            &[
+                (
+                    crate::test_env::TEST_HOME_ENV,
+                    Some(scratch.path().to_str().unwrap()),
+                ),
+                ("VCT_STATE_DIR", None),
+            ],
+            || {
+                assert_eq!(user_home_dir(), Some(scratch.path().to_path_buf()));
+                // And every home-derived path follows it.
+                assert_eq!(vct_root_dir(), scratch.path().join(".vct"));
+            },
+        );
+    }
+
+    /// A blank override means "not set" (same rule as `VCT_STATE_DIR`).
+    #[test]
+    fn user_home_dir_ignores_a_blank_override() {
+        with_env(crate::test_env::TEST_HOME_ENV, Some("   "), || {
+            assert_eq!(user_home_dir(), os_home());
+        });
+    }
+
+    /// PIN (v0.2.112): this crate's test binary starts ON the state-dir
+    /// floor — `VCT_STATE_DIR` set by the `[env]` row of
+    /// `launcher/src-tauri/.cargo/config.toml`, and not the real `~/.vct`.
+    ///
+    /// Nothing else enforces the floor: it is one config row, and with it
+    /// gone every unguarded `Db::open()` / `vct_root_dir()` write in this
+    /// binary lands on the developer's or the runner's real state dir
+    /// (measured: `cargo test -p vct-hub --lib` grew the real `launcher.db`
+    /// by 12 KB on a Windows machine). Red-proof: delete the row, this
+    /// fails. Sibling pin in `vct-hub`: `lockfile::tests::
+    /// this_test_binary_starts_on_the_state_dir_floor`.
+    #[test]
+    fn this_test_binary_starts_on_the_state_dir_floor() {
+        assert_eq!(
+            crate::test_env::state_dir_floor_problem(),
+            None,
+            "the VCT_STATE_DIR test-isolation floor does not hold in this binary"
+        );
     }
 
     #[test]
@@ -531,7 +717,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("vct-fake-git");
         std::fs::write(&fake, b"#!/bin/sh\n").unwrap();
-        let hit = with_lookup_path(Some(dir.path().as_os_str()), || spawn_program("vct-fake-git"));
+        let hit = with_lookup_path(Some(dir.path().as_os_str()), || {
+            spawn_program("vct-fake-git")
+        });
         assert_eq!(PathBuf::from(hit), fake);
         let miss = with_lookup_path(Some(dir.path().as_os_str()), || spawn_program("git"));
         let miss = PathBuf::from(miss);
@@ -540,7 +728,9 @@ mod tests {
         assert!(!PathBuf::from(unset).exists());
         // The injection is per thread: another thread sees the bare name.
         let other = with_lookup_path(Some(dir.path().as_os_str()), || {
-            std::thread::spawn(|| spawn_program("vct-fake-git")).join().unwrap()
+            std::thread::spawn(|| spawn_program("vct-fake-git"))
+                .join()
+                .unwrap()
         });
         assert_eq!(other, std::ffi::OsString::from("vct-fake-git"));
     }

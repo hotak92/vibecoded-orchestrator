@@ -6,11 +6,12 @@
 //! facade re-exports every symbol so existing call-sites and the
 //! `installer::tests` module keep resolving them via `super::*`.
 //!
-//! CROSS-LANGUAGE PARITY NOTE: `detect_python`'s POSIX `vec![...]` python
-//! candidate list is one leg of the three-way mirror locked by
-//! `tests/test_python_candidate_parity.py` (install.sh / install.ps1 /
-//! this file). The parity test globs the installer submodule set, so this
-//! list is still discovered here.
+//! CROSS-LANGUAGE PARITY NOTE: `detect_python` asks
+//! `vct_launcher_core::python_resolve::bootstrap_python` for its interpreter
+//! (v0.2.112). That module's POSIX candidate table is one leg of the
+//! three-way mirror locked by `tests/test_python_candidate_parity.py`
+//! (install.sh / install.ps1 / `python_resolve.rs`) — the list is no longer
+//! in this file.
 
 use std::path::Path;
 
@@ -77,8 +78,10 @@ pub(crate) async fn enumerate_amd_cards() -> Vec<crate::commands::gpu_policy::Gp
             let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
             if lines.len() >= 2 {
                 // Find the "VRAM Total Memory" column from the header.
-                let header: Vec<String> =
-                    lines[0].split(',').map(|h| h.trim().to_ascii_lowercase()).collect();
+                let header: Vec<String> = lines[0]
+                    .split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .collect();
                 let vram_col = header
                     .iter()
                     .position(|h| h.contains("vram") && h.contains("total"));
@@ -87,9 +90,8 @@ pub(crate) async fn enumerate_amd_cards() -> Vec<crate::commands::gpu_policy::Gp
                         let values: Vec<&str> = row.split(',').map(|v| v.trim()).collect();
                         if let Some(cell) = values.get(col) {
                             if let Ok(bytes) = cell.parse::<f64>() {
-                                let vram_gb = (bytes / 1024.0 / 1024.0 / 1024.0 * 100.0)
-                                    .round()
-                                    / 100.0;
+                                let vram_gb =
+                                    (bytes / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0;
                                 out.push(crate::commands::gpu_policy::GpuCandidate {
                                     vendor: "amd".to_string(),
                                     name: "AMD GPU (ROCm)".to_string(),
@@ -174,7 +176,10 @@ pub(crate) async fn enumerate_gpus() -> Vec<crate::commands::gpu_policy::GpuCand
         .into_iter()
         .map(|c| {
             if amd_root && amd_discrete && c.vram_gb > 0.0 && c.vram_gb <= 2.0 {
-                GpuCandidate { is_integrated: true, ..c }
+                GpuCandidate {
+                    is_integrated: true,
+                    ..c
+                }
             } else {
                 c
             }
@@ -262,10 +267,7 @@ pub(crate) fn vendor_from_lspci(line: &str) -> &'static str {
 pub(crate) fn pci_bus_from_lspci(line: &str) -> String {
     // lspci lines start with "BB:DD.F " (hex bus:device.function).
     let trimmed = line.trim_start();
-    let token: String = trimmed
-        .chars()
-        .take_while(|c| !c.is_whitespace())
-        .collect();
+    let token: String = trimmed.chars().take_while(|c| !c.is_whitespace()).collect();
     // Validate shape "xx:yy.z" loosely; otherwise return empty.
     if token.contains(':') && token.contains('.') {
         token.to_ascii_lowercase()
@@ -299,7 +301,8 @@ pub(crate) async fn detect_runtime_version(cmd: &str) -> Option<String> {
     if !check_command_exists(cmd).await {
         return None;
     }
-    let out = tokio::process::Command::new(cmd).silent()
+    let out = tokio::process::Command::new(cmd)
+        .silent()
         .arg("--version")
         .output()
         .await
@@ -311,7 +314,12 @@ pub(crate) async fn detect_runtime_version(cmd: &str) -> Option<String> {
     // Typical: "podman version 4.7.0" / "Docker version 27.0.3, build abc"
     let version = raw
         .split_whitespace()
-        .find(|tok| tok.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+        .find(|tok| {
+            tok.chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
+        })
         .map(|s| s.trim_end_matches(',').to_string());
     Some(match version {
         Some(v) => format!("{} {}", cmd, v),
@@ -356,7 +364,8 @@ pub(crate) fn detect_ram_gb_native() -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn detect_ram_gb_native() -> Option<u64> {
-    let out = std::process::Command::new("sysctl").silent()
+    let out = std::process::Command::new("sysctl")
+        .silent()
         .args(["-n", "hw.memsize"])
         .output()
         .ok()?;
@@ -455,7 +464,8 @@ pub(crate) async fn check_command_exists(cmd: &str) -> bool {
         }
         cmd_builder.output().await
     } else {
-        tokio::process::Command::new("which").silent()
+        tokio::process::Command::new("which")
+            .silent()
             .arg(cmd)
             .output()
             .await
@@ -464,73 +474,29 @@ pub(crate) async fn check_command_exists(cmd: &str) -> bool {
     matches!(check, Ok(output) if output.status.success())
 }
 
+/// The interpreter the first install runs under (`install.py`, which needs
+/// only the standard library): a REAL system Python >= 3.11, or "none".
+///
+/// v0.2.112: the candidate list and the probe live in ONE home,
+/// `vct_launcher_core::python_resolve::bootstrap_python` (its module doc has
+/// the Windows and POSIX orders and why). Until then this carried its own
+/// list and answered with the bare NAME that had passed the probe, so every
+/// consumer of `system.python_cmd` spawned by bare name. The answer is now
+/// the interpreter's ABSOLUTE path; a Microsoft Store stub never passes the
+/// probe (it prints the Store text and exits 9009) and nothing is spawned
+/// with a console window.
 pub(crate) async fn detect_python() -> (bool, String, String) {
-    // On Windows, prefer `py` (the Python launcher — bundled with
-    // python.org installer) over bare `python` because `python` on
-    // Windows can be the Microsoft Store stub at
-    // C:\Users\<u>\AppData\Local\Microsoft\WindowsApps\python.exe
-    // which redirects to the Store on first run instead of executing.
-    // `py` always points to a real interpreter when one's installed
-    // via python.org or PythonManager. Reported 2026-04-28: the wizard
-    // got stuck in "Creating…" with a flashing python.exe console
-    // window because the picked python_cmd was a Store-managed stub.
-    // CROSS-LANGUAGE PARITY (v0.2.53 NEW-3): the POSIX `else { vec![...] }`
-    // branch below is a MIRROR — it must stay identical, in order, to the
-    // other two bootstrap Python probes:
-    //   * install.sh   → find_python `for cmd in ...`
-    //   * install.ps1  → Find-Python `$candidates`
-    // The mirror is deliberate (C-tier, justified): install.sh / install.ps1
-    // run at bootstrap on a fresh machine with NO jq / interpreter / launcher
-    // available, so a shared data file cannot be safely parsed there — the
-    // three lists are locked instead by tests/test_python_candidate_parity.py
-    // (extracts all three literal lists, asserts sh == ps1 == rs for POSIX).
-    // Edit all three + keep that test green when this list changes.
-    //
-    // WHY the POSIX list carries `python3.13`: a Linux box where the user has
-    // ONLY python3.13 (no `python3` alias — Fedora / some Arch derivatives)
-    // must report has_python=true for the launcher-driven detect_system()
-    // path, matching what install.sh already accepts.
-    //
-    // Windows INTENTIONALLY diverges (NOT part of the parity assertion):
-    // prefer `py` (the python.org launcher) over bare `python`, because
-    // `python` on Windows is often the Microsoft Store stub at
-    // C:\Users\<u>\AppData\Local\Microsoft\WindowsApps\python.exe, which
-    // redirects to the Store on first run instead of executing. Reported
-    // 2026-04-28: the wizard got stuck in "Creating…" with a flashing
-    // python.exe console window because the picked python_cmd was that stub.
-    let candidates = if cfg!(windows) {
-        vec!["py", "python3", "python"]
-    } else {
-        vec!["python3.13", "python3.12", "python3.11", "python3", "python"]
-    };
+    use vct_launcher_core::python_resolve::{bootstrap_python_with_version, BootstrapPython};
 
-    for cmd in candidates {
-        let mut tcmd = tokio::process::Command::new(cmd);
-        tcmd.args(["-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"]);
-        // Suppress empty cmd window flash on Windows.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            tcmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    // The probe is a blocking child per candidate: off the async worker.
+    let found = tauri::async_runtime::spawn_blocking(bootstrap_python_with_version)
+        .await
+        .ok()
+        .flatten();
+    match found {
+        Some(BootstrapPython { exe, version }) => {
+            (true, version, exe.to_string_lossy().into_owned())
         }
-        let result = tcmd.output().await;
-
-        if let Ok(output) = result {
-            if output.status.success() {
-                let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                // Check >= 3.11
-                let parts: Vec<&str> = version.split('.').collect();
-                if parts.len() >= 2 {
-                    let major: u32 = parts[0].parse().unwrap_or(0);
-                    let minor: u32 = parts[1].parse().unwrap_or(0);
-                    if major >= 3 && minor >= 11 {
-                        return (true, version, cmd.to_string());
-                    }
-                }
-            }
-        }
+        None => (false, String::new(), String::new()),
     }
-
-    (false, String::new(), String::new())
 }
-

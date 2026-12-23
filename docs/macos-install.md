@@ -4,7 +4,7 @@ This doc covers the macOS install walkthrough, first-launch user experience, aut
 
 ## TL;DR
 
-- **Apple Silicon (M1/M2/M3/M4) only.** Intel x86_64 builds are NOT shipped — see "Why no Intel build?" below.
+- **Apple Silicon (M1/M2/M3/M4) only.** Intel x86_64 builds are not shipped yet (best-effort support planned for v0.2.110) — see "Why no Intel build yet?" below.
 - Binaries are **ad-hoc codesigned** (`codesign --force --deep --sign -`) but NOT signed with an Apple Developer ID. Gatekeeper warns on first launch; you bypass it once and the binary runs normally afterwards.
 - Full Developer ID + notarization is **deferred** to a follow-up patch once Apple credentials are provisioned. Until then, you'll see the "can't be verified by Apple" dialog the first time.
 - The dist binary lives at [`launcher/dist/macos-arm64/vct-launcher`](../launcher/dist/macos-arm64/). `launcher/dist/experimental_macOS/` is retained as a legacy fallback in the binary-discovery search order (`start-launcher.command` and `scripts/post-install-launcher.sh` check it after `macos-arm64/`); releases only populate `macos-arm64/`.
@@ -20,13 +20,15 @@ cd vibecoded-orchestrator
 bash first-install.command
 ```
 
+Or download `vibecoded-orchestrator-<version>-macos-arm64.zip` from the GitHub Release, extract it and run `first-install.command` from the extracted folder: the zip is the same tree as a clone (minus `tests/` and `.github/`), with the binaries already in `launcher/dist/macos-arm64/`. Strip the quarantine flag from the extracted folder first (`xattr -dr com.apple.quarantine <folder>`, see below); if Finder will not run the `.command`, `bash first-install.command` from Terminal does the same.
+
 `first-install.command` is the macOS shim (~130 LoC; see [`first-install.command:1-131`](../first-install.command)). It runs three steps in order, all forwarding your argv verbatim to `install.py`:
 
 1. **Python detect** — Apple Silicon Homebrew cascade first (`/opt/homebrew/opt/python@3.13/bin/python3.13`, `/opt/homebrew/opt/python@3.12/bin/python3.12`, `/opt/homebrew/opt/python@3.11/bin/python3.11`, then `/opt/homebrew/bin/python3.{13,12,11}`), then PATH (`python3.13`, `python3.12`, `python3.11`, `python3`, `python`). Each candidate is version-probed (`sys.version_info >= (3, 11)`); the first match wins. Intel Homebrew under `/usr/local/bin/` is reached via PATH probes. If no usable Python is found and Homebrew is installed, the shim prompts to run `brew install python@3.13` and re-probes.
 
-2. **Bootstrap prepass** — `install.py --bootstrap --json` writes a system-detection envelope to `state/logs/bootstrap-prepass.json`. Read-only; no network, no prompts. The envelope's `system.podman.machine_running` field is the cue for the next step.
+2. **Bootstrap prepass** — `install.py --bootstrap --json` writes a system-detection envelope to `state/logs/bootstrap-prepass.json`. Read-only; no network, no prompts. Optional — a failure does not stop the install — but not silent: its error goes to `state/logs/bootstrap-prepass.stderr` and the shim prints the exit code and the end of that error. The envelope's `system.podman.machine_running` field is the cue for the next step.
 
-3. **Full install** — `install.py <forwarded args>` runs the canonical 10-step flow (Python check → system detection → optional companions → venv → dependencies → containers → Ollama models → Weaviate collections + KG seed → MCP server registration in `~/.claude.json` → Claude CLI check).
+3. **Full install** — `install.py <forwarded args>` runs the canonical 10-step flow (Python check → system detection → optional companions → venv → dependencies → containers → local models → Weaviate collections + KG seed → MCP server registration in `~/.claude.json` → Claude CLI check).
 
 On `install.py` exit 0 and unless `--no-auto-launch` was passed, the shim then runs `scripts/post-install-launcher.sh`, which probes for a launcher binary, offers download / build / skip, strips `com.apple.quarantine` from any downloaded binary, and detaches the GUI process. The shim keeps the Terminal window open if `install.py` exits non-zero so you can read the error.
 
@@ -53,7 +55,7 @@ The bootstrap prepass detects `podman.machine_running == false` and surfaces thi
 | Target | Status | Why |
 |---|---|---|
 | `aarch64-apple-darwin` (Apple Silicon) | **Shipped** | GitHub-hosted `macos-latest` runner produces this natively. |
-| `x86_64-apple-darwin` (Intel) | **Not shipped** | GitHub hosts no Intel macOS runners (the `macos-13` image is deprecated), and Apple stopped selling Intel Macs in late 2023. Revisit if user demand surfaces — cross-compile path is `--target x86_64-apple-darwin` from the arm64 runner. |
+| `x86_64-apple-darwin` (Intel) | **Not shipped yet — best-effort support planned for v0.2.110** | Needs an x64 build leg on GitHub's Intel macOS runner image, an architecture-aware binary pick in the start scripts (`uname -m`), a platform marker for dependencies without macOS x86_64 wheels, and an install test on an Intel Mac. See [ROADMAP.md](ROADMAP.md). |
 
 ## First launch (Gatekeeper bypass)
 
@@ -62,16 +64,25 @@ VCT was not signed with an Apple Developer ID; the build is ad-hoc signed for st
 - macOS 14 (Sonoma) and earlier: **"vct-launcher cannot be opened because Apple cannot check it for malicious software."**
 - macOS 15 (Sequoia) and later: **"vct-launcher Not Opened" / "Apple could not verify ..."**
 
-Both dialogs are routine for ad-hoc-signed binaries. To bypass:
+Both dialogs are routine for ad-hoc-signed binaries. Before you allow it, make sure the zip came from this
+repository's Releases page and that its checksum matches (see "Check the download" below).
 
-### Method 1 — Right-click → Open (Finder, simplest)
+### Method 1 — System Settings → Privacy & Security (every macOS version; the only GUI route on macOS 15+)
 
-1. Open Finder, locate `vct-launcher` (or `vct-launcher.app` if you've wrapped it).
-2. **Right-click** (or Control-click) → **Open**.
-3. The dialog now offers an explicit **Open** button (vs. just "Cancel"). Click it.
-4. macOS records your explicit approval; subsequent launches skip the warning.
+Since macOS 15 (Sequoia), right-click → Open no longer offers a bypass: the dialog only has **Done** and
+**Move to Trash**. Use System Settings instead:
 
-Important: double-clicking from Finder does NOT show the "Open anyway" option on Sequoia+ — you MUST use the right-click route to surface it.
+1. Double-click the file you want to run (the first time, `first-install.command`; later possibly
+   `start-launcher.command` or `vct-launcher`). macOS refuses it: click **Done** — not "Move to Trash".
+2. Open the Apple menu → **System Settings** → **Privacy & Security**, scroll down to **Security**: the line
+   "\"first-install.command\" was blocked to protect your Mac" has an **Open Anyway** button. It stays there for about an
+   hour after step 1.
+3. Click **Open Anyway**, then **Open Anyway** again in the confirmation dialog, and authenticate with your password or
+   Touch ID (an administrator account is required).
+4. macOS records the approval; later launches of that same file run without the warning. Each other downloaded file
+   may need the same steps the first time.
+
+On a Mac managed by an organization the button can be disabled by policy — ask your IT department.
 
 ### Method 2 — `xattr` (terminal, scriptable)
 
@@ -84,9 +95,17 @@ xattr -d com.apple.quarantine /path/to/vct-hub
 
 This is idempotent (an `xattr: ... No such xattr` error means the quarantine flag wasn't set — safe to ignore).
 
-### Method 3 — System Settings → Privacy & Security (macOS 13+)
+### Method 3 — Right-click → Open (macOS 14 Sonoma and earlier only)
 
-After macOS blocks the first launch, the warning dialog leaves an entry under **System Settings → Privacy & Security**. Scroll to the bottom, find the "vct-launcher was blocked..." line, click **Open Anyway**. Confirms in a second dialog and runs.
+1. In Finder, **right-click** (or Control-click) the file → **Open**.
+2. The dialog now offers an explicit **Open** button. Click it; later launches skip the warning.
+
+On macOS 15 and later this route no longer works — use Method 1.
+
+### Check the download
+
+In Terminal type `shasum -a 256 ` (with the trailing space), drag the `.zip` into the window and press Return. The
+result must equal the content of the `.zip.sha256` file published next to the zip on the same Releases page.
 
 ## Auto-start (vct-hub LaunchAgent)
 
@@ -172,7 +191,7 @@ If neither Podman nor Docker Desktop is installed, install one:
 
 ### "GPU passthrough doesn't work"
 
-Apple Silicon Macs cannot pass the Metal GPU through to containers. The orchestrator's compose files detect this and degrade to CPU-only — same as the Linux fallback when CDI is absent. Workloads that need GPU (Ollama embeddings, the optional code-embed service) will run on CPU at degraded speed. This is a platform limitation, not a VCT bug.
+Apple Silicon Macs cannot pass the Metal GPU through to containers. The orchestrator's compose files detect this and degrade to CPU-only — same as the Linux fallback when CDI is absent. Workloads that need GPU (local-model embeddings, the optional code-embed service) will run on CPU at degraded speed. This is a platform limitation, not a VCT bug.
 
 ### "The `vct-hub` LaunchAgent crashes in a loop"
 
@@ -205,14 +224,12 @@ rm -rf "$HOME/.vct"
 #    Manual edit if needed: ~/.claude.json (mcpServers section).
 ```
 
-## Why no Intel build?
+## Why no Intel build yet?
 
-GitHub Actions hosts no Intel macOS runners (the `macos-13` image — the last Intel one — is deprecated; actions/runner-images #13046), so CI cannot produce a natively-built and smoke-tested Intel binary.
-
-Cross-compiling from the arm64 runner with `--target x86_64-apple-darwin` is technically possible but:
-
-- Tauri's bundling chain plus the SvelteKit frontend embedding have cross-target paper cuts on this path; shipping it without a real Intel-Mac smoke test would be irresponsible.
-- Apple stopped selling Intel Macs in late 2023. The active cohort is shrinking month-over-month; for a tier-2 alpha, it's not worth blocking releases on.
+Until now CI produced and smoke-tested only the Apple Silicon binary. GitHub does offer an Intel macOS runner image
+(`macos-15-intel`), so a natively built and tested Intel binary is possible: best-effort Intel support is planned for
+v0.2.110 (an x64 build leg, an architecture-aware binary pick in the start scripts, platform markers for dependencies
+without macOS x86_64 wheels, and an install test on a real Intel Mac). Until it ships, Intel is not supported.
 
 If you have an Intel Mac and need a build, the build script `scripts/build-bundled-launcher.sh` runs identically on Intel Darwin — you can build locally:
 
@@ -223,7 +240,7 @@ cd vibecoded-orchestrator
 bash scripts/build-bundled-launcher.sh
 # Binary lands at launcher/dist/macos-x64/vct-launcher.
 codesign --force --deep --sign - launcher/dist/macos-x64/vct-launcher
-# Then run via the right-click → Open flow above.
+# Then allow it via System Settings → Privacy & Security (Method 1 above).
 ```
 
 ## Related references

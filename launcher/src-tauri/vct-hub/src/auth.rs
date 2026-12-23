@@ -173,7 +173,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// `boot_token::parse_bearer` (case-insensitive scheme per RFC 7235
 /// §2.1, case-sensitive token).
 fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let raw = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     boot_token::parse_bearer(raw)
 }
 
@@ -238,7 +241,11 @@ fn is_exempt_path(path: &str) -> bool {
         //   token → token/refresh
         // (a trailing empty segment from a "…/" path is tolerated). Same
         // exact-tail discipline the rl/events arm below already uses.
-        let trimmed_len = if parts.last() == Some(&"") { parts.len() - 1 } else { parts.len() };
+        let trimmed_len = if parts.last() == Some(&"") {
+            parts.len() - 1
+        } else {
+            parts.len()
+        };
         if parts[1] == "db"
             && trimmed_len >= 5
             && parts[2] == "projects"
@@ -320,7 +327,10 @@ pub(crate) fn per_project_token_route(path: &str) -> Option<&str> {
     if project_id.is_empty() {
         return None;
     }
-    let scoped = matches!(parts.as_slice()[1..], ["env"] | ["config"] | ["codegraph", "analyzed"]);
+    let scoped = matches!(
+        parts.as_slice()[1..],
+        ["env"] | ["config"] | ["codegraph", "analyzed"]
+    );
     if scoped {
         Some(project_id)
     } else {
@@ -448,11 +458,7 @@ fn evaluate_project_route_auth(
 /// addressed at project B's id/slug therefore still hard-403s — this only
 /// rescues the case where the URL's slug and the token both name the SAME
 /// project.
-fn scoped_token_owns_url_project(
-    req: &Request<Body>,
-    owner: &str,
-    url_segment: &str,
-) -> bool {
+fn scoped_token_owns_url_project(req: &Request<Body>, owner: &str, url_segment: &str) -> bool {
     let Some(db_handle) = req.extensions().get::<LauncherDbHandle>().cloned() else {
         return false; // cannot canonicalize → fail closed.
     };
@@ -595,12 +601,8 @@ pub async fn require_auth(req: Request<Body>, next: Next) -> Response {
             .cloned()
             .unwrap_or_else(ProjectTokenRegistry::empty);
 
-        match evaluate_project_route_auth(
-            url_project_id,
-            provided,
-            state.token.as_str(),
-            &registry,
-        ) {
+        match evaluate_project_route_auth(url_project_id, provided, state.token.as_str(), &registry)
+        {
             ProjectRouteAuth::ProjectToken => return next.run(req).await,
             ProjectRouteAuth::WrongProject { owner } => {
                 // v0.2.77 Part 8 Task 4d — slug canonicalization. The
@@ -679,11 +681,7 @@ fn unauthorized_response() -> Response {
 mod tests {
     use super::*;
 
-    use axum::{
-        http::StatusCode,
-        routing::get,
-        Router,
-    };
+    use axum::{http::StatusCode, routing::get, Router};
 
     // Note: `Method` and `Request` come into scope via the parent
     // module's imports. `Body` is no longer used here (we use the
@@ -702,7 +700,8 @@ mod tests {
         let t = generate_token().expect("rng works");
         assert_eq!(t.len(), TOKEN_BYTES * 2, "token is hex-encoded 32 bytes");
         assert!(
-            t.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            t.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
             "token must be lowercase hex, got: {}",
             t
         );
@@ -794,10 +793,7 @@ mod tests {
             write_token_file(&t2).unwrap();
             let on_disk_2 = std::fs::read_to_string(root.join(TOKEN_FILE)).unwrap();
 
-            assert_ne!(
-                on_disk_1, on_disk_2,
-                "every startup must rotate the token"
-            );
+            assert_ne!(on_disk_1, on_disk_2, "every startup must rotate the token");
             assert_eq!(on_disk_1, t1);
             assert_eq!(on_disk_2, t2);
         });
@@ -887,11 +883,13 @@ mod tests {
         // Out-of-shape db paths — must NOT be exempt:
         assert!(!is_exempt_path("/api/v1/modules/m/db/admin/dump"));
         assert!(!is_exempt_path("/api/v1/modules/m/db/projects/p1")); // no /rows/{table}
-        assert!(!is_exempt_path("/api/v1/modules/m/db/projects/p1/rows/t/k/extra")); // too deep
-        // Out-of-shape token paths — must NOT be exempt:
+        assert!(!is_exempt_path(
+            "/api/v1/modules/m/db/projects/p1/rows/t/k/extra"
+        )); // too deep
+            // Out-of-shape token paths — must NOT be exempt:
         assert!(!is_exempt_path("/api/v1/modules/m/token/issue"));
         assert!(!is_exempt_path("/api/v1/modules/m/token")); // bare
-        // The exact registered shapes — still exempt:
+                                                             // The exact registered shapes — still exempt:
         assert!(is_exempt_path("/api/v1/modules/m/db/projects/p1/rows/t"));
         assert!(is_exempt_path("/api/v1/modules/m/db/projects/p1/rows/t/k"));
         assert!(is_exempt_path("/api/v1/modules/m/token/refresh"));
@@ -966,10 +964,7 @@ mod tests {
     /// via `AuthState` PLUS a `ProjectTokenRegistry` extension, both
     /// `/env` and `/config` routes mounted. `projects` maps project_id →
     /// per-project token.
-    fn router_with_project_tokens(
-        global_token: &str,
-        projects: &[(&str, &str)],
-    ) -> Router {
+    fn router_with_project_tokens(global_token: &str, projects: &[(&str, &str)]) -> Router {
         let auth_state = AuthState::new(global_token.to_string());
         let mut map = std::collections::HashMap::new();
         for (pid, tok) in projects {
@@ -1102,7 +1097,10 @@ mod tests {
         // NOT see.
         let client = reqwest::Client::new();
         let resp = client
-            .request(reqwest::Method::OPTIONS, format!("{}/api/v1/projects/p1/env", base))
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("{}/api/v1/projects/p1/env", base),
+            )
             .send()
             .await
             .expect("hub reachable");
@@ -1117,7 +1115,10 @@ mod tests {
 
     #[test]
     fn per_project_token_route_matches_env_and_config_only() {
-        assert_eq!(per_project_token_route("/api/v1/projects/p1/env"), Some("p1"));
+        assert_eq!(
+            per_project_token_route("/api/v1/projects/p1/env"),
+            Some("p1")
+        );
         assert_eq!(
             per_project_token_route("/api/v1/projects/p1/config"),
             Some("p1")
@@ -1136,7 +1137,10 @@ mod tests {
         assert_eq!(per_project_token_route("/api/v1/projects/p1/env/sub"), None);
         assert_eq!(per_project_token_route("/api/v1/projects"), None);
         assert_eq!(per_project_token_route("/api/v1/projects//env"), None);
-        assert_eq!(per_project_token_route("/api/v1/projects/p1/codegraph-builds"), None);
+        assert_eq!(
+            per_project_token_route("/api/v1/projects/p1/codegraph-builds"),
+            None
+        );
         // v0.2.105 fix round: the baseline stamp is per-project-scoped,
         // and only that exact tail.
         assert_eq!(
@@ -1152,9 +1156,18 @@ mod tests {
             None,
             "only the analyzed leaf is scoped; the extras stamp keeps the global token"
         );
-        assert_eq!(per_project_token_route("/api/v1/projects/p1/codegraph"), None);
-        assert_eq!(per_project_token_route("/api/v1/projects/p1/codegraph/"), None);
-        assert_eq!(per_project_token_route("/api/v1/projects//codegraph/analyzed"), None);
+        assert_eq!(
+            per_project_token_route("/api/v1/projects/p1/codegraph"),
+            None
+        );
+        assert_eq!(
+            per_project_token_route("/api/v1/projects/p1/codegraph/"),
+            None
+        );
+        assert_eq!(
+            per_project_token_route("/api/v1/projects//codegraph/analyzed"),
+            None
+        );
         // Module-scoped config route lives under /modules/, not /projects/.
         assert_eq!(
             per_project_token_route("/api/v1/modules/m/projects/p1/config"),
@@ -1180,7 +1193,9 @@ mod tests {
         // (so the caller can attempt slug canonicalization before 403).
         assert_eq!(
             evaluate_project_route_auth("proj-a", "token-b", global, &reg),
-            ProjectRouteAuth::WrongProject { owner: "proj-b".to_string() }
+            ProjectRouteAuth::WrongProject {
+                owner: "proj-b".to_string()
+            }
         );
         // (Global-token posture: ALWAYS refused since v0.2.97 removed the
         // opt-in — asserted explicitly at the end of this test under a
@@ -1196,7 +1211,9 @@ mod tests {
         // fallback then decides — here there's no DB, so it fails closed.
         assert_eq!(
             evaluate_project_route_auth("proj-unknown", "token-a", global, &reg),
-            ProjectRouteAuth::WrongProject { owner: "proj-a".to_string() }
+            ProjectRouteAuth::WrongProject {
+                owner: "proj-a".to_string()
+            }
         );
 
         // Global-token posture — ALWAYS refused; even the OLD opt-in
@@ -1262,7 +1279,10 @@ mod tests {
         .await;
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/api/v1/projects/proj-a/codegraph/analyzed", base))
+            .post(format!(
+                "{}/api/v1/projects/proj-a/codegraph/analyzed",
+                base
+            ))
             .header("Authorization", "Bearer tok-a")
             .json(&serde_json::json!({"commit": "abcdef1"}))
             .send()
@@ -1286,7 +1306,10 @@ mod tests {
         .await;
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/api/v1/projects/proj-a/codegraph/analyzed", base))
+            .post(format!(
+                "{}/api/v1/projects/proj-a/codegraph/analyzed",
+                base
+            ))
             .header("Authorization", "Bearer global-tok")
             .json(&serde_json::json!({"commit": "abcdef1"}))
             .send()
@@ -1310,7 +1333,10 @@ mod tests {
         .await;
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/api/v1/projects/proj-a/codegraph/analyzed", base))
+            .post(format!(
+                "{}/api/v1/projects/proj-a/codegraph/analyzed",
+                base
+            ))
             .header("Authorization", "Bearer tok-b")
             .json(&serde_json::json!({"commit": "abcdef1"}))
             .send()
@@ -1492,13 +1518,17 @@ mod tests {
     impl LegacyFlagGuard {
         /// Acquire the lock and set the flag to `value`.
         fn set(value: &str) -> Self {
-            let guard = Self { lock: vct_launcher_core::test_env::env_lock() };
+            let guard = Self {
+                lock: vct_launcher_core::test_env::env_lock(),
+            };
             guard.reset(value);
             guard
         }
         /// Acquire the lock with the flag cleared.
         fn cleared() -> Self {
-            let guard = Self { lock: vct_launcher_core::test_env::env_lock() };
+            let guard = Self {
+                lock: vct_launcher_core::test_env::env_lock(),
+            };
             guard.reclear();
             guard
         }
@@ -1550,7 +1580,10 @@ mod tests {
         // accepted or silently ignored.
         let notice = removed_legacy_global_env_notice();
         assert!(notice.contains("REMOVED in v0.2.97"), "notice: {notice}");
-        assert!(notice.contains("hub.token.<project_id>"), "notice: {notice}");
+        assert!(
+            notice.contains("hub.token.<project_id>"),
+            "notice: {notice}"
+        );
         assert!(notice.contains("Unset"), "notice: {notice}");
     }
 
@@ -1794,13 +1827,7 @@ mod tests {
         // — the slug-canonicalization (4d) helper also reads the DB handle
         // from request extensions, so it must be exercised through the real
         // production layer order, not a masking hand-rolled one.
-        crate::server::apply_auth_layers(
-            routes,
-            db,
-            auth_state,
-            registry,
-            test_cors_layer(),
-        )
+        crate::server::apply_auth_layers(routes, db, auth_state, registry, test_cors_layer())
     }
 
     /// A scoped token addressed by the project's SLUG (which canonicalizes

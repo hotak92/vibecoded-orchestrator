@@ -52,6 +52,25 @@ pub fn router(db: Db) -> Router {
 // Health
 // ---------------------------------------------------------------------------
 
+/// Version of the EXTERNAL API contract that `/api/v1/health` publishes as
+/// `api_contract_version` (v0.2.111).
+///
+/// This number covers exactly the surface declared in
+/// `docs/EXTERNAL_API_CONTRACT.md`: the three stable-for-external-importers
+/// `vco_lib` modules (`project_config`, `service_endpoints`,
+/// `gateway_client`) plus the two stable CLI oracles (`wait_guard`,
+/// `bash_security`). A backward-incompatible change to ANY declared surface
+/// bumps it, and the new value is discovered here.
+///
+/// It is intentionally INDEPENDENT of:
+///   * `RESOLVER_PROTOCOL_VERSION` (the `/config` JSON schema version, mirrored
+///     in `vco_lib/project_config.py` and `config_api.rs`), and
+///   * the access-check protocol version.
+///
+/// There is no Python/Rust mirror of this constant: the hub health field is
+/// the one published discovery mechanism.
+pub const API_CONTRACT_VERSION: u32 = 1;
+
 async fn health() -> impl IntoResponse {
     // v0.2.69 (hub-staleness home #3): expose the build fingerprint
     // alongside `version`. The compile-time workspace `version` is blind to
@@ -64,6 +83,10 @@ async fn health() -> impl IntoResponse {
         "service": "vct-hub",
         "version": env!("CARGO_PKG_VERSION"),
         "build_fingerprint": crate::identity::build_fingerprint(),
+        // Additive (v0.2.111): the external API contract version, discovered
+        // here by external importers — see `docs/EXTERNAL_API_CONTRACT.md`.
+        // Every pre-existing key above is unchanged.
+        "api_contract_version": API_CONTRACT_VERSION,
     }))
 }
 
@@ -88,20 +111,14 @@ async fn register_app(
     }
 }
 
-async fn deregister_app(
-    State(db): State<Db>,
-    Path(app_id): Path<String>,
-) -> impl IntoResponse {
+async fn deregister_app(State(db): State<Db>, Path(app_id): Path<String>) -> impl IntoResponse {
     match db::deregister_app(&db, &app_id) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
-async fn heartbeat(
-    State(db): State<Db>,
-    Path(app_id): Path<String>,
-) -> impl IntoResponse {
+async fn heartbeat(State(db): State<Db>, Path(app_id): Path<String>) -> impl IntoResponse {
     match db::heartbeat_app(&db, &app_id) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -112,10 +129,7 @@ async fn heartbeat(
 // Messages
 // ---------------------------------------------------------------------------
 
-async fn send_message(
-    State(db): State<Db>,
-    Json(msg): Json<db::SendMessage>,
-) -> impl IntoResponse {
+async fn send_message(State(db): State<Db>, Json(msg): Json<db::SendMessage>) -> impl IntoResponse {
     match db::send_message(&db, &msg) {
         Ok(id) => Json(serde_json::json!({ "ok": true, "message_id": id })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -135,15 +149,14 @@ async fn poll_messages(
 ) -> impl IntoResponse {
     let limit = q.limit.unwrap_or(50);
     match db::poll_messages(&db, &recipient, q.topic.as_deref(), limit) {
-        Ok(msgs) => Json(serde_json::json!({ "messages": msgs, "count": msgs.len() })).into_response(),
+        Ok(msgs) => {
+            Json(serde_json::json!({ "messages": msgs, "count": msgs.len() })).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
-async fn ack_message(
-    State(db): State<Db>,
-    Path(id): Path<i64>,
-) -> impl IntoResponse {
+async fn ack_message(State(db): State<Db>, Path(id): Path<i64>) -> impl IntoResponse {
     match db::ack_message(&db, id) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -175,7 +188,9 @@ async fn query_data_catalog(
     Query(q): Query<CatalogQuery>,
 ) -> impl IntoResponse {
     match db::query_data_catalog(&db, q.data_type.as_deref(), q.app_id.as_deref()) {
-        Ok(entries) => Json(serde_json::json!({ "data": entries, "count": entries.len() })).into_response(),
+        Ok(entries) => {
+            Json(serde_json::json!({ "data": entries, "count": entries.len() })).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

@@ -9,6 +9,28 @@ use super::models::{ProjectHost, ProjectRow};
 use super::slug::{slugify, unique_slug};
 use super::Db;
 
+/// `Err` when `rl_events` still has a foreign key to `projects` (see
+/// [`Db::delete_project`]): migration 053 removes it on every launcher.db
+/// whose clause reads as migration 025 wrote it.
+fn refuse_if_rl_events_cascade(conn: &rusqlite::Connection) -> Result<(), String> {
+    let fks: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_foreign_key_list('rl_events') WHERE \"table\" = 'projects'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("delete: read rl_events foreign keys: {}", e))?;
+    if fks > 0 {
+        return Err(
+            "delete refused: rl_events still has a foreign key to projects (launcher.db \
+                    migration 053 did not remove it), so removing the project would delete \
+                    its RL training events too"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 impl Db {
     /// Generate a unique slug for the given project name. Pure helper —
     /// does NOT modify any rows. Caller passes the result to `insert_project`.
@@ -108,9 +130,7 @@ impl Db {
     /// Shared query body for [`Db::list_projects`] +
     /// [`Db::list_projects_nonpanicking`] — they differ only in how they
     /// acquire the lock (panic-on-poison vs recover-on-poison).
-    fn list_projects_with_guard(
-        guard: &rusqlite::Connection,
-    ) -> Result<Vec<ProjectRow>, String> {
+    fn list_projects_with_guard(guard: &rusqlite::Connection) -> Result<Vec<ProjectRow>, String> {
         let mut stmt = guard
             .prepare(
                 "SELECT id, name, folder_path, host, slug, created_at, updated_at, rl_port
@@ -218,12 +238,93 @@ impl Db {
         Ok(())
     }
 
+    /// Delete the project row. Its rows in the per-project tables go with it
+    /// (their `ON DELETE CASCADE`); its RL training events STAY (audit A-022,
+    /// owner ruling): since migration 053 `rl_events` has no foreign key to
+    /// `projects`, so the rows keep their project_id and project_name and are
+    /// still found by that id. Use [`Self::delete_project_and_rl_events`] when
+    /// the user asked for the events to go too.
+    ///
+    /// Refuses (and deletes nothing) when `rl_events` still carries a foreign
+    /// key to `projects` — migration 053 found the clause in an unexpected
+    /// form and left it — because the delete would then remove every event
+    /// of the project the caller meant to keep.
     pub fn delete_project(&self, id: &str) -> Result<(), String> {
         let guard = self.lock();
+        refuse_if_rl_events_cascade(&guard)?;
         guard
             .execute("DELETE FROM projects WHERE id = ?1", params![id])
             .map_err(|e| format!("delete: {}", e))?;
         Ok(())
+    }
+
+    /// The refusal [`Self::delete_project`] makes, on its own: `Err` (same
+    /// message) while `rl_events` still has its foreign key to `projects`.
+    /// The unregister asks it FIRST, before it purges files or drops
+    /// collections, so a refusal leaves the project fully registered and
+    /// untouched (wave-2 check L-3); `delete_project` keeps its own check
+    /// for every other caller.
+    pub fn refuse_if_project_delete_cascades_rl_events(&self) -> Result<(), String> {
+        refuse_if_rl_events_cascade(&self.lock())
+    }
+
+    /// How many RL training events carry this project_id — what the unregister
+    /// panel names ("Also delete this project's N RL training events").
+    /// Counted on the `(project_id, ts)` index; payloads are not read.
+    pub fn count_project_rl_events(&self, project_id: &str) -> Result<u64, String> {
+        let guard = self.lock();
+        guard
+            .query_row(
+                "SELECT COUNT(*) FROM rl_events WHERE project_id = ?1",
+                params![project_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as u64)
+            .map_err(|e| format!("count project rl_events: {}", e))
+    }
+
+    /// Delete at most `limit` of this project's RL training events, in one
+    /// short transaction, and return how many went. The unregister calls it
+    /// in a loop, releasing the connection between batches, so deleting a
+    /// large corpus never holds the launcher's one DB connection for long.
+    /// 0 = none left.
+    pub fn delete_project_rl_events_batch(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<u64, String> {
+        let limit = limit.max(1) as i64;
+        let guard = self.lock();
+        guard
+            .execute(
+                "DELETE FROM rl_events WHERE id IN (
+                     SELECT id FROM rl_events WHERE project_id = ?1 LIMIT ?2
+                 )",
+                params![project_id, limit],
+            )
+            .map(|n| n as u64)
+            .map_err(|e| format!("delete project rl_events batch: {}", e))
+    }
+
+    /// Delete the project row AND whatever RL training events of it are still
+    /// there, in one transaction. The caller has already removed the bulk with
+    /// [`Self::delete_project_rl_events_batch`]; what is left here is what the
+    /// hub wrote since the last batch, so this transaction stays short. Once
+    /// the row is gone the writer refuses the id (`insert_rl_event`), so no
+    /// event of the project can arrive afterwards. Returns the events deleted
+    /// in this last step.
+    pub fn delete_project_and_rl_events(&self, id: &str) -> Result<u64, String> {
+        let mut guard = self.lock();
+        let tx = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| format!("delete: begin: {}", e))?;
+        let events = tx
+            .execute("DELETE FROM rl_events WHERE project_id = ?1", params![id])
+            .map_err(|e| format!("delete project rl_events: {}", e))? as u64;
+        tx.execute("DELETE FROM projects WHERE id = ?1", params![id])
+            .map_err(|e| format!("delete: {}", e))?;
+        tx.commit().map_err(|e| format!("delete: commit: {}", e))?;
+        Ok(events)
     }
 
     // ─── folder_missing_at_last_boot (migration 030, v0.2.49 Phase 6 S-4) ─
@@ -275,11 +376,7 @@ impl Db {
     /// `updated_at` would falsely mark the row as "recently user-edited"
     /// for any predicate that cares (e.g. the future is_user_configured
     /// audit-trail logic).
-    pub fn set_project_folder_missing_flag(
-        &self,
-        id: &str,
-        missing: bool,
-    ) -> Result<(), String> {
+    pub fn set_project_folder_missing_flag(&self, id: &str, missing: bool) -> Result<(), String> {
         let guard = self.lock();
         let flag_i: i64 = if missing { 1 } else { 0 };
         guard
@@ -416,11 +513,7 @@ impl Db {
     /// pre-flight SELECT. A check-then-act would leave a window in which
     /// another writer registers the same path between the check and the
     /// UPDATE; letting SQLite refuse is race-proof by construction.
-    pub fn update_project_folder_path(
-        &self,
-        id: &str,
-        new_path: &str,
-    ) -> Result<(), String> {
+    pub fn update_project_folder_path(&self, id: &str, new_path: &str) -> Result<(), String> {
         let guard = self.lock();
         Self::update_project_folder_path_on(&guard, id, new_path)
     }
@@ -463,10 +556,7 @@ impl Db {
     }
 
     /// The live (`running` / `flipped`) move for a project, if any.
-    pub fn live_project_move(
-        &self,
-        project_id: &str,
-    ) -> Result<Option<ProjectMoveRow>, String> {
+    pub fn live_project_move(&self, project_id: &str) -> Result<Option<ProjectMoveRow>, String> {
         let guard = self.lock();
         guard
             .query_row(
@@ -769,7 +859,9 @@ impl Db {
             if status != move_status::RUNNING {
                 return Err(format!(
                     "move {} is '{}', not '{}' — only a running move can commit",
-                    move_id, status, move_status::RUNNING
+                    move_id,
+                    status,
+                    move_status::RUNNING
                 ));
             }
 
@@ -791,9 +883,7 @@ impl Db {
             // separate transaction could survive a rolled-back move and name
             // a folder the project does not live in.
             report.kg_dir_paths_repointed =
-                crate::db::bindings_writer::repoint_kg_dir_path(
-                    &tx, &project_id, &src, &dst,
-                )?;
+                crate::db::bindings_writer::repoint_kg_dir_path(&tx, &project_id, &src, &dst)?;
 
             // Queue the code-graph rebuild INSIDE the transaction. If it cannot
             // be written the whole commit rolls back rather than leaving a moved
@@ -818,7 +908,9 @@ impl Db {
                          status = 'pending',
                          started_at = excluded.started_at,
                          finished_at = NULL,
-                         error_message = NULL",
+                         error_message = NULL,
+                         pending_mode = NULL,
+                         pending_requeues = 0",
                     params![project_id, now],
                 ) {
                     Ok(_) => report.codegraph_enqueued = true,
@@ -1009,7 +1101,11 @@ fn repoint_agent_or_skill_paths(
     for (name, enabled, old_path) in rows {
         let (enabled_path, disabled_path) =
             super::project_state::resolve_kind_paths(root, &name, kind.as_state());
-        let want = if enabled { &enabled_path } else { &disabled_path };
+        let want = if enabled {
+            &enabled_path
+        } else {
+            &disabled_path
+        };
         let want_str = want.display().to_string();
 
         // Report-only reconciliation. `exists()` covers both an agent's file
@@ -1207,7 +1303,10 @@ mod move_tests {
         insert_move(&db, "m3", "p2", "/w/x", "/w/y", "running", 3);
         insert_move(&db, "m4", "p2", "/w/z", "/w/q", "failed", 4);
         insert_move(&db, "m5", "p2", "/w/p2", "/w/p2", "completed", 5);
-        assert!(db.list_moved_from_codegraph_sources("p2").unwrap().is_empty());
+        assert!(db
+            .list_moved_from_codegraph_sources("p2")
+            .unwrap()
+            .is_empty());
 
         seed(&db, "p3", "/w/a"); // moved away and BACK
         insert_move(&db, "m6", "p3", "/w/a", "/w/b", "completed", 6);
@@ -1245,7 +1344,10 @@ mod move_tests {
         db.insert_project("new-id", "Alpha", "/w/alpha", ProjectHost::Base, &again)
             .expect("the removed folder registers again");
         assert!(db.get_project("old-id").unwrap().is_none());
-        assert_eq!(db.get_project("new-id").unwrap().unwrap().folder_path, "/w/alpha");
+        assert_eq!(
+            db.get_project("new-id").unwrap().unwrap().folder_path,
+            "/w/alpha"
+        );
     }
 
     #[test]
@@ -1337,7 +1439,9 @@ mod move_tests {
     fn begin_claims_and_records_the_current_folder_act() {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        let row = db.begin_project_move("mv1", "p1", "/w/new", 3600_000).unwrap();
+        let row = db
+            .begin_project_move("mv1", "p1", "/w/new", 3600_000)
+            .unwrap();
         assert_eq!(row.src, "/w/old", "the claim records where the project WAS");
         assert_eq!(row.dst, "/w/new");
         assert_eq!(row.status, move_status::RUNNING);
@@ -1353,7 +1457,8 @@ mod move_tests {
     fn begin_refuses_a_second_live_move_of_the_same_project_act() {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", "/w/a", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/a", 3600_000)
+            .unwrap();
         let err = db
             .begin_project_move("mv2", "p1", "/w/b", 3600_000)
             .expect_err("single-flight");
@@ -1365,7 +1470,8 @@ mod move_tests {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/one");
         seed(&db, "p2", "/w/two");
-        db.begin_project_move("mv1", "p1", "/w/a", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/a", 3600_000)
+            .unwrap();
         db.begin_project_move("mv2", "p2", "/w/b", 3600_000)
             .expect("single-flight is PER PROJECT, not global");
     }
@@ -1374,15 +1480,13 @@ mod move_tests {
     fn begin_retires_an_abandoned_running_claim_act() {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", "/w/a", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/a", 3600_000)
+            .unwrap();
         // Age the claim past the threshold.
         {
             let guard = db.lock();
             guard
-                .execute(
-                    "UPDATE project_moves SET started_at = 0 WHERE id='mv1'",
-                    [],
-                )
+                .execute("UPDATE project_moves SET started_at = 0 WHERE id='mv1'", [])
                 .unwrap();
         }
         db.begin_project_move("mv2", "p1", "/w/b", 1000)
@@ -1401,7 +1505,8 @@ mod move_tests {
     fn begin_never_retires_a_flipped_move_however_old_leaves_alone() {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", "/w/new", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/new", 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
         {
             let guard = db.lock();
@@ -1412,7 +1517,11 @@ mod move_tests {
         let err = db
             .begin_project_move("mv2", "p1", "/w/other", 1)
             .expect_err("a flipped move must never be auto-retired");
-        assert!(err.contains("--verify"), "the refusal names the remedy: {}", err);
+        assert!(
+            err.contains("--verify"),
+            "the refusal names the remedy: {}",
+            err
+        );
 
         let row = db.get_project_move("mv1").unwrap().unwrap();
         assert_eq!(row.status, move_status::FLIPPED);
@@ -1430,7 +1539,13 @@ mod move_tests {
 
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        agent(&db, "p1", "planner", true, "/w/old/.claude/agents/planner.md");
+        agent(
+            &db,
+            "p1",
+            "planner",
+            true,
+            "/w/old/.claude/agents/planner.md",
+        );
         agent(
             &db,
             "p1",
@@ -1440,7 +1555,8 @@ mod move_tests {
         );
         skill(&db, "p1", "tdd", true, "/w/old/.claude/skills/tdd");
 
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         let report = db.commit_project_move("mv1", "p1").unwrap();
 
         assert_eq!(folder_of(&db, "p1"), new_root_s);
@@ -1475,7 +1591,8 @@ mod move_tests {
             "/w/old/.claude/agents.disabled/archived.md",
         );
 
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
 
         let p = agent_path(&db, "p1", "archived").unwrap();
@@ -1498,9 +1615,16 @@ mod move_tests {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
         agent(&db, "p1", "on", true, "/w/old/.claude/agents/on.md");
-        agent(&db, "p1", "off", false, "/w/old/.claude/agents.disabled/off.md");
+        agent(
+            &db,
+            "p1",
+            "off",
+            false,
+            "/w/old/.claude/agents.disabled/off.md",
+        );
 
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
 
         assert_eq!(agent_enabled(&db, "p1", "on"), 1);
@@ -1529,14 +1653,12 @@ mod move_tests {
             "/w/old/.claude/agents.disabled/ambiguous.md",
         );
 
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         let report = db.commit_project_move("mv1", "p1").unwrap();
 
         assert!(
-            report
-                .reconcile_warnings
-                .iter()
-                .any(|w| w.contains("BOTH")),
+            report.reconcile_warnings.iter().any(|w| w.contains("BOTH")),
             "an ambiguous pair is SURFACED: {:?}",
             report.reconcile_warnings
         );
@@ -1560,7 +1682,8 @@ mod move_tests {
         agent(&db, "p1", "mine", true, "/w/one/.claude/agents/mine.md");
         agent(&db, "p2", "theirs", true, "/w/two/.claude/agents/theirs.md");
 
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
 
         assert_eq!(
@@ -1599,7 +1722,8 @@ mod move_tests {
                 .unwrap();
         }
 
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
 
         let guard = db.lock();
@@ -1659,7 +1783,8 @@ mod move_tests {
                 )
                 .unwrap();
         }
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         let report = db.commit_project_move("mv1", "p1").unwrap();
         assert_eq!(report.kg_dir_paths_repointed, 1);
 
@@ -1703,7 +1828,8 @@ mod move_tests {
                 )
                 .unwrap();
         }
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         let report = db.commit_project_move("mv1", "p1").unwrap();
         assert_eq!(report.kg_dir_paths_repointed, 0);
 
@@ -1739,7 +1865,8 @@ mod move_tests {
                 )
                 .unwrap();
         }
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
 
         let guard = db.lock();
@@ -1767,7 +1894,8 @@ mod move_tests {
 
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         let report = db.commit_project_move("mv1", "p1").unwrap();
         assert!(
             report.codegraph_enqueued,
@@ -1796,7 +1924,8 @@ mod move_tests {
 
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
         let err = db
             .commit_project_move("mv1", "p1")
@@ -1809,7 +1938,8 @@ mod move_tests {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/one");
         seed(&db, "p2", "/w/two");
-        db.begin_project_move("mv1", "p1", "/w/a", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/a", 3600_000)
+            .unwrap();
         assert!(db.commit_project_move("mv1", "p2").is_err());
     }
 
@@ -1823,9 +1953,16 @@ mod move_tests {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/one");
         seed(&db, "p2", "/w/two");
-        agent(&db, "p1", "planner", true, "/w/one/.claude/agents/planner.md");
+        agent(
+            &db,
+            "p1",
+            "planner",
+            true,
+            "/w/one/.claude/agents/planner.md",
+        );
 
-        db.begin_project_move("mv1", "p1", "/w/two", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/two", 3600_000)
+            .unwrap();
         let err = db
             .commit_project_move("mv1", "p1")
             .expect_err("the destination is another project's folder");
@@ -1874,8 +2011,15 @@ mod move_tests {
 
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        agent(&db, "p1", "planner", true, "/w/old/.claude/agents/planner.md");
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        agent(
+            &db,
+            "p1",
+            "planner",
+            true,
+            "/w/old/.claude/agents/planner.md",
+        );
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
 
         {
             let guard = db.lock();
@@ -1925,7 +2069,8 @@ mod move_tests {
 
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
         db.finish_project_move("mv1").unwrap();
         assert_eq!(
@@ -1938,7 +2083,8 @@ mod move_tests {
     fn finish_refuses_a_move_that_never_flipped_leaves_alone() {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", "/w/new", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/new", 3600_000)
+            .unwrap();
         assert!(
             db.finish_project_move("mv1").is_err(),
             "marking an unflipped move complete would hide owed work"
@@ -1953,7 +2099,8 @@ mod move_tests {
     fn abort_releases_a_running_claim_act() {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", "/w/new", 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", "/w/new", 3600_000)
+            .unwrap();
         db.fail_project_move("mv1", "the copy step failed").unwrap();
 
         let row = db.get_project_move("mv1").unwrap().unwrap();
@@ -1973,7 +2120,8 @@ mod move_tests {
 
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/old");
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
 
         assert!(
@@ -1997,14 +2145,175 @@ mod move_tests {
         let db = Db::open_in_memory().unwrap();
         seed(&db, "p1", "/w/one");
         seed(&db, "p2", "/w/two");
-        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000).unwrap();
+        db.begin_project_move("mv1", "p1", &new_root_s, 3600_000)
+            .unwrap();
         db.commit_project_move("mv1", "p1").unwrap();
         db.finish_project_move("mv1").unwrap();
-        db.begin_project_move("mv2", "p2", "/w/x", 3600_000).unwrap();
+        db.begin_project_move("mv2", "p2", "/w/x", 3600_000)
+            .unwrap();
 
         let live = db.list_live_project_moves().unwrap();
         assert_eq!(live.len(), 1, "a completed move is history, not live");
         assert_eq!(live[0].id, "mv2");
     }
+}
 
+// ─── A-022: a project's RL training events outlive its delete ─────────────
+//
+// Default: `delete_project` keeps them (named, still found by the old id).
+// Explicit: `delete_project_rl_events_batch` + `delete_project_and_rl_events`
+// remove them in bounded batches. Each destructive branch is tested for both
+// the act and the leave-alone.
+#[cfg(test)]
+mod rl_events_on_delete_tests {
+    use super::*;
+
+    fn seed(db: &Db, id: &str, name: &str) {
+        db.insert_project(id, name, &format!("/w/{id}"), ProjectHost::Base, id)
+            .expect("insert project");
+    }
+
+    fn event(db: &Db, pid: Option<&str>, name: Option<&str>, task: &str) -> Result<i64, String> {
+        db.insert_rl_event(
+            "retrieval",
+            3,
+            1,
+            pid,
+            name,
+            task,
+            None,
+            None,
+            None,
+            None,
+            "{}",
+        )
+    }
+
+    fn rows(db: &Db, pid: &str) -> Vec<(String, Option<String>)> {
+        let g = db.lock();
+        let mut st = g
+            .prepare(
+                "SELECT task_id, project_name FROM rl_events WHERE project_id = ?1 ORDER BY id",
+            )
+            .unwrap();
+        st.query_map(params![pid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn delete_project_keeps_its_rl_events_with_the_project_name() {
+        let db = Db::open_in_memory().unwrap();
+        seed(&db, "p1", "Alpha");
+        event(&db, Some("p1"), None, "t-unnamed").unwrap();
+        event(&db, Some("p1"), Some("writer-name"), "t-named").unwrap();
+        assert_eq!(db.count_project_rl_events("p1").unwrap(), 2);
+
+        db.delete_project("p1").unwrap();
+
+        assert!(db.get_project("p1").unwrap().is_none(), "the row is gone");
+        assert_eq!(
+            rows(&db, "p1"),
+            vec![
+                ("t-unnamed".to_string(), Some("Alpha".to_string())),
+                ("t-named".to_string(), Some("writer-name".to_string())),
+            ],
+            "every event stays, named (the writer filled the unnamed one)"
+        );
+    }
+
+    /// The hub's 422 `unknown_project_id` contract survives the FK removal:
+    /// an unknown id is refused with "FOREIGN KEY" in the error, and nothing
+    /// is written — before registration and after an unregister alike.
+    #[test]
+    fn insert_refuses_an_unregistered_project_id() {
+        let db = Db::open_in_memory().unwrap();
+        let e = event(&db, Some("ghost"), Some("x"), "t1").unwrap_err();
+        assert!(e.contains("FOREIGN KEY"), "{e}");
+        assert_eq!(db.count_project_rl_events("ghost").unwrap(), 0);
+
+        seed(&db, "p1", "Alpha");
+        event(&db, Some("p1"), None, "t2").unwrap();
+        db.delete_project("p1").unwrap();
+        let e = event(&db, Some("p1"), None, "t3").unwrap_err();
+        assert!(e.contains("FOREIGN KEY"), "{e}");
+        assert_eq!(
+            db.count_project_rl_events("p1").unwrap(),
+            1,
+            "only the pre-delete event"
+        );
+        // Free-tier rows (no project id) still land.
+        event(&db, None, Some("slug"), "t4").unwrap();
+    }
+
+    #[test]
+    fn batched_delete_removes_only_that_projects_events_in_bounded_batches() {
+        let db = Db::open_in_memory().unwrap();
+        seed(&db, "p1", "Alpha");
+        seed(&db, "p2", "Beta");
+        for i in 0..7 {
+            event(&db, Some("p1"), None, &format!("a{i}")).unwrap();
+        }
+        event(&db, Some("p2"), None, "b0").unwrap();
+        event(&db, None, Some("free"), "f0").unwrap();
+
+        let mut batches = Vec::new();
+        loop {
+            let n = db.delete_project_rl_events_batch("p1", 3).unwrap();
+            if n == 0 {
+                break;
+            }
+            batches.push(n);
+        }
+        assert_eq!(batches, vec![3, 3, 1], "never more than the batch size");
+        assert_eq!(db.count_project_rl_events("p1").unwrap(), 0);
+        assert!(
+            db.get_project("p1").unwrap().is_some(),
+            "batches leave the row"
+        );
+
+        // A straggler written after the last batch goes with the row.
+        event(&db, Some("p1"), None, "late").unwrap();
+        assert_eq!(db.delete_project_and_rl_events("p1").unwrap(), 1);
+        assert!(db.get_project("p1").unwrap().is_none());
+        assert_eq!(db.count_project_rl_events("p1").unwrap(), 0);
+
+        // Leave-alone: the other project's and the free-tier events stay.
+        assert_eq!(db.count_project_rl_events("p2").unwrap(), 1);
+        let free: i64 = db
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM rl_events WHERE project_id IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(free, 1);
+    }
+
+    /// If the cascade FK is still on rl_events (migration 053 did not find
+    /// the clause), the keep-by-default delete refuses instead of deleting
+    /// the events with the row.
+    #[test]
+    fn delete_project_refuses_while_rl_events_would_cascade() {
+        let db = Db::open_in_memory().unwrap();
+        seed(&db, "p1", "Alpha");
+        event(&db, Some("p1"), None, "t1").unwrap();
+        db.lock()
+            .execute_batch(
+                "PRAGMA writable_schema = ON;
+                 UPDATE sqlite_schema SET sql = replace(sql,
+                   'CONSTRAINT rl_events_outlive_their_project CHECK (1)',
+                   'FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE')
+                  WHERE type = 'table' AND name = 'rl_events';
+                 PRAGMA writable_schema = RESET;",
+            )
+            .unwrap();
+
+        let e = db.delete_project("p1").unwrap_err();
+        assert!(e.contains("migration 053"), "{e}");
+        assert!(db.get_project("p1").unwrap().is_some(), "nothing deleted");
+        assert_eq!(db.count_project_rl_events("p1").unwrap(), 1);
+    }
 }

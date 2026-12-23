@@ -102,9 +102,11 @@ def _big(chars: int) -> str:
 
 @pytest.mark.parametrize("tpl", TPLS, ids=["linux", "windows"])
 def test_precompact_registered_for_every_trigger(tpl: Path):
+    from vco_lib.hooks_settings import hook_command_text
+
     doc = json.loads(tpl.read_text(encoding="utf-8"))
     groups = doc["hooks"]["PreCompact"]
-    stems = {h["command"].split("/")[-1].rstrip('"')
+    stems = {hook_command_text(h).split("/")[-1].rstrip('"')
              .removesuffix(".sh").removesuffix(".ps1")
              for g in groups for h in g["hooks"]}
     assert "pre-compact-save" in stems

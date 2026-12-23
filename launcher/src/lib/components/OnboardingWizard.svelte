@@ -163,7 +163,7 @@
   // `detect_existing_services` above only probes default ports; the
   // endpoint detector classifies OWNERSHIP, so it is the one that can say
   // "someone else's Weaviate with no VCO data" (ask) and "a third-party
-  // Ollama" (adopt unattended, info line). Soft-fail: without a reply no
+  // model server" (never adopted since v0.2.111; adopted unattended before). Soft-fail: without a reply no
   // question is shown and install.py runs its own detection flow.
   let endpointDetection = $state<DetectionReport | null>(null);
   let endpointDetectionError = $state<string | null>(null);
@@ -1196,7 +1196,7 @@
         {#if step === 1}
           <p>This launcher manages projects, modules, and infrastructure for VibeCoded Tools.</p>
           <p class="ow-secondary">
-            We'll detect your system, install the local orchestrator (Weaviate + Ollama containers), and create your
+            We'll detect your system, install the local orchestrator (Weaviate + local models containers), and create your
             first project.
           </p>
           <p class="ow-secondary">
@@ -1297,7 +1297,7 @@
           {/if}
 
           <!-- Bug 29: shared-container detection. We probed the three
-               default service endpoints (Weaviate / Ollama / code_embed) on
+               default service endpoints (Weaviate / local_models / code_embed) on
                step entry — show the user what was found so they understand
                the install will reuse them, not start duplicates that would
                port-conflict. -->
@@ -1312,7 +1312,7 @@
                   </code>
                 </li>
                 <li>
-                  {services.ollama_url ? '✓' : '·'} Ollama
+                  {services.ollama_url ? '✓' : '·'} Local models
                   <code class="ow-mono">
                     {services.ollama_url ?? 'http://localhost:11435 (not running)'}
                   </code>
@@ -1334,7 +1334,7 @@
                 </p>
                 <p class="ow-secondary">
                   This is the recommended setup. Memory/CPU footprint stays
-                  flat as you add projects (one Weaviate, one Ollama, one
+                  flat as you add projects (one Weaviate, one local model server, one
                   embedding service for everything).
                 </p>
               {:else if services.none_detected}
@@ -1357,7 +1357,7 @@
               {#if useSeparateContainers}
                 <p class="ow-secondary ow-warn">
                   <strong>What this does:</strong> spawns a <em>new</em>
-                  Weaviate, Ollama and code-embed instance dedicated to this
+                  Weaviate, local models and code-embed instance dedicated to this
                   install, instead of adopting the running ones. Set
                   <code class="ow-mono">VCT_FORCE_SEPARATE_CONTAINERS=1</code> in your
                   environment before clicking Install — the ports come from
@@ -1383,7 +1383,8 @@
 
           <!-- v0.2.97 (lane Y), owner ruling Q1: a third-party Weaviate with
                no VCO data is NEVER adopted silently — ask; a third-party
-               Ollama IS adopted without asking and shown as info. The answer
+               model server is never adopted (v0.2.111; its flag is
+               `local_models=vco`). The answer
                reaches install.py as `--service` flags via
                InstallConfig.service_choices. -->
           {#if serviceQuestions.weaviate}
@@ -1413,11 +1414,10 @@
               {/if}
             </div>
           {/if}
-          {#if serviceQuestions.ollama}
+          {#if serviceQuestions.local_models}
             <p class="ow-secondary">
-              Ollama found at <code class="ow-mono">{serviceQuestions.ollama.url}</code> —
-              this install will use it. VCO starts and stops it by name;
-              nothing else about it changes.
+              Another local model server found at <code class="ow-mono">{serviceQuestions.local_models.url}</code>.
+              VCO leaves it alone and runs its own on a free port.
             </p>
           {/if}
           {#if endpointDetectionError}
@@ -1437,8 +1437,8 @@
               {#if volumesConfig.mode === 'detected' && volumesConfig.volumes.length > 0}
                 <p class="ow-secondary">
                   Existing volumes detected — keeping them in place. To move
-                  them later, use Settings → Preferences → Shared services →
-                  Volume location.
+                  them later, use Preferences → This computer → Volume location
+                  (turn on "Advanced settings" in the top bar to see it).
                 </p>
                 <ul class="ow-volumes-list">
                   {#each volumesConfig.volumes as v}
@@ -1453,7 +1453,7 @@
                 </ul>
               {:else}
                 <p class="ow-secondary">
-                  Where Weaviate's vector index, Ollama's models, and the
+                  Where Weaviate's vector index, local model files, and the
                   code-embed cache live. Defaults to your container engine's
                   standard location. Move it if you have limited disk on
                   <code class="ow-mono">$HOME</code>.

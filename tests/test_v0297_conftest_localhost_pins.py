@@ -5,7 +5,7 @@
 Companion of `tests/test_v0294_live_weaviate_optin_canary.py` for the four
 localhost-default keys the flash-tests sweep found unpinned: the gRPC
 transport (`GRPC_PORT` / `WEAVIATE_GRPC_PORT`, default 50052 = the LIVE
-Weaviate gRPC), `OLLAMA_URL` (default 11435 = the LIVE Ollama) and
+Weaviate gRPC), `LOCAL_MODELS_URL` (default 11435 = the LIVE model server) and
 `VCT_HUB_PORT` (default 7700 = the LIVE hub). A test body asserting the pin
 is the red-proof half: before the conftest block landed, none of these keys
 was set and each resolver walked its live default.
@@ -26,8 +26,8 @@ def test_the_grpc_transport_is_pinned_to_the_discard_port() -> None:
     assert os.environ.get("WEAVIATE_GRPC_PORT") == "9"
 
 
-def test_ollama_url_is_pinned_to_the_discard_sentinel() -> None:
-    assert os.environ.get("OLLAMA_URL") == UNROUTABLE_SENTINEL_URL
+def test_the_local_models_url_is_pinned_to_the_discard_sentinel() -> None:
+    assert os.environ.get("LOCAL_MODELS_URL") == UNROUTABLE_SENTINEL_URL
 
 
 def test_the_hub_port_is_pinned_suite_wide() -> None:
@@ -40,9 +40,9 @@ def test_a_test_that_sets_its_own_value_overrides_the_pin(
     """The pin is a default, not a cage: a test may point a key at its own
     fixture (monkeypatch restores the pin afterwards)."""
     monkeypatch.setenv("VCT_HUB_PORT", "8123")
-    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:8124")
+    monkeypatch.setenv("LOCAL_MODELS_URL", "http://127.0.0.1:8124")
     assert os.environ["VCT_HUB_PORT"] == "8123"
-    assert os.environ["OLLAMA_URL"] == "http://127.0.0.1:8124"
+    assert os.environ["LOCAL_MODELS_URL"] == "http://127.0.0.1:8124"
 
 
 # ── fix round 3 (item 8c): a leaked pin key fails the TEST THAT LEAKED IT ───

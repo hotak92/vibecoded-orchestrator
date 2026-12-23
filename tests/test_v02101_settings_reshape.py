@@ -69,7 +69,7 @@ def _handlers(doc: dict, event: str, script_stem: str) -> list[tuple[str, dict]]
     out = []
     for g in doc.get("hooks", {}).get(event, []):
         for h in g.get("hooks", []):
-            ident = vco_hook_script_identity(h.get("command", "")) or ""
+            ident = vco_hook_script_identity(h) or ""
             if ident.rsplit(".", 1)[0] == script_stem:
                 out.append((normalize_matcher(g), h))
     return out
@@ -83,19 +83,18 @@ def os_name(request) -> str:
 # ── the red-proof: v0.2.100 → v0.2.101 ──────────────────────────────────────
 
 
-def test_v02100_install_receives_the_if_group(os_name: str) -> None:
+def test_v02100_install_receives_the_template_handler(os_name: str) -> None:
     template = _current(os_name)
     merged = settings_merge.smart_merge_settings(_v02100(os_name), template)
 
     got = _handlers(merged, "PreToolUse", "pre-bash-context-inject")
     want = _handlers(template, "PreToolUse", "pre-bash-context-inject")
-    assert len(want) >= 10, "the template's if-group shrank — re-check this test"
+    # v0.2.110: the template ships ONE handler again (no if rules — the hook
+    # prefilters the command itself); v0.2.101–v0.2.109 shipped an if-group.
+    assert len(want) == 1, "the template's pre-bash registration changed — re-check"
     assert got == want, (
-        "an upgraded install must carry EXACTLY the template's if-filtered "
-        "pre-bash group (same matcher, same handlers, same order)")
-    assert all(h.get("if") for _m, h in got), (
-        "an if-less pre-bash handler survived the upgrade — it spawns the "
-        "hook on EVERY Bash command (B2)")
+        "an upgraded install must carry EXACTLY the template's pre-bash "
+        "registration (same matcher, same handler)")
 
 
 def test_v02100_install_receives_the_raised_edit_timeout(os_name: str) -> None:
@@ -136,13 +135,18 @@ def test_reshape_is_reported_and_idempotent(os_name: str) -> None:
         # v0.2.102 W6-Q/W6-AA: worktree-guard's WorktreeCreate timeout 3 -> none
         # (the harness default applies). v0.2.102 W6-C2: the same for the
         # SubagentStop reconciler (2 s), the SubagentStart snapshot (5 s) and
-        # the PreCompact snapshot (5 s).
+        # the PreCompact snapshot (5 s). v0.2.110: the raised timeouts of the
+        # guards and prompt-time hooks (kg-update-nudge has two registrations).
         for s in ("pre-bash-context-inject", "pre-edit-context-inject", "worktree-guard",
                   "subagent-stop-reconcile", "subagent-start-kg-inject",
-                  "pre-compact-save"))
+                  "pre-compact-save", "pre-tool-use", "pre-vercel-token-guard",
+                  "lean-ctx-rewrite", "user-prompt-submit-reminder",
+                  "agent-skill-keyword-suggest", "diff-context-inject",
+                  "kg-update-nudge", "kg-update-nudge", "context-size-check"))
     # The bundle envelope and audit emitters read these records too.
     rows = removal_envelope_rows(reshapes)
-    assert all(r["retired_in"] in ("v0.2.101", "v0.2.102") and r["replacement"] for r in rows)
+    assert all(r["retired_in"] in ("v0.2.101", "v0.2.102", "v0.2.110")
+               and r["replacement"] for r in rows)
 
     again: list = []
     assert settings_merge.smart_merge_settings(
@@ -173,15 +177,20 @@ def test_user_modified_prebash_entry_is_untouched(os_name: str, changes: dict) -
     removed: list = []
     merged = settings_merge.smart_merge_settings(
         user, _current(os_name), retired_removed=removed)
-    # v0.2.102 W5-D: the handler is preserved byte-for-byte; only its GROUP
-    # matcher widens Bash -> Bash|PowerShell (MATCHER_MIGRATIONS) — the
-    # matcher names which shell tool the VCO script sees, not a knob the
-    # user tuned (a user-CHANGED matcher is never migrated: see
-    # test_prior_shape_under_a_user_matcher_is_untouched).
-    want = [(migrated_matcher("PreToolUse", m, vco_hook_script_identity(h["command"])), h)
+    # v0.2.102 W5-D: every user-modified field (timeout/if/async) is preserved
+    # byte-for-byte; only the GROUP matcher widens Bash -> Bash|PowerShell
+    # (MATCHER_MIGRATIONS) and the VCO invocation supersedes to the template's
+    # current form (exec form on Windows since v0.2.110) — no reshape fires.
+    def _non_inv(h: dict) -> dict:
+        return {k: v for k, v in h.items() if k not in ("command", "args")}
+
+    want = [(migrated_matcher("PreToolUse", m, vco_hook_script_identity(h)),
+             hook_command_key(h), _non_inv(h))
             for m, h in before]
-    assert _handlers(merged, "PreToolUse", "pre-bash-context-inject") == want, (
-        "a user-modified registration must be preserved exactly (user-wins)")
+    got = [(m, hook_command_key(h), _non_inv(h))
+           for m, h in _handlers(merged, "PreToolUse", "pre-bash-context-inject")]
+    assert got == want, (
+        "a user-modified registration's settings must be preserved exactly (user-wins)")
     assert not any(isinstance(r["retirement"], PriorShippedShape)
                    and "pre-bash" in r["command"] for r in removed)
 
@@ -207,29 +216,27 @@ def test_prior_shape_under_a_user_matcher_is_untouched(os_name: str) -> None:
     assert [(m, h.get("if")) for m, h in hs] == [("Bash|Monitor", None)]
 
 
-# ── v0.2.102: the if-group GREW — an already-reshaped install gains the rules ─
+# ── v0.2.101–v0.2.109 if-groups → v0.2.110 single handler ─────────────────
 
 
-#: The eight write/chain-side rules v0.2.102 adds to the pre-bash group
-#: (S16-8 production wiring + W6-Z3's echo/printf redirect writes; the
-#: v0.2.101 group was the 21 read/search rules).
+#: The eight write/chain-side rules v0.2.102 added to the pre-bash group
+#: (the v0.2.101 group was the 21 read/search rules).
 V02102_NEW_RULES = [
     "Bash(perl *)", "Bash(ruby *)", "Bash(cd *)",
     "Bash(tee *)", "Bash(cp *)", "Bash(mv *)",
     "Bash(echo *)", "Bash(printf *)",
 ]
+V02109_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "settings_templates_v0.2.109"
 
 
 def _v02101_shaped(os_name: str) -> dict:
-    """A settings.json exactly as the v0.2.101 reshape left it: the current
-    template's pre-bash group MINUS the eight v0.2.102 rules — i.e. the
-    21-rule v0.2.101 shape, in template order. Building it from the live
-    template (not a frozen fixture) keeps the 21 pinned to whatever the
-    template ships; the caller asserts the eight were actually removed."""
-    doc = _current(os_name)
+    """A settings.json exactly as the v0.2.101 reshape left it: the v0.2.109
+    template (frozen fixture) with its pre-bash group cut back to the 21
+    v0.2.101 read/search rules under the v0.2.101 matcher `Bash`."""
+    doc = _load(V02109_FIXTURES / f"{os_name}.json")
     for g in doc["hooks"]["PreToolUse"]:
-        if g.get("matcher") == "Bash|PowerShell":
-            # v0.2.101 shipped the group under `Bash`, with no PowerShell twins.
+        if g.get("matcher") == "Bash|PowerShell" and any(
+                "pre-bash-context-inject" in h["command"] for h in g["hooks"]):
             g["matcher"] = "Bash"
             g["hooks"] = [h for h in g["hooks"]
                           if h.get("if") not in V02102_NEW_RULES
@@ -237,27 +244,23 @@ def _v02101_shaped(os_name: str) -> dict:
     return doc
 
 
-def test_reshaped_install_gains_the_new_rules(os_name: str) -> None:
-    """An install the v0.2.101 reshape already brought to the if-group must
-    GAIN exactly the new rules on the next update — no duplication of the
-    21 it already carries, no touch on anything else. The bare-command
-    dedupe of the append pass used to mark the whole group "handled" (every
-    rule shares ONE command string), so a grown group never delivered its
-    new rules to an already-reshaped file."""
+def test_if_group_install_ends_at_the_single_handler(os_name: str) -> None:
+    """An install carrying a v0.2.101 (21 rules, matcher Bash) or a v0.2.109
+    (46 rules) if-group ends at EXACTLY the template's one handler — every
+    rule handler is a shipped shape (hook_retirements v0.2.110 rows)."""
     user = _v02101_shaped(os_name)
     ifs = [h.get("if") for _m, h in
            _handlers(user, "PreToolUse", "pre-bash-context-inject")]
     assert len(ifs) == 21 and not set(ifs) & set(V02102_NEW_RULES), (
         "the v0.2.101 shape synthesis is off — re-check V02102_NEW_RULES")
-    merged = settings_merge.smart_merge_settings(user, _current(os_name))
-    assert _handlers(merged, "PreToolUse", "pre-bash-context-inject") == \
-        _handlers(_current(os_name), "PreToolUse", "pre-bash-context-inject"), (
-            "an already-reshaped install must end at EXACTLY the template's "
-            "group (21 kept once each + the 6 new rules)")
+    for doc in (user, _load(V02109_FIXTURES / f"{os_name}.json")):
+        merged = settings_merge.smart_merge_settings(doc, _current(os_name))
+        assert _handlers(merged, "PreToolUse", "pre-bash-context-inject") == \
+            _handlers(_current(os_name), "PreToolUse", "pre-bash-context-inject")
 
 
-def test_rule_group_growth_is_idempotent(os_name: str) -> None:
-    """A second update over the grown file is a fixed point: nothing is
+def test_if_group_reshape_is_idempotent(os_name: str) -> None:
+    """A second update over the reshaped file is a fixed point: nothing is
     appended twice, nothing is removed."""
     template = _current(os_name)
     merged = settings_merge.smart_merge_settings(_v02101_shaped(os_name), template)
@@ -268,28 +271,23 @@ def test_rule_group_growth_is_idempotent(os_name: str) -> None:
     assert removed == []
 
 
-def test_user_tuned_rule_is_not_given_a_shipped_twin(os_name: str) -> None:
-    """A rule the user TUNED (here: their own timeout on one of the new
-    rules) is theirs — the update must not append the shipped variant next
-    to it (a twin would double-spawn that one verb). Dedupe for if-rules is
-    on (command, if), not the full fingerprint."""
+def test_user_tuned_rule_survives_the_reshape(os_name: str) -> None:
+    """A rule the user TUNED (here: their own timeout) is theirs — kept
+    byte-for-byte, once; the shipped rules around it are reshaped into the
+    template's single handler."""
     user = _v02101_shaped(os_name)
     for g in user["hooks"]["PreToolUse"]:
-        if g.get("matcher") not in ("Bash", "Bash|PowerShell"):
-            continue
         for h in g["hooks"]:
             if h.get("if") == "Bash(awk *)":
                 h["timeout"] = 30
     merged = settings_merge.smart_merge_settings(user, _current(os_name))
-    ifs = [h.get("if") for _m, h in
-           _handlers(merged, "PreToolUse", "pre-bash-context-inject")]
-    assert ifs.count("Bash(awk *)") == 1, ifs
-    tuned = [h for _m, h in _handlers(merged, "PreToolUse",
-                                      "pre-bash-context-inject")
-             if h.get("if") == "Bash(awk *)"]
-    assert tuned[0].get("timeout") == 30, "the user's tuning must survive"
-    # and the new rules still arrive beside it
-    assert all(r in ifs for r in V02102_NEW_RULES)
+    hs = [h for _m, h in _handlers(merged, "PreToolUse", "pre-bash-context-inject")]
+    tuned = [h for h in hs if h.get("if") == "Bash(awk *)"]
+    assert len(tuned) == 1 and tuned[0].get("timeout") == 30, hs
+    assert [h for h in hs if "if" not in h] == \
+        [h for _m, h in _handlers(_current(os_name), "PreToolUse",
+                                  "pre-bash-context-inject")]
+    assert len(hs) == 2, hs
 
 
 # ── other eras, duplicates, partial states ──────────────────────────────────
@@ -392,9 +390,9 @@ def test_prior_shape_row_is_live(row: PriorShippedShape) -> None:
         f"{row.target}: the template no longer ships it under {row.matcher!r} "
         "— the row reshapes into nothing; retire the row (or declare a "
         "RETIRED_REGISTRATIONS entry)")
-    assert all(hook_command_key(h["command"]) == row.command_key for h in shipped), (
+    assert all(hook_command_key(h) == row.command_key for h in shipped), (
         "the row's command_key must name the template's current command")
-    as_shipped = [{k: v for k, v in h.items() if k != "command"} for h in shipped]
+    as_shipped = [{k: v for k, v in h.items() if k not in ("command", "args")} for h in shipped]
     assert as_shipped != [dict(row.fields)], (
         "the template ships this exact shape again — the row is a no-op")
 
@@ -402,9 +400,12 @@ def test_prior_shape_row_is_live(row: PriorShippedShape) -> None:
 @pytest.mark.parametrize("row", PRIOR_SHIPPED_SHAPES,
                          ids=lambda r: f"{r.event}-{r.matcher}-{r.target}")
 def test_prior_shape_row_matches_the_v02100_template(row: PriorShippedShape) -> None:
-    """Provenance: each row is a shape VCO actually shipped (v0.2.100)."""
+    """Provenance: each row is a shape VCO actually shipped — in v0.2.100,
+    or (rows retired in v0.2.110) in v0.2.109, the release before."""
     os_name = "linux" if row.target.endswith(".sh") else "windows"
-    hits = [h for m, h in _handlers(_v02100(os_name), row.event,
+    shipped = (_load(V02109_FIXTURES / f"{os_name}.json")
+               if row.retired_in == "v0.2.110" else _v02100(os_name))
+    hits = [h for m, h in _handlers(shipped, row.event,
                                     row.target.rsplit(".", 1)[0])
             if row.matches(row.event, m, h)]
     assert len(hits) == 1

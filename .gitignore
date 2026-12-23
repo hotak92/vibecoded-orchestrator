@@ -231,13 +231,13 @@ claude_mcp_servers/runs/
 docs/license/LS_INVENTORY_*.md
 docs/ADMIN_LICENSE.md
 
-# ─── RL module (Pro-tier IP — NEVER in public AGPL repo) ────────────
-# Actual model architecture, training loop, weights, and v2 log
-# schema migration are maintained in a separate private upstream
-# and shipped as signed binary via CDN, NOT as source. A development
-# checkout may have them in the working tree (untracked) for
-# convenience. Explicit gitignore so `git add -A` or a stray
-# subagent commit can't accidentally publish them.
+# ─── Pre-v0.2.106 RL leftovers (never tracked) ───────────────────────
+# The RL reranker ships in this repository, free and AGPL, under
+# `claude_mcp_servers/rl_reranker/` (since v0.2.106). The paths below are
+# the layout of the older RL server, training scripts and state that a
+# development checkout may still have in its working tree (untracked).
+# Explicit gitignore so `git add -A` or a stray subagent commit can't
+# add those stale copies beside the shipped module.
 #
 # `rl_kg_search.py` (a thin client that CALLS the RL server),
 # `rl_drain_citations.py` (the v0.2.70 turn-end deferred-citation drain,

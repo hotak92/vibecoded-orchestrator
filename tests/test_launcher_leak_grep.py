@@ -1,6 +1,7 @@
-"""Unit tests for the launcher-leak-check grep logic.
+"""Unit tests for the Launcher binary leak-check grep logic.
 
-The CI workflow at `.github/workflows/ci.yml :: launcher-leak-check`
+The CI workflow at `.github/workflows/ci.yml :: rust-post-build-checks`
+(its `Verify no developer paths in release binary` step)
 runs `strings <binary> | grep -E '<pattern>' | grep -vE '<allowlist>'`
 to verify that built launcher binaries don't leak the build host's
 username. Those greps are shell, not Python — but we duplicate the
@@ -21,7 +22,7 @@ from typing import Iterable
 
 
 # Patterns mirror the three greps in
-# .github/workflows/ci.yml :: launcher-leak-check.
+# .github/workflows/ci.yml :: rust-post-build-checks.
 # Keep these regexes byte-for-byte aligned with the CI-side ones
 # (Python `re` and POSIX ERE differ in a few edge cases — these
 # regexes use only the common subset).

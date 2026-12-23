@@ -269,7 +269,7 @@ Check with `podman-compose version` / `docker compose version`, then re-run the 
 
 ### Docker Hub rate limit on an image pull ("toomanyrequests")
 
-Docker Hub (which also serves `cr.weaviate.io`) refuses anonymous pulls past a quota. Since v0.2.106 install step 5 pulls the Weaviate / Ollama image itself before `compose up` (`vco_lib/compose_image_prepull.py`, `ensure_image`), and a pull refused with `toomanyrequests` / HTTP 429 / "pull rate limit" is retried from Google's official Docker Hub mirror with the same path and tag (`cr.weaviate.io/semitechnologies/weaviate:<tag>` → `mirror.gcr.io/semitechnologies/weaviate:<tag>`; `docker.io/<ns>/<img>` → `mirror.gcr.io/<ns>/<img>`; library images → `mirror.gcr.io/library/<img>`), then tagged under the original name. When the engine can read the original registry's digests (`<engine> manifest inspect`), the mirror image must match one of them or it is removed and refused; when it cannot (the registry is refusing), the mirror is accepted and the install prints and logs that it is unverified. Any other pull failure is reported as before (`service_image_pull_failed` for a service being recreated). By hand: `podman pull mirror.gcr.io/semitechnologies/weaviate:<tag> && podman tag mirror.gcr.io/semitechnologies/weaviate:<tag> cr.weaviate.io/semitechnologies/weaviate:<tag>`, or log in (`podman login docker.io`) for a higher quota.
+Docker Hub (which also serves `cr.weaviate.io`) refuses anonymous pulls past a quota. Since v0.2.106 install step 5 pulls the Weaviate / local models image itself before `compose up` (`vco_lib/compose_image_prepull.py`, `ensure_image`), and a pull refused with `toomanyrequests` / HTTP 429 / "pull rate limit" is retried from Google's official Docker Hub mirror with the same path and tag (`cr.weaviate.io/semitechnologies/weaviate:<tag>` → `mirror.gcr.io/semitechnologies/weaviate:<tag>`; `docker.io/<ns>/<img>` → `mirror.gcr.io/<ns>/<img>`; library images → `mirror.gcr.io/library/<img>`), then tagged under the original name. When the engine can read the original registry's digests (`<engine> manifest inspect`), the mirror image must match one of them or it is removed and refused; when it cannot (the registry is refusing), the mirror is accepted and the install prints and logs that it is unverified. Any other pull failure is reported as before (`service_image_pull_failed` for a service being recreated). By hand: `podman pull mirror.gcr.io/semitechnologies/weaviate:<tag> && podman tag mirror.gcr.io/semitechnologies/weaviate:<tag> cr.weaviate.io/semitechnologies/weaviate:<tag>`, or log in (`podman login docker.io`) for a higher quota.
 
 ### GPU hardware detected but no driver installed
 
@@ -338,7 +338,7 @@ podman info                          # sanity-check; should print the connection
 python install.py --update           # re-run install — the deferral self-clears once Podman responds
 ```
 
-The `--memory 4096 --cpus 2 --disk-size 30` flags are a sensible default for VCO (Weaviate plus Ollama + code-embed comfortably fit). Without them, Podman's machine defaults are smaller and the Weaviate container can run out of memory under embedding load.
+The `--memory 4096 --cpus 2 --disk-size 30` flags are a sensible default for VCO (Weaviate plus local models + code-embed comfortably fit). Without them, Podman's machine defaults are smaller and the Weaviate container can run out of memory under embedding load.
 
 If `podman machine init` fails with "out of disk", clear `~/.local/share/containers/podman/machine/` and retry — the partial download blocks the next init attempt.
 
@@ -359,7 +359,7 @@ If you upgrade VCO in place (e.g. `python install.py --update` on top of an exis
 Workaround:
 
 1. From the install root, locate both binaries: `find . -name 'vct-launcher*' -o -name 'vct-hub*'` (expect 2-4 hits).
-2. The canonical paths are `launcher/dist/<os>-<arch>/vct-launcher{,.exe}` and `vct-hub/dist/<os>-<arch>/vct-hub{,.exe}`. Any binaries at non-canonical paths are stale.
+2. The canonical paths are `launcher/dist/<os>-<arch>/vct-launcher{,.exe}` and `launcher/dist/<os>-<arch>/vct-hub{,.exe}` (both binaries live in the same folder). Any binaries at non-canonical paths are stale.
 3. Delete the stale copies (NOT the canonical ones).
 4. Quit + relaunch the launcher. The next boot picks up the canonical binary; if it doesn't, run `python install.py --update --force` to re-stamp the launcher's recorded binary path back to the canonical one.
 
@@ -478,7 +478,7 @@ indexes (`covered: yes` when the latest snapshot holds the whole log) and, for e
 **Moving Weaviate by hand**: before you start a newer Weaviate on data an older one wrote, take the snapshot with
 the old container's own image: `python -m vco_lib.weaviate_raft_guard snapshot --container <name>`.
 
-## Ollama container won't start
+## Local models container won't start
 
 **GPU not detected**:
 
@@ -489,22 +489,100 @@ docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi   # verify Docker GP
 
 If the second command fails, install the NVIDIA Container Toolkit: <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html>
 
-**Port 11435 in use**: same pattern as Weaviate — check with `lsof` / `netstat`, stop the conflicting process, or move VCO's Ollama with `python -m vco_lib.service_endpoints move --service ollama --port <free-port>`.
+**Port 11435 in use**: same pattern as Weaviate — check with `lsof` / `netstat`, stop the conflicting process, or move VCO's local model server with `python -m vco_lib.service_endpoints move --service local_models --port <free-port>`.
 
-**Model pull fails**:
-
-```bash
-df -h                          # check disk space (need ~10-15 GB free)
-curl -I https://ollama.com     # check network
-```
-
-If stuck, manually pull inside the container:
+**A model is missing or does not load** (v0.2.111+): the container runs llama.cpp's `llama-server`, not Ollama, so `ollama pull` / `ollama list` do not exist inside it. The server reads every model file from the host directory mounted at `/models` — `~/.vct/local-models` by default (`VCT_LOCAL_MODELS_SOURCE` in `infrastructure/.env` when install set another one). Install places each file there by sha256: an Ollama blob already on this machine is reused (hardlinked or copied), otherwise it is downloaded from Hugging Face.
 
 ```bash
-podman exec vco_ollama ollama pull qwen3-embedding:0.6b
+df -h ~/.vct/local-models          # check disk space (need ~10-15 GB free)
+curl -I https://huggingface.co     # check network (downloads come from Hugging Face)
 ```
 
-> The canonical container name is `vco_ollama` (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The legacy name `ollama_claude` is preserved as an alias in `HISTORICAL_ALIASES` for backward compatibility — both work, but docs and tooling use the canonical form.
+See what the server can serve, and why a model does not answer:
+
+```bash
+LM_KEY_FILE="$(python -m vco_lib.local_model_server.api_key path)"
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") http://localhost:11435/v1/models
+# Every model it serves; one without a readable file has no "context_length".
+python -m vco_lib.local_models_ops ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
+```
+
+PowerShell sends the header over stdin too, so the key is neither printed nor placed in argv:
+
+```powershell
+"Authorization: Bearer $((Get-Content -Raw (python -m vco_lib.local_model_server.api_key path)).Trim())" | curl.exe -s -H @- http://localhost:11435/v1/models
+```
+
+If a file is missing, place it again — each file is checked against the sha256 VCO's model table pins, and a file with the wrong digest is never overwritten unless you pass `--replace`:
+
+```bash
+python -m vco_lib.embedding_pull_plan show     # the models this machine uses
+python -m vco_lib.embedding_pull_plan ensure   # place what is missing, then reload VCO's container
+# or one model by hand (its id or an alias; --dry-run first shows what would happen):
+python -m vco_lib.local_model_server.provision --model qwen3-embedding:0.6b --dest ~/.vct/local-models --dry-run
+python -m vco_lib.local_model_server.provision --model qwen3-embedding:0.6b --dest ~/.vct/local-models
+```
+
+The by-hand route places the file only; the server reads it at its next start. On a container row use `podman restart vco_local_models` or `docker restart vco_local_models`; on a native row use the launcher's **Services → Local models → Restart** (it restarts only the native server child, not the hub). A model the health probe reports as unloadable is the file's problem as a rule — the probe's text says when one restart is worth trying.
+
+> The canonical container name is `vco_local_models` since v0.2.111 (per `vco_lib/containers.py::CANONICAL_CONTAINERS`). The older names `vco_ollama` and `ollama_claude` are kept as aliases in `HISTORICAL_ALIASES` so an existing container is still found — docs and tooling use the canonical form.
+
+## The local model server does not use the GPU (v0.2.111)
+
+A GPU can be detected, handed to the server and still sit idle: llama.cpp loads each backend best-effort and falls back to the CPU without a word when a runtime is missing, and a model can be listed on a GPU and still load with every layer on the CPU. Since v0.2.111 VCO checks the result in three layers:
+
+| Layer | Question | How | Where it runs |
+|---|---|---|---|
+| Device | did the GPU device reach the container `vco_local_models`? | the container runtime's own inspect | install (after `compose up`, when the GPU overlay was used) and every session start; Linux container rows only |
+| Backend | does `llama-server` see a hardware GPU of the kind this install uses (CUDA, ROCm/HIP, Vulkan, Metal)? | `llama-server --list-devices` — inside the container, or the native binary on Windows/macOS. A software renderer (llvmpipe, lavapipe, SwiftShader) never counts | install step `[2c]` on Windows/macOS (from the staging folder, before the runtime is placed), every session start, `vco doctor` |
+| Model | does a loaded model put its layers on the GPU? | ONE short test load beside the running server (the smallest model file already on disk), reading its `offloaded N/M layers to GPU` line, then stopped | `vco doctor` only — never install or session start |
+
+An install recorded as CPU expects no GPU and is not checked. A check that cannot tell is **unknown** and writes no entry: only a positive reading is a verdict, and a CPU run is never silent — each failed layer writes the entry below that names the fix. The last session-start verdict is cached in `<install root>/.claude/state/local_models_gpu.json` and shown on the launcher's **Services → Local models** page as the device check it is: "GPU visible to the local model server (<kind>)", or the warning "No GPU visible to the local model server (<kind>) — it runs on the CPU" (a CPU install shows "No GPU expected for this install"). It says nothing about whether a loaded model puts its layers on the GPU — that is `vco doctor`'s test load. A check that could not tell replaces the cached verdict with `unknown`, which shows no pill; no file means no session has checked yet.
+
+```bash
+vco doctor                                          # all three layers, including the short test load
+python -m vco_lib.gpu_verify --session --json       # the session-start check by hand: {"kind": "ok" | "missing" | "skip" | "unknown", ...}
+```
+
+| Entry | Written when | What to do |
+|---|---|---|
+| `compose_gpu_device_missing` | The device did not reach the container (Linux). | The entry's recipe recreates the stack with a CDI-capable compose tool (podman-compose) and regenerates the nvidia-ctk CDI spec; then `python install.py --update`. |
+| `local_models_gpu_unavailable` | The GPU build in use lists no hardware GPU of its kind: the NVIDIA driver is missing or older than 528.33 (the CUDA 12.4 build's minimum), or `--list-devices` lists nothing, only devices of another kind, or only a software renderer. Written by install step `[2c]` on Windows/macOS and by the session-start check on every OS. | Install or update the graphics driver (VCO never does: <https://www.nvidia.com/drivers> or <https://www.amd.com/en/support>), then `python install.py --update`. The server runs on the CPU meanwhile. The entry clears only when a check really sees the GPU. |
+| `local_models_gpu_not_offloading` | The GPU is listed, but a model loaded with every layer requested on it places none there (not enough free GPU memory, or a driver problem). Written by `vco doctor` only. | Free GPU memory or close what holds it (or pick a smaller chat model), then run `vco doctor` again: a test load that offloads clears the entry. A test load that cannot tell writes nothing. |
+
+## Native local model server on Windows and macOS (v0.2.111)
+
+Linux runs the local model server in its container (the image carries the GPU runtime). Windows and macOS run the same `llama-server` build (llama.cpp release `b13043`, the build the container images use) as a native process that the hub starts and supervises. `install.py` places it at step `[2c/10]`, on a first install and at every `--update`:
+
+| Machine | What is downloaded (from the upstream llama.cpp release on GitHub) | Size |
+|---|---|---|
+| Windows, NVIDIA (driver 528.33 or newer) | CUDA 12.4 build of `llama-server` + NVIDIA's CUDA runtime libraries | ~376 MB + ~391 MB |
+| Windows, AMD | ROCm build, which includes AMD's HIP runtime libraries; the Vulkan build if that one cannot use the GPU | ~315 MB; ~39 MB |
+| Windows, no supported GPU | CPU build | ~26 MB |
+| macOS, Apple Silicon | Metal build | ~17 MB |
+| macOS, Intel | x64 build (CPU; used through Metal when it lists a Metal device) | ~13 MB |
+
+- **Consent.** A GPU runtime on Windows and every macOS download need an interactive **yes** — `--yes`, `--quiet` or a run without a terminal is not consent. Windows then runs the CPU build; macOS has no local model server until the Metal build is accepted. Either way `local_models_runtime_missing` is written. The Windows CPU build is downloaded without a question. To accept later: `python install.py --update` in a terminal.
+- **NVIDIA driver missing or too old.** An interactive install opens <https://www.nvidia.com/drivers> and asks whether to continue on the CPU for now; answering **no** stops the install before anything changed (update the driver, then `python install.py --update`). VCO never downloads or installs graphics drivers.
+- **Checked before anything runs.** Each file is streamed over HTTPS, refused past its pinned size, and its SHA-256 checked against the pins in `vco_lib/local_model_server/native_assets.toml` before it is extracted or run. It is unpacked with a path-safe extractor into a staging folder, and a GPU build is placed only when `llama-server --list-devices`, run from staging, lists a hardware GPU of its kind — otherwise the next build in the table's order is tried, ending on the CPU build. A GPU build that cannot see the GPU writes `local_models_gpu_unavailable`.
+- **macOS.** After the consent line, VCO removes the download-quarantine flag from the verified files only. If macOS still refuses to run it, allow it in System Settings → Privacy & Security → Open Anyway.
+- **Licences.** llama.cpp is MIT; NVIDIA's CUDA runtime libraries are under the NVIDIA CUDA Toolkit EULA (Attachment A); the AMD HIP libraries are under the AMD HIP SDK terms. VCO downloads them from the llama.cpp release and never re-hosts them. Details: [`THIRD_PARTY.md`](../THIRD_PARTY.md).
+
+Where it lives (`<vct_root>` is `~/.vct`, or `VCT_STATE_DIR`):
+
+| Path | What |
+|---|---|
+| `~/.vct/local-models-runtime/<backend>/` | The placed runtime, one folder per backend (`cuda`, `hip`, `vulkan`, `metal`, `cpu`). Removed by the uninstaller together with VCO's state. |
+| `~/.vct/local-models/` | The model files, and `launch.json` — the launch descriptor the hub executes (no flag list of its own). |
+| `<vct_root>/state/local-models.pid` | The pid record of the server the hub holds. |
+| `<vct_root>/logs/local-models-native.log` | The server's output (the previous run is kept as `.1`). Read this first when the server does not come up. |
+
+The hub supervises it like the model gateway: a `/health` check every 10 s, and a server that died is started again **once** per hub session. The automatic-restart switch (Preferences → Services) switches respawns off. **Services → Local models → Stop** writes the shared pause marker and immediately stops only the native server child; it stays stopped until **Start**. **Start** clears the marker and has the hub start the child. **Restart** stops and starts that child only — it never stops or restarts the hub. All three actions report an error if the hub or its native supervisor is not running; they never claim success in that case. The status pill is the local model server's own health probe, refreshed after the action. The server binds all interfaces there because a container in the engine's VM reaches the host only that way; it is protected by the local model server's API key, so a firewall prompt for `llama-server` is expected.
+
+| Entry | Written when | What to do |
+|---|---|---|
+| `local_models_runtime_missing` | The native runtime was not placed for this machine's GPU: the consent question was declined or could not be asked (`--yes`, `--quiet`, no terminal), the NVIDIA driver is missing or older than 528.33, or a download, size check, SHA-256 check, extraction or placement failed. The entry's text says which. | Run `python install.py --update` in a terminal (without `--yes` / `--quiet`) and answer Y. Windows runs the CPU build meanwhile; macOS has no local model server until then. Every update asks again and drops the entry once the runtime is in place. |
+| `local_models_native_unsupervised` | The native server died twice in one hub session; the hub no longer restarts it automatically. | Read `<vct_root>/logs/local-models-native.log`, fix the cause (a model file, the driver, the GPU memory), then use **Services → Local models → Restart** to start a fresh child and reset its supervision budget. The entry clears when the hub's health check sees the server answer. |
 
 ## MCP connection failures in Claude Code
 
@@ -524,13 +602,13 @@ claude mcp list
 # (lean-ctx or Pro-tier MCPs may also appear if installed.)
 ```
 
-> **"Where is the `ollama` MCP / `chat` / `read_image` tool?"** There is no Ollama MCP. Claude's native reasoning and the built-in `Read` tool (which handles images via vision) cover those use cases at higher quality. Ollama runs as infrastructure on `:11435` — it powers Weaviate's text embeddings and the code-embedding service CPU fallback — and is not exposed as an MCP tool.
+> **"Where is the `ollama` MCP / `chat` / `read_image` tool?"** There is no MCP server for the local model server. Claude's native reasoning and the built-in `Read` tool (which handles images via vision) cover those use cases at higher quality. The local model server runs as infrastructure on `:11435` — it powers Weaviate's text embeddings and the code-embedding service CPU fallback — and is not exposed as an MCP tool.
 
 **Common causes**:
 
-1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + Ollama running.
+1. **Editor opened before containers started**: restart your Claude Code session (VS Code window reload, restart the CLI, or reopen Claude Desktop) once `docker ps` / `podman ps` shows Weaviate + local models running.
 2. **Wrong Python in MCP config**: `MCP_PYTHON` must point at the `install.py`-created venv, not system Python — check `.claude/settings.json` → `env` (the canonical channel; CLI / Desktop app / VS Code extension all read it, and MCP subprocesses inherit from it). Do NOT put these keys in `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux (empirical sentinel testing confirmed). If your project has keys there, copy them into `.claude/settings.json` `env` — same shape, different file.
-3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model actually loaded by Ollama. Default is `qwen3` with model `qwen3-embedding:0.6b`. Verify with `podman exec vco_ollama ollama list` (the canonical container name; legacy `ollama_claude` still works as an alias).
+3. **Embedding model mismatch**: `ACTIVE_EMBEDDING` must match a model the local model server can serve. Default is `qwen3` with model `qwen3-embedding:0.6b` (served as `qwen3-embedding-0.6b`). Verify with the authenticated model-listing command under "A model is missing or does not load" above — a model listed without `context_length` has no readable file — and `python -m vco_lib.embedding_pull_plan show` for the models this machine should have.
 4. **`npx` is not on PATH** (v0.2.91): `playwright` is registered as the bare command `npx`, which Claude Code resolves from the spawn PATH at MCP-launch time. With no Node.js installed there is nothing to resolve, so the server never starts and `claude mcp list` shows only "Failed to connect". This was silent for months in the field; it is now surfaced in three places:
 
    ```bash
@@ -553,16 +631,12 @@ vct-hub --status
 #   not-running         (exit 1) — no hub started
 #   stale pid=12345     (exit 2) — pid file present but owner is dead
 
-curl -s http://127.0.0.1:7700/health
-# Expected: HTTP 200 with a JSON body. /health is the ONLY route that
-# doesn't require the bearer token.
+curl -s http://127.0.0.1:7700/api/v1/health
+# Expected: HTTP 200 with a JSON body. /api/v1/health is the ONLY route
+# that doesn't require the bearer token (a bare /health answers 401).
 ```
 
 If `--status` says `stale`, run `vct-hub --start-if-not-running` — it cleans up the dead lockfile and spawns a fresh detached instance (idempotent; safe to run any time).
-
-### `[VCO hub unreachable]` notice in the chat
-
-Hooks that need a hub answer and do not get one keep their safe default and tell the assistant. Since v0.2.102 the code-graph worktree gate (`stop-codegraph-drain`, `code-graph-incremental`) does this: when it cannot ask whether a worktree is registered, it indexes the edit anyway. The notice comes once per session per agent (for the CLI-run `code-graph-incremental`, at most once an hour). Bring the hub back with `vct-hub --start-if-not-running`. If `vct-hub` is not on `PATH`, use `python -m vco_lib.hub_ensure ensure` with the VCO venv's python. If VCO was just updated, restart the launcher and reload the editor window, since a session started before the update may hold a stale `VCT_HUB_TOKEN`. The once-per-session markers are `.claude/state/hub_unreachable_notice_<key>`.
 
 ### Hub bind posture: loopback vs all interfaces (`VCT_HUB_BIND_ALL`, module widen)
 
@@ -585,6 +659,41 @@ unset VCT_HUB_BIND_ALL                  # Remove-Item Env:VCT_HUB_BIND_ALL
 vct-hub --stop                          # vct-hub --stop
 vct-hub --start-if-not-running          # vct-hub --start-if-not-running
 ```
+
+### Service ports bind loopback; the local model server needs its key (v0.2.111)
+
+Since v0.2.111 every port VCO's compose publishes — Weaviate (`8081` and gRPC `50052`), the local model server (`11435`)
+and code-embed (`11440`) — binds **`127.0.0.1`**: the services answer this machine only, never the LAN (Weaviate runs
+with anonymous access). Containers on VCO's compose network still reach each other by service name (code-embed →
+`vco_local_models:11434`), whatever the bind. An existing install picks this up at its next `python install.py
+--update`: the update re-creates each VCO-managed service from the current compose file (`--force-recreate`).
+
+**Opting in to every interface.** One launcher preference decides it: `app_state` key `network.bind_host`, `127.0.0.1`
+(default) or `0.0.0.0`. Install writes it into `infrastructure/.env` as `VCT_BIND_HOST` (do not edit that line — it is
+rewritten from the preference) and the next update re-creates the services with it. Widen only when something off this
+machine, or a container that reaches a service through `host.containers.internal` on Linux (a third-party module
+whose manifest uses `{weaviate_port}` / `{local_models_url}`), must reach the port.
+
+**The local model server's API key.** `llama-server` (the container, and the native server on Windows/macOS) runs with
+`--api-key-file`: every route except `/health` answers `401 Invalid API Key` without `Authorization: Bearer <key>`.
+The key is generated once per machine by install, in `<vct_root>/keys/local-models.key` (owner-only: `0600` in a `0700`
+folder; an owner-only ACL on Windows). Every VCO client reads it from there; compose mounts the FILE read-only into the
+`local_models` and `code_embed` containers (`infrastructure/.env` holds its path as `VCT_LOCAL_MODELS_KEY_FILE`,
+never the key). To see the path: `python -m vco_lib.local_model_server.api_key path`.
+
+* **"the local model server key … is missing — run python install.py --update"** — the key file was deleted or never
+  created. Run the update; it creates a new key and re-creates the services that read it.
+* **"… is not a key VCO wrote (empty or malformed)"** — the file exists but is broken. VCO never replaces it on its
+  own: delete it, then run `python install.py --update`.
+* **compose stops with "the local model server key path is not set - run python install.py --update"** —
+  `infrastructure/.env` predates v0.2.111 (or was written without a key). Run the update.
+* **A curl by hand answers 401** — use the authenticated process-substitution header file under "A model is missing
+  or does not load" above. It reads the owner-only key file without putting the key in argv or printing it.
+* **Native server (Windows/macOS) and a firewall prompt** — the native server binds `0.0.0.0` there, because a
+  container in the engine's VM reaches the host only through a non-loopback address; it is key-gated, so only
+  `/health` answers without the key.
+
+**Another device cannot reach Weaviate, the local model server or code-embed** — they bind `127.0.0.1` by default. In the launcher switch on **Preferences → Services → "Allow other devices on my network to reach VCO's services"**, then run `python install.py --update` (or the launcher's update). Weaviate has no password: only do this on a network you trust. Switching it off again has the same delay: the services stay reachable from other devices until that update has re-created them.
 
 ### `vct-hub` won't start
 
@@ -628,7 +737,7 @@ Resolver clients (`vco_lib/project_config.py`, the bash/PowerShell helpers under
 
 Symptom: a script or wrapper calling `http://127.0.0.1:7700/api/v1/...` gets `401 Unauthorized` with `{"error":{"code":"unauthorized",...}}`.
 
-Every `/api/v1/*` route (except `/health`) requires `Authorization: Bearer <token>` where the token lives in `<vct_root_dir>/hub.token`. The token is **regenerated on every hub startup** — so any client that cached an old token will 401 after a `vct-hub --stop` + restart.
+Every `/api/v1/*` route (except `/api/v1/health`) requires `Authorization: Bearer <token>` where the token lives in `<vct_root_dir>/hub.token`. The token is **regenerated on every hub startup** — so any client that cached an old token will 401 after a `vct-hub --stop` + restart.
 
 - **Python clients** (`vco_lib.project_config`): auto-recover. The internal `_get_with_401_retry` wrapper catches a single 401, invalidates the 5-second discovery cache, re-reads `hub.token` + `hub.port` from disk, and re-issues the request. Subsequent 401s after the retry are surfaced as `HubUnreachable`. You don't need to do anything in calling code.
 - **In-tree wrappers** (the `vct-cli` launcher CLI, the `vct_secrets_resolve.{sh,ps1}` helpers): read the token per-call automatically — no extra config — but they don't auto-retry. If they 401, re-source / re-invoke them.
@@ -690,9 +799,9 @@ If `LastTaskResult` is non-zero, the boot shim (`vct-hub-boot.cmd` next to the b
 
 ### Cutover sentinel stuck after a failed install
 
-When `install.py` upgrades a v0.2.20 install to v0.2.21, it writes a sentinel at `<vct_root_dir>/v0.2.21-cutover.flag` **before** starting `vct-hub`. The v0.2.21 launcher reads this sentinel on startup and **skips** spawning its embedded `services::watcher` — the assumption is that `vct-hub` will take over supervision. `install.py` deletes the sentinel after `vct-hub` responds to `/health`.
+When `install.py` upgrades a v0.2.20 install to v0.2.21, it writes a sentinel at `<vct_root_dir>/v0.2.21-cutover.flag` **before** starting `vct-hub`. The v0.2.21 launcher reads this sentinel on startup and **skips** spawning its embedded `services::watcher` — the assumption is that `vct-hub` will take over supervision. `install.py` deletes the sentinel after `vct-hub` responds to `/api/v1/health`.
 
-If `install.py` is killed mid-cutover (Ctrl-C, OOM, power loss), the sentinel persists and the v0.2.21 launcher refuses to start its services watcher indefinitely — symptom: Weaviate/Ollama not auto-restarting when they crash.
+If `install.py` is killed mid-cutover (Ctrl-C, OOM, power loss), the sentinel persists and the v0.2.21 launcher refuses to start its services watcher indefinitely — symptom: Weaviate/the model server not auto-restarting when they crash.
 
 **Auto-recovery (launcher startup)**: when the sentinel is older than **60 seconds AND** `vct-hub` is already reachable, the launcher deletes the sentinel itself and starts the embedded watcher (see `launcher/src-tauri/src/lib.rs` around the `cutover_sentinel_present` check). So in most cases, restarting the launcher fixes it.
 
@@ -720,7 +829,7 @@ Fixed in `scripts/build-bundled-launcher.sh` at commit `fe345a0` — pull/rebase
 
 ## Embedding service / OpenAI key validation failures
 
-Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either Ollama (local, default) or OpenAI (paid). The provider abstraction lives under `vco_lib/embedding_providers/`.
+Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either Ollama (local, default) or OpenAI (paid); since v0.2.111 the local default is served by the local model server (llama.cpp) instead of Ollama. The provider abstraction lives under `vco_lib/embedding_providers/`.
 
 **"OpenAI key validation failed"** in the launcher Settings tab: validation hits `GET https://api.openai.com/v1/models/text-embedding-3-small` — a **free** endpoint per OpenAI's docs (no token billing for `GET /v1/models/<model>`). The probe accepts HTTP 200 (key works) and HTTP 429 (rate-limited but key is valid). Anything else — 401, 403, 404, network error — means the key really is bad.
 
@@ -728,7 +837,7 @@ Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG
 - **404 on the model**: your account hasn't been granted access to `text-embedding-3-small`. Pick a different model in the launcher's Embeddings panel (e.g. `text-embedding-3-large`).
 - **No billing involved in validation**: the call is `GET /v1/models/<model>`, not an embedding call. If your bank flags activity at activation time it's the launcher's separate seed embed-call against your first project — that one is billable (~1 cent).
 
-The free Ollama path (`qwen3-embedding:0.6b`) is unaffected; switch back in the Embeddings panel if you want to disable the OpenAI route entirely.
+The free local path (`qwen3-embedding:0.6b`) is unaffected; switch back in the Embeddings panel if you want to disable the OpenAI route entirely.
 
 ## Code-embedding service runs an image older than its source (`code_embed_image_stale`)
 
@@ -794,7 +903,7 @@ which DROPS the five code-graph collections and rebuilds them from scratch
 (see [`INSTALL_ARCHITECTURE_v2.md`](INSTALL_ARCHITECTURE_v2.md)) — reach for
 it only when the evidence-gated path does not apply to your install.
 
-CPU-tier installs are unaffected: they route code embeddings through Ollama
+CPU-tier installs are unaffected: they route code embeddings through the local model server
 and do not run this container at all.
 
 ## Shared KG looks empty after upgrading from <v0.2.12
@@ -987,7 +1096,7 @@ chmod +x .claude/scripts/*
 
 (On Windows, use the `.ps1` variants — they're shipped alongside shell scripts.)
 
-**Venv not found**: the scripts auto-detect `.venv` at the repo root. If you installed elsewhere, export `VCO_VENV` to point at your venv's root.
+**Venv not found**: the scripts resolve the orchestrator's venv through one ladder (`.claude/scripts/vct_venv_ladder.sh` / `.ps1`): `$VCT_VENV`, then the install root (`VCT_INSTALL_ROOT` / `VCT_ORCHESTRATOR_ROOT`), then the orchestrator clone's own `.venv`. If your venv lives elsewhere, export `VCT_VENV` pointing at the venv's root (or at its interpreter).
 
 ## Post-install, Claude doesn't read the knowledge graph
 
@@ -1059,9 +1168,9 @@ Failure mode: the assertion compares `AdoptionReport { adopted, deferred, no_cha
 
 ## Code embedding service on Apple Silicon / Intel macOS
 
-The CodeSage-Large-v2 GPU build is shipped through `infrastructure/Dockerfile.cuda` (referenced from `install.py:22813`) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
+The CodeSage-Large-v2 GPU build is shipped through `claude_mcp_servers/code_embedding_service/Dockerfile.cuda` (CUDA 12.6) and `Dockerfile.cuda128` (CUDA 12.8, for the RTX 50 series and newer; `python -m vco_lib.cuda_build` prints which one the GPU needs) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
 
-Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is Ollama-served `qwen3-embedding:0.6b` for code embeddings (CPU). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
+Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is Ollama-served `qwen3-embedding:0.6b` for code embeddings (CPU); since v0.2.111 the same model is served by the local model server (llama.cpp). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
 
 ## SELinux: bind-mount layouts need a `:Z` flag
 
@@ -1076,9 +1185,9 @@ volumes:
 
 Or, for shared access across multiple containers: `:z` (lowercase, shared label).
 
-## RL retrieval reranking looks off (Pro/MAO) — run rl-doctor
+## RL retrieval reranking looks off — run rl-doctor
 
-If retrieval reranking (the paid RL module) seems to be underperforming, not
+If retrieval reranking (the bundled RL reranker) seems to be underperforming, not
 learning, or silently falling back to plain cosine order, run the built-in
 diagnostic:
 

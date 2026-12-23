@@ -45,6 +45,9 @@ RUST_PORTS = (
 PY = REPO / "vco_lib" / "vscode_settings.py"
 TS = REPO / "launcher" / "src" / "lib" / "api" / "model_gateway.ts"
 SVELTE = REPO / "launcher" / "src" / "routes" / "services" / "+page.svelte"
+# The VS Code panel card moved out of the Services page into its own section
+# component (GUI redesign 2026-12-04, left-menu layout).
+SVELTE_VSCODE = REPO / "launcher" / "src" / "lib" / "services" / "GatewayVSCodeSection.svelte"
 TEMPLATE = REPO / "templates" / "CLAUDE.md.template"
 GATEWAY_CONFIG = REPO / "claude_mcp_servers" / "model_router" / "config.py"
 
@@ -203,7 +206,8 @@ def test_the_writer_refuses_a_vendor_default_at_both_write_paths(tmp_path):
         assert result["ok"], result
         assert result["refusal_reason"], "a refusal the user is never told about is the bug"
     block = json.loads(path.read_text(encoding="utf-8"))[vs.ENV_BLOCK_KEY]
-    assert vs.MODEL_KEY not in block
+    model_key_leaked = vs.MODEL_KEY in block
+    assert not model_key_leaked
 
 
 def test_the_health_service_name_is_the_same_word_in_all_three_languages():
@@ -289,8 +293,8 @@ def test_the_port_file_names_match_their_owners_on_both_sides():
     # that hazard — the collision surfaces later, when the reserved service
     # starts and cannot bind its own address. Claimed: 11435 ollama, 11436
     # the gateway's own default, 11438 RL container-internal, 11439 legacy
-    # RL, 11440 code-embed, 11442 ORCHESTRATOR_ROOT_RL_PORT, 11443
-    # GLOBAL_RL_PORT, 11450 module-manifest example, 11500..11900 the
+    # RL, 11440 code-embed, 11442 ORCHESTRATOR_ROOT_RL_PORT, 11450
+    # GLOBAL_RL_PORT (the global RL module), 11500..11900 the
     # per-project RL window.
     assert "FALLBACK_PORT_RANGE: std::ops::RangeInclusive<u16> = 11460..=11468" in rust, (
         "the launcher's fallback range moved; the gateway mirrors these digits"
@@ -434,7 +438,7 @@ def test_no_wp12_file_ever_assigns_a_tier_or_subagent_slot():
     languages.
     """
     offenders: list[str] = []
-    for path in (PY, RUST, TS, SVELTE, TEMPLATE):
+    for path in (PY, RUST, TS, SVELTE, SVELTE_VSCODE, TEMPLATE):
         text = path.read_text(encoding="utf-8")
         for key in SLOT_KEYS:
             for m in re.finditer(
@@ -636,15 +640,13 @@ def test_shipped_gateway_agents_pin_to_the_router_namespace():
     # renamed namespace, a dropped catalog entry, or an id that only ever
     # existed in this test turns red instead of shipping a dead id.
     lanes = {
-        "glm-implementer.md": ("zai", "glm-5.3"),
-        "glm-implementer-high.md": ("zai", "glm-5.3"),
-        "glm-reviewer.md": ("zai", "glm-5.3"),
-        "glm-planner.md": ("zai", "glm-5.3"),
+        "glm-implementer.md": ("zai", "glm-5.4"),
+        "glm-reviewer.md": ("zai", "glm-5.4"),
+        "glm-planner.md": ("zai", "glm-5.4"),
         "glm-flash-researcher.md": ("zai", "glm-5.3-flash"),
-        "deepseek-implementer.md": ("qwen", "deepseek-v4.1-flash-1017"),
-        "qwen-implementer.md": ("qwen", "qwen3.8-max"),
-        "qwen-implementer-high.md": ("qwen", "qwen3.8-max"),
-        "deepseek-researcher.md": ("qwen", "deepseek-v4.1-flash-1017"),
+        "deepseek-implementer.md": ("qwen", "deepseek-v4.1-flash-1214"),
+        "qwen-implementer.md": ("qwen", "qwen4-max"),
+        "deepseek-researcher.md": ("qwen", "deepseek-v4.1-flash-1214"),
         "qwen-flash-sweeper.md": ("qwen", "qwen3.8-flash"),
         "kimi-implementer.md": ("kimi", "k3.1-pro"),
         "kimi-reviewer.md": ("kimi", "k3.1-pro"),
@@ -879,7 +881,7 @@ def test_the_two_vscode_keys_are_the_names_the_extension_reads():
         "from these two, the reset either strands the panel (login prompt "
         "left suppressed) or deletes something that is not ours"
     )
-    svelte = SVELTE.read_text(encoding="utf-8")
+    svelte = SVELTE_VSCODE.read_text(encoding="utf-8")
     for key in (vs.ENV_BLOCK_KEY, vs.LOGIN_PROMPT_KEY):
         assert key in svelte, (
             f"the card tells the user it writes exactly two keys; {key} is "

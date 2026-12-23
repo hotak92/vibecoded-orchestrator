@@ -281,6 +281,14 @@ def test_detect_finds_populated_legacy_path(tmp_path: Path, monkeypatch):
     assert detected.get("ollama") == str(models_dir)
 
 
+def test_probe_keys_are_the_storage_roles():
+    """v0.2.111 H3: the detected map feeds ``--bind-path <role>=`` and the
+    storage.toml ``per_service_paths`` keys, which stay ``ollama`` for the
+    model store (``storage_ux::LOGICAL_SERVICES``) — a ``local_models`` key
+    is dropped by the launcher's normalizer."""
+    assert set(_LEGACY_VOLUME_PROBES) == {"weaviate", "ollama", "code_embed"}
+
+
 def test_detect_returns_empty_when_no_legacy_paths(tmp_path: Path, monkeypatch):
     """A clean host (no legacy volumes anywhere) returns {} — the silent default."""
     home = tmp_path / "cleanhome"

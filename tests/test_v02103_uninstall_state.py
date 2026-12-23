@@ -152,6 +152,23 @@ def test_an_explicit_state_dir_with_vco_files_is_accepted(home, tmp_path):
     assert plan.refused is None
 
 
+def test_an_explicit_state_dir_loses_the_gateway_records_and_nothing_of_the_user(home, tmp_path):
+    """A custom state dir is emptied by NAME. The daemon's four records are
+    VCO's (`model-gateway.host` is the one added in v0.2.112); a file the user
+    put beside them is not."""
+    root = _state(tmp_path / "custom-state")
+    records = ("model-gateway.pid", "model-gateway.port", "model-gateway.last-port", "model-gateway.host")
+    for name in records:
+        (root / name).write_text("x")
+    (root / "model-gateway.howto.md").write_text("user")
+    plan = us.build_plan(root=root, home=home, env={"VCT_STATE_DIR": str(root)},
+                         launcher_db=root / "launcher.db")
+    assert plan.refused is None
+    us.execute(plan)
+    assert not any((root / name).exists() for name in records)
+    assert (root / "model-gateway.howto.md").exists()
+
+
 def test_a_refused_dir_still_loses_launcher_db_and_its_siblings_by_name(home, tmp_path):
     """Refusal falls back to the exact names the old step [3] removed —
     launcher.db now WITH its -wal/-shm — and nothing else in the dir."""
@@ -240,6 +257,34 @@ def test_stop_hub_waits_until_the_hub_is_gone(tmp_path):
     audit = uq.stop_hub([None, hub], hub_running=running,
                         runner=lambda cmd, timeout=15: calls.append(cmd) or 0, sleep=lambda s: None)
     assert calls == [[str(hub), "--stop"]]
+    assert audit == [f"stopped vct-hub via `{hub} --stop`"]
+
+
+def test_stop_hub_bounds_the_cli_by_the_hub_stop_timeout_not_a_literal(tmp_path):
+    """`vct-hub --stop` waits up to HUB_STOP_TIMEOUT for the hub to exit (an
+    in-flight native local model server action plus the final child stop; on
+    Windows after sending its shutdown request). A 30 s cut returned None,
+    reported a WARN and fell to the idle wait while the hub was still
+    legitimately stopping. The bound is the CLI's whole bound — request,
+    wait, final confirmation (361.5 s) — rounded up plus the spawn slack;
+    the literal pins it so a slower CLI cannot outgrow it unnoticed."""
+    from vco_lib import project_config
+    from vco_lib import native_lifecycle_timing as timing
+
+    hub = tmp_path / "vct-hub"
+    hub.write_text("")
+    running = iter([True, False, False])
+    seen: dict = {}
+
+    def runner(cmd, timeout=15):
+        seen["timeout"] = timeout
+        return 0
+
+    audit = uq.stop_hub([None, hub], hub_running=lambda: next(running, False),
+                        runner=runner, sleep=lambda s: None)
+    assert timing.HUB_STOP_CLI_BOUND_S == 361.5
+    assert seen["timeout"] == project_config.HUB_STOP_CLI_TIMEOUT_S == 367
+    assert seen["timeout"] > timing.HUB_STOP_CLI_BOUND_S > project_config.HUB_STOP_TIMEOUT_S == 356.5
     assert audit == [f"stopped vct-hub via `{hub} --stop`"]
 
 
@@ -427,6 +472,8 @@ def _ident(rows):
 def test_vco_prefixed_names_come_from_the_ssot_and_skip_generic_names():
     names = dict(containers.vco_prefixed_container_names())
     assert names["vct_code_embed"] == "code_embed"
+    assert names["vco_local_models"] == "local_models"
+    assert names["vco_ollama"] == "local_models"
     assert {"vco_weaviate", "vco_ollama", "vco_code_embed"} <= set(names)
     assert not {"weaviate", "ollama", "code_embed", "ollama_claude"} & set(names)
 
@@ -812,6 +859,31 @@ def test_stdlib_stop_never_signals_a_process_that_is_not_ours(monkeypatch):
     assert uq._terminate_if_stdlib(5, lambda: False, grace=1.0) is False and signals == []
 
 
+def test_native_windows_stdlib_stop_forces_only_after_identity(monkeypatch, tmp_path):
+    import sys
+    signals: list = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(uq, "_psutil", lambda: None)
+    monkeypatch.setattr(uq, "_gone", lambda pid: False)
+    monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: True)
+    monkeypatch.setattr(uq, "_signal_stdlib", lambda pid, force: signals.append(force) or True)
+    monkeypatch.setattr(uq, "_wait_gone", lambda pid, seconds, sleep=None: True)
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
+    assert signals == [True]
+
+    # force_immediately is Windows-only: POSIX keeps graceful SIGTERM first.
+    signals.clear()
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is True
+    assert signals == [False]
+
+    signals.clear()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(uq, "_launcher_still_ours_stdlib", lambda pid, exe: False)
+    assert uq._default_native_stopper(5, tmp_path / "llama-server.exe") is False
+    assert signals == []
+
+
 def test_without_psutil_the_default_stopper_takes_the_stdlib_path(monkeypatch, tmp_path):
     seen: list = []
     monkeypatch.setattr(uq, "_psutil", lambda: None)
@@ -1152,7 +1224,7 @@ def test_a_current_stack_container_with_a_blank_working_dir_label_is_step_1s(tmp
     compose_dir = tmp_path / "vco" / "infrastructure"
     compose_dir.mkdir(parents=True)
     (compose_dir / "docker-compose.yml").write_text("services: {}\n")
-    canon = containers.canonical_name("ollama")
+    canon = containers.canonical_name("local_models")
     read, _ = _ident({canon: ("infrastructure", "", "ollama")})
     found, left = uc.find("docker", current_compose_dir=compose_dir, identity=read)
     assert canon not in [c.name for c in found] and not left

@@ -55,8 +55,7 @@ use serde::Deserialize;
 /// remains 4-up-only (`../../../../orchestrator-managed-paths.txt`)
 /// because that file did NOT move — it is consumed only by `install.py`
 /// (repo-root-only, not in the wheel) and by the Rust installer here.
-const BUNDLED_VERSIONS_TOML: &str =
-    include_str!("../../../../vco_lib/bundled_mcp_versions.toml");
+const BUNDLED_VERSIONS_TOML: &str = include_str!("../../../../vco_lib/bundled_mcp_versions.toml");
 
 /// Errors raised by [`reload_from_path`] and the lazy initialiser.
 ///
@@ -68,7 +67,10 @@ const BUNDLED_VERSIONS_TOML: &str =
 #[derive(Debug)]
 pub enum BundledVersionsError {
     /// File could not be read (missing, perms, IO error).
-    ReadFailed { path: String, source: std::io::Error },
+    ReadFailed {
+        path: String,
+        source: std::io::Error,
+    },
     /// TOML parse error (malformed syntax or schema mismatch).
     ParseFailed { path: String, message: String },
 }
@@ -150,12 +152,11 @@ struct PinnedPackageRaw {
 /// Exposed for direct testing and for `reload_from_path`'s file-read
 /// path; production callers usually go through [`BUNDLED_NPM`].
 pub fn parse_str(toml_text: &str) -> Result<HashMap<String, PinnedPackage>, BundledVersionsError> {
-    let raw: BundledManifestRaw = toml::from_str(toml_text).map_err(|e| {
-        BundledVersionsError::ParseFailed {
+    let raw: BundledManifestRaw =
+        toml::from_str(toml_text).map_err(|e| BundledVersionsError::ParseFailed {
             path: "<embedded>".to_string(),
             message: e.to_string(),
-        }
-    })?;
+        })?;
 
     let mut out: HashMap<String, PinnedPackage> = HashMap::with_capacity(raw.npm.len());
     for (key, pkg) in raw.npm {
@@ -177,22 +178,21 @@ pub fn parse_str(toml_text: &str) -> Result<HashMap<String, PinnedPackage>, Bund
 /// differ from the launcher binary's embedded copy (e.g. the launcher
 /// was built against v0.2.32 but the user just `git pull`-ed v0.2.33
 /// of the orchestrator repo).
-pub fn reload_from_path(path: &Path) -> Result<HashMap<String, PinnedPackage>, BundledVersionsError> {
-    let text = std::fs::read_to_string(path).map_err(|source| {
-        BundledVersionsError::ReadFailed {
+pub fn reload_from_path(
+    path: &Path,
+) -> Result<HashMap<String, PinnedPackage>, BundledVersionsError> {
+    let text =
+        std::fs::read_to_string(path).map_err(|source| BundledVersionsError::ReadFailed {
             path: path.display().to_string(),
             source,
-        }
-    })?;
+        })?;
     parse_str(&text).map_err(|e| match e {
         // Re-tag the path so error messages name the on-disk file
         // rather than "<embedded>".
-        BundledVersionsError::ParseFailed { message, .. } => {
-            BundledVersionsError::ParseFailed {
-                path: path.display().to_string(),
-                message,
-            }
-        }
+        BundledVersionsError::ParseFailed { message, .. } => BundledVersionsError::ParseFailed {
+            path: path.display().to_string(),
+            message,
+        },
         other => other,
     })
 }
@@ -260,13 +260,14 @@ struct NpxLaunchPinRaw {
 pub const PLAYWRIGHT_MCP_KEY: &str = "playwright_mcp";
 
 /// Parse the `[npx.*]` tables of a manifest string.
-pub fn parse_npx_str(toml_text: &str) -> Result<HashMap<String, NpxLaunchPin>, BundledVersionsError> {
-    let raw: BundledNpxRaw = toml::from_str(toml_text).map_err(|e| {
-        BundledVersionsError::ParseFailed {
+pub fn parse_npx_str(
+    toml_text: &str,
+) -> Result<HashMap<String, NpxLaunchPin>, BundledVersionsError> {
+    let raw: BundledNpxRaw =
+        toml::from_str(toml_text).map_err(|e| BundledVersionsError::ParseFailed {
             path: "<embedded>".to_string(),
             message: e.to_string(),
-        }
-    })?;
+        })?;
     Ok(raw
         .npx
         .into_iter()
@@ -352,17 +353,25 @@ mod tests {
     /// version (no floating tag) and a 40-hex shasum.
     #[test]
     fn bundled_npx_carries_the_playwright_mcp_pin() {
-        let pin = BUNDLED_NPX.get(PLAYWRIGHT_MCP_KEY).expect("playwright_mcp pin");
+        let pin = BUNDLED_NPX
+            .get(PLAYWRIGHT_MCP_KEY)
+            .expect("playwright_mcp pin");
         assert_eq!(pin.package, "@playwright/mcp");
         assert_eq!(pin.browser, "chromium");
         assert!(
-            pin.version.chars().next().is_some_and(|c| c.is_ascii_digit()),
+            pin.version
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit()),
             "exact version expected, got {:?}",
             pin.version
         );
         assert_ne!(pin.version, "latest");
         assert_eq!(pin.shasum.len(), 40);
-        assert!(pin.shasum.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(pin
+            .shasum
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     /// Element order of the registered argv (parity with the Python side).

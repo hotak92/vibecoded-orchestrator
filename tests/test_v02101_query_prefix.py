@@ -37,7 +37,7 @@ from claude_mcp_servers.weaviate_mcp.chunking import (  # noqa: E402
     query_prefix_for_model,
 )
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402
-from vco_lib.embedding_providers.ollama import OllamaAdapter  # noqa: E402
+from vco_lib.embedding_providers.local_models import OllamaAdapter  # noqa: E402
 from vco_lib.embedding_providers.openai import OpenAIAdapter  # noqa: E402
 from vco_lib.embedding_service import EmbeddingService  # noqa: E402
 
@@ -403,10 +403,13 @@ def test_service_applies_instruction_only_on_query(monkeypatch):
 
         @staticmethod
         def json():
-            return {"embedding": [0.1, 0.2]}
+            return {"data": [{"embedding": [0.1, 0.2], "index": 0}]}
 
-    def _fake_post(url, json=None, timeout=None):
-        captured.append(json["prompt"])
+    def _fake_post(url, json=None, timeout=None, headers=None, allow_redirects=False, proxies=None):
+        from vco_lib.local_model_server.api_key import auth_headers as _auth  # v0.2.111 NETX
+        assert headers == _auth(), "the local model server request carries its key"
+        assert allow_redirects is False and proxies == {"http": "", "https": ""}
+        captured.extend(json["input"])  # the /v1/embeddings body (v0.2.111)
         return _Resp()
 
     monkeypatch.setattr(ces, "MODEL_NAME", "some-model")

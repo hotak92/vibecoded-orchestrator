@@ -24,10 +24,22 @@
 # MUST MATCH pre-edit-context-inject.sh.
 
 # Scrub sensitive env vars (this hook doesn't need credentials)
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 }
+}
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 10 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# whole hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-edit-context-inject' -BudgetS 10 } catch { }
+}
+try {
+. "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 
 # v0.2.105: the hook's start, for the router's run deadline AND its hard
 # end-to-end deadline (the harness timeout counts from HERE).
@@ -76,7 +88,7 @@ if ((Get-Command Test-VcoInjectProfileOff -ErrorAction SilentlyContinue) -and (T
 # router untouched; this parse extracts only the WRAPPER's fields (tool
 # guard, session id, edited file path). MUST MATCH the .sh sibling's parse.
 $HookStdin = ""
-try { $HookStdin = [Console]::In.ReadToEnd() } catch { }
+try { $HookStdin = Read-VcoHookStdin } catch { }
 $ToolName = ""
 $SessionId = ""
 $FilePath = ""
@@ -256,3 +268,6 @@ if (($Inject -replace '\s+', '')) {
 }
 
 exit 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

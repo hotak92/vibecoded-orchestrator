@@ -191,7 +191,8 @@ class TestStagingRecordsTheExactTranscript:
         m = _Machine(tmp_path)
         monkeypatch.setenv(cp.TRANSCRIPT_ENV, m.parent_tp)
         router._set_staging_transcript_env("", "")
-        assert cp.TRANSCRIPT_ENV not in os.environ
+        transcript_env_leaked = cp.TRANSCRIPT_ENV in os.environ
+        assert not transcript_env_leaked
 
     def test_router_subprocess_stages_the_lanes_transcript(self, tmp_path) -> None:
         """Wiring, end to end: the shipped router, fed a SUBAGENT's hook

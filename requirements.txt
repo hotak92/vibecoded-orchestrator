@@ -11,8 +11,9 @@
 mcp>=1.27.0,<2
 
 # ─── Weaviate ───
-# Weaviate Python client (BSD-3-Clause)
-weaviate-client>=4.21.0
+# Weaviate Python client (BSD-3-Clause).
+# <4.25 (v0.2.109): weaviate-client 4.25.0 (2026-11-26) refuses every Weaviate server older than 1.32, so an install whose Weaviate has not yet moved to the version VCO ships (1.37.18) would lose the KG; capped until VCO stops supporting the move from a pre-1.32 server.
+weaviate-client>=4.21.0,<4.25
 
 # ─── HTTP / async ───
 aiohttp>=3.13.5
@@ -34,10 +35,6 @@ watchdog>=6.0.0
 # ─── Database ───
 # asyncpg (Apache 2.0) — optional, for persistent state
 asyncpg>=0.31.0
-
-# ─── Ollama client ───
-# Ollama Python client (MIT) — for local LLM inference MCP
-ollama>=0.6.2
 
 # ─── Code embedding service (runs in container, but needed for CPU fallback) ───
 # sentence-transformers (Apache 2.0)
@@ -79,7 +76,7 @@ sentence-transformers>=5.4.1
 # only sanctioned lift path is a deliberate embedder refresh (model
 # swap), not a pin bump.
 transformers>=4.40.0,<4.50.0
-# PyTorch (BSD-3-Clause) — for RL pipeline (Pro) and code embeddings (CPU fallback)
+# PyTorch (BSD-3-Clause) — for RL pipeline (included RL module) and code embeddings (CPU fallback)
 # NOTE: torch>=2.11 ships CUDA 13.0 wheels by default on PyPI. Users with
 # CUDA 12.x drivers, Volta/Pascal/Maxwell GPUs, or CPU-only systems should
 # pre-install a compatible torch wheel:
@@ -98,3 +95,10 @@ uvicorn>=0.46.0
 # profiling. Already a transitive dep of several packages; pinned here so
 # the telemetry module can import it directly.
 psutil>=7.2.2
+
+# ─── Document text (v0.2.111) ───
+# pypdf (BSD-3-Clause) — pure Python. Extracts the text of PDFs under
+# documents/ so they are indexed in the project's Development collection
+# (vco_lib/dev_doc_index.py::read_document_text). A missing pypdf is reported
+# as a broken install, never skipped silently.
+pypdf>=5.0

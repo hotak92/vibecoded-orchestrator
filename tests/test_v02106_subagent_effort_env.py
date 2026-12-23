@@ -125,7 +125,8 @@ def test_bundle_update_delivers_the_key_to_an_existing_project(tmp_path, monkeyp
     local = folder / ".claude" / "settings.local.json"
     if local.exists():
         local_env = json.loads(local.read_text(encoding="utf-8")).get("env", {})
-        assert ENV_KEY not in local_env
+        effort_key_leaked = ENV_KEY in local_env
+        assert not effort_key_leaked
     # And never the user's global settings.
     assert not (home / ".claude" / "settings.json").exists()
 

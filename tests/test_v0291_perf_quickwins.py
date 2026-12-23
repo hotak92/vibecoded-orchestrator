@@ -946,12 +946,14 @@ def test_p4_key_field_cap_is_pinned_on_the_powershell_side():
 def test_p4_hook_registered_on_the_retrieval_tools_only():
     """The matcher must cover the three retrieval tools and NOT
     store_knowledge_node (which has its own kg-summary-generator hook)."""
+    from vco_lib.hooks_settings import hook_command_text
+
     for tpl in ("settings.json.linux.template", "settings.json.windows.template"):
         d = json.loads((REPO_ROOT / "templates" / tpl).read_text(encoding="utf-8"))
         entries = [
             m
             for m in d["hooks"]["PostToolUse"]
-            if any("post-mcp-retrieval-record" in h.get("command", "") for h in m["hooks"])
+            if any("post-mcp-retrieval-record" in hook_command_text(h) for h in m["hooks"])
         ]
         assert len(entries) == 1, f"{tpl}: expected exactly one registration"
         matcher = entries[0]["matcher"]

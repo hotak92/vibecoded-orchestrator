@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Where VCO's core services (Weaviate, Ollama, code-embed) run — the
+// Where VCO's core services (Weaviate, local models, code-embed) run — the
 // frontend half of the v0.2.97 service-endpoints design.
 //
 // The truth is one launcher.db table, `service_endpoints`: one row per
@@ -21,13 +21,16 @@
 
 import { invoke } from '$lib/tauri';
 
-export type CoreServiceName = 'weaviate' | 'ollama' | 'code_embed';
+export type CoreServiceName = 'weaviate' | 'local_models' | 'code_embed';
 export type EndpointMode = 'vco_managed' | 'adopted_container' | 'adopted_external';
+export type EndpointBackend = 'container' | 'native';
 
 /** A `service_endpoints` row as the launcher serializes it. */
 export interface ServiceEndpointRow {
   service: string;
   mode: EndpointMode;
+  /** Optional only when reading a snapshot from a pre-PN-1 backend. */
+  backend?: EndpointBackend;
   scheme: string;
   host: string;
   port: number;
@@ -62,8 +65,7 @@ export interface ServiceRuntimeState {
   /**
    * Offer "Let VCO manage it" — computed server-side by the rule the
    * `hand-to-vco` verb enforces (Rust `service_endpoints::hand_to_vco_offered`:
-   * an adopted Weaviate/Ollama container under the name VCO's compose
-   * creates). The page reads this; it keeps no copy of the rule.
+   * an adopted Weaviate container under the name VCO's compose creates). The page reads this; it keeps no copy of the rule.
    */
   hand_to_vco_offered?: boolean;
 }
@@ -91,6 +93,8 @@ export interface DetectedContainer {
   compose_project?: string | null;
   host_ports?: Record<string, number>;
   mounts?: DataMount[];
+  /** `HostConfig.Memory` in bytes; 0 = no limit; null/absent = not reported. */
+  memory_limit_bytes?: number | null;
 }
 
 /**
@@ -178,11 +182,11 @@ export type EndpointAction =
   /** "Move to another port…" — built by `moveAction` in `service-endpoint-move.ts`. */
   | { action: 'move'; service: CoreServiceName; port: number; grpc_port: number | null };
 
-export const CORE_SERVICES: readonly CoreServiceName[] = ['weaviate', 'ollama', 'code_embed'];
+export const CORE_SERVICES: readonly CoreServiceName[] = ['weaviate', 'local_models', 'code_embed'];
 
 export const SERVICE_LABELS: Record<CoreServiceName, string> = {
   weaviate: 'Weaviate',
-  ollama: 'Ollama',
+  local_models: 'Local models',
   code_embed: 'Code embedding',
 };
 
@@ -223,6 +227,11 @@ export function describeDataMount(m: DataMount | null): string {
 
 export type BadgeTone = 'managed' | 'adopted' | 'external' | 'pending';
 
+/** A native endpoint: a process the hub supervises, with no container. */
+export function isNative(row: ServiceEndpointRow | null | undefined): boolean {
+  return row?.backend === 'native';
+}
+
 /** The mode badge on a Services row. */
 export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeTone; title: string } {
   const row = s.endpoint;
@@ -242,6 +251,17 @@ export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeT
           label: 'Waiting for your choice',
           tone: 'pending',
           title: 'VCO found an instance it did not start and waits for you to choose: use it, or run VCO’s own copy.',
+        };
+      }
+      if (isNative(row)) {
+        return {
+          label: row.enabled ? 'VCO-managed (native)' : 'VCO-managed (native, disabled)',
+          tone: 'managed',
+          title: row.enabled
+            ? 'VCO runs this as a native process supervised by the hub. Start, Stop and Restart ' +
+              'control that child process only; the hub itself keeps running.'
+            : 'VCO is set up to run this as a native process supervised by the hub, but it is disabled ' +
+              'on this machine. It is not a container: there is nothing to start, stop or restart here.',
         };
       }
       return {
@@ -264,28 +284,125 @@ export function modeBadge(s: ServiceRuntimeState): { label: string; tone: BadgeT
   }
 }
 
+/**
+ * v0.2.107 — whose container a row names. `managed`: VCO's own compose
+ * created it, so an update recreates it (pinned image, memory limit).
+ * `foreign`: VCO did not create it — it is started and stopped by name, never
+ * recreated; Weaviate's memory limit is applied to it in place. `null` for an
+ * endpoint used by URL, a native endpoint (no container) and a service with
+ * no row yet.
+ */
+export type ContainerOwnership = 'managed' | 'foreign';
+
+export function containerOwnership(s: ServiceRuntimeState): ContainerOwnership | null {
+  if (isNative(s.endpoint)) return null;
+  switch (s.endpoint?.mode) {
+    case 'vco_managed':
+      return 'managed';
+    case 'adopted_container':
+      return 'foreign';
+    default:
+      return null;
+  }
+}
+
+/** The inspected container a Services row names, from the detector's reply. */
+export function containerOf(
+  report: DetectionReport | null | undefined,
+  s: ServiceRuntimeState,
+): DetectedContainer | null {
+  if (!s.container_name || !isCoreService(s.name)) return null;
+  for (const c of report?.candidates?.[s.name] ?? []) {
+    if (c.container && c.container.name === s.container_name) return c.container;
+  }
+  return null;
+}
+
+export function formatMemoryLimit(bytes: number): string {
+  const gib = bytes / 1024 ** 3;
+  return gib >= 1 ? `${gib.toFixed(1)} GiB` : `${Math.round(bytes / 1024 ** 2)} MiB`;
+}
+
+export interface OwnershipLine {
+  /** e.g. "managed · memory limit 24.0 GiB", "foreign · no memory limit". */
+  text: string;
+  tone: 'ok' | 'warn';
+  title: string;
+}
+
+/**
+ * The line under a row's mode badge: managed / foreign, plus — for Weaviate,
+ * the one service VCO sizes a limit for — the container's memory limit when
+ * the detector read it. A limit that was not read is not shown as "none".
+ */
+export function ownershipLine(
+  s: ServiceRuntimeState,
+  container: DetectedContainer | null,
+): OwnershipLine | null {
+  const ownership = containerOwnership(s);
+  if (ownership === null) return null;
+  const title =
+    ownership === 'managed'
+      ? 'VCO’s own container: an orchestrator update recreates it with the pinned image and settings.'
+      : 'Not created by VCO: never recreated. VCO applies Weaviate’s memory limit to it in place.';
+  const limit = s.name === 'weaviate' ? container?.memory_limit_bytes : undefined;
+  if (typeof limit !== 'number') return { text: ownership, tone: 'ok', title };
+  if (limit <= 0) return { text: `${ownership} · no memory limit`, tone: 'warn', title };
+  return { text: `${ownership} · memory limit ${formatMemoryLimit(limit)}`, tone: 'ok', title };
+}
+
+/**
+ * The page banner for a Weaviate container that runs without a memory limit
+ * (`null` when it has one, or when the limit was not read). Says what VCO
+ * does about it, per ownership.
+ */
+export function uncappedBanner(
+  snapshot: ServicesRuntimeSnapshot | null,
+  report: DetectionReport | null | undefined,
+): string | null {
+  const s = snapshot?.services.find((x) => x.name === 'weaviate');
+  if (!s) return null;
+  const ownership = containerOwnership(s);
+  const limit = containerOf(report, s)?.memory_limit_bytes;
+  if (ownership === null || typeof limit !== 'number' || limit > 0) return null;
+  const name = s.container_name ?? 'Weaviate';
+  return ownership === 'managed'
+    ? `${name} runs without a memory limit. It is VCO’s own container: the next orchestrator ` +
+        'update recreates it with a limit sized for this machine.'
+    : `${name} runs without a memory limit. VCO did not create it, so it is never recreated: ` +
+        'VCO applies its limit in place at the next session start (and again after each restart), ' +
+        'unless you switched that off with VCO_WEAVIATE_FOREIGN_LIMIT=off.';
+}
+
 export type ServiceActionId = 'start' | 'stop' | 'restart' | 'recover' | 'change' | 'hand_to_vco';
 
 /**
  * The buttons a Services row offers. Never "refuse" or "reset": changing
  * where a service runs is "Change…" (pick another endpoint), and the
  * opt-in ownership transfer is "Let VCO manage it" (owner ruling Q2), shown
- * exactly where the snapshot says `hand_to_vco_offered` (plan §12).
+ * exactly where the snapshot says `hand_to_vco_offered` for Weaviate. A legacy
+ * adopted local-models row has no action here: update converts the row and a
+ * foreign Ollama is left alone. An enabled native row gets the same three
+ * lifecycle buttons, routed to the hub's child supervisor; it never gets
+ * container recovery. A disabled native row has no lifecycle action.
  */
 export function serviceActions(s: ServiceRuntimeState): ServiceActionId[] {
+  if (isNative(s.endpoint)) {
+    return s.endpoint?.enabled ? ['start', 'stop', 'restart'] : [];
+  }
   const out: ServiceActionId[] = [];
   const mode: EndpointMode = s.endpoint?.mode ?? s.mode ?? 'vco_managed';
-  const adoptable = s.name === 'weaviate' || s.name === 'ollama';
+  const adoptable = s.name === 'weaviate';
   // Waiting for the user's choice (the disabled Weaviate row, owner ruling
   // Q1): nothing runs yet, so the one thing to do is choose — use that
   // instance (`adopt`) or run VCO's own copy (`use-vco-copy`).
   if (s.pending_choice && adoptable) return ['change'];
-  if (mode === 'vco_managed' || mode === 'adopted_container') {
+  if (mode === 'vco_managed' || (mode === 'adopted_container' && s.name === 'weaviate')) {
     out.push('start', 'stop', 'restart');
     if (s.zombie) out.push('recover');
   }
   if (adoptable) out.push('change');
-  if (s.hand_to_vco_offered === true) out.push('hand_to_vco');
+  if (s.name === 'weaviate' && s.hand_to_vco_offered === true) out.push('hand_to_vco');
   return out;
 }
 
@@ -341,6 +458,9 @@ export function adoptNeedsKgConfirm(
 
 /** The action "Use this one" sends for `c`: its container by name, else its URL. */
 export function adoptActionFor(service: CoreServiceName, c: EndpointCandidate, acceptEmptyKg = false): EndpointAction {
+  if (service !== 'weaviate') {
+    throw new Error(`${service} cannot be adopted; VCO runs its own service`);
+  }
   const base: EndpointAction = c.container_name
     ? { action: 'adopt', service, container: c.container_name }
     : { action: 'adopt', service, url: c.url };
@@ -371,7 +491,7 @@ export function candidateFacts(c: EndpointCandidate): string[] {
 export function vcoDataLine(service: CoreServiceName, c: EndpointCandidate): string {
   if (!c.vco_data) return 'VCO data: not checked';
   if (!c.vco_data.found) {
-    return service === 'weaviate' ? 'No VCO collections yet' : service === 'ollama' ? 'No VCO models yet' : 'No VCO data';
+    return service === 'weaviate' ? 'No VCO collections yet' : service === 'local_models' ? 'No VCO models yet' : 'No VCO data';
   }
   return c.vco_data.summary ? `VCO data: ${c.vco_data.summary}` : 'Holds VCO data';
 }
@@ -381,7 +501,7 @@ export function vcoDataLine(service: CoreServiceName, c: EndpointCandidate): str
 /** Where each service keeps its data inside the container. */
 const DATA_DESTINATIONS: Record<CoreServiceName, string> = {
   weaviate: '/var/lib/weaviate',
-  ollama: '/root/.ollama',
+  local_models: '/root/.ollama',
   code_embed: '/cache',
 };
 
@@ -472,6 +592,23 @@ export function rowsFromSnapshot(
     if (isCoreService(s.name)) rows[s.name] = s.endpoint;
   }
   return rows;
+}
+
+/** The local model server when no snapshot (or no `local_models` entry) says
+ *  otherwise — MUST MATCH the Python/Rust compiled default (port 11435). */
+export const DEFAULT_LOCAL_MODELS_URL = 'http://localhost:11435';
+
+/**
+ * The ONE TS reader of the local model server's base URL (v0.2.111 P7): the
+ * `local_models` entry of a `services_status` snapshot (the Rust resolver's
+ * answer — the launcher.db row, else the compiled default), else
+ * {@link DEFAULT_LOCAL_MODELS_URL}. The launcher has no process env to read, so
+ * the env legs of the Python reader (`LOCAL_MODELS_URL`, then the pre-v0.2.111
+ * `OLLAMA_URL`) have no TS counterpart: the snapshot IS the row they project.
+ */
+export function localModelsUrl(snapshot: ServicesRuntimeSnapshot | null | undefined): string {
+  const url = snapshot?.services?.find((s) => s.name === 'local_models')?.url?.trim();
+  return url ? url.replace(/\/+$/, '') : DEFAULT_LOCAL_MODELS_URL;
 }
 
 /** The services a snapshot says wait for a choice. */

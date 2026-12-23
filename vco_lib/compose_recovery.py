@@ -58,6 +58,7 @@ from vco_lib import containers as _c
 from vco_lib import tool_search_dirs as _tsd
 from vco_lib.compose_provider import HealResult
 from vco_lib.deferral_report import DeferralEntry
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "SOCKET_MISSING", "DAEMON_DOWN", "PORT_TAKEN",
@@ -321,7 +322,7 @@ def _network_labels(net: str, runtime: str, run: RunFn) -> tuple[Optional[dict],
 
     try:
         res = run([runtime, "network", "inspect", net, "--format", "{{json .Labels}}"],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return None, f"could not inspect network {net}: {exc}"
     if res.returncode != 0:
@@ -362,7 +363,7 @@ def _heal_network(net: str, runtime: str, run: RunFn, log: LogFn, *,
     # 2. Nothing attached, positively.
     try:
         res = run([runtime, "ps", "-a", "--filter", f"network={net}", "-q"],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return _refuse(f"could not list containers on network {net}: {exc}")
     if res.returncode != 0:
@@ -377,7 +378,7 @@ def _heal_network(net: str, runtime: str, run: RunFn, log: LogFn, *,
     log(f"  [heal] network {net} was created by compose for project {project} and has no "
         "containers attached — removing it so compose recreates it with its own labels")
     try:
-        rm = run(argv, capture_output=True, text=True, timeout=15)
+        rm = run(argv, capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return _refuse(f"`{' '.join(argv)}` could not run: {exc}", actions=[" ".join(argv)])
     if rm.returncode != 0:
@@ -504,7 +505,7 @@ def _heal_storage_leftover(
     if root is None:
         try:
             info = run([runtime, "info", "--format", "{{.Store.GraphRoot}}"],
-                       capture_output=True, text=True, timeout=15)
+                       capture_output=True, **_text_kwargs(), timeout=15)
         except (subprocess.TimeoutExpired, OSError):
             info = None
         if info is None or info.returncode != 0 or not (info.stdout or "").strip():
@@ -520,7 +521,7 @@ def _heal_storage_leftover(
         return _refuse(f"could not read the host mountinfo: {exc}", CID_STORAGE_LEFTOVER_UNSAFE)
     try:
         ns = run([runtime, "unshare", "cat", "/proc/self/mountinfo"],
-                 capture_output=True, text=True, timeout=15)
+                 capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError):
         ns = None
     if ns is None or ns.returncode != 0:
@@ -550,7 +551,7 @@ def _heal_storage_leftover(
     log(f"  [heal] {name}: storage-only leftover {row.id[:12]}, nothing mounted — "
         "removing its storage record")
     try:
-        rm = run(argv, capture_output=True, text=True, timeout=60)
+        rm = run(argv, capture_output=True, **_text_kwargs(), timeout=60)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return refuse(f"`{' '.join(argv)}` could not run: {exc}", actions + [" ".join(argv)])
     actions.append(" ".join(argv))
@@ -670,13 +671,18 @@ def compose_up_with_recovery(
     ``compose_run`` runs the compose command itself (default
     ``subprocess.run``, looked up at call time); ``run`` the probes/heals."""
     _log = log or (lambda msg: print(msg, flush=True))
+    from vco_lib.compose_env import compose_process_env
+
+    # ONE compose-up home: Compose's process env outranks .env, so every
+    # caller (including callers that pass no env) gets the validated bind host.
+    env = compose_process_env(env)
     cur = list(argv)
     out = UpResult(returncode=None, argv=cur)
     heals_left = max_heals
     while True:
         runner = compose_run or (lambda a, **kw: subprocess.run(a, **kw))
         try:
-            res = runner(cur, capture_output=True, text=True, cwd=cwd, timeout=timeout, env=env)
+            res = runner(cur, capture_output=True, **_text_kwargs(), cwd=cwd, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             out.timed_out = True
             out.returncode = None

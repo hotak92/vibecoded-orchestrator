@@ -5,7 +5,8 @@ services:
     # (weaviate-client 4.21) was released against. A 1.28.4 data folder opens
     # in place (verified: objects, vectors and search results unchanged).
     image: cr.weaviate.io/semitechnologies/weaviate:1.37.18
-    # v0.2.105: the container memory limit, sized from the host by install
+    # v0.2.105: the container memory limit, 40 % of the smaller of the host's
+    # and the container engine's memory, set by install
     # (vco_lib.weaviate_memory -> VCT_WEAVIATE_MEM_LIMIT in infrastructure/.env;
     # an exported VCT_WEAVIATE_MEM_LIMIT wins, "0" = no limit). With a limit,
     # LIMIT_RESOURCES below sets Go's soft limit to 80% of it, and Weaviate
@@ -20,9 +21,17 @@ services:
     # already prefixes generated names, but pinning it makes lifecycle CLI
     # output self-describing.
     container_name: vco_weaviate
+    # v0.2.111 NETX (owner ruling 2026-12-16): every published port binds
+    # loopback by default — Weaviate's anonymous access is for THIS machine,
+    # never the LAN. VCT_BIND_HOST is written into .env by
+    # vco_lib/compose_env.py from ONE launcher preference (app_state
+    # `network.bind_host`: 127.0.0.1 | 0.0.0.0); 0.0.0.0 is the deliberate
+    # opt-in (e.g. a module container that reaches a service through
+    # host.containers.internal on Linux). Containers on this compose network
+    # keep reaching each other by service name whatever this value is.
     ports:
-      - "${WEAVIATE_PORT:-8081}:8080"
-      - "${WEAVIATE_GRPC_PORT:-50052}:50051"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${WEAVIATE_PORT:-8081}:8080"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${WEAVIATE_GRPC_PORT:-50052}:50051"
     volumes:
       # v0.2.97: the volume SOURCE is env-overridable (the
       # VCT_CODE_EMBED_BUILD_CONTEXT pattern) so a machine whose weaviate
@@ -229,22 +238,68 @@ services:
       # vector-cache prefill). Don't count failures during this window.
       start_period: 60s
 
-  ollama:
-    # Pinned for supply-chain trust + reproducibility. Bump deliberately when
-    # validating a new ollama release; do NOT use `:latest` in production —
-    # users should know what daemon they're running, and CI should be able
-    # to reproduce builds. Ollama Linux releases: https://github.com/ollama/ollama/releases
-    #
-    # GPU overlays (mutually exclusive — install.py picks based on detection):
-    #   NVIDIA   → docker-compose.gpu.yml       (driver: nvidia reservation)
-    #   AMD ROCm → docker-compose.amd-rocm.yml  (ollama:rocm image + /dev/kfd)
-    # Without an overlay this image runs CPU-only even on a GPU host.
-    image: docker.io/ollama/ollama:0.40.5
+  # VCO's local model server (v0.2.111): upstream llama.cpp `llama-server` in
+  # ROUTER mode — one process that starts one child per model on demand, with
+  # every per-model flag in ONE preset file generated from VCO's model table
+  # (vco_lib/local_model_server/model_registry.toml →
+  # infrastructure/local-models.ini; `python -m vco_lib.local_model_server.preset
+  # write` regenerates it, a test fails when the two disagree). It replaces the
+  # Ollama daemon this service ran until v0.2.110.
+  #
+  # v0.2.111 renamed the service key (`ollama` → `local_models`) and the
+  # container (`vco_ollama` → `vco_local_models`; migration 055 and the
+  # update's switch-over move the stored state). KEPT on purpose: the host port
+  # (11435), the in-container port (11434), the model-store volume
+  # (`ollama_data` / `vco_ollama_data`) and its mount `/root/.ollama` — data
+  # locations a user's install already points at.
+  #
+  # Pinned by DIGEST (llama.cpp publishes a rolling build per commit; b13043,
+  # 2026-12-07 — the newest build with BOTH an image tag and a GitHub release,
+  # so the native Windows/macOS assets are the same build; its embeddings are
+  # bit-identical to the earlier b13119 pin, measured 2026-12-15 on the
+  # qwen3, jina and arctic models). The tag in front of the digest only names the variant. Bump
+  # deliberately: pin the new digest here and in every GPU overlay, and in the
+  # nominal-size table of vco_lib/compose_image_prepull.py.
+  #
+  # GPU overlays (mutually exclusive — install picks by detection) swap in the
+  # matching image of the SAME build:
+  #   NVIDIA   → docker-compose.gpu.yml / podman-compose.gpu.yml   (server-cuda)
+  #   AMD ROCm → docker-compose.rocm.yml / podman-compose.rocm.yml (server-rocm; /dev/kfd)
+  #   AMD, no ROCm compute node → *-compose.vulkan.yml              (server-vulkan; /dev/dri)
+  # Without an overlay this CPU image runs on the CPU even on a GPU host.
+  local_models:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
     # See vco_weaviate note above — same anti-collision rationale.
-    container_name: vco_ollama
+    container_name: vco_local_models
+    # The image's entrypoint is /app/llama-server; these are its arguments.
+    # Router mode (no --model): `--models-max 4` keeps the KG embedder, its
+    # dual-embedding twin, the code embedder and one chat model resident
+    # together (llama.cpp's own default, written so it is visible).
+    command:
+      - "--models-preset"
+      - "/etc/vco/local-models.ini"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "11434"
+      - "--models-max"
+      - "4"
+      - "--no-webui"
+      # v0.2.111 NETX: every route but /health needs the machine's key
+      # (vco_lib/local_model_server/api_key.py). The FILE is mounted below;
+      # the key itself is never in this command, .env or the environment.
+      - "--api-key-file"
+      - "/run/vco/local-models.key"
+    # Loopback by default — see the weaviate note (VCT_BIND_HOST).
     ports:
-      - "${OLLAMA_PORT:-11435}:11434"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${LOCAL_MODELS_PORT:-11435}:11434"
     volumes:
+      # The Ollama store, from the same source the Ollama container used, at
+      # the same path, READ-ONLY: VCO never writes into it. The router reads
+      # no model from it — install reads the same source from the host and
+      # hardlinks (or copies) the embedders' blobs of the SAME bytes into
+      # /models below (owner ruling 2026-12-10: same model files, different
+      # runtime — no re-embed).
       # v0.2.97: env-overridable volume SOURCE — see the weaviate note.
       # The field case this fixes: Ollama models on a host path (110 GB)
       # shared with other containers' bind mounts; the default named
@@ -252,27 +307,36 @@ services:
       # compose without the override would orphan the models (not delete —
       # but invisible to the service). To reuse an existing named volume
       # instead, set VCT_OLLAMA_VOLUME_NAME below.
-      - ${VCT_OLLAMA_DATA_SOURCE:-ollama_data}:/root/.ollama
-    environment:
-      # v0.2.102 W4-E (owner ruling 2026-10-08): server-side keep_alive
-      # backstop for requests that carry no request-level keep_alive — 10m
-      # (was: Ollama's own ~5m; the 24h experiment pinned 8.3 GB of VRAM
-      # idle after one KG search). VCO's clients send 10m per request
-      # (VCO_OLLAMA_KEEP_ALIVE overrides).
-      OLLAMA_KEEP_ALIVE: "10m"
-      # v0.2.102 W4-E: projects SHARE one model copy and queue on it;
-      # Ollama's default queue cap (512) answers the excess with 503.
-      # 1000 (owner: never lower — kg-sync on a big project). Takes effect
-      # when the container is recreated (the update's compose step does
-      # that for VCO-managed services whose config changed).
-      OLLAMA_MAX_QUEUE: "1000"
-      OLLAMA_ORIGINS: "*"
-      OLLAMA_FLASH_ATTENTION: "1"
-      OLLAMA_KV_CACHE_TYPE: q8_0
+      - ${VCT_OLLAMA_DATA_SOURCE:-ollama_data}:/root/.ollama:ro
+      # v0.2.111 (P3): EVERY model file is read from /models/<file> — placed
+      # by sha256 from the first of its table row's sources that verifies: an
+      # Ollama blob from the store above (hardlink, or copy), else a Hugging
+      # Face download. Install writes VCT_LOCAL_MODELS_SOURCE into
+      # infrastructure/.env as a HOST directory (default ~/.vct/local-models)
+      # and provisions the files there before the server reads them
+      # (vco_lib/local_model_server/provision_wire.py); the installer cannot
+      # write into a Docker named volume, so the default below only stands in
+      # until install has run (the router then lists the models without a
+      # file). Read-only: the server never writes a model file.
+      - ${VCT_LOCAL_MODELS_SOURCE:-local_models}:/models:ro
+      # The router preset, generated from the model table (see above).
+      - ./local-models.ini:/etc/vco/local-models.ini:ro
+      # v0.2.111 NETX: the machine's API key FILE (owner-only on the host),
+      # read-only. install writes its HOST path into .env
+      # (VCT_LOCAL_MODELS_KEY_FILE, vco_lib/compose_env.py) after creating
+      # the key; without it compose stops here with the fix instead of
+      # starting an unauthenticated server.
+      - ${VCT_LOCAL_MODELS_KEY_FILE:?the local model server key path is not set - run python install.py --update}:/run/vco/local-models.key:ro
+    # No OLLAMA_* server env any more: the window, the KV cache (q8_0), flash
+    # attention and one slot per model are per-model preset entries. The idle
+    # release is NOT the server's: the preset turns its own timer off
+    # (`sleep-idle-seconds = -1`) and the background hub alone unloads (the
+    # Preferences idle time and the Keep loaded list).
     restart: unless-stopped
 
   # Code embedding service (GPU — only started with --gpu flag or GPU compose overlay)
-  # CPU users: set CODE_EMBED_BACKEND=ollama in .env to use Ollama fallback instead
+  # CPU users: set CODE_EMBED_BACKEND=ollama in .env to embed code through the
+  # local model server (the `local_models` service above) instead
   #
   # PR-2 portability fix 2026-05-06: build context is env-var-overridable so
   # the compose file works both in the orchestrator clone (where the source
@@ -289,10 +353,11 @@ services:
     build:
       context: ${VCT_CODE_EMBED_BUILD_CONTEXT:-../claude_mcp_servers/code_embedding_service}
       # v0.2.50 portability fix (audit F1): the default `Dockerfile` is now
-      # CPU multi-arch (linux/amd64 + linux/arm64); NVIDIA hosts opt into
-      # the CUDA build via `CODE_EMBED_DOCKERFILE=Dockerfile.cuda` in their
-      # `.env`. install.py writes that variable automatically when
-      # nvidia-smi succeeds. Apple Silicon + AMD ROCm + CPU-only hosts
+      # CPU multi-arch (linux/amd64 + linux/arm64). On an NVIDIA host
+      # install.py writes `CODE_EMBED_DOCKERFILE` to this directory's `.env`:
+      # Dockerfile.cuda (CUDA 12.6), or Dockerfile.cuda128 (CUDA 12.8) for an
+      # RTX 50 or newer GPU (rule: vco_lib/cuda_build.py). Any other value
+      # there is yours and is kept. Apple Silicon + AMD ROCm + CPU-only hosts
       # leave the variable unset and get the multi-arch CPU image.
       dockerfile: ${CODE_EMBED_DOCKERFILE:-Dockerfile}
     # Renamed `vct_code_embed` → `vco_code_embed` in v0.2.15 for naming
@@ -308,16 +373,17 @@ services:
     #   - launcher/src-tauri/src/commands/volumes.rs (volume_role)
     container_name: vco_code_embed
     restart: unless-stopped
+    # Loopback by default — see the weaviate note (VCT_BIND_HOST).
     ports:
-      - "${CODE_EMBED_PORT:-11440}:11440"
+      - "${VCT_BIND_HOST:-127.0.0.1}:${CODE_EMBED_PORT:-11440}:11440"
     environment:
       CODE_EMBED_BACKEND: "${CODE_EMBED_BACKEND:-gpu}"
       # v0.2.102 W6-B2: follows the backend (install writes it to .env from the
-      # tier table — an Ollama-served model for CODE_EMBED_BACKEND=ollama).
+      # tier table — a local-model-server model for CODE_EMBED_BACKEND=ollama).
       CODE_EMBED_MODEL: "${CODE_EMBED_MODEL:-codesage/codesage-large-v2}"
-      # v0.2.103 F1: the ollama backend's embed body (num_ctx / keep_alive /
-      # truncate), resolved on the host by vco_lib.ollama_embed_body — the
-      # image has no vco_lib. install writes it to .env for an ollama-backend
+      # v0.2.103 F1 / v0.2.111: the ollama backend's /v1/embeddings body template
+      # (the served model name), resolved on the host by vco_lib.local_models_embed_body
+      # — the image has no vco_lib. install writes it to .env for an ollama-backend
       # container; empty → the service refuses (never a guessed num_ctx).
       CODE_EMBED_OLLAMA_BODY: "${CODE_EMBED_OLLAMA_BODY:-}"
       CODE_EMBED_DEVICE: "auto"
@@ -339,7 +405,7 @@ services:
       CODE_EMBED_IDLE_UNLOAD_SECS: "${CODE_EMBED_IDLE_UNLOAD_SECS:-300}"
       # CUDA-OOM load-retry budget: retries × backoff ≈ total wait before a
       # 503 + Retry-After (default 12 × 30 s ≈ 6 min — VRAM held by another
-      # process, e.g. Ollama's 5-min keep-alive, releases on a minutes scale).
+      # process, e.g. a local model's idle release, frees it on a minutes scale).
       CODE_EMBED_LOAD_OOM_RETRIES: "${CODE_EMBED_LOAD_OOM_RETRIES:-12}"
       CODE_EMBED_LOAD_OOM_BACKOFF_SECS: "${CODE_EMBED_LOAD_OOM_BACKOFF_SECS:-30}"
       # An idle-unload that frees less VRAM than this floor counts as failed:
@@ -350,27 +416,35 @@ services:
       # request timeout ABOVE this (bundled clients: 660 s — see
       # vco_lib/retry_after.py::CODE_EMBED_CLIENT_TIMEOUT_SECS).
       CODE_EMBED_QUEUE_WAIT_SECS: "${CODE_EMBED_QUEUE_WAIT_SECS:-600}"
-      # CPU-fallback (CODE_EMBED_BACKEND=ollama) Ollama endpoint.
-      # server.py defaults OLLAMA_URL to http://localhost:11435, but inside
-      # this container `localhost` is the container ITSELF, not the Ollama
-      # container — so the ollama backend's /health probe fails with
-      # "Connection refused localhost:11435/api/embeddings". code_embed and
-      # vco_ollama share the default compose network (infrastructure_default),
-      # so we reach Ollama by its in-network DNS name on its IN-CONTAINER port
+      # CPU-fallback (CODE_EMBED_BACKEND=ollama) endpoint: the local model
+      # server (llama-server since v0.2.111; the `local_models` service above).
+      # server.py defaults LOCAL_MODELS_URL to http://localhost:11435, but inside
+      # this container `localhost` is the container ITSELF, not the model
+      # container — so the ollama backend's /health probe would fail with
+      # "Connection refused localhost:11435". code_embed and vco_local_models share
+      # the default compose network (infrastructure_default), so we reach the
+      # model server by its in-network DNS name on its IN-CONTAINER port
       # (11434, NOT the host-mapped 11435). The gpu/codesage default backend
-      # never reads OLLAMA_URL, so this is a no-op there. Power users can
-      # override (e.g. an Ollama running on the host) via CODE_EMBED_OLLAMA_URL.
-      # v0.2.97: when Ollama is NOT VCO's compose service (an adopted
-      # container or a native/remote Ollama — launcher.db service_endpoints),
-      # vco_ollama does not exist on this network; `compose_env.
-      # write_service_keys` then writes CODE_EMBED_OLLAMA_URL into
-      # infrastructure/.env from the Ollama row.
-      OLLAMA_URL: "${CODE_EMBED_OLLAMA_URL:-http://vco_ollama:11434}"
+      # never reads LOCAL_MODELS_URL, so this is a no-op there. Power users can
+      # override (e.g. a server running on the host) via
+      # CODE_EMBED_LOCAL_MODELS_URL (v0.2.111: renamed from
+      # CODE_EMBED_OLLAMA_URL; `compose_env` renames an old line in .env).
+      # v0.2.97: when the model server is NOT VCO's compose service (an
+      # adopted container or a native/remote server — launcher.db
+      # service_endpoints), vco_local_models does not exist on this network;
+      # `compose_env.write_service_keys` then writes CODE_EMBED_LOCAL_MODELS_URL
+      # into infrastructure/.env from the `local_models` row.
+      LOCAL_MODELS_URL: "${CODE_EMBED_LOCAL_MODELS_URL:-http://vco_local_models:11434}"
+      # v0.2.111 NETX: the local model server's key, read from the file
+      # mounted below (the image has no vco_lib; server.py reads this path).
+      LOCAL_MODELS_API_KEY_FILE: "/run/vco/local-models.key"
+      # Written from the endpoint row by compose_env; default refuses key use.
+      CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED: "${CODE_EMBED_LOCAL_MODELS_KEY_ALLOWED:-0}"
       HF_HOME: "/cache"
       HF_HUB_CACHE: "/cache"
       TRANSFORMERS_CACHE: "/cache"
-    # v0.2.97: the name an adopted Ollama ON THIS HOST is reached by under
-    # Docker (CODE_EMBED_OLLAMA_URL=http://vco-host-gateway:<port>). Docker
+    # v0.2.97: the name an adopted model server ON THIS HOST is reached by under
+    # Docker (CODE_EMBED_LOCAL_MODELS_URL=http://vco-host-gateway:<port>). Docker
     # resolves the literal `host-gateway` to the host; `compose_env` writes
     # VCT_CODE_EMBED_HOST_GATEWAY=host-gateway only for Docker. Podman reaches
     # the host as `host.containers.internal` natively and podman 4.x rejects
@@ -379,21 +453,23 @@ services:
     # own host.docker.internal is never shadowed.
     extra_hosts:
       - "vco-host-gateway:${VCT_CODE_EMBED_HOST_GATEWAY:-127.0.0.1}"
-    # Start after Ollama so its in-network DNS name resolves when the ollama
-    # backend probes it. Short-form (start-order only) — the ollama service
+    # Start after the model server so its in-network DNS name resolves when the
+    # ollama backend probes it. Short-form (start-order only) — the local_models service
     # has no healthcheck to gate on, and this must not change the gpu profile
     # gating (the gpu overlay only merges a `deploy.resources` block here).
     # v0.2.97: every VCO compose invocation passes `--no-deps` with an
-    # explicit service list, so this never creates an Ollama when Ollama is
+    # explicit service list, so this never creates a model server when one is
     # adopted (plan invariant I1) — it only orders a joint start.
     depends_on:
-      - ollama
+      - local_models
     volumes:
       # v0.2.97: env-overridable volume SOURCE — see the weaviate note.
       # The field case: a 7.4 GB HF/transformers cache on a host bind
       # while the default named volume is empty. To reuse an existing
       # named volume instead, set VCT_CODE_EMBED_VOLUME_NAME below.
       - ${VCT_CODE_EMBED_CACHE_SOURCE:-code_embed_cache}:/cache
+      # v0.2.111 NETX: the local model server's key file (see local_models).
+      - ${VCT_LOCAL_MODELS_KEY_FILE:?the local model server key path is not set - run python install.py --update}:/run/vco/local-models.key:ro
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:11440/health')\""]
       interval: 30s
@@ -409,7 +485,8 @@ services:
   # The LAUNCHER is what normally builds and runs it: installing the
   # "RL Reranker" module (install.method = "container_build" in
   # claude_mcp_servers/rl_reranker/vct-module.json) runs
-  # `<engine> build --build-arg VARIANT=<cpu|cuda|rocm> --file
+  # `<engine> build --build-arg VARIANT=<cpu|cuda|rocm>
+  #  [--build-arg CUDA_BUILD=<cu126|cu128>] --file
   #  claude_mcp_servers/rl_reranker/Dockerfile --tag
   #  localhost/vco-rl-reranker:<version>-<variant> <checkout root>` — the SAME
   # build context and Dockerfile — then the hub's module supervisor runs it with
@@ -434,6 +511,9 @@ services:
       dockerfile: claude_mcp_servers/rl_reranker/Dockerfile
       args:
         VARIANT: "${RL_RERANKER_VARIANT:-cpu}"
+        # Read by VARIANT=cuda only: cu126, or cu128 for an RTX 50 or newer
+        # GPU (`python -m vco_lib.cuda_build` prints the one for this machine).
+        CUDA_BUILD: "${RL_RERANKER_CUDA_BUILD:-cu126}"
     image: localhost/vco-rl-reranker:${RL_RERANKER_TAG:-standalone-cpu}
     # No fixed `container_name`: the fixed names are the ones the
     # ensure-containers hook manages (vco_lib.containers.CANONICAL_CONTAINERS,
@@ -447,7 +527,7 @@ services:
       RL_BIND_HOST: "0.0.0.0"
       RL_PROJECT_ROOT: "/data"
       RL_WEIGHTS_DIR: "/app/weights"
-      # No OLLAMA_URL: the server scores client-sent vectors
+      # No LOCAL_MODELS_URL: the server scores client-sent vectors
       # (rl_client/rerank_wire.py, protocol v2) and embeds nothing.
     # No volume: a standalone run keeps its state inside the container and
     # loses it with the container (the launcher-managed module mounts host
@@ -495,3 +575,9 @@ volumes:
     name: ${VCT_OLLAMA_VOLUME_NAME:-vco_ollama_data}
   code_embed_cache:
     name: ${VCT_CODE_EMBED_VOLUME_NAME:-vco_code_embed_cache}
+  # v0.2.111: the stand-in for /models until install points it at a host
+  # directory (see the local_models service). Not a data volume: every file in it is
+  # re-obtainable by sha256, so it is not one of VCO's data volumes
+  # (vco_lib.runtime_reconcile.VCO_VOLUME_NAMES) and has no rename knob.
+  local_models:
+    name: vco_local_models_data

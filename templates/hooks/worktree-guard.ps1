@@ -50,10 +50,14 @@
 #                                    effect on the real no-path payload).
 
 # Scrub sensitive env vars before any subprocess spawning.
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 }
+}
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+. "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 
 $ScriptDir = $PSScriptRoot
 
@@ -79,7 +83,7 @@ if ($ProjectRoot) {
 
 # ── Read stdin (the WorktreeCreate payload) ───────────────────────────────
 $HookStdin = ""
-try { $HookStdin = [Console]::In.ReadToEnd() } catch { }
+try { $HookStdin = Read-VcoHookStdin } catch { }
 
 # Emit-WtPath: satisfy the stdout contract. Empty arg → emit nothing.
 function Emit-WtPath([string]$p) {
@@ -114,6 +118,8 @@ function Log-Event([string]$decision, [string]$reason, [string]$proposed, [strin
 $WtName = ""
 $ProposedPath = ""
 $RepoHint = ""
+$LaunchSession = ""
+$LaunchTranscript = ""
 if ($HookStdin) {
     try {
         $payload = $HookStdin | ConvertFrom-Json -ErrorAction Stop
@@ -135,6 +141,10 @@ if ($HookStdin) {
                     $RepoHint = [string]$payload.$field; break
                 }
             }
+            # v0.2.111: the launching session and its transcript, stored in
+            # the launch record only (must match worktree-guard.sh).
+            if ($payload.session_id -is [string]) { $LaunchSession = ($payload.session_id -replace "[`r`n]", " ") }
+            if ($payload.transcript_path -is [string]) { $LaunchTranscript = ($payload.transcript_path -replace "[`r`n]", " ") }
         }
     } catch {
         # Malformed JSON → leave all empty.
@@ -206,7 +216,7 @@ if (Test-Path -LiteralPath $WtrecHelper) {
 function Save-LaunchRecord([string]$mode, [string]$path, [string]$base, [string]$toplevel, [string]$extra = "") {
     if (-not $ProjectRoot) { return }
     if (Get-Command Write-WtrecRecord -ErrorAction SilentlyContinue) {
-        Write-WtrecRecord $ProjectRoot $WtName $mode $path $base $toplevel $extra
+        Write-WtrecRecord $ProjectRoot $WtName $mode $path $base $toplevel $extra $LaunchSession $LaunchTranscript
     }
 }
 . (Join-Path $PSScriptRoot "_lib/utf8-nobom.ps1")  # BOM-free writes (review R5-8)
@@ -231,8 +241,8 @@ function Write-Notice([string]$text) {
 # malformed success: the reservation is already claimed, so it is the same
 # loud abort. No VCO-side time bound: `git worktree add` on a very large repo
 # can take minutes and must never be killed mid-run; the WorktreeCreate
-# registration carries no timeout, so the harness default (600 s) is the
-# outer bound.
+# registration's explicit `timeout` of 600 s (the harness's own default,
+# stated since v0.2.107) is the outer bound.
 # No enclosing VCO project => no reservation can exist (same as the .sh
 # sibling, whose `ls` on the root-less path fails quietly).
 $LanePending = ""

@@ -40,25 +40,22 @@ from __future__ import annotations
 #: into `deepseek-researcher` (its cheap-bulk-research brief) and
 #: `qwen-flash-implementer` into `qwen-flash-sweeper` (its
 #: mechanical-edits brief). The set is now eight; the retired files are
-#: orphan-cleaned on the next bundle update (modified copies are kept).
+#: removed on the next bundle update (an edited copy after a backup).
 #:
 #: v0.2.102: the kimi-vendor block (Kimi K3 then; K3.1 Pro, `claude-gw/kimi/k3.1-pro[1m]`,
-#: since the owner ruling of 2026-11-10) adds an
-#: implementer and a reviewer, and the owner effort rulings add the
-#: high-effort siblings `glm-implementer-high` (z.ai) and
-#: `qwen-implementer-high` (qwen vendor, run by QwenCloud at its xhigh tier)
-#: — twelve definitions. Every gated definition also passes the per-vendor
+#: since the owner ruling of 2026-11-10) adds an implementer and a reviewer.
+#: v0.2.110 (owner 2026-12-06): every vendor lane runs at ``medium`` only —
+#: the ``-high`` implementer siblings were retired, leaving ten definitions.
+#: Every gated definition also passes the per-vendor
 #: key leg (`module_gated_delivery.select_gateway_agents`); the suite's
 #: conftest answers "every key resolves" unless a test says otherwise.
 MODULE_GATEWAY_AGENT_FILES: tuple[str, ...] = (
     "glm-implementer.md",
-    "glm-implementer-high.md",
     "glm-reviewer.md",
     "glm-planner.md",
     "glm-flash-researcher.md",
     "deepseek-implementer.md",
     "qwen-implementer.md",
-    "qwen-implementer-high.md",
     "deepseek-researcher.md",
     "qwen-flash-sweeper.md",
     "kimi-implementer.md",

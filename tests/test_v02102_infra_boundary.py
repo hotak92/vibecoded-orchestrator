@@ -130,13 +130,15 @@ def test_projection_emits_each_declared_kind_and_omits_empty_ones(tmp_path):
     env = project_env_from_db("p-peer", db_path=db)["canonical_env"]
     for key in infra.KIND_ENV.values():
         assert key in list_canonical_keys()
-        assert key not in env, f"{key} emitted with nothing declared"
+        declared_key_leaked = key in env
+        assert not declared_key_leaked, f"{key} emitted with nothing declared"
     _declare(db, "p-peer", infra.KIND_LOCAL_PORT, "11436", "8082")
     _declare(db, "p-peer", infra.KIND_EXTERNAL_COLLECTION, "PeerRuntime_Memory")
     env = project_env_from_db("p-peer", db_path=db)["canonical_env"]
     assert env["VCT_SSRF_EXTRA_LOCAL_PORTS"] == "8082,11436"
     assert env["VCT_EXTERNAL_COLLECTIONS"] == "PeerRuntime_Memory"
-    assert "VCT_UNMANAGED_CONTAINERS" not in env
+    unmanaged_leaked = "VCT_UNMANAGED_CONTAINERS" in env
+    assert not unmanaged_leaked
 
 
 # ---------------------------------------------------------------------------
@@ -396,16 +398,31 @@ def test_a_declared_local_port_is_never_probed():
         return None
 
     det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
-               services=("ollama",), unmanaged=(), declared_ports=(11435,))
+               services=("local_models",), unmanaged=(), declared_ports=(11435,))
     assert not any(":11435" in u for u in probed), probed
-    assert any(":11434" in u for u in probed), "undeclared default ports are still probed"
+    # v0.2.111: upstream Ollama's 11434 is not an endpoint VCO can use, so the
+    # local model server is never probed there — declared or not.
+    assert not any(":11434" in u for u in probed), probed
+
+    # Undeclared default ports are still probed: VCO's own local-models port
+    # when nothing declares it, and Weaviate's other default beside a declared one.
+    probed.clear()
+    det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
+               services=("local_models",), unmanaged=(), declared_ports=())
+    assert any(":11435" in u for u in probed), "undeclared default ports are still probed"
+    assert not any(":11434" in u for u in probed), probed
+    probed.clear()
+    det.detect(runtime=None, containers=[], fetch=fetch, tcp_open=lambda *a: False,
+               services=("weaviate",), unmanaged=(), declared_ports=(8081,))
+    assert not any(":8081" in u for u in probed), probed
+    assert any(":8080" in u for u in probed), "undeclared default ports are still probed"
 
 
 def _storage_failure():
     from vco_lib import compose_recovery as cr
 
     return cr.ComposeFailure(cause=cr.NAME_CONFLICT_STORAGE_LEFTOVER, evidence="name in use", remedy="",
-                             healable=True, subject="vco_ollama")
+                             healable=True, subject="vco_local_models")
 
 
 def test_storage_heal_refuses_a_declared_container_and_an_unreadable_list():
@@ -418,7 +435,7 @@ def test_storage_heal_refuses_a_declared_container_and_an_unreadable_list():
         return subprocess.CompletedProcess(argv, 1, "", "unreachable in this test")
 
     res = cr.heal(_storage_failure(), runtime="podman", run=run, log=lambda m: None,
-                  unmanaged={"vco_ollama": f"declared unmanaged by project '{PEER}'"})
+                  unmanaged={"vco_local_models": f"declared unmanaged by project '{PEER}'"})
     assert not res.healed and PEER in res.reason and calls == []
     # Undeclared: the guard lets it through to the next (read-only) check.
     res = cr.heal(_storage_failure(), runtime="podman", run=run, log=lambda m: None, unmanaged={})
@@ -438,7 +455,7 @@ def test_storage_heal_refuses_when_the_declarations_cannot_be_read(tmp_path, mon
 def test_storage_heal_on_docker_is_not_applicable_either_way():
     from vco_lib import compose_recovery as cr
 
-    for unmanaged in ({}, {"vco_ollama": "declared"}):
+    for unmanaged in ({}, {"vco_local_models": "declared"}):
         res = cr.heal(_storage_failure(), runtime="docker", run=lambda *a, **k: pytest.fail("no call"),
                       log=lambda m: None, unmanaged=unmanaged)
         assert not res.healed

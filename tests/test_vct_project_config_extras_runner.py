@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SUITE = REPO_ROOT / "tests" / "test_vct_project_config_extras.sh"
 _BASH = shutil.which("bash")
@@ -43,6 +45,9 @@ def test_bash_project_config_suite_passes():
         [_BASH, str(_SUITE)],
         capture_output=True,
         text=True,
+        # The suite exports its own canary hub token; child_env keeps the
+        # developer's real credentials out of the child (v0.2.111).
+        env=child_env(),
         timeout=180,
     )
     assert proc.returncode == 0, (

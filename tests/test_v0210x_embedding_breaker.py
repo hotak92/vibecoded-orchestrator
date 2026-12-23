@@ -43,7 +43,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402
-from vco_lib.embedding_providers.ollama import OllamaAdapter  # noqa: E402
+from vco_lib.embedding_providers.local_models import OllamaAdapter  # noqa: E402
 from vco_lib.embedding_providers.openai import OpenAIAdapter  # noqa: E402
 import vco_lib.embedding_service as es  # noqa: E402
 from vco_lib.embedding_service import (  # noqa: E402
@@ -145,7 +145,7 @@ def test_trip_logs_one_line_with_remedy_then_goes_quiet(monkeypatch, caplog):
     assert trips[0].startswith("secondary slot qwen3_embed failing: suppressed")
     assert "(count=3)" in trips[0]
     # SF-3: the consolidated line names a concrete remedy.
-    assert "ollama pull qwen3-embedding:0.6b" in trips[0]
+    assert "python -m vco_lib.embedding_pull_plan ensure" in trips[0]
 
     per_call = [m for m in msgs if m.startswith("qwen3 fallback embedding failed")]
     assert len(per_call) == SECONDARY_BREAKER_THRESHOLD - 1, msgs

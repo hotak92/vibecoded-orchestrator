@@ -10,7 +10,7 @@ login-registered gateway could never come up on that machine, and if it had,
 the two sides would have disagreed about where it was.
 
 (The range has since moved to 11460-11468, clear of every port this codebase
-already reserves — 11439 legacy RL, 11440 code-embedding, 11442 and 11443 for
+already reserves — 11439 legacy RL, 11440 code-embedding, 11442 and 11450 for
 the two RL supervisors — so the digits in a field report from that day name
 the old range, not this one.)
 
@@ -538,9 +538,19 @@ class BindWritesBothFilesTests(_StateCase):
         self.set_env("VCT_MODEL_GATEWAY_HOST", "127.0.0.1")
         import logging
 
-        logger = logging.getLogger("model_router")
+        logger = logging.getLogger()
         before = list(logger.handlers)
-        self.addCleanup(lambda: logger.handlers.__setitem__(slice(None), before))
+        levels = {handler: handler.level for handler in before}
+
+        def restore_handlers() -> None:
+            for handler in list(logger.handlers):
+                if handler not in before:
+                    logger.removeHandler(handler)
+                    handler.close()
+            for handler, level in levels.items():
+                handler.setLevel(level)
+
+        self.addCleanup(restore_handlers)
 
     def test_the_daemon_records_the_port_it_actually_bound(self) -> None:
         """The whole point: a fallback that nobody can find is no fallback.
@@ -595,6 +605,14 @@ class BindWritesBothFilesTests(_StateCase):
             str(block[0]),
         )
         self.assertFalse(gateway_config.pid_path().exists())
+        # The host the daemon bound travels with the port: the Rust watchdog
+        # and the launcher's port check read it to know which addresses are
+        # the gateway's.
+        self.assertEqual(
+            gateway_config.host_path().read_text(encoding="utf-8").strip(),
+            gateway_config.resolve_host(),
+            "the record must name the host the daemon actually bound",
+        )
 
     def test_a_pinned_busy_port_fails_loudly_and_writes_nothing(self) -> None:
         held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -607,6 +625,7 @@ class BindWritesBothFilesTests(_StateCase):
             self.assertEqual(entry._serve(None), 1)
         self.assertFalse(gateway_config.port_path().exists())
         self.assertFalse(gateway_config.last_port_path().exists())
+        self.assertFalse(gateway_config.host_path().exists())
         self.assertFalse(
             gateway_config.pid_path().exists(),
             "a failed start must not leave a pid file blocking the next one",
@@ -632,7 +651,7 @@ class ReservedPortTests(unittest.TestCase):
     RESERVED = {
         11439: "RL_SERVER_URL — claude_mcp_servers/weaviate_mcp/server.py",
         11442: "ORCHESTRATOR_ROOT_RL_PORT — vct-hub/src/module_supervisor.rs",
-        11443: "GLOBAL_RL_PORT — vct-launcher-core/services/container_runtime.rs",
+        11450: "GLOBAL_RL_PORT — vct-launcher-core/services/container_runtime.rs",
     }
 
     def _reserved_ports(self) -> dict[int, str]:
@@ -664,7 +683,7 @@ class ReservedPortTests(unittest.TestCase):
                 / "module_supervisor.rs",
                 "ORCHESTRATOR_ROOT_RL_PORT",
             ),
-            11443: (
+            11450: (
                 REPO / "launcher" / "src-tauri" / "vct-launcher-core" / "src"
                 / "services" / "container_runtime.rs",
                 "GLOBAL_RL_PORT",

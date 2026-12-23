@@ -18,8 +18,8 @@ impl Db {
                 [],
                 |r| {
                     let licenses_s: String = r.get(1)?;
-                    let licenses: Value =
-                        serde_json::from_str(&licenses_s).unwrap_or(Value::Object(Default::default()));
+                    let licenses: Value = serde_json::from_str(&licenses_s)
+                        .unwrap_or(Value::Object(Default::default()));
                     Ok(TierCacheRow {
                         orchestrator_tier: r.get(0)?,
                         module_licenses: licenses,
@@ -150,7 +150,8 @@ mod tests {
     #[test]
     fn with_tier_cache_mut_direct_round_trip() {
         let db = Db::open_in_memory().expect("in-memory");
-        db.set_tier_cache("free", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("free", &serde_json::json!({}), None)
+            .unwrap();
 
         let written = db
             .with_tier_cache_mut(|row| {
@@ -185,7 +186,8 @@ mod tests {
         use std::sync::Arc;
 
         let db = Arc::new(Db::open_in_memory().expect("in-memory"));
-        db.set_tier_cache("free", &serde_json::json!({}), None).unwrap();
+        db.set_tier_cache("free", &serde_json::json!({}), None)
+            .unwrap();
 
         let db_a = Arc::clone(&db);
         let db_b = Arc::clone(&db);

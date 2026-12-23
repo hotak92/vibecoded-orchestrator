@@ -1,6 +1,9 @@
 # Scrub sensitive env vars before any subprocess
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+}
 }
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # ensure-code-embed-service.ps1
@@ -14,7 +17,7 @@ if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # `plan --json` - never by editing a compose file (it ships active in
 # infrastructure/docker-compose.yml). When the plan does not list code_embed
 # as a VCO-managed, enabled service, this hook silently no-ops (a CPU host
-# falls back to Ollama for code embeddings). The probe PORT likewise comes
+# falls back to the local model server for code embeddings). The probe PORT likewise comes
 # from the plan (`services.code_embed.port`), never from env
 # `CODE_EMBED_PORT` - a retired input; env `*_PORT` values are projected
 # outputs only.

@@ -162,8 +162,10 @@ mod tests {
 
     fn db_with_project() -> Db {
         let db = Db::open_in_memory().unwrap();
-        db.insert_project("p1", "P1", "/tmp/p1", ProjectHost::Base, "p1").unwrap();
-        db.insert_project("p2", "P2", "/tmp/p2", ProjectHost::Base, "p2").unwrap();
+        db.insert_project("p1", "P1", "/tmp/p1", ProjectHost::Base, "p1")
+            .unwrap();
+        db.insert_project("p2", "P2", "/tmp/p2", ProjectHost::Base, "p2")
+            .unwrap();
         db
     }
 
@@ -171,27 +173,52 @@ mod tests {
     fn no_dependencies_and_bundled_dependencies_pass() {
         let db = db_with_project();
         assert!(check_dependencies(&db, "p1", &manifest("m", &[]), "install").is_ok());
-        assert!(check_dependencies(&db, "p1", &manifest("m", &["vct-kg", "vct-code-embedding"]), "install").is_ok());
+        assert!(check_dependencies(
+            &db,
+            "p1",
+            &manifest("m", &["vct-kg", "vct-code-embedding"]),
+            "install"
+        )
+        .is_ok());
     }
 
     #[test]
     fn a_missing_dependency_is_refused_by_name() {
         let db = db_with_project();
-        let err = check_dependencies(&db, "p1", &manifest("vct-x", &["vct-kg", "vct-dep", "vct-other"]), "install")
-            .unwrap_err();
+        let err = check_dependencies(
+            &db,
+            "p1",
+            &manifest("vct-x", &["vct-kg", "vct-dep", "vct-other"]),
+            "install",
+        )
+        .unwrap_err();
         assert!(err.contains("cannot install vct-x"), "{}", err);
-        assert!(err.contains("vct-dep, vct-other") && err.contains("are not installed"), "{}", err);
-        assert!(!err.contains("vct-kg"), "a bundled dependency is not missing: {}", err);
-        assert!(err.contains("does not install a dependency on your behalf"), "{}", err);
+        assert!(
+            err.contains("vct-dep, vct-other") && err.contains("are not installed"),
+            "{}",
+            err
+        );
+        assert!(
+            !err.contains("vct-kg"),
+            "a bundled dependency is not missing: {}",
+            err
+        );
+        assert!(
+            err.contains("does not install a dependency on your behalf"),
+            "{}",
+            err
+        );
     }
 
     #[test]
     fn an_installed_dependency_satisfies_and_only_for_its_own_project() {
         let db = db_with_project();
-        db.insert_module_install("i1", "p1", "vct-dep", "1.0.0", "/x").unwrap();
+        db.insert_module_install("i1", "p1", "vct-dep", "1.0.0", "/x")
+            .unwrap();
         // Still `installing` — not there yet.
         assert!(check_dependencies(&db, "p1", &manifest("m", &["vct-dep"]), "install").is_err());
-        db.set_module_status("p1", "vct-dep", ModuleStatus::Installed, None).unwrap();
+        db.set_module_status("p1", "vct-dep", ModuleStatus::Installed, None)
+            .unwrap();
         assert!(check_dependencies(&db, "p1", &manifest("m", &["vct-dep"]), "install").is_ok());
         assert!(check_dependencies(&db, "p2", &manifest("m", &["vct-dep"]), "install").is_err());
         for bad in [ModuleStatus::Error, ModuleStatus::Broken] {
@@ -207,8 +234,10 @@ mod tests {
     #[test]
     fn a_global_install_satisfies_every_project() {
         let db = db_with_project();
-        db.insert_global_module_install("g1", "vct-dep", "1.0.0", "/g").unwrap();
-        db.set_global_module_status("vct-dep", ModuleStatus::Installed, None).unwrap();
+        db.insert_global_module_install("g1", "vct-dep", "1.0.0", "/g")
+            .unwrap();
+        db.set_global_module_status("vct-dep", ModuleStatus::Installed, None)
+            .unwrap();
         assert!(check_dependencies(&db, "p1", &manifest("m", &["vct-dep"]), "install").is_ok());
         assert!(check_dependencies(&db, "p2", &manifest("m", &["vct-dep"]), "install").is_ok());
     }
@@ -221,8 +250,14 @@ mod tests {
 
     #[test]
     fn unknown_dependencies_names_only_unknown_ids() {
-        let known: BTreeSet<String> = bundled_module_ids().into_iter().chain(["vct-paid".to_string()]).collect();
+        let known: BTreeSet<String> = bundled_module_ids()
+            .into_iter()
+            .chain(["vct-paid".to_string()])
+            .collect();
         let m = manifest("vct-x", &["vct-kg", "vct-paid", "vct-ollama"]);
-        assert_eq!(unknown_dependencies(&m, &known), vec!["vct-ollama".to_string()]);
+        assert_eq!(
+            unknown_dependencies(&m, &known),
+            vec!["vct-ollama".to_string()]
+        );
     }
 }

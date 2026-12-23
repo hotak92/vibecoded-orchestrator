@@ -47,15 +47,16 @@ def _template(os_name: str) -> dict:
 def _drain_cmd(template: dict, event: str = "Stop") -> str:
     for g in template["hooks"][event]:
         for h in g["hooks"]:
-            if STEM in h["command"]:
-                return h["command"]
+            cmd = hooks_settings.hook_command_text(h)
+            if STEM in cmd:
+                return cmd
     raise AssertionError(f"the template ships {STEM} on {event}")
 
 
 def _without_stem(user: dict, event: str) -> dict:
     groups = []
     for g in user["hooks"].get(event, []):
-        inner = [h for h in g["hooks"] if STEM not in h["command"]]
+        inner = [h for h in g["hooks"] if STEM not in hooks_settings.hook_command_text(h)]
         if inner:
             groups.append({**g, "hooks": inner})
     if groups:
@@ -80,7 +81,8 @@ def _doc(data: dict) -> hooks_settings.SettingsDoc:
 
 def _events_running(hooks: dict) -> list:
     return sorted(ev for ev, groups in hooks.items()
-                  for g in groups for h in g.get("hooks", []) if STEM in h["command"])
+                  for g in groups for h in g.get("hooks", [])
+                  if STEM in hooks_settings.hook_command_text(h))
 
 
 # ── The decision (one home: the merge's own kept-out records) ─────────────
@@ -100,9 +102,16 @@ def test_a_stop_disable_yields_one_parked_entry_per_new_event(os_name: str) -> N
         assert r["command"] == _drain_cmd(template, r["event"])
         entry = json.loads(r["parked_json"])
         assert entry["schema"] == hooks_settings.PARKED_SCHEMA_VERSION
-        assert entry["event"] == r["event"] and entry["group_removed"] is True
+        # v0.2.107: where the user's event still holds the provably-VCO group
+        # the template ships this hook in (SubagentStop, beside
+        # subagent-stop-reconcile), the entry JOINS it (the merge's fold
+        # would) instead of founding a second group; SessionEnd ships the
+        # drain alone, so with it disabled the event is gone and the entry
+        # recreates it.
+        assert entry["event"] == r["event"]
+        assert entry["group_removed"] is (r["event"] not in user["hooks"])
         shipped = next(h for g in template["hooks"][r["event"]] for h in g["hooks"]
-                       if STEM in h["command"])
+                       if STEM in hooks_settings.hook_command_text(h))
         assert entry["item"] == shipped, "the shipped registration, verbatim"
         assert r["timeout_seconds"] == shipped.get("timeout")
 
@@ -136,6 +145,43 @@ def test_restoring_one_carried_entry_adds_exactly_that_registration(os_name: str
     assert not any(r.get("carried_from_event") for r in kept), "now event-scoped"
     assert parked_hooks.carried_registrations(
         doc.data["hooks"], template["hooks"], still_parked) == []
+
+
+@pytest.mark.parametrize("os_name", sorted(TEMPLATES))
+def test_restoring_into_a_group_of_the_users_own_keeps_its_own_group(os_name: str) -> None:
+    """LEAVE-ALONE (v0.2.107). The SubagentStop group also holds a command of
+    the user's: the merge never folds it, so the carried entry keeps its own
+    group and the restore leaves the user's group byte-for-byte."""
+    template = _template(os_name)
+    user = _parked_on_stop_everywhere_off(template)
+    own = {"type": "command", "command": "my-subagent-stop-backup"}
+    user["hooks"]["SubagentStop"][0]["hooks"].append(own)
+    users_group = copy.deepcopy(user["hooks"]["SubagentStop"][0])
+    rows = {r["event"]: r for r in parked_hooks.carried_registrations(
+        user["hooks"], template["hooks"], [ParkedHook("Stop", "", _drain_cmd(template))])}
+    entry = json.loads(rows["SubagentStop"]["parked_json"])
+    assert entry["group_removed"] is True
+    doc = _doc(copy.deepcopy(user))
+    assert hooks_settings.insert_hook(doc, entry)
+    assert doc.data["hooks"]["SubagentStop"][0] == users_group
+    assert _events_running(doc.data["hooks"]) == ["SubagentStop"]
+
+
+@pytest.mark.parametrize("os_name", sorted(TEMPLATES))
+def test_a_carried_event_the_user_lacks_is_recreated_as_its_own_group(os_name: str) -> None:
+    """LEAVE-ALONE (v0.2.107): no SessionEnd in the file at all -> nothing to
+    join; the entry recreates the event (the pre-v0.2.107 shape)."""
+    template = _template(os_name)
+    user = _parked_on_stop_everywhere_off(template)
+    user["hooks"].pop("SessionEnd", None)  # the template ships the drain alone there
+    assert "SessionEnd" not in user["hooks"]
+    rows = {r["event"]: r for r in parked_hooks.carried_registrations(
+        user["hooks"], template["hooks"], [ParkedHook("Stop", "", _drain_cmd(template))])}
+    entry = json.loads(rows["SessionEnd"]["parked_json"])
+    assert entry["group_removed"] is True and entry["group_index"] is None
+    doc = _doc(copy.deepcopy(user))
+    assert hooks_settings.insert_hook(doc, entry)
+    assert _events_running(doc.data["hooks"]) == ["SessionEnd"]
 
 
 @pytest.mark.parametrize("os_name", sorted(TEMPLATES))

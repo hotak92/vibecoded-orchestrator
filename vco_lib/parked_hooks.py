@@ -100,7 +100,7 @@ from vco_lib.hook_retirements import (
     carry_parked_async_disables, normalize_command, sibling_matchers,
     vco_hook_script_identity,
 )
-from vco_lib.hooks_settings import normalize_matcher
+from vco_lib.hooks_settings import hook_command_text, normalize_matcher
 from vco_lib.jsonc_edit import load_object
 
 __all__ = [
@@ -179,8 +179,8 @@ def _template_matchers_for(command: str, template_groups: Iterable[Any]) -> set[
         if not isinstance(group, dict):
             continue
         for item in group.get("hooks") or []:
-            cmd = item.get("command") if isinstance(item, dict) else None
-            if isinstance(cmd, str) and cmd and same_hook_command(cmd, command):
+            cmd = hook_command_text(item) if isinstance(item, dict) else ""
+            if cmd and same_hook_command(cmd, command):
                 matchers.add(normalize_matcher(group))
     return matchers
 
@@ -304,8 +304,8 @@ def live_hook_identities(hooks_block: Any) -> set[str]:
         for group in groups if isinstance(groups, list) else []:
             inner = group.get("hooks") if isinstance(group, dict) else None
             for item in inner if isinstance(inner, list) else []:
-                cmd = item.get("command") if isinstance(item, dict) else None
-                ident = vco_hook_script_identity(cmd) if isinstance(cmd, str) and cmd else None
+                cmd = hook_command_text(item) if isinstance(item, dict) else ""
+                ident = vco_hook_script_identity(item) if cmd else None
                 if ident:
                     live.add(ident)
     return live
@@ -327,8 +327,8 @@ def live_hook_registrations(hooks_block: Any) -> set[tuple[str, str, str]]:
             matcher = normalize_matcher(group)
             inner = group.get("hooks")
             for item in inner if isinstance(inner, list) else []:
-                cmd = item.get("command") if isinstance(item, dict) else None
-                ident = vco_hook_script_identity(cmd) if isinstance(cmd, str) and cmd else None
+                cmd = hook_command_text(item) if isinstance(item, dict) else ""
+                ident = vco_hook_script_identity(item) if cmd else None
                 if ident:
                     live.add((str(event), matcher, ident))
     return live
@@ -394,10 +394,67 @@ def carried_registrations(
             "timeout_seconds": timeout if isinstance(timeout, int)
             and not isinstance(timeout, bool) else None,
             "parked_json": json.dumps(
-                parked_entry_for_registration(key[0], key[1], group, items),
+                _placed_as_the_merge_places_it(
+                    user_hooks, template_hooks,
+                    parked_entry_for_registration(key[0], key[1], group, items)),
                 ensure_ascii=False),
         })
     return out
+
+
+def _placed_as_the_merge_places_it(
+    user_hooks: Any, template_hooks: dict, entry: dict,
+) -> dict:
+    """``entry`` (its own group, appended) re-targeted to where the bundle
+    merge would put the registration in the user's CURRENT file.
+
+    Since v0.2.105 the merge folds same-matcher groups that are provably
+    VCO's into one group in the template's order
+    (:func:`vco_lib.settings_merge.fold_event_groups`). So when the event
+    already holds such a group — the template ships the carried hook beside
+    another one in the same matcher group — the merge JOINS that group, and a restore
+    that founds a second group would leave a shape the next update folds.
+    Simulated on a copy: restore the entry, fold the event, and when the
+    group count did not grow, record the joined group and the folded
+    position. Otherwise (no such group, or a group holding the user's own
+    command, which is never folded) ``entry`` is returned unchanged."""
+    import copy
+
+    from vco_lib.hooks_settings import HooksSettingsError, SettingsDoc, insert_hook
+    from vco_lib.settings_merge import fold_event_groups
+
+    event = entry.get("event")
+    groups = user_hooks.get(event) if isinstance(user_hooks, dict) else None
+    if not isinstance(event, str) or not isinstance(groups, list) or not groups:
+        return entry
+    scratch = SettingsDoc(Path("settings.json"),
+                          {"hooks": {event: copy.deepcopy(groups)}}, 2, True)
+    try:
+        if not insert_hook(scratch, copy.deepcopy(entry)):
+            return entry
+    except HooksSettingsError:
+        return entry
+    folded = fold_event_groups(event, scratch.data["hooks"][event], template_hooks)
+    if not isinstance(folded, list) or len(folded) != len(groups):
+        return entry
+    commands = [hook_command_text(entry["item"])] if "item" in entry else [
+        hook_command_text(rec["item"]) for rec in entry.get("items", [])]
+    for g_idx, group in enumerate(folded):
+        inner = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(inner, list):
+            continue
+        at = [i for i, h in enumerate(inner)
+              if isinstance(h, dict) and hook_command_text(h) in commands]
+        if not at:
+            continue
+        joined: dict[str, Any] = dict(entry, group_removed=False, group_index=g_idx)
+        if "item" in entry:
+            joined["hook_index"] = at[0]
+        else:
+            joined["items"] = [dict(rec, hook_index=i)
+                               for rec, i in zip(entry["items"], at)]
+        return joined
+    return entry
 
 
 def _template_registration(
@@ -413,7 +470,7 @@ def _template_registration(
         inner = group.get("hooks")
         items = [
             h for h in (inner if isinstance(inner, list) else [])
-            if isinstance(h, dict) and h.get("command") == command
+            if isinstance(h, dict) and hook_command_text(h) == command
         ]
         if items:
             return group, items
@@ -681,9 +738,10 @@ def find_live_conflicts(
             if not isinstance(group, dict) or normalize_matcher(group) != row.matcher:
                 continue
             live = [
-                item["command"] for item in group.get("hooks") or []
-                if isinstance(item, dict) and isinstance(item.get("command"), str)
-                and item["command"] and same_hook_command(item["command"], row.command)
+                cmd for item in group.get("hooks") or []
+                if isinstance(item, dict)
+                and (cmd := hook_command_text(item))
+                and same_hook_command(cmd, row.command)
             ]
             if live:
                 conflicts.append({"event": row.event, "matcher": row.matcher,

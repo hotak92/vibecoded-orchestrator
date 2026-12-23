@@ -17,7 +17,7 @@
 // and resetting it when a DIFFERENT project's setup takes over the banner.
 
 import { describe, expect, it } from 'vitest';
-import { mergeSetupProgress, type ActiveSetup } from './project-setup';
+import { clearSupersededFailure, mergeSetupProgress, type ActiveSetup } from './project-setup';
 import type { SetupProgressEvent } from '$lib/types/launcher';
 
 function ev(over: Partial<SetupProgressEvent> = {}): SetupProgressEvent {
@@ -107,5 +107,30 @@ describe('mergeSetupProgress', () => {
     const snapshot = { ...before };
     mergeSetupProgress(before, ev({ phase: 'post_bundle' }), 2_000);
     expect(before).toEqual(snapshot);
+  });
+});
+
+describe('clearSupersededFailure', () => {
+  const shown = (over: Partial<ActiveSetup>): ActiveSetup => ({
+    project_id: 'p1',
+    project_name: 'One',
+    status: 'failed',
+    phase: null,
+    warnings: [],
+    error: 'old failure',
+    observed_at: 1_000,
+    ...over,
+  });
+
+  it('clears the banner when it shows that project\'s failure', () => {
+    expect(clearSupersededFailure(shown({}), 'p1')).toBeNull();
+  });
+
+  it('leaves every other banner exactly as it is (never a false "complete")', () => {
+    const other = shown({ project_id: 'p2' });
+    expect(clearSupersededFailure(other, 'p1')).toBe(other);
+    const running = shown({ status: 'running', error: null });
+    expect(clearSupersededFailure(running, 'p1')).toBe(running);
+    expect(clearSupersededFailure(null, 'p1')).toBeNull();
   });
 });

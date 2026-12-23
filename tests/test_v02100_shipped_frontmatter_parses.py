@@ -37,9 +37,10 @@ def _frontmatter(path: Path) -> str | None:
 def test_the_scan_finds_the_shipped_catalogue() -> None:
     """The parametrized tests skip a file with no frontmatter, so they pass
     vacuously when the globs match nothing. Pin the scan against the catalogue
-    it must cover: the 11 default free agents + 12 machine-gated gateway agents
-    (8 until v0.2.102 added the kimi pair and the two high-effort implementer
-    siblings) + 6 default skills, plus every member of the opt-in packs. A moved
+    it must cover: the 11 default free agents + 10 machine-gated gateway agents
+    (12 until v0.2.110 retired the two high-effort implementer siblings, 8
+    until v0.2.102 added the kimi pair) + 6 default skills, plus every member
+    of the opt-in packs. A moved
     directory or a narrowed glob shrinks FILES and fails HERE rather than
     silently skipping every definition."""
     default = (
@@ -51,9 +52,9 @@ def test_the_scan_finds_the_shipped_catalogue() -> None:
         len(list(REPO.glob("templates/packs/*/agents/*.md")))
         + len(list(REPO.glob("templates/packs/*/skills/*/SKILL.md")))
     )
-    assert default == 30, (
-        f"the default catalogue is {default} definitions, expected 30 "
-        "(11 free agents + 12 gateway agents + 7 skills)"
+    assert default == 28, (
+        f"the default catalogue is {default} definitions, expected 28 "
+        "(11 free agents + 10 gateway agents + 7 skills)"
     )
     assert pack_members >= 45, (
         f"the pack tree carries only {pack_members} members; templates/packs/ "

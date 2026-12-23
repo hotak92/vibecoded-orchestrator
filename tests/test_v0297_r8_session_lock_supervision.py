@@ -39,6 +39,7 @@ from tests.test_v0297_lifecycle_hooks import (
 )
 from tests.common.child_env import child_env
 from vco_lib import service_lifecycle as sl
+from vco_lib.hooks_settings import hook_command_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -238,7 +239,7 @@ def _registered_timeouts() -> dict[tuple[str, str], int]:
         for group in data["hooks"]["SessionStart"]:
             for hook in group["hooks"]:
                 for name in sl.SESSION_HOOK_RELAY_BUDGET_S:
-                    if f"/{name}." in hook["command"]:
+                    if f"/{name}." in hook_command_text(hook):
                         found[(template.name, name)] = int(hook["timeout"])
     return found
 

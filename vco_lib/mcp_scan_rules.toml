@@ -116,7 +116,7 @@ format_version = 1
 # here won against it and pinned every MCP subprocess to qwen3.
 allowed_global_keys = [
     "WEAVIATE_URL",
-    "OLLAMA_URL",
+    "LOCAL_MODELS_URL",
     "GRPC_PORT",
     "PYTHONPATH",
     "CODE_EMBED_SERVICE_URL",
@@ -127,6 +127,19 @@ allowed_global_keys = [
 # PAT, COMPASS does NOT match PASS). The predicate ALSO flags exact `KEY` and
 # `*_KEY` — that suffix rule is control-flow, NOT data, so it stays in each
 # language's is_secret_shaped_env_key (locked by the needles parity test).
+# v0.2.111 round 3: PGPASSWORD (one segment), PWD (MYSQL_PWD), DSN
+# (SENTRY_DSN), WEBHOOK (SLACK_WEBHOOK_URL), CREDENTIAL(S) (GIT_CREDENTIALS,
+# also credential-FILE paths such as GOOGLE_APPLICATION_CREDENTIALS), PASSPHRASE
+# and APIKEY (`*_APIKEY` has no `_` before KEY). The shell's own `PWD` is
+# flagged too: no VCO-written env carries it. A flagged KEY alone only drops
+# or redacts it (`~/.claude.json`, the test scrub); the keychain-migration
+# offer and the in-tree-value findings also need a secret-shaped VALUE —
+# see non_secret_value_patterns below, which keeps a credential-file PATH
+# (GOOGLE_APPLICATION_CREDENTIALS=/abs/sa.json) or a number / flag
+# (WEBHOOK_MAX_AGE_HOURS=24) from being replaced by the keychain sentinel.
+# URL is NOT a needle
+# (DATABASE_URL stays unflagged): it would flag every service URL, the
+# allowlisted WEAVIATE_URL included.
 secret_shaped_needles = [
     "TOKEN",
     "SECRET",
@@ -134,6 +147,70 @@ secret_shaped_needles = [
     "PASSWORD",
     "PASS",
     "AUTH",
+    "PGPASSWORD",
+    "PWD",
+    "DSN",
+    "WEBHOOK",
+    "CREDENTIALS",
+    "CREDENTIAL",
+    "PASSPHRASE",
+    "APIKEY",
+]
+
+# Values that are NOT a secret even under a secret-shaped key (v0.2.111
+# round 4). Each entry is a regex that must match the WHOLE value (Python
+# `re.fullmatch`; Rust anchors it as `^(?:…)$`), so keep to the syntax both
+# engines share — no look-around, no backreferences. Single-quoted TOML
+# literal strings: a backslash reaches the regex as written. Read by the ONE Python
+# predicate `vco_lib.secrets_audit.is_non_secret_value` and by
+# `vct_launcher_core::mcp_scan_rules::is_non_secret_value` (the launcher's
+# "Migrate from .env" audit); the shared `tests/fixtures/env_secrets_parity.json`
+# runs both. Consumers: the `.env` keychain-migration offer (install V47-C and
+# the launcher) and the settings-env `never_stored` finding. NOT the
+# `~/.claude.json` drop rule — dropping a path there is harmless.
+# A path pattern excludes `+` and `=`: those are base64 characters a path
+# almost never carries, so a base64 secret that happens to start with `/`
+# (`AWS_SECRET_ACCESS_KEY=/abc+…`) is still offered. Any other slash-first
+# value is a POSIX path (`/data`, `/certs`, `/var/lib/app/data`) UNLESS it
+# has the base64 shape below — see base64_secret_value_shape. The home /
+# drive / UNC patterns cannot collide with base64, whose alphabet has no
+# `~`, `:` or backslash.
+non_secret_value_patterns = [
+    # absolute POSIX path (the base64 veto below decides a slash-first key)
+    '/[^+=]*',
+    # home-relative path (`~`, `~/…`, Windows `~\…`)
+    '~(?:[/\\][^+=]*)?',
+    # Windows drive path (`C:\…`, `C:/…`) and UNC path (`\\server\share`)
+    '[A-Za-z]:[/\\][^+=]*',
+    '\\\\[^+=]*',
+    # a short plain number (`24`, `-1`, `0.5`, a `0`/`1` flag): at most 4
+    # integer digits, so an all-digit password (`PGPASSWORD=12345678`) is
+    # still offered for the keychain
+    '[+-]?[0-9]{1,4}(?:\.[0-9]+)?',
+    # a boolean flag
+    '(?i:true|false|yes|no|on|off)',
+]
+
+# The base64-shape VETO over non_secret_value_patterns (v0.2.111 final
+# review S1). A value that matches EVERY entry (each a whole-value match,
+# same engine rules as above) is a secret even when a path pattern matched:
+# only the base64 alphabet (`/` included, `=` only as trailing padding), at
+# least 20 characters, and at least one upper-case letter, one lower-case
+# letter and one digit somewhere in it. A random key — 40-char AWS, 44-char
+# base64 of 32 bytes — that happens to start with `/` and carries a second
+# `/` is that shape; a real path is not, because it either has a character
+# outside the alphabet (`.`, `-`, `_`, space), is short, or lacks one of the
+# three classes (`/var/lib/app/data`, `/Users/Name/Library/Keychains`). The
+# classes are checked over the WHOLE value, not per `/`-segment: a random
+# key's short segments often lack a class. Known limit: a long dot-less path
+# with all three classes (`/Users/Name2/Projects/Keys`) is offered as a
+# secret — the offer asks before it migrates anything. An empty list vetoes
+# nothing. Read by both predicates, like the patterns above.
+base64_secret_value_shape = [
+    '[A-Za-z0-9+/]{20,}={0,2}',
+    '.*[A-Z].*',
+    '.*[a-z].*',
+    '.*[0-9].*',
 ]
 
 # ── Builder-composed default MCP entries ───────────────────────────────────
@@ -219,9 +296,10 @@ uninstall_scrub_names = [
 # THIS install, or match VCO's exact launch fingerprint). These three names
 # are also legitimate THIRD-PARTY MCP ids — a user may run their own mermaid,
 # excalidraw, or playwright — so a bare name match is not enough to prove the
-# entry is ours. The other five scrub names are VCO-exclusive ids (a
-# `weaviate-kg` / `code-embedding` / `vct-coordination` entry is unambiguously
-# ours), so they are removed by name as before (no behavior change for them).
+# entry is ours. The other five are ids the LIVE uninstall still scrubs by
+# name (the pre-v0.2.83 behaviour, unchanged): search and ollama are not
+# VCO-exclusive — a user may run their own — so a removed-root stale scan
+# requires VCO launch shape for those two instead of trusting the bare name.
 # Every name here MUST also be in uninstall_scrub_names. Keep sorted.
 uninstall_scrub_shape_gated = [
     "excalidraw",

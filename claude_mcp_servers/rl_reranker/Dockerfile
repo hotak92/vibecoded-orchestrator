@@ -11,7 +11,9 @@
 # (as `rl_client.rl_logger`), `claude_mcp_servers/rl_client/rerank_wire.py`
 # (the /cache_nodes feature format, shared with the client) and the
 # stdlib-only `vco_lib` modules
-# `rl_training_targets`, `atomic` (every atomic write), `log_setup`
+# `rl_training_targets`, `rl_event_types` (the training event names),
+# `rl_vector_codec` (the stored vectors' compact
+# form, decoded by the event loader), `atomic` (every atomic write), `log_setup`
 # (root-logger setup, one-line log values) and `safe_paths` (request-supplied
 # paths contained under the /data roots). The root `.dockerignore` whitelists
 # exactly what this file COPYs, so the rest of the checkout never enters the
@@ -19,7 +21,8 @@
 #
 #   * the launcher, when the module is installed or updated (manifest
 #     `install.method = "container_build"`, see vct-module.json): it runs
-#     `<engine> build --build-arg VARIANT=<cpu|cuda|rocm> --file
+#     `<engine> build --build-arg VARIANT=<cpu|cuda|rocm>
+#     [--build-arg CUDA_BUILD=<cu126|cu128>] --file
 #     claude_mcp_servers/rl_reranker/Dockerfile --tag
 #     localhost/vco-rl-reranker:<version>-<variant> <checkout root>`;
 #   * infrastructure/docker-compose.yml, service `rl_reranker` (profile `rl`),
@@ -29,7 +32,12 @@
 #
 # ─── Three image variants via ARG VARIANT ────────────────────────────
 #   cpu  (default) — smallest image, runs everywhere
-#   cuda           — NVIDIA
+#   cuda           — NVIDIA; ARG CUDA_BUILD picks the PyTorch build:
+#                      cu126 (default) — CUDA 12.6, GTX 900 to RTX 40
+#                      cu128           — CUDA 12.8, RTX 50 (Blackwell) and
+#                                        newer, which cu126 has no kernels for
+#                    The launcher passes the one the machine's GPU needs
+#                    (rule: vco_lib/cuda_build.py).
 #   rocm           — AMD (linux/amd64 only)
 # PyTorch's CUDA / ROCm / CPU wheels are vendor-specific and mutually
 # exclusive, so each variant is its own image. The launcher picks the variant
@@ -44,10 +52,12 @@
 # weights is a change to weights/ only.
 
 ARG VARIANT=cpu
+ARG CUDA_BUILD=cu126
 
 # ─── Stage 1: builder ────────────────────────────────────────────────
 FROM python:3.12-slim AS builder
 ARG VARIANT
+ARG CUDA_BUILD
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
@@ -57,24 +67,40 @@ WORKDIR /build
 COPY claude_mcp_servers/rl_reranker/requirements.txt /build/requirements.txt
 
 # Per-variant PyTorch wheel source. CPU and CUDA keep PyPI primary for the
-# non-torch deps (--extra-index-url). ROCm installs torch + its triton from
+# non-torch deps (--extra-index-url); torch itself is pinned to the channel's
+# local version (`+cpu` / `+cu126` / `+cu128`) so PyPI's default CUDA 13 build
+# cannot win. A GPU the chosen build has no kernels for runs the reranker on the
+# CPU (rl_model._cuda_kernels_run).
+# ROCm installs torch + its triton from
 # the ROCm channel with --no-deps first (otherwise pip's resolver pulls the
 # PyPI CUDA-bundled torch and ~3 GB of nvidia-* wheels into an AMD image),
 # then torch's runtime deps and the non-torch deps from PyPI.
+# NOTE: rocm7.2 bundles ROCm 7.x userland — an AMD host needs an amdgpu driver
+# compatible with ROCm 7.x; smoke-test the rocm variant on a real AMD host.
 RUN if [ "$VARIANT" = "cpu" ]; then \
+        pip install --no-cache-dir --prefix=/install \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            'torch==2.11.0+cpu' ; \
         pip install --no-cache-dir --prefix=/install \
             --extra-index-url https://download.pytorch.org/whl/cpu \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "cuda" ]; then \
+        case "$CUDA_BUILD" in cu126|cu128) ;; *) \
+            echo "ERROR: unknown CUDA_BUILD '$CUDA_BUILD' (expected cu126/cu128)" >&2 ; \
+            exit 1 ;; \
+        esac ; \
         pip install --no-cache-dir --prefix=/install \
-            --extra-index-url https://download.pytorch.org/whl/cu121 \
+            --extra-index-url "https://download.pytorch.org/whl/$CUDA_BUILD" \
+            "torch==2.11.0+$CUDA_BUILD" ; \
+        pip install --no-cache-dir --prefix=/install \
+            --extra-index-url "https://download.pytorch.org/whl/$CUDA_BUILD" \
             -r /build/requirements.txt ; \
     elif [ "$VARIANT" = "rocm" ]; then \
         pip install --no-cache-dir --prefix=/install --no-deps \
-            --index-url https://download.pytorch.org/whl/rocm6.1 \
-            torch==2.5.1 pytorch-triton-rocm==3.1.0 ; \
+            --index-url https://download.pytorch.org/whl/rocm7.2 \
+            torch==2.11.0 triton-rocm==3.6.0 ; \
         pip install --no-cache-dir --prefix=/install \
-            filelock 'networkx>=2.5,<4.0' 'jinja2>=3.1' 'sympy==1.13.1' fsspec typing-extensions \
+            filelock 'networkx>=2.5,<4.0' 'jinja2>=3.1' 'sympy>=1.13.3' fsspec typing-extensions 'setuptools<82' \
             'numpy>=1.26,<3.0' 'aiohttp>=3.13.5,<4' ; \
     else \
         echo "ERROR: unknown VARIANT '$VARIANT' (expected cpu/cuda/rocm)" >&2 ; \
@@ -134,9 +160,12 @@ COPY --chown=app:app claude_mcp_servers/rl_reranker/bundled_weights.py          
 COPY --chown=app:app claude_mcp_servers/rl_reranker/objective.py                /app/rl_reranker/objective.py
 COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py          /app/rl_reranker/online_learning.py
 COPY --chown=app:app claude_mcp_servers/rl_reranker/ranking_metrics.py          /app/rl_reranker/ranking_metrics.py
+COPY --chown=app:app claude_mcp_servers/rl_reranker/exposure.py                 /app/rl_reranker/exposure.py
 COPY --chown=app:app claude_mcp_servers/rl_client/rl_logger.py                 /app/rl_client/rl_logger.py
 COPY --chown=app:app claude_mcp_servers/rl_client/rerank_wire.py                /app/rl_client/rerank_wire.py
 COPY --chown=app:app vco_lib/rl_training_targets.py                             /app/vco_lib/rl_training_targets.py
+COPY --chown=app:app vco_lib/rl_vector_codec.py                                 /app/vco_lib/rl_vector_codec.py
+COPY --chown=app:app vco_lib/rl_event_types.py                                  /app/vco_lib/rl_event_types.py
 COPY --chown=app:app vco_lib/atomic.py                                          /app/vco_lib/atomic.py
 COPY --chown=app:app vco_lib/log_setup.py                                       /app/vco_lib/log_setup.py
 COPY --chown=app:app vco_lib/safe_paths.py                                      /app/vco_lib/safe_paths.py

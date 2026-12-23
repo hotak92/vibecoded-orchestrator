@@ -32,8 +32,12 @@ step      work skipped                      verifier
                                             loads from the checkout with no
                                             site-packages copy; weaviate_mcp
                                             submodules import
-7/10      model pulls                       ``/api/tags`` lists every planned model
-                                            (``vco_lib.ollama_pull.ensure``)
+5d/10     the switch of an Ollama-era       no ``vco_ollama`` container exists
+          install to the local model        (inspect answers "no such container";
+          server (v0.2.111 P7,              a rollback leaves it, so the step
+          ``vco_lib.local_models_switch``)  repeats)
+7/10      model pulls                       ``/v1/models`` lists every planned model
+                                            (``vco_lib.local_models_ops.ensure``)
 ========  ================================  ===========================================
 
 Deliberately NOT skipped: 2/10 system detection (it reconciles the container
@@ -56,6 +60,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: A session older than this is not resumed (the pre-existing 24 h rule).
 STALE_AFTER = timedelta(hours=24)
@@ -229,12 +234,28 @@ def venv_python_runs(venv_python: Path, *, run: Callable[..., Any] = subprocess.
     try:
         res = run([str(venv_python), "-c",
                    "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
-                  capture_output=True, text=True, timeout=30)
+                  capture_output=True, **_text_kwargs(), timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"{venv_python} does not run ({exc})"
     if getattr(res, "returncode", 1) != 0:
         return False, f"{venv_python} exited {res.returncode}"
     return True, f"venv Python {(res.stdout or '').strip() or '?'} runs"
+
+
+def local_models_switch_verifier(probe: Callable[[], str]) -> Verifier:
+    """Step 5d/10: the Ollama-era container is gone. ``probe`` answers
+    :func:`vco_lib.containers.inspect_container_entry`'s verdict for
+    ``vco_ollama`` (``exists`` / ``not_found`` / ``error``)."""
+
+    def verify(_recorded: Mapping[str, Any]) -> "tuple[bool, str]":
+        verdict = probe()
+        if verdict == "not_found":
+            return True, "no vco_ollama container"
+        if verdict == "exists":
+            return False, "the Ollama-era container vco_ollama exists again"
+        return False, "vco_ollama could not be inspected"
+
+    return verify
 
 
 def deps_fingerprint(root: Path, *, dev: bool) -> dict:
@@ -344,7 +365,7 @@ def deps_verifier(root: Path, venv_python: Path, *, dev: bool,
 
     def _ok(argv: list, what: str, cwd: str) -> "tuple[bool, str, str]":
         try:
-            res = run(argv, capture_output=True, text=True, timeout=300, cwd=cwd)
+            res = run(argv, capture_output=True, **_text_kwargs(), timeout=300, cwd=cwd)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, f"{what} could not run ({exc})", ""
         if getattr(res, "returncode", 1) != 0:

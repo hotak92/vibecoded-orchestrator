@@ -3,13 +3,25 @@
 # sides; every behaviour must match the .sh sibling).
 # Parity-touch 2026-05-08: bash shebang of sibling .sh switched from #!/bin/bash to #!/usr/bin/env bash for macOS portability. PS1 has no shebang to change; this comment is the parity-required modification.
 # Scrub sensitive env vars before any subprocess spawning
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 }
+}
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 15 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# whole hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-tool-use' -BudgetS 15 } catch { }
+}
+try {
+. "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 
 # v0.2.104: this hook's clock. The harness kills it after the `timeout`
-# registered for pre-tool-use (3 s in both settings templates) and a killed
+# registered for pre-tool-use (15 s in both settings templates since v0.2.110; 3 s before) and a killed
 # PreToolUse hook does NOT block -- so the Build Anchor's post-compaction
 # check below may only spend what is LEFT of that budget. Measured from the
 # PROCESS start when the OS reports it (it then includes the powershell
@@ -33,7 +45,7 @@ function Get-PtuElapsedMs {
 # VCO_PRE_TOOL_USE_TIMEOUT_S (whole seconds) MUST MATCH the `timeout`
 # registered for pre-tool-use in .claude/settings.json. MUST MATCH
 # pre-tool-use.sh's _ptu_budget_s: digits only, read as decimal, 1..999999;
-# anything else -- empty, non-digit, 0, over-range -- reads as 3, silently
+# anything else -- empty, non-digit, 0, over-range -- reads as 15, silently
 # (TryParse: an over-range value must not throw a red error line into the
 # hook's stderr).
 function Get-PtuBudgetS {
@@ -43,7 +55,7 @@ function Get-PtuBudgetS {
         $parsed -ge 1 -and $parsed -le 999999) {
         return [int]$parsed
     }
-    return 3
+    return 15
 }
 
 # VCO-CENTRALIZED-KG: NOT a KG consumer (v0.2.101 wave-3). The former
@@ -65,6 +77,11 @@ function Get-PtuBudgetS {
 # full payload for the security + Build-Anchor branches.
 
 . "$PSScriptRoot/_lib/stderr-cap.ps1"
+# Every security_events.jsonl row is built by ConvertTo-VcoJsonLine (review
+# R4-L6: a newline or control character in a refusal or a command preview
+# broke the row). MUST MATCH pre-tool-use.sh, which escapes every value
+# through _lib/json-escape.sh.
+. "$PSScriptRoot/_lib/json-escape.ps1"
 # Source emit-context.ps1 ONLY if the file exists. If the helper is
 # missing (partial install or just-after-clone before _lib/ is fully
 # populated), the hook still runs its other branches (logging,
@@ -81,7 +98,7 @@ if (Test-Path "$PSScriptRoot/_lib/emit-context.ps1") {
 # shell-injection scan, and Build-Anchor branches would all see empty
 # tool_name / tool_input.
 $HookStdin = ""
-try { $HookStdin = [Console]::In.ReadToEnd() } catch { }
+try { $HookStdin = Read-VcoHookStdin } catch { }
 $ToolName = ""
 # v0.2.76 P5 (hook-latency parity): the bash sibling consolidated its stdin
 # parse from SIX `python -c` spawns into ONE NUL-delimited decode (each
@@ -200,8 +217,12 @@ New-Item -ItemType Directory -Force -Path $BackupDir -ErrorAction SilentlyContin
 # writes. MUST MATCH pre-tool-use.sh's `date -u +%Y-%m-%dT%H:%M:%SZ`.
 $ts = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture)
 
-function Write-SecurityLine([string]$json) {
-    try { Add-Content -Path $SecurityLog -Value $json -ErrorAction Stop } catch { }
+# One row of security_events.jsonl from an [ordered] set of fields (the
+# timestamp is added first). The ONE writer of that file in this hook.
+function Write-SecurityEvent([System.Collections.IDictionary]$fields) {
+    $row = [ordered]@{ timestamp = $ts }
+    foreach ($k in $fields.Keys) { $row[$k] = $fields[$k] }
+    try { Add-Content -Path $SecurityLog -Value (ConvertTo-VcoJsonLine $row) -ErrorAction Stop } catch { }
 }
 
 # === 0. INCOMPLETE-RUN WARNING (v0.2.104) ===================================
@@ -321,7 +342,7 @@ if ($script:PtuMarker) {
             $priorTools.Add($t)
             try { [IO.File]::AppendAllText($script:PtuMarker, "$t`n") } catch { }
         }
-        Write-SecurityLine ("{{""timestamp"":""{0}"",""event"":""pre_tool_use_incomplete"",""tools"":""{1}"",""session_key"":""{2}"",""age_ms"":{3},""reason"":""{4}""}}" -f $ts, ($tools -join ' '), $ptuKey, $ageMs, $why)
+        Write-SecurityEvent ([ordered]@{ event = "pre_tool_use_incomplete"; tools = ($tools -join ' '); session_key = $ptuKey; age_ms = [long]$ageMs; reason = $why })
     }
     if ($priorTools.Count -gt 0) {
         $script:PtuPriorMsg = "[VCO safety check incomplete] VCO's pre-tool-use safety check did not finish for $($priorTools.Count) earlier tool call(s) in this session ($($priorTools -join ', ')): it timed out or crashed, so its checks (Build Anchor, SSRF guard, shell-injection scan) did not apply to those calls. If one of them wrote or ran something risky, review it."
@@ -411,7 +432,7 @@ try {
         } catch { }
         try { Remove-Item -LiteralPath $g -Force -ErrorAction Stop } catch { continue }   # the delete is the claim
         $gToolText = if ($gTools.Count -gt 0) { $gTools -join ' ' } else { 'unknown' }
-        Write-SecurityLine ("{{""timestamp"":""{0}"",""event"":""pre_tool_use_incomplete"",""tools"":""{1}"",""session_key"":""{2}"",""age_ms"":{3},""reason"":""session_ended""}}" -f $ts, $gToolText, $gKey, $gAge)
+        Write-SecurityEvent ([ordered]@{ event = "pre_tool_use_incomplete"; tools = $gToolText; session_key = $gKey; age_ms = [long]$gAge; reason = "session_ended" })
     }
     # Backstop (MUST MATCH the .sh find): a ptu_inflight_* file untouched
     # for two days that the loop could not parse is removed silently.
@@ -477,7 +498,7 @@ if ($ToolName -eq "WebFetch") {
         # Non-WebFetch tools are unaffected (this branch is WebFetch-only).
         [Console]::Error.WriteLine("SSRF guard: the WebFetch payload's 'url' field could not be extracted (malformed payload or a parser error), so the call cannot be checked and is blocked.")
         [Console]::Error.WriteLine("   Retry; if it persists this is a broken VCO install - re-run the orchestrator's update (``python install.py --update`` in the orchestrator root, or the launcher's Update).")
-        Write-SecurityLine "{""timestamp"":""$ts"",""event"":""ssrf_blocked"",""url"":"""",""reason"":""url_extraction_failed""}"
+        Write-SecurityEvent ([ordered]@{ event = "ssrf_blocked"; url = ""; reason = "url_extraction_failed" })
         Exit-PtuHook 2
     }
     if ($url) {
@@ -516,13 +537,12 @@ if ($ToolName -eq "WebFetch") {
                 if (-not $ssrfPairs) { $ssrfPairs = "none" }
                 [Console]::Error.WriteLine("SSRF guard: '$url' targets a private/internal network address (or one the guard cannot read).")
                 [Console]::Error.WriteLine("   Allowed local services on this machine: $ssrfPairs")
-                [Console]::Error.WriteLine("   They follow WEAVIATE_URL / OLLAMA_URL / CODE_EMBED_SERVICE_URL and the hub port - a moved service is")
+                [Console]::Error.WriteLine("   They follow WEAVIATE_URL / LOCAL_MODELS_URL / CODE_EMBED_SERVICE_URL and the hub port - a moved service is")
                 [Console]::Error.WriteLine("   changed with the launcher's Services page or ``python -m vco_lib.service_endpoints move``, never by editing this hook.")
             } else {
                 [Console]::Error.WriteLine("SSRF guard: '$url' was blocked because $ssrfWhy.")
             }
-            $urlEsc = $url -replace '\\', '\\\\' -replace '"', '\"'
-            Write-SecurityLine "{""timestamp"":""$ts"",""event"":""ssrf_blocked"",""url"":""$urlEsc""}"
+            Write-SecurityEvent ([ordered]@{ event = "ssrf_blocked"; url = "$url" })
             Exit-PtuHook 2
         }
     }
@@ -536,11 +556,11 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
     $SecurityScript = Join-Path $ProjectRoot ".claude/scripts/bash_security.py"
 
     # v0.2.104 R6: every Python call below is time-bounded. The harness kills
-    # this hook after its 3 s registration and a killed PreToolUse hook does
+    # this hook after its registered timeout (15 s since v0.2.110) and a killed PreToolUse hook does
     # NOT block, so a slow scan must end as "no verdict" while there is still
     # time to exit. Returns @{Exit; Out; Err}, or $null on timeout / any
     # failure (= no verdict). The input is written as UTF-8 bytes, exactly.
-    # MUST MATCH pre-tool-use.sh's _ptu_bounded (1 s classifier, 2 s
+    # MUST MATCH pre-tool-use.sh's _ptu_bounded (3 s classifier, 8 s
     # scanner). v0.2.104 R7 N3: ONE deadline covers start-up, the stdin write
     # and the exit, as `timeout` does on the sh side; the write and the exit
     # waits used to get a full budget each (a scanner that never reads a large
@@ -610,7 +630,7 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
     # command's first line. No interpreter, a timeout, any error or any doubt
     # keeps the whole-text verdict. Asked only when a pattern matched.
     if ($injection -and $ToolName -eq "Bash" -and $PY -and (Test-Path $SecurityScript)) {
-        $dataRes = Invoke-PtuBoundedPython "--data-heredoc" $cmd 1000
+        $dataRes = Invoke-PtuBoundedPython "--data-heredoc" $cmd 3000
         if ($dataRes -and $dataRes.Exit -eq 0) {
             $opener = [string]$dataRes.Out
             if ($opener -and $cmd.StartsWith($opener + "`n", [System.StringComparison]::Ordinal)) {
@@ -627,8 +647,8 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
         [Console]::Error.WriteLine("   Blocked command preview: $preview")
         [Console]::Error.WriteLine("   This check reads the whole command text. Only a plain heredoc file write (cat > file <<'EOF', tee file <<'EOF') or a plain python edit script (python3 - <<'EOF'), with a quoted delimiter and nothing else in the command, has its body exempted.")
         [Console]::Error.WriteLine("   To write a file whose content mentions this text, use the Write tool or such a heredoc. If the command is intentional, run it manually in a terminal.")
-        $previewEsc = ($preview -replace '\\', '\\\\' -replace '"', '\"')
-        Write-SecurityLine "{""timestamp"":""$ts"",""event"":""shell_injection_blocked"",""pattern"":""$injection"",""cmd_preview"":""$previewEsc""}"
+        $logPreview = if ($cmd.Length -gt 80) { $cmd.Substring(0, 80) } else { $cmd }   # MUST MATCH the .sh ${CMD:0:80}
+        Write-SecurityEvent ([ordered]@{ event = "shell_injection_blocked"; pattern = "$injection"; cmd_preview = "$logPreview" })
         Exit-PtuHook 2
     }
 
@@ -650,14 +670,14 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
     $PtuScanSizeCeilingBytes = 1048576
     if ((Test-Path $SecurityScript) -and $PY) {
         $secShell = if ($ToolName -eq "PowerShell") { "powershell" } else { "bash" }
-        $secRes = Invoke-PtuBoundedPython "--shell $secShell" $cmd 2000
+        $secRes = Invoke-PtuBoundedPython "--shell $secShell" $cmd 8000
         if ($null -eq $secRes) {
             $cmdBytes = [System.Text.Encoding]::UTF8.GetByteCount([string]$cmd)
             if ($cmdBytes -gt $PtuScanSizeCeilingBytes) {
                 # MUST MATCH pre-tool-use.sh's message.
                 [Console]::Error.WriteLine("$ToolName security check: this command is $cmdBytes bytes, over the 1 MiB limit, and was too large to check in time.")
                 [Console]::Error.WriteLine("   Write large content with the Write tool, or split the command into smaller ones.")
-                Write-SecurityLine "{""timestamp"":""$ts"",""event"":""bash_security_too_large_unchecked"",""bytes"":$cmdBytes}"
+                Write-SecurityEvent ([ordered]@{ event = "bash_security_too_large_unchecked"; bytes = [long]$cmdBytes })
                 Exit-PtuHook 2
             }
         }
@@ -669,10 +689,8 @@ if ($ToolName -eq "Bash" -or $ToolName -eq "PowerShell") {
             [Console]::Error.WriteLine("$ToolName security scanner blocked this command:")
             [Console]::Error.WriteLine("   $secOut")
             $detail = if ("$secOut".Length -gt 200) { "$secOut".Substring(0,200) } else { "$secOut" }
-            $detailEsc = $detail -replace '\\', '\\\\' -replace '"', '\"'
             $cmdPreview = if ($cmd.Length -gt 80) { $cmd.Substring(0,80) } else { $cmd }
-            $cmdPreviewEsc = $cmdPreview -replace '\\', '\\\\' -replace '"', '\"'
-            Write-SecurityLine "{""timestamp"":""$ts"",""event"":""bash_security_blocked"",""detail"":""$detailEsc"",""cmd_preview"":""$cmdPreviewEsc""}"
+            Write-SecurityEvent ([ordered]@{ event = "bash_security_blocked"; detail = "$detail"; cmd_preview = "$cmdPreview" })
             Exit-PtuHook 2
         }
     }
@@ -774,7 +792,7 @@ if ($ToolName -eq "Write" -or $ToolName -eq "Edit") {
                 # Writes do not rescan. MUST MATCH pre-tool-use.sh.
                 # Asked ONLY when post-compact left this session's marker: a
                 # session that never compacted has nothing re-attached, and
-                # this hook's 3 s registration timeout must not be spent on a
+                # this hook's registration timeout must not be spent on a
                 # transcript scan -- a hook killed on timeout does not block,
                 # so it would turn this block into an allow. The module
                 # answers `no` past the deadline this hook hands it.
@@ -818,8 +836,7 @@ if ($ToolName -eq "Write" -or $ToolName -eq "Edit") {
                     # "hook error: No stderr output".
                     [Console]::Error.WriteLine("Build Anchor Protocol: '$bn' has not been Read this session.")
                     [Console]::Error.WriteLine("    Use the Read tool on this file before overwriting it with Write.")
-                    $fpEsc = $filePath -replace '\\', '\\\\' -replace '"', '\"'
-                    Write-SecurityLine "{""timestamp"":""$ts"",""event"":""anchor_blocked"",""file"":""$fpEsc"",""tool"":""Write""}"
+                    Write-SecurityEvent ([ordered]@{ event = "anchor_blocked"; file = "$filePath"; tool = "Write" })
                     Exit-PtuHook 2
                 }
             }
@@ -862,3 +879,6 @@ if ($ToolName -eq "Write" -or $ToolName -eq "Edit") {
 # branch's queued broken-install notice leaves in this tool call's one
 # envelope -- Exit-PtuHook emits it (with any section-0 report).
 Exit-PtuHook 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

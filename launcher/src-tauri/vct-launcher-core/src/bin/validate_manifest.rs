@@ -150,26 +150,35 @@ fn main() -> ExitCode {
                 // parse-OK manifests. Exit 0 for deprecations only (backward
                 // compatible with existing RL Reranker manifests). Exit 1 only
                 // when Error-severity warnings are present.
-                let has_errors = warnings.iter()
+                let has_errors = warnings
+                    .iter()
                     .any(|w| w.severity == WarningSeverity::Error);
                 if has_errors {
                     // Error-severity: print + count as failure.
                     for w in &warnings {
                         let prefix = match w.severity {
-                            WarningSeverity::Error       => "[error]",
+                            WarningSeverity::Error => "[error]",
                             WarningSeverity::Deprecation => "[deprecation]",
                         };
                         // [vct-print-contract] CLI output, not diagnostics.
                         println!("{} {}: {}: {}", prefix, path.display(), w.field, w.message);
                     }
                     // [vct-print-contract] CLI output, not diagnostics.
-                    eprintln!("[FAIL] {}: manifest contract validation failed", path.display());
+                    eprintln!(
+                        "[FAIL] {}: manifest contract validation failed",
+                        path.display()
+                    );
                     errors += 1;
                 } else {
                     // No errors. Print any deprecation warnings, then OK.
                     for w in &warnings {
                         // [vct-print-contract] CLI output, not diagnostics.
-                        println!("[deprecation] {}: {}: {}", path.display(), w.field, w.message);
+                        println!(
+                            "[deprecation] {}: {}: {}",
+                            path.display(),
+                            w.field,
+                            w.message
+                        );
                     }
                     // [vct-print-contract] CLI output, not diagnostics.
                     println!("[OK]   {}", path.display());

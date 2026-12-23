@@ -58,6 +58,9 @@ def hook_lib_data_globs() -> tuple[str, ...]:
     copy loop in ``project_init._enumerate_bundle_files`` globs
     ``hook_globs() + hook_lib_data_globs()``; the top-level ``hooks/`` loop
     is unaffected (it ships registered hooks, which are always ``.sh``/``.ps1``).
+    v0.2.110: ``command-prefilter.txt`` (pre-bash-context-inject's and
+    wait-guard's command prefilter, ``vco_lib.hook_prefilter``) ships the same
+    way; a missing table never silences those hooks (they run their Python).
     """
     return ("*.txt",)
 
@@ -80,4 +83,6 @@ def script_patterns() -> tuple[str, ...]:
         "detect-workflow-needs", "generate-workflow",
         # v0.2.104: the scratch-dir wrapper (vco_lib.scratch_dir).
         "vco-scratch",
+        # v0.2.111: the machine-wide RAM-sized job runner (vco_lib.heavy_run).
+        "vco-heavy-run",
     )

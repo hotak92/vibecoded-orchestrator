@@ -26,6 +26,17 @@ if (-not (Test-Path $Manifest)) {
 
 # Forward args + pin --test-threads=1. The `--` separator routes the
 # threads flag to the test binary, not to cargo.
-Write-Host "[test-keychain-safe] cargo test --workspace --tests --manifest-path $Manifest -- --test-threads=1 $args"
-& cargo test --workspace --tests --manifest-path $Manifest @args -- --test-threads=1
-exit $LASTEXITCODE
+# v0.2.112: cargo starts IN the workspace directory (no -ManifestPath), as in
+# the .sh sibling: cargo reads .cargo\config.toml from the working directory
+# only, so the workspace's [env] rows (RUST_TEST_THREADS, the VCT_STATE_DIR
+# test-isolation floor) never reached a run started from the repo root.
+$Workspace = Split-Path -Parent $Manifest
+Write-Host "[test-keychain-safe] (in $Workspace) cargo test --workspace --tests -- --test-threads=1 $args"
+Push-Location $Workspace
+try {
+    & cargo test --workspace --tests @args -- --test-threads=1
+    $code = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
+exit $code

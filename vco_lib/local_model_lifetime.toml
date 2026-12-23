@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+#
+# How long the local model server keeps a model loaded after VCO last used it
+# (v0.2.106, owner ruling 2026-11-11: "the hub manages unloading"; on
+# llama.cpp's llama-server since v0.2.111). Named `ollama_model_lifetime.toml`
+# before v0.2.111 (P7).
+#
+# The hub (vct-hub) is the ONE owner of the idle time. It unloads a model
+# after the idle time the user picks in Preferences (stored in launcher.db,
+# `app_state[local_models.idle_unload]`; `default_idle` when unset, at most
+# `max_idle`; the value `never` unloads nothing) and never unloads a model on
+# the Keep loaded list (`app_state[local_models.keep_loaded]`). The server's
+# own timer is OFF — the router preset's `sleep-idle-seconds` is `-1`
+# (vco_lib/local_model_server/preset.py): measured on build b13119, it fired
+# in each model's child whatever the hub did and released the weights, so it
+# would have unloaded a model the user said to keep. While the hub is not
+# running, nothing unloads a model.
+#
+# Readers:
+#   * launcher/src-tauri/vct-launcher-core/src/services/local_models_lifetime.rs
+#     embeds this file (include_str!) for the hub's unloader and the
+#     launcher's Preferences field: `default_idle`, `max_idle`.
+#
+# No request body carries a keep-alive: no llama-server route reads one. The
+# embed body, the code-embed container's body and (v0.2.111 P4) the chat body
+# all carry none — the former `caller_keep_alive` value the legacy Ollama-API
+# GENERATE body sent went with that body when the chat client moved to
+# llama.cpp, superseded by the hub's idle unload above.
+# `VCO_OLLAMA_KEEP_ALIVE` is retired (it was that value's override) — the Keep
+# loaded list replaced it.
+#
+# Durations use whole h/m/s units ("45m", "1m30s"); "0" means zero.
+default_idle = "10m"
+max_idle = "30m"

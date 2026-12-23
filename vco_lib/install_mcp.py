@@ -13,9 +13,18 @@ layer that install.py used to host inline. This module owns:
 * the stale-entry + deprecated-entry scan / detect helpers + the interactive
   consent driver.
 
-Everything here is a pure function of its inputs (plus the module-level
-constants) — no ``PROJECT_ROOT`` reads, no install-time logging, no
-launcher-binary orchestration. The orchestration layer (``_register_mcps``,
+MCP ownership is deliberately separate from executable FILE IDENTITY: the
+stale/deprecated scans, uninstall scrub and env strip call
+``path_sits_inside_install_root``. It resolves a candidate's parent
+non-strictly and keeps its leaf (a venv interpreter may point outside), while
+Windows-shaped strings are normalised lexically without host-disk access and
+a POSIX backslash stays a filename byte (never folded to a separator).
+
+The decision helpers are functions of their inputs; explicit I/O helpers
+include the JSON writers and the read-only stale-entry scan, whose answer also
+depends on candidate-root manifests and path metadata. There are no
+``PROJECT_ROOT`` reads, no install-time logging, and no launcher-binary
+orchestration. The orchestration layer (``_register_mcps``,
 ``_rewrite_stale_mcp_entries``, ``_remove_deprecated_mcp_entries``) stays in
 install.py because it depends on install.py's launcher-binary resolution +
 the pervasive ``_log_install_event`` / ``_user_home_for_install`` helpers.
@@ -39,6 +48,14 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 from vco_lib import mcp_scan_rules
 from vco_lib import playwright_mcp as _playwright_mcp
 from vco_lib.deferral_report import DeferralEntry, DeferralReport
+from vco_lib.orchestrator_identity import is_orchestrator_clone as _is_orchestrator_clone
+from vco_lib.orchestrator_identity import looks_absolute_path as _looks_absolute_path
+from vco_lib.orchestrator_identity import (
+    orchestrator_root_candidate as _orchestrator_root_candidate,
+)
+from vco_lib.orchestrator_identity import (
+    path_sits_inside_install_root as _path_sits_inside_install_root,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +84,7 @@ from vco_lib.deferral_report import DeferralEntry, DeferralReport
 #
 # Security boundary: `~/.claude.json` is readable by every process running
 # as the user. Therefore secret-shaped env keys (TOKEN, SECRET, PAT,
-# PASSWORD, AUTH, *_KEY) are silently dropped from any written entry, AND
+# PASSWORD, AUTH, *_KEY, … — mcp_scan_rules.toml) are silently dropped from any written entry, AND
 # per-project keys (KG_COLLECTION, PROJECT_NAME, etc.) are NEVER written —
 # those live in each project's .claude/settings.json env (launcher-managed)
 # instead. Empirical verification 2026-05-16: a long-lived project's MCP
@@ -126,11 +143,16 @@ _UNINSTALL_SCRUB_MCP_NAMES: tuple[str, ...] = mcp_scan_rules.uninstall_scrub_mcp
 
 # The subset of _UNINSTALL_SCRUB_MCP_NAMES removed ONLY when the on-disk entry
 # is positively VCO-shaped (these three ids are also valid third-party MCP
-# names, so a bare name match cannot prove ownership). The remaining scrub
-# names are VCO-exclusive ids and are removed by name.
+# names, so a bare name match cannot prove ownership). The remaining names are
+# the ids the LIVE uninstall still scrubs by name; search and ollama are not
+# VCO-exclusive, so the removed-root stale scan applies a stricter shape rule.
 _UNINSTALL_SCRUB_SHAPE_GATED: frozenset[str] = frozenset(
     mcp_scan_rules.uninstall_scrub_shape_gated_mcp_names()
 )
+_VCO_EXCLUSIVE_MCP_NAMES: frozenset[str] = (
+    frozenset(_UNINSTALL_SCRUB_MCP_NAMES) - _UNINSTALL_SCRUB_SHAPE_GATED
+)
+_VCO_SERVER_COMPONENT_RE = re.compile(r"(?:^|[\\/])claude_mcp_servers(?=[\\/]|$)")
 
 
 #: FN-5b (2026-07-14): weaviate_mcp submodules the code-graph analyzer + the
@@ -245,7 +267,7 @@ def _build_python_mcp_entries(
     case table ``tests/fixtures/mcp_registration_url_parity.json``.
     """
     weaviate_url = str(urls["weaviate_url"])
-    ollama_url = str(urls["ollama_url"])
+    local_models_url = str(urls["local_models_url"])
     code_embed_url = str(urls["code_embed_url"])
     grpc_port = int(urls["weaviate_grpc_port"])
     mcp_root = install_root / "claude_mcp_servers"
@@ -270,7 +292,7 @@ def _build_python_mcp_entries(
     # an existing registration.
     weaviate_env_raw = {
         "WEAVIATE_URL": weaviate_url,
-        "OLLAMA_URL": ollama_url,
+        "LOCAL_MODELS_URL": local_models_url,
         "GRPC_PORT": str(grpc_port),
         "PYTHONPATH": pythonpath,
         "CODE_EMBED_SERVICE_URL": code_embed_url,
@@ -364,6 +386,22 @@ def _python_fallback_write_mcp_entries(
     return (success, [])
 
 
+def _reap_dead_lock(lock_path: Path) -> bool:
+    """Remove a lock whose recorded process is gone (it crashed while holding
+    it). MUST MATCH ``json_file.rs::acquire_lock``: asked only once the wait
+    is over; an unreadable pid keeps the lock."""
+    from vco_lib.deferral_probes import pid_is_alive
+
+    try:
+        pid = int(lock_path.read_text(encoding="ascii").strip())
+        if pid <= 0 or pid_is_alive(pid):
+            return False
+        lock_path.unlink()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _locked_json_edit(
     claude_json_path: Path,
     mutate: "Callable[[dict], Any]",
@@ -391,9 +429,9 @@ def _locked_json_edit(
     except OSError as exc:
         return (None, [f"create parent {claude_json_path.parent}: {exc}"])
     lock_path = claude_json_path.with_suffix(claude_json_path.suffix + ".lock")
-    locked = False
+    locked = reaped = False
     deadline = time.time() + 5.0
-    while time.time() < deadline:
+    while True:
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, str(os.getpid()).encode("ascii"))
@@ -401,11 +439,17 @@ def _locked_json_edit(
             locked = True
             break
         except FileExistsError:
-            time.sleep(0.05)
+            if time.time() < deadline:
+                time.sleep(0.05)
+            elif reaped or not _reap_dead_lock(lock_path):
+                break
+            else:
+                reaped = True
         except OSError:
             break
     if not locked:
-        return (None, [f"could not acquire lock {lock_path}"])
+        return (None, [f"could not acquire lock {lock_path}; if no VCO install, update or "
+                       "launcher is running, delete that file"])
     try:
         try:
             if claude_json_path.is_file():
@@ -472,24 +516,105 @@ def remove_mcp_entries(
     return (list(result or []), [])
 
 
+#: Win32 error codes that say a NETWORK location could not be reached, not
+#: that a directory is absent: 53 ERROR_BAD_NETPATH, 67 ERROR_BAD_NET_NAME,
+#: 1231 ERROR_NETWORK_UNREACHABLE, 1232 ERROR_REQ_NOT_ACCEP. A `FileNotFoundError`
+#: carrying one of them leaves a UNC root's existence unknown.
+#: MUST MATCH `stale_mcp.rs::NETWORK_UNREACHABLE_WINERRORS`.
+_NETWORK_UNREACHABLE_WINERRORS: frozenset[int] = frozenset({53, 67, 1231, 1232})
+
+
+def _candidate_root_state(root: Path) -> Optional[bool]:
+    """True=exists, False=absent, None=unreadable/indeterminate.
+
+    ``Path.exists()`` cannot distinguish absence from permission denial; the
+    stale-entry fallback is safe only for positively confirmed absence. On
+    Windows an unreachable network root surfaces as a "not found" error too:
+    that is "unknown" (the entry is NOT stale), never "absent"."""
+    try:
+        root.stat()
+    except FileNotFoundError as exc:
+        if getattr(exc, "winerror", None) in _NETWORK_UNREACHABLE_WINERRORS:
+            return None
+        return False
+    except OSError:
+        return None
+    return True
+
+
+#: MCP ids the LIVE uninstall still scrubs by name that are ALSO names a user
+#: may legitimately run themselves (a paper-search MCP, a local Ollama server). They are VCO's own only while their launch shape says so:
+#: once an old install root is gone, the name alone proves nothing. VCO's own
+#: `search` entry still carries a `claude_mcp_servers` path or module in its
+#: command or arguments, so the shape rule keeps catching it.
+#: MUST MATCH `stale_mcp.rs::REMOVED_ROOT_DUAL_USE_MCP_NAMES`.
+_REMOVED_ROOT_DUAL_USE_MCP_NAMES: frozenset[str] = frozenset({"search", "ollama"})
+
+
+def _removed_root_entry_is_vco(name: str, command: str, args: list[str]) -> bool:
+    """Disk-free ownership evidence for an entry whose old root is absent."""
+    if (
+        name in _VCO_EXCLUSIVE_MCP_NAMES
+        and name not in _REMOVED_ROOT_DUAL_USE_MCP_NAMES
+    ):
+        return True
+    return any(
+        _VCO_SERVER_COMPONENT_RE.search(value) is not None
+        or "claude_mcp_servers." in value
+        for value in [command, *args]
+    )
+
+
+def _same_install_directory(root: Path, install_root: Path) -> bool:
+    """True only when both directories exist and are the SAME directory.
+
+    A Windows-shaped path is compared as text (a junction, a ``subst`` drive
+    and an 8.3 name are not something a string can resolve), so an existing
+    candidate root is the current install whenever it is the install root's
+    own directory. Only the two directories are compared: a venv
+    interpreter's leaf symlink is never followed here.
+    MUST MATCH ``stale_mcp.rs::same_directory``."""
+    try:
+        return os.path.samefile(root, install_root)
+    except OSError:
+        # Either directory does not exist or cannot be read: not "same".
+        return False
+
+
 def _scan_stale_mcp_entries(
     install_root: Path,
     claude_json: Path,
+    *,
+    is_clone: Optional[Callable[[Path], bool]] = None,
+    root_state: Optional[Callable[[Path], Optional[bool]]] = None,
 ) -> list[tuple[str, str, dict]]:
     """Return a list of ``(mcp_name, stale_path, entry_dict)`` for every
-    ``~/.claude.json mcpServers`` entry whose ``command`` or ``args[0]``
-    points at a vco-install-shaped path OUTSIDE the current install_root.
+    ``~/.claude.json mcpServers`` entry left by another orchestrator install.
 
-    Pure function (no deferral side effects, no writes). Used by both
+    An absolute ``command`` or ``args[0]`` must lie outside the current install
+    root and have a whole ``.venv`` / ``claude_mcp_servers`` path component.
+    When the directory above that marker exists, it is the current install —
+    and not stale — when it is the same directory as the install root
+    (:func:`_same_install_directory`), and otherwise it must pass the
+    install-root identity rule. When it is positively absent, the entry must
+    instead be
+    VCO's own by disk-free evidence: a VCO-exclusive MCP id that is not one a
+    user may legitimately run (see :data:`_REMOVED_ROOT_DUAL_USE_MCP_NAMES`),
+    or a ``claude_mcp_servers`` path component / module prefix in its command
+    or any argument. An unreadable or unreachable root and a present root with
+    a damaged or other-module manifest are not stale.
+
+    Read-only (no deferral side effects, no writes); its answer depends on
+    candidate-root manifests and path metadata. Used by both
     :func:`_detect_stale_mcp_entries` (reports only) and
     :func:`_rewrite_stale_mcp_entries` (PR-33 consent-prompted rewrite).
     The triple includes the full entry dict so the rewrite path can
     inspect existing ``env`` keys for the secret-leak warning.
 
     Cross-OS path detection: absolute paths only (``/``, ``C:\\``,
-    ``c:\\``, ``\\\\``-prefixed UNC). Anchored on the ``claude_mcp_servers``
-    or ``.venv`` directory tokens so user-added MCPs at ``/usr/bin/foo``
-    are NOT misclassified as orchestrator-stale.
+    ``c:\\``, ``\\\\``-prefixed UNC). ``is_clone`` and ``root_state`` are
+    injectable disk probes for tests. ``root_state`` returns True for an
+    existing root, False for a missing one, and None for an unreadable one.
     """
     if not claude_json.is_file():
         return []
@@ -503,31 +628,47 @@ def _scan_stale_mcp_entries(
     if not isinstance(mcp_servers, dict):
         return []
 
-    install_root_str = str(install_root.resolve())
+    install_root_str = str(install_root)
+    identity_probe = is_clone if is_clone is not None else _is_orchestrator_clone
+    state_probe = root_state if root_state is not None else _candidate_root_state
     stale: list[tuple[str, str, dict]] = []
     for name, entry in mcp_servers.items():
         if not isinstance(entry, dict):
             continue
         cmd = entry.get("command", "") if isinstance(entry.get("command"), str) else ""
+        args_value = entry.get("args", [])
+        args = (
+            [value for value in args_value if isinstance(value, str)]
+            if isinstance(args_value, list)
+            else []
+        )
         first_arg = ""
-        args = entry.get("args", [])
-        if isinstance(args, list) and args and isinstance(args[0], str):
-            first_arg = args[0]
+        if isinstance(args_value, list) and args_value and isinstance(args_value[0], str):
+            first_arg = args_value[0]
         for candidate in (cmd, first_arg):
             if not candidate or not _looks_absolute_path(candidate):
                 continue
-            # Anchor: only flag paths that look like vco install layouts
-            # (claude_mcp_servers/ or .venv/). Otherwise we'd flag every
-            # user-added MCP that lives in /usr/bin/foo.
-            if "claude_mcp_servers" not in candidate and ".venv" not in candidate:
+            # Component-aware containment also canonicalises symlink aliases
+            # and case-folds Windows-shaped paths, matching the Rust decision.
+            if _path_sits_inside_install_root(install_root_str, candidate):
                 continue
-            # M-3: component-aware boundary — a path OUTSIDE the current install
-            # root is stale. A sibling-prefix path (<root>-tools/...) is now
-            # correctly treated as outside (the raw startswith mis-read it as
-            # inside and skipped flagging it).
-            if not _path_is_inside_install_root(candidate, install_root_str):
-                stale.append((name, candidate, entry))
-                break
+            root = _orchestrator_root_candidate(candidate)
+            if root is None:
+                continue
+            state = state_probe(Path(root))
+            if state is None:
+                continue
+            if state:
+                # The same directory as the install root is the current
+                # install, however it is spelled: it is nobody's leftover.
+                if _same_install_directory(Path(root), install_root):
+                    continue
+                if not identity_probe(Path(root)):
+                    continue
+            elif not _removed_root_entry_is_vco(name, cmd, args):
+                continue
+            stale.append((name, candidate, entry))
+            break
     return stale
 
 
@@ -537,7 +678,7 @@ def _detect_stale_mcp_entries(
     deferral_report: "DeferralReport",
 ) -> None:
     """On --update, emit a deferral when ~/.claude.json mcpServers entries
-    point at directories outside the current install_root.
+    point into another orchestrator clone outside the current install_root.
 
     Detection-only path (no rewrite). The companion
     :func:`_rewrite_stale_mcp_entries` (PR-33) consumes the same
@@ -555,7 +696,8 @@ def _detect_stale_mcp_entries(
             condition_id="stale_mcp_entry",
             title="Stale ~/.claude.json MCP entries from a previous install",
             detected=(
-                f"~/.claude.json contains MCP entries that point at directories "
+                f"~/.claude.json contains MCP entries that point into another "
+                f"orchestrator clone (its `.venv` or `claude_mcp_servers`), "
                 f"outside the current install_root ({install_root_str}):\n\n"
                 + "\n".join(detected_lines)
                 + "\n\nThese were left behind by a previous orchestrator install "
@@ -779,7 +921,7 @@ def _scan_deprecated_mcp_entries(
     if not isinstance(mcp_servers, dict):
         return []
 
-    install_root_str = str(install_root.resolve())
+    install_root_str = str(install_root)
     results: list[tuple[str, str, dict, dict]] = []
     for name, dep_info in _DEPRECATED_DEFAULT_MCPS.items():
         entry = mcp_servers.get(name)
@@ -800,7 +942,7 @@ def _scan_deprecated_mcp_entries(
                 continue
             # M-3: component-aware inside-root check (a sibling-prefix path like
             # <root>-tools/... no longer matches) + any drive letter.
-            if _path_is_inside_install_root(candidate, install_root_str):
+            if _path_sits_inside_install_root(install_root_str, candidate):
                 matched_path = candidate
                 break
         if not matched_path:
@@ -821,10 +963,13 @@ def _scan_deprecated_mcp_entries(
 # unit-testable function (no writes, no PROJECT_ROOT reads) — install.py's
 # _run_uninstall is the thin orchestration shim that reads/writes the JSON.
 #
-# Ownership gate: five of the scrub names are VCO-EXCLUSIVE ids
-# (weaviate-kg / search / ollama / code-embedding / vct-coordination) — an
-# entry by that name is unambiguously ours, so it is removed by NAME (the
-# pre-v0.2.83 behavior, unchanged). The other three
+# Ownership gate: the LIVE uninstall still scrubs these five ids by name
+# (weaviate-kg / search / ollama / code-embedding / vct-coordination). They are
+# not all VCO-exclusive: a user may run their own search or Ollama MCP. This
+# scrub runs on a live install and retains the pre-v0.2.83 by-name behaviour.
+# The stale scan of a REMOVED install root is stricter for `search` / `ollama`
+# (`_REMOVED_ROOT_DUAL_USE_MCP_NAMES`): there the name alone is no ownership
+# evidence. The other three
 # (mermaid / excalidraw / playwright) are ALSO legitimate third-party MCP
 # ids, so they are removed ONLY when the on-disk entry is positively
 # VCO-shaped — otherwise a user's own mermaid/excalidraw/playwright would be
@@ -844,49 +989,9 @@ def _scan_deprecated_mcp_entries(
 # a ``D:\...`` VCO path fell through). These two helpers are the ONE home for
 # both concerns — every path-inside-install-root scanner routes through them.
 
-#: Absolute-path prefixes we accept, cross-OS. POSIX root ``/``, UNC ``\\``,
-#: and ANY ``<letter>:\`` drive (matched via the regex below, not this tuple —
-#: kept for the fast bail on the common POSIX/UNC cases).
-_WINDOWS_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
-
-
-def _looks_absolute_path(candidate: str) -> bool:
-    """True iff ``candidate`` is an absolute path we should path-match.
-
-    Cross-OS: POSIX (``/...``), UNC (``\\\\host\\share``), and any Windows drive
-    (``C:\\``, ``D:\\``, ``z:/`` …). Fixes the pre-M-3 gate that hard-coded only
-    ``C:``/``c:`` and so ignored ``D:\\``-shaped VCO install roots."""
-    if not candidate:
-        return False
-    if candidate.startswith(("/", "\\\\")):
-        return True
-    return bool(_WINDOWS_DRIVE_ABS_RE.match(candidate))
-
-
-def _path_is_inside_install_root(candidate: str, install_root_str: str) -> bool:
-    """True iff absolute ``candidate`` is ``install_root_str`` itself or a path
-    NESTED beneath it — with a COMPONENT boundary, so a sibling that merely
-    shares a string prefix (``/home/u/vco-tools`` vs root ``/home/u/vco``) is
-    NOT a match (M-3).
-
-    Cross-OS by design: the ``~/.claude.json`` may hold Windows-shaped paths
-    (backslash separators, drive letters) even when this code runs on a POSIX
-    host, so ``pathlib.is_relative_to`` — which only understands the NATIVE
-    separator — is unreliable here. Instead, both sides are normalized (``\\``
-    → ``/``) and compared on a trailing-separator boundary. Never raises — a
-    bad path returns False."""
-    if not _looks_absolute_path(candidate):
-        return False
-    # Normalize separators so a Windows-shaped candidate gates correctly on a
-    # POSIX host (and vice versa). We intentionally do NOT case-fold: matching
-    # the pre-M-3 case-sensitive startswith exactly (only the boundary changed).
-    cand = candidate.replace("\\", "/")
-    root = install_root_str.replace("\\", "/").rstrip("/")
-    if not root:
-        return False
-    if cand == root:
-        return True
-    return cand.startswith(root + "/")
+# ``_looks_absolute_path`` and ``_path_sits_inside_install_root`` are imported
+# from ``vco_lib.orchestrator_identity`` above. That module owns the shared
+# cross-OS ownership rule; every scanner below uses the same two aliases.
 
 
 def _mcp_entry_path_inside_install_root(entry: dict, install_root: Path) -> bool:
@@ -901,7 +1006,7 @@ def _mcp_entry_path_inside_install_root(entry: dict, install_root: Path) -> bool
     (``<root>-tools/...``) no longer matches — the boundary is component-aware."""
     if not isinstance(entry, dict):
         return False
-    install_root_str = str(install_root.resolve())
+    install_root_str = str(install_root)
     cmd = entry.get("command", "") if isinstance(entry.get("command"), str) else ""
     first_arg = ""
     args = entry.get("args", [])
@@ -910,7 +1015,7 @@ def _mcp_entry_path_inside_install_root(entry: dict, install_root: Path) -> bool
     for candidate in (cmd, first_arg):
         if not candidate:
             continue
-        if _path_is_inside_install_root(candidate, install_root_str):
+        if _path_sits_inside_install_root(install_root_str, candidate):
             return True
     return False
 
@@ -950,7 +1055,7 @@ def uninstall_scrub_mcp_names(
     uninstaller should remove.
 
     A name is removed when it is a VCO scrub name AND either
-      (a) it is a VCO-EXCLUSIVE id (removed by name), or
+      (a) it is an id the LIVE uninstall scrubs by name, or
       (b) it is a shape-gated id (mermaid/excalidraw/playwright) whose on-disk
           entry is positively VCO-shaped.
 
@@ -980,7 +1085,7 @@ def uninstall_scrub_mcp_names(
                 name, entry, install_root
             ):
                 continue
-        # VCO-exclusive id (or a confirmed-VCO shape-gated id) → remove.
+        # Live-uninstall by-name id (or a confirmed-VCO shape-gated id) → remove.
         to_remove.append(name)
     return to_remove
 

@@ -197,8 +197,7 @@ def test_fresh_windows_writes_and_imports_an_importable_task_xml(
 ):
     home, state = sandbox
     calls = _fake_tools(monkeypatch)
-    monkeypatch.setenv("USERDOMAIN", "WORKGROUP")
-    monkeypatch.setenv("USERNAME", "tester")
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     spec = bs.model_gateway_spec(
         os_key="Windows", exec_argv=[r"C:\vco\Scripts\vct-model-gateway.exe"],
     )
@@ -218,7 +217,7 @@ def test_fresh_windows_writes_and_imports_an_importable_task_xml(
     assert "{{" not in body, "an unsubstituted placeholder would ship literally"
     root = ET.fromstring(body)
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-    assert root.find(".//t:UserId", ns).text == "WORKGROUP\\tester"
+    assert root.find(".//t:UserId", ns).text == "S-1-5-21-111-222-333-1001"
     assert root.find(".//t:Command", ns).text == "cmd.exe"
     arguments = root.find(".//t:Arguments", ns).text
     assert f"set VCT_STATE_DIR={str(state)}" in arguments
@@ -226,10 +225,11 @@ def test_fresh_windows_writes_and_imports_an_importable_task_xml(
     assert ">>" in arguments and "2>&1" in arguments
 
 
-def test_the_xml_is_written_even_when_schtasks_is_missing(sandbox):
+def test_the_xml_is_written_even_when_schtasks_is_missing(sandbox, monkeypatch):
     """Soft-fail with an audit artefact: an operator on a machine without
     schtasks can still see exactly what would have been registered."""
     home, _ = sandbox
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     spec = bs.model_gateway_spec(os_key="Windows", exec_argv=["gw.exe"])
     events = []
     bs.register(
@@ -389,8 +389,7 @@ def test_the_windows_task_bounds_its_restarts(sandbox, monkeypatch):
     """Windows twin. Task Scheduler restarts only a FAILED task, and the
     count is bounded — both are what the other two OSes now state."""
     home, _ = sandbox
-    monkeypatch.setenv("USERDOMAIN", "WORKGROUP")
-    monkeypatch.setenv("USERNAME", "tester")
+    monkeypatch.setattr(bs, "windows_user_id", lambda: "S-1-5-21-111-222-333-1001")
     spec = bs.model_gateway_spec(os_key="Windows", exec_argv=["gw.exe"])
     bs.register(spec, templates_root=REPO_ROOT, system="Windows", home=home)
     body = spec.windows_task_xml_path.read_text(encoding="utf-8")
@@ -683,9 +682,11 @@ def test_the_scrub_list_matches_the_paths_the_gateway_actually_uses(sandbox):
         gateway_config.token_path(),
         gateway_config.pid_path(),
         gateway_config.port_path(),
+        gateway_config.host_path(),
         gateway_config.log_path(),
         gateway_config.export_path(),
         gateway_config.usage_resets_path(),
+        gateway_config.notice_ledger_path(),
     }
     scrubbed = set(bs.gateway_state_paths(state))
     assert expected <= scrubbed, (

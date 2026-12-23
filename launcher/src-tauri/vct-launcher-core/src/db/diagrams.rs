@@ -166,10 +166,7 @@ impl Db {
     /// List every module-flag row for a project. Used by the launcher's
     /// per-project "Modules" tab and by the CLAUDE.md conditional-block
     /// renderer when it needs all flags in one round trip.
-    pub fn list_project_modules(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ModuleRow>, String> {
+    pub fn list_project_modules(&self, project_id: &str) -> Result<Vec<ModuleRow>, String> {
         let guard = self.lock();
         let mut stmt = guard
             .prepare(
@@ -197,11 +194,7 @@ impl Db {
     /// expansion. Returns `false` when the (project_id, module_name)
     /// row is absent or its `enabled` flag is `0`. Returns `true` only
     /// when the row exists AND `enabled = 1`.
-    pub fn is_module_active(
-        &self,
-        project_id: &str,
-        module_name: &str,
-    ) -> Result<bool, String> {
+    pub fn is_module_active(&self, project_id: &str, module_name: &str) -> Result<bool, String> {
         let guard = self.lock();
         let enabled: Option<i32> = guard
             .query_row(
@@ -297,15 +290,18 @@ mod tests {
         assert!(!db.is_module_active("p1", "model_gateway").unwrap());
 
         // Seed module as active.
-        db.set_project_module_enabled("p1", "model_gateway", true).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", true)
+            .unwrap();
         assert!(db.is_module_active("p1", "model_gateway").unwrap());
 
         // Disable it.
-        db.set_project_module_enabled("p1", "model_gateway", false).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", false)
+            .unwrap();
         assert!(!db.is_module_active("p1", "model_gateway").unwrap());
 
         // Re-enable it (UPSERT path).
-        db.set_project_module_enabled("p1", "model_gateway", true).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", true)
+            .unwrap();
         assert!(db.is_module_active("p1", "model_gateway").unwrap());
     }
 
@@ -314,7 +310,8 @@ mod tests {
     #[test]
     fn clear_project_module_deletes_only_the_named_row_and_reports_absence() {
         let db = make_db_with_project("p1", "Acme");
-        db.set_project_module_enabled("p1", "model_gateway", false).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", false)
+            .unwrap();
         db.set_project_module_enabled("p1", "rl", true).unwrap();
 
         // ACT: the explicit choice goes away — the module's default
@@ -322,7 +319,10 @@ mod tests {
         assert!(db.clear_project_module("p1", "model_gateway").unwrap());
         let modules = db.list_project_modules("p1").unwrap();
         assert_eq!(
-            modules.iter().map(|m| m.module_name.as_str()).collect::<Vec<_>>(),
+            modules
+                .iter()
+                .map(|m| m.module_name.as_str())
+                .collect::<Vec<_>>(),
             vec!["rl"],
             "only the named (project, module) row is deleted"
         );
@@ -339,7 +339,8 @@ mod tests {
         let db = make_db_with_project("p1", "Acme");
         db.set_project_module_enabled("p1", "rl", true).unwrap();
         db.set_project_module_enabled("p1", "mao", true).unwrap();
-        db.set_project_module_enabled("p1", "model_gateway", false).unwrap();
+        db.set_project_module_enabled("p1", "model_gateway", false)
+            .unwrap();
 
         let rows = db.list_project_modules("p1").unwrap();
         let names: Vec<&str> = rows.iter().map(|m| m.module_name.as_str()).collect();
@@ -363,7 +364,8 @@ mod tests {
         )
         .unwrap();
 
-        db.set_project_module_enabled("pA", "model_gateway", true).unwrap();
+        db.set_project_module_enabled("pA", "model_gateway", true)
+            .unwrap();
         // pB has no row → inactive.
         assert!(db.is_module_active("pA", "model_gateway").unwrap());
         assert!(!db.is_module_active("pB", "model_gateway").unwrap());
@@ -430,7 +432,8 @@ mod tests {
 
         seed_diagram_tables(&db, "pA", "pB");
         seed_tool_grant(&db, "pA", "some-mcp", "render", true);
-        db.set_project_module_enabled("pA", "model_gateway", true).unwrap();
+        db.set_project_module_enabled("pA", "model_gateway", true)
+            .unwrap();
 
         // Drop the parent project.
         {
@@ -450,11 +453,7 @@ mod tests {
                 "project_modules",
             ] {
                 let n: i64 = guard
-                    .query_row(
-                        &format!("SELECT COUNT(*) FROM {}", table),
-                        [],
-                        |r| r.get(0),
-                    )
+                    .query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |r| r.get(0))
                     .unwrap();
                 assert_eq!(n, 0, "{} rows must cascade away with the project", table);
             }
@@ -467,7 +466,10 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(inverse, 0, "grantor-side cascade should have removed the row");
+            assert_eq!(
+                inverse, 0,
+                "grantor-side cascade should have removed the row"
+            );
         }
     }
 
@@ -491,7 +493,8 @@ mod tests {
 
         seed_diagram_tables(&db, "pA", "pB");
         seed_tool_grant(&db, "pA", "some-mcp", "render", true);
-        db.set_project_module_enabled("pA", "model_gateway", true).unwrap();
+        db.set_project_module_enabled("pA", "model_gateway", true)
+            .unwrap();
 
         {
             let guard = db.lock();

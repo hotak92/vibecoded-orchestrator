@@ -2,6 +2,8 @@
 # Parity: kept in step with verify-container-ports.ps1 (its UTF-8 BOM serves Windows
 # PowerShell 5.1 only; every behaviour must match the .ps1 sibling).
 # Scrub sensitive env vars before any subprocess spawning
+# Canonical list: _lib/scrub-env.sh; the inline unset is the fallback for a missing lib.
+{ . "${BASH_SOURCE[0]%/*}/_lib/scrub-env.sh" && vct_scrub_secret_env; } 2>/dev/null ||
 unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID TELEGRAM_BOT_TOKEN POSTGRES_PASSWORD VERCEL_TOKEN CLAUDE_API_KEY 2>/dev/null
 [ -n "${VCT_DISABLE_HOOKS:-}" ] && exit 0
 # verify-container-ports.sh — host-side container-port watchdog (2026-05-08).
@@ -56,33 +58,31 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# The ONE JSON escaper for every string the run log below quotes (v0.2.111
+# replaced this hook's private `json_str`, which dropped a carriage return and
+# wrote every other control character of a runtime name or a refusal reason
+# raw). MUST MATCH the .ps1 sibling, which builds its row with ConvertTo-Json.
+# shellcheck source=_lib/json-escape.sh disable=SC1091
+. "$SCRIPT_DIR/_lib/json-escape.sh"
+
 # ── The run log (see the header) ─────────────────────────────────────────
 PORT_CHECK_LOG="${CLAUDE_PROJECT_DIR:-$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd)}/.claude/logs/container_port_check.jsonl"
 LOG_RUNTIME=""
 LOG_SERVICES=""   # "service|container|port|result" lines, one per watched container
 LOG_RECOVERY=""   # "container|service|action|detail" lines
-json_str() {
-    local s="$1"
-    s="${s//\\/\\\\}"
-    s="${s//\"/\\\"}"
-    s="${s//$'\n'/\\n}"
-    s="${s//$'\r'/}"
-    s="${s//$'\t'/\\t}"
-    printf '"%s"' "$s"
-}
 # The per-service summary: the most telling state of the service's watched
 # containers (zombie > slow > healthy); absent when none of them runs.
 log_services_json() {
     local out="" svc best bc bp rank line s c p r rk
-    for svc in weaviate ollama code_embed; do
+    for svc in weaviate local_models code_embed; do
         best="absent"; bc=""; bp=""; rank=0
         while IFS='|' read -r s c p r; do
             [ "$s" = "$svc" ] || continue
             case "$r" in zombie) rk=3 ;; slow) rk=2 ;; healthy) rk=1 ;; *) rk=0 ;; esac
             if [ "$rk" -gt "$rank" ]; then rank=$rk; best="$r"; bc="$c"; bp="$p"; fi
         done <<< "$LOG_SERVICES"
-        line="$(json_str "$svc"):{\"result\":$(json_str "$best")"
-        [ -n "$bc" ] && line="$line,\"container\":$(json_str "$bc")"
+        line="\"$(vco_json_escape "$svc")\":{\"result\":\"$(vco_json_escape "$best")\""
+        [ -n "$bc" ] && line="$line,\"container\":\"$(vco_json_escape "$bc")\""
         case "$bp" in ''|*[!0-9]*) ;; *) line="$line,\"port\":$bp" ;; esac
         out="${out:+$out,}$line}"
     done
@@ -92,15 +92,15 @@ log_recovery_json() {
     local out="" c s a d
     while IFS='|' read -r c s a d; do
         [ -n "$c" ] || continue
-        out="${out:+$out,}{\"container\":$(json_str "$c"),\"service\":$(json_str "$s"),\"action\":$(json_str "$a"),\"detail\":$(json_str "$d")}"
+        out="${out:+$out,}{\"container\":\"$(vco_json_escape "$c")\",\"service\":\"$(vco_json_escape "$s")\",\"action\":\"$(vco_json_escape "$a")\",\"detail\":\"$(vco_json_escape "$d")\"}"
     done <<< "$LOG_RECOVERY"
     printf '[%s]' "$out"
 }
 log_run() {  # $1 = action, $2 = reason ("" = none)
     local ts line
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
-    line="{\"timestamp\":$(json_str "$ts"),\"hook\":\"verify-container-ports\",\"runtime\":$(json_str "$LOG_RUNTIME"),\"services\":$(log_services_json),\"action\":$(json_str "$1")"
-    [ -n "${2:-}" ] && line="$line,\"reason\":$(json_str "$2")"
+    line="{\"timestamp\":\"$(vco_json_escape "$ts")\",\"hook\":\"verify-container-ports\",\"runtime\":\"$(vco_json_escape "$LOG_RUNTIME")\",\"services\":$(log_services_json),\"action\":\"$(vco_json_escape "$1")\""
+    [ -n "${2:-}" ] && line="$line,\"reason\":\"$(vco_json_escape "$2")\""
     [ -n "$LOG_RECOVERY" ] && line="$line,\"recovery\":$(log_recovery_json)"
     line="$line}"
     { mkdir -p "$(dirname "$PORT_CHECK_LOG")" && printf '%s\n' "$line" >> "$PORT_CHECK_LOG"; } 2>/dev/null || true
@@ -108,7 +108,8 @@ log_run() {  # $1 = action, $2 = reason ("" = none)
 service_of() {
     case "$1" in
         *weaviate*) echo weaviate ;;
-        *ollama*) echo ollama ;;
+        *local_models*) echo local_models ;;
+        *ollama*) echo local_models ;;
         *code_embed*) echo code_embed ;;
         *) echo "" ;;
     esac
@@ -229,13 +230,13 @@ fi
 
 # The lifecycle plan: which container is which service's, its port (the
 # row's, not a literal), and what may be done to it. Read-only.
-unset VCO_WEAVIATE_PORT VCO_OLLAMA_PORT VCO_CODE_EMBED_PORT
+unset VCO_WEAVIATE_PORT VCO_LOCAL_MODELS_PORT VCO_CODE_EMBED_PORT
 __vcp_plan="$("$RUN_PY" -m vco_lib.service_lifecycle plan --shell 2>/dev/null)" || __vcp_plan=""
 [ -n "$__vcp_plan" ] && eval "$__vcp_plan"
 # Where each service answers: the row's port (VCO_<SERVICE>_PORT from the
 # plan), else the compiled default when no plan could be read.
 WEAVIATE_PROBE_PORT="${VCO_WEAVIATE_PORT:-8081}"
-OLLAMA_PROBE_PORT="${VCO_OLLAMA_PORT:-11435}"
+LOCAL_MODELS_PROBE_PORT="${VCO_LOCAL_MODELS_PORT:-11435}"
 CODE_EMBED_PROBE_PORT="${VCO_CODE_EMBED_PORT:-11440}"
 
 # Container | host_port | probe_kind | probe_endpoint
@@ -259,10 +260,15 @@ WATCH=(
     "vco_weaviate|$WEAVIATE_PROBE_PORT|http|/v1/meta"
     "weaviate|$WEAVIATE_PROBE_PORT|http|/v1/meta"
     "weaviate_claude|$WEAVIATE_PROBE_PORT|http|/v1/meta"
-    # Ollama
-    "vco_ollama|$OLLAMA_PROBE_PORT|http|/api/tags"
-    "ollama|$OLLAMA_PROBE_PORT|http|/api/tags"
-    "ollama_claude|$OLLAMA_PROBE_PORT|http|/api/tags"
+    # Local model server (`local_models` service; llama-server since v0.2.111).
+    # /v1/models: the one listing it AND an adopted Ollama answer — MUST
+    # MATCH vco_lib.service_adoption.HEALTH_PATHS["local_models"].
+    # v0.2.111 NETX: "httpkey" — the listing needs the server's API key
+    # (only /health is public); see probe_port.
+    "vco_local_models|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
+    "vco_ollama|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
+    "ollama|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
+    "ollama_claude|$LOCAL_MODELS_PROBE_PORT|httpkey|/v1/models"
     # Code-embedding service
     "vco_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"
     "vct_code_embed|$CODE_EMBED_PROBE_PORT|tcp|"
@@ -279,11 +285,28 @@ WATCH=(
 
 VERBOSE="${VCT_PORT_WATCHDOG_VERBOSE:-0}"
 
+# v0.2.111 NETX: the local model server's key FILE (its path has ONE home,
+# vco_lib.local_model_server.api_key). The key goes to curl through a header
+# FILE (process substitution; printf is a builtin), never through argv. No
+# readable key → the local-models rows are skipped with the fix named, never
+# probed without the key.
+LM_KEY_FILE="$("$RUN_PY" -m vco_lib.local_model_server.api_key path 2>/dev/null)"
+if [ -z "$LM_KEY_FILE" ] || [ ! -r "$LM_KEY_FILE" ]; then
+    echo "verify-container-ports: the local model server API key ${LM_KEY_FILE:-(path unresolved)} is not readable - run python install.py --update; its port is not probed"
+    LM_KEY_FILE=""
+fi
+
 probe_port() {
     local kind="$1" port="$2" endpoint="${3:-}"
     case "$kind" in
         http)
             curl -sf --max-time 3 -o /dev/null "http://localhost:${port}${endpoint}" 2>/dev/null
+            ;;
+        httpkey)
+            [ -n "$LM_KEY_FILE" ] || return 1
+            curl -sf --max-time 3 -o /dev/null \
+                -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") \
+                "http://localhost:${port}${endpoint}" 2>/dev/null
             ;;
         tcp)
             ( exec 3<>/dev/tcp/localhost/${port} ) 2>/dev/null
@@ -453,5 +476,5 @@ for entry in "${zombies[@]}"; do
 done
 log_run recovered
 
-echo "   recovery complete; first KG/Ollama call may take 20-30s while services warm up"
+echo "   recovery complete; first KG/local-model call may take 20-30s while services warm up"
 exit 0

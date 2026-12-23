@@ -31,11 +31,11 @@
 use serde::{Deserialize, Serialize};
 use tauri::{command, State};
 
-use crate::commands::single_flight::{self, SingleFlightGuard, OP_GATEWAY_RESTART};
 use crate::commands::model_gateway::{
     gateway_freshness_command, probe_process, python_or_err, run_to_completion_within,
     GatewaySupervisor, ProcessState,
 };
+use crate::commands::single_flight::{self, SingleFlightGuard, OP_GATEWAY_RESTART};
 
 /// `check` is one `/health` GET plus, when stale, one `systemctl show`.
 const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -134,8 +134,14 @@ pub fn decide_restart(report: &FreshnessReport, held_child_pid: Option<u32>) -> 
 /// Put this launcher's own mechanism into a stale report when it holds the
 /// serving process. Python cannot see the child handle, so without this a
 /// launcher-started gateway would read "no service manager owns it".
-pub fn overlay_launcher_child(mut report: FreshnessReport, held_child_pid: Option<u32>) -> FreshnessReport {
-    if matches!(decide_restart(&report, held_child_pid), RestartRoute::LauncherChild { .. }) {
+pub fn overlay_launcher_child(
+    mut report: FreshnessReport,
+    held_child_pid: Option<u32>,
+) -> FreshnessReport {
+    if matches!(
+        decide_restart(&report, held_child_pid),
+        RestartRoute::LauncherChild { .. }
+    ) {
         report.restart = Some(RestartPlan {
             mechanism: MECH_LAUNCHER.to_string(),
             possible: true,
@@ -157,8 +163,7 @@ fn claim_restart() -> Result<SingleFlightGuard, RestartResult> {
     single_flight::try_begin(OP_GATEWAY_RESTART).ok_or_else(|| RestartResult {
         outcome: OUTCOME_IN_PROGRESS.to_string(),
         restarted: false,
-        message: "A gateway restart is already running; not starting a second one."
-            .to_string(),
+        message: "A gateway restart is already running; not starting a second one.".to_string(),
     })
 }
 
@@ -327,8 +332,16 @@ mod tests {
                 ..Default::default()
             };
             // Even a held child with the same pid does not make it a restart.
-            assert_eq!(decide_restart(&report, Some(42)), RestartRoute::NotNeeded, "{verdict}");
-            assert_eq!(decide_restart(&report, None), RestartRoute::NotNeeded, "{verdict}");
+            assert_eq!(
+                decide_restart(&report, Some(42)),
+                RestartRoute::NotNeeded,
+                "{verdict}"
+            );
+            assert_eq!(
+                decide_restart(&report, None),
+                RestartRoute::NotNeeded,
+                "{verdict}"
+            );
         }
     }
 
@@ -357,9 +370,18 @@ mod tests {
     #[test]
     fn a_stale_gateway_someone_else_started_goes_to_the_init_system_path() {
         // Held child is a DIFFERENT process: never signal it for this one.
-        assert_eq!(decide_restart(&stale(Some(7)), Some(8)), RestartRoute::InitSystem);
-        assert_eq!(decide_restart(&stale(Some(7)), None), RestartRoute::InitSystem);
-        assert_eq!(decide_restart(&stale(None), Some(7)), RestartRoute::InitSystem);
+        assert_eq!(
+            decide_restart(&stale(Some(7)), Some(8)),
+            RestartRoute::InitSystem
+        );
+        assert_eq!(
+            decide_restart(&stale(Some(7)), None),
+            RestartRoute::InitSystem
+        );
+        assert_eq!(
+            decide_restart(&stale(None), Some(7)),
+            RestartRoute::InitSystem
+        );
     }
 
     #[test]
@@ -400,7 +422,10 @@ mod tests {
 
         let partial: FreshnessReport =
             serde_json::from_value(serde_json::json!({"verdict": "stale"})).expect("parse");
-        assert!(!partial.prompt, "a payload without `prompt` must not prompt");
+        assert!(
+            !partial.prompt,
+            "a payload without `prompt` must not prompt"
+        );
     }
 
     #[test]

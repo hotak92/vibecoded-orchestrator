@@ -15,6 +15,8 @@ vendor tiers BETWEEN the CLI and local Ollama, so a machine with a vendor
 subscription never loads a local generation model onto a GPU the code-embed
 re-index may need:
   1. `claude` CLI on PATH      → best quality, requires CLI install (Max sub or API key)
+                                 v0.2.112: Claude Sonnet (CLI_SUMMARY_MODEL) at medium
+                                 effort (SUMMARY_EFFORT) — as do the two cloud tiers.
                                  v0.2.23 C10: gated by a smoke-test, not just --version,
                                  so an installed-but-unauthenticated CLI doesn't get picked.
   2. z.ai GLM (cloud)          → v0.2.103 8b: the vendor's cheap/flash model, used
@@ -26,7 +28,7 @@ re-index may need:
                                  serves ONLY this summary fallback (owner ruling
                                  2026-10-14) — no lane, review or other consumer
                                  may grow on it.
-  4. Ollama (local, FREE)      → http://localhost:11435, no extra dep beyond what
+  4. Local model server       → http://localhost:11435, no extra dep beyond what
                                  the orchestrator already requires for embeddings.
                                  v0.2.103 8c: DEFERRED (tier reads unavailable, the
                                  caller records owed work) while a code-graph
@@ -52,7 +54,7 @@ falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
                               cloud vendor tiers). Unset: the launcher
                               Preferences → KG Summaries backend pin
                               (app_state kg_summary_backend_override)
-  KG_SUMMARY_OLLAMA_MODEL   → Ollama model tag. Unset: the machine's generation
+  KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
                               model, resolved by vco_lib.summary_model — the
                               launcher Preferences pick, else what install
                               recorded and pulled, else the hardware tier
@@ -60,7 +62,7 @@ falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
                               card meets: qwen3.5:9b, else qwen3.5:4b;
                               gemma4:e4b on a capable CPU with no GPU;
                               qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → Ollama base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini)
   KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
   VCO_SUMMARY_BREAKER       → "off"/"0"/"false"/"no" disables the usage-limit
@@ -163,7 +165,7 @@ working mid-run.
    Observability: every demotion, every skipped tier and every fallback
    prints a line naming the tier and the reason, and the sidecar entry's
    ``backend`` field records the tier that actually answered — a summary
-   produced by Ollama is never reported as one produced by the CLI.
+   produced by the local model server is never reported as one produced by the CLI.
    A FORCED backend (``KG_SUMMARY_BACKEND=...``) is never auto-demoted:
    the operator asked for that tier by name, so the call fails loudly
    instead of silently substituting a different model.
@@ -221,6 +223,26 @@ import urllib.request
 from pathlib import Path
 
 ANTHROPIC_MODEL = "claude-haiku-5-5"
+
+#: The model the `cli` summary tier asks the headless `claude -p` for — ONE
+#: constant for BOTH spawns, the availability probe (:func:`cli_available`)
+#: and the real call (:func:`call_cli`): the probe must ask for the model the
+#: real call uses, or it does not prove that model can answer. Also the
+#: model half of the tier's user-facing name
+#: (``vco_lib.summary_health.tier_display_name``). NOT the direct pay-per-use
+#: API tier (:data:`ANTHROPIC_MODEL`). An ALIAS on purpose (owner 2026-12-22),
+#: so it follows the newest Sonnet. The summary ladder: Sonnet -> GLM-5.3-
+#: Flash -> DeepSeek V4.1 Flash, then the local / OpenAI / API tiers.
+CLI_SUMMARY_MODEL = "sonnet"
+
+#: The reasoning effort every summary tier asks for explicitly (owner
+#: 2026-12-22): ``--effort`` on the headless CLI, ``output_config.effort`` in
+#: the cloud vendors' Anthropic-shaped payload. What a vendor then SERVES is
+#: the vendor's documented business: QwenCloud accepts ``medium`` on the
+#: DeepSeek family and maps it to ``high`` itself (a vendor-side collapse —
+#: see ``model_router/effort.py``, which rewrites nothing there); z.ai serves
+#: ``medium`` as asked on glm-5.3-flash (accepted live).
+SUMMARY_EFFORT = "medium"
 def _resolve_ollama_model() -> str:
     """The machine's local generation model (v0.2.102 W5-D).
 
@@ -242,7 +264,7 @@ def _resolve_ollama_model() -> str:
             f"[summary_backends] vco_lib is not importable from this interpreter "
             f"({sys.executable}): {exc}. VCO scripts must run under the "
             "orchestrator's own venv (the one install.py builds) — the local "
-            "Ollama summary tier is unavailable\n")
+            "local model server summary tier is unavailable\n")
         return ""
     return resolve_model()
 
@@ -441,6 +463,11 @@ _TRUST_SIGNALS = (
 _QUOTA_SIGNALS = (
     "usage limit", "usage_limit", "quota", "insufficient_quota",
     "out of credits", "credit balance is too low",
+    # Claude's subscription exhaustion wording (v0.2.109): "This request
+    # would exceed your account's rate limit" is the 5-hour window, NOT a
+    # transient per-minute throttle. Without this it matched _RATE_LIMIT_SIGNALS
+    # ("rate limit") and got the 900 s cooldown — ~20 futile re-probes per outage.
+    "exceed your account",
 )
 #: v0.2.96 WP-7 — reduced to the TRANSIENT shapes only (429-class). Quota
 #: wording moved to ``_QUOTA_SIGNALS``; a bare HTTP 429 body with no quota
@@ -531,6 +558,8 @@ def reset_backend_cache() -> None:
     _BACKEND_CACHE.clear()
     _BREAKER_MEM.clear()
     _CLI_ISOLATION.clear()
+    _CLI_FLAGS.clear()
+    _EFFORT_MISSING_LOGGED.clear()
     _VENDOR_STATE.clear()
     _API_KEY_MEMO.clear()
 
@@ -947,16 +976,31 @@ def _degradation_notify_argv(tier: str, reason: str) -> "list[str] | None":
     if python is None:
         return None
     project_root = os.environ.get("KG_PROJECT_ROOT", "").strip() or os.getcwd()
-    return [
+    argv = [
         python, "-m", "vco_lib.summary_health", "note-degradation",
         "--tier", tier, "--reason", reason,
         "--project-root", project_root,
     ]
+    # What only THIS process knows: a preferred tier that is missing, logged
+    # out or out of quota at its probe never opens a breaker, so the notifier
+    # would read it as usable from the latch file alone.
+    if tier != "cli":
+        if _BACKEND_CACHE.get("forced") == tier:
+            argv += ["--preferred-not-serving", "forced"]
+        elif _BACKEND_CACHE.get("cli_probe_ok") == "no":
+            argv += ["--preferred-not-serving", "probe"]
+    return argv
 
 
 def _notify_degradation(tier: str, reason: str) -> None:
-    """Best-effort DETACHED notice that the preferred tier just demoted
-    on a quota/trust failure.
+    """Best-effort DETACHED notice that *tier* just demoted on a
+    quota/trust failure.
+
+    *tier* is whichever tier tripped — the preferred one or a fallback.
+    The child (``vco_lib.summary_health.note_degradation``) reads the
+    breaker state and writes the ledger entry only when the PREFERRED tier
+    is unusable: a fallback tripping while the preferred tier still serves
+    is a log line there, not something the user must act on.
 
     This module cannot emit the ledger entry itself: it is stdlib-only by
     contract (it runs inside user projects' ``.claude/scripts/`` with no
@@ -993,7 +1037,7 @@ def _tier_selectable(tier: str, label: str) -> bool:
     """False + one explaining log line when *tier*'s breaker is open.
 
     Called BEFORE the availability probe so a demoted CLI never pays the
-    20 s smoke test again (117 nodes = 117 processes = 117 probes).
+    smoke test again (117 nodes = 117 processes = 117 probes).
     """
     record = breaker_state(tier)
     if record is None:
@@ -1138,6 +1182,13 @@ def _diagnose(exc: BaseException) -> "tuple[str, str]":
         # Includes socket.timeout / ConnectionRefusedError: the endpoint is
         # not answering. Transient by nature → strike-gated capacity.
         return REASON_CAPACITY, "transport"
+    # The local model server's structured errors (v0.2.111 P4): decide on the
+    # HTTP status / unreachable flag they carry, never on their wording.
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return classify_backend_failure(status=status, text=str(exc))
+    if getattr(exc, "timed_out", None) is not None:
+        return REASON_CAPACITY, "transport"
     return classify_backend_failure(text=str(exc))
 
 
@@ -1153,6 +1204,10 @@ _ISOLATION_DIR: dict[str, Path] = {}
 
 EMPTY_MCP_CONFIG = {"mcpServers": {}}
 NO_HOOKS_SETTINGS = {"disableAllHooks": True}
+#: How long the CLI availability probe may take (seconds). A timed-out probe
+#: only costs its own time (a served one is cached); a HASTY one would
+#: wrongly demote the preferred tier. Shipped timeouts are long by design.
+CLI_PROBE_TIMEOUT_S = 60
 CLI_HELP_TIMEOUT_S = 20
 #: v0.2.103 (8g): how many times ``--help`` may be re-read while hunting the
 #: complete text. Measured on Claude CLI 2.1.285: the CLI's own writer
@@ -1293,9 +1348,12 @@ def cli_isolation_args(claude_path: str) -> list[str]:
                 and isinstance(entry.get("verdict"), dict)):
             verdict = {
                 str(k): bool(v)
-                for k, v in entry["verdict"].items() if k in ("strict_mcp", "settings")
+                for k, v in entry["verdict"].items()
+                if k in ("strict_mcp", "settings", "effort")
             }
-            if len(verdict) != 2:
+            # A cache row written before v0.2.112 carries no ``effort``
+            # verdict: re-probe once and the row is rewritten with all three.
+            if len(verdict) != 3:
                 verdict = None
     if verdict is None:
         help_text = _cli_help_text(claude_path)
@@ -1303,6 +1361,7 @@ def cli_isolation_args(claude_path: str) -> list[str]:
             "strict_mcp": (_cli_lists_flag(help_text, "--strict-mcp-config")
                            and _cli_lists_flag(help_text, "--mcp-config")),
             "settings": _cli_lists_flag(help_text, "--settings"),
+            "effort": _cli_lists_flag(help_text, "--effort"),
         }
         if fingerprint is not None:
             cache = _load_isolation_cache()
@@ -1328,7 +1387,32 @@ def cli_isolation_args(claude_path: str) -> list[str]:
         _log("  summary: the claude CLI at " + claude_path + " does not offer "
              + "; ".join(missing) + " — summary calls run without it")
     _CLI_ISOLATION[claude_path] = args
+    _CLI_FLAGS[claude_path] = verdict
     return list(args)
+
+
+#: The per-binary flag verdict of :func:`cli_isolation_args` (the effort
+#: verdict lives only here — it is not an isolation flag).
+_CLI_FLAGS: dict[str, dict] = {}
+_EFFORT_MISSING_LOGGED: set = set()
+
+
+def cli_effort_args(claude_path: str) -> list[str]:
+    """``["--effort", SUMMARY_EFFORT]`` when the CLI lists ``--effort``.
+
+    The SAME verdict machinery as the isolation flags (one ``--help`` read
+    per binary, cached on disk), and the same contract: a CLI without the
+    flag runs at its own default effort and says so once — never refused,
+    never guessed (an unknown flag would fail every summary call).
+    """
+    cli_isolation_args(claude_path)
+    if _CLI_FLAGS.get(claude_path, {}).get("effort"):
+        return ["--effort", SUMMARY_EFFORT]
+    if claude_path not in _EFFORT_MISSING_LOGGED:
+        _EFFORT_MISSING_LOGGED.add(claude_path)
+        _log("  summary: the claude CLI at " + claude_path + " does not offer "
+             "--effort — summary calls run at the CLI's default effort")
+    return []
 
 
 def cli_available() -> bool:
@@ -1338,12 +1422,16 @@ def cli_available() -> bool:
     binary exists but the user hasn't logged in / set ANTHROPIC_API_KEY)
     used to be picked as the backend, then every summary call would
     fail with an auth error and the script would not retry against
-    Ollama. The smoke-test catches this case at backend-selection
+    the local model server. The smoke-test catches this case at backend-selection
     time.
 
-    The smoke-test is cheap (~1-2 s with `--max-turns 1` against
-    haiku). Result is cached in `_BACKEND_CACHE["cli_probe_ok"]` so
-    repeated `select_backend()` calls don't re-probe.
+    The smoke-test is cheap (one short turn on the summary tier's own model,
+    ``CLI_SUMMARY_MODEL``). Result is cached in
+    `_BACKEND_CACHE["cli_probe_ok"]` so repeated `select_backend()` calls
+    don't re-probe.
+
+    The probe asks for the SAME model and effort as the real call: a probe
+    on another model proves nothing about the model every summary uses.
     """
     if "cli_probe_ok" in _BACKEND_CACHE:
         return _BACKEND_CACHE["cli_probe_ok"] == "yes"
@@ -1363,11 +1451,17 @@ def cli_available() -> bool:
         # one install). Verified on Claude CLI 2.1.258+; the shipped
         # post-git-commit-kg-sync.{sh,ps1} hooks already use this flag.
         result = _sub.run(
-            [claude_path, "-p", "say ok", "--model", "haiku", "--max-turns", "1",
-             "--no-session-persistence", *cli_isolation_args(claude_path)],
+            [claude_path, "-p", "say ok", "--model", CLI_SUMMARY_MODEL,
+             "--max-turns", "1",
+             "--no-session-persistence", *cli_isolation_args(claude_path),
+             *cli_effort_args(claude_path)],
             capture_output=True,
             text=True,
-            timeout=20,  # Generous — first-call cold-start can be slow.
+            # v0.2.112: 20 s was sized for Haiku (~1-2 s). The probe now runs
+            # Sonnet at medium effort, whose first turn on a cold start is
+            # slower; a timeout here would read as "CLI unusable" and move
+            # every summary to a fallback tier, so the ceiling is generous.
+            timeout=CLI_PROBE_TIMEOUT_S,
             env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
         )
         ok = (result.returncode == 0 and bool(result.stdout.strip()))
@@ -1528,8 +1622,9 @@ def call_cli(prompt: str) -> str:
     # generated transcripts / 1.05 GB measured on one install). Verified
     # on Claude CLI 2.1.258+; post-git-commit-kg-sync.{sh,ps1} already
     # use this flag.
-    argv = [claude_path, "-p", "--model", "haiku", "--max-turns", "1",
-            "--no-session-persistence", *cli_isolation_args(claude_path)]
+    argv = [claude_path, "-p", "--model", CLI_SUMMARY_MODEL, "--max-turns", "1",
+            "--no-session-persistence", *cli_isolation_args(claude_path),
+            *cli_effort_args(claude_path)]
     base_env = {**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
     def _attempt(env: dict) -> "tuple[str | None, str, str, str]":
@@ -1635,7 +1730,18 @@ def call_cli(prompt: str) -> str:
 #: before QwenCloud. These are the model gateway's own registry ids
 #: (``model_router.vendors.VENDORS`` keys) — the tier names double as the
 #: ``KG_SUMMARY_BACKEND`` force values and breaker keys.
+#: Summary cloud tiers in fallback order. Summaries are BULK work (one call
+#: per node), so only cheap/fast models serve them (owner 2026-11-24: Claude
+#: -> GLM-flash -> DeepSeek); a slow, small-window model such as Kimi K3.1 Pro
+#: is deliberately not a summary tier. Each resolves through the gateway
+#: registry; the model comes from SUMMARY_TIER_MODELS when present, else the
+#: FALLBACK_LADDER's cheap rung for that vendor.
 CLOUD_VENDOR_TIERS: tuple[str, ...] = ("zai", "qwen")
+
+#: Model overrides for tiers whose summary model is NOT the gateway
+#: FALLBACK_LADDER's cheap rung: on QwenCloud the summaries run on DeepSeek
+#: V4.1 Flash 1214 (1017 until 2026-12-19), the ladder's rung there is qwen3.8-flash.
+SUMMARY_TIER_MODELS: dict[str, str] = {"qwen": "deepseek-v4.1-flash-1214"}
 
 #: Resolved tier facts per vendor id (see :func:`_vendor_tier_state`), or an
 #: empty dict caching "known not selectable" so the miss is probed (and its
@@ -1689,6 +1795,48 @@ def _vendor_tier_state(vendor_id: str) -> "dict | None":
     return state
 
 
+def _summary_model_id(vendor_id: str, vendors: dict, ladder) -> "str | None":
+    """The summary model for *vendor_id*'s tier, or ``None``.
+
+    The ONE statement of the tier -> model rule: an explicit override
+    (``SUMMARY_TIER_MODELS``) when the vendor has no FALLBACK_LADDER rung
+    (kimi), else the ladder's cheap rung. Selection
+    (:func:`_vendor_tier_state_uncached`) and :func:`tier_model` both read
+    it here — never a second table.
+    """
+    return SUMMARY_TIER_MODELS.get(vendor_id) or next(
+        (rung.to_model_id for rung in ladder if rung.to_vendor_id == vendor_id),
+        None,
+    )
+
+
+def tier_model(tier: str) -> str:
+    """The MODEL the *tier* asks for, or ``""`` when it cannot be named.
+
+    The sidecars' additive ``model`` field (v0.2.112) and the user-facing
+    tier name (``vco_lib.summary_health.tier_display_name``) both read it
+    here: a sidecar records ``backend: cli`` alone, so two generations of
+    the CLI tier's model could not be told apart. Every id is the one the
+    tier's own call already uses — this function names models, it never
+    picks them. Never raises: an unnamed model must not fail a summary.
+    """
+    try:
+        if tier in CLOUD_VENDOR_TIERS:
+            vendors, ladder, _version, _resolver = _load_gateway_registry()
+            return _summary_model_id(tier, vendors, ladder) or ""
+        if tier == "cli":
+            return CLI_SUMMARY_MODEL
+        if tier == "ollama":
+            return ollama_default_model()
+        if tier == "api":
+            return ANTHROPIC_MODEL
+        if tier == "openai":
+            return _openai_model()
+    except Exception:  # noqa: BLE001 — a provenance field, never a failure
+        pass
+    return ""
+
+
 def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
     try:
         registry = _load_gateway_registry()
@@ -1702,16 +1850,10 @@ def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
     vendor = vendors.get(vendor_id)
     if vendor is None:
         return None
-    # The summary model: the gateway's own CHEAP rung for this vendor. The
-    # ladder's contract is that a rung's ``to_model_id`` is an id the vendor
-    # row is known to serve, so this can never name an un-routable id.
-    model = next(
-        (rung.to_model_id for rung in ladder if rung.to_vendor_id == vendor_id),
-        None,
-    )
+    model = _summary_model_id(vendor_id, vendors, ladder)
     if model is None:
         _log(f"  summary: cloud tier '{vendor_id}' not selectable "
-             "(no cheap rung in the gateway fallback ladder)")
+             "(no model override and no cheap rung in the gateway fallback ladder)")
         return None
     try:
         key = resolver.resolve(vendor).key
@@ -1745,6 +1887,7 @@ def qwen_available() -> bool:
     return _vendor_available("qwen")
 
 
+
 def _vendor_summary_model(vendor_id: str) -> str:
     state = _vendor_tier_state(vendor_id)
     return str(state["model"]) if state else ""
@@ -1772,6 +1915,9 @@ def _call_vendor(vendor_id: str, prompt: str) -> str:
             "max_tokens": 350,
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": prompt}],
+            # v0.2.112: the effort is asked for EXPLICITLY (see
+            # :data:`SUMMARY_EFFORT` for what each vendor does with it).
+            "output_config": {"effort": SUMMARY_EFFORT},
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -1801,26 +1947,32 @@ def call_qwen(prompt: str) -> str:
     return _call_vendor("qwen", prompt)
 
 
+
 # ──────────────────────────────────────────────────────────────────────
-# Backend: Ollama
+# Backend: the local model server (llama.cpp; tier id kept as "ollama")
 # ──────────────────────────────────────────────────────────────────────
-# Per-model SAMPLING params for short technical summarization. Override
-# via env: KG_SUMMARY_OLLAMA_OPTIONS='{"temperature":0.5,"top_p":0.9}'
+# v0.2.111 (P4): the local tier posts /v1/chat/completions through the ONE chat
+# home (`vco_lib.local_model_server.chat`). A REGISTERED chat row owns its
+# sampling (the registry row is rendered into both the server preset and the
+# request body — one sampling per model); the caller adds only its output
+# budget (num_predict → max_tokens). The family defaults below are the fallback
+# for an UNREGISTERED model (a user's own). Override via env:
+# KG_SUMMARY_OLLAMA_OPTIONS='{"temperature":0.5,"top_p":0.9}'.
 #
-# The context window is NOT set here (v0.2.102 W4-G): load-time options
-# (num_ctx and friends) are owned by the ONE generate-body builder,
-# `vco_lib.ollama_generate.generate_request_body`, so every VCO caller loads a
-# model with the same window and Ollama keeps ONE resident copy. Its window
-# (8192 since v0.2.103 8c — the smallest shared value that fits every
-# generation prompt VCO sends; see that module) is machine-wide and
-# overridable with VCO_OLLAMA_GENERATE_NUM_CTX; a num_ctx inside
-# KG_SUMMARY_OLLAMA_OPTIONS is superseded by that knob (dropped, with a
-# stderr note naming it). Our prompts are ~1.5k tokens (4000-char body
-# truncation) + 350 num_predict.
+# The context window is NOT a request field: the served window is the server
+# preset's `c` (the registry row's `context`, 8192 — the smallest shared value
+# that fits every generation prompt VCO sends). A load-time option (num_ctx and
+# friends) inside KG_SUMMARY_OLLAMA_OPTIONS is dropped by the chat home with a
+# stderr note; the former VCO_OLLAMA_GENERATE_NUM_CTX override is retired (no
+# llama-server route reads a per-request window). Our prompts are ~1.5k tokens
+# (4000-char body truncation) + the 1024-token output budget.
 #
-# qwen3.5:* defaults to thinking-mode and emits <think>...</think> blocks
-# unless suppressed. Ollama exposes a `think: false` toggle on /api/generate
-# (added in 0.5+). We pass it AND post-strip any leaked think blocks defensively.
+# qwen3.5:* is a thinking model: llama.cpp puts the answer in reasoning_content
+# and leaves content EMPTY unless reasoning is disabled. The chat home turns it
+# OFF in the request (chat_template_kwargs enable_thinking=false, from the row's
+# reasoning="off") AND the preset renders `reasoning = off`; a reasoning-only
+# reply is a loud error there, never a blank summary. We still post-strip any
+# leaked think block defensively before the non-answer gate.
 OLLAMA_MODEL_DEFAULTS: dict[str, dict] = {
     "qwen3.5": {
         "temperature": 0.5,
@@ -1852,12 +2004,29 @@ OLLAMA_MODEL_DEFAULTS: dict[str, dict] = {
 
 
 def _ollama_options_for(model: str) -> dict:
+    """The caller's sampling overrides for the local chat request.
+
+    v0.2.111 (P4): a REGISTERED chat row owns its sampling — the registry row
+    is rendered into BOTH the server preset and the request body (one sampling
+    per model), so the caller adds only its output budget (``num_predict`` →
+    the wire's ``max_tokens``). An UNREGISTERED model (a user's own) keeps the
+    family defaults below. The ``KG_SUMMARY_OLLAMA_OPTIONS`` env override wins
+    over both (a load-time ``num_ctx`` inside it is dropped by the chat home —
+    the served window is the preset's c).
+    """
     user_override = os.getenv("KG_SUMMARY_OLLAMA_OPTIONS")
     if user_override:
         try:
             return json.loads(user_override)
         except json.JSONDecodeError:
             pass
+    try:
+        from vco_lib.local_model_server.registry import lookup
+        registered = lookup(model) is not None
+    except ImportError:
+        registered = False
+    if registered:
+        return {"num_predict": 1024}
     family = model.split(":", 1)[0].lower()
     return OLLAMA_MODEL_DEFAULTS.get(family, {
         "temperature": 0.4,
@@ -2003,29 +2172,44 @@ def _min_free_vram_mb(weights_mb: "int | None" = None) -> int:
 
 
 def _ollama_model_resident(model: str) -> bool:
-    """True when Ollama's ``/api/ps`` shows *model* already loaded.
+    """True when the local model server's ``GET /models`` shows *model* loaded.
 
-    A resident model needs NO new VRAM allocation, so the free-VRAM floor
-    must not count it against itself (H-4: a 16 GB GPU with the generation
-    model idle-resident read as "below floor" forever). Any probe failure
-    reads "not resident" — the caller then applies the ordinary floor.
+    v0.2.111 (P4): residency is the router's per-model status (``loaded``),
+    read under the registry's served name — the former Ollama ``/api/ps``
+    probe is gone with the Ollama wire. A resident model needs NO new VRAM
+    allocation, so the free-VRAM floor must not count it against itself (H-4:
+    a 16 GB GPU with the generation model idle-resident read as "below floor"
+    forever). Any probe failure reads "not resident" — the caller then applies
+    the ordinary floor.
     """
-    want = model if ":" in model else f"{model}:latest"
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError, auth_headers_for
+    from vco_lib.local_model_server.llamacpp import MODELS_PATH
+    from vco_lib.local_model_server.registry import served_name
+    from vco_lib.service_probe_http import open_no_redirect
+    want = served_name(model)
+    url = f"{OLLAMA_URL}{MODELS_PATH}"
     try:
-        with urllib.request.urlopen(
-            f"{OLLAMA_URL}/api/ps", timeout=OLLAMA_PROBE_TIMEOUT_S
+        headers = auth_headers_for(url)  # v0.2.111 NETX: the server's key
+    except LocalModelsKeyError as exc:
+        _log(f"  Local model server key unavailable: {exc}")
+        return False
+    try:
+        with open_no_redirect(urllib.request.Request(
+            url, headers=headers), timeout=OLLAMA_PROBE_TIMEOUT_S
         ) as resp:
             if resp.status != 200:
                 return False
             body = json.loads(resp.read().decode("utf-8") or "{}")
     except Exception:  # noqa: BLE001 — a failed probe is not residency
         return False
-    models = body.get("models") if isinstance(body, dict) else None
-    names = {
-        str(m.get(key)) for m in (models if isinstance(models, list) else [])
-        if isinstance(m, dict) for key in ("name", "model") if m.get(key)
-    }
-    return want in names
+    data = body.get("data") if isinstance(body, dict) else None
+    for entry in (data if isinstance(data, list) else []):
+        if not isinstance(entry, dict) or entry.get("id") != want:
+            continue
+        status = entry.get("status")
+        value = status.get("value") if isinstance(status, dict) else status
+        return value == "loaded"
+    return False
 
 
 def _ollama_local_deferred(weights_mb: "int | None" = None) -> "str | None":
@@ -2040,9 +2224,9 @@ def _ollama_local_deferred(weights_mb: "int | None" = None) -> "str | None":
     forced path never probes availability (see ``select_backend``).
 
     v0.2.103 R2 (H-4): the free-VRAM floor is sized from the model's own
-    need (``weights_mb``, from ``/api/tags``), and the check is SKIPPED
-    entirely when ``/api/ps`` shows the model already resident — nothing
-    new would be allocated.
+    need (``weights_mb`` — the registry row's ``size_bytes`` since v0.2.111
+    P4), and the check is SKIPPED entirely when ``GET /models`` shows the
+    model already resident — nothing new would be allocated.
     """
     if _codegraph_walk_active():
         return ("a code-graph embedding walk is active — the local model "
@@ -2084,106 +2268,137 @@ def local_summary_model_off() -> "str | None":
     return f"the local summary model is turned off ({via})"
 
 
-def ollama_available() -> bool:
-    """The Ollama tier is usable only when Ollama answers AND already HOLDS
-    the summary model (``OLLAMA_DEFAULT_MODEL``).
+def local_client_unsupported(url: str, status: int) -> str:
+    """The loud line for the local tier against a server that is not VCO's.
 
-    v0.2.100 (owner 2026-09-29): install pulls ONLY the one text-generation
+    v0.2.111 (P4): the local summary client speaks llama.cpp's
+    ``/v1/models`` + ``/v1/chat/completions`` (the ONE chat home,
+    ``vco_lib.local_model_server.chat``). A server that answers HTTP 404 to
+    those routes is not VCO's llama.cpp local model server (an Ollama-era or
+    foreign endpoint) — the tier says WHY it is unavailable instead of reading
+    as "model not pulled" or a bare "HTTP Error 404"."""
+    return (f"the local model server at {url} answered HTTP {status} to the llama.cpp API this "
+            "build's local summary client speaks (/v1/models, /v1/chat/completions) — VCO's local "
+            "model server runs llama.cpp since v0.2.111; a server answering 404 to it is not VCO's "
+            "llama.cpp local model server (an Ollama-era or foreign endpoint)")
+
+
+def local_model_available() -> bool:
+    """The local tier is usable only when the local model server answers AND
+    already HOLDS the summary model (``OLLAMA_DEFAULT_MODEL``).
+
+    v0.2.111 (P4): the probe reads the ONE listing both runtimes answer,
+    ``GET /v1/models`` (``MODELS_LIST_PATH``), through the shipped presence
+    reader ``health.readable_models`` — a model is present when its file is
+    readable under the served name VCO sends (an adopted Ollama's own tags are
+    NOT that name, so they never count). The on-disk size that sizes the VRAM
+    floor is the registry row's ``size_bytes``. The former Ollama ``/api/tags``
+    probe is gone with the Ollama generate wire.
+
+    v0.2.100 (owner 2026-09-29): install provisions ONLY the one text-generation
     model the machine's tier uses. A model that is not present here — a lower
-    rung, or a tier this machine never pulled — degrades to the next backend
-    (OpenAI / Anthropic API / skip); nothing is ever pulled at runtime (an
-    ``/api/generate`` for an absent model is a 404, and a pull is multi-GB).
+    rung, or a tier this machine never provisioned — degrades to the next
+    backend (OpenAI / Anthropic API / skip); nothing is ever downloaded at
+    runtime (a chat request for an absent model is a load failure, and a
+    download is multi-GB).
 
     v0.2.103 8c: the local tier is additionally DEFERRED while a code-graph
     embedding walk is active or free VRAM is below the model-derived floor —
     see :func:`_ollama_local_deferred`.
 
-    v0.2.103 R2 (L-5): ``/api/tags`` is checked BEFORE the deferral
-    reasons — a machine that simply lacks the model must log "does not hold
-    <model> — not pulling it", not "deferred — low VRAM", and the model's
-    on-disk size from the same ``/api/tags`` reply is what sizes the floor.
+    v0.2.103 R2 (L-5): presence is checked BEFORE the deferral reasons — a
+    machine that simply lacks the model must log "does not hold <model>", not
+    "deferred — low VRAM".
 
     v0.2.106 (owner 2026-11-12): a user who turned the local summary model
-    OFF (:func:`local_summary_model_off`) never had it pulled — the tier is
-    skipped before Ollama is asked, so no "does not hold" noise.
+    OFF (:func:`local_summary_model_off`) never had it provisioned — the tier
+    is skipped before the server is asked, so no "does not hold" noise.
     """
     off_reason = local_summary_model_off()
     if off_reason:
-        _log(f"  Ollama summary tier skipped: {off_reason}")
+        _log(f"  Local summary tier skipped: {off_reason}")
         return False
     model = ollama_default_model()
     if not model:
-        _log("  Ollama summary tier unavailable: no generation model resolved "
+        _log("  Local summary tier unavailable: no generation model resolved "
              "(vco_lib not importable from this interpreter — see the stderr "
              "line above)")
         return False
-    want = model if ":" in model else f"{model}:latest"
+    from vco_lib.local_model_server.health import readable_models
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError, auth_headers_for
+    from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
+    from vco_lib.local_model_server.registry import lookup
+    from vco_lib.service_probe_http import open_no_redirect
+    url = f"{OLLAMA_URL}{MODELS_LIST_PATH}"
     try:
-        with urllib.request.urlopen(
-            f"{OLLAMA_URL}/api/tags", timeout=OLLAMA_PROBE_TIMEOUT_S
+        headers = auth_headers_for(url)  # v0.2.111 NETX: the server's key
+    except LocalModelsKeyError as exc:
+        _log(f"  Local summary tier unavailable: {exc}; trying the next summary backend")
+        return False
+    try:
+        with open_no_redirect(urllib.request.Request(
+            url, headers=headers), timeout=OLLAMA_PROBE_TIMEOUT_S
         ) as resp:
             if resp.status != 200:
                 return False
             body = json.loads(resp.read().decode("utf-8") or "{}")
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            _log(f"  Local summary tier unavailable: {local_client_unsupported(OLLAMA_URL, 404)}; "
+                 "trying the next summary backend")
         return False
-    models = body.get("models") if isinstance(body, dict) else None
-    size_mb: "int | None" = None
-    held = False
-    for m in (models if isinstance(models, list) else []):
-        if not isinstance(m, dict):
-            continue
-        for key in ("name", "model"):
-            if m.get(key) and str(m.get(key)) == want:
-                held = True
-                raw_size = m.get("size")
-                if isinstance(raw_size, (int, float)) and raw_size > 0:
-                    size_mb = int(raw_size) // (1024 * 1024)
-                break
-        if held:
-            break
-    if not held:
-        _log(f"  Ollama answers but does not hold `{want}` — not pulling it at runtime; "
-             "trying the next summary backend")
+    except (urllib.error.URLError, OSError, ValueError):
         return False
+    present = readable_models(body)
+    if present is None or model not in present:
+        _log(f"  The local model server answers but does not hold `{model}` — not provisioning "
+             "it at runtime; trying the next summary backend")
+        return False
+    spec = lookup(model)
+    size_mb = spec.size_bytes // (1024 * 1024) if spec is not None else None
     defer_reason = _ollama_local_deferred(size_mb)
     if defer_reason is not None:
-        _log(f"  Ollama summary tier deferred — {defer_reason}; "
+        _log(f"  Local summary tier deferred — {defer_reason}; "
              "the node stays owed for the next run")
         return False
     return True
 
 
-def call_ollama(prompt: str, model: str = "") -> str:
-    # v0.2.102 W4-G: the body comes from the ONE generate-body builder
-    # (`vco_lib.ollama_generate`) — shared load-time options (num_ctx) so the
-    # model stays one resident copy across every VCO caller, plus the shared
-    # keep_alive policy. Deliberately unguarded: a missing vco_lib is a broken
-    # install, and this tier must fail (the ladder moves on and logs it)
-    # rather than load a second runner with divergent options.
+#: The kept pre-P4 name (shipped readers — ``generate-kg-summary.py`` and the
+#: tests — import it). The tier is the local model server's, not Ollama's.
+ollama_available = local_model_available
+
+
+def call_ollama(prompt: str, model: str = "", *, response_format=None) -> str:
+    # v0.2.111 (P4): the local tier posts the local model server's
+    # /v1/chat/completions through the ONE chat home
+    # (`vco_lib.local_model_server.chat.generate`) — the registry row supplies
+    # the served name, the sampling and reasoning-off (chat_template_kwargs
+    # enable_thinking=false), and the served window is the preset's c. The
+    # body is built there, not here; no keep_alive (the hub owns unloading).
+    # Deliberately unguarded: a missing vco_lib is a broken install, and this
+    # tier must fail (the ladder moves on and logs it) rather than degrade.
+    # `response_format` (a JSON-asking caller) is sent verbatim to the server.
     if not model:
         model = ollama_default_model()
-    from vco_lib.ollama_generate import generate_request_body
+    from vco_lib.local_model_server.chat import generate
+    from vco_lib.local_model_server.provider import LocalModelHTTPError
 
-    family = model.split(":", 1)[0].lower()
-    body = generate_request_body(
-        model,
-        prompt=prompt,
-        system=SYSTEM_PROMPT,
-        options=_ollama_options_for(model),
-        # Ollama 0.5+ recognizes `think`; older versions ignore it.
-        think=False if family.startswith("qwen3") else None,
-    )
-    payload = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        f"{OLLAMA_URL}/api/generate",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return _strip_think_blocks(data.get("response", "").strip())
+    try:
+        text = generate(
+            OLLAMA_URL, prompt, model=model, system=SYSTEM_PROMPT,
+            options=_ollama_options_for(model), response_format=response_format,
+            timeout=TIMEOUT,
+        )
+    except LocalModelHTTPError as exc:
+        if exc.status_code == 404:
+            # A pinned/forced local tier against a server that is not VCO's
+            # llama.cpp: fail with the reason, not a bare "HTTP Error 404".
+            raise RuntimeError(local_client_unsupported(OLLAMA_URL, 404)) from exc
+        raise
+    # Defensive: reasoning is OFF in the preset AND the request, but strip any
+    # leaked think block before the non-answer gate sees the text.
+    return _strip_think_blocks(text)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -2454,7 +2669,7 @@ def select_backend(
 
     A tier whose circuit breaker is OPEN is skipped before its
     availability probe runs (v0.2.92 WP-Q) — that is what stops a
-    rate-limited CLI paying the 20 s smoke test once per node. A cached
+    rate-limited CLI paying the smoke test once per node. A cached
     choice that has since been demoted is discarded rather than returned.
 
     Selection order (v0.2.23 C10; cloud tiers inserted v0.2.103 8b):
@@ -2463,7 +2678,7 @@ def select_backend(
       3. z.ai GLM — only when the z.ai key resolves (the model gateway's
          own registry + resolver); no key → skipped silently.
       4. QwenCloud — same shape, the qwen key.
-      5. Ollama reachable at OLLAMA_URL and not VRAM-deferred (8c).
+      5. The local model server reachable at OLLAMA_URL and not VRAM-deferred (8c).
       6. OpenAI (requires OPENAI_API_KEY AND consent — either via the
          launcher Preferences app_state key, or via the ``force_api``
          operator flag, i.e. the caller's --force-api).
@@ -2511,12 +2726,12 @@ def select_backend(
                  "Skipping for this run.")
             _BACKEND_CACHE["choice"] = "skip"
             return "skip"
-        _BACKEND_CACHE["choice"] = forced
+        _BACKEND_CACHE["choice"] = _BACKEND_CACHE["forced"] = forced
         _log(f"  {label} backend: {forced} (forced via {forced_via})")
         return forced
 
     # `_tier_selectable` is checked BEFORE each probe so a demoted CLI
-    # never pays the 20 s smoke test again — the KG generator runs one
+    # never pays the smoke test again — the KG generator runs one
     # process per node, so that probe would otherwise fire once per node.
     if _tier_selectable("cli", label) and cli_available():
         _BACKEND_CACHE["choice"] = "cli"
@@ -2577,14 +2792,18 @@ def select_backend(
     else:
         _log(
             f"  {label}: no backend available (no claude CLI, no cloud-vendor "
-            f"key (z.ai / QwenCloud), no Ollama at {OLLAMA_URL} or VRAM-"
+            f"key (z.ai / QwenCloud), no local model server at {OLLAMA_URL} or VRAM-"
             f"deferred, no OPENAI_API_KEY, no ANTHROPIC_API_KEY). Skipping."
         )
     return "skip"
 
 
-def _dispatch(backend: str, prompt: str) -> str:
-    """Call one tier. Refuses a tier whose breaker is open."""
+def _dispatch(backend: str, prompt: str, *, response_format=None) -> str:
+    """Call one tier. Refuses a tier whose breaker is open.
+
+    ``response_format`` (a JSON-asking caller) is honoured by the local tier
+    (llama-server's structured-output field); the other tiers build their own
+    bodies and ignore it."""
     record = breaker_state(backend)
     if record is not None:
         raise BackendUnavailable(
@@ -2601,7 +2820,7 @@ def _dispatch(backend: str, prompt: str) -> str:
         call = {"zai": call_zai, "qwen": call_qwen}[backend]
         return call(prompt)
     if backend == "ollama":
-        return call_ollama(prompt)
+        return call_ollama(prompt, response_format=response_format)
     if backend == "openai":
         return call_openai(prompt)
     if backend == "api":
@@ -2616,6 +2835,7 @@ def call_llm(
     env_keys: tuple[str, ...] = ("KG_SUMMARY_BACKEND",),
     label: str = "KG-summary",
     forbid: "tuple[str, ...] | frozenset[str]" = (),
+    response_format=None,
 ) -> str:
     """Summarise *prompt*, descending the ladder when a tier stops serving.
 
@@ -2632,12 +2852,16 @@ def call_llm(
     ``forbid`` (v0.2.103 R2, M-1): tier ids this PROMPT must not descend
     to, whatever the ladder's health. A batch envelope up to
     ``BATCH_CHAR_BUDGET`` (~48k chars ≈ 12-16k tokens) does not fit the
-    shared Ollama ``num_ctx`` (8 192) — sending it there would silently
+    shared server ``num_ctx`` (8 192) — sending it there would silently
     truncate the front of the prompt, lose the envelope instructions, fail
     the parse and re-run every entity. A caller holding such a prompt
     passes ``forbid=("ollama",)`` and handles the raise by SPLITTING to
     per-item calls (whose prompts fit the window); the tier itself is
     healthy and its breaker is NOT tripped.
+
+    ``response_format`` (v0.2.111 P4): a JSON-asking caller passes
+    ``{"type": "json_object"}`` (or a ``json_schema``); the local tier sends it
+    as llama-server's structured-output field. The other tiers ignore it.
     """
     forced = _forced_backend(env_keys) in VALID_BACKENDS
     tried: set = set()
@@ -2654,7 +2878,7 @@ def call_llm(
             )
         tried.add(backend)
         try:
-            text = _dispatch(backend, prompt)
+            text = _dispatch(backend, prompt, response_format=response_format)
         except Exception as exc:  # noqa: BLE001 — classified below, then re-raised
             reason, signal = _diagnose(exc)
             already_open = (
@@ -2696,6 +2920,22 @@ def call_llm(
 # v0.2.100 WP-13 — the batch envelope ("N items, one call")
 # ──────────────────────────────────────────────────────────────────────
 _FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*|\s*```$")
+
+#: The local model server's tier id in the ladder (llama.cpp since v0.2.111;
+#: the id is kept as "ollama").
+LOCAL_TIER = "ollama"
+#: The largest prompt, in characters, the local tier's served window (the
+#: registry row's ``context``, 8 192 tokens) holds next to its 1 024-token
+#: answer budget: ~6.6k prompt tokens at a conservative ~2.5 characters per
+#: token of code. A batch envelope within it may land on the local tier — the
+#: one tier that honours ``response_format`` — and a larger one must not
+#: (``call_llm(..., forbid=(LOCAL_TIER,))``, M-1).
+LOCAL_PROMPT_CHAR_BUDGET = 16_000
+
+
+def fits_local_window(prompt: str) -> bool:
+    """True when ``prompt`` fits :data:`LOCAL_PROMPT_CHAR_BUDGET`."""
+    return len(prompt) <= LOCAL_PROMPT_CHAR_BUDGET
 
 
 def build_batch_prompt(instructions: str, blocks: "list[tuple[str, str]]") -> str:

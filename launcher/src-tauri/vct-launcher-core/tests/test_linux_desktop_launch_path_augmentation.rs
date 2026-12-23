@@ -105,7 +105,9 @@ fn home_relative_tool_dirs(home: &Path) -> Vec<PathBuf> {
 
 /// `which` against an explicit PATH value (never the process's).
 fn which_in(path: &OsStr, name: &str) -> Option<PathBuf> {
-    std::env::split_paths(path).map(|dir| dir.join(name)).find(|p| p.is_file())
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
 }
 
 fn lay_down_stub(dir: &Path, name: &str) -> PathBuf {
@@ -177,13 +179,18 @@ fn augment_is_idempotent_under_repeated_desktop_launch_state() {
          sleep, lib.rs::setup() re-entry on Tauri 2 hot-reload) must \
          not duplicate entries or change order"
     );
-    assert!(which_in(&after_first, "node").is_some(), "node lookup broke");
+    assert!(
+        which_in(&after_first, "node").is_some(),
+        "node lookup broke"
+    );
 }
 
 #[test]
 fn augment_preserves_pre_existing_path_entries_after_candidates() {
     let home = TempDir::new();
-    let new_path = desktop_launch_path(home.path()).to_string_lossy().to_string();
+    let new_path = desktop_launch_path(home.path())
+        .to_string_lossy()
+        .to_string();
     // The systemd --user PATH entries must still be present (not replaced
     // wholesale); the graphical-launch candidates are PREPENDED, the
     // runtime locations APPENDED (v0.2.97 R10), system entries in between.

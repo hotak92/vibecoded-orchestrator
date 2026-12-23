@@ -22,6 +22,7 @@ import asyncio
 import argparse
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 # Add parent dir so we can import weaviate_mcp, and the orchestrator root so
@@ -57,6 +58,70 @@ def dual_embed_budget_s(task_type: str) -> float:
     if task_type == "pre_tool_use_kg_search":
         return min(PRE_TOOL_USE_DUAL_EMBED_BUDGET_S, HOOK_DUAL_EMBED_BUDGET_S)
     return HOOK_DUAL_EMBED_BUDGET_S
+
+
+#: v0.2.110 INJECT 3 — the recency boost. A KG node CREATED or UPDATED within
+#: this many hours outranks an older node whose score is at most
+#: :data:`RECENT_NODE_BOOST` higher — a near-tie. Field report: the
+#: highest-value injection a long session missed was the same-day node that
+#: contradicted the claim being made; plain score order handed every
+#: near-tie to an older node a hair above it.
+#: The boost lives in the SORT KEY ONLY (:func:`recency_sort_key`): the
+#: printed score is the plain cosine score, the surface floor is applied to
+#: the plain score, and a below-floor node ranks behind every above-floor
+#: one — recent or not — so it can never push an above-floor node out of the
+#: row cap. "Recent" = the newest of ``updated_at`` / ``created_at`` within
+#: the window; a missing or unparseable stamp is never recent.
+RECENT_NODE_WINDOW_H = 48
+RECENT_NODE_BOOST = 0.01
+
+
+def _node_stamp(row: dict) -> "datetime | None":
+    """The node's newest ``updated_at`` / ``created_at`` as an aware UTC
+    datetime, or None when neither is usable. Weaviate returns a datetime
+    for a ``date`` property; a string stamp (frontmatter passthrough, a
+    test double) goes through the one ISO-stamp home
+    (``vco_lib.kg_sync_recency.parse_stamp`` — `Z` suffix and naive-as-UTC
+    included)."""
+    newest = None
+    for field in ("updated_at", "created_at"):
+        raw = (row or {}).get(field)
+        when = None
+        if isinstance(raw, datetime):
+            when = raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+            when = when.astimezone(timezone.utc)
+        elif isinstance(raw, str):
+            from vco_lib.kg_sync_recency import parse_stamp  # noqa: PLC0415
+
+            when = parse_stamp(raw)
+        if when is not None and (newest is None or when > newest):
+            newest = when
+    return newest
+
+
+def _is_recent_node(row: dict, *, now: "datetime | None" = None) -> bool:
+    """Was this node created or updated inside :data:`RECENT_NODE_WINDOW_H`?"""
+    stamp = _node_stamp(row)
+    if stamp is None:
+        return False
+    reference = now or datetime.now(timezone.utc)
+    age = reference - stamp
+    return timedelta(hours=0) <= age <= timedelta(hours=RECENT_NODE_WINDOW_H)
+
+
+def recency_sort_key(row: dict, *, floor: "float | None" = None,
+                     now: "datetime | None" = None) -> tuple:
+    """The KG leg's descending sort key for one candidate row.
+
+    ``(above_floor, score + boost)``. The first arm is 1 for a row at or
+    above the surface floor (every row when no floor applies, i.e. the
+    interactive CLI), 0 below it — so recency reorders near-ties inside the
+    admitted set and nothing crosses the floor because of the boost. The
+    second arm is the plain ``score`` plus :data:`RECENT_NODE_BOOST` for a
+    recent node; the row's own ``score`` is never modified."""
+    score = float((row or {}).get("score") or 0.0)
+    above = 1 if floor is None or score >= floor else 0
+    return (above, score + (RECENT_NODE_BOOST if _is_recent_node(row, now=now) else 0.0))
 
 #: v0.2.100 W5R-14: each caller says which search this is, so pre-edit,
 #: pre-bash, pre-tool-use and subagent-start events (and their loss-ledger
@@ -380,6 +445,24 @@ async def main():
         # collection recorded in the project KG's model (the steady state).
         _per_slot: dict = {}
 
+        # v0.2.107 HR-1: collections whose query FAILED (not "returned
+        # nothing"). The router caches an empty answer for 300 s only when
+        # the lookup FINISHED; a search that failed on a collection which
+        # could have contributed is an ERROR, never "nothing above the floor".
+        # A collection Weaviate positively reports as absent (a peer that was
+        # never indexed) is not a failure: it can contribute nothing.
+        failed_collections: set[str] = set()
+
+        def _note_query_failure(coll_name: str) -> None:
+            exists = getattr(client.collections, "exists", None)
+            if exists is not None:
+                try:
+                    if exists(coll_name) is False:
+                        return
+                except Exception:  # noqa: BLE001 — unconfirmed → a failure
+                    pass
+            failed_collections.add(coll_name)
+
         async def _vector_for(coll_name: str, q_text: str, q_vector):
             if EMBEDDING_SOURCE == "weaviate" or q_vector is None:
                 return q_vector, query_target
@@ -399,7 +482,9 @@ async def main():
                 try:
                     coll = client.collections.get(coll_name)
                 except Exception:
-                    # Collection may not exist (peer never indexed yet) — skip.
+                    # Collection may not exist (peer never indexed yet) — skip;
+                    # anything else is a failed query (HR-1).
+                    _note_query_failure(coll_name)
                     continue
                 c_vector, c_target = await _vector_for(coll_name, q_text, q_vector)
                 try:
@@ -422,6 +507,7 @@ async def main():
                             nv_kwargs["target_vector"] = q_target
                         primary = coll.query.near_vector(**nv_kwargs)
                 except Exception:
+                    _note_query_failure(coll_name)
                     continue
                 # v0.2.102 W4-G: per-node `cross_project_access` — a row
                 # from a NON-SELF collection (shared / peer) restricted to
@@ -449,7 +535,13 @@ async def main():
                                 r["emb"] = node_emb
                         except Exception:
                             pass
-                coll_formatted = _enrich_with_adjacent_chunks(coll, coll_formatted, coll_name)
+                if gate is not None:
+                    coll_formatted = _enrich_with_adjacent_chunks(
+                        coll, coll_formatted, coll_name,
+                        min_score=gate.strong_threshold)
+                else:
+                    coll_formatted = _enrich_with_adjacent_chunks(
+                        coll, coll_formatted, coll_name)
                 out.extend(coll_formatted)
             return out
 
@@ -482,6 +574,15 @@ async def main():
             )
         else:
             all_formatted = await _retrieve_for_vector(effective_query, vector, fetch_limit)
+
+        if not all_formatted and args.injection_profile and failed_collections:
+            # HR-1: empty because a query FAILED — an error, not an answer.
+            # A non-zero exit makes the router record the leg as errored:
+            # nothing is cached and the warmer may re-run it. (The `finally`
+            # still closes the client and hands off any events.)
+            print(f"[rl_kg_search] query failed on {sorted(failed_collections)}",
+                  file=sys.stderr)
+            raise SystemExit(1)
 
         if not all_formatted:
             # v0.2.21 audit fix: under --hook-format, emit a single short
@@ -536,6 +637,19 @@ async def main():
         # node vectors → cosine citations were impossible for ~72% of all
         # retrievals (the pre_edit_kg_search cohort).
         all_formatted = _collapse_to_one_per_node(all_formatted, score_field="score")
+        # v0.2.110 INJECT 3: the KG leg's final candidate order is the
+        # recency-aware key — the plain score plus a small boost for a node
+        # created/updated in the last RECENT_NODE_WINDOW_H, with below-floor
+        # rows ranked last when a surface floor applies. Applied HERE, after
+        # the collapse (which re-sorts by plain score) and before the
+        # pipeline truncates to `--limit`, so the boost decides which rows
+        # reach the cap. Scores are not modified: the printed score and the
+        # floor test below read the plain value.
+        all_formatted.sort(
+            key=lambda x: recency_sort_key(
+                x, floor=gate.floor if gate is not None else None),
+            reverse=True,
+        )
         # v0.2.100 F1: dual-RL-log resolve + enrich through the ONE shared home
         # the MCP tools use. Pre-F1 this path (~99% of all retrievals) called
         # the bare enrich and never produced the other slot's `<task_id>:<slot>`
@@ -774,6 +888,15 @@ async def main():
         # be injected noise (the survey's precision complaint).
         if printed_count == 0 and args.hook_format and gate is None:
             print(f"KG: no-results | query='{args.query}' | limit={args.limit}")
+        if args.injection_profile and failed_collections:
+            # HR-1 partial failure: what the answering collections returned is
+            # printed above and shown, but a failed collection could have
+            # contributed a better row — so this is not the COMPLETE answer.
+            # Exit non-zero: the router shows the text, caches nothing and
+            # lets the warmer re-run the whole lookup.
+            print(f"[rl_kg_search] query failed on {sorted(failed_collections)}",
+                  file=sys.stderr)
+            raise SystemExit(1)
     finally:
         client.close()
         # W5R-07: the results are out; NOW send the training events, off the

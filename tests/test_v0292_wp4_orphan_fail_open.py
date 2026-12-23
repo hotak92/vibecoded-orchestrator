@@ -250,7 +250,7 @@ class OrphanDetectorFailOpenTests(unittest.TestCase):
         """`_emit_orphan_code_collections_deferral` refuses only on an explicit
         False, so the producer must never omit the key."""
         for side_effect in (_schema_ok("X_CodeModule"), _schema_down()):
-            with self.subTest(side_effect=side_effect):
+            with self.subTest(side_effect=side_effect.__name__):
                 det = self._detect(side_effect)
                 self.assertIn("live_schema_resolvable", det)
 

@@ -1,0 +1,43 @@
+# CUDA 12.8 code-embedding image: NVIDIA Blackwell (RTX 50 series, sm_120).
+#
+# The sibling of Dockerfile.cuda for GPUs of compute capability 10.0 and
+# above. The CUDA 12.6 base has no kernels for them: every embed returned 500
+# "no kernel image is available" on an RTX 5060 Ti. PyTorch added Blackwell
+# with its CUDA 12.8 wheels in 2.7 (pytorch.org/blog/pytorch-2-7). Not the
+# build for everyone: 2.11+cu128 covers sm_75 sm_80 sm_86 sm_90 sm_100 sm_120
+# (torch.cuda.get_arch_list()), so Maxwell, Pascal and Volta would lose CUDA.
+#
+# install.py picks between the two from the GPU (vco_lib/cuda_build.py); see
+# Dockerfile.cuda for the override and the CPU fallback. Keep in step with
+# that file: only the base, the pip flag and VCO_CUDA_BUILD differ (pinned by
+# tests/test_cuda_build.py).
+FROM docker.io/pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
+
+WORKDIR /app
+
+# Install Python dependencies (sentence-transformers pulls torch but base image has it)
+COPY requirements.txt .
+# The 2.11 base is Ubuntu's system Python 3.12 (PEP 668 EXTERNALLY-MANAGED)
+# with torch 2.11.0+cu128 already installed in /usr/local/lib/python3.12/
+# dist-packages, so a plain `pip install` is refused. This image is
+# single-purpose: install into that same Python, where pip sees the bundled
+# torch and leaves it alone.
+RUN pip install --no-cache-dir --break-system-packages -r requirements.txt
+
+# v0.2.92 BLOCKER-1: `image_source.py` holds the ONE definition of "which
+# files this image is built from" and is hashed BY the service itself for
+# /health.source_sha. Keep this COPY set in step with
+# image_source.IMAGE_SOURCE_FILES (a test pins the pair).
+COPY image_source.py .
+COPY server.py .
+
+# Redirect ALL HuggingFace state (model weights + modules cache) to mounted volume.
+# This ensures custom model code (trust_remote_code=True) is also cached persistently.
+ENV HF_HOME=/cache
+
+# Reported on /health, so the host can tell which CUDA build is running.
+ENV VCO_CUDA_BUILD=cu128
+
+EXPOSE 11440
+
+CMD ["python", "server.py"]

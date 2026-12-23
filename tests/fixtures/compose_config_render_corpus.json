@@ -17,8 +17,8 @@
   "cases": [
     {
       "name": "docker compose v2, Linux, the owner's bind (long syntax, create_host_path, selinux)",
-      "service": "ollama", "project": "infrastructure",
-      "render": "name: infrastructure\nservices:\n  ollama:\n    container_name: vco_ollama\n    image: docker.io/ollama/ollama:latest\n    networks:\n      default: null\n    ports:\n      - mode: ingress\n        target: 11434\n        published: \"11435\"\n        protocol: tcp\n    volumes:\n      - type: bind\n        source: /home/user/podman_volumes/ollama/models\n        target: /root/.ollama\n        bind:\n          selinux: Z\n          create_host_path: true\nnetworks:\n  default:\n    name: infrastructure_default\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "name: infrastructure\nservices:\n  local_models:\n    container_name: vco_local_models\n    image: docker.io/ollama/ollama:latest\n    networks:\n      default: null\n    ports:\n      - mode: ingress\n        target: 11434\n        published: \"11435\"\n        protocol: tcp\n    volumes:\n      - type: bind\n        source: /home/user/podman_volumes/ollama/models\n        target: /root/.ollama\n        bind:\n          selinux: Z\n          create_host_path: true\nnetworks:\n  default:\n    name: infrastructure_default\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
       "live": {"Type": "bind", "Source": "/home/user/podman_volumes/ollama/models", "Destination": "/root/.ollama", "Mode": "Z", "RW": true},
       "expect_mount": {"kind": "bind", "source": "/home/user/podman_volumes/ollama/models", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
@@ -41,16 +41,16 @@
     },
     {
       "name": "docker compose v2, the render names the default volume while the data is on a bind",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: volume\n        source: ollama_data\n        target: /root/.ollama\n        volume: {}\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: volume\n        source: ollama_data\n        target: /root/.ollama\n        volume: {}\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
       "live": {"Type": "bind", "Source": "/home/user/podman_volumes/ollama/models", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "volume", "source": "vco_ollama_data", "destination": "/root/.ollama"},
       "expect_verdict": "refuse_different"
     },
     {
       "name": "podman-compose, short-form bind string with :Z",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    container_name: vco_ollama\n    image: docker.io/ollama/ollama:latest\n    ports:\n    - 11435:11434\n    volumes:\n    - /home/user/podman_volumes/ollama/models:/root/.ollama:Z\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    container_name: vco_local_models\n    image: docker.io/ollama/ollama:latest\n    ports:\n    - 11435:11434\n    volumes:\n    - /home/user/podman_volumes/ollama/models:/root/.ollama:Z\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
       "live": {"Type": "bind", "Source": "/home/user/podman_volumes/ollama/models", "Destination": "/root/.ollama", "Options": ["rbind"], "Mode": "Z"},
       "expect_mount": {"kind": "bind", "source": "/home/user/podman_volumes/ollama/models", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
@@ -81,16 +81,16 @@
     },
     {
       "name": "an external volume keeps its own name",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n    - models:/root/.ollama\nvolumes:\n  models:\n    external: true\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n    - models:/root/.ollama\nvolumes:\n  models:\n    external: true\n",
       "live": {"Type": "volume", "Name": "models", "Source": "/x/_data", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "volume", "source": "models", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
     },
     {
       "name": "the legacy external: {name: ...} form",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n    - models:/root/.ollama\nvolumes:\n  models:\n    external:\n      name: shared_ollama_models\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n    - models:/root/.ollama\nvolumes:\n  models:\n    external:\n      name: shared_ollama_models\n",
       "live": {"Type": "volume", "Name": "shared_ollama_models", "Source": "/x/_data", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "volume", "source": "shared_ollama_models", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
@@ -105,16 +105,16 @@
     },
     {
       "name": "a trailing separator on the rendered bind is the same directory",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: bind\n        source: /srv/models/\n        target: /root/.ollama\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: bind\n        source: /srv/models/\n        target: /root/.ollama\n",
       "live": {"Type": "bind", "Source": "/srv/models", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "bind", "source": "/srv/models/", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
     },
     {
       "name": "Docker Desktop on Windows (WSL2 backend): C:\\ render, /run/desktop/mnt/host live Source",
-      "service": "ollama", "project": "infrastructure",
-      "render": "name: infrastructure\nservices:\n  ollama:\n    volumes:\n      - type: bind\n        source: C:\\Users\\user\\ollama\\models\n        target: /root/.ollama\n        bind:\n          create_host_path: true\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "name: infrastructure\nservices:\n  local_models:\n    volumes:\n      - type: bind\n        source: C:\\Users\\user\\ollama\\models\n        target: /root/.ollama\n        bind:\n          create_host_path: true\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
       "live": {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/user/ollama/models", "Destination": "/root/.ollama", "Mode": "", "RW": true, "Propagation": "rprivate"},
       "expect_mount": {"kind": "bind", "source": "C:\\Users\\user\\ollama\\models", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
@@ -129,42 +129,42 @@
     },
     {
       "name": "compose inside a WSL2 distro: /mnt/c render, Docker Desktop live Source",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: bind\n        source: /mnt/c/Users/user/ollama/models\n        target: /root/.ollama\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: bind\n        source: /mnt/c/Users/user/ollama/models\n        target: /root/.ollama\n",
       "live": {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/user/ollama/models", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "bind", "source": "/mnt/c/Users/user/ollama/models", "destination": "/root/.ollama"},
       "expect_verdict": "preserves"
     },
     {
       "name": "Windows: a path differing only in the case of its body is NOT proven the same (refuses)",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: bind\n        source: C:\\Users\\User\\Models\n        target: /root/.ollama\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: bind\n        source: C:\\Users\\User\\Models\n        target: /root/.ollama\n",
       "live": {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/user/models", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "bind", "source": "C:\\Users\\User\\Models", "destination": "/root/.ollama"},
       "expect_verdict": "refuse_different"
     },
     {
       "name": "a /mnt/<dir> that is not a drive letter is an ordinary Linux path",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n    - /mnt/data/models:/root/.ollama\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n    - /mnt/data/models:/root/.ollama\n",
       "live": {"Type": "bind", "Source": "/run/desktop/mnt/host/d/models", "Destination": "/root/.ollama"},
       "expect_mount": {"kind": "bind", "source": "/mnt/data/models", "destination": "/root/.ollama"},
       "expect_verdict": "refuse_different"
     },
     {
       "name": "other mounts only: compose mounts nothing at the data destination",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: bind\n        source: /etc/localtime\n        target: /etc/localtime\n        read_only: true\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: bind\n        source: /etc/localtime\n        target: /etc/localtime\n        read_only: true\n",
       "live": {"Type": "bind", "Source": "/srv/models", "Destination": "/root/.ollama"},
       "expect_mount": null,
       "expect_verdict": "refuse_different"
     },
     {
       "name": "FAIL CLOSED: a tmpfs at the data destination",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: tmpfs\n        target: /root/.ollama\n        tmpfs:\n          size: 1024\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: tmpfs\n        target: /root/.ollama\n        tmpfs:\n          size: 1024\n",
       "live": null,
-      "expect_error": ["services.ollama.volumes[0]", "'tmpfs'", "/root/.ollama"]
+      "expect_error": ["services.local_models.volumes[0]", "'tmpfs'", "/root/.ollama"]
     },
     {
       "name": "FAIL CLOSED: a Windows named pipe at the data destination",
@@ -175,10 +175,10 @@
     },
     {
       "name": "FAIL CLOSED: a long-syntax entry with no target",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      - type: bind\n        source: /srv/models\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      - type: bind\n        source: /srv/models\n",
       "live": null,
-      "expect_error": ["services.ollama.volumes[0]", "no string `target`", "source, type"]
+      "expect_error": ["services.local_models.volumes[0]", "no string `target`", "source, type"]
     },
     {
       "name": "FAIL CLOSED: a long-syntax volume with no source (anonymous)",
@@ -217,24 +217,24 @@
     },
     {
       "name": "FAIL CLOSED: the service's volumes is a map, not a list",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n      data: /root/.ollama\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n      data: /root/.ollama\n",
       "live": null,
-      "expect_error": ["services.ollama.volumes is a dict"]
+      "expect_error": ["services.local_models.volumes is a dict"]
     },
     {
       "name": "FAIL CLOSED: an entry that is neither a string nor a mapping",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n    - 42\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n    - 42\n",
       "live": null,
-      "expect_error": ["services.ollama.volumes[0] is a int"]
+      "expect_error": ["services.local_models.volumes[0] is a int"]
     },
     {
       "name": "FAIL CLOSED: two entries target the data destination",
-      "service": "ollama", "project": "infrastructure",
-      "render": "services:\n  ollama:\n    volumes:\n    - /srv/a:/root/.ollama\n    - ollama_data:/root/.ollama\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
+      "service": "local_models", "project": "infrastructure",
+      "render": "services:\n  local_models:\n    volumes:\n    - /srv/a:/root/.ollama\n    - ollama_data:/root/.ollama\nvolumes:\n  ollama_data:\n    name: vco_ollama_data\n",
       "live": null,
-      "expect_error": ["2 entries of services.ollama.volumes target /root/.ollama", "volumes[0]", "volumes[1]"]
+      "expect_error": ["2 entries of services.local_models.volumes target /root/.ollama", "volumes[0]", "volumes[1]"]
     },
     {
       "name": "FAIL CLOSED: the top-level volumes is a list",

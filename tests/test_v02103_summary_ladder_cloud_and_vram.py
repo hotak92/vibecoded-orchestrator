@@ -43,6 +43,13 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SB_PATH = _REPO_ROOT / "templates" / "scripts" / "summary_backends.py"
+
+
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    from vco_lib.local_model_server import api_key
+
+    monkeypatch.setattr(api_key, "auth_headers_for", lambda _url: api_key.auth_headers())
 _HELP_FIXTURE = (_REPO_ROOT / "tests" / "fixtures" / "summary_ladder"
                  / "claude-cli-help-2.1.285.txt")
 
@@ -70,6 +77,9 @@ def sb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     target = tmp_path / "vct-state"
     target.mkdir()
     monkeypatch.setenv("VCT_STATE_DIR", str(target))
+    from vco_lib.local_model_server.api_key import ensure_key
+
+    ensure_key()  # v0.2.111 NETX: every install has the local model server's key
     for key in _SUMMARY_ENV:
         monkeypatch.delenv(key, raising=False)
     mod = _load("_v02103_sb")
@@ -173,13 +183,39 @@ def _fake_registry(monkeypatch, sb, *, zai_key="", qwen_key=""):
 
 
 def test_vendor_state_model_is_the_gateway_cheap_rung(sb, monkeypatch):
-    """The summary model comes from the gateway's own FALLBACK_LADDER —
-    glm-5.3-flash / qwen3.8-flash, the cheap escalation rungs (summaries
-    are short). No vendor model id is duplicated here."""
+    """The z.ai summary model comes from the gateway's own FALLBACK_LADDER
+    (glm-5.3-flash, the cheap escalation rung); QwenCloud's is the explicit
+    SUMMARY_TIER_MODELS override, DeepSeek V4.1 Flash 1214 (owner
+    2026-11-24: summaries are bulk work, cheap fast models only)."""
     _fake_registry(monkeypatch, sb, zai_key="z", qwen_key="q")
     assert sb._vendor_summary_model("zai") == "glm-5.3-flash"
-    assert sb._vendor_summary_model("qwen") == "qwen3.8-flash"
+    assert sb._vendor_summary_model("qwen") == "deepseek-v4.1-flash-1214"
     assert sb._vendor_available("zai") and sb._vendor_available("qwen")
+
+
+def test_every_summary_model_override_is_an_id_its_vendor_row_declares():
+    """An override bypasses the FALLBACK_LADDER, whose contract guarantees a
+    routable id — so each override must be an id the gateway's own vendor row
+    declares (static or verified), or the tier would call a model the gateway
+    cannot route. A rename on either side fails here, not on a user machine."""
+    import importlib.util
+    import sys as _sys
+    root = Path(__file__).resolve().parents[1]
+    _sys.path.insert(0, str(root / "claude_mcp_servers"))
+    try:
+        from model_router.vendors import VENDORS
+    finally:
+        _sys.path.remove(str(root / "claude_mcp_servers"))
+    spec = importlib.util.spec_from_file_location(
+        "_sb_overrides", root / "templates" / "scripts" / "summary_backends.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.SUMMARY_TIER_MODELS, "no overrides left: drop this test with them"
+    for vendor_id, model in mod.SUMMARY_TIER_MODELS.items():
+        assert vendor_id in mod.CLOUD_VENDOR_TIERS, vendor_id
+        row = VENDORS[vendor_id]
+        declared = set(row.static_ids or ()) | set(row.verified_ids or ())
+        assert model in declared, (vendor_id, model, sorted(declared))
 
 
 def test_no_key_skips_the_tier_silently(sb, monkeypatch):
@@ -298,27 +334,38 @@ def test_qwen_is_served_by_the_shared_dispatch(sb, monkeypatch):
 
 # ─── 8c: the local tier's VRAM / walk guard ────────────────────────────────
 
-def _tags_ok(sb, monkeypatch, *, size=None, resident=False, held=True):
-    """Ollama answers /api/tags (holding the model, optionally with its
-    on-disk size), /api/ps (residency), and the REAL ollama_available runs
-    (the fixture pins it off)."""
+def _tags_ok(sb, monkeypatch, *, model="qwen3.5:9b", resident=False, held=True):
+    """The local model server answers /v1/models (presence: a readable file
+    under the served name) and /models (residency), and the REAL
+    local_model_available runs (the fixture pins it off). v0.2.111 (P4): the
+    VRAM floor is sized from the registry row's size_bytes, not an /api/tags
+    size — pick the model whose registered size the test means."""
+    from vco_lib.local_model_server.registry import served_name
+    from vco_lib import service_probe_http
+
     monkeypatch.setattr(sb, "ollama_available", sb.real_ollama_available)
-    monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", "qwen3.5:9b",
-                        raising=False)
-    entry = {"name": "qwen3.5:9b"}
-    if size is not None:
-        entry["size"] = size
+    monkeypatch.setattr(sb, "OLLAMA_DEFAULT_MODEL", model, raising=False)
+    served = served_name(model)
 
     def _fake_urlopen(url, timeout=None):
-        if str(url).endswith("/api/tags"):
-            return _FakeResponse(
-                {"models": [entry] if held else []})
-        if str(url).endswith("/api/ps"):
-            models = [{"name": "qwen3.5:9b"}] if resident else []
-            return _FakeResponse({"models": models})
+        u = getattr(url, "full_url", str(url))
+        # v0.2.111 NETX: both listings are asked with the server's key.
+        from vco_lib.local_model_server.api_key import auth_headers
+
+        assert url.get_header("Authorization") == auth_headers()["Authorization"]
+        if u.endswith("/v1/models"):
+            entry = {"id": served, "object": "model", "owned_by": "llamacpp",
+                     "status": {"value": "loaded"}}
+            if held:
+                entry["context_length"] = 8192  # a readable file → present
+            return _FakeResponse({"object": "list", "data": [entry]})
+        if u.endswith("/models"):
+            value = "loaded" if resident else "unloaded"
+            return _FakeResponse({"object": "list",
+                                  "data": [{"id": served, "status": {"value": value}}]})
         raise AssertionError(f"unexpected url {url}")
 
-    monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(service_probe_http, "open_no_redirect", _fake_urlopen)
 
 
 def test_active_walk_defers_the_local_tier(sb, monkeypatch):
@@ -362,24 +409,21 @@ def test_unknown_vram_proceeds_when_no_walk_is_active(sb, monkeypatch):
 
 # ─── H-4 (R2): the floor is sized from the RESOLVED model ──────────────────
 
-_GB = 1024 * 1024 * 1024
-
 
 def test_small_model_on_a_small_gpu_uses_the_local_tier(sb, monkeypatch):
     """The flat 8 192 MB floor disabled the local tier FOREVER on every
-    6-8 GB GPU (resolved model gemma4:e4b ≈ 3 GB, no cloud keys, no CLI).
-    Sized from the model's own /api/tags size + margin, 4 500 MB free is
-    enough."""
-    _tags_ok(sb, monkeypatch, size=3 * _GB)
+    6-8 GB GPU. Sized from the model's own registered size + margin
+    (qwen3.5:4b ≈ 2.6 GB → a ~3.6 GB floor), 4 500 MB free is enough."""
+    _tags_ok(sb, monkeypatch, model="qwen3.5:4b")
     monkeypatch.setattr(sb, "_codegraph_walk_active", lambda: False)
     monkeypatch.setattr(sb, "_free_vram_mb", lambda: 4500)
     assert sb.ollama_available() is True
 
 
 def test_large_model_still_defers_on_a_small_gpu(sb, monkeypatch):
-    """The leave-alone half: qwen3.5:9b's ~5.5 GB weights + margin need
+    """The leave-alone half: qwen3.5:9b's ~5.4 GB weights + margin need
     more than 4 500 MB — the OOM the guard exists to prevent."""
-    _tags_ok(sb, monkeypatch, size=int(5.5 * _GB))
+    _tags_ok(sb, monkeypatch, model="qwen3.5:9b")
     monkeypatch.setattr(sb, "_codegraph_walk_active", lambda: False)
     monkeypatch.setattr(sb, "_free_vram_mb", lambda: 4500)
     assert sb.ollama_available() is False
@@ -679,7 +723,10 @@ def test_isolation_verdict_is_cached_across_processes(sb, monkeypatch,
 def test_document_summaries_respect_the_vram_guard(monkeypatch):
     """process_documents' direct Ollama post used to bypass the VRAM /
     code-graph-walk guard entirely — the same OOM path the guard exists to
-    close. Deferred → the generic fallback summary, no Ollama request."""
+    close. Since v0.2.111 round 2 it asks the summary ladder, whose local
+    tier is deferred by that guard: with only the local tier and the guard
+    deferring, no Ollama request is made and no summary (None) is returned —
+    the caller then writes no node, never a placeholder."""
     _p = str(_REPO_ROOT / "templates" / "scripts")
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -688,10 +735,15 @@ def test_document_summaries_respect_the_vram_guard(monkeypatch):
 
     monkeypatch.setattr(sb_mod, "_ollama_local_deferred",
                         lambda *a, **k: "only 100 MB VRAM free")
-    posts: list = []
-    import requests
-    monkeypatch.setattr(requests, "post",
-                        lambda *a, **k: posts.append(a) or _FakeResponse({}))
-    out = pd.generate_document_summary(None, "Title", "content")
-    assert out == "Document about Title"
-    assert posts == [], "a deferred local model must not be called"
+    calls: list = []
+    monkeypatch.setattr(sb_mod, "call_ollama",
+                        lambda *a, **k: calls.append(a) or "never")
+
+    def _ladder_local_only(prompt, **kw):
+        if sb_mod._ollama_local_deferred() is not None:
+            raise RuntimeError("no backend available")
+        return sb_mod.call_ollama(prompt)
+
+    monkeypatch.setattr(sb_mod, "call_llm", _ladder_local_only)
+    assert pd.generate_document_summary(None, "Title", "content") is None
+    assert calls == [], "a deferred local model must not be called"

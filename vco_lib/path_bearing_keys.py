@@ -290,6 +290,13 @@ PATH_BEARING_DB_COLUMNS: tuple[ColumnPolicy, ...] = (
     *_plain("code_graph_builds", "project_id", "status", "languages"),
     ColumnPolicy(
         "code_graph_builds",
+        "pending_mode",
+        POLICY_NOT_PATH_BEARING,
+        "The queued pass shape as JSON (full flags, or an incremental "
+        "since-commit SHA); never a folder path (v0.2.107, migration 052).",
+    ),
+    ColumnPolicy(
+        "code_graph_builds",
         "error_message",
         POLICY_HISTORICAL,
         "A failure message from a build that ran against the OLD root.",
@@ -734,8 +741,11 @@ PATH_BEARING_DB_COLUMNS: tuple[ColumnPolicy, ...] = (
         "container_name",
         "compose_project",
         "source",
+        "backend",
         note="Machine-global: where a core service is reached and which "
-        "container serves it. No project scope.",
+        "container serves it (``backend`` is the enum container|native — "
+        "a native endpoint is a hub-supervised process, no container). "
+        "No project scope.",
     ),
     ColumnPolicy(
         "service_endpoints",

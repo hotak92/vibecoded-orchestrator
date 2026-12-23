@@ -23,9 +23,9 @@ const CARD = parse(
   readFileSync(resolve(here, 'StorageSettingsCard.svelte'), 'utf8'),
   { modern: true },
 ) as unknown as Node;
-// The route that hosts the card — the reachable-component leg.
+// The page that hosts the card (Preferences → Container data location) — the reachable-component leg.
 const ROUTE = readFileSync(
-  resolve(here, '../../routes/preferences/storage/+page.svelte'),
+  resolve(here, '../../routes/preferences/+page.svelte'),
   'utf8',
 );
 
@@ -150,7 +150,7 @@ describe('StorageSettingsCard — volume-data migration (W5-B)', () => {
     ).toBe(true);
   });
 
-  it('is reachable: the Preferences → Storage route renders StorageSettingsCard', () => {
+  it('is reachable: Preferences (section container-storage) renders StorageSettingsCard', () => {
     expect(ROUTE).toContain('<StorageSettingsCard');
   });
 });

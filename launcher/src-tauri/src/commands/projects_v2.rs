@@ -14,7 +14,6 @@ use crate::commands::installer::{detect_system, find_local_repo_root};
 use crate::commands::kg_summary;
 use crate::commands::kg_sync;
 use crate::commands::project_env_settings;
-use crate::db::code_graph_builds::status as build_status;
 use crate::db::kg_summaries::status as kg_summary_status;
 use crate::db::kg_syncs::status as kg_sync_status;
 use crate::db::models::{ModuleInstallRow, ProjectHost, ProjectRow};
@@ -142,6 +141,19 @@ pub struct UpdateSummary {
     /// `kg_docs_content_changed`.
     #[serde(default)]
     pub kg_or_docs_content_changed: bool,
+    /// v0.2.107 (A-015): the changed paths the KG sync ingests, as the
+    /// envelope names them (`kg_content_changed_paths`). Empty for an older
+    /// envelope or when nothing the sync reads changed. Feeds the "why was a
+    /// sync queued" notice.
+    #[serde(default)]
+    pub kg_content_changed_paths: Vec<String>,
+    /// v0.2.107 (CGWRITE-03): which side walks the code graph after this
+    /// update, as the envelope says (`change_detect::envelope_codegraph_walk`).
+    #[serde(default)]
+    pub codegraph_walk: BundleCodegraphWalk,
+    /// Reason text for an owed walk (the rung that owes it), when known.
+    #[serde(default)]
+    pub codegraph_walk_reason: Option<String>,
 }
 
 impl UpdateSummary {
@@ -169,6 +181,7 @@ impl UpdateSummary {
         // nodes, which are the user's data and kept BY DESIGN — not "your edits
         // kept (backup failed)". The engine names them in `knowledge_kept` (the
         // knowledge/code split has one home, Python's `_is_knowledge_dest`).
+        let codegraph_walk = envelope_codegraph_walk(v);
         let knowledge_kept = v
             .get("knowledge_kept")
             .and_then(|x| x.as_array())
@@ -191,7 +204,12 @@ impl UpdateSummary {
                 .unwrap_or(0),
             // v0.2.71 Piece 5b: the inspector is conservative on an
             // unparseable/unexpected `actions` shape (returns true → spawn).
-            kg_or_docs_content_changed: envelope_kg_or_docs_content_changed(v),
+            // v0.2.107 (A-015): the envelope's own statement wins when it
+            // carries one; the path rule is the old-envelope fallback.
+            kg_or_docs_content_changed: envelope_kg_content_changed(v),
+            kg_content_changed_paths: envelope_kg_content_changed_paths(v),
+            codegraph_walk: codegraph_walk.0,
+            codegraph_walk_reason: codegraph_walk.1,
         }
     }
 
@@ -304,10 +322,7 @@ pub async fn list_projects_v2(db: State<'_, Db>) -> Result<Vec<ProjectView>, Str
 }
 
 #[command]
-pub async fn get_project_v2(
-    id: String,
-    db: State<'_, Db>,
-) -> Result<Option<ProjectView>, String> {
+pub async fn get_project_v2(id: String, db: State<'_, Db>) -> Result<Option<ProjectView>, String> {
     let row = match db.get_project(&id)? {
         Some(r) => r,
         None => return Ok(None),
@@ -369,9 +384,8 @@ pub async fn create_project_v2(
     // in the New Project modal. `create_dir_all` is a no-op if the
     // path already exists.
     if !folder.exists() {
-        std::fs::create_dir_all(folder).map_err(|e| {
-            format!("cannot create folder {}: {}", req.folder_path, e)
-        })?;
+        std::fs::create_dir_all(folder)
+            .map_err(|e| format!("cannot create folder {}: {}", req.folder_path, e))?;
     }
     if !folder.is_dir() {
         return Err(format!("not a directory: {}", req.folder_path));
@@ -448,7 +462,8 @@ pub async fn create_project_v2(
         ) {
             tracing::warn!(
                 "[vct] warning: could not claim early project-setup row for {}: {}",
-                row.id, e
+                row.id,
+                e
             );
         }
     }
@@ -490,8 +505,11 @@ pub async fn create_project_v2(
         // B10 (2026-05-01): surface env-write failures to the UI instead of
         // silent eprintln. Project creation still succeeds; the UI should show
         // a warning toast so the user knows manual env setup is required.
-        let msg = format!("env file write failed (apply_project_env_via_python): {}. \
-                          Per-project KG routing will not work until this is resolved.", e);
+        let msg = format!(
+            "env file write failed (apply_project_env_via_python): {}. \
+                          Per-project KG routing will not work until this is resolved.",
+            e
+        );
         tracing::warn!("[vct] warning: {}", msg);
         warnings.push(msg);
     }
@@ -521,7 +539,10 @@ pub async fn create_project_v2(
     let env_root = crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
     if req.safe_add {
         if let Err(e) = crate::services::vco_lib_bridge::write_project_env_reference(
-            env_root.as_deref(), folder, &row.id, env_ports,
+            env_root.as_deref(),
+            folder,
+            &row.id,
+            env_ports,
         ) {
             let msg = format!(
                 "safe-add: .env.vco.reference sidecar write failed: {}. \
@@ -533,10 +554,16 @@ pub async fn create_project_v2(
             warnings.push(msg);
         }
     } else if let Err(e) = crate::services::vco_lib_bridge::apply_project_env_template(
-        env_root.as_deref(), folder, &row.id, env_ports,
+        env_root.as_deref(),
+        folder,
+        &row.id,
+        env_ports,
     ) {
-        let msg = format!("env template write failed (vco_lib.env_template apply): {}. \
-                          The .env file may be missing managed keys.", e);
+        let msg = format!(
+            "env template write failed (vco_lib.env_template apply): {}. \
+                          The .env file may be missing managed keys.",
+            e
+        );
         tracing::warn!("[vct] warning: {}", msg);
         warnings.push(msg);
     }
@@ -548,8 +575,10 @@ pub async fn create_project_v2(
     // Idempotent on re-run; preserves user-toggled `enabled` flags. We
     // log soft-errors and continue — never fail project creation over a
     // populate hiccup.
-    let populate_report = crate::commands::project_state_populate::
-        populate_project_state_from_filesystem(&row.id, &req.name, folder, &db);
+    let populate_report =
+        crate::commands::project_state_populate::populate_project_state_from_filesystem(
+            &row.id, &req.name, folder, &db,
+        );
     if !populate_report.warnings.is_empty() {
         for w in &populate_report.warnings {
             tracing::warn!("[vct] populate warning ({}): {}", row.id, w);
@@ -696,7 +725,8 @@ pub async fn create_project_v2(
         ) {
             tracing::warn!(
                 "[vct] warning: could not re-affirm project-setup row for {}: {}",
-                row.id, e
+                row.id,
+                e
             );
         }
         let phase_fn = create_setup_phases(
@@ -777,8 +807,12 @@ pub(crate) fn create_setup_phases(
             reporter.enter(setup_phase::BOOTSTRAP);
             for w in run_bootstrap_collections(&folder, &project_name).await {
                 record(
-                    w, /* phase_required */ true,
-                    &mut warnings, &mut deferred, &mut failed, &mut first_error,
+                    w,
+                    /* phase_required */ true,
+                    &mut warnings,
+                    &mut deferred,
+                    &mut failed,
+                    &mut first_error,
                 );
             }
 
@@ -788,8 +822,12 @@ pub(crate) fn create_setup_phases(
             reporter.enter(setup_phase::BUNDLE);
             for w in run_install_bundle(&folder, safe_add).await {
                 record(
-                    w, /* phase_required */ true,
-                    &mut warnings, &mut deferred, &mut failed, &mut first_error,
+                    w,
+                    /* phase_required */ true,
+                    &mut warnings,
+                    &mut deferred,
+                    &mut failed,
+                    &mut first_error,
                 );
             }
 
@@ -812,7 +850,12 @@ pub(crate) fn create_setup_phases(
                 // v0.2.71 Piece 5b: ignored on create (is_initial_create=true
                 // always spawns the first-time index). Pass `true` to document
                 // intent — a fresh project's pre-existing KG/docs must be synced.
-                /* kg_or_docs_content_changed */ true,
+                /* kg_or_docs_content_changed */
+                true,
+                // No update envelope on create; its notices are not shown
+                // (a create reports through the setup banner).
+                None,
+                &mut Vec::new(),
             )
             .await;
             for w in post {
@@ -820,8 +863,12 @@ pub(crate) fn create_setup_phases(
                 // still surfaced red in the details list, but the project IS
                 // added and usable, so the banner must not say "Setup failed."
                 record(
-                    w, /* phase_required */ false,
-                    &mut warnings, &mut deferred, &mut failed, &mut first_error,
+                    w,
+                    /* phase_required */ false,
+                    &mut warnings,
+                    &mut deferred,
+                    &mut failed,
+                    &mut first_error,
                 );
             }
 
@@ -855,16 +902,19 @@ pub(crate) fn create_setup_phases(
 /// forensic trail from prior race-condition fixes:
 ///   1. populate_project_state_from_filesystem (post-bundle re-walk)
 ///   2. seed_enabled_rows_for_new_project (global modules → this project)
-///   3. codegraph::spawn_initial_build — needs bundle's analyzer wrapper
-///   4. kg_sync::spawn_initial_sync — needs bundle's kg-sync wrapper
-///   5. kg_summary::spawn_initial_summary — needs bundle's summary script
+///   3. the node-formats check + schema-migration runner — read the classes
+///      as they are BEFORE any spawn gives the project new ones
+///   4. codegraph::spawn_build — needs bundle's analyzer wrapper (v0.2.107:
+///      only the pass `decide_post_bundle_codegraph_pass` decided, if any)
+///   5. kg_sync::spawn_initial_sync — needs bundle's kg-sync wrapper
+///   6. kg_summary::spawn_initial_summary — needs bundle's summary script
 ///
 /// (v0.2.102: the former step 3 — `set_project_module_enabled('diagrams',
 /// true)`, the diagrams opt-out default — was removed with the dropped
 /// diagrams integrations; the `project_modules` table stays for the
 /// generic module machinery.)
 ///
-/// Steps 4-6 each queue a `PENDING` row in launcher.db FIRST so the GUI
+/// The three spawn steps each queue a `PENDING` row in launcher.db FIRST so the GUI
 /// can render an immediate "Queued" status while the background task
 /// picks up. Failure isolation per step: every error is appended to the
 /// returned warnings Vec, never propagated. The caller surfaces warnings
@@ -872,9 +922,17 @@ pub(crate) fn create_setup_phases(
 ///
 /// **`is_initial_create`** discriminator: on first create, no
 /// pre-existing per-project code-graph rows can be stale, so the
-/// codegraph spawn passes `prune_stale=false`. On update, prior rows
-/// may reference files the user deleted between create and update, so
-/// the spawn passes `prune_stale=true`.
+/// codegraph spawn is a full pass with `prune_stale=false`. On update
+/// (v0.2.107) the pass is DECIDED, not assumed: nothing when HEAD equals
+/// the recorded commit and nothing is owed; `--incremental --since-commit`
+/// when HEAD moved (deleted files' rows go through the git prune); one
+/// full pass with `--prune-stale` (plus `--force-rewalk` when a forced walk
+/// is owed) otherwise; and nothing when the bundle step's own driver walks.
+///
+/// **`bundle` / `notices`** (v0.2.107): the update envelope's facts
+/// (`UpdateSummary::codegraph_walk`, `kg_content_changed_paths`) and the
+/// channel the "what was queued and why, or that nothing was needed" lines
+/// ride to the toast and the Update-all report. `None` on create.
 ///
 /// **`kg_or_docs_content_changed`** (v0.2.71 Piece 5b): gates step 5
 /// (kg-sync spawn) on UPDATE. On create it is ignored (a fresh project's
@@ -917,6 +975,8 @@ pub(crate) async fn apply_post_bundle_steps(
     db: &Db,
     is_initial_create: bool,
     kg_or_docs_content_changed: bool,
+    bundle: Option<&UpdateSummary>,
+    notices: &mut Vec<String>,
 ) -> Vec<String> {
     // v0.2.100 (F-W1-07): a typed stand-down while install.py --update holds
     // launcher.db, instead of `no such table` from the stand-in connection.
@@ -924,7 +984,6 @@ pub(crate) async fn apply_post_bundle_steps(
         return vec![format!("post-bundle steps skipped: {}", standby)];
     }
     let mut warnings: Vec<String> = Vec::new();
-    let folder_path_str = folder.to_string_lossy().to_string();
 
     // Bug fix (2026-05-06): the first populate call earlier in
     // `create_project_v2` ran BEFORE `run_install_bundle` dropped the
@@ -948,11 +1007,20 @@ pub(crate) async fn apply_post_bundle_steps(
     // V52-AF (2026-06-09): this is the populate that
     // `update_project_v2` was skipping pre-v0.2.52 — see AF-1 in the
     // audit. Centralizing it here means update gets it for free.
-    let populate_report_2 = crate::commands::project_state_populate::
-        populate_project_state_from_filesystem(project_id, project_name, folder, db);
+    let populate_report_2 =
+        crate::commands::project_state_populate::populate_project_state_from_filesystem(
+            project_id,
+            project_name,
+            folder,
+            db,
+        );
     if !populate_report_2.warnings.is_empty() {
         for w in &populate_report_2.warnings {
-            tracing::warn!("[vct] populate (post-bundle) warning ({}): {}", project_id, w);
+            tracing::warn!(
+                "[vct] populate (post-bundle) warning ({}): {}",
+                project_id,
+                w
+            );
             warnings.push(format!("populate (post-bundle): {}", w));
         }
     }
@@ -994,8 +1062,8 @@ pub(crate) async fn apply_post_bundle_steps(
     // V52-AF (2026-06-09): also runs on update (AF-2 in the audit).
     // The seed is `INSERT OR IGNORE` so user-configured opt-outs
     // (rows where `is_user_configured(row) == TRUE`) are preserved.
-    let global_modules_seeded = crate::commands::module_enabled
-        ::seed_enabled_rows_for_new_project(db, project_id);
+    let global_modules_seeded =
+        crate::commands::module_enabled::seed_enabled_rows_for_new_project(db, project_id);
     if global_modules_seeded > 0 {
         let _ = db.audit(
             "project_global_module_enable_seeded",
@@ -1020,6 +1088,108 @@ pub(crate) async fn apply_post_bundle_steps(
     // no-op when the user had previously disabled diagrams (INSERT OR
     // IGNORE; audit AF-7/G4.7 classified overwriting a user opt-out as
     // the defect to avoid).
+
+    // v0.2.57: regenerated-data schema gate for knowledge/.node_formats.json
+    // (artifact_type kg_node_formats). Lives HERE in the shared post-bundle
+    // pipeline (run by BOTH create + update) rather than only in the update
+    // flow, so the artifact is registered at the CURRENT canonical on
+    // create. That closes review-C1's window: if a node-formats schema bump
+    // ships between a project's create and its first update, the create-time
+    // registration means the first update correctly sees RECREATE_NEEDED
+    // (and regenerates) instead of swallowing it as NEVER_MATERIALIZED. The
+    // KG-summary generator below is async, so the cache may not exist yet at
+    // this point — registering the version anyway is correct (a fresh
+    // project is at the current schema by definition). Soft-fails to a
+    // warning; never blocks.
+    for w in run_node_formats_schema_check(folder, project_id).await {
+        warnings.push(w);
+    }
+
+    // v0.2.60: version-gated schema-migration runner for THIS project's
+    // per-project artifacts (KG / Development / Diagrams / Codegraph + row
+    // shapes / vocabularies). Runs on BOTH create + update, like the
+    // node-formats check above. Per-project scoped: it does NOT migrate the
+    // shared KG or launcher-global shapes (those are the ROOT orchestrator
+    // self-update's job — install.py). Verified no-op today (empty
+    // migrations/). Soft-fails to warnings; never blocks.
+    //
+    // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
+    // FIRST, so the runner reads the version this bundle just applied.
+    //
+    // ORDER MATTERS (fresh-install field report, 2026-12-22): the runner is
+    // AWAITED BEFORE the code-graph build and the kg-sync are spawned.
+    // Both spawns are detached tasks that give the project its Code* / KG
+    // classes; with the runner AFTER them it probed those classes mid-birth
+    // — a count it could not read (or rows of a half-imported class) — and
+    // refused to stamp born-at-canonical, writing one
+    // `schema_migration_probe_unreachable` / `schema_migration_failed_6_to_7`
+    // deferral per freshly added project. Ahead of both spawns a fresh add
+    // reads every class as absent (born-at-canonical, no deferral); an
+    // update reads the classes the project already has. The runner's own
+    // posture is unchanged: no version advance on an unreadable count.
+    // `record_check_then_spawn` owns the order.
+    warnings.extend(
+        record_check_then_spawn(
+            || record_bundle_materialization(db, folder, project_id),
+            || run_schema_migration_check(folder, project_id),
+            move || {
+                spawn_post_bundle_tasks(
+                    project_id,
+                    project_name,
+                    folder,
+                    app,
+                    db,
+                    is_initial_create,
+                    kg_or_docs_content_changed,
+                    bundle,
+                    notices,
+                )
+            },
+        )
+        .await,
+    );
+
+    warnings
+}
+
+/// The order of the post-bundle tail: record the bundle's version, run the
+/// awaited schema check, and only when it has finished start the background
+/// tasks. The steps are closures so the order is tested without an
+/// `AppHandle`; the reason for it is told at the call in
+/// [`apply_post_bundle_steps`]. Returns every step's warnings, in order.
+async fn record_check_then_spawn<R, C, S>(
+    record_version: impl FnOnce() -> R,
+    check_schema: impl FnOnce() -> C,
+    spawn_tasks: impl FnOnce() -> S,
+) -> Vec<String>
+where
+    R: std::future::Future<Output = Option<String>>,
+    C: std::future::Future<Output = Vec<String>>,
+    S: std::future::Future<Output = Vec<String>>,
+{
+    let mut warnings: Vec<String> = record_version().await.into_iter().collect();
+    warnings.extend(check_schema().await);
+    warnings.extend(spawn_tasks().await);
+    warnings
+}
+
+/// Steps 4-6 of [`apply_post_bundle_steps`]: decide, queue and spawn the
+/// code-graph pass, the kg-sync and the kg-summary backfill. Only called
+/// through [`record_check_then_spawn`]. Same soft-fail contract: returns
+/// warnings, never an error.
+async fn spawn_post_bundle_tasks(
+    project_id: &str,
+    project_name: &str,
+    folder: &Path,
+    app: &tauri::AppHandle,
+    db: &Db,
+    is_initial_create: bool,
+    kg_or_docs_content_changed: bool,
+    bundle: Option<&UpdateSummary>,
+    notices: &mut Vec<String>,
+) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    let folder_path_str = folder.to_string_lossy().to_string();
 
     // Gap 2 (OSS launch 2026-05-12): kick off the initial code-graph
     // build in the background so `search_code_graph` returns useful
@@ -1082,37 +1252,78 @@ pub(crate) async fn apply_post_bundle_steps(
         spawn_root_identity_sweep(app, db, project_id, project_name);
     }
     let now = chrono::Utc::now().timestamp_millis();
-    let prune_stale = !is_initial_create;
+    // v0.2.107 (UPDATE-ALL, A-016 / CGWRITE-03): DECIDE before queueing. Was:
+    // every update queued a full pass with prune, unconditionally, beside the
+    // Python step's own detached walk. Now ONE decision —
+    // `codegraph::decide_post_bundle_codegraph_pass` — reads the envelope's
+    // walk facts (driver already walking / forced walk handed to us), the last
+    // build row, the recorded commit and HEAD, and starts at most one pass:
+    // none, incremental since the recorded commit, or one full (forced) walk.
     // Root-update: skip both the pending-row insert and the spawn (no
     // dangling PENDING pill in the GUI for a build that will never run).
     if !is_orchestrator_root_update {
-        if let Err(e) = db.upsert_code_graph_build(
-            project_id,
-            build_status::PENDING,
-            Some(now),
-            None,
-            None,
-            0,
-            None,
-            false,
-            None,
-            None,
-        ) {
-            tracing::warn!("[vct] warning: could not queue code-graph build for {}: {}", project_id, e);
+        let (walk, walk_reason) = bundle
+            .map(|b| (b.codegraph_walk.clone(), b.codegraph_walk_reason.clone()))
+            .unwrap_or_default();
+        let last_build = codegraph::classify_last_build(
+            db.get_code_graph_build(project_id).ok().flatten().as_ref(),
+            now,
+            kg_sync::heartbeat_stale_secs(),
+        );
+        let recorded_commit = db
+            .get_project_codegraph_binding(project_id)
+            .ok()
+            .flatten()
+            .and_then(|b| b.last_analyzed_commit);
+        // git is asked only when the cheap legs leave the decision open.
+        let git = if is_initial_create
+            || walk != BundleCodegraphWalk::NotOwed
+            || !matches!(last_build, codegraph::LastBuild::Completed)
+        {
+            codegraph::GitFacts::default()
         } else {
-            codegraph::spawn_initial_build(
-                app.clone(),
-                project_id.to_string(),
-                project_name.to_string(),
-                folder_path_str.clone(),
-                // First-time builds for a freshly-created project: no
-                // pre-existing per-project code-graph rows can possibly
-                // be stale, so --prune-stale is a no-op here. Pass false
-                // explicitly to avoid the iterator-then-delete pass.
-                // Re-builds (update path) set this to `true` to reap
-                // rows referencing files the user deleted post-create.
-                prune_stale,
-            );
+            codegraph::probe_git_facts(folder, recorded_commit.as_deref()).await
+        };
+        let pass = codegraph::decide_post_bundle_codegraph_pass(
+            is_initial_create,
+            &walk,
+            walk_reason.as_deref(),
+            &last_build,
+            recorded_commit.as_deref(),
+            &git,
+        );
+        tracing::info!("[vct] code-graph decision for {}: {:?}", project_id, pass);
+        if !is_initial_create {
+            notices.push(codegraph::codegraph_pass_notice(&pass));
+        }
+        if let codegraph::CodegraphPass::Run { mode, .. } = pass {
+            // v0.2.107 (U-1): an UPDATE's decided shape is stored with the
+            // pending row, so a launcher restart before the pass finishes
+            // resumes it with that shape (a forced walk keeps --force-rewalk)
+            // instead of a plain full pass. A first create stores none: its
+            // resume (and its crash handling) stay as they were.
+            let stored_mode = (!is_initial_create).then(|| codegraph::encode_pending_mode(&mode));
+            if let Err(e) =
+                db.queue_code_graph_build_with_mode(project_id, now, stored_mode.as_deref())
+            {
+                tracing::warn!(
+                    "[vct] warning: could not queue code-graph build for {}: {}",
+                    project_id,
+                    e
+                );
+            } else {
+                // First create: `Full { prune_stale: false }` — no row can be
+                // stale yet. Update: whatever the decision chose (a full pass
+                // reaps rows of deleted files with --prune-stale; an
+                // incremental pass removes them through --since-commit).
+                codegraph::spawn_build(
+                    app.clone(),
+                    project_id.to_string(),
+                    project_name.to_string(),
+                    folder_path_str.clone(),
+                    mode,
+                );
+            }
         }
     }
 
@@ -1128,7 +1339,7 @@ pub(crate) async fn apply_post_bundle_steps(
     //
     // Failure isolation: a DB error on the pending insert is logged
     // (cosmetic — the user just won't see a sync pill); never propagated.
-    // Sync failure (Weaviate down, Ollama down, embedding model missing,
+    // Sync failure (Weaviate down, the local model server down, embedding model missing,
     // network glitch) lands in `kg_syncs.error_message` and surfaces as
     // a "Retry sync" affordance on the GUI pill — project create itself
     // is already committed.
@@ -1186,10 +1397,7 @@ pub(crate) async fn apply_post_bundle_steps(
         kg_or_docs_content_changed,
         &last_kg_sync,
     ) {
-        Some(
-            kg_sync::probe_kg_drift(&db, project_id, project_name, folder)
-                .await,
-        )
+        Some(kg_sync::probe_kg_drift(&db, project_id, project_name, folder).await)
     } else {
         None
     };
@@ -1233,35 +1441,55 @@ pub(crate) async fn apply_post_bundle_steps(
         tracing::warn!("[vct] {} ({})", msg, project_id);
         warnings.push(msg);
     }
+    // v0.2.107 (UPDATE-ALL): the update's notices say what was queued and why,
+    // or that nothing was needed (one line; a warned decision has no notice).
+    if !is_initial_create {
+        let paths = bundle
+            .map(|b| b.kg_content_changed_paths.as_slice())
+            .unwrap_or(&[]);
+        if let Some(line) = kg_sync_decision_notice(&kg_decision, paths) {
+            notices.push(line);
+        }
+    }
     if let KgSyncDecision::Spawn(reason) = &kg_decision {
         match reason {
-            KgSyncSpawnReason::DriftDetected { missing, stale, scanned } => tracing::info!(
+            KgSyncSpawnReason::DriftDetected {
+                missing,
+                stale,
+                scanned,
+            } => tracing::info!(
                 "[vct] kg-sync spawned for {} — the bundle touched nothing on \
                  disk, but Weaviate is missing/stale on {} of {} node(s) \
                  ({} missing, {} stale). Content-hash gated: only those embed.",
-                project_id, missing + stale, scanned, missing, stale
+                project_id,
+                missing + stale,
+                scanned,
+                missing,
+                stale
             ),
             KgSyncSpawnReason::NeverSucceeded { last_status } => tracing::info!(
                 "[vct] kg-sync spawned for {} — its last recorded sync status \
                  is '{}', so this project has never had a successful seed; \
                  \"files unchanged\" is not a reason to skip it",
-                project_id, last_status
+                project_id,
+                last_status
             ),
             KgSyncSpawnReason::ContentChanged => tracing::info!(
                 "[vct] kg-sync spawned for {} — the bundle update wrote \
                  knowledge/** or docs/** content",
                 project_id
             ),
-            KgSyncSpawnReason::InitialCreate => tracing::info!(
-                "[vct] kg-sync spawned for {} — first install", project_id
-            ),
+            KgSyncSpawnReason::InitialCreate => {
+                tracing::info!("[vct] kg-sync spawned for {} — first install", project_id)
+            }
             KgSyncSpawnReason::MetadataRepairOwed { scanned } => tracing::info!(
                 "[vct] kg-sync spawned for {} — Weaviate holds every one of \
                  {} node(s), but this project has never run the v0.2.95 KG \
                  metadata repair. The pass patches stored title/type/tags on \
                  rows whose text is unchanged: property writes only, ZERO \
                  re-embeds, and it runs once (the run stamps itself).",
-                project_id, scanned
+                project_id,
+                scanned
             ),
             KgSyncSpawnReason::RechunkOwed { scanned } => tracing::info!(
                 "[vct] kg-sync spawned for {} — Weaviate holds every one of \
@@ -1269,7 +1497,8 @@ pub(crate) async fn apply_post_bundle_steps(
                  project's KG has not been re-chunked under it. The pass \
                  re-embeds only nodes whose chunks changed (content-hash \
                  gated) and runs once (the run stamps itself).",
-                project_id, scanned
+                project_id,
+                scanned
             ),
         }
     }
@@ -1284,12 +1513,20 @@ pub(crate) async fn apply_post_bundle_steps(
             Some(now),
             None,
             None,
-            0, 0, 0,
-            0, 0, 0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
             None,
             None,
         ) {
-            tracing::warn!("[vct] warning: could not queue kg-sync for {}: {}", project_id, e);
+            tracing::warn!(
+                "[vct] warning: could not queue kg-sync for {}: {}",
+                project_id,
+                e
+            );
         } else {
             kg_sync::spawn_initial_sync(
                 app.clone(),
@@ -1335,14 +1572,19 @@ pub(crate) async fn apply_post_bundle_steps(
         Some(now),
         None,
         None,
-        0, 0, 0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
         None,
         None,
         None,
     ) {
         tracing::warn!(
             "[vct] warning: could not queue kg-summary backfill for {}: {}",
-            project_id, e,
+            project_id,
+            e,
         );
     } else {
         kg_summary::spawn_initial_summary(
@@ -1351,39 +1593,6 @@ pub(crate) async fn apply_post_bundle_steps(
             project_name.to_string(),
             folder_path_str,
         );
-    }
-
-    // v0.2.57: regenerated-data schema gate for knowledge/.node_formats.json
-    // (artifact_type kg_node_formats). Lives HERE in the shared post-bundle
-    // pipeline (run by BOTH create + update) rather than only in the update
-    // flow, so the artifact is registered at the CURRENT canonical on
-    // create. That closes review-C1's window: if a node-formats schema bump
-    // ships between a project's create and its first update, the create-time
-    // registration means the first update correctly sees RECREATE_NEEDED
-    // (and regenerates) instead of swallowing it as NEVER_MATERIALIZED. The
-    // KG-summary generator above is async, so the cache may not exist yet at
-    // this point — registering the version anyway is correct (a fresh
-    // project is at the current schema by definition). Soft-fails to a
-    // warning; never blocks.
-    for w in run_node_formats_schema_check(folder, project_id).await {
-        warnings.push(w);
-    }
-
-    // v0.2.60: version-gated schema-migration runner for THIS project's
-    // per-project artifacts (KG / Development / Diagrams / Codegraph + row
-    // shapes / vocabularies). Runs on BOTH create + update, like the
-    // node-formats check above. Per-project scoped: it does NOT migrate the
-    // shared KG or launcher-global shapes (those are the ROOT orchestrator
-    // self-update's job — install.py). Verified no-op today (empty
-    // migrations/). Soft-fails to warnings; never blocks.
-    //
-    // v0.2.97 (V52-AG layer 3): the bundle's own registry row is written
-    // FIRST, so the runner reads the version this bundle just applied.
-    if let Some(w) = record_bundle_materialization(db, folder, project_id).await {
-        warnings.push(w);
-    }
-    for w in run_schema_migration_check(folder, project_id).await {
-        warnings.push(w);
     }
 
     warnings
@@ -1423,7 +1632,7 @@ pub(crate) async fn run_bootstrap_collections(folder: &Path, project_name: &str)
             "bootstrap-collections skipped: no Python 3.11+ on PATH. \
              Per-project Weaviate collections will be created lazily on first \
              write (schema may drift). Install Python and re-run setup."
-            .to_string(),
+                .to_string(),
         );
         return warnings;
     }
@@ -1519,14 +1728,16 @@ pub(crate) async fn run_bootstrap_collections(folder: &Path, project_name: &str)
             if let Some(regens) = v.get("regenerated").and_then(|x| x.as_array()) {
                 let n = regens.len();
                 for (idx, r) in regens.iter().enumerate() {
-                    let coll = r.get("collection")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
-                    let reason_tag = r.get("reason")
-                        .and_then(|c| c.as_str()).unwrap_or("schema-mismatch");
-                    let dropped_name = r.get("dropped_name")
-                        .and_then(|c| c.as_str()).unwrap_or(coll);
-                    let detail = r.get("detail")
-                        .and_then(|c| c.as_str()).unwrap_or("");
+                    let coll = r.get("collection").and_then(|c| c.as_str()).unwrap_or("?");
+                    let reason_tag = r
+                        .get("reason")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("schema-mismatch");
+                    let dropped_name = r
+                        .get("dropped_name")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or(coll);
+                    let detail = r.get("detail").and_then(|c| c.as_str()).unwrap_or("");
                     let counter = if n > 1 {
                         format!(" ({}/{})", idx + 1, n)
                     } else {
@@ -1560,10 +1771,8 @@ pub(crate) async fn run_bootstrap_collections(folder: &Path, project_name: &str)
             }
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
                 for e in errs {
-                    let coll = e.get("collection")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
-                    let msg = e.get("error")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
+                    let coll = e.get("collection").and_then(|c| c.as_str()).unwrap_or("?");
+                    let msg = e.get("error").and_then(|c| c.as_str()).unwrap_or("?");
                     warnings.push(format!(
                         "bootstrap-collections error on {}: {}. \
                          Lazy creation by the MCP server may produce a stale \
@@ -1574,7 +1783,10 @@ pub(crate) async fn run_bootstrap_collections(folder: &Path, project_name: &str)
             }
             if !out.status.success() {
                 // Non-zero exit but JSON parsed — already surfaced via errors[].
-                tracing::warn!("[vct] bootstrap-collections exit {} (errors surfaced via warnings)", out.status);
+                tracing::warn!(
+                    "[vct] bootstrap-collections exit {} (errors surfaced via warnings)",
+                    out.status
+                );
             }
         }
         Err(parse_err) => {
@@ -1583,9 +1795,15 @@ pub(crate) async fn run_bootstrap_collections(folder: &Path, project_name: &str)
                  stderr tail: {}. Per-project collections will be created \
                  lazily on first write.",
                 parse_err,
-                stderr.lines().rev().take(3)
-                    .collect::<Vec<_>>().into_iter().rev()
-                    .collect::<Vec<_>>().join(" | ")
+                stderr
+                    .lines()
+                    .rev()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             ));
         }
     }
@@ -1672,17 +1890,13 @@ impl BundleMode {
     /// No Python 3.11+ on PATH.
     fn no_python_warning(self) -> String {
         match self {
-            BundleMode::Create { .. } => {
-                "install-bundle skipped: no Python 3.11+ on PATH. \
+            BundleMode::Create { .. } => "install-bundle skipped: no Python 3.11+ on PATH. \
                  Hooks/scripts/agents/skills not installed; install Python and \
                  re-run setup."
-                    .to_string()
-            }
-            BundleMode::Update => {
-                "install-bundle --update skipped: no Python 3.11+ on PATH. \
+                .to_string(),
+            BundleMode::Update => "install-bundle --update skipped: no Python 3.11+ on PATH. \
                  Install Python and re-click \"Update bundle\"."
-                    .to_string()
-            }
+                .to_string(),
         }
     }
 
@@ -1792,7 +2006,11 @@ impl BundleMode {
 // this — the ONE owner of the install-bundle base argv — and appends the
 // pack flag instead of mirroring the base (a mirror would silently diverge
 // from every other bundle spawn on the next base change).
-pub(crate) fn build_bundle_argv(folder_str: &str, templates_str: &str, mode: BundleMode) -> Vec<String> {
+pub(crate) fn build_bundle_argv(
+    folder_str: &str,
+    templates_str: &str,
+    mode: BundleMode,
+) -> Vec<String> {
     let mut argv: Vec<String> = vec![
         "-m".into(),
         "vco_lib.project_init".into(),
@@ -1843,7 +2061,7 @@ pub(crate) fn build_bundle_argv(folder_str: &str, templates_str: &str, mode: Bun
 /// client of this same CLI contract — a Python re-implementation, NOT a caller
 /// (cross-language; the shared thing is the argv shape + parse posture, per E7).
 ///
-/// Returns `(warnings, summary)`:
+/// Returns `(warnings, summary, successful_run_started_at)`:
 ///   - `warnings` is the same soft-fail surface both wrappers had (per-file
 ///     `errors[]`, prefixed `warnings[]`, parse-failure notice).
 ///   - `summary` is `None` in create mode (the caller discards it) and
@@ -1851,6 +2069,10 @@ pub(crate) fn build_bundle_argv(folder_str: &str, templates_str: &str, mode: Bun
 ///     populated in BOTH modes from `actions.adopt` — uniform honesty; create
 ///     runs first-install skip-existing today so adopt is ~0, but the surface
 ///     is not dishonest.
+///   - the timestamp (when the run STARTED) is `Some` only for an update
+///     whose subprocess exited 0 and printed install-bundle's envelope with an
+///     empty `errors[]`; callers use it to resolve failed setup rows that
+///     finished before the run began.
 ///
 /// `orchestrator_root_override`: test seam. `None` → `find_local_repo_root()`
 /// resolves BOTH the vco_lib root (cwd) and the templates root. `Some(p)` →
@@ -1863,7 +2085,7 @@ async fn run_install_bundle_core(
     folder: &Path,
     orchestrator_root_override: Option<&Path>,
     mode: BundleMode,
-) -> (Vec<String>, Option<UpdateSummary>) {
+) -> (Vec<String>, Option<UpdateSummary>, Option<i64>) {
     // v0.2.100 W3R-06: one engine per project folder — the per-project update,
     // "Update all" and the module toggle all arrive here and take turns.
     let _engine_turn = crate::commands::single_flight::bundle_engine_turn(folder).await;
@@ -1890,12 +2112,12 @@ async fn run_install_bundle_core(
         Ok(s) => s,
         Err(e) => {
             warnings.push(mode.detect_system_failed_warning(&e));
-            return (warnings, summary);
+            return (warnings, summary, None);
         }
     };
     if !system.has_python {
         warnings.push(mode.no_python_warning());
-        return (warnings, summary);
+        return (warnings, summary, None);
     }
 
     // Resolve TWO roots:
@@ -1910,7 +2132,7 @@ async fn run_install_bundle_core(
         Ok(p) => p,
         Err(e) => {
             warnings.push(mode.orch_root_not_found_warning(&e));
-            return (warnings, summary);
+            return (warnings, summary, None);
         }
     };
     let templates_root: PathBuf = match orchestrator_root_override {
@@ -1937,7 +2159,7 @@ async fn run_install_bundle_core(
     // tiers it probed and leaves the project unchanged.
     let Some(py_cmd) = resolve_python_for_vco_lib_local() else {
         warnings.push(mode.no_vco_lib_python_warning());
-        return (warnings, summary);
+        return (warnings, summary, None);
     };
     let mut cmd = tokio::process::Command::new(&py_cmd).silent();
     // Base argv — byte-identical to both pre-refactor mirrors. The per-mode
@@ -1950,6 +2172,13 @@ async fn run_install_bundle_core(
     cmd.args(&argv)
         .current_dir(&vco_lib_root)
         .stdin(std::process::Stdio::null());
+    // v0.2.107 (UPDATE-ALL, CGWRITE-03): ONE walk per project. When this
+    // launcher's post-bundle step will run the project's code-graph build, the
+    // Python step hands an owed forced walk to it instead of spawning its own
+    // detached driver (`codegraph_extractor_generation.WALK_OWNER_ENV`).
+    if launcher_owns_codegraph_walk(mode, folder, &vco_lib_root) {
+        cmd.env(CODEGRAPH_WALK_OWNER_ENV, CODEGRAPH_WALK_OWNER_LAUNCHER);
+    }
 
     #[cfg(windows)]
     {
@@ -1957,16 +2186,20 @@ async fn run_install_bundle_core(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 
+    // The boundary a later supersede compares against: a failure that lands
+    // while this run is going is not "older" than it.
+    let run_started_at = chrono::Utc::now().timestamp_millis();
     let out = match cmd.output().await {
         Ok(o) => o,
         Err(e) => {
             warnings.push(mode.subprocess_start_failed_warning(&e));
-            return (warnings, summary);
+            return (warnings, summary, None);
         }
     };
 
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let mut successful_run_started_at = None;
 
     match serde_json::from_str::<serde_json::Value>(&stdout) {
         Ok(v) => {
@@ -1979,6 +2212,18 @@ async fn run_install_bundle_core(
             // first-install skip-existing today = adopt ~0).
             if let Some(s) = summary.as_mut() {
                 *s = UpdateSummary::from_bundle_envelope(&v);
+            }
+            // Success = an update that exited 0 AND printed install-bundle's
+            // envelope (an `errors` array, empty) — a bare `{}` / `null` on
+            // stdout proves nothing.
+            if mode == BundleMode::Update
+                && out.status.success()
+                && v.get("errors")
+                    .and_then(|x| x.as_array())
+                    .is_some_and(|e| e.is_empty())
+                && summary.as_ref().is_some_and(|s| s.errors_count == 0)
+            {
+                successful_run_started_at = Some(run_started_at);
             }
 
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
@@ -2008,7 +2253,8 @@ async fn run_install_bundle_core(
             if !out.status.success() {
                 tracing::warn!(
                     "[vct] {} exit {} (errors surfaced via warnings)",
-                    prefix, out.status
+                    prefix,
+                    out.status
                 );
             }
         }
@@ -2029,7 +2275,26 @@ async fn run_install_bundle_core(
             warnings.push(mode.parse_failure_warning(&parse_err, &tail));
         }
     }
-    (warnings, summary)
+    (warnings, summary, successful_run_started_at)
+}
+
+/// Env var + value that hand an owed code-graph walk from the Python bundle
+/// step to this launcher. MUST MATCH `WALK_OWNER_ENV` / `WALK_OWNER_LAUNCHER`
+/// in `vco_lib/codegraph_extractor_generation.py`.
+pub(crate) const CODEGRAPH_WALK_OWNER_ENV: &str = "VCT_CODEGRAPH_WALK_OWNER";
+pub(crate) const CODEGRAPH_WALK_OWNER_LAUNCHER: &str = "launcher";
+
+/// PURE: does this launcher run the post-bundle code-graph build of `folder`?
+/// Update mode only (a create builds anyway; a re-added project whose old
+/// graph is owed a forced walk keeps today's Python driver), and never the
+/// orchestrator root (install.py's resync owns its walk — the same
+/// `is_orchestrator_root_folder` test `apply_post_bundle_steps` applies).
+pub(crate) fn launcher_owns_codegraph_walk(
+    mode: BundleMode,
+    folder: &Path,
+    orchestrator_root: &Path,
+) -> bool {
+    mode == BundleMode::Update && !is_orchestrator_root_folder(folder, orchestrator_root)
 }
 
 /// PR 4 (2026-05-01): subprocess-call vco_lib.project_init install-bundle.
@@ -2044,7 +2309,7 @@ async fn run_install_bundle_core(
 // v0.2.63: `safe_add` threads the per-add "Safe add" flag through to the
 // Python `install-bundle` as `--safe-add`.
 pub(crate) async fn run_install_bundle(folder: &Path, safe_add: bool) -> Vec<String> {
-    let (warnings, _summary) =
+    let (warnings, _summary, _successful_run_finished_at) =
         run_install_bundle_core(folder, None, BundleMode::Create { safe_add }).await;
     warnings
 }
@@ -2069,8 +2334,11 @@ pub(crate) async fn run_install_bundle(folder: &Path, safe_add: bool) -> Vec<Str
 /// `update_project_v2`.
 pub(crate) async fn run_install_bundle_update(
     folder: &Path,
+    db: &Db,
+    project_id: &str,
+    app: &AppHandle,
 ) -> (Vec<String>, UpdateSummary) {
-    run_install_bundle_update_with_root(folder, None).await
+    run_install_bundle_update_with_root(folder, None, Some((db, project_id, Some(app)))).await
 }
 
 // The bundle-update change detectors (BUNDLE_CONTENT_CHANGING_BUCKETS,
@@ -2099,9 +2367,30 @@ pub(crate) use change_detect::*;
 pub(crate) async fn run_install_bundle_update_with_root(
     folder: &Path,
     orchestrator_root_override: Option<&Path>,
+    setup_context: Option<(&Db, &str, Option<&AppHandle>)>,
 ) -> (Vec<String>, UpdateSummary) {
-    let (warnings, summary) =
+    let (mut warnings, summary, successful_run_started_at) =
         run_install_bundle_core(folder, orchestrator_root_override, BundleMode::Update).await;
+    if let (Some(started_at), Some((db, project_id, app))) =
+        (successful_run_started_at, setup_context)
+    {
+        match db.supersede_stale_failed_project_setup(project_id, started_at) {
+            Ok(1) => {
+                tracing::info!(
+                    "[vct] resolved stale failed setup for project {} after a later bundle update succeeded",
+                    project_id
+                );
+                if let Some(app) = app {
+                    crate::commands::project_setup::emit_setup_superseded(app, project_id);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => warnings.push(format!(
+                "bundle update succeeded but the earlier failed setup banner could not be cleared: {}",
+                e
+            )),
+        }
+    }
     (warnings, summary.unwrap_or_default())
 }
 
@@ -2334,7 +2623,8 @@ fn spawn_root_identity_sweep(
             tracing::warn!(
                 "[vct] warning: root identity sweep skipped for {} — \
                  orchestrator root not found: {}",
-                project_id, e
+                project_id,
+                e
             );
             return;
         }
@@ -2381,8 +2671,10 @@ fn spawn_root_identity_sweep(
         match cmd.output().await {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                if let Some(line) =
-                    stdout.lines().rev().find(|l| l.contains("IDENTITY_MIGRATION"))
+                if let Some(line) = stdout
+                    .lines()
+                    .rev()
+                    .find(|l| l.contains("IDENTITY_MIGRATION"))
                 {
                     tracing::info!(
                         "[vct] code-graph root identity sweep ({}): {}",
@@ -2395,13 +2687,18 @@ fn spawn_root_identity_sweep(
                 tracing::warn!(
                     "[vct] warning: root identity sweep for {} failed: {}",
                     project_id,
-                    vct_launcher_core::process::failure_evidence(&out.status, &String::from_utf8_lossy(&out.stderr), vct_launcher_core::process::StderrKeep::FirstLine)
+                    vct_launcher_core::process::failure_evidence(
+                        &out.status,
+                        &String::from_utf8_lossy(&out.stderr),
+                        vct_launcher_core::process::StderrKeep::FirstLine
+                    )
                 );
             }
             Err(e) => {
                 tracing::warn!(
                     "[vct] warning: root identity sweep for {} failed to spawn: {}",
-                    project_id, e
+                    project_id,
+                    e
                 );
             }
         }
@@ -2456,18 +2753,18 @@ pub(crate) async fn run_migrate_dry_run(
             // additive was applied, and the over-claim ("were applied
             // automatically") was misleading. The wet apply itself still runs
             // off this same flag at the bottom of the Ok arm.
-            let auto_apply_additive =
-                should_auto_apply_additive(&v, out.status.success());
+            let auto_apply_additive = should_auto_apply_additive(&v, out.status.success());
             if deferral_emitted {
                 // must match _emit_migrate_required_deferral why_deferred
                 // (vco_lib/project_init.py) — cross-language mirror. Keep the
                 // framing identical: ONLY lossy `rebuild` is consent-gated here
-                // (it re-embeds every object). The additive-`copy` clause is
+                // (it re-embeds every object). The additive clause is
                 // appended ONLY when additive drift was actually auto-applied
                 // this run (rebuild-only plans have none to apply).
                 let additive_clause = if auto_apply_additive {
-                    " Additive `copy` migrations are lossless and were applied \
-                     automatically."
+                    " Additive migrations (named-vector slots added in place, \
+                     new properties, copies with vectors) are lossless and were \
+                     applied automatically."
                 } else {
                     ""
                 };
@@ -2475,7 +2772,7 @@ pub(crate) async fn run_migrate_dry_run(
                     "Weaviate schema drift detected — `schema_migration_required` \
                      deferral entry written to {}/.claude/context/UPDATE_DEFERRED.md. \
                      A data-rebuilding migration (`rebuild`) requires consent and \
-                     was NOT auto-applied (it re-embeds every object via Ollama).{} \
+                     was NOT auto-applied (it re-embeds every object via the local model server).{} \
                      Re-run `python -m vco_lib.project_init \
                      migrate-collections --name {:?} --force-rebuild` to consent.",
                     folder_str, additive_clause, project_name
@@ -2483,12 +2780,9 @@ pub(crate) async fn run_migrate_dry_run(
             }
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
                 for e in errs {
-                    let coll = e.get("collection")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
-                    let msg = e.get("error")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
-                    let action = e.get("action")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
+                    let coll = e.get("collection").and_then(|c| c.as_str()).unwrap_or("?");
+                    let msg = e.get("error").and_then(|c| c.as_str()).unwrap_or("?");
+                    let action = e.get("action").and_then(|c| c.as_str()).unwrap_or("?");
                     warnings.push(format!(
                         "schema drift probe error ({}/{}): {}. \
                          Drift may be undetected; bundle install proceeds.",
@@ -2511,9 +2805,7 @@ pub(crate) async fn run_migrate_dry_run(
             // per-project migrate lock (refuse-on-contention) and soft-fail.
             // FIX-4: reuse the same flag the toast text was conditioned on.
             if auto_apply_additive {
-                warnings.extend(
-                    run_migrate_apply_additive(project_id, folder, project_name).await,
-                );
+                warnings.extend(run_migrate_apply_additive(project_id, folder, project_name).await);
             }
         }
         Err(parse_err) => {
@@ -2521,9 +2813,15 @@ pub(crate) async fn run_migrate_dry_run(
                 "schema drift probe produced unparseable output ({}): \
                  stderr tail: {}. Bundle install will proceed; drift unmonitored.",
                 parse_err,
-                stderr.lines().rev().take(3)
-                    .collect::<Vec<_>>().into_iter().rev()
-                    .collect::<Vec<_>>().join(" | ")
+                stderr
+                    .lines()
+                    .rev()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             ));
         }
     }
@@ -2599,10 +2897,7 @@ pub(crate) async fn run_migrate_apply_additive(
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
                 for e in errs {
                     had_error = true;
-                    let coll = e
-                        .get("collection")
-                        .and_then(|c| c.as_str())
-                        .unwrap_or("?");
+                    let coll = e.get("collection").and_then(|c| c.as_str()).unwrap_or("?");
                     let msg = e.get("error").and_then(|c| c.as_str()).unwrap_or("?");
                     let action = e.get("action").and_then(|c| c.as_str()).unwrap_or("?");
                     warnings.push(format!(
@@ -2661,10 +2956,7 @@ pub(crate) async fn run_migrate_apply_additive(
 /// the generator backend can't run). Closes the V52-AG layer-3
 /// `register_artifact_version` TODO for this artifact. Soft-fail: every error
 /// becomes a warning; the bundle update always proceeds.
-pub(crate) async fn run_node_formats_schema_check(
-    folder: &Path,
-    project_id: &str,
-) -> Vec<String> {
+pub(crate) async fn run_node_formats_schema_check(folder: &Path, project_id: &str) -> Vec<String> {
     let mut warnings: Vec<String> = Vec::new();
 
     let system = match detect_system().await {
@@ -2792,25 +3084,23 @@ pub(crate) async fn record_bundle_materialization(
         conn.path().filter(|p| !p.is_empty()).map(PathBuf::from)
     };
     let outcome = match db_file {
-        Some(db_file) => {
-            crate::commands::project_hooks_settings::run_vco_lib_json(
-                db,
-                "vco_lib.artifact_version_registry",
-                &[
-                    std::ffi::OsStr::new("record-bundle-materialization"),
-                    std::ffi::OsStr::new("--folder"),
-                    folder.as_os_str(),
-                    std::ffi::OsStr::new("--project-id"),
-                    std::ffi::OsStr::new(project_id),
-                    std::ffi::OsStr::new("--db"),
-                    db_file.as_os_str(),
-                ],
-                None,
-                "the schema-version registry",
-            )
-            .await
-            .map_err(|e| format!("{} ({})", e.message, e.code))
-        }
+        Some(db_file) => crate::commands::project_hooks_settings::run_vco_lib_json(
+            db,
+            "vco_lib.artifact_version_registry",
+            &[
+                std::ffi::OsStr::new("record-bundle-materialization"),
+                std::ffi::OsStr::new("--folder"),
+                folder.as_os_str(),
+                std::ffi::OsStr::new("--project-id"),
+                std::ffi::OsStr::new(project_id),
+                std::ffi::OsStr::new("--db"),
+                db_file.as_os_str(),
+            ],
+            None,
+            "the schema-version registry",
+        )
+        .await
+        .map_err(|e| format!("{} ({})", e.message, e.code)),
         None => Err("the launcher DB connection has no file path (in-memory)".to_string()),
     };
     bundle_record_warning(project_id, outcome)
@@ -2861,10 +3151,7 @@ use crate::commands::subprocess_contract::stdout_parse_diagnostic;
 /// Ships as a verified no-op today (empty `migrations/`): every artifact is
 /// registered at canonical or left untouched. Soft-fail: every error becomes a
 /// warning and the bundle update always proceeds.
-pub(crate) async fn run_schema_migration_check(
-    folder: &Path,
-    project_id: &str,
-) -> Vec<String> {
+pub(crate) async fn run_schema_migration_check(folder: &Path, project_id: &str) -> Vec<String> {
     let mut warnings: Vec<String> = Vec::new();
 
     let system = match detect_system().await {
@@ -2966,8 +3253,10 @@ pub(crate) async fn run_schema_migration_check(
         Ok(v) => {
             let errors = v.get("errors").and_then(|x| x.as_u64()).unwrap_or(0);
             let refused = v.get("refused").and_then(|x| x.as_u64()).unwrap_or(0);
-            let register_failed =
-                v.get("register_failed").and_then(|x| x.as_u64()).unwrap_or(0);
+            let register_failed = v
+                .get("register_failed")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
             let pending = v
                 .get("pending_regenerate")
                 .and_then(|x| x.as_array())
@@ -3073,7 +3362,10 @@ pub async fn update_project_v2(
         ));
     }
     if !folder.is_dir() {
-        return Err(format!("project folder is not a directory: {}", row.folder_path));
+        return Err(format!(
+            "project folder is not a directory: {}",
+            row.folder_path
+        ));
     }
 
     let mut warnings: Vec<String> = Vec::new();
@@ -3116,7 +3408,7 @@ pub async fn update_project_v2(
     .await;
 
     // 4. Bundle install in update mode. Manifest-driven drift detection.
-    let (bundle_warnings, summary) = run_install_bundle_update(&folder).await;
+    let (bundle_warnings, summary) = run_install_bundle_update(&folder, &db, &row.id, &app).await;
     for w in bundle_warnings {
         warnings.push(w);
     }
@@ -3169,9 +3461,10 @@ pub async fn update_project_v2(
     //     manifest) as a fresh v0.2.52 create of the same name + folder
     //     contents.
     //
-    //     `is_initial_create=false` → codegraph spawn passes
-    //     `prune_stale=true` to reap rows for files the user deleted
-    //     between create and update (audit AF-6).
+    //     `is_initial_create=false` → the code-graph pass is decided
+    //     (v0.2.107): none / incremental since the recorded commit / one
+    //     full pass with `prune_stale=true` (audit AF-6) — see
+    //     `codegraph::decide_post_bundle_codegraph_pass`.
     //
     //     ORDER MATTERS: this MUST run AFTER `apply_project_env_via_python`
     //     above (so the codegraph + kg-sync background tasks read the
@@ -3190,7 +3483,13 @@ pub async fn update_project_v2(
         // v0.2.71 Piece 5b: gate the kg-sync re-embed on whether this bundle
         // update actually wrote knowledge/** or docs/** content. A settings-
         // only update (the field-reported case) → `false` → no full re-embed.
+        // v0.2.107 (A-015): read from the envelope's own `kg_content_changed`
+        // statement (a README/sidecar change is no longer "content").
         summary.kg_or_docs_content_changed,
+        // v0.2.107 (UPDATE-ALL): the envelope's code-graph walk facts, and
+        // the notices channel the "queued and why" lines ride on.
+        Some(&summary),
+        &mut notices,
     )
     .await;
     for w in post_bundle_warnings {
@@ -3285,6 +3584,13 @@ pub struct UpdateAllOptions {
     /// quickly rather than chew through every other project first.
     #[serde(default = "default_stop_on_error")]
     pub stop_on_error: bool,
+    /// Limit the run to these project ids (the post-orchestrator-update
+    /// prompt sends the stale projects the user chose). `None` = every
+    /// registered project, exactly as before. Registry order is kept and
+    /// ids that are not registered are ignored — see
+    /// `select_update_all_rows`.
+    #[serde(default)]
+    pub project_ids: Option<Vec<String>>,
 }
 
 fn default_stop_on_error() -> bool {
@@ -3293,7 +3599,27 @@ fn default_stop_on_error() -> bool {
 
 impl Default for UpdateAllOptions {
     fn default() -> Self {
-        Self { stop_on_error: default_stop_on_error() }
+        Self {
+            stop_on_error: default_stop_on_error(),
+            project_ids: None,
+        }
+    }
+}
+
+/// Pure row selection for `update_all_projects`: every row when `ids` is
+/// `None`, otherwise only the rows whose id is listed, in REGISTRY order
+/// (never the caller's order, so the run reads like the Projects list).
+/// An empty list selects nothing — an explicit "none", not "all".
+pub(crate) fn select_update_all_rows<T, F>(rows: Vec<T>, ids: Option<&[String]>, id_of: F) -> Vec<T>
+where
+    F: Fn(&T) -> &str,
+{
+    match ids {
+        None => rows,
+        Some(ids) => rows
+            .into_iter()
+            .filter(|r| ids.iter().any(|id| id == id_of(r)))
+            .collect(),
     }
 }
 
@@ -3520,8 +3846,14 @@ pub async fn update_all_projects(
     let _single_flight = crate::commands::single_flight::begin_or_refuse(
         crate::commands::single_flight::OP_UPDATE_ALL_PROJECTS,
     )?;
+    // v0.2.107 (UPDATER-07): never during an orchestrator update (it stops the
+    // hub every project update and its index jobs rely on); while this runs,
+    // an orchestrator update is refused in turn.
+    let _update_exclusion = crate::commands::embed_admission::begin_update_all_exclusion()?;
     let opts = opts.unwrap_or_default();
-    let projects = db.list_projects()?;
+    let projects = select_update_all_rows(db.list_projects()?, opts.project_ids.as_deref(), |r| {
+        r.id.as_str()
+    });
 
     let mut entries: Vec<UpdateAllProjectEntry> = Vec::with_capacity(projects.len());
     let mut total_succeeded: u32 = 0;
@@ -3578,8 +3910,7 @@ pub async fn update_all_projects(
         {
             let census =
                 crate::commands::bundle_staleness::run_census(&db, Some(&row_folder)).await;
-            if update_all_skips_root_row(&row_folder, orchestrator_root.as_deref(), Some(&census))
-            {
+            if update_all_skips_root_row(&row_folder, orchestrator_root.as_deref(), Some(&census)) {
                 tracing::info!(
                     "[vct] update all: skipping {} — census verdict current ({})",
                     row.name,
@@ -3614,7 +3945,12 @@ pub async fn update_all_projects(
                 let _ = app.emit(
                     UPDATE_ALL_PROGRESS_EVENT,
                     build_progress_finished(
-                        &row.id, &row.name, index, total, "succeeded", warnings_count,
+                        &row.id,
+                        &row.name,
+                        index,
+                        total,
+                        "succeeded",
+                        warnings_count,
                     ),
                 );
                 entries.push(UpdateAllProjectEntry {
@@ -3682,14 +4018,10 @@ pub async fn update_all_projects(
 /// rationale (Option A: Python canonical, Rust shells out).
 ///
 /// Behaviour:
-///   * Resolves the per-project Python interpreter via the same chain
-///     `module_enabled::resolve_project_python` implements (documented
-///     until v0.2.102 by the deleted
-///     `templates/hooks/pre-diagram-path-validation.sh`):
-///     `VCT_VENV` → `<VCT_INSTALL_ROOT>/.venv` →
-///     `<VCT_INSTALL_ROOT>/claude_mcp_servers/.venv` → system `python3`.
-///     Returns an `Err(String)` only when NO interpreter is reachable;
-///     a working PATH `python3` is typically the last-resort fallback.
+///   * Resolves the interpreter through the one vco_lib ladder
+///     (`vct_launcher_core::python_resolve::resolve_python_for_vco_lib`) and
+///     returns an `Err(String)` when it has no answer; there is no system
+///     `python3` fallback.
 ///   * Spawns the subprocess with a minimal env (PATH +
 ///     VCT_STATE_DIR + VCT_HUB_PORT + VCT_HUB_TOKEN) so the Python
 ///     side reads the launcher's DB at the same path the launcher
@@ -3729,10 +4061,7 @@ fn build_config_projection_apply_args(
     project_id: &str,
     orchestrator_root: Option<&Path>,
 ) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "--project-id".to_string(),
-        project_id.to_string(),
-    ];
+    let mut args: Vec<String> = vec!["--project-id".to_string(), project_id.to_string()];
     if let Some(root) = orchestrator_root {
         args.push("--orchestrator-root".to_string());
         args.push(root.to_string_lossy().to_string());
@@ -3760,11 +4089,7 @@ async fn apply_project_env_via_python_on_blocking_pool(
     .and_then(|r| r)
 }
 
-fn apply_project_env_via_python(
-    project_id: &str,
-    folder: &Path,
-    db: &Db,
-) -> Result<(), String> {
+fn apply_project_env_via_python(project_id: &str, folder: &Path, db: &Db) -> Result<(), String> {
     // v0.2.100 (F-W1-07): a typed stand-down while install.py --update holds
     // launcher.db, instead of `no such table` from the stand-in connection.
     db.ensure_live()?;
@@ -3821,7 +4146,10 @@ fn apply_project_env_via_python(
     // shared bridge rule pins this checkout, so a unit test exercises the
     // `vco_lib` beside it rather than whatever tree `$VCT_INSTALL_ROOT` names
     // (v0.2.97 review F13, same fix as the env-block verbs).
-    cmd.current_dir(crate::services::vco_lib_bridge::vco_lib_cwd(Some(folder), folder));
+    cmd.current_dir(crate::services::vco_lib_bridge::vco_lib_cwd(
+        Some(folder),
+        folder,
+    ));
 
     // Wall-clock cap through the ONE bounded runner (v0.2.100 F-W4-05).
     // The bound is `VCO_LIB_ENV_PROJECTION_TIMEOUT` (300 s, v0.2.101 owner
@@ -3856,26 +4184,9 @@ fn apply_project_env_via_python(
     Ok(())
 }
 
-/// Resolve a Python interpreter that can `import vco_lib`. Mirrors the
-/// chain `module_enabled::resolve_project_python` implements (documented
-/// until v0.2.102 by the deleted
-/// `templates/hooks/pre-diagram-path-validation.sh`):
-///   1. `$VCT_VENV/bin/python` (POSIX) or `$VCT_VENV/Scripts/python.exe`
-///      (Windows) — pinned by the launcher when it knows the venv.
-///   2. `<VCT_INSTALL_ROOT>/.venv/bin/python` (POSIX) or
-///      `<VCT_INSTALL_ROOT>/.venv/Scripts/python.exe` (Windows).
-///   3. `<VCT_INSTALL_ROOT>/claude_mcp_servers/.venv/<...>/python` —
-///      the older venv layout that some installs still carry.
-///   4. Walks up from `std::env::current_exe()` up to 8 parents and
-///      tries the same layouts under each (covers worktree-based runs
-///      where `VCT_INSTALL_ROOT` may not be set).
-///   5. Last-resort PATH fallback: `python3` (POSIX) / `python.exe`
-///      (Windows).
-///
-/// Returns `Some(path)` on first hit. Never returns `None` thanks to
-/// the PATH fallback — but the caller should still handle `None`
-/// defensively in case PATH lookup is also unavailable in some
-/// embedded environment.
+/// Resolve a Python interpreter that can `import vco_lib`: the ladder of
+/// `vct_launcher_core::python_resolve::resolve_python_for_vco_lib`. `None` means
+/// no qualifying interpreter; it never falls back to a name on PATH.
 ///
 /// Naming: the `_local` suffix historically differentiated this from the
 /// same-name helpers in `embedding_catalog.rs` / the v0.2.102-retired `embedding_enrichment.rs` /
@@ -4056,8 +4367,7 @@ pub async fn rename_project_v2(
     let pre_rename_row = db.get_project(&id).ok().flatten();
     if let Some(row) = &pre_rename_row {
         if row.host == ProjectHost::OrchestratorRoot {
-            return Err(
-                "Cannot rename the orchestrator-root project: its slug \
+            return Err("Cannot rename the orchestrator-root project: its slug \
                  ('orchestrator-root') is canonical and used by the v0.2.46 \
                  KG-AUTO-HEAL flow (boot self-heal, primary-shared mirror, \
                  shared-KG resolver). Renaming would silently disable the \
@@ -4065,8 +4375,7 @@ pub async fn rename_project_v2(
                  change the project's NAME via this command's `new_name` \
                  arg — but the slug stays 'orchestrator-root'. (Symmetric \
                  to the create-time reject for `host='orchestrator_root'`.)"
-                    .to_string(),
-            );
+                .to_string());
         }
     }
     let old_name = pre_rename_row.as_ref().map(|r| r.name.clone());
@@ -4206,23 +4515,23 @@ pub async fn rename_project_v2(
         );
         let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(&db);
         match crate::services::vco_lib_bridge::read_project_env_assignment(
-            root.as_deref(), folder, "KG_COLLECTION",
+            root.as_deref(),
+            folder,
+            "KG_COLLECTION",
         ) {
             Ok((Some(value), in_block)) => {
-                if let Some(msg) =
-                    dotenv_kg_drift_warning(
-                        &row.folder_path,
-                        &id,
-                        &resolved.kg,
-                        &value,
-                        in_block,
-                        crate::services::vco_lib_bridge::EnvTemplatePorts {
-                            weaviate: env_settings.weaviate_port,
-                            ollama: env_settings.ollama_port,
-                            code_embed: env_settings.code_embed_port,
-                        },
-                    )
-                {
+                if let Some(msg) = dotenv_kg_drift_warning(
+                    &row.folder_path,
+                    &id,
+                    &resolved.kg,
+                    &value,
+                    in_block,
+                    crate::services::vco_lib_bridge::EnvTemplatePorts {
+                        weaviate: env_settings.weaviate_port,
+                        ollama: env_settings.ollama_port,
+                        code_embed: env_settings.code_embed_port,
+                    },
+                ) {
                     tracing::warn!("[vct] warning: {}", msg);
                     warnings.push(msg);
                 }
@@ -4508,11 +4817,9 @@ pub async fn refresh_project_env(
     project_id: String,
     app: tauri::AppHandle,
 ) -> Result<RefreshProjectEnvResult, String> {
-    crate::commands::blocking::run_with_db_on_blocking_pool(
-        app,
-        "refresh_project_env",
-        move |db| refresh_project_env_with_db(db, &project_id),
-    )
+    crate::commands::blocking::run_with_db_on_blocking_pool(app, "refresh_project_env", move |db| {
+        refresh_project_env_with_db(db, &project_id)
+    })
     .await?
 }
 
@@ -4632,7 +4939,9 @@ pub fn refresh_all_projects_env_with_db(db: &Db) -> RefreshAllProjectsEnvResult 
     let rows = match db.list_projects() {
         Ok(r) => r,
         Err(e) => {
-            result.global_warnings.push(format!("list_projects failed: {}", e));
+            result
+                .global_warnings
+                .push(format!("list_projects failed: {}", e));
             return result;
         }
     };
@@ -4651,10 +4960,9 @@ pub fn refresh_all_projects_env_with_db(db: &Db) -> RefreshAllProjectsEnvResult 
                 if r.warnings.is_empty() {
                     result.refreshed.push(proj.name.clone());
                 } else {
-                    result.refreshed_with_warnings.push((
-                        proj.name.clone(),
-                        r.warnings,
-                    ));
+                    result
+                        .refreshed_with_warnings
+                        .push((proj.name.clone(), r.warnings));
                 }
             }
             Err(e) => {
@@ -4823,6 +5131,16 @@ pub struct UnregisterOptions {
     /// default, and the GUI offers this only as the second action of that
     /// stop.
     pub leave_unremovable: bool,
+
+    /// Audit A-022 (owner ruling): also delete the project's RL training
+    /// events. Default false: an unregister KEEPS them — the rows stay in
+    /// launcher.db with their project_id and project_name (migration 053),
+    /// so they remain attributable and usable for training. When true they
+    /// are deleted in bounded batches before the project row goes
+    /// ([`RL_EVENTS_DELETE_BATCH`]); the settings page's "Also delete this
+    /// project's N RL training events" checkbox is the only surface that
+    /// sends it.
+    pub delete_rl_events: bool,
 }
 
 impl Default for UnregisterOptions {
@@ -4830,9 +5148,20 @@ impl Default for UnregisterOptions {
     /// `launcher/src/lib/unregister-escape.ts` (what every GUI unregister
     /// sends explicitly).
     fn default() -> Self {
-        Self { purge_launcher_files: true, purge_collections: false, leave_unremovable: false }
+        Self {
+            purge_launcher_files: true,
+            purge_collections: false,
+            leave_unremovable: false,
+            delete_rl_events: false,
+        }
     }
 }
+
+/// How many RL training events one delete batch removes (A-022). Each batch
+/// is its own short transaction on the launcher's single DB connection, which
+/// is released between batches, so the GUI and the hub keep working while a
+/// large corpus (hundreds of thousands of rows, ~150 KB each) is deleted.
+pub(crate) const RL_EVENTS_DELETE_BATCH: usize = 500;
 
 /// Per-call report from `delete_project_v2`. Consumed by the launcher
 /// UI's "Unregister project" toast for a one-line summary plus a
@@ -4876,6 +5205,12 @@ pub struct UnregisterReport {
     /// Names of dropped Weaviate collections (only populated when
     /// `purge_collections: true` and the drop succeeded).
     pub collections_dropped: Vec<String>,
+    /// RL training events of this project left in launcher.db (A-022): every
+    /// one of them unless `delete_rl_events` was set. They keep the project's
+    /// id and name.
+    pub rl_events_kept: u64,
+    /// RL training events deleted because `delete_rl_events` was set.
+    pub rl_events_deleted: u64,
     /// `KEY in <file>` for every value VCO wrote and could not remove, left
     /// in place by "Unregister anyway" (`leave_unremovable`). Names only.
     pub left_in_place: Vec<String>,
@@ -4976,8 +5311,8 @@ pub(crate) const CANONICAL_INSTALL_ENV_KEYS: &[&str] = &[
     "ACTIVE_EMBEDDING",
     "WEAVIATE_URL",
     "WEAVIATE_PORT",
-    "OLLAMA_URL",
-    "OLLAMA_PORT",
+    "LOCAL_MODELS_URL",
+    "LOCAL_MODELS_PORT",
     "CODE_EMBED_URL",
     "CODE_EMBED_PORT",
     // Portability keys (merged from the former
@@ -5064,8 +5399,19 @@ fn unregister_by_name_keys() -> std::collections::HashSet<&'static str> {
 /// The routing keys a `strip-routing` reply says were removed (any file).
 pub(crate) fn routing_strip_removed(reply: &serde_json::Value) -> Vec<String> {
     let mut out = Vec::new();
-    for names in reply.get("removed").and_then(serde_json::Value::as_object).into_iter().flatten() {
-        for name in names.1.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+    for names in reply
+        .get("removed")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        for name in names
+            .1
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+        {
             out.push(name.to_string());
         }
     }
@@ -5079,9 +5425,18 @@ pub(crate) fn routing_strip_removed(reply: &serde_json::Value) -> Vec<String> {
 pub(crate) fn routing_strip_report_lines(reply: &serde_json::Value) -> Vec<String> {
     let mut lines = Vec::new();
     let mut any_left = false;
-    for (rel, names) in reply.get("left").and_then(serde_json::Value::as_object).into_iter().flatten() {
-        let names: Vec<&str> =
-            names.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+    for (rel, names) in reply
+        .get("left")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let names: Vec<&str> = names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
         if !names.is_empty() {
             any_left = true;
             lines.push(format!(
@@ -5093,14 +5448,24 @@ pub(crate) fn routing_strip_report_lines(reply: &serde_json::Value) -> Vec<Strin
         }
     }
     // Only when it explains something: a key was left for want of evidence.
-    if any_left && reply.get("projection").and_then(serde_json::Value::as_str) == Some("unavailable") {
+    if any_left
+        && reply.get("projection").and_then(serde_json::Value::as_str) == Some("unavailable")
+    {
         lines.push(format!(
             "could not work out the values VCO writes for this project ({}), so no \
              routing key outside VCO's .claude/env block was removed",
-            reply.get("projection_error").and_then(serde_json::Value::as_str).unwrap_or("unknown")
+            reply
+                .get("projection_error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
         ));
     }
-    for e in reply.get("errors").and_then(serde_json::Value::as_array).into_iter().flatten() {
+    for e in reply
+        .get("errors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(msg) = e.as_str() {
             lines.push(msg.to_string());
         }
@@ -5158,7 +5523,9 @@ pub(crate) fn surgically_strip_env_surfaces_checked(
         match crate::services::vco_lib_bridge::strip_project_env_keys(root, folder, &by_name) {
             Ok(outcome) => {
                 warnings.extend(env_strip_report_lines(&folder.join(".env"), &outcome));
-                for k in outcome.removed { keys.insert(k); }
+                for k in outcome.removed {
+                    keys.insert(k);
+                }
             }
             Err(e) => warnings.push(format!(
                 "could not strip VCO's keys from {}: {}",
@@ -5178,7 +5545,9 @@ pub(crate) fn surgically_strip_env_surfaces_checked(
     //      deleted. A different value is the user's: left, and named here.
     //      This replaced a Rust `.claude/env` rewrite and a by-name JSON strip.
     let canonical: Vec<&str> = unregister_by_name_keys().into_iter().collect();
-    match crate::services::vco_lib_bridge::strip_routing_env_keys(root, folder, project_id, &canonical) {
+    match crate::services::vco_lib_bridge::strip_routing_env_keys(
+        root, folder, project_id, &canonical,
+    ) {
         Ok(reply) => {
             keys.extend(routing_strip_removed(&reply));
             warnings.extend(routing_strip_report_lines(&reply));
@@ -5264,7 +5633,12 @@ pub(crate) fn strip_proven_secret_values(
                     }
                 }
             }
-            for e in reply.get("errors").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            for e in reply
+                .get("errors")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 if let Some(msg) = e.as_str() {
                     warnings.push(msg.to_string());
                 }
@@ -5302,8 +5676,18 @@ pub(crate) fn strip_proven_secret_values(
 /// whose removal failed. Key names only.
 pub(crate) fn not_removed_secret_values(reply: &serde_json::Value) -> Vec<String> {
     let mut out = Vec::new();
-    for (rel, names) in reply.get("not_removed").and_then(serde_json::Value::as_object).into_iter().flatten() {
-        for name in names.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+    for (rel, names) in reply
+        .get("not_removed")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        for name in names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+        {
             out.push(format!("{} in {}", name, rel));
         }
     }
@@ -5393,7 +5777,7 @@ async fn drop_owned_collections(
         warnings.push(
             "drop-collections skipped: no Python 3.11+ on PATH. \
              Per-project Weaviate collections were NOT dropped."
-            .to_string(),
+                .to_string(),
         );
         return (dropped, warnings);
     }
@@ -5431,7 +5815,7 @@ async fn drop_owned_collections(
         cmd.arg("--dry-run");
     }
     cmd.current_dir(&orch_root)
-    .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null());
 
     #[cfg(windows)]
     {
@@ -5465,24 +5849,30 @@ async fn drop_owned_collections(
             }
             if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
                 for e in errs {
-                    let coll = e.get("collection")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
-                    let msg = e.get("error")
-                        .and_then(|c| c.as_str()).unwrap_or("?");
-                    warnings.push(format!(
-                        "drop-collections error on {}: {}", coll, msg
-                    ));
+                    let coll = e.get("collection").and_then(|c| c.as_str()).unwrap_or("?");
+                    let msg = e.get("error").and_then(|c| c.as_str()).unwrap_or("?");
+                    warnings.push(format!("drop-collections error on {}: {}", coll, msg));
                 }
             }
             // Kept classes and the checks it could not run are not failures:
             // after the error check above, so they never mask an exit code.
             let errors_reported = warnings.len();
-            for k in v.get("kept").and_then(|x| x.as_array()).into_iter().flatten() {
+            for k in v
+                .get("kept")
+                .and_then(|x| x.as_array())
+                .into_iter()
+                .flatten()
+            {
                 let coll = k.get("collection").and_then(|c| c.as_str()).unwrap_or("?");
                 let why = k.get("reason").and_then(|c| c.as_str()).unwrap_or("?");
                 warnings.push(format!("collection {} kept: {}", coll, why));
             }
-            for n in v.get("notes").and_then(|x| x.as_array()).into_iter().flatten() {
+            for n in v
+                .get("notes")
+                .and_then(|x| x.as_array())
+                .into_iter()
+                .flatten()
+            {
                 if let Some(s) = n.as_str() {
                     warnings.push(format!("drop-collections: {}", s));
                 }
@@ -5491,9 +5881,15 @@ async fn drop_owned_collections(
                 warnings.push(format!(
                     "drop-collections exit {} (no JSON errors[]; stderr: {})",
                     out.status,
-                    stderr.lines().rev().take(3)
-                        .collect::<Vec<_>>().into_iter().rev()
-                        .collect::<Vec<_>>().join(" | ")
+                    stderr
+                        .lines()
+                        .rev()
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join(" | ")
                 ));
             }
         }
@@ -5503,9 +5899,15 @@ async fn drop_owned_collections(
                  stderr tail: {}. Per-project Weaviate collections may \
                  NOT have been dropped.",
                 parse_err,
-                stderr.lines().rev().take(3)
-                    .collect::<Vec<_>>().into_iter().rev()
-                    .collect::<Vec<_>>().join(" | ")
+                stderr
+                    .lines()
+                    .rev()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             ));
         }
     }
@@ -5551,6 +5953,15 @@ pub async fn delete_project_v2(
     unregister_project(db.inner(), &id, options.unwrap_or_default()).await
 }
 
+/// A-022: how many RL training events this project has — the number the
+/// unregister panel names next to "Also delete this project's N RL training
+/// events". Counted on an index (payloads are not read).
+#[command]
+pub async fn count_project_rl_events(id: String, db: State<'_, Db>) -> Result<u64, String> {
+    db.ensure_live()?;
+    db.count_project_rl_events(&id)
+}
+
 /// v0.2.106: the ONE implementation of "Remove from VCO", shared by the GUI
 /// command above and the terminal command `vct-launcher --remove-project`
 /// (`lib.rs::handle_remove_project_cli`). The two surfaces differ only in how
@@ -5572,6 +5983,16 @@ pub(crate) async fn unregister_project(
     let row = db
         .get_project(&id)?
         .ok_or_else(|| format!("project {} not found", id))?;
+
+    // Wave-2 check L-3: the row delete below refuses while `rl_events` still
+    // has its foreign key to `projects` (migration 053 did not apply) — the
+    // delete would cascade the events the user chose to keep. Ask that FIRST,
+    // so a refusal leaves the project registered with its files, collections,
+    // secrets state and grants untouched. With "delete the events too" the
+    // cascade removes nothing the user wants, so there is nothing to refuse.
+    if !opts.delete_rl_events {
+        db.refuse_if_project_delete_cascades_rl_events()?;
+    }
 
     let mut report = UnregisterReport {
         project_id: row.id.clone(),
@@ -5715,6 +6136,43 @@ pub(crate) async fn unregister_project(
         }
     };
 
+    // Step 2.9 (A-022): the project's RL training events. Kept by default —
+    // the row delete below no longer reaches rl_events (migration 053), so
+    // they stay with their project_id and project_name. Deleted only when
+    // the user ticked "Also delete this project's N RL training events": in
+    // bounded batches, each its own short transaction, yielding between
+    // batches so the launcher's one DB connection is never held for long.
+    // A batch that fails STOPS the unregister before the row goes — the
+    // project stays registered, so the user can run it again and the events
+    // they asked to delete never outlive the only GUI that can delete them.
+    if opts.delete_rl_events {
+        loop {
+            let n = db
+                .delete_project_rl_events_batch(&id, RL_EVENTS_DELETE_BATCH)
+                .map_err(|e| {
+                    format!(
+                        "Unregister did not finish: deleting this project's RL training events \
+                         failed after {} were deleted ({}). The project is still registered; \
+                         run the unregister again to finish.",
+                        report.rl_events_deleted, e
+                    )
+                })?;
+            if n == 0 {
+                break;
+            }
+            report.rl_events_deleted += n;
+            tokio::task::yield_now().await;
+        }
+    } else {
+        match db.count_project_rl_events(&id) {
+            Ok(n) => report.rl_events_kept = n,
+            Err(e) => report.warnings.push(format!(
+                "could not count this project's RL training events ({}); they are kept",
+                e
+            )),
+        }
+    }
+
     // Step 3 (always): audit + DB delete + change log.
     db.audit(
         "project_delete",
@@ -5728,10 +6186,17 @@ pub(crate) async fn unregister_project(
             "files_kept_modified_count": report.files_kept_modified.len(),
             "keys_purged_from_env_count": report.keys_purged_from_env.len(),
             "collections_dropped_count": report.collections_dropped.len(),
+            "delete_rl_events": opts.delete_rl_events,
+            "rl_events_kept": report.rl_events_kept,
+            "rl_events_deleted_before_row": report.rl_events_deleted,
             "warnings_count": report.warnings.len(),
         }),
     )?;
-    db.delete_project(&id)?;
+    if opts.delete_rl_events {
+        report.rl_events_deleted += db.delete_project_and_rl_events(&id)?;
+    } else {
+        db.delete_project(&id)?;
+    }
     let _ = db.log_change("projects", "delete", Some(&id), Some(&id));
 
     // v0.2.49 Step F MF4: now that the project's own rows are gone
@@ -5910,8 +6375,8 @@ pub async fn probe_stale_derived_collections(
         // Soft: no Python → no probe → no modal. Don't block.
         return Ok(Vec::new());
     }
-    let orch_root = find_local_repo_root()
-        .map_err(|e| format!("orchestrator root not found: {}", e))?;
+    let orch_root =
+        find_local_repo_root().map_err(|e| format!("orchestrator root not found: {}", e))?;
 
     let folder_str = folder.to_string_lossy().to_string();
     // v0.2.74 (Fable-review F3): venv python first — the edges/probes import
@@ -5978,9 +6443,7 @@ pub async fn probe_stale_derived_collections(
                             .collect()
                     })
                     .unwrap_or_default(),
-                regenerate_est_seconds: p
-                    .get("regenerate_est_seconds")
-                    .and_then(|x| x.as_i64()),
+                regenerate_est_seconds: p.get("regenerate_est_seconds").and_then(|x| x.as_i64()),
                 has_cross_project_shared_nodes: p
                     .get("has_cross_project_shared_nodes")
                     .and_then(|x| x.as_bool()),
@@ -6048,8 +6511,8 @@ pub async fn apply_stale_derived_choice(
         res.error = Some("no Python 3.11+ on PATH; cannot apply the choice".into());
         return Ok(res);
     }
-    let orch_root = find_local_repo_root()
-        .map_err(|e| format!("orchestrator root not found: {}", e))?;
+    let orch_root =
+        find_local_repo_root().map_err(|e| format!("orchestrator root not found: {}", e))?;
     let folder_str = folder.to_string_lossy().to_string();
 
     // v0.2.74 (Fable-review F3): venv python first — migrate-schema imports
@@ -6126,10 +6589,7 @@ pub async fn apply_stale_derived_choice(
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
-        res.error = v
-            .get("error")
-            .and_then(|x| x.as_str())
-            .map(String::from);
+        res.error = v.get("error").and_then(|x| x.as_str()).map(String::from);
     } else {
         // defer: the deferral write is the success signal.
         res.deferred = v
@@ -6376,7 +6836,11 @@ mod tests {
     fn root_autobuild_skip_acts_on_update_of_root_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
-        assert!(update_should_skip_root_autobuild(&root, Some(root.clone()), false));
+        assert!(update_should_skip_root_autobuild(
+            &root,
+            Some(root.clone()),
+            false
+        ));
     }
 
     #[test]
@@ -6386,7 +6850,11 @@ mod tests {
         let project = tmp.path().join("some-project");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&project).unwrap();
-        assert!(!update_should_skip_root_autobuild(&project, Some(root), false));
+        assert!(!update_should_skip_root_autobuild(
+            &project,
+            Some(root),
+            false
+        ));
     }
 
     #[test]
@@ -6394,7 +6862,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         // Even a folder == root does NOT skip on the CREATE path.
-        assert!(!update_should_skip_root_autobuild(&root, Some(root.clone()), true));
+        assert!(!update_should_skip_root_autobuild(
+            &root,
+            Some(root.clone()),
+            true
+        ));
     }
 
     #[test]
@@ -6429,6 +6901,41 @@ mod tests {
             remedy_gui: None,
             remedy_cli: None,
         }
+    }
+
+    /// `project_ids` (the post-update prompt's subset): registry order kept,
+    /// unknown ids ignored, `None` = all, an empty list = none.
+    #[test]
+    fn update_all_row_selection_keeps_registry_order_and_ignores_unknown_ids() {
+        fn id<'a>(r: &'a &'static str) -> &'a str {
+            r
+        }
+        let rows = vec!["a", "b", "c"];
+        assert_eq!(
+            select_update_all_rows(rows.clone(), None, id),
+            vec!["a", "b", "c"]
+        );
+        let pick = vec!["c".to_string(), "a".to_string(), "zz".to_string()];
+        assert_eq!(
+            select_update_all_rows(rows.clone(), Some(&pick), id),
+            vec!["a", "c"]
+        );
+        let none: Vec<String> = Vec::new();
+        assert!(select_update_all_rows(rows, Some(&none), id).is_empty());
+    }
+
+    #[test]
+    fn update_all_options_absent_project_ids_mean_all() {
+        let o: UpdateAllOptions = serde_json::from_str(r#"{"stop_on_error":false}"#).unwrap();
+        assert!(o.project_ids.is_none());
+        assert!(!o.stop_on_error);
+        let o: UpdateAllOptions = serde_json::from_str(r#"{"project_ids":["p1","p2"]}"#).unwrap();
+        assert_eq!(
+            o.project_ids,
+            Some(vec!["p1".to_string(), "p2".to_string()])
+        );
+        assert!(o.stop_on_error);
+        assert!(UpdateAllOptions::default().project_ids.is_none());
     }
 
     /// The pure decision truth table: skip = is_root && verdict == "current".
@@ -6536,6 +7043,44 @@ mod tests {
         );
     }
 
+    /// The order [`record_check_then_spawn`] promises, recorded by the steps
+    /// themselves. The check yields before it finishes: the spawn step must
+    /// not even START until the awaited check is DONE, since the spawns give a
+    /// fresh project the classes the check would otherwise probe mid-birth.
+    #[tokio::test]
+    async fn post_bundle_steps_record_then_check_then_spawn() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let log = |step: &'static str| calls.lock().unwrap().push(step);
+
+        let warnings = record_check_then_spawn(
+            || async {
+                tokio::task::yield_now().await;
+                log("recorded");
+                Some("record warning".to_string())
+            },
+            || async {
+                log("check started");
+                tokio::task::yield_now().await;
+                log("check finished");
+                vec!["check warning".to_string()]
+            },
+            || {
+                log("spawn called");
+                async {
+                    log("spawned");
+                    vec!["spawn warning".to_string()]
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["recorded", "check started", "check finished", "spawn called", "spawned"]
+        );
+        assert_eq!(warnings, ["record warning", "check warning", "spawn warning"]);
+    }
+
     // ─── v0.2.71 Piece 5b: kg-sync spawn gate (skip-when-unchanged) ─────
 
     #[test]
@@ -6636,10 +7181,7 @@ mod tests {
              must NOT be treated as a KG content change"
         );
         assert!(
-            !should_spawn_kg_sync_on_bundle(
-                false,
-                envelope_kg_or_docs_content_changed(&retired)
-            ),
+            !should_spawn_kg_sync_on_bundle(false, envelope_kg_or_docs_content_changed(&retired)),
             "a retirement-only UPDATE must NOT spawn a re-embed"
         );
     }
@@ -6753,7 +7295,10 @@ mod tests {
         assert_eq!(sanitize_kg_collection("My Project"), "MyProject");
         assert_eq!(sanitize_kg_collection("my-project"), "MyProject");
         assert_eq!(sanitize_kg_collection("snake_case_name"), "SnakeCaseName");
-        assert_eq!(sanitize_kg_collection("Already CamelCase"), "AlreadyCamelCase");
+        assert_eq!(
+            sanitize_kg_collection("Already CamelCase"),
+            "AlreadyCamelCase"
+        );
         // X-1 / v0.2.76: out-of-domain input unifies to the sentinel prefix
         // "vct" (matches Python; no more "P"-prepend / "Project").
         assert_eq!(sanitize_kg_collection("123-leading-digit"), "vct");
@@ -6838,10 +7383,8 @@ mod tests {
     /// A scratch project folder whose `.env` holds `content`; returns the
     /// `.env` path (its parent is the folder the repair takes).
     fn b12_tmp_env(content: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "vct-b12-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vct-b12-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".env");
         std::fs::write(&path, content).unwrap();
@@ -6857,7 +7400,7 @@ mod tests {
         let env = b12_tmp_env(
             "# project env\n\
              KG_COLLECTION=KnowledgeGraph\n\
-             OLLAMA_URL=http://localhost:11435\n",
+             LOCAL_MODELS_URL=http://localhost:11435\n",
         );
         let out = b12(&env, "My Test");
         match out {
@@ -6874,7 +7417,7 @@ mod tests {
             rewritten
         );
         // Other lines preserved verbatim.
-        assert!(rewritten.contains("OLLAMA_URL=http://localhost:11435"));
+        assert!(rewritten.contains("LOCAL_MODELS_URL=http://localhost:11435"));
         assert!(rewritten.starts_with("# project env\n"));
         let _ = std::fs::remove_file(&env);
     }
@@ -6923,7 +7466,7 @@ mod tests {
 
     #[test]
     fn b12_repair_no_change_when_no_kg_collection_line() {
-        let env = b12_tmp_env("OLLAMA_URL=http://localhost:11435\n");
+        let env = b12_tmp_env("LOCAL_MODELS_URL=http://localhost:11435\n");
         let before = std::fs::read_to_string(&env).unwrap();
         let out = b12(&env, "My Test");
         assert_eq!(out, B12Outcome::NoChangeNeeded);
@@ -6934,10 +7477,8 @@ mod tests {
 
     #[test]
     fn b12_repair_no_change_when_env_file_missing() {
-        let folder = std::env::temp_dir().join(format!(
-            "vct-b12-missing-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("vct-b12-missing-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&folder).unwrap();
         let out = b12_repair_stale_kg_collection(None, &folder, "My Test").unwrap();
         assert_eq!(out, B12Outcome::NoChangeNeeded);
@@ -6958,7 +7499,9 @@ mod tests {
         let out = b12(&env, "My Test");
         assert!(matches!(out, B12Outcome::Repaired { .. }));
         let rewritten = std::fs::read_to_string(&env).unwrap();
-        let canonical_count = rewritten.matches("KG_COLLECTION=MyTest_KnowledgeGraph").count();
+        let canonical_count = rewritten
+            .matches("KG_COLLECTION=MyTest_KnowledgeGraph")
+            .count();
         let stale_count = rewritten
             .lines()
             .filter(|l| l.trim() == "KG_COLLECTION=KnowledgeGraph")
@@ -7015,7 +7558,11 @@ mod tests {
         // The child's OWN empty PATH — the lookup uses it — so the process
         // PATH is never blanked (tests in this crate run in parallel; a
         // process-wide blank PATH made concurrent spawns of `python3` fail).
-        let res = std::process::Command::new("code").silent().env("PATH", "").arg(".").spawn();
+        let res = std::process::Command::new("code")
+            .silent()
+            .env("PATH", "")
+            .arg(".")
+            .spawn();
         let err = res.expect_err("expected NotFound when PATH is empty");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
@@ -7041,10 +7588,8 @@ mod tests {
         //   2. Generate a unique slug for the chosen name.
         //   3. Insert the project row.
         //   4. Write the per-project env files (mirrors create_project_v2).
-        let folder = std::env::temp_dir().join(format!(
-            "vct-bug28-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("vct-bug28-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&folder).unwrap();
 
         let id = uuid::Uuid::new_v4().to_string();
@@ -7094,15 +7639,25 @@ mod tests {
     /// `create_project_v2` leaves it before the `.env` write. Keep the guard.
     fn env_fixture(
         name: &str,
-    ) -> (vct_launcher_core::test_env::StateDirGuard, String, std::path::PathBuf) {
+    ) -> (
+        vct_launcher_core::test_env::StateDirGuard,
+        String,
+        std::path::PathBuf,
+    ) {
         let guard = vct_launcher_core::test_env::state_dir_guard();
         let folder = guard.path().join("project");
         std::fs::create_dir_all(&folder).unwrap();
         let db = Db::open().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let slug = db.generate_unique_slug(name).unwrap();
-        db.insert_project(&id, name, &folder.display().to_string(), ProjectHost::Base, &slug)
-            .unwrap();
+        db.insert_project(
+            &id,
+            name,
+            &folder.display().to_string(),
+            ProjectHost::Base,
+            &slug,
+        )
+        .unwrap();
         (guard, id, folder)
     }
 
@@ -7136,17 +7691,30 @@ mod tests {
             .unwrap();
         let after_apply = std::fs::read_to_string(&env_path).unwrap();
         let active_kg = |text: &str| -> Vec<String> {
-            text.lines().filter(|l| l.starts_with("KG_COLLECTION=")).map(str::to_string).collect()
+            text.lines()
+                .filter(|l| l.starts_with("KG_COLLECTION="))
+                .map(str::to_string)
+                .collect()
         };
-        assert_eq!(active_kg(&after_apply), ["KG_COLLECTION=KnowledgeGraph"], "{after_apply}");
+        assert_eq!(
+            active_kg(&after_apply),
+            ["KG_COLLECTION=KnowledgeGraph"],
+            "{after_apply}"
+        );
 
         let outcome = b12_repair_stale_kg_collection(None, &folder, "Acme").unwrap();
         assert!(matches!(outcome, B12Outcome::Repaired { .. }));
         let repaired = std::fs::read_to_string(&env_path).unwrap();
         let kg = active_kg(&repaired);
         assert_eq!(kg.len(), 1, "{repaired}");
-        assert!(kg[0].starts_with("KG_COLLECTION=Acme_KnowledgeGraph"), "{repaired}");
-        assert!(repaired.contains("MY_VAR=hello\n"), "user keys must be preserved:\n{repaired}");
+        assert!(
+            kg[0].starts_with("KG_COLLECTION=Acme_KnowledgeGraph"),
+            "{repaired}"
+        );
+        assert!(
+            repaired.contains("MY_VAR=hello\n"),
+            "user keys must be preserved:\n{repaired}"
+        );
     }
 
     /// Rename's `.env` drift advice (v0.2.97): no warning when the WINNING
@@ -7162,16 +7730,24 @@ mod tests {
         };
         assert!(dotenv_kg_drift_warning("/p", "id-1", "Acme_KG", "Acme_KG", true, ports).is_none());
 
-        let block = dotenv_kg_drift_warning("/p q", "id-1", "Acme_KG", "Old_KG", true, ports).unwrap();
-        assert!(block.contains(
-            "`python -m vco_lib.env_template apply --project-id id-1 --project-folder '/p q' \
+        let block =
+            dotenv_kg_drift_warning("/p q", "id-1", "Acme_KG", "Old_KG", true, ports).unwrap();
+        assert!(
+            block.contains(
+                "`python -m vco_lib.env_template apply --project-id id-1 --project-folder '/p q' \
              --weaviate-port 18081 --ollama-port 11435 --code-embed-port 11440`"
-        ), "{block}");
+            ),
+            "{block}"
+        );
         assert!(block.contains("VCO-managed block") && !block.contains("install-bundle"));
 
-        let user = dotenv_kg_drift_warning("/p", "id-1", "Acme_KG", "Mine_KG", false, ports).unwrap();
+        let user =
+            dotenv_kg_drift_warning("/p", "id-1", "Acme_KG", "Mine_KG", false, ports).unwrap();
         assert!(user.contains("That line is yours") && user.contains("KG_COLLECTION=Acme_KG"));
-        assert!(user.contains("python -m vco_lib.env_template apply") && !user.contains("install-bundle"));
+        assert!(
+            user.contains("python -m vco_lib.env_template apply")
+                && !user.contains("install-bundle")
+        );
     }
 
     /// The advice's inputs come from the writer's own parser: the LAST active
@@ -7179,15 +7755,26 @@ mod tests {
     /// `apply` really fixes a drifted block (end to end, real child).
     #[test]
     fn rename_reads_the_winning_kg_assignment_and_apply_fixes_block_drift() {
-        use crate::services::vco_lib_bridge::{apply_project_env_template, read_project_env_assignment};
+        use crate::services::vco_lib_bridge::{
+            apply_project_env_template, read_project_env_assignment,
+        };
         let (_guard, id, folder) = env_fixture("Acme");
         let env_path = folder.join(".env");
-        assert_eq!(read_project_env_assignment(None, &folder, "KG_COLLECTION").unwrap(), (None, false));
+        assert_eq!(
+            read_project_env_assignment(None, &folder, "KG_COLLECTION").unwrap(),
+            (None, false)
+        );
 
         apply_project_env_template(None, &folder, &id, ENV_PORTS).unwrap();
         let fresh = std::fs::read_to_string(&env_path).unwrap();
-        std::fs::write(&env_path, fresh.replace("\nKG_COLLECTION=Acme_KnowledgeGraph\n", "\nKG_COLLECTION=Drifted\n"))
-            .unwrap();
+        std::fs::write(
+            &env_path,
+            fresh.replace(
+                "\nKG_COLLECTION=Acme_KnowledgeGraph\n",
+                "\nKG_COLLECTION=Drifted\n",
+            ),
+        )
+        .unwrap();
         assert_eq!(
             read_project_env_assignment(None, &folder, "KG_COLLECTION").unwrap(),
             (Some("Drifted".to_string()), true)
@@ -7218,13 +7805,8 @@ mod tests {
     fn shared_kg_write_disabled_db_roundtrip() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(
-            &pid,
-            "Acme",
-            "/tmp/acme",
-            ProjectHost::Base,
-            "acme",
-        ).unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
 
         // Default: no row → false.
         assert_eq!(get_shared_kg_write_disabled(&db, &pid).unwrap(), false);
@@ -7235,7 +7817,8 @@ mod tests {
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_WRITE_DISABLED,
             &serde_json::Value::Bool(true),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(get_shared_kg_write_disabled(&db, &pid).unwrap(), true);
 
         // Flip to false.
@@ -7244,7 +7827,8 @@ mod tests {
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_WRITE_DISABLED,
             &serde_json::Value::Bool(false),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(get_shared_kg_write_disabled(&db, &pid).unwrap(), false);
     }
 
@@ -7256,13 +7840,8 @@ mod tests {
     fn shared_kg_legacy_setting_migrates_on_first_read() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(
-            &pid,
-            "Acme",
-            "/tmp/acme",
-            ProjectHost::Base,
-            "acme",
-        ).unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
 
         // Seed only the legacy row (simulating a project upgraded from
         // pre-rename launcher).
@@ -7271,10 +7850,15 @@ mod tests {
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
             &serde_json::Value::Bool(true),
-        ).unwrap();
+        )
+        .unwrap();
         // Sanity: no canonical row yet.
         assert!(db
-            .get_setting(&pid, KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_WRITE_DISABLED)
+            .get_setting(
+                &pid,
+                KG_GATE_MODULE_ID,
+                SETTING_KEY_SHARED_KG_WRITE_DISABLED
+            )
             .unwrap()
             .is_none());
 
@@ -7283,13 +7867,24 @@ mod tests {
 
         // After the read: canonical row exists, legacy row removed.
         let canonical = db
-            .get_setting(&pid, KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_WRITE_DISABLED)
+            .get_setting(
+                &pid,
+                KG_GATE_MODULE_ID,
+                SETTING_KEY_SHARED_KG_WRITE_DISABLED,
+            )
             .unwrap();
         assert_eq!(canonical, Some(serde_json::Value::Bool(true)));
         let legacy = db
-            .get_setting(&pid, KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY)
+            .get_setting(
+                &pid,
+                KG_GATE_MODULE_ID,
+                SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
+            )
             .unwrap();
-        assert!(legacy.is_none(), "legacy row must be deleted after migration");
+        assert!(
+            legacy.is_none(),
+            "legacy row must be deleted after migration"
+        );
 
         // Second read is idempotent — still returns the same value, leaves
         // canonical row in place.
@@ -7303,32 +7898,36 @@ mod tests {
     fn shared_kg_canonical_wins_over_legacy_when_both_present() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(
-            &pid,
-            "Acme",
-            "/tmp/acme",
-            ProjectHost::Base,
-            "acme",
-        ).unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
 
         db.set_setting(
             &pid,
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_WRITE_DISABLED,
             &serde_json::Value::Bool(false),
-        ).unwrap();
+        )
+        .unwrap();
         db.set_setting(
             &pid,
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
             &serde_json::Value::Bool(true),
-        ).unwrap();
+        )
+        .unwrap();
 
-        assert_eq!(get_shared_kg_write_disabled(&db, &pid).unwrap(), false,
-                   "canonical 'false' must win over legacy 'true'");
+        assert_eq!(
+            get_shared_kg_write_disabled(&db, &pid).unwrap(),
+            false,
+            "canonical 'false' must win over legacy 'true'"
+        );
         // Legacy row pruned.
         let legacy = db
-            .get_setting(&pid, KG_GATE_MODULE_ID, SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY)
+            .get_setting(
+                &pid,
+                KG_GATE_MODULE_ID,
+                SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
+            )
             .unwrap();
         assert!(legacy.is_none());
     }
@@ -7341,7 +7940,8 @@ mod tests {
     fn legacy_get_shared_kg_opt_out_delegates_correctly() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
 
         // No row → both functions return false.
         assert_eq!(get_shared_kg_opt_out(&db, &pid).unwrap(), false);
@@ -7353,7 +7953,8 @@ mod tests {
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_WRITE_DISABLED,
             &serde_json::Value::Bool(true),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(get_shared_kg_opt_out(&db, &pid).unwrap(), true);
         assert_eq!(get_shared_kg_write_disabled(&db, &pid).unwrap(), true);
     }
@@ -7373,7 +7974,14 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
-        db.insert_project(&pid, "Acme", tmp.to_str().unwrap(), ProjectHost::Base, "acme").unwrap();
+        db.insert_project(
+            &pid,
+            "Acme",
+            tmp.to_str().unwrap(),
+            ProjectHost::Base,
+            "acme",
+        )
+        .unwrap();
 
         // Same DB write the command does.
         db.set_setting(
@@ -7381,13 +7989,20 @@ mod tests {
             KG_GATE_MODULE_ID,
             SETTING_KEY_SHARED_KG_WRITE_DISABLED,
             &serde_json::Value::Bool(true),
-        ).unwrap();
+        )
+        .unwrap();
 
         // The canonical const aliases the new key, so legacy callers that
         // referenced SETTING_KEY_SHARED_KG_OPT_OUT now write under the
         // canonical key automatically — no double-write hazard.
-        assert_eq!(SETTING_KEY_SHARED_KG_OPT_OUT, SETTING_KEY_SHARED_KG_WRITE_DISABLED);
-        assert_ne!(SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY, SETTING_KEY_SHARED_KG_WRITE_DISABLED);
+        assert_eq!(
+            SETTING_KEY_SHARED_KG_OPT_OUT,
+            SETTING_KEY_SHARED_KG_WRITE_DISABLED
+        );
+        assert_ne!(
+            SETTING_KEY_SHARED_KG_OPT_OUT_LEGACY,
+            SETTING_KEY_SHARED_KG_WRITE_DISABLED
+        );
 
         // The persisted value reads back through the ONE getter the env
         // projection resolves from, regardless of which command name
@@ -7423,11 +8038,13 @@ mod tests {
     fn rename_leaves_access_rows_untouched() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
 
         // Seed the access matrix as `create_project_v2` would (3 rows: own
         // primary write, own dev write, shared write).
-        db.populate_kg_collection_access_for_project(&pid, "Acme").unwrap();
+        db.populate_kg_collection_access_for_project(&pid, "Acme")
+            .unwrap();
         let before = db.kg_list_access(&pid).unwrap();
         assert_eq!(before.len(), 3);
 
@@ -7435,14 +8052,27 @@ mod tests {
         // no-op) propagation call the hub-CLI path still routes through.
         db.rename_project(&pid, "Beta", Some("beta")).unwrap();
         let warnings = db.propagate_kg_access_on_rename(&pid, "Acme", "Beta");
-        assert!(warnings.is_empty(), "retired no-op emits no warnings: {:?}", warnings);
+        assert!(
+            warnings.is_empty(),
+            "retired no-op emits no warnings: {:?}",
+            warnings
+        );
 
         let after = db.kg_list_access(&pid).unwrap();
-        assert_eq!(before, after, "rename must leave the access matrix byte-identical");
+        assert_eq!(
+            before, after,
+            "rename must leave the access matrix byte-identical"
+        );
         let names: std::collections::HashSet<&str> =
             after.iter().map(|(c, _)| c.as_str()).collect();
-        assert!(names.contains("Acme_KnowledgeGraph"), "creation-time KG row survives");
-        assert!(names.contains("Acme_Development"), "creation-time dev row survives");
+        assert!(
+            names.contains("Acme_KnowledgeGraph"),
+            "creation-time KG row survives"
+        );
+        assert!(
+            names.contains("Acme_Development"),
+            "creation-time dev row survives"
+        );
         assert!(
             !names.iter().any(|c| c.starts_with("Beta")),
             "no new-name-derived rows may be minted (they would be phantoms): {:?}",
@@ -7461,7 +8091,8 @@ mod tests {
         let pid = uuid::Uuid::new_v4().to_string();
         let td = tempfile::TempDir::new().unwrap();
         let folder = td.path().to_string_lossy().to_string();
-        db.insert_project(&pid, "Acme", &folder, ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", &folder, ProjectHost::Base, "acme")
+            .unwrap();
         db.set_project_codegraph_binding(
             &pid,
             "Acme", // canonical_class_prefix("Acme") — name-derived
@@ -7492,7 +8123,11 @@ mod tests {
         // No rename deferral may land in the project folder (the
         // codegraph_rename_split_pending emitter is deleted).
         assert!(
-            !td.path().join(".claude").join("context").join("UPDATE_DEFERRED.md").exists(),
+            !td.path()
+                .join(".claude")
+                .join("context")
+                .join("UPDATE_DEFERRED.md")
+                .exists(),
             "rename must not write any deferral entry"
         );
     }
@@ -7503,7 +8138,8 @@ mod tests {
     fn rename_leaves_custom_codegraph_binding_untouched() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
         db.set_project_codegraph_binding(
             &pid,
             "TotallyCustomPrefix",
@@ -7527,7 +8163,8 @@ mod tests {
     fn rename_with_no_codegraph_binding_mints_nothing() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
         db.rename_project(&pid, "Beta", Some("beta")).unwrap();
         assert!(db.get_project_codegraph_binding(&pid).unwrap().is_none());
     }
@@ -7539,7 +8176,8 @@ mod tests {
     fn rename_updates_name_and_slug_only() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
         db.set_project_kg_binding(
             &pid,
             "primary",
@@ -7578,8 +8216,10 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let renamed = uuid::Uuid::new_v4().to_string();
         let peer = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&renamed, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
-        db.insert_project(&peer, "Peer", "/tmp/peer", ProjectHost::Base, "peer").unwrap();
+        db.insert_project(&renamed, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
+        db.insert_project(&peer, "Peer", "/tmp/peer", ProjectHost::Base, "peer")
+            .unwrap();
 
         // Renamed project as GRANTOR and as GRANTEE.
         db.codegraph_grant(&renamed, &peer, "read").unwrap();
@@ -7608,17 +8248,22 @@ mod tests {
     fn retired_rename_propagation_leaves_colliding_rows_alone() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
 
-        db.kg_set_access(&pid, "Acme_KnowledgeGraph", "write").unwrap();
-        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(&pid, "Acme_KnowledgeGraph", "write")
+            .unwrap();
+        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "read")
+            .unwrap();
 
         let warnings = db.propagate_kg_access_on_rename(&pid, "Acme", "Beta");
         assert!(warnings.is_empty());
 
         let access = db.kg_list_access(&pid).unwrap();
-        let by_collection: std::collections::HashMap<&str, &str> =
-            access.iter().map(|(c, l)| (c.as_str(), l.as_str())).collect();
+        let by_collection: std::collections::HashMap<&str, &str> = access
+            .iter()
+            .map(|(c, l)| (c.as_str(), l.as_str()))
+            .collect();
         assert_eq!(
             by_collection.get("Acme_KnowledgeGraph"),
             Some(&"write"),
@@ -7638,8 +8283,10 @@ mod tests {
     fn rename_does_not_touch_shared_kg_row() {
         let db = Db::open_in_memory().unwrap();
         let pid = uuid::Uuid::new_v4().to_string();
-        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme").unwrap();
-        db.populate_kg_collection_access_for_project(&pid, "Acme").unwrap();
+        db.insert_project(&pid, "Acme", "/tmp/acme", ProjectHost::Base, "acme")
+            .unwrap();
+        db.populate_kg_collection_access_for_project(&pid, "Acme")
+            .unwrap();
 
         let before = db
             .kg_get_access(&pid, "VibeCodedOrchestrator_KnowledgeGraph")
@@ -7652,8 +8299,11 @@ mod tests {
         let after = db
             .kg_get_access(&pid, "VibeCodedOrchestrator_KnowledgeGraph")
             .unwrap();
-        assert_eq!(after.as_deref(), Some("write"),
-                   "shared row must not be touched by project-name rename");
+        assert_eq!(
+            after.as_deref(),
+            Some("write"),
+            "shared row must not be touched by project-name rename"
+        );
     }
 
     // ─── PR 4 (2026-05-01): bundle install + bootstrap collections ─────
@@ -7672,11 +8322,7 @@ mod tests {
             "#!/bin/sh\necho v1\n",
         )
         .unwrap();
-        std::fs::write(
-            templates.join("hooks").join("foo.ps1"),
-            "Write-Host 'v1'\n",
-        )
-        .unwrap();
+        std::fs::write(templates.join("hooks").join("foo.ps1"), "Write-Host 'v1'\n").unwrap();
         std::fs::write(
             templates.join("hooks").join("_lib").join("find-python.sh"),
             "# find-python v1\n",
@@ -7706,10 +8352,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(templates.join("skills").join("architect")).unwrap();
         std::fs::write(
-            templates
-                .join("skills")
-                .join("architect")
-                .join("SKILL.md"),
+            templates.join("skills").join("architect").join("SKILL.md"),
             "Home: {{HOME}}\n",
         )
         .unwrap();
@@ -7757,7 +8400,10 @@ mod tests {
                 break;
             }
         }
-        panic!("could not find repo root from CARGO_MANIFEST_DIR={}", manifest_dir);
+        panic!(
+            "could not find repo root from CARGO_MANIFEST_DIR={}",
+            manifest_dir
+        );
     }
 
     /// PR 4: invoke the install-bundle Python subprocess against a fake
@@ -7772,12 +8418,20 @@ mod tests {
     #[test]
     fn install_bundle_subprocess_writes_full_tree() {
         // Skip if no Python — CI without python3 shouldn't fail this test.
-        let py = if std::process::Command::new("python3").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        let py = if std::process::Command::new("python3")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             "python3".to_string()
-        } else if std::process::Command::new("python").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        } else if std::process::Command::new("python")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             "python".to_string()
         } else {
@@ -7786,40 +8440,47 @@ mod tests {
         };
 
         let real_root = real_repo_root();
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-bundle-rs-{}", uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-bundle-rs-{}", uuid::Uuid::new_v4().simple()));
         let fake_orch = tmp.join("orch");
         let proj = tmp.join("proj");
         std::fs::create_dir_all(&fake_orch).unwrap();
         std::fs::create_dir_all(&proj).unwrap();
         make_fake_orchestrator(&fake_orch);
 
-        let out = std::process::Command::new(&py).silent()
+        let out = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init",
+                "-m",
+                "vco_lib.project_init",
                 "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
             .output()
             .expect("subprocess failed to start");
 
-        assert!(out.status.success(),
-                "install-bundle exit {}\nstdout={}\nstderr={}",
-                out.status,
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "install-bundle exit {}\nstdout={}\nstderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
 
         let stdout = String::from_utf8_lossy(&out.stdout);
         let payload: serde_json::Value = serde_json::from_str(&stdout)
             .unwrap_or_else(|e| panic!("non-JSON stdout: {}\nraw={}", e, stdout));
 
         // Manifest written.
-        assert!(payload["manifest_written"].as_bool().unwrap_or(false),
-                "manifest must be written");
+        assert!(
+            payload["manifest_written"].as_bool().unwrap_or(false),
+            "manifest must be written"
+        );
         assert!(proj.join(".claude").join(".vco-manifest.json").exists());
 
         // Hook present (OS-aware: sh on Linux/macOS, ps1 on Windows).
@@ -7827,44 +8488,77 @@ mod tests {
         let hook_name = "foo.ps1";
         #[cfg(not(target_os = "windows"))]
         let hook_name = "foo.sh";
-        assert!(proj.join(".claude").join("hooks").join(hook_name).exists(),
-                "hook {} must land in .claude/hooks/", hook_name);
+        assert!(
+            proj.join(".claude").join("hooks").join(hook_name).exists(),
+            "hook {} must land in .claude/hooks/",
+            hook_name
+        );
 
         // _lib hook always-overwritten.
         #[cfg(target_os = "windows")]
         let lib_name = "find-python.ps1";
         #[cfg(not(target_os = "windows"))]
         let lib_name = "find-python.sh";
-        assert!(proj.join(".claude").join("hooks").join("_lib").join(lib_name).exists());
+        assert!(proj
+            .join(".claude")
+            .join("hooks")
+            .join("_lib")
+            .join(lib_name)
+            .exists());
 
         // Scripts present (notably claude_token_counter.py — the ship-blocker
         // gap from the orchestrator-full-surface-inventory).
-        assert!(proj.join(".claude").join("scripts").join("kg-search").exists());
-        assert!(proj.join(".claude").join("scripts").join("claude_token_counter.py").exists());
+        assert!(proj
+            .join(".claude")
+            .join("scripts")
+            .join("kg-search")
+            .exists());
+        assert!(proj
+            .join(".claude")
+            .join("scripts")
+            .join("claude_token_counter.py")
+            .exists());
 
         // Agents with substitutions applied.
-        let coder = std::fs::read_to_string(
-            proj.join(".claude").join("agents").join("coder.md"),
-        ).unwrap();
-        assert!(coder.contains(&fake_orch.to_string_lossy().to_string()),
-                "agent must have {{{{ORCHESTRATOR_ROOT}}}} substituted: {}", coder);
-        assert!(!coder.contains("{{ORCHESTRATOR_ROOT}}"),
-                "placeholder must NOT remain: {}", coder);
+        let coder =
+            std::fs::read_to_string(proj.join(".claude").join("agents").join("coder.md")).unwrap();
+        assert!(
+            coder.contains(&fake_orch.to_string_lossy().to_string()),
+            "agent must have {{{{ORCHESTRATOR_ROOT}}}} substituted: {}",
+            coder
+        );
+        assert!(
+            !coder.contains("{{ORCHESTRATOR_ROOT}}"),
+            "placeholder must NOT remain: {}",
+            coder
+        );
 
         // Skill recursively copied.
-        assert!(proj.join(".claude").join("skills").join("architect").join("SKILL.md").exists());
+        assert!(proj
+            .join(".claude")
+            .join("skills")
+            .join("architect")
+            .join("SKILL.md")
+            .exists());
 
         // v0.2.100 (owner Q3, WP-15): compose files no longer ship into a project.
-        assert!(!proj.join("infrastructure").join("docker-compose.yml").exists());
+        assert!(!proj
+            .join("infrastructure")
+            .join("docker-compose.yml")
+            .exists());
 
         // Settings template smart-merged.
         let settings: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(proj.join(".claude").join("settings.json")).unwrap()
-        ).unwrap();
+            &std::fs::read_to_string(proj.join(".claude").join("settings.json")).unwrap(),
+        )
+        .unwrap();
         // The hooks block from the template is now in the project's
         // settings.json.
-        assert!(settings["hooks"]["PreToolUse"].is_array(),
-                "settings.json must carry the hooks block from template: {}", settings);
+        assert!(
+            settings["hooks"]["PreToolUse"].is_array(),
+            "settings.json must carry the hooks block from template: {}",
+            settings
+        );
 
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -7873,12 +8567,20 @@ mod tests {
     /// "create" actions on top of an unchanged orchestrator.
     #[test]
     fn install_bundle_subprocess_idempotent_on_second_run() {
-        let py = if std::process::Command::new("python3").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        let py = if std::process::Command::new("python3")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             "python3".to_string()
-        } else if std::process::Command::new("python").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        } else if std::process::Command::new("python")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             "python".to_string()
         } else {
@@ -7887,7 +8589,8 @@ mod tests {
         };
         let real_root = real_repo_root();
         let tmp = std::env::temp_dir().join(format!(
-            "vct-bundle-rs-idem-{}", uuid::Uuid::new_v4().simple()
+            "vct-bundle-rs-idem-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         let fake_orch = tmp.join("orch");
         let proj = tmp.join("proj");
@@ -7896,11 +8599,16 @@ mod tests {
         make_fake_orchestrator(&fake_orch);
 
         // First run.
-        let out1 = std::process::Command::new(&py).silent()
+        let out1 = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
@@ -7909,24 +8617,30 @@ mod tests {
         assert!(out1.status.success());
 
         // Second run.
-        let out2 = std::process::Command::new(&py).silent()
+        let out2 = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
             .output()
             .unwrap();
         assert!(out2.status.success());
-        let payload: serde_json::Value = serde_json::from_str(
-            &String::from_utf8_lossy(&out2.stdout)
-        ).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&String::from_utf8_lossy(&out2.stdout)).unwrap();
         // Second run: zero "create" actions (every file is already there
         // from run 1).
-        let creates = payload["actions"]["create"].as_array()
-            .map(|a| a.len()).unwrap_or(0);
+        let creates = payload["actions"]["create"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0);
         assert_eq!(creates, 0, "second run produced {} creates", creates);
 
         std::fs::remove_dir_all(&tmp).ok();
@@ -7963,12 +8677,20 @@ mod tests {
     /// host has podman installed.
     #[test]
     fn bootstrap_collections_soft_fails_to_deferral() {
-        let py = if std::process::Command::new("python3").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        let py = if std::process::Command::new("python3")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             "python3".to_string()
-        } else if std::process::Command::new("python").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        } else if std::process::Command::new("python")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             "python".to_string()
         } else {
@@ -7977,20 +8699,26 @@ mod tests {
         };
         let real_root = real_repo_root();
         let tmp = std::env::temp_dir().join(format!(
-            "vct-bootstrap-rs-{}", uuid::Uuid::new_v4().simple()
+            "vct-bootstrap-rs-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
 
         // Per-test free port → no collision with parallel tests probing
         // the same Weaviate URL.
         let dead_url = format!("http://127.0.0.1:{}", unused_local_port());
-        let out = std::process::Command::new(&py).silent()
+        let out = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init",
+                "-m",
+                "vco_lib.project_init",
                 "bootstrap-collections",
-                "--name", "VideoFrames",
-                "--weaviate-url", &dead_url,
-                "--project-folder", &tmp.to_string_lossy(),
+                "--name",
+                "VideoFrames",
+                "--weaviate-url",
+                &dead_url,
+                "--project-folder",
+                &tmp.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
@@ -7998,11 +8726,13 @@ mod tests {
             .expect("subprocess failed to start");
 
         // Soft-fail: exit 0 even though Weaviate was unreachable.
-        assert!(out.status.success(),
-                "bootstrap-collections must exit 0 on soft-fail (Weaviate down). \
+        assert!(
+            out.status.success(),
+            "bootstrap-collections must exit 0 on soft-fail (Weaviate down). \
                  stdout={} stderr={}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
 
         let stdout = String::from_utf8_lossy(&out.stdout);
         let payload: serde_json::Value = serde_json::from_str(&stdout)
@@ -8011,12 +8741,21 @@ mod tests {
         assert_eq!(payload["deferred"], true);
 
         // Deferral .md landed in the user-project folder.
-        let deferral = tmp.join(".claude").join("context").join("UPDATE_DEFERRED.md");
-        assert!(deferral.exists(),
-                "expected UPDATE_DEFERRED.md at {}", deferral.display());
+        let deferral = tmp
+            .join(".claude")
+            .join("context")
+            .join("UPDATE_DEFERRED.md");
+        assert!(
+            deferral.exists(),
+            "expected UPDATE_DEFERRED.md at {}",
+            deferral.display()
+        );
         let body = std::fs::read_to_string(&deferral).unwrap();
-        assert!(body.contains("weaviate_unreachable_at_bootstrap"),
-                "deferral entry condition_id must match: {}", body);
+        assert!(
+            body.contains("weaviate_unreachable_at_bootstrap"),
+            "deferral entry condition_id must match: {}",
+            body
+        );
 
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -8026,12 +8765,20 @@ mod tests {
     /// Pick whichever python launcher works on this host. Mirrors the
     /// helper used by other PR 4 tests.
     fn pick_python() -> Option<String> {
-        if std::process::Command::new("python3").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        if std::process::Command::new("python3")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             Some("python3".to_string())
-        } else if std::process::Command::new("python").silent().arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false)
+        } else if std::process::Command::new("python")
+            .silent()
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
         {
             Some("python".to_string())
         } else {
@@ -8065,10 +8812,13 @@ mod tests {
             let held = crate::commands::single_flight::bundle_engine_turn(&proj).await;
             let p = proj.clone();
             let engine = tokio::spawn(async move {
-                run_install_bundle_update_with_root(&p, Some(&p)).await
+                run_install_bundle_update_with_root(&p, Some(&p), None).await
             });
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            assert!(!engine.is_finished(), "engine ran while another held the folder's turn");
+            assert!(
+                !engine.is_finished(),
+                "engine ran while another held the folder's turn"
+            );
             drop(held);
             tokio::time::timeout(std::time::Duration::from_secs(120), engine)
                 .await
@@ -8084,9 +8834,8 @@ mod tests {
             return;
         };
         let real_root = real_repo_root();
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-update-rs-{}", uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-update-rs-{}", uuid::Uuid::new_v4().simple()));
         let fake_orch = tmp.join("orch");
         let proj = tmp.join("proj");
         std::fs::create_dir_all(&fake_orch).unwrap();
@@ -8095,19 +8844,26 @@ mod tests {
 
         // Seed a first-install (so we have a manifest + on-disk bundle
         // to "update" against).
-        let out_seed = std::process::Command::new(&py).silent()
+        let out_seed = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
             .output()
             .expect("seed subprocess failed to start");
-        assert!(out_seed.status.success(),
-                "seed install-bundle must succeed: stderr={}",
-                String::from_utf8_lossy(&out_seed.stderr));
+        assert!(
+            out_seed.status.success(),
+            "seed install-bundle must succeed: stderr={}",
+            String::from_utf8_lossy(&out_seed.stderr)
+        );
         // Manifest landed.
         assert!(proj.join(".claude").join(".vco-manifest.json").exists());
 
@@ -8120,9 +8876,39 @@ mod tests {
         let foo_path = fake_orch.join("templates").join("hooks").join("foo.sh");
         std::fs::write(&foo_path, "#!/bin/sh\necho v2\n").unwrap();
         std::fs::write(
-            fake_orch.join("templates").join("scripts").join("brand_new.py"),
+            fake_orch
+                .join("templates")
+                .join("scripts")
+                .join("brand_new.py"),
             "def brand(): return 'new'\n",
-        ).unwrap();
+        )
+        .unwrap();
+
+        // A failed setup from an earlier run must be resolved by THIS real
+        // successful bundle update, through the same wrapper the command uses.
+        let db = Db::open_in_memory().expect("in-memory db");
+        let setup_id = uuid::Uuid::new_v4().to_string();
+        let setup_slug = db.generate_unique_slug("Stale setup").unwrap();
+        db.insert_project(
+            &setup_id,
+            "Stale setup",
+            &proj.to_string_lossy(),
+            ProjectHost::Base,
+            &setup_slug,
+        )
+        .unwrap();
+        db.upsert_project_setup(
+            &setup_id,
+            crate::db::project_setups::status::FAILED,
+            Some(crate::db::project_setups::phase::BUNDLE),
+            Some(0),
+            Some(1),
+            Some(1),
+            None,
+            Some("old schema-migration parse failure"),
+            None,
+        )
+        .unwrap();
 
         // Run update_project_v2's inner subprocess wrapper. This is the
         // exact code path the public command takes after DB lookup,
@@ -8132,24 +8918,42 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (warnings, summary) = rt.block_on(
-            run_install_bundle_update_with_root(&proj, Some(&fake_orch))
-        );
+        let (warnings, summary) = rt.block_on(run_install_bundle_update_with_root(
+            &proj,
+            Some(&fake_orch),
+            Some((&db, setup_id.as_str(), None)),
+        ));
 
         // Hard contract: at least one overwrite (the bumped foo) + one
         // create (the brand_new.py).
-        assert!(summary.overwritten >= 1,
-                "expected ≥1 overwrite; got summary={:?}, warnings={:?}",
-                summary, warnings);
-        assert!(summary.created >= 1,
-                "expected ≥1 create for brand_new.py; got summary={:?}",
-                summary);
+        assert!(
+            summary.overwritten >= 1,
+            "expected ≥1 overwrite; got summary={:?}, warnings={:?}",
+            summary,
+            warnings
+        );
+        assert!(
+            summary.created >= 1,
+            "expected ≥1 create for brand_new.py; got summary={:?}",
+            summary
+        );
         // No errors expected (clean fake orchestrator).
-        assert_eq!(summary.errors_count, 0,
-                   "no errors expected on clean update; warnings={:?}", warnings);
+        assert_eq!(
+            summary.errors_count, 0,
+            "no errors expected on clean update; warnings={:?}",
+            warnings
+        );
+        let setup = db.get_project_setup(&setup_id).unwrap().unwrap();
+        assert_eq!(setup.status, crate::db::project_setups::status::DONE);
+        assert_eq!(setup.finished_at, Some(1));
+        assert_eq!(setup.error_message, None);
 
         // The newly-shipped file actually landed on disk.
-        assert!(proj.join(".claude").join("scripts").join("brand_new.py").exists());
+        assert!(proj
+            .join(".claude")
+            .join("scripts")
+            .join("brand_new.py")
+            .exists());
 
         // Manifest still intact.
         assert!(proj.join(".claude").join(".vco-manifest.json").exists());
@@ -8170,7 +8974,8 @@ mod tests {
         };
         let real_root = real_repo_root();
         let tmp = std::env::temp_dir().join(format!(
-            "vct-update-tally-rs-{}", uuid::Uuid::new_v4().simple()
+            "vct-update-tally-rs-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         let fake_orch = tmp.join("orch");
         let proj = tmp.join("proj");
@@ -8179,11 +8984,16 @@ mod tests {
         make_fake_orchestrator(&fake_orch);
 
         // Seed install.
-        let out_seed = std::process::Command::new(&py).silent()
+        let out_seed = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
@@ -8198,22 +9008,29 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (_warnings, summary) = rt.block_on(
-            run_install_bundle_update_with_root(&proj, Some(&fake_orch))
-        );
+        let (_warnings, summary) = rt.block_on(run_install_bundle_update_with_root(
+            &proj,
+            Some(&fake_orch),
+            None,
+        ));
 
         // No new shipped files, no user mods, identical templates: noop
         // + always_overwritten dominate.
-        assert!(summary.noop > 0 || summary.always_overwritten > 0,
-                "second run on unchanged orchestrator should produce \
-                 noop/always_overwritten ops; summary={:?}", summary);
+        assert!(
+            summary.noop > 0 || summary.always_overwritten > 0,
+            "second run on unchanged orchestrator should produce \
+                 noop/always_overwritten ops; summary={:?}",
+            summary
+        );
         assert_eq!(summary.created, 0);
         assert_eq!(summary.preserved, 0);
         assert_eq!(summary.skipped_existing, 0);
         assert_eq!(summary.errors_count, 0);
         // total_ops() is the sum of every action bucket.
-        assert!(summary.total_ops() > 0,
-                "expected at least one op to have been classified");
+        assert!(
+            summary.total_ops() > 0,
+            "expected at least one op to have been classified"
+        );
 
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -8270,7 +9087,10 @@ mod tests {
             "actions": { "preserve": ["knowledge/VOCABULARY.md"] },
             "knowledge_kept": ["knowledge/VOCABULARY.md"],
         });
-        assert_eq!(UpdateSummary::from_bundle_envelope(&only_knowledge).preserved, 0);
+        assert_eq!(
+            UpdateSummary::from_bundle_envelope(&only_knowledge).preserved,
+            0
+        );
     }
 
     /// D9: adopt lives under `knowledge/**` NEVER (D3 carve-out), so the
@@ -8451,27 +9271,47 @@ mod tests {
         let orch = "/tmp/orch";
 
         let update_expected: Vec<&str> = vec![
-            "-m", "vco_lib.project_init", "install-bundle",
-            "--folder", folder, "--orchestrator-root", orch,
-            "--project-folder", folder,
-            "--update", "--json", // <-- mode flag BEFORE --json (the pinned axis)
+            "-m",
+            "vco_lib.project_init",
+            "install-bundle",
+            "--folder",
+            folder,
+            "--orchestrator-root",
+            orch,
+            "--project-folder",
+            folder,
+            "--update",
+            "--json", // <-- mode flag BEFORE --json (the pinned axis)
         ];
         assert_eq!(
             build_bundle_argv(folder, orch, BundleMode::Update),
-            update_expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            update_expected
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
             "UPDATE argv must be `--update --json` (base order); a `--json --update` \
              regression is the exact D12 incident this pin guards"
         );
 
         let safeadd_expected: Vec<&str> = vec![
-            "-m", "vco_lib.project_init", "install-bundle",
-            "--folder", folder, "--orchestrator-root", orch,
-            "--project-folder", folder,
-            "--json", "--safe-add", // <-- create pushes --json first, then the flag
+            "-m",
+            "vco_lib.project_init",
+            "install-bundle",
+            "--folder",
+            folder,
+            "--orchestrator-root",
+            orch,
+            "--project-folder",
+            folder,
+            "--json",
+            "--safe-add", // <-- create pushes --json first, then the flag
         ];
         assert_eq!(
             build_bundle_argv(folder, orch, BundleMode::Create { safe_add: true }),
-            safeadd_expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            safeadd_expected
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
             "safe-add create argv must be `--json --safe-add` (base create order)"
         );
     }
@@ -8492,13 +9332,25 @@ mod tests {
 
         // Create (safe-add) — `--safe-add`, and NOT `--update`.
         let safe = build_bundle_argv(folder, orch, BundleMode::Create { safe_add: true });
-        assert!(safe.iter().any(|a| a == "--safe-add"), "safe-add must add --safe-add");
-        assert!(!safe.iter().any(|a| a == "--update"), "create must never add --update");
+        assert!(
+            safe.iter().any(|a| a == "--safe-add"),
+            "safe-add must add --safe-add"
+        );
+        assert!(
+            !safe.iter().any(|a| a == "--update"),
+            "create must never add --update"
+        );
 
         // Update — `--update`, and NOT `--safe-add` (XOR).
         let update = build_bundle_argv(folder, orch, BundleMode::Update);
-        assert!(update.iter().any(|a| a == "--update"), "update must add --update");
-        assert!(!update.iter().any(|a| a == "--safe-add"), "update must never add --safe-add");
+        assert!(
+            update.iter().any(|a| a == "--update"),
+            "update must add --update"
+        );
+        assert!(
+            !update.iter().any(|a| a == "--safe-add"),
+            "update must never add --safe-add"
+        );
 
         // Warning-prefix per mode (parse-failure notice keeps its byte-exact
         // `"produced unparseable output"` substring + the per-mode prefix).
@@ -8604,9 +9456,8 @@ mod tests {
             eprintln!("[skip] no python on PATH");
             return;
         };
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-p2-mode-{}", uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-p2-mode-{}", uuid::Uuid::new_v4().simple()));
         let fake_orch = tmp.join("orch");
         let proj = tmp.join("proj");
         std::fs::create_dir_all(&fake_orch).unwrap();
@@ -8635,27 +9486,40 @@ mod tests {
         // run the update wrapper — a clean re-run yields noop/always-overwrite.
         let py = pick_python().unwrap();
         let real_root = real_repo_root();
-        let seed = std::process::Command::new(&py).silent()
+        let seed = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
             .output()
             .expect("seed subprocess failed to start");
-        assert!(seed.status.success(), "seed must succeed: {}",
-                String::from_utf8_lossy(&seed.stderr));
-
-        let (warnings, summary) = rt.block_on(
-            run_install_bundle_update_with_root(&proj, Some(&fake_orch))
+        assert!(
+            seed.status.success(),
+            "seed must succeed: {}",
+            String::from_utf8_lossy(&seed.stderr)
         );
+
+        let (warnings, summary) = rt.block_on(run_install_bundle_update_with_root(
+            &proj,
+            Some(&fake_orch),
+            None,
+        ));
         // Update classified at least one op (noop/always-overwrite dominate on
         // an unchanged orchestrator) and produced no parse-failure warning
         // (which is what a dropped mode flag / broken argv would cause).
-        assert!(summary.total_ops() > 0,
-                "update wrapper must classify ops; summary={:?}", summary);
+        assert!(
+            summary.total_ops() > 0,
+            "update wrapper must classify ops; summary={:?}",
+            summary
+        );
         assert!(
             !warnings.iter().any(|w| w.contains("unparseable output")),
             "update wrapper must not hit the parse-failure arm; warnings={:?}",
@@ -8678,7 +9542,8 @@ mod tests {
             return;
         };
         let tmp = std::env::temp_dir().join(format!(
-            "vct-update-err-rs-{}", uuid::Uuid::new_v4().simple()
+            "vct-update-err-rs-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         let proj = tmp.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
@@ -8731,7 +9596,8 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (warnings, summary) = rt.block_on(run_install_bundle_update(&proj));
+            let (warnings, summary) =
+                rt.block_on(run_install_bundle_update_with_root(&proj, None, None));
 
             // Restore perms so the cleanup `remove_dir_all` succeeds.
             let mut perms = std::fs::metadata(&blocked_dir).unwrap().permissions();
@@ -8743,8 +9609,10 @@ mod tests {
             // OR everything succeeds — in which case the test is
             // inconclusive and we just verify that warnings is well-
             // formed (a Vec<String>, never panics).
-            assert!(warnings.iter().all(|w| !w.is_empty()),
-                    "every warning must be a non-empty string");
+            assert!(
+                warnings.iter().all(|w| !w.is_empty()),
+                "every warning must be a non-empty string"
+            );
             // total_ops() never panics — even on an empty summary.
             let _ = summary.total_ops();
         }
@@ -8754,19 +9622,22 @@ mod tests {
         // the folder (it just hands it to Python); Python emits errors[]
         // when the folder is missing. The Rust wrapper collects them as
         // warnings and returns a zeroed summary.
-        let bogus = std::env::temp_dir().join(format!(
-            "vct-bogus-{}", uuid::Uuid::new_v4().simple()
-        ));
+        let bogus =
+            std::env::temp_dir().join(format!("vct-bogus-{}", uuid::Uuid::new_v4().simple()));
         // Don't create bogus — Python should emit "folder does not exist".
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let (warnings, summary) = rt.block_on(run_install_bundle_update(&bogus));
+        let (warnings, summary) =
+            rt.block_on(run_install_bundle_update_with_root(&bogus, None, None));
         // Python side emits an errors[] entry; the wrapper surfaces ≥1
         // warning. Summary is zeroed.
-        assert!(!warnings.is_empty(),
-                "missing-folder must surface ≥1 warning; got {:?}", warnings);
+        assert!(
+            !warnings.is_empty(),
+            "missing-folder must surface ≥1 warning; got {:?}",
+            warnings
+        );
         assert_eq!(summary.created, 0);
         assert_eq!(summary.overwritten, 0);
         assert_eq!(summary.preserved, 0);
@@ -8808,7 +9679,8 @@ mod tests {
         };
         let real_root = real_repo_root();
         let tmp = std::env::temp_dir().join(format!(
-            "vct-preserve-toggles-{}", uuid::Uuid::new_v4().simple()
+            "vct-preserve-toggles-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         let fake_orch = tmp.join("orch");
         let proj = tmp.join("proj");
@@ -8819,8 +9691,7 @@ mod tests {
         // Beef up the fake orchestrator's templates so populate has
         // enough rows to disable across (the default fake ships 1 agent
         // + 1 skill; we need 5 agents + 4 skills + 3 hooks).
-        let agents_free = fake_orch
-            .join("templates").join("agents").join("free");
+        let agents_free = fake_orch.join("templates").join("agents").join("free");
         for n in &["coder", "planner", "tester", "reviewer", "architect"] {
             std::fs::write(
                 agents_free.join(format!("{}.md", n)),
@@ -8854,20 +9725,31 @@ mod tests {
         });
         let settings_str = serde_json::to_string_pretty(&settings).unwrap();
         std::fs::write(
-            fake_orch.join("templates").join("settings.json.linux.template"),
+            fake_orch
+                .join("templates")
+                .join("settings.json.linux.template"),
             &settings_str,
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
-            fake_orch.join("templates").join("settings.json.windows.template"),
+            fake_orch
+                .join("templates")
+                .join("settings.json.windows.template"),
             &settings_str,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Step 1: seed the project via install-bundle (first install).
-        let out_seed = std::process::Command::new(&py).silent()
+        let out_seed = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
                 "--json",
             ])
             .current_dir(&real_root)
@@ -8879,9 +9761,19 @@ mod tests {
             String::from_utf8_lossy(&out_seed.stderr)
         );
         // Confirm the bundle files landed.
-        assert!(proj.join(".claude").join("agents").join("free").join("coder.md").exists()
-                || proj.join(".claude").join("agents").join("coder.md").exists(),
-                "coder.md must land in project's .claude/agents tree");
+        assert!(
+            proj.join(".claude")
+                .join("agents")
+                .join("free")
+                .join("coder.md")
+                .exists()
+                || proj
+                    .join(".claude")
+                    .join("agents")
+                    .join("coder.md")
+                    .exists(),
+            "coder.md must land in project's .claude/agents tree"
+        );
 
         // Step 2: open an in-memory DB, seed the project row, populate baseline.
         let db = crate::db::Db::open_in_memory().expect("in-memory db");
@@ -8893,12 +9785,15 @@ mod tests {
             proj.to_string_lossy().as_ref(),
             ProjectHost::Base,
             &slug,
-        ).unwrap();
+        )
+        .unwrap();
 
-        let r1 = crate::commands::project_state_populate::
-            populate_project_state_from_filesystem(
-                &project_id, "MultiPreserve", &proj, &db,
-            );
+        let r1 = crate::commands::project_state_populate::populate_project_state_from_filesystem(
+            &project_id,
+            "MultiPreserve",
+            &proj,
+            &db,
+        );
         // We need ≥5 agents, ≥4 skills, ≥3 hooks for the multi-disable
         // breadth to be exercisable. Allow >= because the
         // install-bundle path can ship more than what we wrote (free
@@ -8934,29 +9829,41 @@ mod tests {
             .find(|h| h.command == "hook-pre")
             .expect("hook-pre must be seeded");
         let disabled_hook_id = target_hook.id;
-        db.set_project_hook_enabled(disabled_hook_id, false).unwrap();
+        db.set_project_hook_enabled(disabled_hook_id, false)
+            .unwrap();
 
         // Step 4: bump a template (forces install-bundle --update into
         // a non-noop classification on at least one file). Plus add a
         // brand-new shipped file so `--update` has visible work to do.
-        let coder_path = fake_orch.join("templates").join("agents")
-            .join("free").join("coder.md");
+        let coder_path = fake_orch
+            .join("templates")
+            .join("agents")
+            .join("free")
+            .join("coder.md");
         std::fs::write(
             &coder_path,
             "---\nname: coder\nmodel: sonnet\ndescription: v2-coder\n---\n# v2\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         // Step 5: run install-bundle --update against the project. This
         // is the exact subprocess the launcher's update_project_v2
         // command spawns via run_install_bundle_update. We pass --force
         // so user-modified detection doesn't matter — the test cares
         // about toggle preservation, not user-modified semantics.
-        let out_upd = std::process::Command::new(&py).silent()
+        let out_upd = std::process::Command::new(&py)
+            .silent()
             .args([
-                "-m", "vco_lib.project_init", "install-bundle",
-                "--folder", &proj.to_string_lossy(),
-                "--orchestrator-root", &fake_orch.to_string_lossy(),
-                "--update", "--force", "--json",
+                "-m",
+                "vco_lib.project_init",
+                "install-bundle",
+                "--folder",
+                &proj.to_string_lossy(),
+                "--orchestrator-root",
+                &fake_orch.to_string_lossy(),
+                "--update",
+                "--force",
+                "--json",
             ])
             .current_dir(&real_root)
             .output()
@@ -8970,10 +9877,12 @@ mod tests {
         // Step 6: re-run populate. Mirrors the next launcher boot's
         // re-populate sweep (lib.rs lines ~553-610) — which is when
         // toggle preservation actually has to hold under a real flow.
-        let _r2 = crate::commands::project_state_populate::
-            populate_project_state_from_filesystem(
-                &project_id, "MultiPreserve", &proj, &db,
-            );
+        let _r2 = crate::commands::project_state_populate::populate_project_state_from_filesystem(
+            &project_id,
+            "MultiPreserve",
+            &proj,
+            &db,
+        );
 
         // ─── Contract pins: every disabled toggle survives ────────────
         let post_agents = db.list_project_agents(&project_id).unwrap();
@@ -8981,12 +9890,17 @@ mod tests {
             let row = post_agents
                 .iter()
                 .find(|a| a.agent_name == *name)
-                .unwrap_or_else(|| panic!(
-                    "agent {} must still exist after install-bundle+populate; \
+                .unwrap_or_else(|| {
+                    panic!(
+                        "agent {} must still exist after install-bundle+populate; \
                      present: {:?}",
-                    name,
-                    post_agents.iter().map(|a| &a.agent_name).collect::<Vec<_>>()
-                ));
+                        name,
+                        post_agents
+                            .iter()
+                            .map(|a| &a.agent_name)
+                            .collect::<Vec<_>>()
+                    )
+                });
             assert!(
                 !row.enabled,
                 "agent {} must remain disabled across install-bundle --update + re-populate",
@@ -9155,9 +10069,16 @@ mod tests {
             std::fs::read_to_string(tmp.join(".env")).unwrap(),
             "PROJECT_NAME=Mine\nACTIVE_EMBEDDING_old=arctic\nUSER=1\n"
         );
-        assert!(keys.contains(&"KG_COLLECTION".to_string()), "{:?} {:?}", keys, warnings);
         assert!(
-            warnings.iter().any(|w| w.contains("your own lines, not VCO's") && w.ends_with(": PROJECT_NAME")),
+            keys.contains(&"KG_COLLECTION".to_string()),
+            "{:?} {:?}",
+            keys,
+            warnings
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("your own lines, not VCO's") && w.ends_with(": PROJECT_NAME")),
             "{:?}",
             warnings
         );
@@ -9178,20 +10099,34 @@ mod tests {
         let from_none: UnregisterOptions = None.unwrap_or_default();
         let from_empty: UnregisterOptions = serde_json::from_str("{}").unwrap();
         let settings_default: UnregisterOptions =
-            serde_json::from_str(r#"{"purgeLauncherFiles":true,"purgeCollections":false}"#).unwrap();
+            serde_json::from_str(r#"{"purgeLauncherFiles":true,"purgeCollections":false}"#)
+                .unwrap();
         assert_eq!(from_none, from_empty);
         assert_eq!(from_none, settings_default);
-        assert!(from_none.purge_launcher_files, "the default unregister runs the strip");
+        assert!(
+            from_none.purge_launcher_files,
+            "the default unregister runs the strip"
+        );
         assert!(!from_none.purge_collections && !from_none.leave_unremovable);
 
         let escape: UnregisterOptions = serde_json::from_str(
             r#"{"purgeLauncherFiles":true,"purgeCollections":false,"leaveUnremovable":true}"#,
         )
         .unwrap();
-        assert_eq!(UnregisterOptions { leave_unremovable: false, ..escape.clone() }, from_none);
+        assert_eq!(
+            UnregisterOptions {
+                leave_unremovable: false,
+                ..escape.clone()
+            },
+            from_none
+        );
         assert!(escape.leave_unremovable);
-        let bare_escape: UnregisterOptions = serde_json::from_str(r#"{"leaveUnremovable":true}"#).unwrap();
-        assert_eq!(bare_escape, escape, "a missing field is the same default on every path");
+        let bare_escape: UnregisterOptions =
+            serde_json::from_str(r#"{"leaveUnremovable":true}"#).unwrap();
+        assert_eq!(
+            bare_escape, escape,
+            "a missing field is the same default on every path"
+        );
     }
 
     /// A project registered in a scratch launcher DB (held by the guard) and
@@ -9199,7 +10134,12 @@ mod tests {
     /// compares each surface's value with (review R6, the evidence rule).
     fn registered_for_strip(
         tag: &str,
-    ) -> (vct_launcher_core::test_env::StateDirGuard, String, std::path::PathBuf, serde_json::Value) {
+    ) -> (
+        vct_launcher_core::test_env::StateDirGuard,
+        String,
+        std::path::PathBuf,
+        serde_json::Value,
+    ) {
         let guard = vct_launcher_core::test_env::state_dir_guard();
         let folder = guard.path().join(tag);
         std::fs::create_dir_all(folder.join(".claude")).unwrap();
@@ -9207,8 +10147,14 @@ mod tests {
         let db = Db::open().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let slug = db.generate_unique_slug("Acme").unwrap();
-        db.insert_project(&id, "Acme", &folder.display().to_string(), ProjectHost::Base, &slug)
-            .unwrap();
+        db.insert_project(
+            &id,
+            "Acme",
+            &folder.display().to_string(),
+            ProjectHost::Base,
+            &slug,
+        )
+        .unwrap();
         drop(db);
         let projected = crate::services::vco_lib_bridge::test_projected_env(None, &id);
         (guard, id, folder, projected)
@@ -9247,19 +10193,33 @@ mod tests {
             std::fs::read_to_string(folder.join(".claude/env")).unwrap(),
             "export PROJECT_NAME=\"Mine\"\n# DEVELOPMENT_COLLECTION=x\n"
         );
-        let settings: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(folder.join(".claude/settings.json")).unwrap()).unwrap();
-        assert_eq!(settings["env"]["KG_COLLECTION"], "Mine_KG", "the user's value stays");
+        let settings: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(folder.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            settings["env"]["KG_COLLECTION"], "Mine_KG",
+            "the user's value stays"
+        );
         let vscode = std::fs::read_to_string(folder.join(".vscode/settings.json")).unwrap();
-        assert!(!vscode.contains("KG_COLLECTION"), "VCO's value goes: {}", vscode);
+        assert!(
+            !vscode.contains("KG_COLLECTION"),
+            "VCO's value goes: {}",
+            vscode
+        );
         assert!(keys.contains(&"KG_COLLECTION".to_string()), "{:?}", keys);
         assert!(
-            warnings.iter().any(|w| w.starts_with("left in .claude/env") && w.ends_with(": PROJECT_NAME")),
+            warnings
+                .iter()
+                .any(|w| w.starts_with("left in .claude/env") && w.ends_with(": PROJECT_NAME")),
             "{:?}",
             warnings
         );
         assert!(
-            warnings.iter().any(|w| w.starts_with("left in .claude/settings.json") && w.ends_with(": KG_COLLECTION")),
+            warnings
+                .iter()
+                .any(|w| w.starts_with("left in .claude/settings.json")
+                    && w.ends_with(": KG_COLLECTION")),
             "{:?}",
             warnings
         );
@@ -9281,10 +10241,18 @@ mod tests {
 
         let (_keys, warnings) = surgically_strip_env_surfaces(None, &tmp, None);
 
-        assert_eq!(std::fs::read_to_string(tmp.join(".claude/env")).unwrap(), "export PROJECT_NAME=\"X\"\n");
-        assert_eq!(std::fs::read_to_string(tmp.join(".claude/settings.json")).unwrap(), settings);
+        assert_eq!(
+            std::fs::read_to_string(tmp.join(".claude/env")).unwrap(),
+            "export PROJECT_NAME=\"X\"\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.join(".claude/settings.json")).unwrap(),
+            settings
+        );
         assert!(
-            warnings.iter().any(|w| w.contains("could not work out the values VCO writes")),
+            warnings
+                .iter()
+                .any(|w| w.contains("could not work out the values VCO writes")),
             "{:?}",
             warnings
         );
@@ -9323,8 +10291,16 @@ mod tests {
         assert!(warnings.is_empty(), "warnings: {:?}", warnings);
         assert_eq!(keys, vec!["KG_COLLECTION".to_string()]);
         let after = std::fs::read_to_string(&vscode).unwrap();
-        assert!(after.contains("// the team's settings") && after.contains("// keep"), "{}", after);
-        assert!(after.contains("\"USER_KEY\": \"mine\"") && !after.contains("KG_COLLECTION"), "{}", after);
+        assert!(
+            after.contains("// the team's settings") && after.contains("// keep"),
+            "{}",
+            after
+        );
+        assert!(
+            after.contains("\"USER_KEY\": \"mine\"") && !after.contains("KG_COLLECTION"),
+            "{}",
+            after
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 
@@ -9339,9 +10315,17 @@ mod tests {
 
         let (keys, warnings) = surgically_strip_env_surfaces(None, &tmp, None);
 
-        assert!(keys.is_empty() && warnings.is_empty(), "{:?} {:?}", keys, warnings);
+        assert!(
+            keys.is_empty() && warnings.is_empty(),
+            "{:?} {:?}",
+            keys,
+            warnings
+        );
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
-        assert!(!tmp.join(".vscode/settings.json").exists(), "a strip never creates a file");
+        assert!(
+            !tmp.join(".vscode/settings.json").exists(),
+            "a strip never creates a file"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 
@@ -9359,11 +10343,14 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
         assert!(
-            warnings.iter().any(|w| w.contains("left untouched") && w.contains("NOT updated")),
+            warnings
+                .iter()
+                .any(|w| w.contains("left untouched") && w.contains("NOT updated")),
             "{:?}",
             warnings
         );
-        let ledger = std::fs::read_to_string(tmp.join(".claude/context/UPDATE_DEFERRED.json")).unwrap();
+        let ledger =
+            std::fs::read_to_string(tmp.join(".claude/context/UPDATE_DEFERRED.json")).unwrap();
         assert!(ledger.contains("settings_write_refused_claude_settings_json"));
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -9410,9 +10397,11 @@ mod tests {
         );
         std::fs::write(tmp.join(".claude/agents/planner.md"), "my edits").unwrap();
         std::fs::write(tmp.join(".claude/scripts/my-tool.sh"), "echo mine").unwrap();
-        std::fs::write(tmp.join(".claude/env"),
+        std::fs::write(
+            tmp.join(".claude/env"),
             "# vco-managed-begin\nexport KG_COLLECTION=\"X_KnowledgeGraph\"\n# vco-managed-end\n",
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(tmp.join(".claude/agents/my-agent.md"), "user agent").unwrap();
         std::fs::create_dir_all(tmp.join(".claude/skills/foo")).unwrap();
         std::fs::write(tmp.join(".claude/skills/foo/SKILL.md"), "user skill").unwrap();
@@ -9422,38 +10411,72 @@ mod tests {
         std::fs::write(tmp.join(".claude/context/notes.md"), "user notes").unwrap();
         std::fs::write(tmp.join("CLAUDE.md"), "project instructions").unwrap();
         std::fs::write(tmp.join("main.py"), "print('hi')").unwrap();
-        std::fs::write(tmp.join(".claude/settings.json"),
-            serde_json::json!({"env": {"KG_COLLECTION": kg, "USER_VAR": "keep"}, "model": "mine"}).to_string()
-        ).unwrap();
-        std::fs::write(tmp.join(".env"), format!(
-            "{}USER_API_KEY=secret\n",
-            vco_env_block("KG_COLLECTION=X_KnowledgeGraph\nPROJECT_NAME=X\n")
-        )).unwrap();
+        std::fs::write(
+            tmp.join(".claude/settings.json"),
+            serde_json::json!({"env": {"KG_COLLECTION": kg, "USER_VAR": "keep"}, "model": "mine"})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join(".env"),
+            format!(
+                "{}USER_API_KEY=secret\n",
+                vco_env_block("KG_COLLECTION=X_KnowledgeGraph\nPROJECT_NAME=X\n")
+            ),
+        )
+        .unwrap();
 
         let (keys_purged, env_warnings) = surgically_strip_env_surfaces(None, &tmp, Some(&id));
         let purged = purge_launcher_files_from_project(None, &tmp);
         assert!(env_warnings.is_empty(), "env warnings: {:?}", env_warnings);
-        assert!(purged.warnings.is_empty(), "file warnings: {:?}", purged.warnings);
+        assert!(
+            purged.warnings.is_empty(),
+            "file warnings: {:?}",
+            purged.warnings
+        );
 
-        for gone in [".claude/hooks", ".claude/scripts/code-graph-analyze",
-                     ".claude/agents/code-reviewer.md", ".claude/.vco-manifest.json",
-                     "infrastructure/docker-compose.yml"] {
+        for gone in [
+            ".claude/hooks",
+            ".claude/scripts/code-graph-analyze",
+            ".claude/agents/code-reviewer.md",
+            ".claude/.vco-manifest.json",
+            "infrastructure/docker-compose.yml",
+        ] {
             assert!(!tmp.join(gone).exists(), "{} should be removed", gone);
-            assert!(purged.removed.iter().any(|p| p.starts_with(gone)), "{} reported: {:?}", gone, purged.removed);
+            assert!(
+                purged.removed.iter().any(|p| p.starts_with(gone)),
+                "{} reported: {:?}",
+                gone,
+                purged.removed
+            );
         }
-        assert_eq!(purged.kept_modified, vec![".claude/agents/planner.md".to_string()]);
-        for kept in [".claude/agents/planner.md", ".claude/scripts/my-tool.sh",
-                     ".claude/agents/my-agent.md", ".claude/skills/foo/SKILL.md",
-                     ".claude/CONTEXT_STATE.md", ".claude/MEMORY.md", ".claude/context/notes.md",
-                     "CLAUDE.md", "main.py", ".claude/settings.json", ".env"] {
+        assert_eq!(
+            purged.kept_modified,
+            vec![".claude/agents/planner.md".to_string()]
+        );
+        for kept in [
+            ".claude/agents/planner.md",
+            ".claude/scripts/my-tool.sh",
+            ".claude/agents/my-agent.md",
+            ".claude/skills/foo/SKILL.md",
+            ".claude/CONTEXT_STATE.md",
+            ".claude/MEMORY.md",
+            ".claude/context/notes.md",
+            "CLAUDE.md",
+            "main.py",
+            ".claude/settings.json",
+            ".env",
+        ] {
             assert!(tmp.join(kept).exists(), "{} must stay", kept);
         }
         let env_after = std::fs::read_to_string(tmp.join(".claude/env")).unwrap_or_default();
         assert!(!env_after.contains("KG_COLLECTION="), "{}", env_after);
         let env = std::fs::read_to_string(tmp.join(".env")).unwrap();
         assert!(env.contains("USER_API_KEY=secret") && !env.contains("KG_COLLECTION="));
-        let s: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(tmp.join(".claude/settings.json")).unwrap()).unwrap();
+        let s: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tmp.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(s["env"]["USER_VAR"], "keep");
         assert!(s["env"].get("KG_COLLECTION").is_none());
         assert_eq!(s["model"], "mine");
@@ -9470,7 +10493,8 @@ mod tests {
     #[test]
     fn unregister_preserves_user_exports_in_claude_env_outside_managed_block() {
         let tmp = std::env::temp_dir().join(format!(
-            "vct-unreg-preserve-{}", uuid::Uuid::new_v4().simple()
+            "vct-unreg-preserve-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(tmp.join(".claude")).unwrap();
 
@@ -9542,16 +10566,20 @@ export MY_HELPER_TOKEN=\"keep-me\"
     /// `delete_project_v2` MUST honour the flag.)
     #[test]
     fn unregister_purge_launcher_files_false_leaves_files_alone() {
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-unreg-noop-{}", uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-unreg-noop-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(tmp.join(".claude/hooks")).unwrap();
         std::fs::write(tmp.join(".claude/hooks/x.sh"), "echo").unwrap();
         std::fs::write(tmp.join(".env"), "KG_COLLECTION=X_KnowledgeGraph\n").unwrap();
 
         // Simulate `delete_project_v2` with purge_launcher_files=false:
         // the helpers are never invoked. Verify state unchanged.
-        let opts = UnregisterOptions { purge_launcher_files: false, purge_collections: false, leave_unremovable: false };
+        let opts = UnregisterOptions {
+            purge_launcher_files: false,
+            purge_collections: false,
+            leave_unremovable: false,
+            delete_rl_events: false,
+        };
         assert!(!opts.purge_launcher_files);
 
         // (Don't call helpers.) State must be intact.
@@ -9566,9 +10594,8 @@ export MY_HELPER_TOKEN=\"keep-me\"
     /// test for the `.env` surface alone with mixed canonical + user keys.
     #[test]
     fn unregister_surgical_env_keeps_user_keys() {
-        let tmp = std::env::temp_dir().join(format!(
-            "vct-unreg-env-{}", uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("vct-unreg-env-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
 
         // Mixed .env: every canonical key the launcher writes + several
@@ -9583,7 +10610,8 @@ export MY_HELPER_TOKEN=\"keep-me\"
         // CANONICAL_INSTALL_ENV_KEYS) for a clean separation.
         // The canonical keys sit in VCO's managed block (review R6 F47: the
         // unregister removes what VCO authored, never a user's own line).
-        let env_text = format!("# vibecoded-orchestrator per-project .env\n{}\
+        let env_text = format!(
+            "# vibecoded-orchestrator per-project .env\n{}\
 \n\
 # === user secrets ===\n\
 ANTHROPIC_API_KEY=sk-ant-real-token-here\n\
@@ -9591,7 +10619,8 @@ OPENAI_API_KEY=sk-real-openai-token\n\
 MY_GITHUB_TOKEN=ghp_real_pat\n\
 USER_INTERNAL_HOST=internal.example.com\n\
 USER_DB_URL=postgres://user:pass@db/app\n",
-            vco_env_block("\
+            vco_env_block(
+                "\
 KG_COLLECTION=MyProj_KnowledgeGraph\n\
 DEVELOPMENT_COLLECTION=MyProj_Development\n\
 SHARED_KG_COLLECTION=VibeCodedOrchestrator_KnowledgeGraph\n\
@@ -9599,12 +10628,13 @@ PROJECT_NAME=MyProj\n\
 ACTIVE_EMBEDDING=qwen3\n\
 WEAVIATE_URL=http://localhost:8081\n\
 WEAVIATE_PORT=8081\n\
-OLLAMA_URL=http://localhost:11435\n\
-OLLAMA_PORT=11435\n\
+LOCAL_MODELS_URL=http://localhost:11435\n\
+LOCAL_MODELS_PORT=11435\n\
 CODE_EMBED_URL=http://localhost:11440\n\
 CODE_EMBED_PORT=11440\n\
 SHARED_KG_WRITE_DISABLED=false\n\
-SHARED_KG_OPT_OUT=false\n"),
+SHARED_KG_OPT_OUT=false\n"
+            ),
         );
         let env_text = env_text.as_str();
         std::fs::write(tmp.join(".env"), env_text).unwrap();
@@ -9646,11 +10676,19 @@ SHARED_KG_OPT_OUT=false\n"),
 
         // The reported keys list contains exactly the canonical keys
         // that were in the fixture.
-        for k in &["KG_COLLECTION", "PROJECT_NAME", "DEVELOPMENT_COLLECTION",
-                   "ACTIVE_EMBEDDING", "WEAVIATE_URL", "OLLAMA_URL"] {
+        for k in &[
+            "KG_COLLECTION",
+            "PROJECT_NAME",
+            "DEVELOPMENT_COLLECTION",
+            "ACTIVE_EMBEDDING",
+            "WEAVIATE_URL",
+            "LOCAL_MODELS_URL",
+        ] {
             assert!(
                 keys.contains(&(*k).to_string()),
-                "reported keys missing {}: {:?}", k, keys,
+                "reported keys missing {}: {:?}",
+                k,
+                keys,
             );
         }
 
@@ -9664,12 +10702,19 @@ SHARED_KG_OPT_OUT=false\n"),
     #[test]
     fn unregister_idempotent_on_already_purged_project() {
         let tmp = std::env::temp_dir().join(format!(
-            "vct-unreg-idempotent-{}", uuid::Uuid::new_v4().simple()
+            "vct-unreg-idempotent-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(tmp.join(".claude")).unwrap();
         ship_for_unregister(&tmp, &[(".claude/hooks/x.sh", "echo")]);
-        std::fs::write(tmp.join(".env"),
-            format!("{}USER_KEY=keep\n", vco_env_block("KG_COLLECTION=X_KnowledgeGraph\n"))).unwrap();
+        std::fs::write(
+            tmp.join(".env"),
+            format!(
+                "{}USER_KEY=keep\n",
+                vco_env_block("KG_COLLECTION=X_KnowledgeGraph\n")
+            ),
+        )
+        .unwrap();
 
         // First run: should remove.
         let (keys1, w1a) = surgically_strip_env_surfaces(None, &tmp, None);
@@ -9731,11 +10776,13 @@ SHARED_KG_OPT_OUT=false\n"),
         for k in UNREGISTER_CANONICAL_ENV_KEYS.iter() {
             assert!(
                 !k.ends_with("_KnowledgeGraph"),
-                "canonical env-var name {} looks like a collection name", k,
+                "canonical env-var name {} looks like a collection name",
+                k,
             );
             assert!(
                 !k.ends_with("_Development"),
-                "canonical env-var name {} looks like a collection name", k,
+                "canonical env-var name {} looks like a collection name",
+                k,
             );
         }
     }
@@ -9748,7 +10795,8 @@ SHARED_KG_OPT_OUT=false\n"),
     #[test]
     fn unregister_helpers_safe_on_missing_folder() {
         let tmp = std::env::temp_dir().join(format!(
-            "vct-unreg-missing-{}", uuid::Uuid::new_v4().simple()
+            "vct-unreg-missing-{}",
+            uuid::Uuid::new_v4().simple()
         ));
         // Don't create it.
         let (keys, w_env) = surgically_strip_env_surfaces(None, &tmp, None);
@@ -9756,8 +10804,16 @@ SHARED_KG_OPT_OUT=false\n"),
         let (files, w_file) = (p.removed, p.warnings);
         assert!(keys.is_empty());
         assert!(files.is_empty());
-        assert!(w_env.is_empty(), "env warnings on missing folder: {:?}", w_env);
-        assert!(w_file.is_empty(), "file warnings on missing folder: {:?}", w_file);
+        assert!(
+            w_env.is_empty(),
+            "env warnings on missing folder: {:?}",
+            w_env
+        );
+        assert!(
+            w_file.is_empty(),
+            "file warnings on missing folder: {:?}",
+            w_file
+        );
     }
 
     // ─── Fix #4: VCT_KG_ACCESS_LIST / VCT_CODE_GRAPH_ACCESS_LIST ────────
@@ -9787,8 +10843,10 @@ SHARED_KG_OPT_OUT=false\n"),
 
         let db = Db::open_in_memory().unwrap();
         // Seed two registered projects.
-        let folder_a = std::env::temp_dir().join(format!("vct-pop-a-{}", uuid::Uuid::new_v4().simple()));
-        let folder_b = std::env::temp_dir().join(format!("vct-pop-b-{}", uuid::Uuid::new_v4().simple()));
+        let folder_a =
+            std::env::temp_dir().join(format!("vct-pop-a-{}", uuid::Uuid::new_v4().simple()));
+        let folder_b =
+            std::env::temp_dir().join(format!("vct-pop-b-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&folder_a).unwrap();
         std::fs::create_dir_all(&folder_b).unwrap();
         let row_a = db
@@ -9812,21 +10870,26 @@ SHARED_KG_OPT_OUT=false\n"),
 
         // Grant Alpha read access to Beta's KG collection. That's the
         // shape `populate_kg_collection_access` produces under the hood.
-        db.kg_set_access(&row_a.id, "Beta_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(&row_a.id, "Beta_KnowledgeGraph", "read")
+            .unwrap();
         // And to a Beta dev collection (to verify dedup logic — both
         // map to the same peer "Beta" after suffix-strip).
-        db.kg_set_access(&row_a.id, "Beta_Development", "read").unwrap();
+        db.kg_set_access(&row_a.id, "Beta_Development", "read")
+            .unwrap();
         // And to the shared collection (must be excluded). Uses the
         // canonical post-v0.2.23-B1 capital-C name; legacy lowercase-c
         // "VibecodedOrchestrator_KnowledgeGraph" (v0.2.12–v0.2.22) and
         // "VibeCodedTools_KnowledgeGraph" (pre-v0.2.12) installs go through
         // the launcher's shared-KG migration picker / case-insensitive
         // adoption in install.py.
-        db.kg_set_access(&row_a.id, "VibeCodedOrchestrator_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(&row_a.id, "VibeCodedOrchestrator_KnowledgeGraph", "read")
+            .unwrap();
         // And Alpha's OWN collection (must be excluded).
-        db.kg_set_access(&row_a.id, "Alpha_KnowledgeGraph", "write").unwrap();
+        db.kg_set_access(&row_a.id, "Alpha_KnowledgeGraph", "write")
+            .unwrap();
         // A `none` row must be filtered out.
-        db.kg_set_access(&row_a.id, "Gamma_KnowledgeGraph", "none").unwrap();
+        db.kg_set_access(&row_a.id, "Gamma_KnowledgeGraph", "none")
+            .unwrap();
 
         let settings = populate(&db, "Alpha", Some(&row_a.id));
         assert_eq!(
@@ -9848,24 +10911,42 @@ SHARED_KG_OPT_OUT=false\n"),
         use crate::db::Db;
 
         let db = Db::open_in_memory().unwrap();
-        let folder_a = std::env::temp_dir().join(format!("vct-pop-cg-a-{}", uuid::Uuid::new_v4().simple()));
-        let folder_b = std::env::temp_dir().join(format!("vct-pop-cg-b-{}", uuid::Uuid::new_v4().simple()));
-        let folder_c = std::env::temp_dir().join(format!("vct-pop-cg-c-{}", uuid::Uuid::new_v4().simple()));
+        let folder_a =
+            std::env::temp_dir().join(format!("vct-pop-cg-a-{}", uuid::Uuid::new_v4().simple()));
+        let folder_b =
+            std::env::temp_dir().join(format!("vct-pop-cg-b-{}", uuid::Uuid::new_v4().simple()));
+        let folder_c =
+            std::env::temp_dir().join(format!("vct-pop-cg-c-{}", uuid::Uuid::new_v4().simple()));
         for f in [&folder_a, &folder_b, &folder_c] {
             std::fs::create_dir_all(f).unwrap();
         }
-        let _ = db.insert_project(
-            "proj-a", "Alpha", folder_a.to_str().unwrap(),
-            crate::db::models::ProjectHost::Base, "alpha",
-        ).unwrap();
-        let _ = db.insert_project(
-            "proj-b", "Beta", folder_b.to_str().unwrap(),
-            crate::db::models::ProjectHost::Base, "beta",
-        ).unwrap();
-        let _ = db.insert_project(
-            "proj-c", "Gamma", folder_c.to_str().unwrap(),
-            crate::db::models::ProjectHost::Base, "gamma",
-        ).unwrap();
+        let _ = db
+            .insert_project(
+                "proj-a",
+                "Alpha",
+                folder_a.to_str().unwrap(),
+                crate::db::models::ProjectHost::Base,
+                "alpha",
+            )
+            .unwrap();
+        let _ = db
+            .insert_project(
+                "proj-b",
+                "Beta",
+                folder_b.to_str().unwrap(),
+                crate::db::models::ProjectHost::Base,
+                "beta",
+            )
+            .unwrap();
+        let _ = db
+            .insert_project(
+                "proj-c",
+                "Gamma",
+                folder_c.to_str().unwrap(),
+                crate::db::models::ProjectHost::Base,
+                "gamma",
+            )
+            .unwrap();
 
         // Beta grants Alpha read access to its codegraph.
         db.codegraph_grant("proj-b", "proj-a", "read").unwrap();
@@ -9912,10 +10993,15 @@ SHARED_KG_OPT_OUT=false\n"),
             let db = Db::open().expect("open on-disk DB in state dir");
             let folder = state_dir.join(format!("proj-{}", uuid::Uuid::new_v4().simple()));
             std::fs::create_dir_all(&folder).unwrap();
-            let row = db.insert_project(
-                "proj-r", "Refresh", folder.to_str().unwrap(),
-                crate::db::models::ProjectHost::Base, "refresh",
-            ).unwrap();
+            let row = db
+                .insert_project(
+                    "proj-r",
+                    "Refresh",
+                    folder.to_str().unwrap(),
+                    crate::db::models::ProjectHost::Base,
+                    "refresh",
+                )
+                .unwrap();
 
             // No grants yet — refresh runs and reports empty lists.
             let r1 = refresh_project_env_with_db(&db, &row.id).unwrap();
@@ -9930,7 +11016,8 @@ SHARED_KG_OPT_OUT=false\n"),
 
             // Grant Refresh read access to a peer's KG, then refresh again.
             // refresh re-runs populate which re-reads the matrix.
-            db.kg_set_access(&row.id, "PeerProj_KnowledgeGraph", "read").unwrap();
+            db.kg_set_access(&row.id, "PeerProj_KnowledgeGraph", "read")
+                .unwrap();
             let r2 = refresh_project_env_with_db(&db, &row.id).unwrap();
             assert_eq!(r2.kg_access_list, vec!["PeerProj".to_string()]);
         });
@@ -10037,7 +11124,10 @@ SHARED_KG_OPT_OUT=false\n"),
             ),
         )
         .unwrap();
-        for (rel, block) in [(".claude/settings.json", "env"), (".vscode/settings.json", "claude-code.env")] {
+        for (rel, block) in [
+            (".claude/settings.json", "env"),
+            (".vscode/settings.json", "claude-code.env"),
+        ] {
             std::fs::write(
                 tmp.join(rel),
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -10049,7 +11139,12 @@ SHARED_KG_OPT_OUT=false\n"),
         }
     }
 
-    const ALL_SURFACES: [&str; 4] = [".env", ".claude/env", ".claude/settings.json", ".vscode/settings.json"];
+    const ALL_SURFACES: [&str; 4] = [
+        ".env",
+        ".claude/env",
+        ".claude/settings.json",
+        ".vscode/settings.json",
+    ];
 
     /// v0.2.97 (review R3 F22): the left-in-place line takes each verdict's
     /// wording from the reply — a paused key is "could not check", never "not
@@ -10068,7 +11163,13 @@ SHARED_KG_OPT_OUT=false\n"),
             }
         });
         let line = report_left_secret_values(&reply).expect("something was left");
-        assert!(line.contains("PAUSED_KEY in .env (VCO could not check it — the launcher's copy is paused"), "{}", line);
+        assert!(
+            line.contains(
+                "PAUSED_KEY in .env (VCO could not check it — the launcher's copy is paused"
+            ),
+            "{}",
+            line
+        );
         assert!(line.contains("TYPED_KEY in .claude/settings.json (it is not the value the launcher stores for it)"), "{}", line);
         assert!(report_left_secret_values(&serde_json::json!({"left": {}})).is_none());
     }
@@ -10086,14 +11187,24 @@ SHARED_KG_OPT_OUT=false\n"),
         let (keys, warnings) = surgically_strip_env_surfaces(None, &tmp, Some(&id));
 
         assert!(!keys.contains(&"GITHUB_TOKEN".to_string()), "{:?}", keys);
-        assert!(keys.contains(&"KG_COLLECTION".to_string()), "VCO's routing values still go");
+        assert!(
+            keys.contains(&"KG_COLLECTION".to_string()),
+            "VCO's routing values still go"
+        );
         for rel in ALL_SURFACES {
             let text = std::fs::read_to_string(tmp.join(rel)).unwrap();
-            assert!(text.contains("ghp_the_user_typed_this"), "{} lost the user's token: {}", rel, text);
+            assert!(
+                text.contains("ghp_the_user_typed_this"),
+                "{} lost the user's token: {}",
+                rel,
+                text
+            );
             assert!(!text.contains(&kg), "{} kept a routing key", rel);
         }
         assert!(
-            warnings.iter().any(|w| w.contains("left in place") && w.contains("GITHUB_TOKEN")),
+            warnings
+                .iter()
+                .any(|w| w.contains("left in place") && w.contains("GITHUB_TOKEN")),
             "{:?}",
             warnings
         );
@@ -10120,6 +11231,225 @@ SHARED_KG_OPT_OUT=false\n"),
     //     subprocess), exercising the per-row "failed" + stop_on_error
     //     fan-out semantics.
 
+    // ─── A-022: unregister keeps the RL training events by default ───────
+
+    /// A project registered in an in-memory DB whose folder does not exist,
+    /// with `n` RL events; and one other project with one event.
+    fn seed_unregister_rl(db: &Db, n: usize) {
+        for (id, name) in [("p_rl", "Alpha"), ("p_other", "Beta")] {
+            db.insert_project(
+                id,
+                name,
+                &format!("/nonexistent/unregister-rl/{}/never/exists", id),
+                ProjectHost::Base,
+                id,
+            )
+            .unwrap();
+        }
+        for i in 0..n {
+            db.insert_rl_event(
+                "retrieval",
+                3,
+                i as i64,
+                Some("p_rl"),
+                None,
+                &format!("t{i}"),
+                None,
+                None,
+                None,
+                None,
+                "{}",
+            )
+            .unwrap();
+        }
+        db.insert_rl_event(
+            "retrieval",
+            3,
+            0,
+            Some("p_other"),
+            None,
+            "o0",
+            None,
+            None,
+            None,
+            None,
+            "{}",
+        )
+        .unwrap();
+    }
+
+    /// No file purge (nothing outside the DB is touched by these tests).
+    fn rl_only_opts(delete_rl_events: bool) -> UnregisterOptions {
+        UnregisterOptions {
+            purge_launcher_files: false,
+            delete_rl_events,
+            ..Default::default()
+        }
+    }
+
+    /// Leave-alone: the default unregister removes the project and keeps
+    /// every one of its RL events, named, and the report says how many.
+    #[tokio::test]
+    async fn unregister_keeps_the_projects_rl_events_by_default() {
+        let db = Db::open_in_memory().unwrap();
+        seed_unregister_rl(&db, 5);
+        assert!(
+            !UnregisterOptions::default().delete_rl_events,
+            "keep is the default"
+        );
+
+        let report = unregister_project(&db, "p_rl", rl_only_opts(false))
+            .await
+            .unwrap();
+
+        assert!(db.get_project("p_rl").unwrap().is_none(), "unregistered");
+        assert_eq!(report.rl_events_kept, 5);
+        assert_eq!(report.rl_events_deleted, 0);
+        assert_eq!(
+            db.count_project_rl_events("p_rl").unwrap(),
+            5,
+            "events kept"
+        );
+        let named: i64 = db
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM rl_events WHERE project_id = 'p_rl' AND project_name = 'Alpha'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(named, 5, "every kept event carries the project's name");
+    }
+
+    /// Act: with the checkbox, every event goes — across several batches —
+    /// and the other project's event stays.
+    #[tokio::test]
+    async fn unregister_with_delete_rl_events_deletes_them_in_batches() {
+        let db = Db::open_in_memory().unwrap();
+        let n = RL_EVENTS_DELETE_BATCH * 2 + 7;
+        seed_unregister_rl(&db, n);
+
+        let report = unregister_project(&db, "p_rl", rl_only_opts(true))
+            .await
+            .unwrap();
+
+        assert!(db.get_project("p_rl").unwrap().is_none(), "unregistered");
+        assert_eq!(report.rl_events_deleted, n as u64);
+        assert_eq!(report.rl_events_kept, 0);
+        assert_eq!(db.count_project_rl_events("p_rl").unwrap(), 0);
+        assert_eq!(
+            db.count_project_rl_events("p_other").unwrap(),
+            1,
+            "other project untouched"
+        );
+    }
+
+    /// Put back the pre-053 foreign key `rl_events.project_id -> projects`
+    /// (what a DB looks like when migration 053 did not find the clause).
+    fn restore_rl_events_cascade(db: &Db) {
+        db.lock()
+            .execute_batch(
+                "DROP TABLE rl_events;
+                 CREATE TABLE rl_events (
+                     id INTEGER PRIMARY KEY,
+                     project_id TEXT REFERENCES projects(id) ON DELETE CASCADE
+                 );",
+            )
+            .unwrap();
+    }
+
+    fn audit_rows(db: &Db, operation: &str) -> i64 {
+        db.lock()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE operation = ?1",
+                rusqlite::params![operation],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Leave-alone (wave-2 check L-3): with the cascade still in place the
+    /// unregister refuses BEFORE any step — the files stay, the secret grants
+    /// stay, no delete is audited, the project stays registered.
+    #[tokio::test]
+    async fn unregister_refuses_before_any_step_while_rl_events_would_cascade() {
+        let db = Db::open_in_memory().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        db.insert_project(
+            "p_fk",
+            "Alpha",
+            &folder.path().to_string_lossy(),
+            ProjectHost::Base,
+            "p_fk",
+        )
+        .unwrap();
+        let env_file = folder.path().join(".claude").join("env");
+        std::fs::create_dir_all(env_file.parent().unwrap()).unwrap();
+        std::fs::write(&env_file, "KG_COLLECTION=Alpha_KnowledgeGraph\n").unwrap();
+        assert!(db
+            .insert_secret_grant("per_project", "p_fk", "u", "K", "p_other", None, None)
+            .unwrap());
+        restore_rl_events_cascade(&db);
+
+        let opts = UnregisterOptions {
+            delete_rl_events: false,
+            ..Default::default()
+        };
+        assert!(
+            opts.purge_launcher_files,
+            "the default purges files: the refusal must come first"
+        );
+        let err = unregister_project(&db, "p_fk", opts).await.unwrap_err();
+
+        assert!(
+            err.contains("delete refused") && err.contains("053"),
+            "{err}"
+        );
+        assert!(
+            db.get_project("p_fk").unwrap().is_some(),
+            "still registered"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env_file).unwrap(),
+            "KG_COLLECTION=Alpha_KnowledgeGraph\n",
+            "no file purged"
+        );
+        assert!(
+            db.has_secret_grant("per_project", "p_fk", "u", "K", "p_other")
+                .unwrap(),
+            "grants kept"
+        );
+        assert_eq!(
+            audit_rows(&db, "project_delete"),
+            0,
+            "nothing audited as deleted"
+        );
+    }
+
+    /// Act (wave-2 check L-3): asking for the events to go too, the cascade
+    /// removes nothing the user wants kept, so the unregister proceeds.
+    #[tokio::test]
+    async fn unregister_deleting_the_events_too_is_not_refused_by_the_cascade() {
+        let db = Db::open_in_memory().unwrap();
+        seed_unregister_rl(&db, 0);
+        restore_rl_events_cascade(&db);
+        unregister_project(&db, "p_rl", rl_only_opts(true))
+            .await
+            .unwrap();
+        assert!(db.get_project("p_rl").unwrap().is_none(), "unregistered");
+    }
+
+    /// The checkbox travels as `deleteRlEvents` and is absent = false on
+    /// every path (`null`, `{}`, the REMOVE flow's JSON).
+    #[test]
+    fn delete_rl_events_option_defaults_off_and_parses_camel_case() {
+        let empty: UnregisterOptions = serde_json::from_str("{}").unwrap();
+        assert!(!empty.delete_rl_events);
+        let on: UnregisterOptions = serde_json::from_str(r#"{"deleteRlEvents":true}"#).unwrap();
+        assert!(on.delete_rl_events);
+        assert!(!crate::remove_project_cli::remove_flow_options().delete_rl_events);
+    }
+
     /// `update_all_projects` over an empty project list returns an empty
     /// report with all counters at 0. Not an error — the GUI's "Update
     /// all" button is allowed to fire even when nothing's registered.
@@ -10127,9 +11457,15 @@ SHARED_KG_OPT_OUT=false\n"),
     async fn update_all_projects_empty_returns_zero_report() {
         let db = Db::open_in_memory().unwrap();
         // No projects seeded.
-        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: true })
-            .await
-            .unwrap();
+        let report = run_update_all_with_db(
+            &db,
+            UpdateAllOptions {
+                stop_on_error: true,
+                project_ids: None,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(report.total_succeeded, 0);
         assert_eq!(report.total_failed, 0);
         assert_eq!(report.total_skipped, 0);
@@ -10146,35 +11482,64 @@ SHARED_KG_OPT_OUT=false\n"),
         // Use unique folder_path per row (UNIQUE constraint in schema)
         // pointing at paths the host will never have.
         for (id, name) in [
-            ("p_first",  "First"),
+            ("p_first", "First"),
             ("p_second", "Second"),
-            ("p_third",  "Third"),
+            ("p_third", "Third"),
         ] {
             db.insert_project(
-                id, name,
+                id,
+                name,
                 &format!("/nonexistent/update-all-stop/{}/never/exists", id),
                 ProjectHost::Base,
                 id,
-            ).unwrap();
+            )
+            .unwrap();
         }
 
-        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: true })
-            .await
-            .unwrap();
+        let report = run_update_all_with_db(
+            &db,
+            UpdateAllOptions {
+                stop_on_error: true,
+                project_ids: None,
+            },
+        )
+        .await
+        .unwrap();
 
         // First one fails (folder missing). Remaining two are skipped.
-        assert_eq!(report.total_failed, 1, "expected exactly one failure: {:?}", report);
-        assert_eq!(report.total_skipped, 2, "remaining projects must be skipped");
+        assert_eq!(
+            report.total_failed, 1,
+            "expected exactly one failure: {:?}",
+            report
+        );
+        assert_eq!(
+            report.total_skipped, 2,
+            "remaining projects must be skipped"
+        );
         assert_eq!(report.total_succeeded, 0);
-        assert_eq!(report.updated.len(), 3, "every project must appear in the report");
+        assert_eq!(
+            report.updated.len(),
+            3,
+            "every project must appear in the report"
+        );
 
         // Order: list_projects returns rows in insert order
         assert_eq!(report.updated[0].status, "failed");
         assert!(report.updated[0].error.is_some());
-        assert!(report.updated[0].error.as_ref().unwrap().contains("does not exist"),
-                "error must explain the failure surface: {:?}", report.updated[0].error);
+        assert!(
+            report.updated[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("does not exist"),
+            "error must explain the failure surface: {:?}",
+            report.updated[0].error
+        );
         assert_eq!(report.updated[1].status, "skipped");
-        assert!(report.updated[1].error.is_none(), "skipped projects must NOT carry an error");
+        assert!(
+            report.updated[1].error.is_none(),
+            "skipped projects must NOT carry an error"
+        );
         assert_eq!(report.updated[2].status, "skipped");
 
         // Skipped projects have no summary (no install ran).
@@ -10189,23 +11554,34 @@ SHARED_KG_OPT_OUT=false\n"),
     async fn update_all_projects_no_stop_iterates_every_project() {
         let db = Db::open_in_memory().unwrap();
         for (id, name) in [
-            ("q_first",  "First"),
+            ("q_first", "First"),
             ("q_second", "Second"),
-            ("q_third",  "Third"),
+            ("q_third", "Third"),
         ] {
             db.insert_project(
-                id, name,
+                id,
+                name,
                 &format!("/nonexistent/update-all-nostop/{}/never/exists", id),
                 ProjectHost::Base,
                 id,
-            ).unwrap();
+            )
+            .unwrap();
         }
 
-        let report = run_update_all_with_db(&db, UpdateAllOptions { stop_on_error: false })
-            .await
-            .unwrap();
+        let report = run_update_all_with_db(
+            &db,
+            UpdateAllOptions {
+                stop_on_error: false,
+                project_ids: None,
+            },
+        )
+        .await
+        .unwrap();
 
-        assert_eq!(report.total_failed, 3, "every project must fail in this scenario");
+        assert_eq!(
+            report.total_failed, 3,
+            "every project must fail in this scenario"
+        );
         assert_eq!(report.total_skipped, 0, "no stop_on_error → no skips");
         assert_eq!(report.total_succeeded, 0);
         assert_eq!(report.updated.len(), 3);
@@ -10314,7 +11690,8 @@ SHARED_KG_OPT_OUT=false\n"),
             // the in-memory DB. We can't call the public #[command]
             // without Tauri State, so we inline the relevant prefix.
             let result: Result<UpdateProjectResult, String> = (|| async {
-                let row = db.get_project(&row.id)?
+                let row = db
+                    .get_project(&row.id)?
                     .ok_or_else(|| format!("project {} not found", row.id))?;
                 let count = db.list_module_installs_for_project(&row.id)?.len() as u32;
                 let folder = PathBuf::from(&row.folder_path);
@@ -10326,7 +11703,10 @@ SHARED_KG_OPT_OUT=false\n"),
                     ));
                 }
                 if !folder.is_dir() {
-                    return Err(format!("project folder is not a directory: {}", row.folder_path));
+                    return Err(format!(
+                        "project folder is not a directory: {}",
+                        row.folder_path
+                    ));
                 }
                 // Folder exists → would run install in production. Tests
                 // always hit one of the two Err branches above.
@@ -10336,7 +11716,8 @@ SHARED_KG_OPT_OUT=false\n"),
                     summary: UpdateSummary::default(),
                     notices: Vec::new(),
                 })
-            })().await;
+            })()
+            .await;
             match result {
                 Ok(r) => {
                     entries.push(UpdateAllProjectEntry {
@@ -10420,10 +11801,7 @@ SHARED_KG_OPT_OUT=false\n"),
         let args = build_config_projection_apply_args("proj-xyz", None);
         assert_eq!(
             args,
-            vec![
-                "--project-id".to_string(),
-                "proj-xyz".to_string(),
-            ],
+            vec!["--project-id".to_string(), "proj-xyz".to_string(),],
             "F1: when resolver returns None we MUST NOT pass --orchestrator-root \
              (Python's argparse would accept the empty string but config_projection \
              would emit a phantom path). Args produced: {:?}",
@@ -10650,7 +12028,8 @@ SHARED_KG_OPT_OUT=false\n"),
         let db = Db::open_in_memory().expect("open in-memory db");
         // Pre: DB cache is empty.
         assert_eq!(
-            db.app_state_get(crate::commands::installer::APP_STATE_KEY_INSTALL_PATH).unwrap(),
+            db.app_state_get(crate::commands::installer::APP_STATE_KEY_INSTALL_PATH)
+                .unwrap(),
             None,
             "precondition: app_state must start empty"
         );
@@ -11004,7 +12383,10 @@ pub async fn preview_project_path_change(
             .and_then(|s| s.as_str())
             .unwrap_or("plan_failed")
             .to_string();
-        return Ok(ChangeProjectPathResult::refused(&reason, envelope_error(&env)));
+        return Ok(ChangeProjectPathResult::refused(
+            &reason,
+            envelope_error(&env),
+        ));
     }
     Ok(ChangeProjectPathResult {
         ok: true,
@@ -11080,12 +12462,7 @@ pub async fn change_project_path_v2(
 
     // ── begin: claim single-flight BEFORE any copying ────────────────────
     let move_id = Uuid::new_v4().to_string();
-    if let Err(e) = db.begin_project_move(
-        &move_id,
-        &project_id,
-        &new_path,
-        MOVE_STALE_AFTER_MS,
-    ) {
+    if let Err(e) = db.begin_project_move(&move_id, &project_id, &new_path, MOVE_STALE_AFTER_MS) {
         return Ok(ChangeProjectPathResult::refused("move_in_flight", e));
     }
 
@@ -11114,11 +12491,9 @@ pub async fn change_project_path_v2(
                 post_flip: None,
                 commit: None,
                 committed: false,
-                warnings: vec![
-                    "Nothing in the database changed. The project is still \
+                warnings: vec!["Nothing in the database changed. The project is still \
                      registered at its current folder."
-                        .to_string(),
-                ],
+                    .to_string()],
             });
         }
     };
@@ -11137,12 +12512,10 @@ pub async fn change_project_path_v2(
             post_flip: None,
             commit: None,
             committed: false,
-            warnings: vec![
-                "Nothing in the database changed, and nothing at the \
+            warnings: vec!["Nothing in the database changed, and nothing at the \
                  destination was overwritten — the move only ever ADDS files \
                  there."
-                    .to_string(),
-            ],
+                .to_string()],
         });
     }
 
@@ -11160,11 +12533,9 @@ pub async fn change_project_path_v2(
                 post_flip: None,
                 commit: None,
                 committed: false,
-                warnings: vec![
-                    "The database change was rolled back in full. The project \
+                warnings: vec!["The database change was rolled back in full. The project \
                      is still registered at its current folder."
-                        .to_string(),
-                ],
+                    .to_string()],
             });
         }
     };
@@ -11179,7 +12550,12 @@ pub async fn change_project_path_v2(
         "--move-id".to_string(),
         move_id.clone(),
         "--codegraph-enqueued".to_string(),
-        if commit_report.codegraph_enqueued { "true" } else { "false" }.to_string(),
+        if commit_report.codegraph_enqueued {
+            "true"
+        } else {
+            "false"
+        }
+        .to_string(),
     ];
     let post_env = match run_move_engine(&post_args) {
         Ok(v) if envelope_ok(&v) => v,
@@ -11322,8 +12698,8 @@ pub struct RenameCollectionsResult {
 /// bounds an interrupted run; a wall-clock guard here would only convert a
 /// slow success into a mystery.
 async fn run_rename_cli(db: &Db, args: &[String]) -> Result<String, String> {
-    let python = vct_launcher_core::python_resolve::resolve_python_for_vco_lib()
-        .ok_or_else(|| {
+    let python =
+        vct_launcher_core::python_resolve::resolve_python_for_vco_lib().ok_or_else(|| {
             "no Python interpreter found for vco_lib — the rename cannot run. \
              Check the orchestrator venv."
                 .to_string()
@@ -11364,8 +12740,13 @@ fn parse_rename_envelope(stdout: &str) -> Result<serde_json::Value, String> {
     // Parsing the whole stream (rather than scanning for the last `{`) is
     // deliberate: a surface that tolerates extra stdout invites a future
     // writer to print progress there, which is how a machine contract breaks.
-    serde_json::from_str::<serde_json::Value>(stdout.trim())
-        .map_err(|e| format!("could not parse the CLI envelope: {} — {}", e, stdout.trim()))
+    serde_json::from_str::<serde_json::Value>(stdout.trim()).map_err(|e| {
+        format!(
+            "could not parse the CLI envelope: {} — {}",
+            e,
+            stdout.trim()
+        )
+    })
 }
 
 fn rename_preview_from_json(v: &serde_json::Value) -> Option<RenameCollectionsPreview> {
@@ -11375,34 +12756,77 @@ fn rename_preview_from_json(v: &serde_json::Value) -> Option<RenameCollectionsPr
         .as_array()?
         .iter()
         .map(|m| RenameClassMove {
-            src: m.get("src").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            dst: m.get("dst").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            src: m
+                .get("src")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            dst: m
+                .get("dst")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
             action: m
                 .get("action")
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string(),
             src_count: m.get("src_count").and_then(|x| x.as_i64()),
-            note: m.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            note: m
+                .get("note")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
         })
         .collect();
     Some(RenameCollectionsPreview {
-        project_id: plan.get("project_id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        project_name: plan.get("project_name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        new_name: plan.get("new_name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        old_code_prefix: plan.get("old_code_prefix").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        new_code_prefix: plan.get("new_code_prefix").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        project_id: plan
+            .get("project_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        project_name: plan
+            .get("project_name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        new_name: plan
+            .get("new_name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        old_code_prefix: plan
+            .get("old_code_prefix")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        new_code_prefix: plan
+            .get("new_code_prefix")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
         moves,
-        carried_objects: plan.get("carried_objects").and_then(|x| x.as_i64()).unwrap_or(0),
+        carried_objects: plan
+            .get("carried_objects")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
         retired_classes: plan
             .get("retired_classes")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default(),
         warnings: plan
             .get("warnings")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default(),
     })
 }
@@ -11462,7 +12886,10 @@ pub async fn rename_collections_v2(
             .get("refused")
             .and_then(|v| v.as_str())
             .map(str::to_string),
-        error: value.get("error").and_then(|v| v.as_str()).map(str::to_string),
+        error: value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         preview: rename_preview_from_json(&value),
         summary: if dry_run { None } else { Some(value.clone()) },
     })
@@ -11496,5 +12923,107 @@ mod standby_tests {
         let tmp = tempfile::tempdir().unwrap();
         assert_typed_standby(&apply_project_env_via_python("p1", tmp.path(), &db).unwrap_err());
     }
+}
 
+#[cfg(test)]
+mod v02107_update_all_gating_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A-015 through the ONE tally the launcher uses: the README-only envelope
+    /// of v0.2.106 no longer reports KG content; a real node does, and names it.
+    #[test]
+    fn the_tally_reads_the_envelopes_own_kg_statement() {
+        let readme_only = UpdateSummary::from_bundle_envelope(&json!({
+            "actions": {"overwrite": ["knowledge/.node_embeddings.README.txt"]},
+            "kg_content_changed": false,
+            "kg_content_changed_paths": [],
+        }));
+        assert!(!readme_only.kg_or_docs_content_changed);
+        assert!(!should_spawn_kg_sync_on_bundle(
+            false,
+            readme_only.kg_or_docs_content_changed
+        ));
+
+        let node = UpdateSummary::from_bundle_envelope(&json!({
+            "actions": {"create": ["knowledge/concepts/n.md"]},
+            "kg_content_changed": true,
+            "kg_content_changed_paths": ["knowledge/concepts/n.md"],
+        }));
+        assert!(node.kg_or_docs_content_changed);
+        assert_eq!(
+            node.kg_content_changed_paths,
+            vec!["knowledge/concepts/n.md"]
+        );
+    }
+
+    /// New launcher reading an OLD envelope (no key): the v0.2.71 path rule.
+    #[test]
+    fn an_old_envelope_keeps_the_path_rule() {
+        let old = UpdateSummary::from_bundle_envelope(&json!({
+            "actions": {"overwrite": ["knowledge/.node_embeddings.README.txt"]},
+        }));
+        assert!(
+            old.kg_or_docs_content_changed,
+            "no statement → conservative path rule"
+        );
+        assert_eq!(old.codegraph_walk, BundleCodegraphWalk::NotOwed);
+    }
+
+    /// OLD launcher reading a NEW envelope: its reader only ever looked at
+    /// `actions` (a `serde_json::Value`, no typed struct, so no
+    /// `deny_unknown_fields`), and the new keys change no field it reads —
+    /// its verdict on the new envelope equals its verdict without them.
+    #[test]
+    fn the_new_keys_change_nothing_the_old_reader_reads() {
+        let with_keys = json!({
+            "actions": {"overwrite": ["knowledge/.node_embeddings.README.txt"]},
+            "kg_content_changed": false,
+            "kg_content_changed_paths": [],
+            "extractor_reindex": {"status": "handed_off"},
+            "codegraph_audits": {"status": "launched"},
+        });
+        let without = json!({
+            "actions": {"overwrite": ["knowledge/.node_embeddings.README.txt"]},
+        });
+        assert_eq!(
+            envelope_kg_or_docs_content_changed(&with_keys),
+            envelope_kg_or_docs_content_changed(&without)
+        );
+    }
+
+    #[test]
+    fn the_tally_carries_the_codegraph_walk_facts() {
+        let forced = UpdateSummary::from_bundle_envelope(&json!({
+            "actions": {},
+            "extractor_reindex": {"status": "handed_off", "reason_text": "rung 0.2.107"},
+        }));
+        assert_eq!(forced.codegraph_walk, BundleCodegraphWalk::Forced);
+        assert_eq!(
+            forced.codegraph_walk_reason.as_deref(),
+            Some("rung 0.2.107")
+        );
+    }
+
+    /// The env hand-off is set exactly when this launcher builds the project.
+    #[test]
+    fn the_walk_is_handed_to_the_launcher_only_for_updated_non_root_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        assert!(launcher_owns_codegraph_walk(
+            BundleMode::Update,
+            project.path(),
+            root.path()
+        ));
+        assert!(!launcher_owns_codegraph_walk(
+            BundleMode::Update,
+            root.path(),
+            root.path()
+        ));
+        assert!(!launcher_owns_codegraph_walk(
+            BundleMode::Create { safe_add: false },
+            project.path(),
+            root.path()
+        ));
+    }
 }

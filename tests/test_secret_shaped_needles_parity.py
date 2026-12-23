@@ -55,7 +55,13 @@ _INSTALL_MCP_PY = _REPO / "vco_lib" / "install_mcp.py"
 
 
 #: The canonical needle set (asserted identical across every implementation).
-_EXPECTED_NEEDLES = {"TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH"}
+_EXPECTED_NEEDLES = {
+    "TOKEN", "SECRET", "PAT", "PASSWORD", "PASS", "AUTH",
+    # v0.2.111 round 3 (A3-L1): PGPASSWORD, MYSQL_PWD, SENTRY_DSN,
+    # SLACK_WEBHOOK_URL, GIT_CREDENTIALS, *_PASSPHRASE, *_APIKEY.
+    "PGPASSWORD", "PWD", "DSN", "WEBHOOK", "CREDENTIALS", "CREDENTIAL",
+    "PASSPHRASE", "APIKEY",
+}
 
 
 def _table_needles() -> set[str]:

@@ -58,7 +58,74 @@ pub(crate) struct BindingReconcileReport {
     /// bindings), sharing this sweep only because both need the SAME
     /// `/v1/schema` snapshot.
     pub shared_bindings_repaired: usize,
+    /// Retired `codegraph_rename_split_pending` entries settled on a project
+    /// whose binding is HEALTHY: no classes are left under the old prefix it
+    /// names, and the project-root `.env` carries no live stale
+    /// `KG_COLLECTION` line.
+    pub rename_residues_settled: usize,
 }
+
+/// What the project-root `.env` says about `KG_COLLECTION`: one of the two
+/// claims of a residual `codegraph_rename_split_pending` entry that can still
+/// be TRUE on a HEALTHY binding. The other, rows left under the old class
+/// names, is [`old_prefix_still_holds_classes`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DotenvKgLine {
+    /// No `.env`, or no active `KG_COLLECTION` assignment in it.
+    Absent,
+    /// The winning assignment is the project's bound collection.
+    Current,
+    /// The winning assignment names another collection: a live stale line.
+    Stale,
+    /// The file exists but could not be read through the `.env` parser.
+    Unreadable,
+}
+
+/// Pure reading of the `.env`'s effective `KG_COLLECTION` (`assignment`: the
+/// winning value, `None` when nothing assigns it, `Err` when it could not be
+/// read) against the bound collection `bound_kg`.
+pub(crate) fn dotenv_kg_line(
+    assignment: Result<Option<&str>, &str>,
+    bound_kg: &str,
+) -> DotenvKgLine {
+    match assignment {
+        Err(_) => DotenvKgLine::Unreadable,
+        Ok(None) => DotenvKgLine::Absent,
+        Ok(Some(v)) if v == bound_kg => DotenvKgLine::Current,
+        Ok(Some(_)) => DotenvKgLine::Stale,
+    }
+}
+
+/// May a residual `codegraph_rename_split_pending` entry be settled on a
+/// HEALTHY binding? Only when the current sources provably carry the current
+/// binding: no `KG_COLLECTION` line at all, or the bound one. A line that
+/// still names another collection is the live claim the entry makes — the
+/// entry stays so its remediation stays readable; an unreadable `.env` proves
+/// nothing, so the entry stays there too.
+pub(crate) fn healthy_binding_settles_rename_residue(dotenv_kg: &DotenvKgLine) -> bool {
+    matches!(dotenv_kg, DotenvKgLine::Absent | DotenvKgLine::Current)
+}
+
+/// Does the entry's code-graph claim ("the existing rows live under the
+/// `<old>_Code*` classes") still stand? True while the old prefix differs from
+/// the bound one and still has classes in the schema snapshot. A healthy
+/// binding does not disprove it: health asks only whether the bound classes
+/// EXIST, so they may be empty while the old ones hold the graph. Weaviate
+/// class names that differ only in case are one class here, as in
+/// [`prefix_has_classes`].
+pub(crate) fn old_prefix_still_holds_classes(
+    old_prefix: Option<&str>,
+    bound_prefix: &str,
+    classes_lower: &HashSet<String>,
+) -> bool {
+    old_prefix.is_some_and(|old| {
+        !old.eq_ignore_ascii_case(bound_prefix) && prefix_has_classes(old, classes_lower)
+    })
+}
+
+/// The retired condition id a pre-v0.2.89 rename could leave in a project's
+/// ledger. One name for the residue check and the resolve.
+const RENAME_RESIDUE_ID: &str = "codegraph_rename_split_pending";
 
 /// The repair decision for one project's code-graph binding. Pure output of
 /// [`decide_binding_repair`] so every gate is unit-testable without HTTP/DB.
@@ -176,7 +243,10 @@ pub(crate) fn decide_binding_repair(
         if owned_by_other_project(&candidate) {
             continue;
         }
-        return RepairDecision::Repair { candidate, evidence };
+        return RepairDecision::Repair {
+            candidate,
+            evidence,
+        };
     }
 
     RepairDecision::Phantom
@@ -243,8 +313,11 @@ pub(crate) fn extract_cg_prefix_old(deferred_md: &str) -> Option<String> {
 /// Fetch `/v1/schema` once and return the LOWERCASED class-name set.
 /// `Err` = probe failed (the caller must then do nothing at all).
 async fn fetch_schema_classes_lower(weaviate_url: &str) -> Result<HashSet<String>, String> {
-    let client = vct_launcher_core::services::loopback_http::client_for(weaviate_url, std::time::Duration::from_secs(5))
-        .map_err(|e| format!("binding_reconcile: {}", e))?;
+    let client = vct_launcher_core::services::loopback_http::client_for(
+        weaviate_url,
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| format!("binding_reconcile: {}", e))?;
     let url = format!("{}/v1/schema", weaviate_url.trim_end_matches('/'));
     let resp = client
         .get(&url)
@@ -344,8 +417,12 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
     // Weaviate URL ever becomes a real resolver leg, this sweep (and the
     // code-graph one below, which has the same exposure) must fetch per URL
     // instead — otherwise a project on another instance would look phantom.
-    let shared = crate::commands::project_state_populate::shared_kg_binding
-        ::repair_shared_kg_bindings(db, Some(&classes_lower), repo_root.as_deref());
+    let shared =
+        crate::commands::project_state_populate::shared_kg_binding::repair_shared_kg_bindings(
+            db,
+            Some(&classes_lower),
+            repo_root.as_deref(),
+        );
     report.shared_bindings_repaired = shared.repaired;
     if shared.repaired > 0
         || shared.skipped_manual_override > 0
@@ -373,25 +450,23 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
             Err(e) => {
                 tracing::warn!(
                     "[vct] binding-reconcile: get binding for {}: {}",
-                    project.id, e
+                    project.id,
+                    e
                 );
                 None
             }
         };
 
-        let deferral_prefix_old = std::fs::read_to_string(
+        let deferred_md = std::fs::read_to_string(
             Path::new(&project.folder_path)
                 .join(".claude")
                 .join("context")
                 .join("UPDATE_DEFERRED.md"),
         )
-        .ok()
-        .as_deref()
-        .and_then(extract_cg_prefix_old);
+        .ok();
+        let deferral_prefix_old = deferred_md.as_deref().and_then(extract_cg_prefix_old);
 
-        let kg_bindings = db
-            .list_project_kg_bindings(&project.id)
-            .unwrap_or_default();
+        let kg_bindings = db.list_project_kg_bindings(&project.id).unwrap_or_default();
         let kg_primary = kg_bindings
             .iter()
             .find(|b| b.role == "primary")
@@ -411,8 +486,40 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
         );
 
         match decision {
-            RepairDecision::NoBinding | RepairDecision::Healthy => {}
-            RepairDecision::Repair { candidate, evidence } => {
+            RepairDecision::NoBinding => {}
+            RepairDecision::Healthy => {
+                let bound_prefix = binding
+                    .as_ref()
+                    .map(|b| b.collection_prefix.as_str())
+                    .unwrap_or_default();
+                if old_prefix_still_holds_classes(
+                    deferral_prefix_old.as_deref(),
+                    bound_prefix,
+                    &classes_lower,
+                ) {
+                    tracing::info!(
+                        "[vct] binding-reconcile: project {:?} keeps its retired {:?} \
+                         entry — the old prefix {:?} it names still has classes \
+                         (bound prefix {:?})",
+                        project.name,
+                        RENAME_RESIDUE_ID,
+                        deferral_prefix_old,
+                        bound_prefix
+                    );
+                    continue;
+                }
+                settle_rename_residue_on_healthy_binding(
+                    db,
+                    project,
+                    deferred_md.as_deref(),
+                    repo_root.as_deref(),
+                    &mut report,
+                );
+            }
+            RepairDecision::Repair {
+                candidate,
+                evidence,
+            } => {
                 // Unwrap is safe: Repair implies a binding row (gate 1).
                 let b = binding.as_ref().expect("Repair decision requires binding");
                 let old_prefix = b.collection_prefix.clone();
@@ -428,7 +535,10 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                 ) {
                     tracing::warn!(
                         "[vct] binding-reconcile: restore {} → {} for {} failed: {}",
-                        old_prefix, candidate, project.id, e
+                        old_prefix,
+                        candidate,
+                        project.id,
+                        e
                     );
                     continue;
                 }
@@ -495,7 +605,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                     if let Err(e) = crate::services::deferral::resolve_deferral_conditions(
                         root,
                         folder,
-                        &["codegraph_rename_split_pending"],
+                        &[RENAME_RESIDUE_ID],
                     ) {
                         tracing::warn!(
                             "[vct] binding-reconcile: settling stale rename \
@@ -506,9 +616,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                 }
             }
             RepairDecision::Phantom
-                if !phantom_is_reportable(
-                    binding.as_ref().and_then(|b| b.last_analyzed_at),
-                ) =>
+                if !phantom_is_reportable(binding.as_ref().and_then(|b| b.last_analyzed_at)) =>
             {
                 tracing::debug!(
                     "[vct] binding-reconcile: project {:?} has no code-graph \
@@ -569,8 +677,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                     // boot log line reports "phantom deferrals: N" as
                     // written entries, so a missing repo root or a failed
                     // emit must not inflate the counter.
-                    match crate::services::deferral::emit_deferral_entry(root, folder, &fields)
-                    {
+                    match crate::services::deferral::emit_deferral_entry(root, folder, &fields) {
                         Ok(()) => report.phantom_deferrals += 1,
                         Err(e) => tracing::warn!(
                             "[vct] binding-reconcile: phantom deferral emit failed \
@@ -589,8 +696,7 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
         let Some(kg_primary) = kg_primary else {
             continue; // no primary binding → no binding-backed target names
         };
-        let name_derived =
-            crate::commands::projects_v2::sanitize_kg_collection(&project.name);
+        let name_derived = crate::commands::projects_v2::sanitize_kg_collection(&project.name);
         let mut restored_here: Vec<(String, String)> = Vec::new();
         for suffix in ["_KnowledgeGraph", "_Development", "_Diagrams"] {
             let phantom_name = format!("{}{}", name_derived, suffix);
@@ -603,10 +709,8 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                     &project.slug,
                 )
             };
-            let phantom_row_exists = matches!(
-                db.kg_get_access(&project.id, &phantom_name),
-                Ok(Some(_))
-            );
+            let phantom_row_exists =
+                matches!(db.kg_get_access(&project.id, &phantom_name), Ok(Some(_)));
             if should_repair_access_row(
                 &phantom_name,
                 &binding_backed,
@@ -634,7 +738,10 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
                         tracing::warn!(
                             "[vct] binding-reconcile: kg_rename_access({} → {}) \
                              for {} failed: {}",
-                            phantom_name, binding_backed, project.id, e
+                            phantom_name,
+                            binding_backed,
+                            project.id,
+                            e
                         );
                     }
                 }
@@ -682,6 +789,101 @@ pub(crate) async fn reconcile_half_renamed_bindings_at_boot(
     }
 
     report
+}
+
+/// Settle a residual `codegraph_rename_split_pending` entry on a project
+/// whose code-graph binding is HEALTHY (its own classes exist).
+///
+/// Until v0.2.112 only the Repair arm settled that entry, so a project whose
+/// binding was never damaged carried it for ever. The pre-.89 emitter also
+/// wrote it for a `.env` with NO `KG_COLLECTION` line and for every rename
+/// whose `.env` — correctly — kept the creation-time collection, so the
+/// "Stale project-root .env …" note a user reads in the ledger is usually
+/// false. The code-graph half of the entry is the CALLER's gate: it calls this
+/// only when no classes are left under the old prefix the entry names
+/// ([`old_prefix_still_holds_classes`]). The `.env` half is READ: the entry is
+/// resolved only when the project-root `.env` carries no `KG_COLLECTION`
+/// line or the bound one ([`healthy_binding_settles_rename_residue`]). A
+/// line that still names another collection keeps the entry, because that
+/// claim is live and so is its remediation.
+///
+/// Soft-fail: a failed resolve logs and moves on (the next boot retries).
+fn settle_rename_residue_on_healthy_binding(
+    db: &Db,
+    project: &crate::db::models::ProjectRow,
+    deferred_md: Option<&str>,
+    repo_root: Option<&Path>,
+    report: &mut BindingReconcileReport,
+) {
+    if !deferred_md.is_some_and(|md| md.contains(RENAME_RESIDUE_ID)) {
+        return; // no residue: nothing to settle
+    }
+    let Some(root) = repo_root else {
+        return; // no orchestrator root: the deferral bridge is unreachable
+    };
+    let folder = Path::new(&project.folder_path);
+    let bound_kg = vct_launcher_core::collection_naming::resolve_project_collections(
+        db,
+        Some(&project.id),
+        &project.name,
+        Some(&project.slug),
+    )
+    .kg;
+    // The same read the rename path does (v0.2.97): the assignment that
+    // WINS, through the `.env` writer's own parser. No `.env` at all is the
+    // known "nothing assigns it" answer, so no child is spawned for it.
+    let assignment = if folder.join(".env").is_file() {
+        crate::services::vco_lib_bridge::read_project_env_assignment(
+            Some(root),
+            folder,
+            "KG_COLLECTION",
+        )
+        .map(|(value, _in_block)| value)
+    } else {
+        Ok(None)
+    };
+    let dotenv_kg = dotenv_kg_line(
+        assignment
+            .as_ref()
+            .map(|value| value.as_deref())
+            .map_err(String::as_str),
+        &bound_kg,
+    );
+    if !healthy_binding_settles_rename_residue(&dotenv_kg) {
+        tracing::info!(
+            "[vct] binding-reconcile: project {:?} keeps its retired {:?} entry — \
+             its project-root .env answer is {:?} (bound KG collection {}), which \
+             does not prove the entry's stale-line claim over",
+            project.name,
+            RENAME_RESIDUE_ID,
+            dotenv_kg,
+            bound_kg
+        );
+        return;
+    }
+    match crate::services::deferral::resolve_deferral_conditions(
+        root,
+        folder,
+        &[RENAME_RESIDUE_ID],
+    ) {
+        Ok(()) => {
+            tracing::info!(
+                "[vct] binding-reconcile: settled the retired {:?} entry of project \
+                 {:?} — its binding is healthy and the project-root .env is {:?}",
+                RENAME_RESIDUE_ID,
+                project.name,
+                dotenv_kg
+            );
+            report.rename_residues_settled += 1;
+        }
+        Err(e) => tracing::warn!(
+            "[vct] binding-reconcile: settling the retired {:?} entry of project \
+             {:?} failed (non-fatal): {}",
+            RENAME_RESIDUE_ID,
+            project.name,
+            e
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -845,10 +1047,7 @@ mod tests {
                   initially-empty class set until a rebuild fills it. The \
                   existing code-graph rows live under the `HouseOfFire_Code*` \
                   classes.";
-        assert_eq!(
-            extract_cg_prefix_old(md).as_deref(),
-            Some("HouseOfFire")
-        );
+        assert_eq!(extract_cg_prefix_old(md).as_deref(), Some("HouseOfFire"));
     }
 
     #[test]
@@ -878,10 +1077,7 @@ mod tests {
     fn extract_handles_underscore_bearing_prefixes() {
         let md = "codegraph_rename_split_pending\n\
                   rows live under the `House_Of_Fire_Code*` classes.";
-        assert_eq!(
-            extract_cg_prefix_old(md).as_deref(),
-            Some("House_Of_Fire")
-        );
+        assert_eq!(extract_cg_prefix_old(md).as_deref(), Some("House_Of_Fire"));
     }
 
     // ── should_repair_access_row ────────────────────────────────────────
@@ -969,23 +1165,50 @@ mod tests {
             let db = Db::open_in_memory().unwrap();
             let pid = uuid::Uuid::new_v4().to_string();
             let td = tempfile::TempDir::new().unwrap();
-            db.insert_project(&pid, name, &td.path().to_string_lossy(), ProjectHost::Base,
-                              &name.to_lowercase())
-                .unwrap();
-            db.set_project_codegraph_binding(&pid, name, Some("jina"), Some(768), None,
-                                             last_analyzed_at, true, &serde_json::json!({}))
-                .unwrap();
+            db.insert_project(
+                &pid,
+                name,
+                &td.path().to_string_lossy(),
+                ProjectHost::Base,
+                &name.to_lowercase(),
+            )
+            .unwrap();
+            db.set_project_codegraph_binding(
+                &pid,
+                name,
+                Some("jina"),
+                Some(768),
+                None,
+                last_analyzed_at,
+                true,
+                &serde_json::json!({}),
+            )
+            .unwrap();
             let (url, _server) = spawn_fake_weaviate_schema(vec![]);
             let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
             assert!(!report.probe_failed);
             let ledger = std::fs::read_to_string(
-                td.path().join(".claude").join("context").join("UPDATE_DEFERRED.md"),
+                td.path()
+                    .join(".claude")
+                    .join("context")
+                    .join("UPDATE_DEFERRED.md"),
             )
             .unwrap_or_default();
-            written.push((report.phantom_deferrals, ledger.contains("codegraph_binding_phantom")));
+            written.push((
+                report.phantom_deferrals,
+                ledger.contains("codegraph_binding_phantom"),
+            ));
         }
-        assert_eq!(written[0], (0, false), "never-built binding must not be a phantom");
-        assert_eq!(written[1], (1, true), "a once-built binding with no classes is reported");
+        assert_eq!(
+            written[0],
+            (0, false),
+            "never-built binding must not be a phantom"
+        );
+        assert_eq!(
+            written[1],
+            (1, true),
+            "a once-built binding with no classes is reported"
+        );
     }
 
     /// ACT (end-to-end): phantom prefix + deferral naming the old prefix +
@@ -1026,8 +1249,7 @@ mod tests {
         )
         .unwrap();
 
-        let (url, _server) =
-            spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
+        let (url, _server) = spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
         let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
 
         assert!(!report.probe_failed);
@@ -1113,7 +1335,10 @@ mod tests {
 
     fn deferred_md(folder: &std::path::Path) -> String {
         std::fs::read_to_string(
-            folder.join(".claude").join("context").join("UPDATE_DEFERRED.md"),
+            folder
+                .join(".claude")
+                .join("context")
+                .join("UPDATE_DEFERRED.md"),
         )
         .unwrap_or_default()
     }
@@ -1300,13 +1525,12 @@ mod tests {
             "probe failure must never touch access rows"
         );
         // No deferral file may appear on the probe-failure path.
-        assert!(
-            !td.path()
-                .join(".claude")
-                .join("context")
-                .join("UPDATE_DEFERRED.md")
-                .exists()
-        );
+        assert!(!td
+            .path()
+            .join(".claude")
+            .join("context")
+            .join("UPDATE_DEFERRED.md")
+            .exists());
     }
 
     /// LEAVE-ALONE: a healthy binding (own classes present) is untouched
@@ -1357,6 +1581,169 @@ mod tests {
         assert_eq!(report.phantom_deferrals, 0);
         let after = db.get_project_codegraph_binding(&pid).unwrap().unwrap();
         assert_eq!(after.collection_prefix, "Acme");
+    }
+
+    // ── the retired rename entry on a HEALTHY binding ───────────────────
+
+    /// ACT + LEAVE-ALONE (pure): the `.env` answer decides whether the
+    /// residue may be settled — nothing/current wins, a stale line or an
+    /// unreadable file keeps it.
+    #[test]
+    fn healthy_binding_settles_the_rename_residue_only_on_a_proven_dotenv() {
+        assert_eq!(dotenv_kg_line(Ok(None), "Acme_KnowledgeGraph"), DotenvKgLine::Absent);
+        assert_eq!(
+            dotenv_kg_line(Ok(Some("Acme_KnowledgeGraph")), "Acme_KnowledgeGraph"),
+            DotenvKgLine::Current
+        );
+        assert_eq!(
+            dotenv_kg_line(Ok(Some("OldName_KnowledgeGraph")), "Acme_KnowledgeGraph"),
+            DotenvKgLine::Stale
+        );
+        assert_eq!(
+            dotenv_kg_line(Err("parser failed"), "Acme_KnowledgeGraph"),
+            DotenvKgLine::Unreadable
+        );
+        assert!(healthy_binding_settles_rename_residue(&DotenvKgLine::Absent));
+        assert!(healthy_binding_settles_rename_residue(&DotenvKgLine::Current));
+        assert!(!healthy_binding_settles_rename_residue(&DotenvKgLine::Stale));
+        assert!(!healthy_binding_settles_rename_residue(&DotenvKgLine::Unreadable));
+    }
+
+    /// One healthy project with a planted retired entry and the `.env` the
+    /// case names (`None` = no `.env` at all).
+    fn healthy_project_with_rename_residue(
+        db: &Db,
+        dotenv: Option<&str>,
+    ) -> (String, tempfile::TempDir) {
+        let pid = uuid::Uuid::new_v4().to_string();
+        let td = tempfile::TempDir::new().unwrap();
+        db.insert_project(&pid, "Acme", &td.path().to_string_lossy(), ProjectHost::Base, "acme")
+            .unwrap();
+        db.set_project_codegraph_binding(
+            &pid,
+            "Acme",
+            None,
+            None,
+            None,
+            None,
+            true,
+            &serde_json::Value::Null,
+        )
+        .unwrap();
+        let ctx = td.path().join(".claude").join("context");
+        std::fs::create_dir_all(&ctx).unwrap();
+        std::fs::write(
+            ctx.join("UPDATE_DEFERRED.md"),
+            "## codegraph_rename_split_pending (info)\n\
+             Stale project-root .env detected: it still carries the pre-rename \
+             KG_COLLECTION line. The existing code-graph rows live under the \
+             `OldName_Code*` classes.\n",
+        )
+        .unwrap();
+        if let Some(text) = dotenv {
+            std::fs::write(td.path().join(".env"), text).unwrap();
+        }
+        (pid, td)
+    }
+
+    fn ledger(td: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(
+            td.path()
+                .join(".claude")
+                .join("context")
+                .join("UPDATE_DEFERRED.md"),
+        )
+        .unwrap_or_default()
+    }
+
+    /// ACT (end-to-end): a healthy binding (own classes present) with a
+    /// planted residue and no `.env` → the entry is settled at boot; nothing
+    /// else about the binding changes. A `.env` that carries the BOUND
+    /// collection settles it too (the sources carry the current binding).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn boot_reconcile_settles_rename_residue_on_a_healthy_binding() {
+        for dotenv in [
+            None,
+            Some("KG_COLLECTION=Acme_KnowledgeGraph\n"),
+        ] {
+            let db = Db::open_in_memory().unwrap();
+            let (pid, td) = healthy_project_with_rename_residue(&db, dotenv);
+            assert!(ledger(&td).contains("codegraph_rename_split_pending"));
+
+            let (url, _server) =
+                spawn_fake_weaviate_schema(vec!["Acme_CodeModule".to_string()]);
+            let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
+
+            assert!(!report.probe_failed);
+            assert_eq!(report.bindings_repaired, 0);
+            assert_eq!(
+                report.rename_residues_settled, 1,
+                "dotenv {:?}: the residue must be settled",
+                dotenv
+            );
+            assert!(
+                !ledger(&td).contains("codegraph_rename_split_pending"),
+                "dotenv {:?}: ledger still holds the residue: {}",
+                dotenv,
+                ledger(&td)
+            );
+            let after = db.get_project_codegraph_binding(&pid).unwrap().unwrap();
+            assert_eq!(after.collection_prefix, "Acme");
+        }
+    }
+
+    /// LEAVE-ALONE (end-to-end): the bound classes exist, but the old prefix
+    /// the entry names still has classes too — they may hold the graph, and
+    /// the entry is the only pointer to them, so it stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn boot_reconcile_keeps_rename_residue_while_the_old_classes_exist() {
+        let db = Db::open_in_memory().unwrap();
+        let (_pid, td) = healthy_project_with_rename_residue(&db, None);
+
+        let (url, _server) = spawn_fake_weaviate_schema(vec![
+            "Acme_CodeModule".to_string(),
+            "OldName_CodeFunction".to_string(),
+        ]);
+        let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
+
+        assert!(!report.probe_failed);
+        assert_eq!(report.rename_residues_settled, 0);
+        assert!(ledger(&td).contains("codegraph_rename_split_pending"));
+    }
+
+    /// ACT + LEAVE-ALONE (pure): an old prefix counts only while it differs
+    /// from the bound one and still has classes.
+    #[test]
+    fn old_prefix_claim_stands_only_for_other_surviving_classes() {
+        let classes: HashSet<String> = ["acme_codemodule", "oldname_codemodule"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        assert!(old_prefix_still_holds_classes(Some("OldName"), "Acme", &classes));
+        assert!(!old_prefix_still_holds_classes(Some("Gone"), "Acme", &classes));
+        assert!(!old_prefix_still_holds_classes(Some("ACME"), "Acme", &classes));
+        assert!(!old_prefix_still_holds_classes(None, "Acme", &classes));
+    }
+
+    /// LEAVE-ALONE (end-to-end): the same healthy binding, but the
+    /// project-root `.env` still names another `KG_COLLECTION` — the entry's
+    /// stale-line claim is live, so the entry (and its remediation) stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn boot_reconcile_keeps_rename_residue_naming_a_live_stale_dotenv_line() {
+        let db = Db::open_in_memory().unwrap();
+        let (_pid, td) =
+            healthy_project_with_rename_residue(&db, Some("KG_COLLECTION=OldName_KnowledgeGraph\n"));
+
+        let (url, _server) = spawn_fake_weaviate_schema(vec!["Acme_CodeModule".to_string()]);
+        let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
+
+        assert!(!report.probe_failed);
+        assert_eq!(report.rename_residues_settled, 0);
+        assert!(
+            ledger(&td).contains("codegraph_rename_split_pending"),
+            "a residue that still names a live stale line must be kept: {}",
+            ledger(&td)
+        );
     }
 
     /// LEAVE-ALONE: the restoration candidate is owned by ANOTHER project →
@@ -1419,8 +1806,7 @@ mod tests {
         )
         .unwrap();
 
-        let (url, _server) =
-            spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
+        let (url, _server) = spawn_fake_weaviate_schema(vec!["HouseOfFire_CodeModule".to_string()]);
         let report = reconcile_half_renamed_bindings_at_boot(&db, &url).await;
 
         assert_eq!(report.bindings_repaired, 0, "steal must be rejected");
@@ -1458,7 +1844,8 @@ mod tests {
             &serde_json::Value::Null,
         )
         .unwrap();
-        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "write").unwrap();
+        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "write")
+            .unwrap();
         // Unrelated row (shared) must survive untouched.
         db.kg_set_access(&pid, "VibeCodedOrchestrator_KnowledgeGraph", "write")
             .unwrap();
@@ -1516,7 +1903,8 @@ mod tests {
             &serde_json::Value::Null,
         )
         .unwrap();
-        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "read").unwrap();
+        db.kg_set_access(&pid, "Beta_KnowledgeGraph", "read")
+            .unwrap();
 
         // BOTH classes exist → the Beta row is legitimate data, not a
         // phantom (the user may genuinely use that collection).

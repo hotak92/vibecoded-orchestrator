@@ -98,8 +98,7 @@ pub fn logging_level_state(db: &Db) -> LoggingLevelState {
         .ok()
         .flatten();
     let env_value = core_logging::env_log_level();
-    let effective =
-        core_logging::resolve_log_level(env_value.as_deref(), stored.as_deref());
+    let effective = core_logging::resolve_log_level(env_value.as_deref(), stored.as_deref());
     LoggingLevelState {
         stored,
         effective: effective.as_str().to_ascii_lowercase(),
@@ -150,11 +149,9 @@ pub async fn set_logging_level(
     level: String,
     app: tauri::AppHandle,
 ) -> Result<LoggingLevelState, String> {
-    crate::commands::blocking::run_with_db_on_blocking_pool(
-        app,
-        "set_logging_level",
-        move |db| set_logging_level_with_db(db, &level),
-    )
+    crate::commands::blocking::run_with_db_on_blocking_pool(app, "set_logging_level", move |db| {
+        set_logging_level_with_db(db, &level)
+    })
     .await?
 }
 

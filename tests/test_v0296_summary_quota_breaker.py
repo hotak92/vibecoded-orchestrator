@@ -31,6 +31,7 @@ import json
 import sys
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -413,6 +414,150 @@ class TestDegradationNotice:
         ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
         assert "trust" in ledger
         assert "re-accept the trust dialog" in ledger
+
+    # ── v0.2.112: the notice is about the PREFERRED tier ──────────────
+    def _trip(self, sb, tier, reason="quota"):
+        """A REAL persisted trip (the pytest guard keeps the notifier child
+        from spawning); ``summary_health`` reads it from the latch file."""
+        assert sb.trip_backend(tier, reason, "usage limit") is True
+
+    def test_fallback_trip_with_the_preferred_usable_writes_no_entry(
+            self, sb, degraded_project):
+        """The field defect: `qwen` tripped, `cli` fine — summaries keep
+        coming from `cli`, so there is nothing for the user to act on. Before
+        the fix the scan ran against `qwen` and every `cli` summary (603 on a
+        real project, 14 truly degraded) was counted as 'on a fallback
+        backend'."""
+        self._trip(sb, "qwen")
+        assert sh.note_degradation(
+            degraded_project, tier="qwen", reason="quota") is True
+        assert not self._ledger(degraded_project).exists()
+
+    @pytest.mark.parametrize("why, words", [
+        ("probe", "did not answer its check"),
+        ("forced", "Summaries are pinned to that tier"),
+    ])
+    def test_fallback_trip_while_the_preferred_does_not_serve_writes_the_entry(
+            self, sb, degraded_project, why, words):
+        """A CLI that is missing, logged out or refused at its probe opens no
+        breaker: silence here left the user with no summaries and no notice."""
+        self._trip(sb, "qwen")
+        assert sh.main(["note-degradation", "--project-root", str(degraded_project),
+                        "--tier", "qwen", "--reason", "quota",
+                        "--preferred-not-serving", why]) == 0
+        ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
+        assert ledger.count("## kg_summaries_degraded") == 1
+        assert words in ledger
+        # Counted against the preferred tier, as every entry is.
+        assert "1 KG node(s) on a fallback backend" in ledger
+
+    def test_the_trip_seam_reports_why_the_preferred_tier_did_not_serve(
+            self, sb, monkeypatch):
+        monkeypatch.delenv("KG_SUMMARY_BACKEND", raising=False)
+        monkeypatch.setattr(sb, "_BACKEND_CACHE", {})
+        assert "--preferred-not-serving" not in sb._degradation_notify_argv("qwen", "quota")
+        sb._BACKEND_CACHE["cli_probe_ok"] = "yes"
+        assert "--preferred-not-serving" not in sb._degradation_notify_argv("qwen", "quota")
+        # The real probe, with no `claude` to find.
+        sb._BACKEND_CACHE.clear()
+        monkeypatch.setattr(sb.shutil, "which", lambda *_a, **_k: None)
+        assert sb.cli_available() is False
+        assert sb._degradation_notify_argv("qwen", "quota")[-2:] == [
+            "--preferred-not-serving", "probe"]
+        assert "--preferred-not-serving" not in sb._degradation_notify_argv("cli", "quota")
+        monkeypatch.setenv("KG_SUMMARY_BACKEND", "qwen")
+        assert sb.select_backend() == "qwen"
+        assert sb._degradation_notify_argv("qwen", "quota")[-2:] == [
+            "--preferred-not-serving", "forced"]
+
+    def test_fallback_trip_never_overwrites_a_correct_entry(
+            self, sb, degraded_project):
+        """The preferred tier serves again (its latch cleared by a served
+        call or the cooldown) but the entry legitimately stands until the
+        recheck runs. A fallback tripping now must leave it byte-identical
+        — not replace it with one counted against the fallback."""
+        self._trip(sb, "cli")
+        sh.note_degradation(degraded_project, tier="cli", reason="quota")
+        before = self._ledger(degraded_project).read_text(encoding="utf-8")
+        sb.clear_backend_trip("cli")
+        self._trip(sb, "qwen")
+        sh.note_degradation(degraded_project, tier="qwen", reason="quota")
+        assert self._ledger(degraded_project).read_text(
+            encoding="utf-8") == before
+
+    def test_fallback_trip_with_the_preferred_open_counts_against_cli(
+            self, sb, degraded_project):
+        """Both open: ONE entry, worded for the PREFERRED tier, naming the
+        fallback that is unavailable too, counted against `cli`."""
+        self._trip(sb, "cli", "trust")
+        self._trip(sb, "qwen")
+        assert sh.note_degradation(
+            degraded_project, tier="qwen", reason="quota") is True
+        ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
+        assert ledger.count("## kg_summaries_degraded") == 1
+        # Counted against `cli` (B and F are `cli` rows: NOT pending).
+        assert "1 KG node(s) on a fallback backend" in ledger
+        assert "1 KG node(s) with no summary" in ledger
+        assert "1 code entit" in ledger
+        # Worded for the preferred tier and its OWN latch reason.
+        assert "backend 'cli' breaker-open: trust" in ledger
+        assert "re-accept the trust dialog" in ledger
+        assert "`qwen`" in ledger and "unavailable too" in ledger
+
+    def test_preferred_trip_with_its_latch_open_is_as_before(
+            self, sb, degraded_project):
+        self._trip(sb, "cli")
+        assert sh.note_degradation(
+            degraded_project, tier="cli", reason="quota") is True
+        ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
+        assert "backend 'cli' breaker-open: quota" in ledger
+        assert "1 KG node(s) on a fallback backend" in ledger
+        assert "unavailable too" not in ledger
+
+    def test_unreadable_breaker_state_never_loses_the_notice(
+            self, sb, degraded_project):
+        """The latch file is corrupt: whether `cli` is open cannot be read,
+        so the entry is emitted (never lose a real degradation), worded for
+        the tier that tripped."""
+        self._trip(sb, "qwen")
+        sb._breaker_path().write_text("{not json", encoding="utf-8")
+        assert sh.note_degradation(
+            degraded_project, tier="qwen", reason="quota") is True
+        ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
+        assert "## kg_summaries_degraded" in ledger
+        assert "backend 'qwen' breaker-open: quota" in ledger
+        assert "could not be read" in ledger
+
+    def test_display_names_say_model_and_provider(
+            self, sb, monkeypatch, degraded_project):
+        """A tier id the user never sees anywhere else is not a name: the
+        entry says the MODEL and the PROVIDER, the model from the ONE tier
+        table (`SUMMARY_TIER_MODELS`, else the gateway's cheap rung)."""
+        rows = {
+            "zai": SimpleNamespace(vendor_id="zai", display_name="Z.ai",
+                                   display_suffix=""),
+            "qwen": SimpleNamespace(vendor_id="qwen", display_name="QwenCloud",
+                                    display_suffix=""),
+        }
+        ladder = (SimpleNamespace(to_vendor_id="zai", to_model_id="glm-5.3-flash"),)
+        monkeypatch.setattr(
+            sh._sb, "_load_gateway_registry",
+            lambda: (rows, ladder, "2023-06-01", None))
+        assert sh.tier_display_name("qwen") == \
+            "DeepSeek V4.1 Flash (QwenCloud) [`qwen`]"
+        assert sh.tier_display_name("zai") == \
+            "GLM-5.3-Flash (Z.ai) [`zai`]"
+        assert sh.tier_display_name("cli") == "Claude Sonnet (Claude Code) [`cli`]"
+        # The raw ids stay (KG_SUMMARY_BACKEND uses them) — even with no
+        # model resolvable.
+        assert sh.tier_display_name("nope") == "tier `nope`"
+
+        self._trip(sb, "cli")
+        self._trip(sb, "qwen")
+        sh.note_degradation(degraded_project, tier="qwen", reason="quota")
+        ledger = self._ledger(degraded_project).read_text(encoding="utf-8")
+        assert "Claude Sonnet (Claude Code) [`cli`]" in ledger
+        assert "DeepSeek V4.1 Flash (QwenCloud) [`qwen`]" in ledger
 
     def test_breaker_trip_spawns_the_notifier_only_for_quota_or_trust(
             self, sb, monkeypatch):

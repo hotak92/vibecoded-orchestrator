@@ -30,7 +30,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::command;
 
-use crate::commands::model_gateway::{orchestrator_pythonpath, python_or_err, run_to_completion_within};
+use crate::commands::model_gateway::{
+    orchestrator_pythonpath, python_or_err, run_to_completion_within,
+};
 use crate::commands::single_flight::{self, OP_CODEGRAPH_PARSERS_INSTALL};
 use vct_launcher_core::process::CommandExt as _;
 
@@ -94,7 +96,11 @@ pub struct ParserInstallReport {
 /// per path. Pure, so the shape is unit-tested.
 pub fn cli_args(sub: &str, parsers: &[String], projects: &[String]) -> Vec<String> {
     let mut out = vec![sub.to_string()];
-    let ids: Vec<&str> = parsers.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let ids: Vec<&str> = parsers
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     if !ids.is_empty() {
         out.push("--parsers".to_string());
         out.push(ids.join(","));
@@ -118,21 +124,33 @@ fn module_command(python: &Path, sandboxed: bool) -> Command {
     cmd
 }
 
-fn run_json(args: &[String], sandboxed: bool, timeout: Duration) -> Result<serde_json::Value, String> {
+fn run_json(
+    args: &[String],
+    sandboxed: bool,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
     let python = python_or_err()?;
     let mut cmd = module_command(&python, sandboxed);
     cmd.args(args);
     let (code, stdout, stderr) = run_to_completion_within(cmd, MODULE, timeout)?;
     let last = stdout.trim().lines().last().unwrap_or("").to_string();
     serde_json::from_str::<serde_json::Value>(&last).map_err(|e| {
-        format!("{} exited {} and did not return JSON ({}): {}", MODULE, code, e, stderr.trim())
+        format!(
+            "{} exited {} and did not return JSON ({}): {}",
+            MODULE,
+            code,
+            e,
+            stderr.trim()
+        )
     })
 }
 
 /// Which parsers should the launcher offer for these projects? Installs
 /// nothing; refreshes the per-project detection cache.
 #[command]
-pub async fn codegraph_parser_offers(project_paths: Vec<String>) -> Result<ParserOfferReport, String> {
+pub async fn codegraph_parser_offers(
+    project_paths: Vec<String>,
+) -> Result<ParserOfferReport, String> {
     if project_paths.iter().all(|p| p.trim().is_empty()) {
         return Ok(ParserOfferReport::default());
     }
@@ -146,7 +164,10 @@ pub async fn codegraph_parser_offers(project_paths: Vec<String>) -> Result<Parse
 
 /// "Not now": remember the declined parsers for these projects' languages.
 #[command]
-pub async fn codegraph_parsers_decline(parsers: Vec<String>, project_paths: Vec<String>) -> Result<(), String> {
+pub async fn codegraph_parsers_decline(
+    parsers: Vec<String>,
+    project_paths: Vec<String>,
+) -> Result<(), String> {
     if parsers.iter().all(|p| p.trim().is_empty()) {
         return Ok(());
     }
@@ -160,8 +181,13 @@ pub async fn codegraph_parsers_decline(parsers: Vec<String>, project_paths: Vec<
 /// Install exactly the checked parsers into the orchestrator venv. One
 /// install at a time per launcher; a refusal installs nothing.
 #[command]
-pub async fn codegraph_parsers_install(parsers: Vec<String>) -> Result<ParserInstallReport, String> {
-    let ids: Vec<String> = parsers.into_iter().filter(|p| !p.trim().is_empty()).collect();
+pub async fn codegraph_parsers_install(
+    parsers: Vec<String>,
+) -> Result<ParserInstallReport, String> {
+    let ids: Vec<String> = parsers
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .collect();
     if ids.is_empty() {
         return Err("no parser selected".to_string());
     }
@@ -169,13 +195,17 @@ pub async fn codegraph_parsers_install(parsers: Vec<String>) -> Result<ParserIns
         return Err("a parser install is already running".to_string());
     };
     let args = cli_args("install", &ids, &[]);
-    let value = tauri::async_runtime::spawn_blocking(move || run_json(&args, false, INSTALL_TIMEOUT))
-        .await
-        .map_err(|e| format!("parser install task failed: {}", e))??;
+    let value =
+        tauri::async_runtime::spawn_blocking(move || run_json(&args, false, INSTALL_TIMEOUT))
+            .await
+            .map_err(|e| format!("parser install task failed: {}", e))??;
     let report = serde_json::from_value::<ParserInstallReport>(value)
         .map_err(|e| format!("unexpected codegraph_parsers install payload: {}", e))?;
     if report.ok {
-        tracing::info!("[vct] code-graph parsers installed: {}", report.installed.join(", "));
+        tracing::info!(
+            "[vct] code-graph parsers installed: {}",
+            report.installed.join(", ")
+        );
     } else {
         tracing::error!(
             "[vct] code-graph parser install FAILED: {} (log: {}) {}",

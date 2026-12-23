@@ -31,15 +31,19 @@ Two-channel design (v0.2.47):
      down-window to "user explicitly stopped the hub".
 
   2. **Upload queue** (opt-in only; gated on ``consent.rl_data ==
-     True`` from ``~/.vibecoded/config.json``). Publishes the same
-     event payload to the existing ``VCThelpers.telemetry.queue``
-     SQLite queue, which the uploader batch-sends to Supabase when
-     consented. The Supabase-side schema for these payloads
-     (``rl_retrieval`` / ``rl_citations`` event_types) has not been
-     verified end-to-end as of v0.2.47 ship; the payload builders
-     here already include the v3 fields so a future Supabase
-     migration only needs to add columns, not reshape the writer.
-     Track as v0.2.48 work — see SELF-HANDOFF v2 §"What's NOT in scope".
+     True`` from ``~/.vibecoded/config.json``). Publishes a LEANER
+     payload (``_build_retrieval_payload`` / ``_build_citation_payload``)
+     to the ``VCThelpers.telemetry.queue`` SQLite queue (wrapped in the
+     telemetry envelope by ``collector.enqueue_event``). The Stop hook
+     ``session-stop-telemetry-upload`` batch-sends it to the /telemetry
+     edge function when ``VCT_TELEMETRY`` is on too (v0.2.111). What it
+     never carries: query or answer text, and anything from a CODE search
+     (``_is_code_task`` — code retrievals and their citations are never
+     queued; their titles are the user's qualified names and file paths);
+     of ``extras`` only :data:`UPLOAD_EXTRAS` survive. The function stores
+     the payload as jsonb, so new payload fields need no server
+     migration; a new event_type must be added to the function's
+     ``KNOWN_EVENT_TYPES`` (tests/test_telemetry_upload_e2e.py pins it).
 
 Migration of the historical 700 MB JSONL corpus at
 ``~/.claude/retrieval_rl_data/rl_events.jsonl`` happens via the C9
@@ -57,6 +61,9 @@ import logging
 import os
 import time
 from typing import Any, Dict, List, Optional
+
+from vco_lib.rl_event_types import CITATION, RETRIEVAL
+from vco_lib.rl_vector_codec import encode_event_vectors
 
 from .hub_writer import post_rl_event
 from .rl_logger import (
@@ -94,10 +101,67 @@ _LOCAL_OPT_OUT_ENV_GLOBAL = "RL_LOCAL_LOGGING_DISABLED_GLOBAL"
 _ONLINE_TRAINING_OPT_OUT_ENV = "RL_ONLINE_TRAINING_DISABLED"
 _ONLINE_TRAINING_OPT_OUT_ENV_GLOBAL = "RL_ONLINE_TRAINING_DISABLED_GLOBAL"
 
-# Telemetry event_type used for queue publishes. Hub-side schemas
-# key on this string; do not rename without coordinating server-side.
+# Telemetry event_type used for queue publishes. The /telemetry edge
+# function drops any type not in its KNOWN_EVENT_TYPES
+# (launcher/supabase/functions/telemetry/index.ts); renaming one here needs
+# the same change there (tests/test_telemetry_upload_e2e.py pins the pair).
 _EVENT_TYPE_RETRIEVAL = "rl_retrieval"
 _EVENT_TYPE_CITATIONS = "rl_citations"
+
+# v0.2.111 (H1): the ONE allow-list of the ``extras`` an UPLOADED retrieval
+# payload may carry, each with the value types it may have. Everything else
+# is dropped — above all the strings the user wrote (a code-structure
+# ``target``, a code search ``scope``, a ``query``). ``retrieval_kind`` is a
+# fixed label the emitters set (rl_enrichment.py), kept only when it is one
+# of them. The local launcher.db event keeps every extra. Today only the code
+# emitters set extras (the KG path sets none) and code events are never
+# queued (_is_code_task), so this is the backstop for any future emitter.
+UPLOAD_EXTRAS: Dict[str, tuple] = {
+    "retrieval_kind": (str,),
+    "anchor": (bool,),
+    "retrieval_floor": (int, float),
+    "post_rerank_floor": (int, float),
+    "result_count": (int,),
+    "truncated": (bool,),
+    "unsupported_for_language": (bool,),
+}
+_UPLOAD_RETRIEVAL_KINDS = frozenset({"code", "code_structure"})
+
+# v0.2.111 (H1): a CODE retrieval or citation is never queued for upload —
+# its node titles and citation keys are the user's qualified names and file
+# paths. Known from what the writer is handed, never from the strings: the
+# task type every code emitter sets (rl_enrichment.py: ``code_structure``,
+# ``code_search``; query_code_graph.py: ``code_hook`` / ``code_cli``; the
+# code citation drain passes the staged ctx's task type through) and the
+# code collections a node came from (``Code*``, the prefix
+# rl_enrichment._rl_enrich_nodes_with_linked_embs keys on).
+_CODE_TASK_PREFIX = "code"
+_CODE_COLLECTION_PREFIX = "Code"
+
+
+def _is_code_task(task_type: str, nodes: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """True when the event comes from a code search (see _CODE_TASK_PREFIX)."""
+    if str(task_type or "").startswith(_CODE_TASK_PREFIX):
+        return True
+    for n in nodes or ():
+        if isinstance(n, dict) and str(n.get("collection") or "").startswith(_CODE_COLLECTION_PREFIX):
+            return True
+    return False
+
+
+def upload_extras(extras: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The part of ``extras`` an uploaded payload may carry (UPLOAD_EXTRAS)."""
+    out: Dict[str, Any] = {}
+    for key, value in (extras or {}).items():
+        allowed = UPLOAD_EXTRAS.get(key)
+        if allowed is None or not isinstance(value, allowed):
+            continue
+        if isinstance(value, bool) and bool not in allowed:
+            continue  # bool is an int subclass: not a count or a floor
+        if key == "retrieval_kind" and value not in _UPLOAD_RETRIEVAL_KINDS:
+            continue
+        out[key] = value
+    return out
 
 # WP-Q item 2 (was R2-11): client-side payload size cap — a PATHOLOGICAL-CASE
 # BACKSTOP, not the normal path. The hub's rl_events POST handler
@@ -228,7 +292,7 @@ def _online_training_disabled() -> bool:
     """True iff LIVE per-answer RL training is disabled at EITHER level (Concern-C).
 
     Gates the ONLINE ``/rl_update`` path — the live answer-embedding + citation
-    RPC the paid ``vct-rl-reranker`` container consumes on every fired
+    RPC the bundled ``vct-rl-reranker`` container consumes on every fired
     answer-monitor. Two-level, same shape as ``_local_logging_disabled``:
     GLOBAL ``RL_ONLINE_TRAINING_DISABLED_GLOBAL`` (machine-wide app_state) OR the
     per-project ``RL_ONLINE_TRAINING_DISABLED`` (``.claude/env``).
@@ -247,30 +311,36 @@ def _upload_consent_granted() -> bool:
     """Whether the user has consented to uploading RL training data.
 
     Reads ``~/.vibecoded/config.json`` via
-    ``VCThelpers.telemetry.consent.load_consent`` and returns the
-    ``rl_data`` flag. Soft-fails to False when the module isn't
-    importable (lean install / unit-test isolation).
+    ``VCThelpers.telemetry.consent.category_granted("rl_data")`` (which
+    records the grant time of a pre-v0.2.111 grant on first read). Soft-fails
+    to False when the module isn't importable (lean install / unit-test
+    isolation).
     """
     try:
-        from VCThelpers.telemetry.consent import load_consent
+        from VCThelpers.telemetry.consent import category_granted
     except Exception:
         return False
     try:
-        consent = load_consent()
+        return bool(category_granted("rl_data"))
     except Exception as exc:
-        logger.debug("RLTelemetryWriter: load_consent failed (%s)", exc)
+        logger.debug("RLTelemetryWriter: consent read failed (%s)", exc)
         return False
-    return bool(consent.get("rl_data", False))
 
 
 def _enqueue(event_type: str, payload: Dict[str, Any]) -> bool:
-    """Publish to the VCThelpers telemetry queue. Soft-fail on import error."""
+    """Publish to the VCThelpers telemetry queue. Soft-fail on import error.
+
+    v0.2.111: through ``collector.enqueue_event``, the ONE place a queued event
+    gets the envelope (machine hash, orchestrator / OS / Python versions) the
+    /telemetry edge function requires. Before, the bare payload was queued and
+    the function would have dropped every RL event (no ``machine_hash``).
+    """
     try:
-        from VCThelpers.telemetry.queue import get_queue
+        from VCThelpers.telemetry.collector import enqueue_event
     except Exception:
         return False
     try:
-        return bool(get_queue().enqueue(event_type, payload))
+        return bool(enqueue_event(event_type, payload))
     except Exception as exc:
         logger.debug("RLTelemetryWriter: enqueue failed (%s)", exc)
         return False
@@ -395,7 +465,7 @@ class RLTelemetryWriter:
                     rl_used=rl_used,
                     extras=extras,
                 )
-                envelope = self._wrap_for_hub("retrieval", task_id, task_type, event)
+                envelope = self._wrap_for_hub(RETRIEVAL, task_id, task_type, event)
                 self._last_envelope = envelope
                 self._hub_post(envelope)
             except Exception as exc:
@@ -413,12 +483,10 @@ class RLTelemetryWriter:
         # applies identically in both branches.
         self._maybe_prune_rl_events()
 
-        # Upload publish (gated on consent.rl_data). v0.2.47 note:
-        # the Supabase end-to-end wiring for these payloads has not been
-        # verified — the payload builder includes the v3 fields so a
-        # future Supabase migration just adds columns. Track as
-        # v0.2.48 work.
-        if _upload_consent_granted():
+        # Upload publish (gated on consent.rl_data). Queued with the
+        # telemetry envelope; uploaded by the Stop hook when VCT_TELEMETRY
+        # is on as well (v0.2.111). A code search is never queued (H1).
+        if not _is_code_task(task_type, nodes) and _upload_consent_granted():
             payload = self._build_retrieval_payload(
                 task_id=task_id,
                 task_type=task_type,
@@ -497,13 +565,15 @@ class RLTelemetryWriter:
                     answer_chunk_hashes=answer_chunk_hashes,
                     soft_label=soft_label,
                 )
-                envelope = self._wrap_for_hub("citation", task_id, task_type, event)
+                envelope = self._wrap_for_hub(CITATION, task_id, task_type, event)
                 self._last_envelope = envelope
                 self._hub_post(envelope)
             except Exception as exc:
                 logger.debug("RLTelemetryWriter: hub log_citations failed (%s)", exc)
 
-        if _upload_consent_granted():
+        # A code search's citations are never queued: their keys are the
+        # code titles (H1; the drain hands the staged ctx's code task type).
+        if not _is_code_task(task_type) and _upload_consent_granted():
             payload = self._build_citation_payload(
                 task_id=task_id,
                 task_type=task_type,
@@ -560,8 +630,10 @@ class RLTelemetryWriter:
         """Build the queue-bound payload for a retrieval event.
 
         Mirrors the local JSONL shape but **omits the raw query text**
-        — the hub-side schema treats query as PII. Embeddings + scores
-        are kept; titles are kept (KG titles are non-secret).
+        (only its length) and keeps only the allow-listed ``extras``
+        (:func:`upload_extras`). Embeddings + scores are kept; KG titles are
+        kept (the consent copy names them). Only KG retrievals reach here: a
+        code search is never queued (``_is_code_task``).
 
         ``failure_mode`` and ``failed_collections`` are v0.2.24 additions
         (RL-defect-2026-05-22): failure tags surface in hub-side
@@ -612,8 +684,9 @@ class RLTelemetryWriter:
             ]
         if rl_used is not None:
             payload["rl_used"] = bool(rl_used)
-        if extras:
-            payload["extras"] = dict(extras)
+        kept = upload_extras(extras)
+        if kept:
+            payload["extras"] = kept
         return payload
 
     def _build_citation_payload(
@@ -673,8 +746,8 @@ class RLTelemetryWriter:
             payload["cross_encoder_cited"] = {
                 t: bool(v) for t, v in cross_encoder_cited.items()
             }
-        if answer_text is not None:
-            payload["answer_text"] = str(answer_text)
+        # ``answer_text`` is NEVER in the upload payload (v0.2.111: answer text
+        # is never uploaded); only the local launcher.db event may carry it.
         if session_id:
             payload["session_id"] = str(session_id)
         if fire_reason:
@@ -766,7 +839,7 @@ class RLTelemetryWriter:
             _payload_dim = len(_rounded_query_emb)
 
         event: Dict[str, Any] = {
-            "event": "retrieval",
+            "event": RETRIEVAL,
             "schema_version": RLDataLogger.SCHEMA_VERSION,
             "ts": _now_iso(),
             "project": self._project,
@@ -812,7 +885,7 @@ class RLTelemetryWriter:
     ) -> Dict[str, Any]:
         """Build the v3 citation event JSON stored in launcher.db's payload_json."""
         event: Dict[str, Any] = {
-            "event": "citation",
+            "event": CITATION,
             "schema_version": RLDataLogger.SCHEMA_VERSION,
             "ts": _now_iso(),
             "project": self._project,
@@ -908,23 +981,14 @@ class RLTelemetryWriter:
         # dropped embedding is a real, if recoverable, loss of training signal).
         # Normal events never approach the cap — this branch only fires for a
         # runaway/pathological event, never in steady state.
-        max_bytes = _resolve_hub_payload_max_bytes()
-        trimmed_event, dropped = _trim_event_to_payload_cap(event_json, max_bytes)
-        if dropped:
-            logger.warning(
-                "RL telemetry: %s event %s exceeded the %d-byte hub payload cap; "
-                "dropped optional embedding field(s) %s to keep the core label "
-                "(the hub's axum body limit is 16 MiB — see rl_events_api.rs)",
-                event_type, task_id, max_bytes, ", ".join(dropped),
-            )
         # The envelope's denormalized embedding_dim must never disagree with a
         # PRESENT payload vector: the payload's query_emb length is ground
         # truth; the construction-time config dim is only the fallback for
         # events that carry no vector (e.g. citations). Disagreement is logged
-        # so config-vs-actual drift stays visible. (query_emb is in the
-        # never-trim class, so measuring the trimmed event is safe.)
+        # so config-vs-actual drift stays visible. Measured BEFORE the vectors
+        # are encoded below (query_emb is in the never-trim class).
         measured_dim = None
-        _qe = trimmed_event.get("query_emb")
+        _qe = event_json.get("query_emb")
         if isinstance(_qe, list) and _qe:
             measured_dim = len(_qe)
             if self._embedding_dim and measured_dim != self._embedding_dim:
@@ -934,6 +998,21 @@ class RLTelemetryWriter:
                     "length (payload is ground truth)",
                     self._embedding_dim, measured_dim, task_id,
                 )
+        # A-014 (v0.2.107): every vector is stored in its compact half-float
+        # form (``vco_lib.rl_vector_codec`` — the one encoder; the trainer's
+        # loader decodes with the same module), about a third of the decimal
+        # text it replaced. Encoded BEFORE the size cap so the cap measures
+        # the bytes the hub actually receives.
+        encode_event_vectors(event_json)
+        max_bytes = _resolve_hub_payload_max_bytes()
+        trimmed_event, dropped = _trim_event_to_payload_cap(event_json, max_bytes)
+        if dropped:
+            logger.warning(
+                "RL telemetry: %s event %s exceeded the %d-byte hub payload cap; "
+                "dropped optional embedding field(s) %s to keep the core label "
+                "(the hub's axum body limit is 16 MiB — see rl_events_api.rs)",
+                event_type, task_id, max_bytes, ", ".join(dropped),
+            )
         return {
             "event_type": event_type,
             "schema_version": int(trimmed_event.get("schema_version") or RLDataLogger.SCHEMA_VERSION),

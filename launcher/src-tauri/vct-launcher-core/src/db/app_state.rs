@@ -12,7 +12,7 @@
 //! `get_bool` / `set_bool` helpers; arbitrary string flags use the raw
 //! `get` / `set` pair.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use super::Db;
 
@@ -27,6 +27,26 @@ impl Db {
                 |r| r.get(0),
             )
             .ok();
+        Ok(row)
+    }
+
+    /// v0.2.111 (PN-6 review): the same query as [`Db::app_state_get`], with
+    /// a real database error kept as `Err`. [`Db::app_state_get`] folds every
+    /// error (a locked or unreadable file, a missing table, I/O) into
+    /// `Ok(None)` — "no row" — and its callers rely on that, so it is left
+    /// alone; a caller that renders "unset" for `None` and must not show a
+    /// broken database as the default (`commands::network_bind_host`) reads
+    /// through this one.
+    pub fn app_state_get_strict(&self, key: &str) -> Result<Option<String>, String> {
+        let guard = self.lock();
+        let row = guard
+            .query_row(
+                "SELECT value FROM app_state WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("app_state_get({key}): {e}"))?;
         Ok(row)
     }
 
@@ -63,7 +83,7 @@ impl Db {
     }
 
     /// v0.2.106: poison-tolerant raw string reader, for the hub's Ollama
-    /// unloader task (`vct_hub::ollama_lifetime`), which reads the idle-time
+    /// unloader task (`vct_hub::local_models_lifetime`), which reads the idle-time
     /// preference on every tick and must never panic. Same semantics as
     /// [`Db::app_state_get`]; recovery rationale as in
     /// [`Db::app_state_set_nonpanicking`].
@@ -97,10 +117,7 @@ impl Db {
     /// via [`Db::lock_recover`] so a poisoned mutex recovers instead of
     /// panicking. The watchdog reads `launcher.services_watcher_enabled`
     /// through this on every tick to honor the user's auto-restart toggle.
-    pub fn app_state_get_bool_nonpanicking(
-        &self,
-        key: &str,
-    ) -> Result<Option<bool>, String> {
+    pub fn app_state_get_bool_nonpanicking(&self, key: &str) -> Result<Option<bool>, String> {
         let guard = self.lock_recover();
         let row: Option<String> = guard
             .query_row(
@@ -186,10 +203,7 @@ impl Db {
     pub fn app_state_delete_like(&self, pattern: &str) -> Result<usize, String> {
         let guard = self.lock();
         let n = guard
-            .execute(
-                "DELETE FROM app_state WHERE key LIKE ?1",
-                params![pattern],
-            )
+            .execute("DELETE FROM app_state WHERE key LIKE ?1", params![pattern])
             .map_err(|e| format!("app_state_delete_like({}): {}", pattern, e))?;
         Ok(n)
     }
@@ -231,9 +245,7 @@ impl Db {
     pub fn get_orchestrator_root_kg_collection(&self) -> Result<String, String> {
         Ok(self
             .app_state_get(ORCHESTRATOR_ROOT_KG_COLLECTION_KEY)?
-            .unwrap_or_else(|| {
-                DEFAULT_ORCHESTRATOR_ROOT_KG_COLLECTION.to_string()
-            }))
+            .unwrap_or_else(|| DEFAULT_ORCHESTRATOR_ROOT_KG_COLLECTION.to_string()))
     }
 
     /// v0.2.49 access-matrix Phase 1 (item #2 backend): set the
@@ -248,10 +260,7 @@ impl Db {
     pub fn set_orchestrator_root_kg_collection(&self, name: &str) -> Result<(), String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err(
-                "set_orchestrator_root_kg_collection: refuses empty value"
-                    .to_string(),
-            );
+            return Err("set_orchestrator_root_kg_collection: refuses empty value".to_string());
         }
         self.app_state_set(ORCHESTRATOR_ROOT_KG_COLLECTION_KEY, trimmed)
     }
@@ -301,11 +310,7 @@ impl Db {
     /// out-of-range or non-finite inputs defensively so a bad row can never
     /// land (a floor > 1.0 would silently discard every result; < 0.0 is
     /// meaningless for a cosine score). Written as plain decimal strings.
-    pub fn set_codegraph_floors(
-        &self,
-        retrieval: f64,
-        post_rerank: f64,
-    ) -> Result<(), String> {
+    pub fn set_codegraph_floors(&self, retrieval: f64, post_rerank: f64) -> Result<(), String> {
         for (label, v) in [("retrieval", retrieval), ("post_rerank", post_rerank)] {
             if !v.is_finite() || !(0.0..=1.0).contains(&v) {
                 return Err(format!(
@@ -314,10 +319,7 @@ impl Db {
             }
         }
         self.app_state_set(CODEGRAPH_RETRIEVAL_FLOOR_KEY, &retrieval.to_string())?;
-        self.app_state_set(
-            CODEGRAPH_POST_RERANK_FLOOR_KEY,
-            &post_rerank.to_string(),
-        )?;
+        self.app_state_set(CODEGRAPH_POST_RERANK_FLOOR_KEY, &post_rerank.to_string())?;
         Ok(())
     }
 
@@ -380,16 +382,14 @@ pub const DEFAULT_UPDATE_ALL_MAX_PARALLEL: usize = 2;
 
 /// `app_state` key for the persisted orchestrator-root shared KG
 /// collection name (migration 028 / Phase 1 / v0.2.49 access-matrix).
-pub const ORCHESTRATOR_ROOT_KG_COLLECTION_KEY: &str =
-    "orchestrator_root_kg_collection";
+pub const ORCHESTRATOR_ROOT_KG_COLLECTION_KEY: &str = "orchestrator_root_kg_collection";
 
 /// Default value persisted by migration 028's INSERT OR IGNORE. Kept
 /// here (rather than only in the SQL) so the Rust-side getter can
 /// fall back to it for the unsupported "row manually deleted" state.
 /// MUST be byte-identical to the literal in
 /// `migrations/028_orchestrator_root_kg_collection.sql`.
-pub const DEFAULT_ORCHESTRATOR_ROOT_KG_COLLECTION: &str =
-    "VibeCodedOrchestrator_KnowledgeGraph";
+pub const DEFAULT_ORCHESTRATOR_ROOT_KG_COLLECTION: &str = "VibeCodedOrchestrator_KnowledgeGraph";
 
 #[cfg(test)]
 mod tests {
@@ -415,20 +415,36 @@ mod tests {
         let db = Db::open_in_memory().expect("in-memory db");
         let base = db.code_model_inputs_fingerprint().unwrap();
         db.app_state_set("launcher.unrelated_flag", "1").unwrap();
-        assert_eq!(db.code_model_inputs_fingerprint().unwrap(), base, "unrelated keys ignored");
-        db.app_state_set("code_embed_backend_override", "codesage").unwrap();
+        assert_eq!(
+            db.code_model_inputs_fingerprint().unwrap(),
+            base,
+            "unrelated keys ignored"
+        );
+        db.app_state_set("code_embed_backend_override", "codesage")
+            .unwrap();
         let pinned = db.code_model_inputs_fingerprint().unwrap();
         assert_ne!(pinned, base);
         db.app_state_set("default_code_embedding", "jina").unwrap();
         let defaulted = db.code_model_inputs_fingerprint().unwrap();
         assert_ne!(defaulted, pinned);
-        db.insert_project("p1", "P", "/tmp/p", ProjectHost::Base, "p").unwrap();
+        db.insert_project("p1", "P", "/tmp/p", ProjectHost::Base, "p")
+            .unwrap();
         db.set_project_codegraph_binding(
-            "p1", "P", None, None, None, None, true,
+            "p1",
+            "P",
+            None,
+            None,
+            None,
+            None,
+            true,
             &serde_json::json!({"code_model_target": "codesage-large-v2"}),
         )
         .unwrap();
-        assert_ne!(db.code_model_inputs_fingerprint().unwrap(), defaulted, "a target counts");
+        assert_ne!(
+            db.code_model_inputs_fingerprint().unwrap(),
+            defaulted,
+            "a target counts"
+        );
     }
 
     // ─── v0.2.95: the poison-tolerant writers ───────────────────────────
@@ -468,14 +484,16 @@ mod tests {
         }));
         assert!(poisoner.is_err(), "the helper must actually have panicked");
 
-        db.app_state_set_nonpanicking("after_poison", "written").unwrap();
+        db.app_state_set_nonpanicking("after_poison", "written")
+            .unwrap();
         assert_eq!(
             db.app_state_get_bool_nonpanicking("after_poison").unwrap(),
             Some(false),
             "\"written\" is not a truthy flag — but it READ, which is the point"
         );
         assert_eq!(
-            db.app_state_delete_like_nonpanicking("after_poison").unwrap(),
+            db.app_state_delete_like_nonpanicking("after_poison")
+                .unwrap(),
             1
         );
     }
@@ -717,8 +735,10 @@ mod tests {
     fn codegraph_floor_getters_reject_non_finite_and_out_of_range_rows() {
         let db = Db::open_in_memory().expect("in-memory db");
         for bad in ["NaN", "nan", "inf", "-inf", "1e300", "1.5", "-0.5"] {
-            db.app_state_set(CODEGRAPH_RETRIEVAL_FLOOR_KEY, bad).unwrap();
-            db.app_state_set(CODEGRAPH_POST_RERANK_FLOOR_KEY, bad).unwrap();
+            db.app_state_set(CODEGRAPH_RETRIEVAL_FLOOR_KEY, bad)
+                .unwrap();
+            db.app_state_set(CODEGRAPH_POST_RERANK_FLOOR_KEY, bad)
+                .unwrap();
             assert_eq!(
                 db.get_codegraph_retrieval_floor().unwrap(),
                 DEFAULT_CODEGRAPH_RETRIEVAL_FLOOR,
@@ -731,8 +751,10 @@ mod tests {
             );
         }
         // Boundary values remain accepted (inclusive range).
-        db.app_state_set(CODEGRAPH_RETRIEVAL_FLOOR_KEY, "0.0").unwrap();
-        db.app_state_set(CODEGRAPH_POST_RERANK_FLOOR_KEY, "1.0").unwrap();
+        db.app_state_set(CODEGRAPH_RETRIEVAL_FLOOR_KEY, "0.0")
+            .unwrap();
+        db.app_state_set(CODEGRAPH_POST_RERANK_FLOOR_KEY, "1.0")
+            .unwrap();
         assert_eq!(db.get_codegraph_retrieval_floor().unwrap(), 0.0);
         assert_eq!(db.get_codegraph_post_rerank_floor().unwrap(), 1.0);
     }
@@ -743,7 +765,10 @@ mod tests {
     fn update_all_max_parallel_defaults_when_unset() {
         // Leave-alone: no row → the compiled-in conservative default (2).
         let db = Db::open_in_memory().expect("in-memory db");
-        assert_eq!(db.get_update_all_max_parallel(), DEFAULT_UPDATE_ALL_MAX_PARALLEL);
+        assert_eq!(
+            db.get_update_all_max_parallel(),
+            DEFAULT_UPDATE_ALL_MAX_PARALLEL
+        );
     }
 
     #[test]

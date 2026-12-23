@@ -38,7 +38,8 @@ use vct_launcher_core::services::runtime::augmented_path;
 
 // The public wrapper `lib.rs::setup()` calls must stay public too.
 #[allow(dead_code)]
-const _WRAPPER_IS_PUBLIC: fn() = vct_launcher_core::services::runtime::augment_path_for_graphical_launch;
+const _WRAPPER_IS_PUBLIC: fn() =
+    vct_launcher_core::services::runtime::augment_path_for_graphical_launch;
 
 /// The PATH after one augment of `current` with `home`.
 fn after_augment(current: &str, home: &str) -> OsString {
@@ -62,7 +63,10 @@ fn augment_is_idempotent_via_public_api() {
 /// go ahead of them, the runtime locations behind them — v0.2.97 R10).
 #[test]
 fn augment_preserves_original_path_order() {
-    let after = after_augment("/zzz_marker_a:/zzz_marker_b", "/tmp/vct-augment-integration-home");
+    let after = after_augment(
+        "/zzz_marker_a:/zzz_marker_b",
+        "/tmp/vct-augment-integration-home",
+    );
     let parts: Vec<PathBuf> = std::env::split_paths(&after).collect();
 
     let pos_a = parts
@@ -138,6 +142,9 @@ fn augment_includes_expected_os_specific_directories() {
             assert_eq!(placement, Placement::Append, "{d}");
             want.push(PathBuf::from(d));
         }
-        assert_eq!(parts, want, "non-{{macOS, Linux}} augment: the PATH, then table entries");
+        assert_eq!(
+            parts, want,
+            "non-{{macOS, Linux}} augment: the PATH, then table entries"
+        );
     }
 }

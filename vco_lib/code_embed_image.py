@@ -252,7 +252,8 @@ def probe_health(url: Optional[str] = None, timeout: float = 3.0) -> Optional[di
     return payload if isinstance(payload, dict) else None
 
 
-def served_state(expected_sha: Optional[str], health: Optional[dict]) -> ImageState:
+def served_state(expected_sha: Optional[str], health: Optional[dict],
+                 expected_build: Optional[str] = None) -> ImageState:
     """Pure: turn (checkout digest, /health payload) into one verdict.
 
     Kept pure so every branch — including the two that must NOT read as
@@ -276,7 +277,12 @@ def served_state(expected_sha: Optional[str], health: Optional[dict]) -> ImageSt
        carries v0.2.92's refusal; there is simply nothing to compare it to);
     5. ``source_sha`` present but ``null`` → ``unknown`` (the service could
        not hash its own files; different fact, different verdict);
-    6. digests equal → ``current``; otherwise ``stale``.
+    6. digests differ → ``stale``;
+    7. digests equal, but the service reports a CUDA build
+       (``/health.cuda_build``) other than *expected_build* → ``stale``: same
+       source on a base this GPU was not picked for (the GPU was replaced
+       since the image was built). ``expected_build=None`` compares nothing;
+    8. otherwise ``current``.
     """
     if not health:
         return ImageState(
@@ -320,6 +326,14 @@ def served_state(expected_sha: Optional[str], health: Optional[dict]) -> ImageSt
             expected_sha=expected_sha,
         )
     if str(served) == str(expected_sha):
+        if expected_build and "cuda_build" in health and health["cuda_build"] != expected_build:
+            return ImageState(
+                STALE,
+                f"code_embed: the running image is the {health['cuda_build'] or 'CPU'} build; "
+                f"this machine's GPU needs the {expected_build} build.",
+                expected_sha=expected_sha,
+                served_sha=str(served),
+            )
         return ImageState(
             CURRENT,
             "code_embed: the running service is built from the current source.",
@@ -341,15 +355,24 @@ def image_state(
     timeout: float = 3.0,
     health: Optional[dict] = None,
     expected_sha: Optional[str] = None,
+    expected_build: Optional[str] = None,
 ) -> ImageState:
     """Composed reading: checkout digest vs the live service.
+
+    ``expected_build``: the CUDA build the image must be; by default the one
+    ``infrastructure/.env`` selects. The installer passes the build of the GPU
+    it just probed, which that file may not carry yet.
 
     ``health`` / ``expected_sha`` are injection seams so tests describe a
     whole machine without a service or a checkout.
     """
+    if expected_build is None:
+        from vco_lib.compose_env import selected_cuda_build  # noqa: PLC0415
+
+        expected_build = selected_cuda_build(Path(install_root) / "infrastructure")
     expected = expected_sha if expected_sha is not None else checkout_source_sha(install_root)
     payload = health if health is not None else probe_health(url, timeout=timeout)
-    return served_state(expected, payload)
+    return served_state(expected, payload, expected_build)
 
 
 @dataclass(frozen=True)
@@ -427,6 +450,7 @@ def plan_rebuild(
     managed_probe: str,
     state: Optional[ImageState] = None,
     in_stack: bool = True,
+    embed_config: Optional[dict] = None,
 ) -> RebuildPlan:
     """Decide whether the installer's compose-up must rebuild the image.
 
@@ -453,6 +477,9 @@ def plan_rebuild(
     surgical — every unnamed service (including a foreign adopt) is left
     untouched, the v0.2.61 invariant.
 
+    ``embed_config`` carries the CUDA build of the GPU this run probed; the
+    running image must be that one (:func:`served_state`, arm 7).
+
     ``state`` is an injection seam for tests; production passes ``None`` and
     the probe runs. A probe that RAISES yields "no rebuild planned" plus a
     warning line: a freshness check must never be able to fail an install.
@@ -464,7 +491,12 @@ def plan_rebuild(
         return RebuildPlan(build=False, owned=False)
     if state is None:
         try:
-            state = image_state(install_root, url=url)
+            from vco_lib.compose_env import wanted_code_embed_dockerfile  # noqa: PLC0415
+            from vco_lib.cuda_build import build_of_dockerfile  # noqa: PLC0415
+
+            wanted = wanted_code_embed_dockerfile(
+                embed_config or {}, Path(install_root) / "infrastructure")
+            state = image_state(install_root, url=url, expected_build=build_of_dockerfile(wanted))
         except Exception as exc:  # noqa: BLE001 — a probe never fails the install
             return RebuildPlan(
                 build=False,
@@ -519,6 +551,7 @@ def plan_body_template_recreate(
     services: Sequence[str],
     write_env,
     log_event=None,
+    drifted: Optional[bool] = None,
 ) -> tuple:
     """v0.2.103 R42-L1: converge an existing ``ollama``-backend code_embed onto
     the body template this checkout resolves. Returns the services to add to
@@ -526,8 +559,9 @@ def plan_body_template_recreate(
 
     ``infrastructure/.env`` is otherwise rewritten only inside the compose
     tail, which install skips when nothing needs starting — so a host-side
-    template change (``MODEL_TOKEN_LIMITS``, the keep_alive default) would
-    never reach a running container whose image digest did not move. When
+    template change (the model table's served name; the body carries no
+    ``keep_alive`` since v0.2.111 — the hub owns idle unload) would never
+    reach a running container whose image digest did not move. When
     :func:`vco_lib.compose_env.code_embed_body_template_drifted` says the
     on-disk template differs, ``write_env(embed_config)`` (install's one
     ``.env`` writer) rewrites it, and the service is named for recreate
@@ -539,10 +573,15 @@ def plan_body_template_recreate(
     its ``.env`` is refreshed (coordinator ruling, R42 fix round).
     The caller runs this BEFORE its recreate / data-identity guards, so a
     container another compose identity created is still never recreated.
+    *drifted*: the answer measured before an earlier ``.env`` write in the same
+    run converged the file (:func:`vco_lib.local_models_switch.prepare_models_mount`);
+    ``None`` measures it here.
     """
     from vco_lib.compose_env import code_embed_body_template_drifted  # noqa: PLC0415
 
-    if not code_embed_body_template_drifted(Path(infra_dir), embed_config):
+    if drifted is None:
+        drifted = code_embed_body_template_drifted(Path(infra_dir), embed_config)
+    if not drifted:
         return ()
     write_env(embed_config)
     if force_separate or not rebuild.owned or not url or COMPOSE_SERVICE in services:
@@ -551,10 +590,30 @@ def plan_body_template_recreate(
         return ()
     print("  [recreate] code_embed: CODE_EMBED_OLLAMA_BODY in infrastructure/.env "
           "differed from this checkout's template — rewritten; recreating the "
-          "container so it embeds with the same num_ctx/keep_alive as the host.")
+          "container so it embeds with the same request body as the host.")
     if log_event is not None:
         log_event("5/10", "recreate", "code_embed body-template drift → force-recreate")
     return (COMPOSE_SERVICE,)
+
+
+def fold_config_recreate(services: Sequence[str], *, services_to_recreate: list,
+                         recreate_for_rebuild: list) -> None:
+    """Add *services* (recreates a CONFIG change asks for, e.g.
+    :func:`plan_body_template_recreate`'s) to step 5's lists, in place.
+
+    A service already in *recreate_for_rebuild* is there only because its
+    image is stale; a config reason now wants it recreated as well, so it
+    leaves that list and stays once in *services_to_recreate*. Step 5's disk
+    check (:func:`vco_lib.compose_image_prepull.drop_unfittable_builds`) then
+    drops only the ``--build`` when the rebuild does not fit, and compose
+    still recreates the container on its current image with the new config —
+    what a config-only change did before v0.2.108. Without this the rewritten
+    ``.env`` would read as applied while the container kept the old one."""
+    for svc in services:
+        if svc in recreate_for_rebuild:
+            recreate_for_rebuild.remove(svc)
+        elif svc not in services_to_recreate:
+            services_to_recreate.append(svc)
 
 
 def build_rejected_lines(failure, manual_cmd: str, infra_dir) -> tuple:
@@ -716,6 +775,8 @@ def rebuild_command(
     pins the same directory by the other means rather than emitting a bare
     invocation that would resolve against the caller's cwd.
     """
+    from vco_lib.compose_env import manual_compose_command  # noqa: PLC0415
+
     working_dir = (getattr(identity, "working_dir", "") or "").strip()
     config_files = (getattr(identity, "config_files", "") or "").strip()
     service_list = " ".join(services) if services else COMPOSE_SERVICE
@@ -737,11 +798,10 @@ def rebuild_command(
                 f"--profile gpu up -d --build --force-recreate {service_list}",
             ) if fragment
         )
-        return command if files else f"cd {working_dir} && {command}"
+        return manual_compose_command(command, cwd=None if files else working_dir)
     infra = Path(install_root) / "infrastructure"
-    return (
-        f"cd {infra} && {compose_cmd} --profile gpu up -d --build "
-        f"--force-recreate {service_list}"
+    return manual_compose_command(
+        f"{compose_cmd} --profile gpu up -d --build --force-recreate {service_list}", cwd=infra,
     )
 
 

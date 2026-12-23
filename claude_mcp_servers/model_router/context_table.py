@@ -28,7 +28,7 @@ silently truncated.
 
 **This is NOT ``MODEL_TOKEN_LIMITS``.** ``weaviate_mcp.chunking.MODEL_TOKEN_LIMITS``
 answers a question with the same words and an opposite lookup rule: it covers
-EMBEDDING models, sets Ollama's ``num_ctx`` for the chunker, and matches
+EMBEDDING models, sets the local model server's ``num_ctx`` for the chunker, and matches
 PARTIALLY on purpose (an Ollama tag varies by quantisation while the
 architectural limit does not) — and it is a wire-format input to stored
 embeddings, guarded by the chunker-revision sentinel. This table covers CHAT

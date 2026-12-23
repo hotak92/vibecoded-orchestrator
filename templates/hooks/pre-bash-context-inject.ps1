@@ -18,13 +18,16 @@
 # post-bash-context-record pairing UNCHANGED) -- and the Emit-AdditionalContext
 # envelope around the router's text.
 #
-# One run per tool call (v0.2.101 N2): the section-C1 if-group spawns this
-# wrapper once per MATCHING rule, so a multi-match command runs it twice,
-# concurrently, for ONE call. --claim makes the router take an
-# O_CREAT|O_EXCL claim per call before any side effect; the losing spawn's
-# router exits 0 with no output and no intent file, so this wrapper injects
-# nothing, writes no state and emits no event for it -- silently, because it
-# is a duplicate of a run already in flight, not a failure.
+# One process per tool call (v0.2.110): the hook is registered ONCE, with no
+# `if` rules (v0.2.101-v0.2.109 registered one handler per command word, and
+# Claude Code started one process per MATCHING handler -- up to 29 of this
+# wrapper for one compound command on a measured Windows machine). The words
+# live in the committed table _lib/command-prefilter.txt (rendered from
+# vco_lib.inject_intent's verb tables); _lib/command-prefilter.ps1 checks
+# them BEFORE any Python starts. --claim stays: the router takes an
+# O_CREAT|O_EXCL claim per call before any side effect, so a second
+# registration of this hook (a user's settings that still carry an old copy)
+# cannot inject or record a call twice -- the losing run exits silently.
 #
 # RETIRED here (v0.2.101, owner-approved section C1): the 500-char threshold
 # (VCT_BASH_KG_THRESHOLD_CHARS -- classification replaces it; the knob no
@@ -37,16 +40,40 @@
 # router -> silent no-op. Never exit non-zero.
 # MUST MATCH pre-bash-context-inject.sh.
 
+# Canonical list: _lib/scrub-env.ps1; the inline list is the fallback for a missing lib.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/scrub-env.ps1")) { . "$PSScriptRoot/_lib/scrub-env.ps1"; Invoke-VctScrubSecretEnv } else {
 foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY','AWS_SECRET_ACCESS_KEY','AWS_ACCESS_KEY_ID','TELEGRAM_BOT_TOKEN','POSTGRES_PASSWORD','VERCEL_TOKEN','CLAUDE_API_KEY') {
     if (Test-Path "Env:$v") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 }
+}
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
+. "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
 
 # v0.2.105: the hook's start, for the router's run deadline AND its hard
 # end-to-end deadline (the harness timeout counts from HERE).
 # One home: _lib/hook-start.ps1 (MUST MATCH the .sh sibling's call).
 $HookStartLib = Join-Path $PSScriptRoot "_lib/hook-start.ps1"
 if (Test-Path $HookStartLib) { . $HookStartLib; Set-VcoHookStartedAt }
+
+# Hook input arrives as JSON on stdin (parsed below; read here so the
+# prefilter can see the command first).
+$HookStdin = ""
+try { $HookStdin = Read-VcoHookStdin } catch { }
+# v0.2.110: the prefilter -- no Python for a command that names nothing the
+# classifier can use (see the header). A missing lib never skips the hook.
+$PrefilterLib = Join-Path $PSScriptRoot "_lib/command-prefilter.ps1"
+if ([System.IO.File]::Exists($PrefilterLib)) {
+    . $PrefilterLib
+    if (-not (Test-VcoCommandPrefilter -Hook 'pre-bash-context-inject' -Tools @('Bash', 'PowerShell') -Payload $HookStdin)) { exit 0 }
+}
+# v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
+# slow or the harness kills it (_lib/hook-timing.ps1; 10 = this hook's
+# registered timeout in seconds -- MUST MATCH both settings templates). The
+# rest of the hook runs inside try/finally so every exit path ends the timing.
+if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-bash-context-inject' -BudgetS 10 } catch { }
+}
+try {
 
 # VCO-CENTRALIZED-KG: read-side delegator (PR #171 / 0.1.7). v0.2.101: the
 #   delegate is claude_mcp_servers/scripts/hook_context_router.py (KG +
@@ -59,6 +86,10 @@ if (Test-Path $HookStartLib) { . $HookStartLib; Set-VcoHookStartedAt }
 if (Test-Path "$PSScriptRoot/_lib/emit-context.ps1") {
     . "$PSScriptRoot/_lib/emit-context.ps1"
 }
+# The ONE JSON home for the targets/symbols string arrays read back below
+# (ConvertTo-VcoJsonStringArray; v0.2.111 replaced this hook's private builder,
+# which wrote a tab or another control character of a target path raw).
+. "$PSScriptRoot/_lib/json-escape.ps1"
 
 $ScriptDir = $PSScriptRoot
 $ProjectRoot = if ($env:CLAUDE_PROJECT_DIR) {
@@ -81,11 +112,10 @@ if ((Get-Command Test-VcoInjectProfileOff -ErrorAction SilentlyContinue) -and (T
     exit 0
 }
 
-# Hook input arrives as JSON on stdin. The FULL payload is forwarded to the
-# router untouched; this parse extracts only the wrapper's fields (tool
-# guard, session id, command for the pairing hash). MUST MATCH the .sh parse.
-$HookStdin = ""
-try { $HookStdin = [Console]::In.ReadToEnd() } catch { }
+# The hook input (read into $HookStdin above) is JSON. The FULL payload is
+# forwarded to the router untouched; this parse extracts only the wrapper's
+# fields (tool guard, session id, command for the pairing hash). MUST MATCH
+# the .sh parse.
 $ToolName = ""
 $SessionId = ""
 $Command = ""
@@ -164,18 +194,7 @@ try {
 if ($null -eq $Inject) { $Inject = "" }
 
 # === Read the classification back (WP-D 2 gate for state + outcome) ===
-# Manual JSON string-array building (not ConvertTo-Json -AsArray, which is
-# PS7+ only -- the resolve-powershell ladder still supports 5.1 machines).
-function ConvertTo-VcoJsonStringArray($items) {
-    if (-not $items) { return "[]" }
-    $parts = @()
-    foreach ($it in @($items)) {
-        $s = [string]$it
-        $s = $s.Replace('\', '\\').Replace('"', '\"')
-        $parts += ('"' + $s + '"')
-    }
-    return '[' + ($parts -join ',') + ']'
-}
+# The targets/symbols arrays come from _lib/json-escape.ps1.
 $Intent = ""
 $TargetsJson = "[]"
 $SymbolsJson = "[]"
@@ -330,3 +349,6 @@ if ($trimmed) {
 }
 
 exit 0
+} finally {
+    if (Get-Command Complete-VcoHookTiming -ErrorAction SilentlyContinue) { Complete-VcoHookTiming }
+}

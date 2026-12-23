@@ -37,12 +37,14 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
-from vco_lib.embedding_providers.ollama import (  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
+from vco_lib.embedding_providers.local_models import (  # noqa: E402 - after the sys.path bootstrap; this file is directly runnable (__main__ tail)
     OllamaAdapter,
     looks_like_embedding_model,
 )
@@ -76,6 +78,14 @@ from vco_lib.embedding_service import (  # noqa: E402 - after the sys.path boots
     _to_openai_catalog_id,
     main as embedding_service_main,
 )
+
+
+@pytest.fixture(autouse=True)
+def _wire_test_key(monkeypatch):
+    """Mocked-session wire tests leave origin policy to the NETX live suite."""
+    from vco_lib.local_model_server import api_key, llamacpp
+
+    monkeypatch.setattr(llamacpp, "auth_headers_for", lambda _url: api_key.auth_headers())
 
 
 # ---------------------------------------------------------------------------
@@ -118,10 +128,10 @@ class FakeSession:
     Usage::
 
         sess = FakeSession()
-        sess.script("GET", "http://localhost:11435/api/tags",
-                    FakeResponse(200, {"models": [...]}))
-        sess.script("POST", "http://localhost:11435/api/embed",
-                    FakeResponse(200, {"embeddings": [[1, 2, 3]]}))
+        sess.script("GET", "http://localhost:11435/health",
+                    FakeResponse(200, {"status": "ok"}))
+        sess.script("POST", "http://localhost:11435/v1/embeddings",
+                    FakeResponse(200, {"data": [{"embedding": [1, 2, 3], "index": 0}]}))
 
     After the test, inspect ``sess.calls`` for the (method, url, kwargs)
     tuples that were issued. ``closed`` flips True on ``close()``.
@@ -186,7 +196,7 @@ class _EnvIsolation:
     """
 
     _KEYS = (
-        "OLLAMA_URL",
+        "LOCAL_MODELS_URL",
         "CODE_EMBED_SERVICE_URL",
         "CODE_EMBED_BACKEND",
         "CODE_EMBED_MODEL",
@@ -219,11 +229,26 @@ class _EnvIsolation:
         return False
 
 
-def _ollama_tags_response(model_names: list[str]) -> FakeResponse:
-    return FakeResponse(
-        200,
-        {"models": [{"name": n, "size": 0, "modified_at": "2026-01-01"} for n in model_names]},
-    )
+def _script_local_models(
+    session: "FakeSession", model_ids: list[str], base: str = "http://localhost:11435",
+) -> None:
+    """Script the local model server (llama-server router, v0.2.111) as up and
+    serving ``model_ids``: ``GET /health`` 200 and ``GET /models`` listing each
+    id under its registry served name."""
+    from vco_lib.local_model_server.registry import served_name
+
+    session.script("GET", f"{base}/health", FakeResponse(200, {"status": "ok"}))
+    session.script("GET", f"{base}/models", FakeResponse(200, {"data": [
+        {"id": served_name(m), "status": {"value": "loaded"}} for m in model_ids
+    ]}))
+
+
+def _v1_embeddings(vectors: list[list[float]]) -> FakeResponse:
+    """A ``/v1/embeddings`` 200 answer carrying ``vectors`` in order."""
+    return FakeResponse(200, {
+        "data": [{"embedding": v, "index": i} for i, v in enumerate(vectors)],
+        "usage": {"prompt_tokens": 1},
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -300,11 +325,9 @@ class OllamaAdapterTests(unittest.TestCase):
         self.assertFalse(looks_like_embedding_model("llama3.2:latest"))
 
     def test_is_reachable_true(self):
-        self.session.script(
-            "GET", "http://localhost:11435/api/tags",
-            _ollama_tags_response(["qwen3-embedding:0.6b"]),
-        )
+        _script_local_models(self.session, ["qwen3-embedding:0.6b"])
         self.assertTrue(self.adapter.is_reachable())
+        self.assertEqual(self.session.calls[-1][1], "http://localhost:11435/health")
 
     def test_is_reachable_false_on_network_error(self):
         # Default response is 404 — also test connection-refused style errors
@@ -315,54 +338,48 @@ class OllamaAdapterTests(unittest.TestCase):
         self.assertFalse(self.adapter.is_reachable())
 
     def test_list_embedding_models_filters_non_embed(self):
-        self.session.script(
-            "GET", "http://localhost:11435/api/tags",
-            _ollama_tags_response([
-                "qwen3-embedding:0.6b",
-                "llama3.2:latest",
-                "snowflake-arctic-embed2:latest",
-            ]),
-        )
+        _script_local_models(self.session, [
+            "qwen3-embedding:0.6b",
+            "llama3.2:latest",
+            "snowflake-arctic-embed2:latest",
+            "qwen3.5:9b",
+        ])
         models = self.adapter.list_embedding_models()
         names = [m["name"] for m in models]
+        # Served names map back to VCO's ids.
         self.assertIn("qwen3-embedding:0.6b", names)
         self.assertIn("snowflake-arctic-embed2:latest", names)
         self.assertNotIn("llama3.2:latest", names)
+        # A registered CHAT row is never offered as an embedder.
+        self.assertNotIn("qwen3.5:9b", names)
 
-    def test_embed_modern_endpoint(self):
+    def test_embed_posts_v1_embeddings_with_the_served_name(self):
         self.session.script(
-            "POST", "http://localhost:11435/api/embed",
-            FakeResponse(200, {"embeddings": [[0.1, 0.2, 0.3]]}),
+            "POST", "http://localhost:11435/v1/embeddings",
+            _v1_embeddings([[0.1, 0.2, 0.3]]),
         )
         vec = self.adapter.embed("qwen3-embedding:0.6b", "hello")
         self.assertEqual(vec, [0.1, 0.2, 0.3])
-        # v0.2.47 RL-7.5 (2026-06-04): num_ctx now auto-resolves from
-        # MODEL_TOKEN_LIMITS per-model. qwen3-embedding:0.6b is registered
-        # at 10240 — a 4× bump from the pre-v0.2.47.5 hardcoded 8192 default.
+        # The window is the server's (registry ``context`` = 10 240, pinned
+        # equal to MODEL_TOKEN_LIMITS); the body carries only model + input.
         _, _, kwargs = self.session.calls[-1]
-        self.assertEqual(kwargs["json"]["options"]["num_ctx"], 10240)
+        self.assertEqual(kwargs["json"], {"model": "qwen3-embedding-0.6b", "input": "hello"})
 
-    def test_embed_falls_back_to_legacy_on_404(self):
-        self.session.script(
-            "POST", "http://localhost:11435/api/embed",
-            FakeResponse(404, {"error": "not found"}),
-        )
-        self.session.script(
-            "POST", "http://localhost:11435/api/embeddings",
-            FakeResponse(200, {"embedding": [0.4, 0.5, 0.6]}),
-        )
-        vec = self.adapter.embed("legacy-model", "hello")
-        self.assertEqual(vec, [0.4, 0.5, 0.6])
+    def test_a_window_above_the_served_one_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.adapter.embed("qwen3-embedding:0.6b", "x", num_ctx=20_000)
+        self.assertEqual(self.session.calls, [])
 
-    def test_embed_batch_modern(self):
+    def test_embed_batch_one_request(self):
         self.session.script(
-            "POST", "http://localhost:11435/api/embed",
-            FakeResponse(200, {"embeddings": [[1, 2], [3, 4], [5, 6]]}),
+            "POST", "http://localhost:11435/v1/embeddings",
+            _v1_embeddings([[1, 2], [3, 4], [5, 6]]),
         )
         vecs = self.adapter.embed_batch("qwen3-embedding:0.6b", ["a", "b", "c"])
         self.assertEqual(len(vecs), 3)
         self.assertEqual(vecs[0], [1.0, 2.0])
         self.assertEqual(vecs[2], [5.0, 6.0])
+        self.assertEqual(len(self.session.calls), 1)
 
     def test_embed_batch_empty(self):
         vecs = self.adapter.embed_batch("any-model", [])
@@ -372,36 +389,35 @@ class OllamaAdapterTests(unittest.TestCase):
 
     def test_embed_batch_count_mismatch_raises(self):
         self.session.script(
-            "POST", "http://localhost:11435/api/embed",
-            FakeResponse(200, {"embeddings": [[1, 2]]}),
+            "POST", "http://localhost:11435/v1/embeddings",
+            _v1_embeddings([[1, 2]]),
         )
         with self.assertRaises(RuntimeError) as ctx:
             self.adapter.embed_batch("any-model", ["a", "b", "c"])
         self.assertIn("order cannot be reconstructed", str(ctx.exception))
 
-    def test_embed_batch_falls_back_to_legacy(self):
+    def test_no_ollama_endpoint_is_ever_tried(self):
+        """The pre-v0.2.111 404 → legacy ``/api/embeddings`` fallback is gone:
+        a 404 is an error, and no second endpoint is attempted."""
         self.session.script(
-            "POST", "http://localhost:11435/api/embed",
+            "POST", "http://localhost:11435/v1/embeddings",
             FakeResponse(404, {"error": "not found"}),
         )
-        self.session.script(
-            "POST", "http://localhost:11435/api/embeddings",
-            FakeResponse(200, {"embedding": [1, 2]}),
+        with self.assertRaises(RuntimeError):
+            self.adapter.embed_batch("legacy", ["a", "b"])
+        self.assertEqual(
+            [url for _, url, _ in self.session.calls],
+            ["http://localhost:11435/v1/embeddings"],
         )
-        self.session.script(
-            "POST", "http://localhost:11435/api/embeddings",
-            FakeResponse(200, {"embedding": [3, 4]}),
-        )
-        vecs = self.adapter.embed_batch("legacy", ["a", "b"])
-        self.assertEqual(vecs, [[1.0, 2.0], [3.0, 4.0]])
 
     def test_embed_raises_on_500(self):
         self.session.script(
-            "POST", "http://localhost:11435/api/embed",
+            "POST", "http://localhost:11435/v1/embeddings",
             FakeResponse(500, text_body="oops"),
         )
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(RuntimeError) as ctx:
             self.adapter.embed("any-model", "x")
+        self.assertEqual(getattr(ctx.exception, "status_code", None), 500)
 
 
 # ---------------------------------------------------------------------------
@@ -476,18 +492,19 @@ class CodeEmbedAdapterTests(unittest.TestCase):
         self.assertEqual(vec, [7.0, 8.0, 9.0])
 
     def test_embed_batch_chunks_at_256(self):
-        # 300 inputs → 2 HTTP calls (256 + 44)
+        # 300 inputs → 2 HTTP calls (256 + 44). Vectors start at 1.0: a [0.0]
+        # vector is all-zero, which the adapter rejects (v0.2.111 M5).
         self.session.script(
             "POST", "http://localhost:11440/embed",
             FakeResponse(200, {
-                "embeddings": [[float(i)] for i in range(256)],
+                "embeddings": [[float(i + 1)] for i in range(256)],
                 "dim": 1, "count": 256, "backend": "gpu", "model": "m",
             }),
         )
         self.session.script(
             "POST", "http://localhost:11440/embed",
             FakeResponse(200, {
-                "embeddings": [[float(i)] for i in range(44)],
+                "embeddings": [[float(i + 1)] for i in range(44)],
                 "dim": 1, "count": 44, "backend": "gpu", "model": "m",
             }),
         )
@@ -868,8 +885,8 @@ class NoCrossModelFallbackTests(unittest.TestCase):
             with _EnvIsolation():
                 svc, ollama_m = self._service(code_ready=False, env=env)
                 try:
-                    self.assertEqual(svc.code_model_id, "codesage-large-v2", env)
-                    self.assertEqual(svc.code_vector_slot, "codesage_embed", env)
+                    self.assertEqual(svc.code_model_id, "codesage-large-v2")
+                    self.assertEqual(svc.code_vector_slot, "codesage_embed")
                     self.assertFalse(svc.code_backend_ready())
                     with self.assertRaises(NoEmbeddingBackendError) as ctx:
                         svc.embed_code("def f(): pass")
@@ -982,7 +999,7 @@ class FailureCaptureTests(unittest.TestCase):
         env_canary = "sk-env-canary-fedcba9876543210"
         with _EnvIsolation(), patch.dict(os.environ, {
             "OPENAI_API_KEY": env_canary,
-            "OLLAMA_URL": "http://localhost:11435",
+            "LOCAL_MODELS_URL": "http://localhost:11435",
         }, clear=False):
             import tempfile
             with tempfile.TemporaryDirectory() as home_dir:
@@ -1009,7 +1026,7 @@ class FailureCaptureTests(unittest.TestCase):
                     self.assertEqual(
                         snap["OPENAI_API_KEY"], f"<redacted len={len(slot_canary)}>"
                     )
-                    self.assertEqual(snap["OLLAMA_URL"], "http://localhost:11435")
+                    self.assertEqual(snap["LOCAL_MODELS_URL"], "http://localhost:11435")
 
     def test_capture_disabled_skips_io(self):
         with _EnvIsolation():
@@ -1536,10 +1553,7 @@ class EmbeddingServiceMethodTests(unittest.TestCase):
 class DiscoveryTests(unittest.TestCase):
     def test_discover_text_ollama_only(self):
         session = FakeSession()
-        session.script(
-            "GET", "http://localhost:11435/api/tags",
-            _ollama_tags_response(["qwen3-embedding:0.6b"]),
-        )
+        _script_local_models(session, ["qwen3-embedding:0.6b"])
         with _EnvIsolation():
             choices = EmbeddingService.discover_text_models(
                 ollama_url="http://localhost:11435",
@@ -1625,10 +1639,7 @@ class DiscoveryTests(unittest.TestCase):
                 "model": "codesage-large-v2", "dim": 2048,
             }),
         )
-        session.script(
-            "GET", "http://localhost:11435/api/tags",
-            _ollama_tags_response(["unclemusclez/jina-embeddings-v2-base-code:latest"]),
-        )
+        _script_local_models(session, ["unclemusclez/jina-embeddings-v2-base-code:latest"])
         for model_id in KNOWN_OPENAI_EMBEDDING_MODELS:
             session.script(
                 "GET", f"https://api.openai.com/v1/models/{model_id}",
@@ -1930,13 +1941,10 @@ class OpenAIHttpBoundaryStripsPrefixTests(unittest.TestCase):
         # exercises the OpenAI fallback branch.
         session = FakeSession()
         # Ollama active text backend
+        _script_local_models(session, ["qwen3-embedding:0.6b"])
         session.script(
-            "GET", "http://localhost:11435/api/tags",
-            _ollama_tags_response(["qwen3-embedding:0.6b"]),
-        )
-        session.script(
-            "POST", "http://localhost:11435/api/embed",
-            FakeResponse(200, {"embeddings": [[0.0] * 1024]}),
+            "POST", "http://localhost:11435/v1/embeddings",
+            _v1_embeddings([[0.0] * 1024]),
         )
         # OpenAI fallback
         session.script(
@@ -2251,7 +2259,7 @@ class HungEmbedRequestAbortsTests(unittest.TestCase):
         started = _time.monotonic()
         with self.assertRaises(RuntimeError):
             # OllamaAdapter wraps requests.RequestException (Timeout is a
-            # subclass) as RuntimeError("Ollama /api/embed network error").
+            # subclass) as LocalModelUnreachable("llama-server /v1/embeddings network error").
             svc.embed_text("a chunk that takes forever to embed")
         elapsed = _time.monotonic() - started
 
@@ -2364,7 +2372,7 @@ class DribblingWedgeBoundedDeadlineTests(unittest.TestCase):
         started = _time.monotonic()
         with self.assertRaises(RuntimeError) as ctx:
             # OllamaAdapter wraps the requests.Timeout from bounded_post's
-            # deadline as RuntimeError("Ollama /api/embed network error").
+            # deadline as LocalModelUnreachable("llama-server /v1/embeddings network error").
             svc.embed_text("a chunk against a dribbling, never-returning socket")
         elapsed = _time.monotonic() - started
 
@@ -2389,8 +2397,8 @@ class DribblingWedgeBoundedDeadlineTests(unittest.TestCase):
         # it completes well under the cap and returns its real vector.
         fast = FakeSession()
         fast.script(
-            "POST", "http://localhost:11435/api/embed",
-            FakeResponse(200, {"embeddings": [[0.11, 0.22, 0.33]]}),
+            "POST", "http://localhost:11435/v1/embeddings",
+            _v1_embeddings([[0.11, 0.22, 0.33]]),
         )
         with _EnvIsolation():
             svc = EmbeddingService(
@@ -2482,7 +2490,8 @@ class SubprocessEnvThreadsRequestTimeoutTests(unittest.TestCase):
             with patch.dict(os.environ, {"ACTIVE_EMBEDDING": "qwen3"}):
                 env = install_mod._subprocess_env_with_embedding()
         # install.py must not synthesise a value — absence → subprocess default.
-        self.assertNotIn(EMBED_REQUEST_TIMEOUT_ENV, env)
+        timeout_present = EMBED_REQUEST_TIMEOUT_ENV in env
+        self.assertFalse(timeout_present)
 
 
 class DualWriteAllSlotsToggleTests(unittest.TestCase):

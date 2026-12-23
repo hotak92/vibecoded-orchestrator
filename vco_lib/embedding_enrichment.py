@@ -82,7 +82,7 @@ Output (``--json``):
       "skipped": 30,
       "failed": 5,
       "failures": [
-        {"uuid": "...", "error": "Ollama /api/embed network error: ..."},
+        {"uuid": "...", "error": "llama-server /v1/embeddings network error: ..."},
         ...
       ]
     }
@@ -119,6 +119,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 # Worktree-safe sys.path bootstrap: enrichment is also invoked directly via
 # `python -m vco_lib.embedding_enrichment` from the Tauri shell-out, where
@@ -618,7 +619,7 @@ def enrich_collection_vectors(
             raise NoEmbeddingBackendError(
                 f"{kind} backend not reachable for enrichment of "
                 f"{collection_name!r}. Check that the corresponding "
-                f"service (Ollama / CodeEmbed / OpenAI) is running.",
+                f"service (the local model server / CodeEmbed / OpenAI) is running.",
                 attempted_backends=[kind],
                 error_per_backend={kind: f"{kind}_backend_ready() returned False"},
                 install_root=embedding_service.project_root,
@@ -891,7 +892,14 @@ def _run_enrichment_loop(
 
     # ── Iterate ─────────────────────────────────────────────────────
     try:
-        iterator = col.iterator(include_vector=True)
+        from vco_lib.codegraph_cursor import iter_class
+
+        # v0.2.107 (CG-2): the shared cursor (whole rows: the enrichment
+        # re-embeds from the stored properties).
+        iterator = iter_class(
+            col, "embedding_enrichment.enrich_collection",
+            return_properties=None, include_vector=True,
+        )
     except Exception as e:
         raise CollectionNotFoundError(
             f"Could not iterate collection {collection_name!r}: {e}"
@@ -1029,29 +1037,14 @@ def _emit_progress(
 def _estimate_object_count(collection: str) -> int:
     """Best-effort object count for the progress %. Returns 0 on failure.
 
-    Uses Weaviate's GraphQL aggregate endpoint, which is O(1) on the
-    Weaviate versions VCO has shipped (1.28.4, 1.37.18). Soft-fail to 0 if anything goes wrong
-    — the progress callback degrades to monotonic-fake mode.
+    Reads the ONE count helper
+    (:func:`vco_lib.weaviate_helpers.http_count_objects`). The 0-on-failure
+    here is a DISPLAY fallback only - the progress callback degrades to
+    monotonic-fake mode. Never gate a delete on this function.
     """
-    base_url = _weaviate_url()
-    query = {"query": f'{{ Aggregate {{ {collection} {{ meta {{ count }} }} }} }}'}
-    body = json.dumps(query).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url}/v1/graphql",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10.0) as resp:
-            if resp.status != 200:
-                return 0
-            data = json.loads(resp.read().decode("utf-8"))
-        return int(
-            data["data"]["Aggregate"][collection][0]["meta"]["count"]
-        )
-    except Exception:
-        return 0
+    from vco_lib.weaviate_helpers import http_count_objects
+
+    return http_count_objects(collection, _weaviate_url()) or 0
 
 
 # ---------------------------------------------------------------------------
@@ -1216,8 +1209,13 @@ def count_populated_slots(
     client = None
     try:
         client = factory()
+        from vco_lib.codegraph_cursor import iter_class
+
         col = client.collections.get(collection)
-        for obj in col.iterator(include_vector=True):
+        for obj in iter_class(  # v0.2.107 (CG-2): the shared cursor, no properties
+            col, "embedding_enrichment.slot_population",
+            return_properties=[], include_vector=True,
+        ):
             vec = obj.vector
             if not isinstance(vec, dict):
                 # Legacy single-vector format has no named slots — nothing
@@ -1393,7 +1391,7 @@ def enrich_collections_for_slot_change(
                 cwd=str(root),
                 env=env,
                 capture_output=True,
-                text=True,
+                **_text_kwargs(),
             )
             returncode = getattr(proc, "returncode", 1)
             stdout = getattr(proc, "stdout", "") or ""

@@ -29,10 +29,10 @@ rule below), so a vendor's dated build ``<family>-0731`` parses as version
 ``(731,)`` and would outrank the newer ``<family>.1`` at ``(1,)`` under the
 latest-only filter. Since v0.2.106 that cannot reach a picker: every vendor
 row's LIVE list drops a dated build (:func:`is_dated_build`) before ranking
-unless the row explicitly offers that id (owner ruling 2026-09-22; the one
-offered dated build, ``deepseek-v4.1-flash-1017``, is pinned by owner
-decision 2026-11-10 and its undated sibling is curated-hidden, so the
-ordering between the two never decides what is published). This supersedes
+unless the row explicitly offers that id (owner ruling 2026-09-22). The
+current offered build is ``deepseek-v4.1-flash-1214``; legacy 1017 stays
+offered and routable but curated-hidden. Their tails parse as versions, so
+``(4, 1, 1214)`` outranks ``(4, 1, 1017)`` under latest-only. This supersedes
 the per-family ``catalog_exclude_prefixes`` entry that used to shield
 ``deepseek-v4-flash-0731`` alone. The parse itself is unchanged on purpose:
 reading ``MMDD`` as a date would also change which windows dated ids inherit
@@ -51,6 +51,10 @@ is left on ``-``, ``.`` and ``/``, then classify each segment BY SHAPE:
 
 * an all-digit segment of exactly **8** digits is the release ``date``;
 * any other all-digit segment joins ``version``, in order;
+* a segment of letters then digits (``qwen4``, ``v4``, ``k3``) is split: the
+  letters join ``family``, the number joins ``version`` (2026-12-22, so a
+  vendor's next generation — ``qwen4-max`` after ``qwen3.8-max`` — is the
+  same model a version later, not a second family);
 * every remaining segment joins ``family``, hyphen-separated, in order.
 
 Eight digits specifically because that is ``YYYYMMDD``, the shape of the dated
@@ -95,6 +99,12 @@ _SEGMENT_RE = re.compile(f"[{re.escape(''.join(SEGMENT_SEPARATORS))}]")
 #: Length of an all-digit segment that is a ``YYYYMMDD`` release date rather
 #: than a version component.
 DATE_SEGMENT_DIGITS = 8
+
+#: A segment of ASCII letters followed by ASCII digits (``qwen4``, ``v4``,
+#: ``k3``): the generation number glued onto the name. Letters AFTER the
+#: digits (``4o``, ``256k``, ``5v``) do not match — that is a name, not a
+#: version. The digit run is never a date here (no shipped id glues one).
+_GLUED_VERSION_RE = re.compile(r"^(?P<name>[A-Za-z]+)(?P<number>[0-9]{1,7})$")
 
 
 @dataclass(frozen=True)
@@ -188,6 +198,14 @@ def parse_model_id(
                 date = segment
             else:
                 version.append(int(segment))
+            continue
+        glued = _GLUED_VERSION_RE.match(segment)
+        if glued is not None:
+            # ``qwen4`` / ``qwen3`` / ``v4``: the generation number written
+            # onto the name. Split off, so ``qwen4-max`` and ``qwen3.8-max``
+            # are one family (``qwen-max``) at (4,) and (3, 8).
+            family_parts.append(glued["name"])
+            version.append(int(glued["number"]))
             continue
         family_parts.append(segment)
 

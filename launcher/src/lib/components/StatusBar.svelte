@@ -2,6 +2,12 @@
   import { onMount } from 'svelte';
   import { currentUser } from '$lib/stores/auth';
   import { tauriAvailable } from '$lib/tauri';
+  import { getServicesStatus } from '$lib/api/service_endpoints';
+  import type { ServicesRuntimeSnapshot } from '$lib/api/service_endpoints';
+  import { summarizeServiceHealth } from '$lib/service-health';
+  import { pollWhileActive } from '$lib/window-activity';
+  import { orchestrator } from '$lib/stores/orchestrator';
+  import { installedVersionLabel } from '$lib/update-control';
   import {
     MODE_PILL_TOOLTIP,
     clearPanelDefaultModel,
@@ -26,10 +32,30 @@
 
   let appCount = $derived($currentUser?.apps?.length ?? 0);
 
-  // v0.2.43 (contributor branch feat/launcher-logo-circular-white):
-  // version string moved to the right-sidebar brand footer
-  // (RightSidebar.svelte `.rs-brand-footer`) so the statusbar
-  // is no longer a duplicate display surface.
+  // Service summary on the left ("All good · 3 services running"), read from
+  // the same `services_status` snapshot as the Services page and decided by
+  // `$lib/service-health`; nothing is shown until a snapshot arrives. Polled
+  // once a minute only while the window is active (`pollWhileActive`).
+  let servicesSnapshot = $state<ServicesRuntimeSnapshot | null>(null);
+  const health = $derived(summarizeServiceHealth(servicesSnapshot));
+  const versionLabel = $derived(
+    installedVersionLabel(
+      $orchestrator.status === 'installed' || $orchestrator.status === 'updating',
+      $orchestrator.updateStatus?.installed_version,
+    ),
+  );
+  async function refreshServices() {
+    try {
+      servicesSnapshot = await getServicesStatus();
+    } catch {
+      // A failed read shows nothing rather than a stale or guessed state.
+      servicesSnapshot = null;
+    }
+  }
+
+  // v0.2.43 moved the version string to the right-sidebar brand footer;
+  // that column was retired with the approved GUI mockup, so the version
+  // is shown here again (right end of the bar), beside the top-bar one.
   // v0.2.91 (P2-B1): the "Connected" dot was never wired to any
   // real connectivity signal (no Weaviate/Ollama/hub check backed
   // it) and always rendered, even when those services were down.
@@ -227,6 +253,8 @@
   onMount(() => {
     if (!tauriAvailable()) return;
     void refresh();
+    void refreshServices();
+    const stopServicesPoll = pollWhileActive(() => refreshServices(), 60_000);
     // The gateway can be started/stopped from the Services page while this
     // frame stays mounted. Re-probe when the window regains focus or becomes
     // visible (and after every apply, see setMode) instead of polling: each
@@ -239,6 +267,7 @@
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      stopServicesPoll();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -246,6 +275,14 @@
 </script>
 
 <footer class="status-bar">
+  <div class="status-left">
+    {#if health}
+      <a class="health" class:warn={health.tone === 'warn'} href="/services" title="Open the services page">
+        <span class="health-dot" aria-hidden="true"></span>{health.label}
+      </a>
+      <span class="health-detail">{health.detail}</span>
+    {/if}
+  </div>
   <div class="status-right">
     {#if tauriAvailable()}
       <div class="mode-switch" role="group" aria-label="Claude Code panel mode">
@@ -340,6 +377,9 @@
     {/if}
     <span>{appCount} app{appCount !== 1 ? 's' : ''} activated</span>
   </div>
+  {#if versionLabel}
+    <span class="status-version">Version {versionLabel}</span>
+  {/if}
 </footer>
 
 <style>
@@ -356,6 +396,36 @@
     color: var(--color-muted);
   }
 
+  .status-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  .health {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-teal);
+    text-decoration: none;
+  }
+  .health.warn {
+    color: #ffc857;
+  }
+  .health-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 6px currentColor;
+  }
+  .status-version {
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
   .status-right {
     display: flex;
     align-items: center;

@@ -34,7 +34,7 @@
 // global state would need a separate migration (out of scope here).
 //
 // Health/logs commands take NO project_id because they cover the
-// orchestrator-wide infrastructure (Weaviate, Ollama, code-embed
+// orchestrator-wide infrastructure (Weaviate, the local model server, code-embed
 // service, and the user's `~/.claude/logs/` directory).
 //
 // Soft-fail philosophy: subprocess failures surface as `Err(String)` to
@@ -241,8 +241,7 @@ fn build_script_command(project_folder: &PathBuf, name: &str) -> Result<Command,
     // `script_invocation::invocation_for` (one home for all three
     // bundled-wrapper spawn sites); this helper keeps its resolution
     // ladder, error text and current_dir.
-    let (program, prefix_args) =
-        crate::commands::script_invocation::invocation_for(&path);
+    let (program, prefix_args) = crate::commands::script_invocation::invocation_for(&path);
     let mut cmd = Command::new(&program).silent();
     cmd.args(&prefix_args);
     cmd.current_dir(project_folder);
@@ -344,7 +343,9 @@ pub async fn kg_check_duplicates(
         ));
     }
     let mut cmd = build_script_command(&folder, "kg-duplicates")?;
-    cmd.arg("--json").arg("--threshold").arg(threshold.to_string());
+    cmd.arg("--json")
+        .arg("--threshold")
+        .arg(threshold.to_string());
 
     let output = cmd
         .output()
@@ -353,7 +354,11 @@ pub async fn kg_check_duplicates(
     if !output.status.success() {
         return Err(format!(
             "kg-duplicates exited {}: {}",
-            output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+            output
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
             tail_1kb(&String::from_utf8_lossy(&output.stderr))
         ));
     }
@@ -477,13 +482,10 @@ pub async fn code_graph_reanalyze_current(
 
     // v0.2.82 (WP-3 G3 task 1, pipeline J): feed the CANONICAL code-graph
     // identity, not the raw display name — the SSOT helper resolves the binding
-    // prefix (== what per-edit hooks stamp) so this reanalyze does not mint a
+    // prefix (== what the HEAD catch-up stamps) so this reanalyze does not mint a
     // second identity's worth of duplicate rows.
-    let identity = crate::commands::codegraph::resolve_codegraph_identity(
-        &db,
-        &project_id,
-        &project.name,
-    );
+    let identity =
+        crate::commands::codegraph::resolve_codegraph_identity(&db, &project_id, &project.name);
 
     let mut cmd = build_script_command(&folder, "code-graph-analyze")?;
     cmd.arg(".")
@@ -491,6 +493,11 @@ pub async fn code_graph_reanalyze_current(
         .arg(&identity)
         .arg("--incremental")
         .arg("--prune-stale");
+    // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
+    if let Some(flag) = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id)
+    {
+        cmd.arg(flag);
+    }
 
     let started = std::time::Instant::now();
     let output = cmd
@@ -538,17 +545,19 @@ pub async fn code_graph_prune_stale(
     // v0.2.82 (WP-3 G3 task 1, pipeline L): CANONICAL identity — same SSOT as
     // pipeline J above. A prune-stale walk that stamped the display name would
     // reap the hook-identity rows; feed the binding prefix so both writers agree.
-    let identity = crate::commands::codegraph::resolve_codegraph_identity(
-        &db,
-        &project_id,
-        &project.name,
-    );
+    let identity =
+        crate::commands::codegraph::resolve_codegraph_identity(&db, &project_id, &project.name);
 
     let mut cmd = build_script_command(&folder, "code-graph-analyze")?;
     cmd.arg(".")
         .arg("--project")
         .arg(&identity)
         .arg("--prune-stale");
+    // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
+    if let Some(flag) = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id)
+    {
+        cmd.arg(flag);
+    }
 
     let started = std::time::Instant::now();
     let output = cmd
@@ -602,10 +611,7 @@ pub(crate) fn project_logs_dir(folder: &std::path::Path) -> Result<PathBuf, Stri
 /// manager. Soft-fails (Err, rendered as a toast) when the folder does not
 /// exist yet or the project is unknown.
 #[command]
-pub async fn orchestrator_open_logs(
-    project_id: String,
-    db: State<'_, Db>,
-) -> Result<(), String> {
+pub async fn orchestrator_open_logs(project_id: String, db: State<'_, Db>) -> Result<(), String> {
     let folder = resolve_project_folder(&db, &project_id)?;
     let logs = project_logs_dir(&folder)?;
     tauri_plugin_opener::open_path(logs.display().to_string(), None::<&str>)
@@ -655,8 +661,7 @@ pub struct RedetectOrchestratorRootResult {
 pub async fn redetect_orchestrator_root(
     db: State<'_, crate::db::Db>,
 ) -> Result<RedetectOrchestratorRootResult, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("current_exe failed: {}", e))?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
     let exe_display = exe.display().to_string();
 
     // walk_for_install_markers is the canonical exe-walk discovery.
@@ -734,7 +739,9 @@ pub async fn validate_clone_manifest(
             return Ok(ValidateCloneManifestResult {
                 valid: false,
                 manifest_path: None,
-                message: "No orchestrator clone is registered. Run 'Re-detect orchestrator root' first.".to_string(),
+                message:
+                    "No orchestrator clone is registered. Run 'Re-detect orchestrator root' first."
+                        .to_string(),
             });
         }
     };
@@ -864,8 +871,8 @@ mod tests {
         let got = project_logs_dir(folder).unwrap();
         assert_eq!(got, folder.join(".claude").join("logs"));
         // Never the machine-global ~/.claude/logs.
-        let home_logs = directories::UserDirs::new()
-            .map(|u| u.home_dir().join(".claude").join("logs"));
+        let home_logs =
+            directories::UserDirs::new().map(|u| u.home_dir().join(".claude").join("logs"));
         assert_ne!(Some(got), home_logs);
     }
 
@@ -896,7 +903,10 @@ mod tests {
         let prefix = "a".repeat(1022);
         let s = format!("{}文文文", prefix); // 1022 + 9 = 1031 bytes
         let out = tail_1kb(&s);
-        assert!(out.contains("文"), "must contain a full char post-truncation");
+        assert!(
+            out.contains("文"),
+            "must contain a full char post-truncation"
+        );
     }
 
     /// `script_bin` produces `.ps1` on Windows and bareword on POSIX.
@@ -924,17 +934,13 @@ mod tests {
         let bin = script_bin("kg-sync");
 
         // Project WITHOUT its own .claude/scripts/.
-        let proj = std::env::temp_dir().join(format!(
-            "vct-bsc-proj-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let proj =
+            std::env::temp_dir().join(format!("vct-bsc-proj-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&proj).unwrap();
 
         // Orchestrator scripts dir reachable via VCT_LAUNCHER_SCRIPTS_DIR.
-        let orch = std::env::temp_dir().join(format!(
-            "vct-bsc-orch-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let orch =
+            std::env::temp_dir().join(format!("vct-bsc-orch-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&orch).unwrap();
         let orch_script = orch.join(&bin);
         std::fs::write(&orch_script, b"#!/bin/bash\necho ok\n").unwrap();
@@ -977,10 +983,8 @@ mod tests {
     #[test]
     fn build_script_command_errors_when_nothing_resolves() {
         let _env_lock = vct_launcher_core::test_env::env_lock();
-        let proj = std::env::temp_dir().join(format!(
-            "vct-bsc-none-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let proj =
+            std::env::temp_dir().join(format!("vct-bsc-none-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&proj).unwrap();
 
         let saved_override = std::env::var_os("VCT_LAUNCHER_SCRIPTS_DIR");
@@ -990,10 +994,10 @@ mod tests {
 
         // An empty PATH for THIS thread's lookups only — never the shared
         // process PATH (review R6).
-        let built = vct_launcher_core::paths::with_lookup_path(
-            Some(std::ffi::OsStr::new("")),
-            || build_script_command(&proj, "kg-duplicates"),
-        );
+        let built =
+            vct_launcher_core::paths::with_lookup_path(Some(std::ffi::OsStr::new("")), || {
+                build_script_command(&proj, "kg-duplicates")
+            });
 
         unsafe {
             match saved_override {
@@ -1025,10 +1029,8 @@ mod tests {
         // Project WITH a healthy local wrapper. `kg-sync` is on the
         // resilience-marker list, so the fixture must carry the
         // VCT_INSTALL_ROOT marker or the resolver skips it as stale.
-        let proj = std::env::temp_dir().join(format!(
-            "vct-bsc-envpin-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let proj =
+            std::env::temp_dir().join(format!("vct-bsc-envpin-{}", uuid::Uuid::new_v4().simple()));
         let scripts = proj.join(".claude").join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
         let script_path = scripts.join(&bin);
@@ -1050,7 +1052,10 @@ mod tests {
 
         // (a) Spawn shape from the shared helper.
         if cfg!(windows) {
-            assert_eq!(std_cmd.get_program(), std::ffi::OsStr::new("powershell.exe"));
+            assert_eq!(
+                std_cmd.get_program(),
+                std::ffi::OsStr::new("powershell.exe")
+            );
             let args: Vec<String> = std_cmd
                 .get_args()
                 .map(|a| a.to_string_lossy().to_string())

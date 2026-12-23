@@ -35,7 +35,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER_SRC = REPO_ROOT / "launcher" / "src"
 COMMANDS = REPO_ROOT / "launcher" / "src-tauri" / "src" / "commands"
 
-SIDEBAR = LAUNCHER_SRC / "lib" / "components" / "Sidebar.svelte"
+# The left sidebar was replaced by the tab row (GUI redesign 2026-12-04):
+# the nav entries (with `proOnly`) live in nav-items.ts, the link gate that
+# reads them in NavTabs.svelte.
+NAV_ITEMS = LAUNCHER_SRC / "lib" / "nav-items.ts"
+NAV_TABS = LAUNCHER_SRC / "lib" / "components" / "NavTabs.svelte"
 COORDINATION_RS = COMMANDS / "coordination.rs"
 HUB_PROXY_RS = COMMANDS / "hub_proxy.rs"
 DASHBOARD_RS = COMMANDS / "dashboard.rs"
@@ -130,7 +134,7 @@ def _command_bodies(path: Path) -> dict[str, str]:
 
 
 def _pro_only_routes(sidebar_src: str) -> set[str]:
-    """Every `href` in `Sidebar.svelte`'s nav marked `proOnly: true`."""
+    """Every `href` in the nav entries (nav-items.ts) marked `proOnly: true`."""
     routes: set[str] = set()
     for block in re.finditer(
         r"\{\s*href:\s*'(?P<href>[^']+)'.*?\}", sidebar_src, re.DOTALL
@@ -145,7 +149,7 @@ class ProOnlyRoutesShipADenyLayout(unittest.TestCase):
     """Half 1 — the client deny screen, on the route itself (not the link)."""
 
     def setUp(self) -> None:
-        self.routes = _pro_only_routes(SIDEBAR.read_text(encoding="utf-8"))
+        self.routes = _pro_only_routes(NAV_ITEMS.read_text(encoding="utf-8"))
 
     def test_the_pro_only_set_is_the_expected_two_routes(self) -> None:
         # If a third proOnly route appears, it needs both halves too —
@@ -181,10 +185,10 @@ class ProOnlyRoutesShipADenyLayout(unittest.TestCase):
         src = gate.read_text(encoding="utf-8")
         self.assertIn("hasProTier", src)
         self.assertIn("$lib/license-gate", src)
-        # ...and the sidebar uses the SAME predicate rather than an inline
+        # ...and the nav tabs use the SAME predicate rather than an inline
         # copy of the tier list (the shape that let the two drift).
-        sidebar = SIDEBAR.read_text(encoding="utf-8")
-        self.assertIn("hasProTier", sidebar)
+        tabs = NAV_TABS.read_text(encoding="utf-8")
+        self.assertIn("hasProTier", tabs)
 
 
 class ProOnlyCommandSurfacesReCheckTier(unittest.TestCase):
@@ -409,7 +413,7 @@ class SidebarClaimIsTrue(unittest.TestCase):
     """The comment that asserted enforcement must name the real mechanism."""
 
     def test_the_has_pro_comment_points_at_both_halves(self) -> None:
-        src = SIDEBAR.read_text(encoding="utf-8")
+        src = NAV_TABS.read_text(encoding="utf-8")
         start = src.index("const hasPro")
         # The doc comment sits directly above the derivation.
         comment = src[max(0, start - 1400) : start]

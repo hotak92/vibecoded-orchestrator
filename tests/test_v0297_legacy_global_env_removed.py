@@ -30,6 +30,7 @@ import pytest
 
 import vco_lib.agent_secrets as agent_secrets
 import vco_lib.project_config as project_config
+from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -174,9 +175,12 @@ def _run_bash_hub_token(state: Path, args: list[str], env_pin: str | None) -> st
         + m.group(0)
         + f"\nhub_token {' '.join(args)}\n"
     )
+    # child_env() scrubs inherited credential-shaped names (v0.2.111); the
+    # hub_token child must never see the developer's real tokens. The
+    # explicit env_pin below is applied after and survives.
     env = {
         k: v
-        for k, v in os.environ.items()
+        for k, v in child_env().items()
         if k not in ("VCT_HUB_TOKEN", "VCT_STATE_DIR")
     }
     env["VCT_STATE_DIR"] = str(state)
@@ -241,6 +245,7 @@ def test_pwsh_get_hub_token_prefers_scoped(tmp_path: Path) -> None:
         ["pwsh", *PWSH_BASE_FLAGS, "-Command", harness],
         capture_output=True,
         text=True,
+        env=child_env(),
         timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
@@ -269,6 +274,7 @@ def test_pwsh_get_hub_token_env_pin_wins(tmp_path: Path) -> None:
         ["pwsh", *PWSH_BASE_FLAGS, "-Command", harness],
         capture_output=True,
         text=True,
+        env=child_env(),
         timeout=60,
     )
     assert proc.returncode == 0, proc.stderr

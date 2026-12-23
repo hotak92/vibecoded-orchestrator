@@ -135,9 +135,11 @@ class _ServeCase(unittest.TestCase):
         for key in ("VCT_MODEL_GATEWAY_PORT", "VCT_MODEL_GATEWAY_CREDENTIALS"):
             os.environ.pop(key, None)
 
-        logger = logging.getLogger("model_router")
-        before = list(logger.handlers)
-        self.addCleanup(lambda: logger.handlers.__setitem__(slice(None), before))
+        # `_serve` logs to a file under this state root, on both loggers: left on
+        # the root one, it breaks every later test of the process that warns.
+        for logger in (logging.getLogger("model_router"), logging.getLogger()):
+            before = list(logger.handlers)
+            self.addCleanup(logger.handlers.__setitem__, slice(None), before)
 
         # The takeover path waits for a gateway that will never answer; the
         # deadline is a constant so a test can spend nothing on it.

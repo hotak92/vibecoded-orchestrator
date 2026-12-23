@@ -159,7 +159,7 @@ def test_recreate_path_reports_and_logs_the_mirror(capsys):
 @pytest.fixture(autouse=True)
 def _pin(monkeypatch):
     monkeypatch.setattr("vco_lib.service_adoption.pinned_image",
-                        lambda svc, root: WEAVIATE if svc == "weaviate" else None)
+                        lambda svc, root, gpu_overlay=None: WEAVIATE if svc == "weaviate" else None)
 
 
 def test_start_path_prepulls_through_the_mirror():

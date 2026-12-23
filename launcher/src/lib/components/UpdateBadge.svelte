@@ -16,9 +16,14 @@
   // `updater.runRestart()` / `updater.openPendingConflict()` via
   // `updater.perform(action)`.
 
+  import { isOutsideClick } from '$lib/click-outside';
   import { onMount } from 'svelte';
   import { orchestrator } from '$lib/stores/orchestrator';
   import { updater, badgeCopyFor } from '$lib/stores/updater';
+  // The two visibility predicates are shared with the top bar's quiet
+  // update control (`UpdateStatusControl.svelte`), so exactly one of them
+  // fills the update slot at any time.
+  import { updateBadgeVisible, amberBadgeVisible } from '$lib/update-control';
   // v0.2.93 (field incident 2026-09-07): the decision modals (divergence /
   // conflict / untracked-collision / autostash-pop) are no longer rendered
   // here — they live in `+layout.svelte`, keyed on the updater store. This
@@ -75,14 +80,10 @@
   });
 
   function handleClickOutside(e: MouseEvent) {
-    if (popoverOpen && wrapperEl && !wrapperEl.contains(e.target as Node)) {
+    if (popoverOpen && isOutsideClick(e, wrapperEl)) {
       popoverOpen = false;
     }
-    if (
-      amberPopoverOpen &&
-      amberWrapperEl &&
-      !amberWrapperEl.contains(e.target as Node)
-    ) {
+    if (amberPopoverOpen && isOutsideClick(e, amberWrapperEl)) {
       amberPopoverOpen = false;
     }
   }
@@ -101,7 +102,7 @@
 
   // v0.2.83 (WP-A2 / D3): manual "Retry now" from the amber remote-check-
   // failed popover. Delegates to the ONE real check entry point in the
-  // updater store — the same flow RightSidebar's "Check Update" uses. We
+  // updater store — the same flow the details drawer's "Check Update" (CheckUpdateButton) uses. We
   // don't branch on the result here: the store's derived state
   // (remoteCheckFailed / kind) re-renders the badge to whatever the check
   // resolved to (still amber, a real update badge, or gone).
@@ -111,7 +112,7 @@
   }
 
   // Don't render anything if no update or already dismissed for this version.
-  const visible = $derived(upd.available && !upd.dismissed && upd.kind !== null);
+  const visible = $derived(updateBadgeVisible(upd));
 
   // v0.2.83 (WP-A2 / D3): the amber "couldn't check for updates" state.
   // Shown ONLY when the remote check failed AND there is no real pending
@@ -120,7 +121,7 @@
   // never paint amber over a genuine update badge). This is a distinct,
   // lower-urgency signal from the teal/pink/purple update kinds — the check
   // is unknown, not "up to date", and it retries on its own.
-  const amberVisible = $derived(upd.remoteCheckFailed && upd.kind === null);
+  const amberVisible = $derived(amberBadgeVisible(upd));
 </script>
 
 <svelte:window onclick={handleClickOutside} />
@@ -407,7 +408,7 @@
 
   .update-popover {
     position: fixed;
-    top: 52px;
+    top: var(--menu-bar-height);
     right: 16px;
     width: 320px;
     background: rgba(13, 23, 53, 0.97);

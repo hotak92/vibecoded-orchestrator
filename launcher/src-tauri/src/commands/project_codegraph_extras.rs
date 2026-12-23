@@ -104,10 +104,7 @@ pub struct ExtraPath {
 
 impl ExtraPath {
     fn from_row(row: CodegraphExtraPathRow) -> Self {
-        let display_label = row
-            .label
-            .clone()
-            .unwrap_or_else(|| basename_of(&row.path));
+        let display_label = row.label.clone().unwrap_or_else(|| basename_of(&row.path));
         Self {
             project_id: row.project_id,
             path: row.path,
@@ -206,6 +203,62 @@ pub struct SyncOutcome {
     pub purge_note: Option<String>,
 }
 
+/// Gate a Disable/Remove DB mutation on a COMPLETE explicit-source purge.
+/// Anything less is an error: the row stays enabled/present, which honestly
+/// describes objects that are still queryable. Returns the deleted row count.
+fn checked_explicit_purge(result: Result<serde_json::Value, String>) -> Result<u64, String> {
+    let reply = result?;
+    let failures = reply
+        .get("failures")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    if failures > 0 {
+        return Err(format!(
+            "the code-folder purge is partial ({} failure(s)); the folder was left enabled/present",
+            failures
+        ));
+    }
+    if let Some(reason) = reply
+        .get("refused")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(format!(
+            "the code-folder purge was refused ({}); the folder was left enabled/present",
+            reason
+        ));
+    }
+    Ok(reply
+        .get("purged")
+        .and_then(serde_json::Value::as_object)
+        .map(|m| m.values().filter_map(serde_json::Value::as_u64).sum())
+        .unwrap_or(0))
+}
+
+async fn purge_source_before_mutation(
+    db: &Db,
+    project_id: &str,
+    path: &str,
+) -> Result<u64, String> {
+    let project = db
+        .get_project(project_id)?
+        .ok_or_else(|| format!("project {} not found", project_id))?;
+    let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db);
+    let folder = project.folder_path;
+    let source = path.to_string();
+    tokio::task::spawn_blocking(move || {
+        checked_explicit_purge(
+            crate::services::vco_lib_bridge::codegraph_source_purge_source(
+                root.as_deref(),
+                &folder,
+                &source,
+            ),
+        )
+    })
+    .await
+    .map_err(|e| format!("the code-folder purge could not run: {}", e))?
+}
+
 /// v0.2.105: the removed-extras purge step of a reindex. Runs `purge` ONLY
 /// for a `prune_stale` reindex (the GUI's Remove / Disable flows) — since the
 /// stale prune is scoped to the roots a walk visits, a removed or disabled
@@ -228,7 +281,10 @@ where
                 .and_then(serde_json::Value::as_object)
                 .map(|m| m.values().filter_map(serde_json::Value::as_u64).sum())
                 .unwrap_or(0);
-            let failures = reply.get("failures").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let failures = reply
+                .get("failures")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
             let refused = reply
                 .get("refused")
                 .and_then(serde_json::Value::as_str)
@@ -318,10 +374,7 @@ fn canonicalise_for_storage(input: &str) -> Result<String, String> {
 
     let candidate = PathBuf::from(trimmed);
     if !candidate.is_absolute() {
-        return Err(format!(
-            "path must be absolute (got '{}')",
-            trimmed
-        ));
+        return Err(format!("path must be absolute (got '{}')", trimmed));
     }
 
     // Canonicalise. dunce avoids the Windows UNC-prefix surprise.
@@ -336,10 +389,7 @@ fn canonicalise_for_storage(input: &str) -> Result<String, String> {
     };
 
     if !canon.is_dir() {
-        return Err(format!(
-            "path '{}' is not a directory",
-            canon.display()
-        ));
+        return Err(format!("path '{}' is not a directory", canon.display()));
     }
 
     // Normalise to forward-slash form for cross-platform prefix match.
@@ -394,7 +444,12 @@ fn reject_self_overlap(
     folder_path: &str,
 ) -> Result<(), String> {
     let reply = crate::services::vco_lib_bridge::codegraph_extra_overlap(root, extra, folder_path)
-        .map_err(|e| format!("could not check '{}' against this project's folder: {}", extra, e))?;
+        .map_err(|e| {
+            format!(
+                "could not check '{}' against this project's folder: {}",
+                extra, e
+            )
+        })?;
     overlap_reply_to_result(&reply)
 }
 
@@ -428,7 +483,10 @@ where
     let mut refused = std::collections::HashSet::new();
     for extra in extras {
         let reply = check(extra, folder_path).map_err(|e| {
-            format!("could not check code folder '{}' against this project's folder: {}", extra, e)
+            format!(
+                "could not check code folder '{}' against this project's folder: {}",
+                extra, e
+            )
         })?;
         if overlap_reply_to_result(&reply).is_err() {
             refused.insert(extra.clone());
@@ -459,10 +517,7 @@ fn reindex_stamp_targets<'a>(
 /// equals `canonical_extra`. Returns `Ok(None)` when no project
 /// matches. The match is case-insensitive on the drive letter for
 /// Windows; otherwise byte-exact.
-fn find_project_owning_path(
-    db: &Db,
-    canonical_extra: &str,
-) -> Result<Option<ProjectMeta>, String> {
+fn find_project_owning_path(db: &Db, canonical_extra: &str) -> Result<Option<ProjectMeta>, String> {
     // Cheap scan over all projects. The launcher rarely has > 100
     // projects; a SQL query with normalised collation would require
     // a function-based index that's not worth the complexity for
@@ -606,7 +661,9 @@ pub async fn add_project_codegraph_extra_path(
     // SQLite "UNIQUE constraint failed" message as a friendly error.
     let row = match db.add_codegraph_extra(&project.id, &canonical, label.as_deref()) {
         Ok(r) => r,
-        Err(e) if e.to_lowercase().contains("unique") || e.to_lowercase().contains("constraint") => {
+        Err(e)
+            if e.to_lowercase().contains("unique") || e.to_lowercase().contains("constraint") =>
+        {
             return Err(format!(
                 "the path '{}' is already an extra codegraph path for this project",
                 canonical
@@ -644,12 +701,10 @@ pub async fn add_project_codegraph_extra_path(
 /// the row doesn't exist (returns Ok with no error so the GUI doesn't
 /// have to handle "nothing to delete" specially).
 ///
-/// Audit log: `codegraph_extra_path_removed` — v0.2.105: this audit row is
-/// the POSITIVE knowledge the removed-extras purge needs (the hub lists the
-/// path in `code_graph_extra_paths_gone` only with it). The caller (GUI) is
-/// expected to follow this with `reindex_project_codegraph_after_extras_change`
-/// (prune_stale=true), whose purge step drops the removed path's entries
-/// from Weaviate.
+/// The explicit-source purge runs BEFORE the DELETE. A partial/failed purge
+/// returns an error and leaves the row present; success writes
+/// `codegraph_extra_path_purged`, then the row and its removal audit entry.
+/// The GUI's follow-up reindex reconciles the remaining enabled roots.
 #[command]
 pub async fn remove_project_codegraph_extra_path(
     project_id: String,
@@ -662,6 +717,15 @@ pub async fn remove_project_codegraph_extra_path(
     let lock = locks.get(&project_id);
     let _guard = lock.lock().await;
 
+    if db.get_codegraph_extra(&project_id, &path)?.is_some() {
+        let purged = purge_source_before_mutation(db.inner(), &project_id, &path).await?;
+        let _ = db.audit(
+            "codegraph_extra_path_purged",
+            Some(&project_id),
+            None,
+            &serde_json::json!({ "path": path, "enabled": false, "purged_rows": purged }),
+        );
+    }
     let _ = db.remove_codegraph_extra(&project_id, &path)?;
 
     let _ = db.audit(
@@ -678,6 +742,10 @@ pub async fn remove_project_codegraph_extra_path(
 
 /// Toggle the `enabled` flag for one extra-path row.
 ///
+/// Disable purges FIRST and flips the flag only after a complete purge;
+/// failure keeps the row enabled. Enable starts a full rebuild because the DB
+/// mutator cleared the old commit baseline when the objects were purged.
+///
 /// Audit log: `codegraph_extra_path_enabled_toggled` with `{path, enabled}`.
 /// Returns an error if the row doesn't exist (vs `remove_*`'s soft-success
 /// pattern — toggling a non-existent row is a programming error, not a
@@ -693,6 +761,21 @@ pub async fn set_project_codegraph_extra_path_enabled(
     let lock = locks.get(&project_id);
     let _guard = lock.lock().await;
 
+    let existing = db.get_codegraph_extra(&project_id, &path)?.ok_or_else(|| {
+        format!(
+            "no extra-path row for project '{}' at '{}'",
+            project_id, path
+        )
+    })?;
+    if !enabled && existing.enabled {
+        let purged = purge_source_before_mutation(db.inner(), &project_id, &path).await?;
+        let _ = db.audit(
+            "codegraph_extra_path_purged",
+            Some(&project_id),
+            None,
+            &serde_json::json!({ "path": path, "enabled": false, "purged_rows": purged }),
+        );
+    }
     let n = db.set_codegraph_extra_enabled(&project_id, &path, enabled)?;
     if n == 0 {
         return Err(format!(
@@ -803,7 +886,8 @@ pub async fn sync_project_codegraph_extra_path(
     ) {
         tracing::warn!(
             "[vct] warning: recording extra-path sync for project {} failed: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 
@@ -822,6 +906,42 @@ pub async fn sync_project_codegraph_extra_path(
 }
 
 // ─── Reindex (project repo + all enabled extras in one shot) ────────────
+
+/// The analyzer argv (after the script) of the primary + extras re-index:
+/// the project folder first, every enabled extra as `--extra-path`, the
+/// project's resolved `.claude` flag, then `--prune-stale` when asked.
+///
+/// v0.2.111 H4: the `.claude` flag was missing here, so the analyzer
+/// autodetected OFF for a user project and the walk-end orphan reconcile
+/// deleted every `.claude` row of a project that had opted in — at every
+/// add / enable / disable / remove of a code folder. `dot_flag` comes from
+/// `codegraph_settings::index_dot_claude_arg` (None = setting unreadable →
+/// no flag → the analyzer leaves `.claude` rows alone).
+pub(crate) fn reindex_walk_args(
+    folder: &str,
+    prefix: &str,
+    extras: &[String],
+    prune_stale: bool,
+    dot_flag: Option<&str>,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        folder.to_string(),
+        "--project".to_string(),
+        prefix.to_string(),
+        "--json-progress".to_string(),
+    ];
+    for path in extras {
+        args.push("--extra-path".to_string());
+        args.push(path.clone());
+    }
+    if let Some(flag) = dot_flag {
+        args.push(flag.to_string());
+    }
+    if prune_stale {
+        args.push("--prune-stale".to_string());
+    }
+    args
+}
 
 /// Re-analyze the project's own repo PLUS every enabled extra in a
 /// SINGLE analyzer invocation. Used after add / remove / enabled-
@@ -870,7 +990,10 @@ pub async fn reindex_project_codegraph_after_extras_change(
     // changes is that a refused folder is never stamped as indexed below.
     let root = crate::services::vco_lib_bridge::resolve_orchestrator_root(db.inner());
     let (extra_paths, folder_c) = (
-        extras.iter().map(|e| e.path.clone()).collect::<Vec<String>>(),
+        extras
+            .iter()
+            .map(|e| e.path.clone())
+            .collect::<Vec<String>>(),
         project.folder_path.clone(),
     );
     let refused = tokio::task::spawn_blocking(move || {
@@ -881,22 +1004,19 @@ pub async fn reindex_project_codegraph_after_extras_change(
     .await
     .map_err(|e| format!("overlap check: {}", e))??;
 
-    // Build args: primary path first, then every --extra-path entry.
-    let mut args: Vec<String> = vec![
-        project.folder_path.clone(),
-        "--project".to_string(),
-        prefix.clone(),
-        "--json-progress".to_string(),
-    ];
+    // Build args: primary path first, then every --extra-path entry, plus
+    // the project's resolved `.claude` flag (v0.2.111 H4).
+    let extra_list: Vec<String> = extras.iter().map(|e| e.path.clone()).collect();
+    let dot_flag = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
+    let args = reindex_walk_args(
+        &project.folder_path,
+        &prefix,
+        &extra_list,
+        prune_stale,
+        dot_flag,
+    );
     let mut paths: Vec<String> = vec![project.folder_path.clone()];
-    for e in &extras {
-        args.push("--extra-path".to_string());
-        args.push(e.path.clone());
-        paths.push(e.path.clone());
-    }
-    if prune_stale {
-        args.push("--prune-stale".to_string());
-    }
+    paths.extend(extra_list.iter().cloned());
 
     // v0.2.105: Remove / Disable → purge the rows of the folders the hub
     // POSITIVELY reports removed or disabled, BEFORE the walk (the scoped
@@ -924,14 +1044,21 @@ pub async fn reindex_project_codegraph_after_extras_change(
     // were never walked. Same injectable seam as the single-path Sync.
     let head_paths: Vec<String> = extras.iter().map(|e| e.path.clone()).collect();
     let (report, pre_heads) = analyze_with_pre_read_stamp(
-        || run_analyzer_with_stream(
-            &project.folder_path,
-            &project_id,
-            &project.name,
-            &args,
-            &app,
-        ),
-        move || head_paths.iter().map(|p| git_head_sha(p)).collect::<Vec<Option<String>>>(),
+        || {
+            run_analyzer_with_stream(
+                &project.folder_path,
+                &project_id,
+                &project.name,
+                &args,
+                &app,
+            )
+        },
+        move || {
+            head_paths
+                .iter()
+                .map(|p| git_head_sha(p))
+                .collect::<Vec<Option<String>>>()
+        },
     )
     .await?;
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -961,14 +1088,15 @@ pub async fn reindex_project_codegraph_after_extras_change(
         Some(now),
         Some(duration_ms as i64),
         report.files_analyzed as u32,
-        None,           // languages: not surfaced here
-        false,          // joern_used: DEPRECATED constant-false (CG-3, v0.2.73)
+        None,  // languages: not surfaced here
+        false, // joern_used: DEPRECATED constant-false (CG-3, v0.2.73)
         None,
         None,
     ) {
         tracing::warn!(
             "[vct] warning: V52-Z code_graph_builds upsert failed for project {}: {}",
-            project_id, e
+            project_id,
+            e
         );
     }
 
@@ -1221,9 +1349,7 @@ async fn run_analyzer_with_stream(
 
     let mut cmd = build_extras_analyzer_command(&python, &script, args);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("spawn analyzer: {}", e))?;
+    let mut child = cmd.spawn().map_err(|e| format!("spawn analyzer: {}", e))?;
 
     let stdout = child
         .stdout
@@ -1282,7 +1408,11 @@ async fn run_analyzer_with_stream(
         }
         return Err(format!(
             "analyzer {}",
-            vct_launcher_core::process::failure_evidence(&status, &stderr_text, vct_launcher_core::process::StderrKeep::Whole)
+            vct_launcher_core::process::failure_evidence(
+                &status,
+                &stderr_text,
+                vct_launcher_core::process::StderrKeep::Whole
+            )
         ));
     }
 
@@ -1313,10 +1443,7 @@ fn handle_analyzer_line(
     }
 
     if obj.contains_key("progress") {
-        let progress = obj
-            .get("progress")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+        let progress = obj.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let message = obj
             .get("message")
             .and_then(|v| v.as_str())
@@ -1387,9 +1514,8 @@ mod tests {
         };
         let drain_fut = async { String::new() };
 
-        let fut = vct_launcher_core::process::await_child_no_deadline(
-            read_fut, drain_fut, wait_fut,
-        );
+        let fut =
+            vct_launcher_core::process::await_child_no_deadline(read_fut, drain_fut, wait_fut);
         let mut fut = std::pin::pin!(fut);
 
         // Pending before anything fires...
@@ -1440,9 +1566,7 @@ mod tests {
         let stderr = child.stderr.take();
 
         let mut reader = BufReader::new(stdout).lines();
-        let read_fut = async {
-            while let Ok(Some(_line)) = reader.next_line().await {}
-        };
+        let read_fut = async { while let Ok(Some(_line)) = reader.next_line().await {} };
         let drain_fut = async {
             match stderr {
                 Some(stream) => {
@@ -1461,9 +1585,7 @@ mod tests {
         // hung suite (same 120 s watchdog as the Re-analyze sibling test).
         let (status, tail) = tokio::time::timeout(
             std::time::Duration::from_secs(120),
-            vct_launcher_core::process::await_child_no_deadline(
-                read_fut, drain_fut, child.wait(),
-            ),
+            vct_launcher_core::process::await_child_no_deadline(read_fut, drain_fut, child.wait()),
         )
         .await
         .expect("child must complete, not deadlock on a full stderr pipe")
@@ -1488,6 +1610,33 @@ mod tests {
         assert!(err.contains("empty"), "got: {}", err);
     }
 
+    // ─── v0.2.111 H4: the re-index carries the project's `.claude` flag ──
+
+    #[test]
+    fn reindex_walk_args_carry_the_projects_dot_claude_flag() {
+        let extras = vec!["/srv/clone".to_string()];
+        let on = reindex_walk_args("/p", "Acme", &extras, true, Some("--index-dot-claude"));
+        assert_eq!(
+            on,
+            vec![
+                "/p",
+                "--project",
+                "Acme",
+                "--json-progress",
+                "--extra-path",
+                "/srv/clone",
+                "--index-dot-claude",
+                "--prune-stale",
+            ]
+        );
+        let off = reindex_walk_args("/p", "Acme", &extras, false, Some("--no-index-dot-claude"));
+        assert!(off.iter().any(|a| a == "--no-index-dot-claude"), "{off:?}");
+        assert!(!off.iter().any(|a| a == "--prune-stale"), "{off:?}");
+        // Setting unreadable → no flag at all (the analyzer keeps `.claude` rows).
+        let none = reindex_walk_args("/p", "Acme", &extras, false, None);
+        assert!(!none.iter().any(|a| a.contains("dot-claude")), "{none:?}");
+    }
+
     // ─── v0.2.103: walk single-flight claim ──────────────────────────────
 
     #[test]
@@ -1503,7 +1652,10 @@ mod tests {
         ];
         let cmd = build_extras_analyzer_command(python, script, &sync_args);
         let std_cmd = cmd.as_std();
-        assert_eq!(std_cmd.get_program(), std::ffi::OsStr::new("/venv/bin/python"));
+        assert_eq!(
+            std_cmd.get_program(),
+            std::ffi::OsStr::new("/venv/bin/python")
+        );
         let args: Vec<String> = std_cmd
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
@@ -1512,7 +1664,11 @@ mod tests {
         assert_eq!(args[1], "vco_lib.codegraph_walk");
         assert_eq!(args[2], script.to_string_lossy());
         // The sync argv follows the script, unchanged and in order.
-        assert_eq!(args[3..], sync_args[..], "analyzer args pass through verbatim");
+        assert_eq!(
+            args[3..],
+            sync_args[..],
+            "analyzer args pass through verbatim"
+        );
     }
 
     /// Exit 75 (the vco_lib walk-claim refusal) is recognised by the shared
@@ -1523,9 +1679,13 @@ mod tests {
     fn extras_failure_arm_recognises_the_claim_refusal() {
         use std::os::unix::process::ExitStatusExt;
         let refusal = std::process::ExitStatus::from_raw(75 << 8);
-        assert!(vct_launcher_core::process::is_walk_already_running(&refusal));
+        assert!(vct_launcher_core::process::is_walk_already_running(
+            &refusal
+        ));
         let failure = std::process::ExitStatus::from_raw(5 << 8);
-        assert!(!vct_launcher_core::process::is_walk_already_running(&failure));
+        assert!(!vct_launcher_core::process::is_walk_already_running(
+            &failure
+        ));
     }
 
     #[test]
@@ -1567,9 +1727,14 @@ mod tests {
         // Try with and without trailing separator; both must yield the
         // same canonical form (no trailing separator).
         let normal = canonicalise_for_storage(&s).unwrap();
-        let with_slash = canonicalise_for_storage(&format!("{}/", s.trim_end_matches('/'))).unwrap();
+        let with_slash =
+            canonicalise_for_storage(&format!("{}/", s.trim_end_matches('/'))).unwrap();
         assert_eq!(normal, with_slash);
-        assert!(!normal.ends_with('/'), "result must not end with /: {}", normal);
+        assert!(
+            !normal.ends_with('/'),
+            "result must not end with /: {}",
+            normal
+        );
     }
 
     #[test]
@@ -1577,7 +1742,11 @@ mod tests {
         // Re-canonicalise the temp dir; result must contain only forward slashes.
         let tmp = std::env::temp_dir();
         let canon = canonicalise_for_storage(tmp.to_str().unwrap()).unwrap();
-        assert!(!canon.contains('\\'), "result must not contain backslashes: {}", canon);
+        assert!(
+            !canon.contains('\\'),
+            "result must not contain backslashes: {}",
+            canon
+        );
     }
 
     // ─── reject_self_overlap ────────────────────────────────────────────
@@ -1600,7 +1769,8 @@ mod tests {
         let refused = serde_json::json!({"ok": true, "verdict": "inside_project", "refused": true,
                                          "message": "nope"});
         assert_eq!(overlap_reply_to_result(&refused).unwrap_err(), "nope");
-        let allowed = serde_json::json!({"ok": true, "verdict": "ok", "refused": false, "message": ""});
+        let allowed =
+            serde_json::json!({"ok": true, "verdict": "ok", "refused": false, "message": ""});
         overlap_reply_to_result(&allowed).unwrap();
     }
 
@@ -1643,7 +1813,11 @@ mod tests {
 
     #[test]
     fn find_owning_project_returns_match() {
-        let folder = if cfg!(windows) { r"C:\tmp\projA" } else { "/tmp/projA" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\projA"
+        } else {
+            "/tmp/projA"
+        };
         let db = fresh_db_with_project("pA", "A", folder);
         let canonical = folder.replace('\\', "/");
         let result = find_project_owning_path(&db, &canonical).unwrap();
@@ -1654,7 +1828,11 @@ mod tests {
 
     #[test]
     fn find_owning_project_returns_none_when_no_match() {
-        let folder = if cfg!(windows) { r"C:\tmp\projA" } else { "/tmp/projA" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\projA"
+        } else {
+            "/tmp/projA"
+        };
         let db = fresh_db_with_project("pA", "A", folder);
         let result = find_project_owning_path(&db, "/tmp/somewhere-else").unwrap();
         assert!(result.is_none());
@@ -1662,7 +1840,11 @@ mod tests {
 
     #[test]
     fn find_owning_project_drives_case_insensitive_on_windows() {
-        let folder = if cfg!(windows) { r"C:\tmp\caseA" } else { "/tmp/caseA" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\caseA"
+        } else {
+            "/tmp/caseA"
+        };
         let db = fresh_db_with_project("pA", "A", folder);
         // Search with lowercase drive letter (matches canonicalise output).
         let canonical = folder.replace('\\', "/");
@@ -1692,7 +1874,11 @@ mod tests {
 
     #[test]
     fn resolve_collection_prefix_uses_binding_when_present() {
-        let folder = if cfg!(windows) { r"C:\tmp\prefix-binding" } else { "/tmp/prefix-binding" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\prefix-binding"
+        } else {
+            "/tmp/prefix-binding"
+        };
         let db = fresh_db_with_project("pP", "MyProj", folder);
         db.set_project_codegraph_binding(
             "pP",
@@ -1712,7 +1898,11 @@ mod tests {
 
     #[test]
     fn resolve_collection_prefix_falls_back_to_slug() {
-        let folder = if cfg!(windows) { r"C:\tmp\no-binding" } else { "/tmp/no-binding" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\no-binding"
+        } else {
+            "/tmp/no-binding"
+        };
         let db = fresh_db_with_project("pQ", "Other Proj", folder);
         // No codegraph binding row → fallback path. The slug is
         // "other-proj" (whitespace + hyphen normalisation). Expect a
@@ -1723,15 +1913,27 @@ mod tests {
         // The exact form is "Other_proj" (first char upper, rest verbatim
         // after non-alnum collapse). The test pins the shape without
         // over-constraining if the sanitiser is refined later.
-        assert!(prefix.starts_with('O'), "expected capitalised, got: {}", prefix);
-        assert!(prefix.contains("proj") || prefix.contains("Proj"), "got: {}", prefix);
+        assert!(
+            prefix.starts_with('O'),
+            "expected capitalised, got: {}",
+            prefix
+        );
+        assert!(
+            prefix.contains("proj") || prefix.contains("Proj"),
+            "got: {}",
+            prefix
+        );
     }
 
     #[test]
     fn resolve_collection_prefix_handles_empty_slug_fallback() {
         // Pathological case: slug containing only separators. The
         // fallback returns "Project".
-        let folder = if cfg!(windows) { r"C:\tmp\empty-slug-test" } else { "/tmp/empty-slug-test" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\empty-slug-test"
+        } else {
+            "/tmp/empty-slug-test"
+        };
         let db = Db::open_in_memory().expect("in-memory db");
         let now = chrono::Utc::now().timestamp_millis();
         // Insert a project row with a pathological slug. Bypass
@@ -1748,7 +1950,10 @@ mod tests {
         }
         let project = db.get_project("p-empty").unwrap().unwrap();
         let prefix = resolve_collection_prefix(&db, &project).unwrap();
-        assert_eq!(prefix, "Project", "all-separator slug must fall back to 'Project'");
+        assert_eq!(
+            prefix, "Project",
+            "all-separator slug must fall back to 'Project'"
+        );
     }
 
     // ─── ExtrasLockRegistry ─────────────────────────────────────────────
@@ -1758,9 +1963,15 @@ mod tests {
         let reg = ExtrasLockRegistry::default();
         let l1 = reg.get("pA");
         let l2 = reg.get("pA");
-        assert!(Arc::ptr_eq(&l1, &l2), "same project_id must return same Arc");
+        assert!(
+            Arc::ptr_eq(&l1, &l2),
+            "same project_id must return same Arc"
+        );
         let l3 = reg.get("pB");
-        assert!(!Arc::ptr_eq(&l1, &l3), "different project_id must return different Arc");
+        assert!(
+            !Arc::ptr_eq(&l1, &l3),
+            "different project_id must return different Arc"
+        );
     }
 
     #[tokio::test]
@@ -1815,13 +2026,39 @@ mod tests {
     #[test]
     fn reindex_overlap_check_that_cannot_run_is_an_error() {
         let extras = vec!["/opt/sibling".to_string()];
-        let err = refused_extra_paths(&extras, "/opt/myproj", |_e, _f| Err("no python".to_string()))
-            .unwrap_err();
-        assert!(err.contains("/opt/sibling") && err.contains("no python"), "{err}");
+        let err = refused_extra_paths(
+            &extras,
+            "/opt/myproj",
+            |_e, _f| Err("no python".to_string()),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("/opt/sibling") && err.contains("no python"),
+            "{err}"
+        );
     }
 
     /// v0.2.105 ACT: a Remove / Disable reindex (`prune_stale`) runs the
     /// removed-extras purge and reports its row count.
+    #[test]
+    fn explicit_purge_must_finish_before_the_mutation() {
+        assert_eq!(
+            checked_explicit_purge(Ok(serde_json::json!({
+                "purged": {"/extra": 7}, "failures": 0, "refused": null,
+            })))
+            .unwrap(),
+            7
+        );
+        let partial = checked_explicit_purge(Ok(serde_json::json!({
+            "purged": {"/extra": 7}, "failures": 2, "refused": null,
+        })))
+        .unwrap_err();
+        assert!(partial.contains("2"), "{partial}");
+        assert!(checked_explicit_purge(Err("Weaviate unavailable".into()))
+            .unwrap_err()
+            .contains("Weaviate unavailable"));
+    }
+
     #[test]
     fn reindex_purge_step_runs_for_prune_stale() {
         let called = std::cell::Cell::new(false);
@@ -1922,12 +2159,21 @@ mod tests {
         )
         .await
         .expect("analyzer ok");
-        assert_eq!(sha.as_deref(), Some("a".repeat(40).as_str()),
-            "the stamp must be the PRE-analyze HEAD, not a commit that landed mid-run");
-        assert_eq!(head_reads.load(Ordering::SeqCst), 1,
-            "HEAD is read exactly once — before the analyze, never again after it");
-        assert_eq!(events.lock().unwrap().as_slice(), ["read_head", "analyze"],
-            "the read must precede the analyzer run");
+        assert_eq!(
+            sha.as_deref(),
+            Some("a".repeat(40).as_str()),
+            "the stamp must be the PRE-analyze HEAD, not a commit that landed mid-run"
+        );
+        assert_eq!(
+            head_reads.load(Ordering::SeqCst),
+            1,
+            "HEAD is read exactly once — before the analyze, never again after it"
+        );
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            ["read_head", "analyze"],
+            "the read must precede the analyzer run"
+        );
         assert_eq!(report.files_analyzed, 3);
     }
 
@@ -1966,11 +2212,16 @@ mod tests {
         )
         .await
         .expect("analyzer ok");
-        assert_eq!(events.lock().unwrap().as_slice(), ["read_head", "analyze"],
-            "every extra's HEAD must be collected before the analyze starts");
-        assert_eq!(stamps,
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            ["read_head", "analyze"],
+            "every extra's HEAD must be collected before the analyze starts"
+        );
+        assert_eq!(
+            stamps,
             vec![Some("a".repeat(40)), None, Some("b".repeat(40))],
-            "the stamps are the PRE-analyze reads, verbatim and in extras order");
+            "the stamps are the PRE-analyze reads, verbatim and in extras order"
+        );
         let _ = report;
     }
 
@@ -1983,15 +2234,27 @@ mod tests {
         // refuse it — the GUI's Add flow reaches this validator through
         // `add_project_codegraph_extra_path`, the only registration path.
         let err = reject_self_overlap(None, "/opt/work", "/opt/work/app").unwrap_err();
-        assert!(err.contains("contains this project's own folder"), "got: {}", err);
+        assert!(
+            err.contains("contains this project's own folder"),
+            "got: {}",
+            err
+        );
         let err = reject_self_overlap(None, "/opt", "/opt/work/app").unwrap_err();
-        assert!(err.contains("contains this project's own folder"), "got: {}", err);
+        assert!(
+            err.contains("contains this project's own folder"),
+            "got: {}",
+            err
+        );
         // Same boundary rule as the sub-path arm: /opt/work2 is NOT an
         // ancestor of /opt/work/app.
         reject_self_overlap(None, "/opt/work2", "/opt/work/app").unwrap();
         // Case-insensitive, mirroring the existing arms.
         let err = reject_self_overlap(None, "/OPT/WORK", "/opt/work/app").unwrap_err();
-        assert!(err.contains("contains this project's own folder"), "got: {}", err);
+        assert!(
+            err.contains("contains this project's own folder"),
+            "got: {}",
+            err
+        );
     }
 
     // ─── from_row / display_label ───────────────────────────────────────
@@ -2052,7 +2315,10 @@ mod tests {
         let never = ExtraPath::from_row(mk(None)).with_head(Some("bbb".into()));
         assert!(never.stale);
         let json = serde_json::to_string(&moved).unwrap();
-        assert!(json.contains("\"stale\":true") && json.contains("\"head_commit\":\"bbb\""), "{json}");
+        assert!(
+            json.contains("\"stale\":true") && json.contains("\"head_commit\":\"bbb\""),
+            "{json}"
+        );
     }
 
     // ─── AddExtraPathOutcome serialisation shape ────────────────────────
@@ -2092,7 +2358,11 @@ mod tests {
             path: "/opt/existing".to_string(),
         };
         let s = serde_json::to_string(&outcome).unwrap();
-        assert!(s.contains("\"action\":\"disambiguation_required\""), "got: {}", s);
+        assert!(
+            s.contains("\"action\":\"disambiguation_required\""),
+            "got: {}",
+            s
+        );
         assert!(s.contains("\"existing_project\""), "got: {}", s);
         assert!(s.contains("\"id\":\"pE\""), "got: {}", s);
         assert!(s.contains("\"name\":\"Existing\""), "got: {}", s);
@@ -2109,9 +2379,17 @@ mod tests {
 
     #[test]
     fn db_add_remove_cycle_via_extras_module() {
-        let folder = if cfg!(windows) { r"C:\tmp\add-remove-cycle" } else { "/tmp/add-remove-cycle" };
+        let folder = if cfg!(windows) {
+            r"C:\tmp\add-remove-cycle"
+        } else {
+            "/tmp/add-remove-cycle"
+        };
         let db = fresh_db_with_project("pX", "X", folder);
-        let canonical = if cfg!(windows) { "c:/tmp/some-sibling" } else { "/tmp/some-sibling" };
+        let canonical = if cfg!(windows) {
+            "c:/tmp/some-sibling"
+        } else {
+            "/tmp/some-sibling"
+        };
 
         // Add via the DB-level helper (the Tauri command boundary
         // calls this after canonicalisation).
@@ -2132,15 +2410,25 @@ mod tests {
     fn disambiguation_detection_picks_existing_project() {
         // Seed two projects. Try to add project B's folder as an extra
         // to project A — find_project_owning_path must match B.
-        let folder_a = if cfg!(windows) { r"C:\tmp\disambig-a" } else { "/tmp/disambig-a" };
-        let folder_b = if cfg!(windows) { r"C:\tmp\disambig-b" } else { "/tmp/disambig-b" };
+        let folder_a = if cfg!(windows) {
+            r"C:\tmp\disambig-a"
+        } else {
+            "/tmp/disambig-a"
+        };
+        let folder_b = if cfg!(windows) {
+            r"C:\tmp\disambig-b"
+        } else {
+            "/tmp/disambig-b"
+        };
         let db = fresh_db_with_project("pA", "ProjA", folder_a);
         let slug_b = db.generate_unique_slug("ProjB").unwrap();
         db.insert_project("pB", "ProjB", folder_b, ProjectHost::Base, &slug_b)
             .unwrap();
 
         let canonical_b = folder_b.replace('\\', "/");
-        let m = find_project_owning_path(&db, &canonical_b).unwrap().expect("found B");
+        let m = find_project_owning_path(&db, &canonical_b)
+            .unwrap()
+            .expect("found B");
         assert_eq!(m.id, "pB");
         assert_eq!(m.name, "ProjB");
     }

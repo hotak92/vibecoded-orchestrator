@@ -49,8 +49,10 @@ class CanonicalNameTests(unittest.TestCase):
     def test_weaviate_canonical_is_vco_weaviate(self):
         self.assertEqual(canonical_name("weaviate"), "vco_weaviate")
 
-    def test_ollama_canonical_is_vco_ollama(self):
-        self.assertEqual(canonical_name("ollama"), "vco_ollama")
+    def test_local_models_canonical_is_vco_local_models(self):
+        self.assertEqual(canonical_name("local_models"), "vco_local_models")
+        with self.assertRaises(UnknownServiceError):
+            canonical_name("ollama")
 
     def test_code_embed_canonical_is_vco_code_embed(self):
         """v0.2.15 rename: vct_code_embed -> vco_code_embed."""
@@ -87,11 +89,29 @@ class HistoricalAliasesTests(unittest.TestCase):
         """v0.1.x shipped the unprefixed `weaviate`."""
         self.assertIn("weaviate", HISTORICAL_ALIASES["weaviate"])
 
-    def test_ollama_aliases_include_maintainer_legacy(self):
-        self.assertIn("ollama_claude", HISTORICAL_ALIASES["ollama"])
+    def test_local_models_aliases_include_ollama_era_names(self):
+        self.assertEqual(
+            HISTORICAL_ALIASES["local_models"],
+            ["vco_ollama", "ollama", "ollama_claude"],
+        )
 
-    def test_ollama_aliases_include_v01x_unprefixed(self):
-        self.assertIn("ollama", HISTORICAL_ALIASES["ollama"])
+    def test_find_existing_local_models_falls_through_to_vco_ollama(self):
+        """The Ollama-era container remains discoverable, never duplicated."""
+        def fake_which(name, path=None):
+            return f"/fake/{name}" if name == "podman" else None
+
+        def fake_run(cmd, **kwargs):
+            name = cmd[-1]
+            if name == "vco_ollama":
+                return subprocess.CompletedProcess(cmd, 0, "/vco_ollama\n", "")
+            return subprocess.CompletedProcess(
+                cmd, 1, "", f"Error: no such container {name}",
+            )
+
+        with patch("vco_lib.containers.shutil.which", side_effect=fake_which), \
+                patch("vco_lib.containers.subprocess.run", side_effect=fake_run), \
+                patch.dict(os.environ, {"VCT_CONTAINER_RUNTIME": "podman"}):
+            self.assertEqual(find_existing_container("local_models"), "vco_ollama")
 
     def test_code_embed_aliases_include_v02x_vct_prefix(self):
         """v0.2.x transitional name (pre-v0.2.15 rename). Must remain

@@ -63,7 +63,7 @@ observed data mount) through ``vco_lib.service_endpoints`` — it no longer
 drops ``services.toml`` rows. ``services=`` limits the flow to named
 services: it is automatic for code_embed only
 (``service_lifecycle.migrate_code_embed``) and an explicit opt-in ("Let VCO
-manage this container") for Weaviate/Ollama. A service whose data-source knob
+manage this container") for Weaviate (never the local model server, since v0.2.111). A service whose data-source knob
 (``compose_env.DATA_KNOBS``) is set in ``infrastructure/.env`` gets NO mount
 fragment in the generated override: the knob is the one home for its data
 identity, and the verification gates check the config it produces.
@@ -77,7 +77,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -102,9 +101,12 @@ from vco_lib import compose_mounts as _compose_mounts
 from vco_lib import compose_provider as _compose_provider
 from vco_lib import compose_recovery as _compose_recovery
 from vco_lib import gpu_verify as _gpu_verify
+from vco_lib import service_endpoints as _se
 from vco_lib.atomic import atomic_write_text
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.console_text import console_print as _console_print
 from vco_lib.paths import vct_root_dir
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "ADOPTION_ORDER",
@@ -127,13 +129,13 @@ __all__ = [
 
 #: Adoption order — constraint #14: sequence per service, never parallel,
 #: weaviate first (identical named volume = safest, highest value).
-ADOPTION_ORDER: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+ADOPTION_ORDER: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 
 #: Container-side mount target per service (mirrors storage_ux.rs's
 #: ``container_mount_for`` and the base compose files).
 CONTAINER_MOUNT_TARGETS: dict[str, str] = {
     "weaviate": "/var/lib/weaviate",
-    "ollama": "/root/.ollama",
+    "local_models": "/root/.ollama",
     "code_embed": "/cache",
 }
 
@@ -143,7 +145,7 @@ CONTAINER_MOUNT_TARGETS: dict[str, str] = {
 #: before ``8080/tcp``.
 HTTP_CONTAINER_PORTS: dict[str, str] = {
     "weaviate": "8080",
-    "ollama": "11434",
+    "local_models": "11434",
     "code_embed": "11440",
 }
 WEAVIATE_GRPC_CONTAINER_PORT = "50051"
@@ -153,7 +155,7 @@ WEAVIATE_GRPC_CONTAINER_PORT = "50051"
 #: ``canonical_volume_for``).
 CANONICAL_VOLUME_KEYS: dict[str, str] = {
     "weaviate": "weaviate_data",
-    "ollama": "ollama_data",
+    "local_models": "ollama_data",
     "code_embed": "code_embed_cache",
 }
 
@@ -222,7 +224,7 @@ CANONICAL_ENV_TARGETS: dict[str, dict[str, str]] = {
     # OLLAMA_MAX_QUEUE so this table agrees with the compose surface
     # (both compose files pin "1000" — owner: never lower) and the drift
     # detector flags an adopted container on Ollama's 512 default.
-    "ollama": {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"},
+    "local_models": {"OLLAMA_KEEP_ALIVE": "10m", "OLLAMA_MAX_QUEUE": "1000"},
 }
 
 #: Marker both override generators use (storage_ux.rs
@@ -382,6 +384,7 @@ class MountSpec:
     source: str        # host path (bind) or volume NAME (volume)
     destination: str   # container-side path
     options: str       # "Z" when SELinux relabelled, else ""
+    read_only: bool = False  # inspect RW=false / Options or Mode containing ro
 
     def render_short(self) -> str:
         """The compose short syntax for this mount (storage_ux.rs shape)."""
@@ -426,7 +429,7 @@ def _inspect_json(ref: str, fmt: str, runtime: str, run: RunFn) -> Optional[Any]
     look is not a verdict)."""
     try:
         res = run([runtime, "inspect", "--type", "container", "--format", fmt, ref],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0 or not (res.stdout or "").strip():
@@ -461,7 +464,10 @@ def mount_from_inspect(entry: Any) -> Optional[MountSpec]:
     destination = str(entry.get("Destination", "") or "")
     if not source or not destination:
         return None
-    return MountSpec(kind, source, destination, "Z" if relabel else "")
+    read_only = (entry.get("RW") is False
+                 or any(str(o).strip() == "ro" for o in options)
+                 or "ro" in {p.strip() for p in mode.split(",")})
+    return MountSpec(kind, source, destination, "Z" if relabel else "", read_only)
 
 
 def live_service_state(ref: str, runtime: str, run: RunFn) -> Optional[LiveServiceState]:
@@ -555,16 +561,20 @@ def choose_gpu_vendor(evidence: Sequence[Optional[str]],
 # Compose-side: parse / substitute / merge
 # ===========================================================================
 
-_SUBST_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
+_SUBST_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([-?])(.*?))?\}")
 
 
 def _substitute_str(value: str, env: dict) -> str:
+    """``${VAR}``, ``${VAR:-default}`` and ``${VAR:?error}`` (v0.2.111 NETX:
+    the local model server key mount). An unset ``:?`` variable reads as
+    empty here — this is a read-only model of the config; compose itself
+    stops on it with the message when anything is created."""
     def repl(m: "re.Match[str]") -> str:
-        name, default = m.group(1), m.group(2)
+        name, op, arg = m.group(1), m.group(2), m.group(3)
         got = env.get(name, "")
         if got != "":
             return got
-        return default if default is not None else ""
+        return arg if op == "-" else ""
 
     return _SUBST_RE.sub(repl, value)
 
@@ -688,16 +698,23 @@ def _compose_entrypoints(need_gpu: bool, gpu_overlay: Optional[str],
     return files, cfg or {}
 
 
-def pinned_image(service: str, root: Path) -> Optional[str]:
+def pinned_image(service: str, root: Path, *, gpu_overlay: Optional[str] = None) -> Optional[str]:
     """The image VCO's compose pins for *service* — the base file plus the
     managed overrides, read through the SAME chain :func:`_compose_entrypoints`
-    builds for ``hand-to-vco`` (so it names the image a hand-over would run).
-    No GPU overlay: the NVIDIA overlays set no ``image:``, and a ROCm variant
-    differs from the base pin only by its ``-rocm`` suffix, which callers
-    compare away (:func:`vco_lib.service_reconcile.image_drift`). ``None``
-    when the chain cannot be read or the service names no image."""
+    builds for ``hand-to-vco`` (so it names the image a hand-over would run),
+    plus *gpu_overlay* (a file name in ``infrastructure/``) when given.
+
+    v0.2.111: every GPU overlay swaps the local model server's image (the
+    base file pins the CPU build; ``server-cuda`` / ``server-rocm`` /
+    ``server-vulkan`` come from the overlays), so a caller that is about to
+    compose WITH an overlay — install step 5's pre-pull and disk check — must
+    pass it, or it would pull and size the CPU image while compose then pulls
+    the GPU one. Without it this is the base pin (the version comparison of
+    :func:`vco_lib.service_reconcile.image_drift`, which reads only the
+    version). ``None`` when the chain cannot be read or the service names no
+    image."""
     infra_dir = Path(root) / "infrastructure"
-    _files, cfg = _compose_entrypoints(False, None, infra_dir,
+    _files, cfg = _compose_entrypoints(bool(gpu_overlay), gpu_overlay, infra_dir,
                                        infrastructure_env_for_substitution(infra_dir))
     image = ((cfg.get("services") or {}).get(service) or {}).get("image")
     return (image.strip() or None) if isinstance(image, str) else None
@@ -899,9 +916,12 @@ def reconcile_service(service: str, live: LiveServiceState, cfg_service: dict,
     effective_ports: dict[str, str] = {}
     for entry in cfg_ports:
         if isinstance(entry, str):
+            # `[ip:]host:container[/proto]` — v0.2.111 NETX: every VCO port
+            # carries the bind ip (`127.0.0.1:8081:8080`), so the host port is
+            # the second-to-last field, never the first.
             parts = entry.split(":")
             if len(parts) >= 2:
-                host, cont = parts[0], parts[-1].split("/")[0]
+                host, cont = parts[-2], parts[-1].split("/")[0]
                 effective_ports[cont] = host
         elif isinstance(entry, dict):
             cont = str(entry.get("target", "") or "").split("/")[0]
@@ -952,10 +972,31 @@ def _mount_problems(final_service: dict, final_top_volumes: dict,
                 f"volume {dest}: live {live_mount.source} would become {got.source}"
             )
     for dest in set(final) - set(live_by_dest):
+        if _is_key_file_mount(final[dest]):
+            continue
         problems.append(
             f"mount {dest} absent live would be ADDED by the reconciled config"
         )
     return problems
+
+
+def _is_key_file_mount(mount: MountSpec) -> bool:
+    """Exactly THIS machine's canonical key file, read-only at its one target.
+
+    A different read-only bind source at that destination is not a credential
+    VCO installed and receives no exemption.
+    """
+    from vco_lib.local_model_server.api_key import CONTAINER_KEY_PATH, key_path  # noqa: PLC0415
+
+    options = {o.strip() for o in (mount.options or "").split(",")}
+    # Canonical host filesystem paths on BOTH sides: compose may spell the
+    # same source with `..` or a symlink. Docker Desktop/WSL may instead
+    # report a backend-translated path; VCO does not guess a reverse mapping —
+    # an unresolved mismatch remains a refusal rather than over-approving it.
+    source = Path(mount.source).expanduser().resolve(strict=False)
+    expected = key_path().expanduser().resolve(strict=False)
+    return (mount.destination == CONTAINER_KEY_PATH and mount.kind == "bind"
+            and source == expected and (mount.read_only or "ro" in options))
 
 
 def _verify_final_mounts(fragments: dict, cfg_service: dict, top_volumes: dict,
@@ -1033,17 +1074,25 @@ def render_adoption_override(plans: Sequence[ServicePlan], *,
     if isinstance(preserve, dict):
         replaced = set(replacing)
         replaced_keys = {CANONICAL_VOLUME_KEYS[s] for s in replaced if s in CANONICAL_VOLUME_KEYS}
+        # A stanza or adopted volume written under a service's old name
+        # (`ollama`, before v0.2.111) belongs to its current service.
+        replaced_prefixes = tuple(
+            f"adopted_{s}_" for s in replaced | {
+                old for old, new in _se.SERVICE_INPUT_ALIASES.items() if new in replaced})
         kept_services: dict[str, Any] = preserve.get("services") or {}
         kept_networks: dict[str, Any] = preserve.get("networks") or {}
         kept_volumes: dict[str, Any] = preserve.get("volumes") or {}
         for kept_name, stanza in kept_services.items():
-            if kept_name not in replaced and isinstance(stanza, dict) and stanza:
-                services_block[str(kept_name)] = stanza
+            name = _se.current_service_name(str(kept_name))
+            if name in replaced or not (isinstance(stanza, dict) and stanza):
+                continue
+            if name != str(kept_name) and name in kept_services:
+                continue  # the stanza already under the current name wins
+            services_block[name] = stanza
         for net, spec in kept_networks.items():
             networks_block[str(net)] = spec
         for key, spec in kept_volumes.items():
-            if key not in replaced_keys and not str(key).startswith(
-                    tuple(f"adopted_{s}_" for s in replaced)):
+            if key not in replaced_keys and not str(key).startswith(replaced_prefixes):
                 volumes_block[key] = spec
     for plan in plans:
         if not plan.adoptable or plan.live is None:
@@ -1137,6 +1186,134 @@ def write_adoption_override(infra_dir: Path, body: str) -> Optional[str]:
     return None
 
 
+#: Every file name compose auto-loads as an override beside the base file
+#: (the managed pair is :data:`_OVERRIDE_FILES`; a user may have written any).
+_AUTOLOAD_OVERRIDE_NAMES: tuple[str, ...] = (
+    *_OVERRIDE_FILES, "compose.override.yml", "docker-compose.override.yaml",
+)
+_SERVICES_LINE_RE = re.compile(r"services:[ \t]*(#.*)?")
+_BLOCK_KEY_RE = re.compile(r"(?P<indent> +)(?P<q>[\"']?)(?P<key>[A-Za-z0-9_.-]+)(?P=q):(?P<rest>(?:[ \t].*)?)")
+
+
+@dataclass(frozen=True)
+class OverrideServiceRename:
+    """What :func:`rename_override_services` did in one compose directory."""
+
+    #: Managed override files whose old service stanza now has its current name.
+    renamed: tuple[Path, ...] = ()
+    #: Files VCO must not rewrite that still name an old service, each with the
+    #: action the user has to take (compose rejects the merged project).
+    needs_action: tuple[tuple[Path, str], ...] = ()
+
+
+def _rename_service_keys(text: str) -> tuple[str, list[str], list[str]]:
+    """Rename every old service key (:data:`vco_lib.service_endpoints.
+    SERVICE_INPUT_ALIASES`) that is a direct child of the top-level block
+    ``services:`` — the key alone; every other byte, comment and line ending
+    stays. Returns ``(text, renamed_old_names, conflicting_old_names)``; an
+    old name whose current name is ALSO a key is a conflict and is left."""
+    lines = text.splitlines(keepends=True)
+    keys: dict[str, tuple[int, "re.Match[str]"]] = {}
+    in_services = False
+    child_indent: Optional[int] = None
+    for i, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_services = bool(_SERVICES_LINE_RE.fullmatch(line))
+            child_indent = None
+            continue
+        if not in_services:
+            continue
+        if child_indent is None:
+            child_indent = indent
+        if indent == child_indent and (m := _BLOCK_KEY_RE.fullmatch(line)):
+            keys.setdefault(m.group("key"), (i, m))
+    renamed: list[str] = []
+    conflicts: list[str] = []
+    for old, new in _se.SERVICE_INPUT_ALIASES.items():
+        if old not in keys:
+            continue
+        if new in keys:
+            conflicts.append(old)
+            continue
+        i, m = keys[old]
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        q = m.group("q")
+        lines[i] = f"{m.group('indent')}{q}{new}{q}:{m.group('rest')}{ending}"
+        renamed.append(old)
+    return "".join(lines), renamed, conflicts
+
+
+def rename_override_services(compose_dir: Path) -> OverrideServiceRename:
+    """v0.2.111: give a pre-rename override's service stanza its current
+    name (``services.ollama`` → ``services.local_models``) so compose can
+    merge it with the base file, which defines only ``local_models``.
+
+    Rewrites ONLY the managed pair (:data:`_OVERRIDE_FILES` carrying
+    :data:`_OVERRIDE_MANAGED_MARKER` — the bind-mode storage override and the
+    adoption override); only the key changes, byte for byte. Idempotent: a
+    file already on the current name is not touched. An override VCO did not
+    write that names an old service, or a managed file naming BOTH names, is
+    never rewritten — it is reported with the edit the user has to make.
+    Volume keys (``ollama_data``) are data-location names and stay."""
+    renamed: list[Path] = []
+    needs_action: list[tuple[Path, str]] = []
+    for name in _AUTOLOAD_OVERRIDE_NAMES:
+        target = compose_dir / name
+        if not target.is_file():
+            continue
+        try:
+            raw = target.read_bytes()
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        new_text, old_names, conflicts = _rename_service_keys(text)
+        if conflicts:
+            needs_action.append((target, "it names both " + ", ".join(
+                f"`{o}:` and `{_se.SERVICE_INPUT_ALIASES[o]}:`" for o in conflicts)
+                + " under services: — merge the old stanza into the new one and delete it"))
+            continue
+        if not old_names:
+            continue
+        if name in _OVERRIDE_FILES and _OVERRIDE_MANAGED_MARKER in text:
+            atomic_write_text(target, new_text, mode=target.stat().st_mode & 0o777)
+            renamed.append(target)
+        else:
+            needs_action.append((target, "rename the service key " + ", ".join(
+                f"`{o}:` to `{_se.SERVICE_INPUT_ALIASES[o]}:`" for o in old_names)
+                + " under services: (the base compose file no longer defines it)"))
+    return OverrideServiceRename(renamed=tuple(renamed), needs_action=tuple(needs_action))
+
+
+def report_override_renames(root: Path, *, log_event: Optional[Callable[..., Any]] = None,
+                            out: LogFn = print) -> list[OverrideServiceRename]:
+    """:func:`rename_override_services` for every compose directory of the
+    install at *root* (``compose_override_pair.SEARCH_SUBDIRS``), each change
+    and each needed user action printed. ``install.py`` calls it at the top of
+    step [5b], before anything in the run loads the compose project."""
+    from vco_lib.compose_override_pair import SEARCH_SUBDIRS  # noqa: PLC0415
+
+    results: list[OverrideServiceRename] = []
+    for sub in SEARCH_SUBDIRS:
+        result = rename_override_services(root / sub)
+        results.append(result)
+        for path in result.renamed:
+            out(f"  compose override: renamed the service `ollama:` to `local_models:` in {path}")
+        for path, action in result.needs_action:
+            out(f"  ACTION NEEDED — {path}: {action}. Until then compose rejects the whole "
+                "project (\"service has neither an image nor a build context\").")
+        if log_event is not None and (result.renamed or result.needs_action):
+            log_event("5b/10", "warn" if result.needs_action else "info",
+                      "compose override service rename",
+                      data={"renamed": [str(p) for p in result.renamed],
+                            "needs_action": [str(p) for p, _ in result.needs_action]})
+    return results
+
+
 # ===========================================================================
 # Health probes
 # ===========================================================================
@@ -1145,17 +1322,20 @@ FetchFn = Callable[[str, float], Optional[int]]
 
 HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/api/tags",
+    "local_models": MODELS_LIST_PATH,  # v0.2.111: llama-server and Ollama both answer it
     "code_embed": "/health",
 }
 
 
 def _default_fetch(url: str, timeout: float) -> Optional[int]:
+    from vco_lib.local_model_server.api_key import LocalModelsKeyError  # noqa: PLC0415
     from vco_lib.service_probe_http import open_probe  # noqa: PLC0415
 
     try:
         with open_probe(url, timeout) as resp:  # a redirect is an error, never followed
             return int(resp.status)
+    except LocalModelsKeyError:
+        raise  # v0.2.111 NETX: a missing key is a broken install, never "not answering"
     except Exception:  # noqa: BLE001 — every failure is "not answering (yet)"
         return None
 
@@ -1185,7 +1365,7 @@ def host_port_for(service: str, plans: Sequence[ServicePlan],
             port = live_http_host_port(service, plan.live)
             if port:
                 return port
-    defaults = defaults or {"weaviate": 8081, "ollama": 11435, "code_embed": 11440}
+    defaults = defaults or {"weaviate": 8081, "local_models": 11435, "code_embed": 11440}
     return str(defaults.get(service, 0))
 
 
@@ -1243,7 +1423,7 @@ def _collateral_warning(plans: Sequence[ServicePlan], runtime: str, run: RunFn,
         res = run(
             [runtime, "ps", "-a", "--format", "{{.Names}}",
              "--filter", f"label={_containers.COMPOSE_PROJECT_LABEL}={project}"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, **_text_kwargs(), timeout=15,
         )
     except (subprocess.TimeoutExpired, OSError):
         return
@@ -1452,7 +1632,8 @@ def _plan_all(root: Path, runtime: str, run: RunFn, log: LogFn,
             probe.extend(["-f", str(path)])
         probe.append("config")
         try:
-            res = run(probe, capture_output=True, text=True, timeout=60)
+            res = run(probe, capture_output=True, **_text_kwargs(), timeout=60,
+                      env=_compose_env.compose_process_env())
             parses = res.returncode == 0
         except (subprocess.TimeoutExpired, OSError):
             parses = False
@@ -1512,12 +1693,13 @@ def _up_under_installer(compose_argv: list[str], files: Sequence[Path],
 
     try:
         up = _compose_recovery.compose_up_with_recovery(
-            argv, env=None, timeout=timeout, runtime=runtime,
+            argv, env=_compose_env.compose_process_env(), timeout=timeout, runtime=runtime,
             provider=_compose_provider.detect(runtime, argv=compose_argv, run=run),
             run=logged, compose_run=logged, log=lambda _msg: None)
     except OSError as exc:
         return False, f"compose could not run: {exc}"
-    result.entries.extend(_compose_recovery.deferral_entries(up, manual_cmd=shlex.join(argv)))
+    result.entries.extend(_compose_recovery.deferral_entries(
+        up, manual_cmd=_compose_env.manual_compose_command(argv)))
     if up.timed_out:
         return False, "compose up timed out"
     if up.ok:
@@ -1536,8 +1718,8 @@ def _rollback_under_owner(plan: ServicePlan, compose_argv: Sequence[str],
     argv = owning_up_argv(compose_argv, identity, plan.service)
     cwd = working_dir or None
     try:
-        res = _run_logged(argv, run, result, capture_output=True, text=True,
-                          cwd=cwd, timeout=600)
+        res = _run_logged(argv, run, result, capture_output=True, **_text_kwargs(),
+                          cwd=cwd, timeout=600, env=_compose_env.compose_process_env())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return f"rollback under the owning project failed to run: {exc}"
     if res.returncode != 0:
@@ -1569,6 +1751,11 @@ def _post_verify(plan: ServicePlan, own_project: str, runtime: str, run: RunFn,
         return "could not re-read the adopted container's state"
     before = {m.destination: m.key() for m in (plan.live.mounts if plan.live else ())}
     after = {m.destination: m.key() for m in live.mounts}
+    added = set(after) - set(before)
+    for mount in live.mounts:
+        if mount.destination in added and _is_key_file_mount(mount):
+            after.pop(mount.destination, None)
+            added.discard(mount.destination)
     if before != after:
         return f"mounts changed across the adoption: {before} → {after}"
     host_port = live_http_host_port(plan.service, plan.live)
@@ -1594,8 +1781,6 @@ def adopted_row(service: str, plan: ServicePlan, own_project: str, *,
     the container it now owns, the installer's compose project, the live
     data mount, and the ports the container keeps. A prior row keeps its
     scheme/enabled/autostart/confirmation."""
-    from vco_lib import service_endpoints as _se  # noqa: PLC0415
-
     live = plan.live
     port_text = live_http_host_port(service, live)
     port = int(port_text) if port_text.isdigit() else (
@@ -1629,8 +1814,6 @@ def _record_adopted_rows(root: Path, plans: Sequence[ServicePlan], adopted: Sequ
     registry that is not there is a WARNING, never a failed adoption: the
     containers are already moved and verified, and the next install run
     re-derives the rows from them."""
-    from vco_lib import service_endpoints as _se  # noqa: PLC0415
-
     try:
         prior = _se.load_rows(db_path)
     except Exception:  # noqa: BLE001 — unreadable ⇒ no prior row
@@ -1681,6 +1864,7 @@ def adopt_services(
     db_path: Optional[Path] = None,
     row_source: str = "user_cli",
     container_refs: Optional[Mapping[str, str]] = None,
+    hold_weaviate_image: Optional[str] = None,
 ) -> AdoptionResult:
     """The whole guarded adoption.  See the module docstring for the flow
     and the constraint map.  ``run``/``fetch``/``resolution`` are injection
@@ -1698,7 +1882,14 @@ def adopt_services(
     ``service_endpoints.commit_rows`` on ``db_path``) with ``row_source``.
     ``container_refs``: service → the exact container to adopt (see
     :func:`_plan_all`); without it the canonical/historical names are
-    searched (the v0.2.96 bulk adoption)."""
+    searched (the v0.2.96 bulk adoption).
+
+    ``hold_weaviate_image`` (v0.2.107, ``hand-to-vco``): the image the
+    Weaviate container runs. The take-over re-creates it on THAT image (a
+    one-line compose override appended last,
+    :func:`vco_lib.container_upgrade.write_image_override`), so the
+    ownership changes and the version does not — the version is then changed
+    by :func:`vco_lib.container_upgrade.protect_weaviate_move` alone."""
     run = run or subprocess.run  # type: ignore[assignment]
     fetch = fetch or _default_fetch
     log = log or _default_log()
@@ -1796,7 +1987,7 @@ def adopt_services(
     for plan in [p for p in adoptable if p.service == "weaviate"]:
         from vco_lib import weaviate_raft_guard as _rg  # noqa: PLC0415
 
-        target_image = _rg.pinned_target(root)
+        target_image = hold_weaviate_image or _rg.pinned_target(root)
         raft = _rg.upgrade_check(service="weaviate", live_state="present", ref=plan.container,
                                  target_image=target_image, data_mount=None, runtime=runtime,
                                  run=run, log=log)
@@ -1809,6 +2000,18 @@ def adopt_services(
                 target_image=target_image,
                 manual_cmd="python -m vco_lib.service_endpoints hand-to-vco --service weaviate"))
             log(f"  [adopt:{plan.service}] stays as it is — {raft.reason}")
+    held_file: Optional[Path] = None
+    if hold_weaviate_image and any(p.service == "weaviate" for p in adoptable):
+        from vco_lib import container_upgrade as _cu  # noqa: PLC0415
+
+        try:
+            held_file = _cu.write_image_override(hold_weaviate_image)
+        except OSError as exc:
+            plan = next(p for p in adoptable if p.service == "weaviate")
+            adoptable.remove(plan)
+            result.refused["weaviate"] = (f"the compose file keeping {hold_weaviate_image} could "
+                                          f"not be written ({exc})")
+            log(f"  [adopt:weaviate] stays as it is — {result.refused['weaviate']}")
     if not adoptable:
         result.lines.append("  [adopt] nothing adoptable — nothing touched.")
         return result
@@ -1851,11 +2054,11 @@ def adopt_services(
             f"'{own_project}' → verify")
         try:
             res = _run_logged([runtime, "stop", ref], run, result,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, **_text_kwargs(), timeout=120)
             if res.returncode != 0:
                 raise RuntimeError(f"stop exited {res.returncode}")
             res = _run_logged([runtime, "rm", ref], run, result,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, **_text_kwargs(), timeout=120)
             if res.returncode != 0:
                 raise RuntimeError(f"rm exited {res.returncode}")
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
@@ -1865,7 +2068,8 @@ def adopt_services(
             log(f"  [adopt:{service}] FAILED ({detail}) — rolled back under the "
                 f"owning project; later services untouched.")
             break
-        ok, err = _up_under_installer(compose_argv, files, own_project, service,
+        up_files = [*files, held_file] if service == "weaviate" and held_file else list(files)
+        ok, err = _up_under_installer(compose_argv, up_files, own_project, service,
                                       runtime, run, result,
                                       build=service in build_services)
         if not ok:
@@ -1882,7 +2086,7 @@ def adopt_services(
             # owning invocation can re-create the original.
             for step in ([runtime, "stop", ref], [runtime, "rm", ref]):
                 try:
-                    _run_logged(step, run, result, capture_output=True, text=True, timeout=120)
+                    _run_logged(step, run, result, capture_output=True, **_text_kwargs(), timeout=120)
                 except (subprocess.TimeoutExpired, OSError):
                     pass
             rollback_msg = _rollback_under_owner(plan, compose_argv, runtime, run, result)
@@ -1951,16 +2155,21 @@ def _derive_embed_config(install_code_model: Optional[str] = None) -> dict:
         except Exception:  # noqa: BLE001 — unreadable ⇒ the bare backend pair
             model = ""
     pairing = container_pairing(model) if model else None
+    config: dict = {"gpu_vendor": vendor}
+    if vendor == "nvidia":
+        from vco_lib import cuda_build  # noqa: PLC0415
+
+        config["cuda_build"] = cuda_build.detect_known_build()
     if pairing is not None:
-        return {"gpu_vendor": vendor, "code_backend": pairing[0], "code_model": model}
-    return {"gpu_vendor": vendor, "code_backend": "gpu" if vendor else "ollama"}
+        return {**config, "code_backend": pairing[0], "code_model": model}
+    return {**config, "code_backend": "gpu" if vendor else "ollama"}
 
 
 # ===========================================================================
 # CLI
 # ===========================================================================
 
-def _main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover — CLI
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m vco_lib.service_adoption",
         description=(
@@ -1976,9 +2185,13 @@ def _main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover — CLI
     parser.add_argument("--dry-run", action="store_true",
                         help="print the plan + override, touch nothing")
     parser.add_argument("--service", action="append", choices=list(ADOPTION_ORDER),
-                        default=None,
+                        default=None, type=_se.current_service_name,
                         help="adopt only this service (repeatable; default: all three)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover — CLI
+    args = _build_arg_parser().parse_args(argv)
 
     root = Path(args.root) if args.root else Path(__file__).resolve().parent.parent
     from vco_lib import containers as _c

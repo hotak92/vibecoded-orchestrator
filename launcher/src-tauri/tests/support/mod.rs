@@ -12,8 +12,8 @@
 //! that quotes the marker all end the scan early, and the gate then fails
 //! toward GREEN.
 //!
-//! Users: `command_silent_gate.rs`, `spawn_evidence_lint.rs` (each declares
-//! `mod support;`). Files under a `tests/` SUBdirectory are not compiled as
+//! Users: `command_silent_gate.rs`, `spawn_evidence_lint.rs`,
+//! `state_dir_env_lint.rs` (each declares `mod support;`). Files under a `tests/` SUBdirectory are not compiled as
 //! test crates of their own, so this module is only ever built as a child of
 //! those.
 
@@ -364,7 +364,10 @@ fn is_whole_file_test_cfg(stripped: &[String]) -> bool {
             }
         }
         let Some(end) = end else { return false };
-        let attr: String = text[pos..=end].iter().filter(|c| !c.is_whitespace()).collect();
+        let attr: String = text[pos..=end]
+            .iter()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         if attr == "#![cfg(test)]" {
             return true;
         }

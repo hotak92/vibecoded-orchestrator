@@ -661,7 +661,7 @@ class TallyAndDetailsTests(_SyncTestBase):
         self.assertIn("knowledge/concepts/ghost.md — file not found", out)
         # The out-of-root target is an excluded-skip WITH its reason.
         self.assertIn(
-            "knowledge/concepts/other.md — not under knowledge/ or docs/", out)
+            "knowledge/concepts/other.md — not under knowledge/ or an indexed docs folder", out)
 
 
 # ─── 3. Finalize stage marker ───────────────────────────────────────────

@@ -1,0 +1,26 @@
+{
+  "_doc": "Is an executable FILE NAME the hub's? Run by vct_launcher_core::services::hub_identity (Rust) and vco_lib.hub_process (Python): the two MUST agree, because each stands in front of a forced stop.",
+  "cases": [
+    {"name": "vct-hub", "windows": false, "hub": true},
+    {"name": "vct-hub (deleted)", "windows": false, "hub": true, "why": "Linux: the binary was replaced on disk while the hub runs"},
+    {"name": "vct-hub.old-4242", "windows": false, "hub": true, "why": "set aside by an update"},
+    {"name": "vct-hub.old-4242 (deleted)", "windows": false, "hub": true},
+    {"name": "VCT-HUB", "windows": false, "hub": false},
+    {"name": "vct-hub.exe", "windows": false, "hub": false},
+    {"name": "vct-hub.exe", "windows": true, "hub": true},
+    {"name": "VCT-HUB.EXE", "windows": true, "hub": true},
+    {"name": "Vct-Hub", "windows": true, "hub": true},
+    {"name": "vct-hub.exe.old-4242", "windows": true, "hub": true, "why": "renamed by the update before the git pull"},
+    {"name": "vct-hub.exe.old-may7", "windows": true, "hub": false},
+    {"name": "vct-hub.old-", "windows": false, "hub": false},
+    {"name": "vct-hub-notes.exe", "windows": true, "hub": false},
+    {"name": "vct-hub-notes", "windows": false, "hub": false},
+    {"name": "my-vct-hub", "windows": false, "hub": false},
+    {"name": "vct-launcher", "windows": false, "hub": false},
+    {"name": "vct-launcher.exe", "windows": true, "hub": false},
+    {"name": "python3", "windows": false, "hub": false},
+    {"name": "svchost.exe", "windows": true, "hub": false},
+    {"name": "", "windows": false, "hub": false},
+    {"name": "", "windows": true, "hub": false}
+  ]
+}

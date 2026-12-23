@@ -314,3 +314,8 @@ body {
 :root[data-window-inactive] *::after {
   animation-play-state: paused !important;
 }
+
+/* Height of the top bar; popovers that hang under it position themselves with this. */
+:root {
+  --menu-bar-height: 72px;
+}

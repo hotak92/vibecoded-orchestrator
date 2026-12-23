@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""What Weaviate / Ollama / code-embed services exist on this machine.
+"""What Weaviate / local model server / code-embed services exist on this machine.
 
 The ONE detector (v0.2.97, plan §4b). Before it there were three copies of
 the "is this ours?" fingerprint — install.py's ``_probe_service_identity``
@@ -26,8 +26,10 @@ What it does, read-only:
 * **Fingerprints** — one marker list per service (below).
 * **Compatibility** — a Weaviate is adoptable only at version >=
   :data:`MIN_WEAVIATE_VERSION`, with anonymous access, and with a reachable
-  gRPC port (VCO's v4 client needs it). An Ollama is adoptable when
-  ``/api/tags`` answers. code-embed is never adopted (it is always VCO's).
+  gRPC port (VCO's v4 client needs it). A probed Ollama daemon is described
+  but is never an endpoint VCO can use; a llama.cpp server counts as VCO's
+  local model server only when it serves VCO's model preset. code-embed is
+  never adopted (it is always VCO's).
 
 Every subprocess goes through ``run``, every HTTP GET through ``fetch``, every
 TCP check through ``tcp_open`` — tests drive the whole detector with fakes and
@@ -46,8 +48,10 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from vco_lib import containers as _containers
 from vco_lib import service_adoption as _service_adoption
+from vco_lib.local_model_server.llamacpp import MODELS_LIST_PATH
 from vco_lib.service_probe_http import open_probe
 from vco_lib.weaviate_helpers import schema_class_names
+from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
     "CONTAINER_PORTS",
@@ -77,18 +81,19 @@ __all__ = [
     "weaviate_vco_markers",
 ]
 
-SERVICES: tuple[str, ...] = ("weaviate", "ollama", "code_embed")
+SERVICES: tuple[str, ...] = ("weaviate", "local_models", "code_embed")
 
 #: The port each service listens on INSIDE its container (compose maps the
 #: host port onto these; ``infrastructure/docker-compose.yml``).
-CONTAINER_PORTS: dict[str, int] = {"weaviate": 8080, "ollama": 11434, "code_embed": 11440}
+CONTAINER_PORTS: dict[str, int] = {"weaviate": 8080, "local_models": 11434, "code_embed": 11440}
 WEAVIATE_CONTAINER_GRPC_PORT = 50051
 
-#: Host ports probed on localhost even when no container publishes them: VCO's
-#: defaults first, then upstream's (a native Ollama app answers on 11434).
+#: Host ports probed on localhost even when no container publishes them. The
+#: local model server has only VCO's port: upstream Ollama's 11434 is not an
+#: endpoint VCO can use.
 PROBE_PORTS: dict[str, tuple[int, ...]] = {
     "weaviate": (8081, 8080),
-    "ollama": (11435, 11434),
+    "local_models": (11435,),
     "code_embed": (11440,),
 }
 
@@ -141,7 +146,13 @@ _CODE_EMBED_BODY_MARKERS: tuple[str, ...] = ("codesage", "code_embed")
 #: image reference, so registry prefixes and tags do not matter).
 _IMAGE_REPOS: dict[str, tuple[str, ...]] = {
     "weaviate": ("semitechnologies/weaviate",),
-    "ollama": ("ollama/ollama",),
+    # v0.2.111: VCO's local model server runs llama.cpp's llama-server. Its
+    # image is deliberately NOT matched: a user's llama.cpp container is not
+    # VCO's. An Ollama image is not an identity match either — a foreign
+    # Ollama is described from its endpoint answer, never adopted. VCO's own
+    # current and historical containers are recognised by compose labels and
+    # known names below.
+    "local_models": (),
 }
 _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
     "com.docker.compose.service", "io.podman.compose.service",
@@ -151,9 +162,14 @@ _COMPOSE_SERVICE_LABELS: tuple[str, ...] = (
 #: even though its compose project is not the installer's.
 _LEGACY_VCO_COMPOSE_DIRS: tuple[str, ...] = ("claude_mcp_servers",)
 
+#: v0.2.111: the `ollama` service is VCO's local model server (llama-server in
+#: router mode); ``/v1/models`` is its model listing AND an Ollama answer, so
+#: a foreign Ollama is still recognised. MUST MATCH
+#: ``vco_lib.service_adoption.HEALTH_PATHS`` and the launcher's
+#: ``service_status::health_path`` (pinned by tests/test_v02111_local_models_runtime.py).
 _HEALTH_PATHS: dict[str, str] = {
     "weaviate": "/v1/.well-known/ready",
-    "ollama": "/api/tags",
+    "local_models": MODELS_LIST_PATH,
     "code_embed": "/health",
 }
 
@@ -208,7 +224,11 @@ def default_fetch(url: str, timeout: float, *, deadline_s: float = READ_DEADLINE
                 return None
             return HttpResponse(resp.status, body.decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        return HttpResponse(exc.code, "")
+        # A keyed llama-server's 401 body is its fingerprint when this probe
+        # is deliberately unauthenticated (a foreign candidate). Preserve the
+        # small error body under the same read deadline as a 2xx response.
+        body = read_within(exc, deadline_s, clock=clock)
+        return HttpResponse(exc.code, (body or b"").decode("utf-8", "replace"))
     except (urllib.error.URLError, OSError, ValueError):
         return None
 
@@ -244,10 +264,18 @@ class ContainerInfo:
     host_ports: Mapping[int, int] = field(default_factory=dict)
     mounts: tuple[Mount, ...] = ()
     env: Mapping[str, str] = field(default_factory=dict)
+    #: ``HostConfig.Memory`` in bytes (0 = no limit); ``None`` = not reported.
+    memory_limit: Optional[int] = None
 
     @property
     def running(self) -> bool:
         return self.state.lower() == "running"
+
+    @property
+    def compose_working_dir(self) -> str:
+        """The directory the compose run that created it worked in (its
+        label), or ``""`` when the container carries none."""
+        return (self.labels.get(_containers.COMPOSE_WORKING_DIR_LABEL, "") or "").strip()
 
     @property
     def compose_project(self) -> str:
@@ -269,6 +297,8 @@ class ContainerInfo:
             "compose_project": self.compose_project or None,
             "host_ports": {str(k): v for k, v in sorted(self.host_ports.items())},
             "mounts": [m.to_row() for m in self.mounts],
+            # v0.2.107: the Services page shows the limit (0 = none).
+            "memory_limit_bytes": self.memory_limit,
         }
 
 
@@ -313,8 +343,12 @@ def parse_inspect(obj: Mapping[str, Any]) -> Optional[ContainerInfo]:
         if isinstance(item, str) and "=" in item:
             k, _, v = item.partition("=")
             env[k] = v
+    memory = host_config.get("Memory") if isinstance(host_config, Mapping) else None
+    memory_limit = max(0, memory) if isinstance(memory, int) and not isinstance(memory, bool) \
+        else None
     return ContainerInfo(name=name, image=image, state=str(status), labels=labels,
-                         host_ports=host_ports, mounts=mounts, env=env)
+                         host_ports=host_ports, mounts=mounts, env=env,
+                         memory_limit=memory_limit)
 
 
 def list_containers(runtime: Optional[str], *, run: Optional[RunFn] = None,
@@ -336,7 +370,7 @@ def list_containers_or_none(runtime: Optional[str], *, run: Optional[RunFn] = No
     run = run or subprocess.run
     try:
         res = run([runtime, "ps", "-a", "--format", "{{.Names}}"],
-                  capture_output=True, text=True, timeout=15)
+                  capture_output=True, **_text_kwargs(), timeout=15)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -350,7 +384,7 @@ def list_containers_or_none(runtime: Optional[str], *, run: Optional[RunFn] = No
         return []
     try:
         res = run([runtime, "inspect", "--type", "container", *names],
-                  capture_output=True, text=True, timeout=30)
+                  capture_output=True, **_text_kwargs(), timeout=30)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if res.returncode != 0:
@@ -400,6 +434,46 @@ def container_ownership(c: ContainerInfo, service: str, installer_project: str) 
     return "third_party"
 
 
+def _same_dir(a: str, b: str) -> bool:
+    """Two directory paths naming one directory (symlinks, case and
+    separators resolved the way the OS does)."""
+    import os  # noqa: PLC0415
+
+    if not a or not b:
+        return False
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except (OSError, ValueError):
+        return False
+
+
+def is_own_compose_container(c: ContainerInfo, service: str, installer_project: str,
+                             infra_dir: Any) -> bool:
+    """Did THIS install's compose create *c*? All of: its compose project is
+    the installer's, its compose working directory is this install's
+    ``infrastructure/`` (a second VCO clone on the machine shares the project
+    name ``infrastructure`` — the directory tells them apart), and it runs
+    under the name VCO's compose gives the service. A container without the
+    working-directory label is not provably this install's: ``False``.
+
+    The data mount is the third leg of "VCO's own" and is compared by the
+    caller (:func:`vco_lib.service_reconcile.reclassify_own`), which knows
+    what the installer's compose mounts.
+
+    v0.2.111 (deliberately conservative): only the CURRENT canonical name
+    counts, never a historical alias. An adopted row naming the pre-rename
+    ``vco_ollama`` is therefore not promoted here — promoting it would write a
+    ``vco_managed`` row naming ``vco_local_models`` while the live container
+    is still ``vco_ollama``. Moving that container (and its row) is the
+    update's switch-over step, which stops, composes, verifies and only then
+    removes it."""
+    if not installer_project or c.compose_project != installer_project:
+        return False
+    if c.name != _containers.canonical_name(service):
+        return False
+    return _same_dir(c.compose_working_dir, str(infra_dir) if infra_dir else "")
+
+
 # ─── HTTP fingerprints ──────────────────────────────────────────────────
 
 
@@ -430,7 +504,7 @@ class Probe:
 
     service: str
     url: str
-    answered: bool = False        # the service's health path answered 2xx
+    answered: bool = False        # health answered 2xx (or llama.cpp's keyed 401 fingerprint)
     is_service: bool = False      # the answer identifies it as *service*
     vco_markers: tuple[str, ...] = ()
     version: Optional[str] = None
@@ -439,6 +513,9 @@ class Probe:
     #: whether it holds VCO data is UNKNOWN, so it is not usable either way.
     schema_unread: bool = False
     detail: str = ""
+    #: The model-listing runtime, when the endpoint identifies one. An Ollama
+    #: answer remains visible evidence but is not a usable local_models row.
+    runtime: Optional[str] = None
 
 
 def _json(resp: Optional[HttpResponse]) -> Any:
@@ -448,6 +525,22 @@ def _json(resp: Optional[HttpResponse]) -> Any:
         return json.loads(resp.body or "null")
     except ValueError:
         return None
+
+
+def _llamacpp_key_refusal(resp: HttpResponse) -> bool:
+    """The measured llama-server API-key refusal, not any server's bare 401."""
+    if resp.status != 401:
+        return False
+    try:
+        payload = json.loads(resp.body or "null")
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return isinstance(error, dict) and (
+        error.get("type") == "authentication_error"
+        and error.get("code") == 401
+        and error.get("message") == "Invalid API Key"
+    )
 
 
 def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: float = 3.0,
@@ -481,14 +574,43 @@ def probe_endpoint(service: str, base_url: str, *, fetch: FetchFn, timeout: floa
                             + ("schema unreadable" if unread else f"{len(classes)} class(es)"))
     if health is None:
         return Probe(service, base, detail="nothing answers")
-    if service == "ollama":
-        tags = _json(health)
-        if not isinstance(tags, dict) or not isinstance(tags.get("models"), list):
-            return Probe(service, base, answered=answered, detail="answers, but not as Ollama")
-        models = [str(m.get("name", "")) for m in tags["models"] if isinstance(m, dict)]
-        return Probe(service, base, answered=True, is_service=True,
-                     vco_markers=ollama_vco_markers(models),
-                     detail=f"ollama; {len(models)} model(s)")
+    if service == "local_models":
+        from vco_lib.local_model_server.registry import model_id_for_served_name
+
+        if _llamacpp_key_refusal(health):
+            from vco_lib.local_model_server.health import RUNTIME_LLAMACPP  # noqa: PLC0415
+
+            return Probe(
+                service, base, answered=True, is_service=True, auth_required=True,
+                runtime=RUNTIME_LLAMACPP,
+                detail="keyed llama-server; the model listing requires its API key",
+            )
+        listing = _json(health)
+        data = listing.get("data") if isinstance(listing, dict) else None
+        if not isinstance(data, list):
+            return Probe(service, base, answered=answered,
+                         detail="answers, but not as a local model server")
+        from vco_lib.local_model_server.health import (
+            RUNTIME_FOREIGN,
+            RUNTIME_LLAMACPP,
+            listing_runtime,
+        )
+
+        entries = [m for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        runtime = listing_runtime(listing)
+        llama = runtime == RUNTIME_LLAMACPP
+        # A served name maps back to VCO's model id; an Ollama id already is one.
+        models = [model_id_for_served_name(m["id"]) for m in entries]
+        markers = ollama_vco_markers(models)
+        if llama and not markers:
+            # Review round 2 (L1-L2): a llama.cpp server is VCO-shaped only
+            # when it serves VCO's preset (the table's served names).
+            return Probe(service, base, answered=answered, runtime=runtime,
+                         detail=f"a llama.cpp server without VCO's model preset; {len(models)} model(s)")
+        return Probe(service, base, answered=True, is_service=True, vco_markers=markers,
+                     runtime=runtime,
+                     detail=f"{'llama-server' if llama else 'ollama'}; {len(models)} model(s)"
+                            + ("; foreign, left alone" if runtime == RUNTIME_FOREIGN else ""))
     body = (health.body or "").lower()
     ours = answered and any(m in body for m in _CODE_EMBED_BODY_MARKERS)
     return Probe(service, base, answered=answered, is_service=ours,
@@ -559,7 +681,11 @@ def compatibility(service: str, probe: Optional[Probe], grpc_port: Optional[int]
         return False, f"the port answers, but not as {service}"
     if service == "code_embed":
         return True, ""
-    if service == "ollama":
+    if service == "local_models":
+        from vco_lib.local_model_server.health import RUNTIME_FOREIGN  # noqa: PLC0415
+
+        if probe.runtime == RUNTIME_FOREIGN:
+            return False, "an Ollama daemon VCO does not own; it is left alone and is never adopted"
         return True, ""
     if probe.auth_required:
         return False, "requires authentication (VCO needs anonymous access)"

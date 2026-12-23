@@ -3,7 +3,7 @@
 # Canonical container-name registry for VCO infrastructure.
 #
 # Single source of truth so the SessionStart hook and the bundled compose
-# file cannot disagree. Any rename of `vco_weaviate`/`vco_ollama`/
+# file cannot disagree. Any rename of `vco_weaviate`/`vco_local_models`/
 # `vco_code_embed` MUST happen here AND in:
 #   - vco_lib/containers.py (CANONICAL_CONTAINERS + HISTORICAL_ALIASES)
 #   - infrastructure/docker-compose.yml (container_name fields)
@@ -41,7 +41,7 @@
 # infrastructure/docker-compose.yml. If those names are changed, this file
 # must be updated in lockstep (see header comment for the full rename list).
 VCO_WEAVIATE_CONTAINER="vco_weaviate"
-VCO_OLLAMA_CONTAINER="vco_ollama"
+VCO_LOCAL_MODELS_CONTAINER="vco_local_models"
 VCO_CODE_EMBED_CONTAINER="vco_code_embed"   # v0.2.15 rename (was
                                              # vct_code_embed). Legacy
                                              # name lives in
@@ -60,4 +60,4 @@ if [ -n "${VCT_REQUIRED_CONTAINERS:-}" ]; then
     read -ra VCO_REQUIRED_CONTAINERS <<<"$VCT_REQUIRED_CONTAINERS"
 fi
 
-export VCO_WEAVIATE_CONTAINER VCO_OLLAMA_CONTAINER VCO_CODE_EMBED_CONTAINER
+export VCO_WEAVIATE_CONTAINER VCO_LOCAL_MODELS_CONTAINER VCO_CODE_EMBED_CONTAINER

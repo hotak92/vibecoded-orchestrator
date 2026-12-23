@@ -5,11 +5,20 @@
 // project's reranking — per-project online learning, opt-in, and a serving
 // gate judged on the project's CUMULATIVE PREQUENTIAL record: every query is
 // scored, at the first round after it arrived, by the model in place at that
-// round, before that model trained on it, and the k-th check of the whole record runs at confidence
-// 1 - 0.10 / (k (k+1)) (a 10% total error budget over all checks). The model
-// reranks only while the lower bounds show NDCG@10 >= +2% over plain cosine
-// AND the cited node's MRR@10 not below cosine's; no verdict before the record
-// holds `min_queries` queries and `min_cited_queries` citing ones.
+// round, before that model trained on it. Since the 2026-12-11 method fix the
+// evidence is anytime-valid (one betting e-process per half of the bar, both
+// at >= 1 / 0.10: a 10% total error budget however many checks are made), and
+// only citations of nodes plain cosine ranks in its top 10 count, and on
+// queries the model served each node it showed is weighted by how likely the
+// plain order was to show it (inverse-propensity correction, owner ruling
+// 2026-12-13), so the model cannot confirm its own order. The model
+// reranks only while the evidence shows NDCG@10 >= +2% over plain cosine AND
+// the cited node's MRR@10 NOT INFERIOR to cosine's (below it by at most a
+// small margin, named in the container's reason — owner ruling 2026-12-13);
+// the first check comes once the record holds `min_queries` queries and
+// `min_cited_queries` citing ones — a floor, not the expected wait (round-4
+// review R4-L4: a model that ties cosine on the cited node needs several
+// hundred citing queries before its evidence can serve it).
 //
 // Inputs (both read-only):
 //   * whether RL scoring is ON for the project — the enable cascade
@@ -159,8 +168,11 @@ export function summarizeOnlineState(
   );
   details.push(
     `Record (each query scored before the model trained on it): ${n(row.record_queries)} ` +
-      `queries, ${n(row.cited_queries)} of them name a node — a verdict needs ` +
-      `${n(row.min_queries)} and ${n(row.min_cited_queries)}` +
+      `queries, ${n(row.cited_queries)} of them name a node plain cosine ranks in its top 10 ` +
+      `— the first check needs ` +
+      `${n(row.min_queries)} and ${n(row.min_cited_queries)} (a floor: a model that only ties ` +
+      `plain search on the cited node usually needs several hundred citing queries before it ` +
+      `is served)` +
       (isNum(row.ndcg_gain)
         ? `; NDCG@10 ${pct(row.ndcg_gain)} vs plain cosine, cited-node MRR@10 ` +
           `${num(row.mrr)} vs ${num(row.cos_mrr)}`
@@ -175,10 +187,11 @@ export function summarizeOnlineState(
     // the one formatter `online_learning._conf` (review W5 L3: no Python↔TS
     // mirror of that text).
     details.push(
-      `Check ${checks} (its one-sided lower bounds decide, at the confidence the reranking ` +
-        `line names; ${budget} total error budget over all checks): NDCG@10 gain ` +
-        `${pct(row.ndcg_gain_lb)} (needs +2.00%), cited-node MRR@10 difference ` +
-        `${signed(row.mrr_diff_lb)} (must not be below 0)`,
+      `Check ${checks} (anytime-valid evidence decides, at the confidence the reranking ` +
+        `line names; ${budget} total error budget however many checks): approximate lower ` +
+        `bound of the NDCG@10 gain ${pct(row.ndcg_gain_lb)} (needs +2.00%), of the ` +
+        `exposure-weighted cited-node MRR@10 difference ${signed(row.mrr_diff_lb)} (may be ` +
+        `below 0 by at most the margin the reranking line names)`,
     );
   }
   if (n(row.served_queries) > 0) {

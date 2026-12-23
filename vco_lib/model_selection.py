@@ -124,6 +124,31 @@ class GridRow:
     #: The ``†`` marker: this model has only xhigh/max benchmark results
     #: (no medium/high data) — weaker evidence. Rendered after the name.
     dagger: bool = False
+    #: ``(provider, spelling)`` pairs: the reach-via ids that differ per
+    #: vendor for a row more than one vendor serves (v0.2.110). The gateway
+    #: namespaces a vendor's models, so one model can be two spellings —
+    #: GLM-5.3 is ``claude-gw/glm-5.3[1m]`` on z.ai and
+    #: ``claude-gw/qwen/glm-5.3[1m]`` on QwenCloud — and they do not route
+    #: to each other: the z.ai spelling on a QwenCloud-only machine fails
+    #: with a missing-key error. A provider with no pair uses
+    #: :attr:`reach_via`; a key outside :attr:`providers` is a
+    #: :class:`GridError` (it could never render).
+    reach_via_by_provider: Tuple[Tuple[str, str], ...] = ()
+
+    def reach_via_cell(self, providers: "FrozenSet[str] | set[str]") -> str:
+        """The reach-via cell: one code span per spelling this machine can
+        route, in the row's provider order, a spelling named once. A row
+        with no per-provider spelling renders ``reach_via`` alone, in
+        backticks — the cell every row had before v0.2.110."""
+        per_provider = dict(self.reach_via_by_provider)
+        spellings: List[str] = []
+        for provider in self.providers:
+            if provider not in providers:
+                continue
+            spelling = per_provider.get(provider, self.reach_via)
+            if spelling not in spellings:
+                spellings.append(spelling)
+        return " / ".join(f"`{spelling}`" for spelling in spellings)
 
 
 @dataclass(frozen=True)
@@ -184,6 +209,7 @@ def load_grid(path: Optional[Path] = None) -> Grid:
             providers=tuple(raw.get("providers", ())),
             scores=tuple(str(s) for s in raw.get("scores", ())),
             dagger=bool(raw.get("dagger", False)),
+            reach_via_by_provider=_per_provider_spellings(raw, table),
         )
         if not row.id or not row.model or not row.reach_via or not row.providers:
             raise GridError(
@@ -221,6 +247,30 @@ def load_grid(path: Optional[Path] = None) -> Grid:
                 general_notes=general_notes)
 
 
+def _per_provider_spellings(raw: dict, table: Path) -> Tuple[Tuple[str, str], ...]:
+    """A row's ``reach_via_by_provider`` as ``(provider, spelling)`` pairs,
+    validated against the row's own ``providers``."""
+    by_provider = raw.get("reach_via_by_provider", {})
+    row_id = repr(raw.get("id", ""))
+    if not isinstance(by_provider, dict):
+        raise GridError(
+            f"model-selection row {row_id} at {table}: reach_via_by_provider "
+            "must be a table of { provider = spelling }")
+    pairs = tuple((str(provider), str(spelling))
+                  for provider, spelling in by_provider.items())
+    stray = sorted(provider for provider, _spelling in pairs
+                   if provider not in tuple(raw.get("providers", ())))
+    if stray:
+        raise GridError(
+            f"model-selection row {row_id} at {table}: reach_via_by_provider "
+            f"names providers {stray} the row does not serve")
+    if any(not spelling.strip() for _provider, spelling in pairs):
+        raise GridError(
+            f"model-selection row {row_id} at {table}: reach_via_by_provider "
+            "has an empty spelling")
+    return pairs
+
+
 def _warn_line(message: str) -> None:
     """One stderr line, never a crash (a warning must not break a render)."""
     try:
@@ -235,7 +285,9 @@ def vendor_key_state_probe() -> KeyStateProbe:
     Maps the resolver's :class:`~model_router.secrets.KeyResult` onto
     :class:`KeyState`: a resolved key → ``PRESENT``; the resolver's
     ``transient`` flag (the store could not be asked — keychain busy,
-    hub timing out) → ``UNAVAILABLE``; anything else → ``ABSENT``.
+    hub timing out) or ``hub_unreachable`` (the hub is not running, so the
+    keychain was never consulted) → ``UNAVAILABLE``; anything else →
+    ``ABSENT``.
 
     ``VendorKeyResolver.resolve`` never raises for an unreachable store — it
     returns a :class:`~model_router.secrets.KeyResult` whose ``key`` is
@@ -262,7 +314,10 @@ def vendor_key_state_probe() -> KeyStateProbe:
         result = resolver.resolve(VENDORS[vendor_id])
         if result.key:
             return KeyState.PRESENT
-        if result.transient:
+        # A busy store (transient) and a hub that is not running (the keychain
+        # was never consulted — an update stops it on purpose) both say nothing
+        # about the key: the rendered rows keep the last-known set.
+        if result.transient or getattr(result, "hub_unreachable", False):
             return KeyState.UNAVAILABLE
         return KeyState.ABSENT
 
@@ -523,7 +578,9 @@ def render_grid(*, providers: Optional[FrozenSet[str]] = None,
 
     ``providers`` is injectable for tests; ``None`` probes the machine (see
     :func:`reachable_providers`). A row renders when ANY of its providers is
-    reachable (GLM-5.3 is served by either vendor)."""
+    reachable (GLM-5.3 is served by either vendor), and its reach-via cell
+    names only the spellings the REACHABLE vendors route
+    (:meth:`GridRow.reach_via_cell`)."""
     grid = load_grid(path)
     if providers is None:
         providers = reachable_providers(path=path)
@@ -534,7 +591,7 @@ def render_grid(*, providers: Optional[FrozenSet[str]] = None,
     lines.append("|" + "---|" * (len(grid.columns) + 1))
     for row in rendered_rows:
         name = f"{row.model} †" if row.dagger else row.model
-        lines.append(f"| {name} (`{row.reach_via}`) | "
+        lines.append(f"| {name} ({row.reach_via_cell(providers)}) | "
                      + " | ".join(row.scores) + " |")
     lines.append("")
     lines.append(grid.column_legend)

@@ -27,6 +27,7 @@ Usage:
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -41,6 +42,26 @@ try:
 except ImportError:
     print("Error: weaviate-client not installed. Install with: pip install weaviate-client", file=sys.stderr)
     sys.exit(1)
+
+
+def _structure_reference(link_on: str):
+    """v0.2.107 CG-1: resolve one link with a bounded field list (shared home:
+    ``vco_lib.codegraph_bounded_read``, imported below with the other vco_lib
+    helpers)."""
+    return _bounded_read.reference(link_on)
+
+
+def _structure_fetch_objects(coll, call_site: str, **kwargs):
+    """``fetch_objects``; an oversized reply logs one line and reads as empty."""
+    return _bounded_read.fetch_objects(coll, call_site, **kwargs)
+
+
+def _structure_identity_rows(coll, prop: str, target: str, call_site: str, **kwargs):
+    """``code_identity_rows``; an oversized reply logs one line and reads as []."""
+    return _bounded_read.rows_or_empty(
+        code_identity_rows, coll, call_site, prop, target, "",
+        filter_cls=Filter, **kwargs,
+    )
 
 
 # VCO-SHARED-BEGIN: _resolve_orchestrator_root (verbatim across templates/scripts/*.py)
@@ -141,6 +162,15 @@ try:
         _callers_answer_truncated,
         _keep_caller_in_scope,
         _order_caller_rows,
+        # v0.2.110 INJECT 1b: the comparison forms of one stored
+        # `project_source` stamp — the same both-forms rule the caller scope
+        # uses, so "own repo vs extra code folder" cannot be judged two ways.
+        _source_forms,
+        _row_project_source,
+        # fix round 1 (review finding 3): the strict source-file identity
+        # case-folds on Windows by the same module flag the caller scope
+        # reads, so "one root, two spellings" cannot be judged two ways.
+        _CASEFOLD_PROJECT_SOURCES,
         # v0.2.92 (B1): the ONE code-graph prefix rule, shared with the MCP.
         # The underscore-PRESERVING `canonical_class_prefix` the ANALYZER
         # writes `<prefix>_Code*` with, with the MCP's runtime posture for a
@@ -271,7 +301,7 @@ except Exception:
 # reconstructing `Path.home() / ".claude"` inline, so `$VCT_CLAUDE_DIR` steers
 # it. Why that matters here even though this is a READ: this block runs at
 # MODULE IMPORT and, when the file exists, replaces the WEAVIATE_URL /
-# GRPC_PORT / OLLAMA_URL defaults with whatever the developer's machine has.
+# GRPC_PORT / local model server defaults with whatever the developer's machine has.
 # 11 tests across 6 files import this module, so on a box that happens to have
 # `~/.claude/workflow/config/mcp-config.json` they exercised the machine's
 # values while CI (no such file) exercised the defaults — a test that means
@@ -303,19 +333,21 @@ from vco_lib.codegraph_config_query import (  # noqa: E402 — config_users / co
     format_config_result,
     run_config_query,
 )
+from vco_lib import codegraph_bounded_read as _bounded_read  # noqa: E402 — bounded reads, shared with the MCP (v0.2.107 CG-1)
 from vco_lib.weaviate_exact_match import names_same_path  # noqa: E402 — the ONE tolerant path-identity home (v0.2.102 L4)
 
 CONFIG_PATH = claude_user_dir() / "workflow" / "config" / "mcp-config.json"
 
-# v0.2.100 WP-18B: GRPC_PORT and OLLAMA_URL used to be the literals 50052 /
-# http://localhost:11435 on every branch, whatever the env said, and
-# `connect()` ignored all three values and dialled localhost:8081/50052. Each
-# knob now resolves the same way WEAVIATE_URL does: the projected env
-# (`GRPC_PORT`, `OLLAMA_URL` — written from the service_endpoints rows by
-# config_projection) -> `mcp-config.json` -> the compiled default, which is a
-# last resort only. An empty value is UNSET; a non-numeric GRPC_PORT is
-# ignored rather than crashing the import.
-_DEFAULT_OLLAMA_URL = "http://localhost:11435"
+# v0.2.100 WP-18B: GRPC_PORT and the local model server URL used to be the
+# literals 50052 / http://localhost:11435 on every branch, whatever the env
+# said, and `connect()` ignored all three values and dialled
+# localhost:8081/50052. Each knob now resolves the same way WEAVIATE_URL does:
+# the projected env (`GRPC_PORT`; `LOCAL_MODELS_URL` — written from the service_endpoints rows by
+# config_projection, read through the ONE reader) -> `mcp-config.json` -> the
+# compiled default, which is a last resort only. An empty value is UNSET; a
+# non-numeric GRPC_PORT is ignored rather than crashing the import.
+from vco_lib.local_model_server.endpoint import DEFAULT_URL as _DEFAULT_OLLAMA_URL  # noqa: E402 — see import discipline above
+from vco_lib.local_model_server.endpoint import stated_url as _local_models_stated_url  # noqa: E402 — see import discipline above
 
 
 def _env_str(name: str) -> str:
@@ -344,7 +376,7 @@ elif _config:
 else:
     GRPC_PORT = _wh.DEFAULT_GRPC_PORT
 OLLAMA_URL = (
-    _env_str("OLLAMA_URL")
+    _local_models_stated_url()
     or (_config.get("ollama", {}).get("url") if _config else None)
     or _DEFAULT_OLLAMA_URL
 )
@@ -459,7 +491,8 @@ def _single_populated_slot(coll, uuid) -> str:
     ``near_object`` leg, which compares stored vectors and so needs no
     embedding backend — just the slot those vectors live in."""
     try:
-        obj = coll.query.fetch_object_by_id(uuid, include_vector=True)
+        obj = coll.query.fetch_object_by_id(
+            uuid, include_vector=True, return_properties=[])
     except Exception:  # noqa: BLE001 — unresolvable → caller fails loudly
         return ""
     vectors = getattr(obj, "vector", None) if obj is not None else None
@@ -628,6 +661,7 @@ class CodeGraphQuery:
                         rows = confirmed_entity_rows(
                             coll_obj, filter_cls=Filter,
                             project=self.project or "", max_matches=4,
+                            return_properties=_bounded_read.anchor_properties(base),
                             **_kw,
                         )
                     except Exception:
@@ -680,7 +714,10 @@ class CodeGraphQuery:
                         q = flt
                         if self.project:
                             q = flt & Filter.by_property("project").equal(self.project)
-                        resp = coll_obj.query.fetch_objects(filters=q, limit=4)
+                        resp = coll_obj.query.fetch_objects(
+                            filters=q, limit=4,
+                            return_properties=_bounded_read.anchor_properties(base),
+                        )
                     except Exception:
                         continue
                     for obj in resp.objects:
@@ -1037,6 +1074,7 @@ class CodeGraphQuery:
                             coll_obj, filter_cls=Filter, project=self.project or "",
                             file_path=file_path,
                             max_matches=SIBLING_FETCH_LIMIT,
+                            return_properties=list(_bounded_read.SIBLING_PROPERTIES),
                         )
                         for obj in sib_rows:
                             sp = obj.properties or {}
@@ -1136,6 +1174,7 @@ class CodeGraphQuery:
                             coll_obj, filter_cls=Filter, project=self.project or "",
                             full_name=full_name, file_path=file_path,
                             max_matches=max(total, max_chunks) + 4,
+                            return_properties=_bounded_read.chunk_properties(base),
                         )
                         for obj in resp_rows:
                             cp = obj.properties or {}
@@ -1204,6 +1243,8 @@ class CodeGraphQuery:
 
         except Exception as e:
             print(f"❌ Search error: {e}", file=sys.stderr)
+            if hook_format:
+                raise  # HR-1: an errored lookup is not an empty answer
 
     @staticmethod
     def _print_code_result(rendered: dict, rank: int, hook_format: bool,
@@ -1436,6 +1477,7 @@ class CodeGraphQuery:
             ref_query = SimpleNamespace(objects=code_identity_rows(
                 coll, "full_name", reference_name, "",
                 filter_cls=Filter, tolerant_limit=1,
+                return_properties=_bounded_read.similarity_reference_properties(collection),
             ))
 
             if not ref_query.objects:
@@ -1543,7 +1585,8 @@ class CodeGraphQuery:
                         hook_format: bool = False,
                         indexed_revision: bool = False,
                         source_file: Optional[str] = None,
-                        exclude_file: Optional[str] = None):
+                        exclude_file: Optional[str] = None,
+                        strict_bare_name: bool = False):
         """Structural query (dependencies, callers, etc.).
 
         v0.2.101 WP-B2: ``hook_format`` emits the compact CODE:-row block
@@ -1555,6 +1598,14 @@ class CodeGraphQuery:
         same-language identity check (cross-language only on an exact
         full_name equality — kills the WP-03b wrong-language hit class).
         All three default off: interactive CLI behaviour is unchanged.
+        ``strict_bare_name`` (v0.2.110 INJECT 2, the pre-Bash surface):
+        a bare leaf-name match is emitted only when specific — see
+        :func:`strict_bare_name_rows` — and only the target's own identity
+        counts as a ``full_name`` hit (:func:`strict_identity_rows`): a
+        token-superset sibling the tokenized read returned is another
+        entity, not the target. In hook format the matched rows are
+        also ranked own-repo-first before the row cut (INJECT 1b,
+        :func:`rank_target_rows_by_root`).
         """
         stamp = None
         if hook_format and indexed_revision:
@@ -1566,10 +1617,11 @@ class CodeGraphQuery:
                 # v0.2.102 L5: exact-then-tolerant module-path identity (the
                 # ONE shared home) — a tokenized `Equal + limit=1` could
                 # answer for `src/a_b.py` when asked for `src/a.py`.
-                dep_rows = code_identity_rows(
-                    coll, "path", target, "",
-                    filter_cls=Filter, tolerant_limit=1,
-                    return_references=QueryReference(link_on="imports"),
+                dep_rows = _structure_identity_rows(
+                    coll, "path", target, "query_structure.dependencies",
+                    tolerant_limit=1,
+                    return_properties=["path", "language"],
+                    return_references=_structure_reference("imports"),
                 )
                 response = SimpleNamespace(objects=dep_rows)
 
@@ -1650,6 +1702,13 @@ class CodeGraphQuery:
                 # MATCHING rows rather than candidates, which is also what
                 # makes the truncation signal below meaningful.
                 coll = self.client.collections.get(self._coll("CodeFunction"))
+                # v0.2.110 INJECT 1b/2: the comparison forms of the project's
+                # OWN repo root, resolved once per query (a handful of stats,
+                # no hub round-trip). None = the root cannot be named, and
+                # both consumers below then leave the row order alone.
+                own_forms = (
+                    own_source_forms(_calling_project_root()) if hook_format else None
+                )
                 # The target's own row(s). `full_name` is NOT unique: a chunked
                 # function is N rows, and (live data) the same qualified name
                 # legitimately exists in several files. Collect every uuid —
@@ -1675,6 +1734,18 @@ class CodeGraphQuery:
                     tolerant_limit=TARGET_ROWS_LIMIT,
                 ))
 
+                if hook_format and strict_bare_name:
+                    # v0.2.110 INJECT 2, fix round 1: that read is EXACT
+                    # THEN TOLERANT. On an exact miss it returns whatever the
+                    # tokenized `full_name` filter matched (`run` answered by
+                    # `mod.run_all`), and a non-empty answer used to skip the
+                    # strict filter below entirely. On the pre-Bash surface
+                    # only the target's own identity counts as found; a
+                    # tolerant-only answer reads as a miss and takes the
+                    # bare-name retry, where the strict filter applies.
+                    response = SimpleNamespace(objects=strict_identity_rows(
+                        response.objects, target))
+
                 if not response.objects and hook_format:
                     # WP-B2 leaf-name fallback: injection surfaces extract
                     # enclosing symbols as BARE leaf names (`bar`, not
@@ -1686,12 +1757,26 @@ class CodeGraphQuery:
                         base_props=target_props,
                         tolerant_limit=TARGET_ROWS_LIMIT,
                     ))
+                    if response.objects and strict_bare_name:
+                        # v0.2.110 INJECT 2: on the pre-Bash surface a bare
+                        # leaf-name match must be specific (the named source
+                        # file, or the single own-repo entity of that name).
+                        response = SimpleNamespace(objects=strict_bare_name_rows(
+                            response.objects, source_file, own_forms,
+                            leaf=_caller_match_terms(target)[-1]))
 
                 if not response.objects:
                     if hook_format:
                         return
                     print(f"❌ Function '{target}' not found")
                     return
+
+                if hook_format:
+                    # v0.2.110 INJECT 1b: rank own-repo rows ahead of extra
+                    # code-folder rows BEFORE the HOOK_FORMAT_MAX_ROWS cut
+                    # (unstamped rows rank with the own repo). Ordering only.
+                    response = SimpleNamespace(objects=rank_target_rows_by_root(
+                        response.objects, own_forms))
 
                 target_uuids = {str(obj.uuid) for obj in response.objects}
                 # v0.2.105 (#512C): the roots the callee lives in. Empty (no
@@ -1708,23 +1793,33 @@ class CodeGraphQuery:
                 # single-root graph keeps the exact pre-scope fetch size.
                 CALLERS_FETCH_LIMIT = 50
                 scan_limit = _caller_scan_limit(CALLERS_FETCH_LIMIT, False)
-                caller_response = coll.query.fetch_objects(
+                caller_response = _structure_fetch_objects(
+                    coll, "query_structure.callers",
                     filters=Filter.by_property("call_names").contains_any(
                         _caller_match_terms(target)
                     ),
                     limit=scan_limit,
-                    return_references=QueryReference(link_on="calls"),
+                    return_properties=[
+                        "full_name", "signature", "file_path", "start_line",
+                        "chunk_num", "project_source",
+                    ],
+                    return_references=_structure_reference("calls"),
                 )
                 if _caller_page_proves_mixed(
                         caller_response.objects, target_roots,
                         CALLERS_FETCH_LIMIT):
                     scan_limit = _caller_scan_limit(CALLERS_FETCH_LIMIT, True)
-                    caller_response = coll.query.fetch_objects(
+                    caller_response = _structure_fetch_objects(
+                        coll, "query_structure.callers.mixed",
                         filters=Filter.by_property("call_names").contains_any(
                             _caller_match_terms(target)
                         ),
                         limit=scan_limit,
-                        return_references=QueryReference(link_on="calls"),
+                        return_properties=[
+                            "full_name", "signature", "file_path", "start_line",
+                            "chunk_num", "project_source",
+                        ],
+                        return_references=_structure_reference("calls"),
                     )
 
                 # `call_names` holds BARE leaf names, so a name match alone can
@@ -1813,24 +1908,34 @@ class CodeGraphQuery:
                             # rows), so the latency-budgeted hook path pays
                             # it only in graphs that actually hold an extra
                             # code folder's rows.
-                            resp = coll.query.fetch_objects(
+                            resp = _structure_fetch_objects(
+                                coll, "query_structure.callers.hook",
                                 filters=Filter.by_property("call_names").contains_any(
                                     terms
                                 ),
                                 limit=_caller_scan_limit(
                                     CALLERS_FETCH_LIMIT, False),
-                                return_references=QueryReference(link_on="calls"),
+                                return_properties=[
+                                    "full_name", "signature", "file_path", "start_line",
+                                    "chunk_num", "project_source",
+                                ],
+                                return_references=_structure_reference("calls"),
                             )
                             if _caller_page_proves_mixed(
                                     resp.objects, entity_roots,
                                     CALLERS_FETCH_LIMIT):
-                                resp = coll.query.fetch_objects(
+                                resp = _structure_fetch_objects(
+                                    coll, "query_structure.callers.hook_mixed",
                                     filters=Filter.by_property("call_names").contains_any(
                                         terms
                                     ),
                                     limit=_caller_scan_limit(
                                         CALLERS_FETCH_LIMIT, True),
-                                    return_references=QueryReference(link_on="calls"),
+                                    return_properties=[
+                                        "full_name", "signature", "file_path", "start_line",
+                                        "chunk_num", "project_source",
+                                    ],
+                                    return_references=_structure_reference("calls"),
                                 )
                         group_confirmed = set()
                         for obj in resp.objects:
@@ -1934,9 +2039,13 @@ class CodeGraphQuery:
                 # chunk (the MCP's own selection) — the methods list lives on
                 # chunk 0, and a tokenized `limit=1` could hand back a
                 # sibling class or a non-canonical chunk.
-                methods_obj = pick_canonical_chunk(code_identity_rows(
-                    coll, "full_name", target, "",
-                    filter_cls=Filter, tolerant_limit=8,
+                methods_obj = pick_canonical_chunk(_structure_identity_rows(
+                    coll, "full_name", target, "query_structure.methods",
+                    tolerant_limit=8,
+                    return_properties=[
+                        "full_name", "file_path", "start_line", "language",
+                        "methods", "chunk_num",
+                    ],
                 ))
                 response = SimpleNamespace(
                     objects=[methods_obj] if methods_obj is not None else []
@@ -1978,10 +2087,13 @@ class CodeGraphQuery:
                 coll = self.client.collections.get(self._coll("CodeClass"))
                 # v0.2.102 L5: exact-then-tolerant identity + canonical chunk
                 # (the `extends` references live on chunk 0).
-                extends_obj = pick_canonical_chunk(code_identity_rows(
-                    coll, "full_name", target, "",
-                    filter_cls=Filter, tolerant_limit=8,
-                    return_references=QueryReference(link_on="extends"),
+                extends_obj = pick_canonical_chunk(_structure_identity_rows(
+                    coll, "full_name", target, "query_structure.extends",
+                    tolerant_limit=8,
+                    return_properties=[
+                        "full_name", "file_path", "start_line", "language", "chunk_num",
+                    ],
+                    return_references=_structure_reference("extends"),
                 ))
                 response = SimpleNamespace(
                     objects=[extends_obj] if extends_obj is not None else []
@@ -2035,9 +2147,9 @@ class CodeGraphQuery:
                 interactions_coll = self.client.collections.get(self._coll("CodeInteraction"))
                 func_coll = self.client.collections.get(self._coll("CodeFunction"))
                 # v0.2.102 L5: exact-then-tolerant identity (ONE shared home).
-                func_resp = SimpleNamespace(objects=code_identity_rows(
-                    func_coll, "full_name", target, "",
-                    filter_cls=Filter, tolerant_limit=1,
+                func_resp = SimpleNamespace(objects=_structure_identity_rows(
+                    func_coll, "full_name", target, "query_structure.interactions.function",
+                    tolerant_limit=1, return_properties=["full_name", "chunk_num"],
                 ))
                 # v0.2.46 V46-D: emit truncation signal (Pattern B). The
                 # `limit=50` is an intentional top-N cap, but previously
@@ -2045,15 +2157,20 @@ class CodeGraphQuery:
                 INTERACTIONS_FETCH_LIMIT = 50
                 if func_resp.objects:
                     source_uuid = str(func_resp.objects[0].uuid)
-                    ix_resp = interactions_coll.query.fetch_objects(
+                    ix_resp = _structure_fetch_objects(
+                        interactions_coll, "query_structure.interactions.function_rows",
                         filters=Filter.by_ref("source_function").by_id().equal(source_uuid),
-                        limit=INTERACTIONS_FETCH_LIMIT
+                        limit=INTERACTIONS_FETCH_LIMIT,
+                        return_properties=[
+                            "interaction_type", "direction", "protocol", "endpoint",
+                            "confidence", "raw_target", "description",
+                        ],
                     )
                 else:
                     mod_coll = self.client.collections.get(self._coll("CodeModule"))
-                    mod_resp = SimpleNamespace(objects=code_identity_rows(
-                        mod_coll, "path", target, "",
-                        filter_cls=Filter, tolerant_limit=1,
+                    mod_resp = SimpleNamespace(objects=_structure_identity_rows(
+                        mod_coll, "path", target, "query_structure.interactions.module",
+                        tolerant_limit=1, return_properties=["path"],
                     ))
                     if not mod_resp.objects:
                         if hook_format:
@@ -2061,9 +2178,14 @@ class CodeGraphQuery:
                         print(f"❌ Function or module '{target}' not found")
                         return
                     source_uuid = str(mod_resp.objects[0].uuid)
-                    ix_resp = interactions_coll.query.fetch_objects(
+                    ix_resp = _structure_fetch_objects(
+                        interactions_coll, "query_structure.interactions.module_rows",
                         filters=Filter.by_ref("source_module").by_id().equal(source_uuid),
-                        limit=INTERACTIONS_FETCH_LIMIT
+                        limit=INTERACTIONS_FETCH_LIMIT,
+                        return_properties=[
+                            "interaction_type", "direction", "protocol", "endpoint",
+                            "confidence", "raw_target", "description",
+                        ],
                     )
 
                 truncated = len(ix_resp.objects) >= INTERACTIONS_FETCH_LIMIT
@@ -2121,6 +2243,10 @@ class CodeGraphQuery:
 
         except Exception as e:
             print(f"❌ Structure query error: {e}", file=sys.stderr)
+            if hook_format:
+                # HR-1: a failed lookup must reach main() as an error so the
+                # injection router never caches it as "no callers".
+                raise
 
     def close(self):
         """Close Weaviate connection."""
@@ -2139,6 +2265,208 @@ class CodeGraphQuery:
 #: formatter caps are the last line of defence, not the only one.
 HOOK_FORMAT_MAX_ROWS = 5
 HOOK_FORMAT_MAX_ITEMS = 5
+
+#: v0.2.110 INJECT 1b — the sort rank of a matched entity row that comes
+#: from an EXTRA CODE FOLDER (its ``project_source`` shares no form with the
+#: project's own repo root). Own-repo rows rank 0, so a stable sort lists
+#: every own-repo entity ahead of every mirror entity BEFORE the
+#: ``HOOK_FORMAT_MAX_ROWS`` cut; unstamped legacy rows rank 0 too (an absent
+#: stamp is not evidence of another root — the convention
+#: ``_keep_caller_in_scope`` already applies). Field report: about half of
+#: the pre-Bash CODE hits came from a secondary indexed root, because the
+#: rows were cut in Weaviate's return order and nothing ranked by root.
+#: Ordering only — a mirror row is demoted, never dropped.
+EXTRA_ROOT_ROW_RANK = 1
+
+
+def own_source_forms(project_root: "Optional[str | Path]") -> Optional[frozenset]:
+    """The comparison forms of the project's OWN repo root, or None.
+
+    ``None`` (no root, or none resolvable) means "own vs extra cannot be
+    judged" and every consumer leaves the row order exactly as it was."""
+    if not project_root:
+        return None
+    try:
+        return _source_forms(str(project_root))
+    except Exception:  # noqa: BLE001 — defensive: an unresolvable root is "unknown"
+        return None
+
+
+def _row_is_own_repo(row, own_forms: Optional[frozenset]) -> bool:
+    """Does this row belong to the project's own repo?
+
+    Unknown own root → True for every row (nothing can be demoted). An
+    EMPTY stamp → True (unstamped legacy row). Otherwise the row's stamp
+    must share a comparison form with the own root."""
+    if own_forms is None:
+        return True
+    src = _row_project_source(row)
+    if not src:
+        return True
+    return bool(_source_forms(src) & own_forms)
+
+
+def rank_target_rows_by_root(rows: List, own_forms: Optional[frozenset]) -> List:
+    """Stable sort: own-repo rows first, extra-code-folder rows after
+    (v0.2.110 INJECT 1b — see :data:`EXTRA_ROOT_ROW_RANK`). Never reorders
+    inside a rank, so Weaviate's relevance order survives within each."""
+    return sorted(
+        rows,
+        key=lambda row: 0 if _row_is_own_repo(row, own_forms) else EXTRA_ROOT_ROW_RANK,
+    )
+
+
+def strict_bare_name_rows(rows: List, source_file: Optional[str],
+                          own_forms: Optional[frozenset],
+                          leaf: str = "") -> List:
+    """The rows a BARE leaf-name match may emit on the pre-Bash surface
+    (``--strict-bare-name``, v0.2.110 INJECT 2).
+
+    The hook-format callers branch retries on the bare ``name`` when the
+    exact ``full_name`` misses. Injection surfaces extract bare leaf names,
+    so that retry is what makes a Read of ``foo.py`` resolve its own
+    ``bar``; but a leaf taken from a COMMAND word or from a file's first
+    public symbol is often generic (``run``, ``say``, ``fin``), and the
+    retry resolved it to a crowd of same-named functions from every root.
+    A bare match must therefore be SPECIFIC:
+
+    * a row in the ``--source-file`` the surface named — the file the model
+      is reading or searching holds that def, an exact identity in context
+      (when the own root is known and an own-repo row is among them, a
+      mirror row with the same repo-relative path is not);
+    * else the leaf resolves to exactly ONE entity (one distinct
+      ``full_name``) in the project's own repo — then the bare name is
+      unambiguous and only those rows are kept (a mirror's same-named
+      stranger is not listed under it).
+
+    Anything else yields ``[]``: nothing is injected rather than a crowd.
+    An exact ``full_name`` hit never reaches this filter — it is a
+    qualified match. With no own root known, the entity count falls back to
+    every row (stamped or not).
+
+    ``leaf`` (fix round 1): the bare ``name`` this retry asked for. The
+    ``name`` read is the SAME tokenized Weaviate read as ``full_name``, so
+    its rows can carry a longer leaf (``run`` answered by ``run_all``); a
+    row whose own ``name`` is not ``leaf`` is not the named entity and is
+    dropped first. Empty keeps every row (direct callers)."""
+    if not rows:
+        return []
+    if leaf:
+        rows = [row for row in rows if _row_leaf(row) == leaf]
+        if not rows:
+            return []
+    if source_file:
+        in_file = [
+            row for row in rows
+            if _same_named_source_file(row, source_file)
+        ]
+        if in_file:
+            if own_forms is not None:
+                own_in_file = [r for r in in_file if _row_is_own_repo(r, own_forms)]
+                if own_in_file:
+                    return own_in_file
+            return in_file
+    pool = rows if own_forms is None else [r for r in rows if _row_is_own_repo(r, own_forms)]
+    distinct = {
+        str((row.properties or {}).get("full_name") or "") for row in pool
+    }
+    return list(pool) if len(distinct) == 1 else []
+
+
+def _row_file_path(row) -> str:
+    try:
+        return str((row.properties or {}).get("file_path") or "")
+    except Exception:  # noqa: BLE001 — defensive on mocked objects
+        return ""
+
+
+def _full_name_key(full_name: str) -> str:
+    """A ``full_name`` with its qualifier separators unified: Rust's ``::``
+    and Python's ``.`` spell the same qualified name (``mod::run`` is
+    ``mod.run``), exactly as :func:`weaviate_mcp.server._caller_match_terms`
+    splits on either."""
+    return str(full_name or "").replace("::", ".")
+
+
+def strict_identity_rows(rows: List, target: str) -> List:
+    """Of the rows a ``full_name`` read returned, those that ARE ``target``
+    (``--strict-bare-name``, fix round 1, review finding 2).
+
+    The read is exact-then-tolerant: when no row's ``full_name`` equals the
+    target, Weaviate's word tokenization still answers with every row whose
+    tokens are a SUPERSET of the target's — ``run`` gets ``mod.run_all``,
+    ``mod.run`` gets ``a.mod.run``. Those are other entities. A strict
+    caller keeps a row only when its ``full_name`` is the target itself, in
+    either qualifier spelling. Order is preserved; the input is not
+    touched."""
+    wanted = _full_name_key(target)
+    if not wanted:
+        return []
+    return [
+        row for row in rows
+        if _full_name_key((row.properties or {}).get("full_name")) == wanted
+    ]
+
+
+def _row_leaf(row) -> str:
+    try:
+        return str((row.properties or {}).get("name") or "")
+    except Exception:  # noqa: BLE001 — defensive on mocked objects
+        return ""
+
+
+def _same_named_source_file(row, source_file: str) -> bool:
+    """STRICT path identity for the pre-Bash bare-name match (fix round 1,
+    review finding 3): is this row defined in the ``--source-file`` the
+    surface named?
+
+    The tolerant home (:func:`_same_source_file` → ``names_same_path``)
+    accepts a whole-segment SUFFIX on purpose, and that is right for the
+    ``--exclude-file`` filter and the reverse-imports lookup. It is wrong
+    for an identity decision: a root-level ``ingest.py`` row must not pass
+    as ``/proj/app/tools/ingest.py``. So the two paths are compared
+    EXACTLY after normalisation — POSIX separators, ``.`` / ``..`` /
+    duplicate slashes folded, case-folded on Windows (the same rule the
+    caller scope applies to ``project_source``, its module flag):
+
+    * a repo-relative ``--source-file`` is compared with the row's
+      repo-relative ``file_path``;
+    * an ABSOLUTE ``--source-file`` is compared with the row RESOLVED as
+      ``<project_source>/<file_path>`` — the root the row was walked from,
+      in each of its comparison forms (raw and realpath-resolved: a
+      symlinked root must not hide the row). A row with no stamp cannot be
+      resolved and is not in the file.
+
+    Pure + hermetically testable."""
+    file_path = _norm_source_path(_row_file_path(row))
+    if not file_path or file_path in (".", ".."):
+        return False
+    wanted = _norm_source_path(source_file)
+    if not wanted or wanted in (".", ".."):
+        return False
+    if not _is_abs_source_path(wanted):
+        return file_path == wanted
+    root = _row_project_source(row)
+    if not root:
+        return False
+    roots = set(_source_forms(root)) | {_norm_source_path(root)}
+    for form in roots:
+        if posixpath.normpath(posixpath.join(_norm_source_path(form), file_path)) == wanted:
+            return True
+    return False
+
+
+def _norm_source_path(path: str) -> str:
+    """A path in the strict comparison form: POSIX separators, normalised,
+    lower-cased on Windows (:data:`weaviate_mcp.server._CASEFOLD_PROJECT_SOURCES`)."""
+    norm = posixpath.normpath(str(path or "").replace("\\", "/"))
+    return norm.lower() if _CASEFOLD_PROJECT_SOURCES else norm
+
+
+def _is_abs_source_path(norm: str) -> bool:
+    """A normalised POSIX path that is absolute: a leading slash, or a
+    Windows drive letter (``C:/…``)."""
+    return norm.startswith("/") or bool(re.match(r"^[A-Za-z]:/", norm))
 
 
 def format_structure_hook_block(
@@ -2202,7 +2530,10 @@ def _same_source_file(a: str, b: str) -> bool:
     tool_input carried (often absolute). Delegates to the ONE home
     (``vco_lib.weaviate_exact_match.names_same_path``) — the same rule the
     MCP's reverse-imports lookup confirms with (v0.2.102 L4). Pure +
-    hermetically testable."""
+    hermetically testable. TOLERANT by design (a whole-segment suffix is
+    the same file); the one place that must not tolerate a suffix — the
+    pre-Bash bare-name identity — has its own strict variant
+    (:func:`_same_named_source_file`)."""
     return names_same_path(a, b)
 
 
@@ -2389,6 +2720,18 @@ def build_parser() -> argparse.ArgumentParser:
                                        "file is this path — the Edit surface passes the "
                                        "edited file so self-file callers are not "
                                        "re-injected (§2.1 'self-file excluded')."))
+    # v0.2.110 INJECT 2 — the pre-Bash surface passes this: a bare leaf-name
+    # match must be specific (in --source-file, or the only entity of that
+    # name in the project's own repo) instead of a crowd of same-named
+    # functions from every root.
+    structure_parser.add_argument('--strict-bare-name', action='store_true',
+                                 help=("(--hook-format, callers) emit a bare leaf-name "
+                                       "match only when it is specific: a row in "
+                                       "--source-file (that exact file), or the single "
+                                       "entity of that name in the project's own repo. "
+                                       "An exact full_name hit is unaffected; a "
+                                       "longer name the tokenized read returned in its "
+                                       "place is not a hit."))
     return parser
 
 
@@ -2463,6 +2806,7 @@ def main(argv=None):
                 indexed_revision=getattr(args, 'indexed_revision', False),
                 source_file=getattr(args, 'source_file', None),
                 exclude_file=getattr(args, 'exclude_file', None),
+                strict_bare_name=getattr(args, 'strict_bare_name', False),
             )
 
         return 0

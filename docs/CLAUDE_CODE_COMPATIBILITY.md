@@ -114,13 +114,21 @@ placeholder. The mechanism, per OS:
   i.e. the session's starting directory, which is exactly what the
   pre-v0.2.97 relative form resolved against. It is never worse than the
   old behaviour and fixes the moved-cwd failure.
-- **Windows** — `powershell -NoProfile -ExecutionPolicy Bypass -File
-  "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1"` with the EXACT placeholder.
-  Placeholder substitution is Claude Code's documented mechanism and works
-  whichever shell the command is spawned through (Git Bash, or PowerShell
-  when Git Bash is absent). A `:-` default is deliberately NOT used here:
-  it is POSIX-only parameter expansion and would break under the
-  PowerShell shell fallback.
+- **Windows** — Claude Code **exec form** (`args: string[]`, introduced in
+  Claude Code **2.1.139**; required for VCO v0.2.110+ on Windows):
+  `"command": "powershell.exe"`, `"args": ["-NoProfile", "-NonInteractive",
+  "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.ps1"]`.
+  With `args` present, Claude Code resolves `powershell.exe` directly and
+  spawns it with no Git Bash shell hop (`claude → powershell.exe`),
+  substituting `${CLAUDE_PROJECT_DIR}` into each `args` element as a plain
+  string (no quoting needed even for paths with spaces; `-File` propagates
+  the script's exit code directly, including exit 2). A `:-` default is
+  deliberately NOT used here: exec form performs plain-string placeholder
+  substitution with no POSIX shell expansion. An older Claude Code below
+  `2.1.139` ignores `args` and spawns bare `powershell.exe` with no
+  arguments (hanging until hook timeout); `vco doctor` and `install.py`
+  check `claude --version` against `vco_lib.claude_cli.MIN_EXEC_FORM_CLAUDE_CODE_VERSION`
+  (`2.1.139`) and emit `claude_code_below_min_version` when too old.
 
 **Windows caveat** ([claude-code#71924](https://github.com/anthropics/claude-code/issues/71924)):
 on Windows / Claude Desktop there are reports of `CLAUDE_PROJECT_DIR` being
