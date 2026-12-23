@@ -1009,7 +1009,6 @@ def wait_for_weaviate_ready(
     import http.client
     import time
     import urllib.error
-    import urllib.request
 
     ready_url = f"{weaviate_url.rstrip('/')}/v1/.well-known/ready"
     deadline = time.monotonic() + deadline_seconds

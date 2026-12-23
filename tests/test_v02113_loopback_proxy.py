@@ -14,7 +14,6 @@ import ast
 import http.server
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import threading
