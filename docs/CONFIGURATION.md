@@ -1119,6 +1119,8 @@ A stored text (description, summary, chunk summary) is always **strictly shorter
 
 The **whole note** is sent (before: its first 3 000–4 000 characters). Only a text larger than the answering backend's window is cut — the local model holds about 16 000 characters, OpenAI 250 000, the others 300 000 — and then the beginning and the end go out, with a line in the prompt that says how much was left out.
 
+The summary node of a long document in `documents/` follows the same two rules.
+
 Code summaries follow the same rules on the entity's code, with their own sizes: below 200 characters no text and no model call, below 400 a one-line summary only.
 
 ### Circuit breaker (usage limits and outages)

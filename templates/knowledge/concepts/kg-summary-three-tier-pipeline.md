@@ -3,25 +3,31 @@ title: KG-Summary Generation Pipeline — Backend Ladder
 type: concept
 tags: [orchestrator, kg, hooks, ollama, claude-code, summarization, low-level-implementation, cross-platform]
 created: 2026-04-27T05:30:00Z
-updated: 2026-12-16T12:00:00Z
+updated: 2026-12-23T12:00:00Z
 status: active
 ---
 
 # KG-Summary Generation Pipeline — Backend Ladder
 
-Auto-generated 2-3 sentence summaries for every KG node, written to `knowledge/.node_formats.json` and consumed by KG retrieval clients (summarized retrieval tier + `hybrid_search` descriptions detail level). Triggered by a `PostToolUse` hook on `Edit/Write(knowledge/**/*.md)` and `store_knowledge_node` MCP calls.
+Auto-generated descriptions (1-4 sentences) and summaries (1-2 sentences) of KG nodes, always shorter than the node, written to `knowledge/.node_formats.json` and consumed by KG retrieval clients (summarized retrieval tier + `hybrid_search` descriptions detail level). Triggered by a `PostToolUse` hook on `Edit/Write(knowledge/**/*.md)` and `store_knowledge_node` MCP calls.
 
 ## Backend selection (auto, in order)
 
 1. **`claude` CLI on PATH** — best quality, requires CLI install (Max sub OAuth or API key). Gated by a smoke-test, not just `--version`, so an installed-but-unauthenticated CLI doesn't get picked. Since v0.2.112 it asks for Claude Sonnet (the `sonnet` alias) at medium effort.
-2. **z.ai GLM (cloud, `zai`)** — selectable only when the z.ai key resolves on this machine, through the model gateway's own vendor registry and key resolver; the model is the gateway fallback ladder's cheap rung for that vendor (GLM-5.3-Flash), at medium effort. No key → the tier is skipped with a log line, never an error.
-3. **QwenCloud (cloud, `qwen`)** — the same shape on the qwen key, on DeepSeek V4.1 Flash. `medium` effort is sent; QwenCloud's endpoint maps it to `high` on this model itself.
-4. **Local model server** (local, FREE; llama.cpp since v0.2.111, Ollama before — tier id `ollama`) at `http://localhost:11435` — the machine's ONE generation model (see "Local model defaults" below). The tier is **skipped** when the server does not already hold that model (nothing is placed at runtime), and **deferred** — the node stays owed for the next run — while a code-graph embedding walk is running or free VRAM is below a floor derived from the model's own size (on-disk weights plus a KV-cache margin; 8192 MB when the size cannot be read; override `KG_SUMMARY_MIN_FREE_VRAM_MB`). A model already resident on the server needs no new VRAM, so the floor is not applied to it.
-5. **OpenAI API (opt-in)** — needs a key **and** consent: the `kg_summary_openai_consent` app_state key (default false; set via launcher Preferences → KG Summaries; operator bypass `--force-api`). Costs apply. The only consent-gated tier: z.ai and QwenCloud are subscriptions and need no consent.
-6. **`ANTHROPIC_API_KEY` direct** — legacy opt-in fallback, cost warning logged.
-7. **Skip** — friendly log line naming why no tier was selectable; the per-node run exits 0.
+2. **The cloud vendors (`kimi`, `zai`, `qwen`)** — the same models, in the same order, as the KG commit reviewer's fallbacks (`[fallback] gateway_rungs` in `vco_lib/kg_reviewer_config.toml`, the one table both read): Kimi K3.1 Pro, GLM-5.4, DeepSeek V4.1 Flash, at medium effort. Each is selectable only when its key resolves on this machine, through the model gateway's own vendor registry and key resolver, and the provider is not switched off in the launcher; otherwise it is skipped with a log line, never an error. A reply with no text, or cut at the token limit, is never stored: the item goes to the next backend.
+3. **Local model server** (local, FREE; llama.cpp since v0.2.111, Ollama before — tier id `ollama`) at `http://localhost:11435` — the machine's ONE generation model (see "Local model defaults" below). The tier is **skipped** when the server does not already hold that model (nothing is placed at runtime), and **deferred** — the node stays owed for the next run — while a code-graph embedding walk is running or free VRAM is below a floor derived from the model's own size (on-disk weights plus a KV-cache margin; 8192 MB when the size cannot be read; override `KG_SUMMARY_MIN_FREE_VRAM_MB`). A model already resident on the server needs no new VRAM, so the floor is not applied to it.
+4. **OpenAI API (opt-in)** — needs a key **and** consent: the `kg_summary_openai_consent` app_state key (default false; set via launcher Preferences → KG Summaries; operator bypass `--force-api`). Costs apply. The only consent-gated tier: the cloud vendors are subscriptions and need no consent.
+5. **`ANTHROPIC_API_KEY` direct** — legacy opt-in fallback, cost warning logged.
+6. **Skip** — friendly log line naming why no tier was selectable; the per-node run exits 0.
 
-Forced via env: `KG_SUMMARY_BACKEND=cli|zai|qwen|ollama|openai|api|skip` (`zai` = z.ai GLM, `qwen` = QwenCloud, `api` = Anthropic direct, `openai` = OpenAI). Unset, the launcher's Preferences → KG Summaries backend pin applies (`kg_summary_backend_override`, empty = auto). A forced backend is not probed for availability — a forced `ollama` bypasses the walk/VRAM deferral — and a forced `openai` still needs consent (or `--force-api`).
+Forced via env: `KG_SUMMARY_BACKEND=cli|kimi|zai|qwen|ollama|openai|api|skip` (`kimi` = Kimi Code, `zai` = z.ai GLM, `qwen` = QwenCloud, `api` = Anthropic direct, `openai` = OpenAI). Unset, the launcher's Preferences → KG Summaries backend pin applies (`kg_summary_backend_override`, empty = auto). A forced backend is not probed for availability — a forced `ollama` bypasses the walk/VRAM deferral — and a forced `openai` still needs consent (or `--force-api`).
+
+## Length and coverage (v0.2.113)
+
+- **Strictly shorter.** A stored text always has fewer characters than its source. The prompt states a limit scaled to the note (at most 1000 for the description, 500 for the summary, 300 for a chunk). An answer that is not shorter is asked for once more, then not stored: the entry's `omitted` map says `answer_not_shorter`.
+- **The whole note is sent.** Only a text larger than the answering tier's window is cut (about 16 000 characters for the local model, 250 000 for OpenAI, 300 000 for the others): its beginning and end go out, with a line between them that says how much is left out.
+- **Under 600 characters: no model call.** The entry records `omitted: source_too_short`, retrieval shows the note's own text, and nothing reports it as missing.
+- **Older entries**: one whose text is as long as its note is rewritten once, by the next ordinary sync; every other entry stays. The rule's home is `vco_lib/summary_length.py`, shared with the code summaries and the summary node of a long document.
 
 ## What moves you DOWN the ladder (v0.2.92, extended v0.2.96)
 
@@ -39,7 +45,7 @@ The order above says which tier is preferred. Until v0.2.92 nothing said how to 
 
 The latch is a JSON file in the VCT state dir, not an in-process dict, because the generator runs **one process per node** — an in-process latch would be re-armed once per node. It expires rather than persisting: a recovered endpoint must work again without the user deleting a file. Kill switch `VCO_SUMMARY_BREAKER=off`. A backend named explicitly via `KG_SUMMARY_BACKEND` is never auto-demoted or substituted.
 
-**2. Non-answer gate — a CONTENT condition.** A reply that is a refusal or a canned prompt-back (`"Ready. What do you need summarized?"`, `"I cannot..."`, an empty or sub-8-character string) is **not** a summary. `is_non_answer()` is prefix-anchored on purpose: a real technical summary may *mention* a refusal phrase, it does not *begin* with one. A non-answer **raises** and is never cached; it deliberately does **not** demote the tier and does **not** fall through to the next one — falling through is what would have hidden the Windows defect below, by quietly re-answering on the local model server. A content refusal (since v0.2.104) is **flagged, not final**: the node gets a `refused` entry in the `.node_formats.json` sidecar with no summary, one plain `REFUSED <path>` line is printed, the run exits 0 and never arms the auto-retry deferral — and the next ordinary sync tries the node again (a model may answer later, and a flagged entry is never treated as a usable summary). Other non-answers keep the old rule: not cached, and the per-node run exits 1.
+**2. Non-answer gate — a CONTENT condition.** A reply that is a refusal or a canned prompt-back (`"Ready. What do you need summarized?"`, `"I cannot..."`, an empty or sub-8-character string) is **not** a summary. `is_non_answer()` is prefix-anchored on purpose: a real technical summary may *mention* a refusal phrase, it does not *begin* with one. A non-answer **raises** and is never cached; it deliberately does **not** demote the tier and does **not** fall through to the next one — falling through is what would have hidden the Windows defect below, by quietly re-answering on the local model server. A content refusal (since v0.2.104) is **flagged, not final**: the node gets a `refused` entry in the `.node_formats.json` sidecar with no summary, one plain `REFUSED <path>` line is printed, the run exits 0 and never arms the auto-retry deferral — and the next ordinary sync tries the node again (a model may answer later, and a flagged entry is never treated as a usable summary). Other non-answers are not cached either: the per-node run exits 1, the `--all` run counts them and still exits 0. A cloud vendor's reply without a complete text ends the same way when no tier is left below it.
 
 The read side matters as much as the write side: the generator (in both its per-node and `--all` modes) treats a *stored* non-answer as **not satisfied**, so poisoned rows regenerate on the next ordinary run with no user action. A stored non-answer chunk summary invalidates its entry; a **missing** chunk summary does not — absent is not poisoned, and treating it as such would re-run two whole-node LLM calls on every sync for any node whose chunk fetch keeps failing.
 
@@ -58,7 +64,7 @@ The model is resolved by `vco_lib.summary_model` (`python -m vco_lib.summary_mod
 
 ## Title resolution
 
-The generator extracts the node title from the YAML frontmatter `title:` field. When the frontmatter omits a title (or the file has no frontmatter block at all), it falls back to the body H1 (`# Heading`) so a malformed node still gets a summary rather than being skipped. Nodes that resolve to no title at all are skipped with a log line. Well-formed nodes carry the standard frontmatter (`title`, `type`, `tags`, `created`, `updated`, `status`) which the rest of the graph-integrity tooling relies on.
+The generator extracts the node title from the YAML frontmatter `title:` field. When the frontmatter omits a title (or the file has no frontmatter block at all), it falls back to the body H1 (`# Heading`), then to the file name, as the search index does. Only a file with no text is skipped, with a log line. Well-formed nodes carry the standard frontmatter (`title`, `type`, `tags`, `created`, `updated`, `status`) which the rest of the graph-integrity tooling relies on.
 
 ## Files
 
@@ -74,7 +80,7 @@ The bulk pass saves the sidecar atomically after each generated node (a kill mid
 
 | Exit | Meaning | What kg-sync records |
 |---|---|---|
-| `0` | the pass completed — nodes may be skipped (unchanged, archived) or refused (flagged in the sidecar, retried by the next sync) | nothing |
+| `0` | the pass completed — nodes may be skipped (unchanged, archived, too short), refused (flagged in the sidecar) or unanswered; the next sync retries the last two | nothing |
 | `1` | a node errored for a non-refusal reason (transport, parse) — possibly transient | `kg_node_formats_refresh_failed` (auto-retryable) |
 | `3` | no summary backend was selectable (deferred or unconfigured) — nothing written, nodes stay owed | `kg_node_formats_backend_unavailable` (environmental), never an auto-retry of a full sync |
 
@@ -82,9 +88,9 @@ The bulk pass saves the sidecar atomically after each generated node (a kill mid
 
 ## Failure modes (recurring)
 
-- **30s timeout too short** for large nodes (~9k chars body) → per-call timeout bumped to 180s (`KG_SUMMARY_TIMEOUT`). The hook runs the generator `nohup` in the background, so the per-call timeout doesn't gate the user.
+- **30s timeout too short** for large nodes (~9k chars body) → per-call timeout bumped to 180s, 600s for the cloud vendors (`KG_SUMMARY_TIMEOUT`). The hook runs the generator `nohup` in the background, so the per-call timeout doesn't gate the user.
 - **Race condition** when 4-way parallel generators wrote to the same JSON file → last-writer-wins, only a fraction of saves persisted. Fix: backfill runs sequentially — today the one `--all` pass in a single process, saving atomically after each node; the runtime hook is single-call so unaffected.
-- **Skipped nodes missing title** → the generator falls back to the body H1 before skipping, so only nodes with neither a frontmatter title nor an H1 are skipped.
+- **Skipped nodes missing title** → the generator falls back to the body H1, then to the file name, so only a file with no text is skipped.
 - **Cached non-answers, frozen by the hash gate** (v0.2.92) → a field scan found 43% of one project's stored summaries holding `"Ready. What do you need summarized?"`. The content hash of the unchanged source file kept matching, so the row never regenerated. Root cause was the Windows argv defect below, not model quality; the fix has two halves — stop producing them (stdin), and stop treating a stored one as satisfied (the non-answer gate above).
 
 ## Cross-platform footguns

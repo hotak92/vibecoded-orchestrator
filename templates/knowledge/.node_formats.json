@@ -241,11 +241,11 @@
   },
   "knowledge/concepts/kg-summary-three-tier-pipeline.md": {
     "title": "KG-Summary Generation Pipeline — Backend Ladder",
-    "description": "Generates automatic 2-3 sentence summaries for every KG node, written to `knowledge/.node_formats.json",
-    "summary": "Auto-generates 2–3 sentence summaries for every KG node into `knowledge/.node_formats.json` (triggered by a PostToolUse hook on `knowledge/**/*.md` edits and `store_knowledge_node` MCP calls) by descending a seven-rung backend ladder: `claude` CLI (smoke-tested, not just `--version`-checked",
-    "generated_at": "2026-12-17T01:43:16.451091+00:00",
-    "backend": "zai",
-    "content_hash": "23dcd3553285a88c",
+    "description": "The KG-summary pipeline writes a description and a summary of each knowledge node to `knowledge/.node_formats.json`, which retrieval shows in place of the full text; a PostToolUse hook runs `generate-kg-summary.py` per edited node, and `--all` backfills in bulk. Backends are tried in order: the `claude` CLI (Sonnet, medium effort), the KG commit reviewer's cloud fallbacks (Kimi K3.1 Pro, GLM-5.4, DeepSeek V4.1 Flash), the local llama.cpp model, OpenAI with consent, then the Anthropic API; a persisted circuit breaker leaves a tier that hits a quota, auth or repeated error, and refusals or non-answers are never cached. The whole note is sent, every stored text is strictly shorter than its note, and a note under 600 characters gets no model call. Read it when summaries are missing, degraded or came from an unexpected backend, or before changing the ladder, its exit codes or its Windows subprocess handling.",
+    "summary": "KG node summaries come from one shared backend ladder (`summary_backends.py`): `claude` CLI, then Kimi K3.1 Pro, GLM-5.4 and DeepSeek V4.1 Flash, the local model, OpenAI (consent) and the Anthropic API, with a persisted circuit breaker between tiers. `generate-kg-summary.py` is the only writer of `.node_formats.json`; it reads the whole note, stores only texts shorter than it, and skips notes under 600 characters.",
+    "generated_at": "2026-12-23T05:11:15.142984+00:00",
+    "backend": "cli",
+    "content_hash": "54cf5e5d29085841",
     "total_chunks": 1
   },
   "knowledge/concepts/knowledge-graph.md": {
