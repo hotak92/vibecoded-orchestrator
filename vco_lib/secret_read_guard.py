@@ -77,10 +77,18 @@ MAY_READ_SECRET = re.compile(
 _ENV_WORD = re.compile(
     r"\b(?:env|printenv|set|export|declare|typeset)\b|environmentvariables", re.IGNORECASE)
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
+#: Quoting and escapes of both shells, which the parser takes out of a word.
+_NO_QUOTING = {ord(c): None for c in "\\'\"`\r\n"}
 
 #: Stands for a substitution's unknown output inside a word's text.
 _SUB = "\x01"
 _MAX_DEPTH = 8
+#: Commands that run a command that runs a command …: past this the scan stops
+#: and the scanner refuses (see ``bash_security._secret_read_check``).
+_MAX_RERUNS = 32
+#: Characters the variables of one word may add. Values are filled in to
+#: recognise a PATH; ``X=$X$X…`` would otherwise grow without end.
+_MAX_EXPANSION = 4096
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -97,6 +105,17 @@ class _Word:
     subs: List[Tuple[str, "_Script"]] = field(default_factory=list)
     #: Variables whose VALUE the word expands to (``${#X}`` / ``${X:+y}`` not).
     vars: List[str] = field(default_factory=list)
+    #: ``text`` while the word is being read (``+=`` on it copies the word
+    #: every time: a megabyte argument took minutes).
+    buf: List[str] = field(default_factory=list, repr=False)
+
+    def add(self, piece: str) -> None:
+        if piece:
+            self.buf.append(piece)
+
+    def done(self) -> "_Word":
+        self.text, self.buf = "".join(self.buf), []
+        return self
 
 
 @dataclass
@@ -125,6 +144,8 @@ _KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "do", "done", "while"
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _BRACED = re.compile(r"(#?)!?([A-Za-z_]\w*)(.*)", re.DOTALL)
 _WORD_END = " \t\n;&|()<>"
+_PLAIN_RUN = re.compile(r"[^ \t\n;&|()<>\\'\"$`]+")
+_QUOTED_RUN = re.compile(r"[^\\\"$`]+")
 
 
 class _Bash:
@@ -277,7 +298,7 @@ class _Bash:
         word = _Word(quoted=True)
         while self.i < self.n:
             self.quoted_char(word)
-        return word
+        return word.done()
 
     def word(self) -> _Word:
         w = _Word()
@@ -287,14 +308,14 @@ class _Bash:
             if c in "<>" and s[self.i + 1:self.i + 2] == "(":
                 self.i += 2
                 w.subs.append(("proc", self.nested()))
-                w.text += _SUB
-            elif c == "(" and w.text.endswith("="):  # an array literal
+                w.add(_SUB)
+            elif c == "(" and w.buf and w.buf[-1].endswith("="):  # an array literal
                 self.i += 1
                 self.nested()
             elif c in _WORD_END:
                 break
             elif c == "\\":
-                w.text += s[self.i + 1:self.i + 2]
+                w.add(s[self.i + 1:self.i + 2])
                 self.i += 2
             elif c == "'" or s.startswith("$'", self.i):
                 ansi = c == "$"
@@ -303,7 +324,7 @@ class _Bash:
                 while self.i < self.n and s[self.i] != "'":
                     if ansi and s[self.i] == "\\":
                         self.i += 1
-                    w.text += s[self.i:self.i + 1]
+                    w.add(s[self.i:self.i + 1])
                     self.i += 1
                 self.i += 1
             elif c == '"':
@@ -315,22 +336,27 @@ class _Bash:
             elif c in "$`":
                 self.expansion(w)
             else:
-                w.text += c
-                self.i += 1
-        return w
+                self.run_of(_PLAIN_RUN, w)
+        return w.done()
+
+    def run_of(self, pattern: "re.Pattern[str]", w: _Word) -> None:
+        """Take the longest run of ordinary characters (at least one)."""
+        m = pattern.match(self.s, self.i)
+        end = m.end() if m else self.i + 1
+        w.add(self.s[self.i:end])
+        self.i = end
 
     def quoted_char(self, w: _Word) -> None:
         """One step inside double quotes."""
         c = self.s[self.i]
         if c == "\\":
             nxt = self.s[self.i + 1:self.i + 2]
-            w.text += nxt if nxt in ('"', "\\", "$", "`") else c + nxt
+            w.add(nxt if nxt in ('"', "\\", "$", "`") else c + nxt)
             self.i += 2
         elif c in "$`":
             self.expansion(w)
         else:
-            w.text += c
-            self.i += 1
+            self.run_of(_QUOTED_RUN, w)
 
     def nested(self) -> _Script:
         """The script up to the ``)`` closing the one just opened."""
@@ -343,7 +369,8 @@ class _Bash:
             return self.script(")")
         finally:
             self.depth -= 1
-            self.pending = outer + self.pending
+            outer.extend(self.pending)
+            self.pending = outer
 
     def expansion(self, w: _Word) -> None:
         s = self.s
@@ -355,16 +382,16 @@ class _Bash:
             self.i = end + 1
             if self.depth < _MAX_DEPTH:
                 w.subs.append(("cmd", _Bash(body, self.depth + 1).parse()))
-            w.text += _SUB
+            w.add(_SUB)
             return
         if s.startswith("$((", self.i):
             self.skip_arithmetic()
-            w.text += "0"
+            w.add("0")
             return
         if s.startswith("$(", self.i):
             self.i += 2
             w.subs.append(("cmd", self.nested()))
-            w.text += _SUB
+            w.add(_SUB)
             return
         if s.startswith("${", self.i):
             end, depth = self.i + 2, 1
@@ -379,15 +406,15 @@ class _Bash:
             hashed, name, rest = m.groups()
             if not hashed and not rest.startswith((":+", "+")):
                 w.vars.append(name)
-            w.text += "$" + name if not rest or rest[0] in ":-=" else "${" + inner + "}"
+            w.add("$" + name if not rest or rest[0] in ":-=" else "${" + inner + "}")
             return
         m = _NAME.match(s, self.i + 1)
         if m is None:
-            w.text += "$"
+            w.add("$")
             self.i += 1
             return
         w.vars.append(m.group())
-        w.text += "${" + m.group() + "}" if s[m.end():m.end() + 1].isalnum() else "$" + m.group()
+        w.add("${" + m.group() + "}" if s[m.end():m.end() + 1].isalnum() else "$" + m.group())
         self.i = m.end()
 
 
@@ -430,7 +457,8 @@ def _parse_powershell(text: str, depth: int = 0) -> _Script:
             elif op == "|":
                 pipe.append(stage)
                 stage = _Stage()
-            elif op == "&" and (stage.empty() or stage.words[-1].text.endswith("=")):
+            elif op == "&" and (
+                    stage.empty() or stage.words and stage.words[-1].text.endswith("=")):
                 continue  # the call operator, `& prog` / `$x = & prog`
             elif op in (";", "&&", "||", "&"):
                 pipe.append(stage)
@@ -542,6 +570,7 @@ class _Walk:
         self.tainted: set = set()
         self.cwd = ""
         self.depth = 0
+        self.reruns = 0
 
     # ── scripts and pipelines ────────────────────────────────────────────
     def run(self, script: _Script) -> bool:
@@ -595,7 +624,15 @@ class _Walk:
         """The word with the variables this command set filled in."""
         out = w.text
         for _ in range(2):
-            out = _VAR_REF.sub(lambda m: self.values.get(m.group(1)) or m.group(0), out)
+            room = _MAX_EXPANSION
+
+            def value(m: "re.Match[str]") -> str:
+                nonlocal room
+                known = self.values.get(m.group(1)) or m.group(0)
+                room -= len(known)
+                return known if room >= 0 else m.group(0)
+
+            out = _VAR_REF.sub(value, out)
         return out
 
     def carries(self, w: _Word, kinds: Tuple[str, ...] = ("cmd", "paren")) -> bool:
@@ -622,9 +659,10 @@ class _Walk:
                 self.run(script)
         if st.group is not None:
             return self.sink(st, self.run(st.group)), False, False
-        words = st.words
-        while words and self.bash_assignment(words[0]):
-            words = words[1:]
+        first = 0
+        while first < len(st.words) and self.bash_assignment(st.words[first]):
+            first += 1
+        words = st.words[first:]
         if not words:
             # `$(< file)` prints the file; plain assignments print nothing.
             return self.sink(st, self.reads_secret_stdin(st)), False, False
@@ -794,7 +832,13 @@ class _Walk:
     def rerun(self, words: List[_Word], st: _Stage) -> bool:
         bare = _Stage(words=words, redirs=[r for r in st.redirs if r[1] == "<"],
                       stdin_text=st.stdin_text)
-        return bool(words) and self.pipeline([bare])
+        if self.reruns >= _MAX_RERUNS:
+            raise RecursionError("too many commands inside commands")
+        self.reruns += 1
+        try:
+            return bool(words) and self.pipeline([bare])
+        finally:
+            self.reruns -= 1
 
     def vct_exec(self, args: List[_Word], st: _Stage) -> bool:
         split = next((i for i, a in enumerate(args) if a.text == "--"), None)
@@ -1031,9 +1075,11 @@ def _python_prints_secret(code: str) -> bool:
 
 
 def _may_search_env(cmd: str) -> bool:
-    """An environment word with a pipe after it (two searches, so linear)."""
+    """An environment word with a pipe after it, and somewhere the name a
+    search would look for (``TO"K"EN`` included). Three searches, so linear."""
     m = _ENV_WORD.search(cmd)
-    return m is not None and cmd.find("|", m.end()) >= 0
+    return (m is not None and cmd.find("|", m.end()) >= 0
+            and _SECRET_NAME.search(cmd.translate(_NO_QUOTING)) is not None)
 
 
 def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:

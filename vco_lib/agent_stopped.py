@@ -251,7 +251,7 @@ def format_records(project_root: str, rows: List[Dict[str, Any]], session_id: st
     """The coordinating chat's text ("" for no rows), newest first."""
     if not rows:
         return ""
-    from vco_lib.remedy_shell import command_line
+    from vco_lib.remedy_shell import agent_command_lines
 
     shown = rows[::-1][:MAX_SHOWN]
     lines = [
@@ -274,7 +274,7 @@ def format_records(project_root: str, rows: List[Dict[str, Any]], session_id: st
         lines.append(" ".join(parts))
     if len(rows) > len(shown):
         lines.append(f"- ... and {len(rows) - len(shown)} older ones")
-    command = command_line([
+    command = agent_command_lines([
         sys.executable, "-m", "vco_lib.agent_alerts", "done", "--project-root",
         str(Path(project_root).absolute()), "--agent", *(r["agent_id"] for r in shown),
     ])

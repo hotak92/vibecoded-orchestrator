@@ -148,6 +148,10 @@ def _python_sites() -> list[Site]:
                     for e in elts[i + 2:]:
                         if isinstance(e, ast.Starred):
                             strict = False
+                            # `"--agent", *ids`: the splat holds the flag's
+                            # own values, so one stands in for them.
+                            if toks and toks[-1] is not VALUE and toks[-1].startswith("--"):
+                                toks.append(VALUE)
                             break
                         toks.append(e.value if isinstance(e, ast.Constant)
                                     and isinstance(e.value, str) else VALUE)

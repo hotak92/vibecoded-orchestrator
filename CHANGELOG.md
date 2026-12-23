@@ -197,6 +197,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that captured one. The message shows what to run instead (`exec_with_secrets`, `vct exec`). Capturing a value in a
   variable, or piping it into the program that needs it, works as before. Searching the environment for a token is now
   also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell.
+- **A very long command no longer holds up the command check.** The check runs before every command. On a command of
+  many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
+  grows with the length.
 - **Claude Code's Read tool is denied the secret store.** New and existing projects get the rule `Read(~/.vct-secrets/**)`;
   your own permission rules are not touched, and if you delete the rule it stays deleted. `vct readme` prints the one
   document in there that is meant to be read.
@@ -281,7 +284,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An agent that stops on a quota, a provider error or its turn limit is no longer forgotten.** VCO now records it as stopped and
   unfinished: agent type and id, task, reason, worktree and time. The chat is told at its next step, and again after a
   compaction, after `/clear` and in a new session, until the agent answers again or you run the command printed with the
-  list. At most 50 such agents are kept, for 7 days. An agent that is only waiting, or that you stopped, is not listed.
+  list (on Windows, one line for the Bash tool and one for PowerShell). At most 50 such agents are kept, for 7 days. An agent that is only waiting, or that you stopped, is not listed.
   The `StopFailure` hook's timeout goes from 5 to 60 seconds, also in installed projects that never changed it.
 - **An install now sees values the launcher has just saved.** `read_app_state_key` opened `launcher.db` in a mode that
   skips the database's write-ahead log, so it could return the previous value of a key; it now reads what is committed.
@@ -293,6 +296,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project a session belongs to, the answer says that its own code was not searched, only the projects shared with it. A result's
   neighbours (the rest of a long function, the code around it, what it calls) now come from the project the result is
   from; before, a result of another project could be shown with code of a same-named file of yours.
+  line tool also finds its project and grants in a plain terminal with the hub stopped. A project always reaches its own
+  code: with the hub stopped and no VCO variables in the session, both tools take its name from the project's settings,
+  its registration, `.claude/env` or its folder. When VCO cannot tell which
+  project a session belongs to, the answer says that its own code was not searched, only the projects shared with it.
 - **A private note stays private after an edit.** The access you set on a note in the launcher's Knowledge Graph screen
   was lost the next time the note was edited, synced or stored again, so every project could read it. It is now carried
   over, and if it cannot be read the old rows are kept and the sync reports a failure. Setting it now covers all parts

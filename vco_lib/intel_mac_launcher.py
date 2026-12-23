@@ -16,7 +16,6 @@ local build of the current version is left alone.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +23,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Optional
 
+from vco_lib.atomic import atomic_replace_staged
 from vco_lib.console_text import subprocess_text_kwargs
 from vco_lib.deferral_probes import _on_disk_launcher_version, version_reached
 from vco_lib.launcher_acquire import VERIFY_OK, verify_sha256
@@ -102,7 +102,7 @@ def _refresh(root: Path, version: str, fetch: Fetch) -> tuple[str, str]:
         if code != VERIFY_OK:
             return "refused", f"the Intel launcher download was discarded: {detail}"
         slot.mkdir(parents=True, exist_ok=True)
-        # Beside the target, so every os.replace is atomic: a running binary
+        # Beside the target, so every replace is atomic: a running binary
         # keeps its old file, which overwriting in place would corrupt.
         staging = Path(tempfile.mkdtemp(prefix=".incoming-", dir=slot))
         try:
@@ -119,7 +119,7 @@ def _refresh(root: Path, version: str, fetch: Fetch) -> tuple[str, str]:
                     if not name.endswith(".json"):
                         (staging / name).chmod(0o755)
             for name in names:
-                os.replace(staging / name, slot / name)
+                atomic_replace_staged(staging / name, slot / name)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
     return "updated", f"Intel Mac launcher, hub and updater v{version} installed in launcher/dist/{SLOT}/"

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from vco_lib import container_session_answer as csa
 from vco_lib.containers import RuntimeResolution, RuntimeState
 
@@ -112,13 +112,13 @@ def test_the_shared_cli_answer_equals_the_plain_one(tmp_path: Path) -> None:
     stub.write_text(f'@echo x>>"{calls}"\r\n' if windows else
                     f"#!/bin/sh\necho x >> '{calls}'\n", encoding="utf-8")
     stub.chmod(0o755)
-    env = {**os.environ, "HOME": str(tmp_path), "PATH": str(tmp_path / "empty"),
-           "VCT_TOOL_SEARCH_DIRS": str(stub.parent), "VCT_CONTAINER_RUNTIME": "podman"}
+    extra = {"HOME": str(tmp_path), "PATH": str(tmp_path / "empty"),
+             "VCT_TOOL_SEARCH_DIRS": str(stub.parent), "VCT_CONTAINER_RUNTIME": "podman"}
 
     def ask(*flags: str) -> str:
         return subprocess.run(
             [sys.executable, "-m", "vco_lib.containers", "resolve", "--shell", *flags],
-            env=env, cwd=REPO, capture_output=True, text=True, encoding="utf-8",
+            env=child_env(**extra), cwd=REPO, capture_output=True, text=True, encoding="utf-8",
             timeout=60, check=True).stdout
 
     plain = ask()

@@ -108,6 +108,27 @@ def command_line(argv: "Sequence[Union[str, Path]]") -> str:
     return " ".join(quote(part) for part in argv)
 
 
+def powershell_line(argv: "Sequence[Union[str, Path]]") -> str:
+    """``argv`` as one PowerShell command: every part single-quoted (literal;
+    an embedded apostrophe doubled), behind the call operator a quoted program
+    path needs."""
+    return "& " + " ".join("'" + str(part).replace("'", "''") + "'" for part in argv)
+
+
+def agent_command_lines(argv: "Sequence[Union[str, Path]]") -> str:
+    """The command an AGENT is told to run, ready for its shell tool.
+
+    :func:`command_line` renders for a person's terminal. On Windows that form
+    fits neither tool an agent has: Git Bash eats the backslashes of an
+    unquoted ``C:\\…`` path and PowerShell does not call a quoted program
+    without ``&``. So Windows gets one line for each, labelled.
+    """
+    bash = shlex.join(str(part) for part in argv)
+    if not is_windows():
+        return bash
+    return steps(f"Bash: {bash}", f"PowerShell: {powershell_line(argv)}")
+
+
 def steps(*commands: str) -> str:
     """Render an ordered sequence of commands — ONE PER LINE, never ``&&``.
 

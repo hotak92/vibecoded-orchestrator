@@ -725,7 +725,11 @@ def _neutralize_line(line: str, *, env_read: bool) -> tuple[str, list[tuple[str,
 # `-xc`), LONG flags (`--login`), and a long flag WITH an argument
 # (`--rcfile foo`). Non-capturing and bounded (no nested quantifier that could
 # backtrack pathologically — each alternative consumes at least one char).
-_FLAG_RUN = r"(?:\s+--?[A-Za-z][\w\-]*(?:\s+[^\s'\"|;&-][^\s'\"|;&]*)?)*"
+# v0.2.113: at most _MAX_OPTIONS of them. The match is tried at every word, so
+# an open-ended run made `bash -c bash -c …` quadratic (64 KB: 3 s).
+_MAX_OPTIONS = 64
+_FLAG_RUN = (r"(?:\s+--?[A-Za-z][\w\-]*(?:\s+[^\s'\"|;&-][^\s'\"|;&]*)?){0,%d}"
+             % _MAX_OPTIONS)
 
 # Matched ONLY in unquoted text (the walk guarantees this), so an interpreter
 # name appearing inside a quoted commit message / heredoc doc never matches.
@@ -751,7 +755,7 @@ _INTERP_SU_C = re.compile(
 # the payload word. Kept deliberately permissive on the host token; the payload
 # capture that follows only fires when the next word is QUOTED.
 _INTERP_SSH = re.compile(
-    r"ssh(?:\s+-[A-Za-z0-9]+(?:\s+[^\s'\"|;&]+)?)*\s+[^\s'\"|;&]+",
+    r"ssh(?:\s+-[A-Za-z0-9]+(?:\s+[^\s'\"|;&]+)?){0,%d}\s+[^\s'\"|;&]+" % _MAX_OPTIONS,
     re.IGNORECASE,
 )
 _INTERP_SHELL_KWS = (_INTERP_SHELL_C, _INTERP_SU_C, _INTERP_EVAL, _INTERP_SSH)

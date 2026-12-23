@@ -355,6 +355,62 @@ def test_a_long_command_is_judged_quickly():
         assert time.monotonic() - start < 2.0, cmd[:40]
 
 
+@pytest.mark.parametrize("cmd", [
+    "vct get --key K >f; " + "X=1 " * 100000,
+    "vct get --key K >f; " + "<<A $(a) " * 100000,
+    "vct list ~" + "/.vct-secrets" * 100000,
+    "vct get --key K >f; X=" + "$X" * 20000 + "; cat " + "$X" * 20000,
+], ids=["assignments", "here-docs", "one word", "a variable of itself"])
+def test_the_guards_cost_grows_with_the_length_not_its_square(cmd):
+    """The scanner runs before every command. CPU time, so a busy machine does
+    not count: 10 s to minutes each when it was quadratic, about 2 s now."""
+    from vco_lib import secret_read_guard
+
+    start = time.process_time()
+    secret_read_guard.scan(cmd)
+    assert time.process_time() - start < 8.0
+
+
+@pytest.mark.parametrize("tok", ["bash -c ", "bash -l ", "ssh -p ", "python -c "])
+def test_a_long_run_of_options_is_not_read_again_at_every_word(tok):
+    start = time.process_time()
+    bash_security.check_command(tok * 24000)
+    assert time.process_time() - start < 8.0
+
+
+def test_a_payload_behind_many_options_is_still_scanned():
+    options = " -x" * 40 + " -c 'echo hi'"
+    assert bash_security._extract_interp_payloads("bash" + options) == (["echo hi"], [])
+    assert bash_security._extract_interp_payloads("su" + options) == (["echo hi"], [])
+    assert bash_security._extract_interp_payloads("python3" + options) == ([], ["echo hi"])
+
+
+def test_a_chain_of_commands_that_run_commands_is_refused_not_followed():
+    from vco_lib import secret_read_guard
+
+    assert bash_security.check_command("vct exec -- " * 5 + "true")[0]
+    with pytest.raises(RecursionError, match="commands inside commands"):
+        secret_read_guard.scan("vct exec -- " * 40 + "true")
+    assert not bash_security.check_command("vct exec -- " * 40 + "vct get --key K")[0]
+
+
+def test_a_variable_still_names_the_file_it_holds_beside_a_huge_one():
+    big = "B=" + "x" * 9000 + "; "
+    assert not bash_security.check_command(big + "D=~/.vct-secrets/shared; cat $D/k")[0]
+
+
+def test_a_redirect_before_a_powershell_call_operator_is_judged():
+    from vco_lib import secret_read_guard
+
+    assert secret_read_guard.scan("vct get --key K >f; >x & y", "powershell") is None
+
+
+@pytest.mark.parametrize("cmd", ["env | grep TOKEN", "env | grep 'TO'KEN", 'env | grep TO"KE"N',
+                                 "env | grep TO\\KEN"])
+def test_a_quoted_secret_name_is_still_a_search(cmd):
+    assert not bash_security.check_command(cmd)[0]
+
+
 def test_a_deeply_nested_powershell_command_is_judged():
     for opener in ("(", "{"):
         cmd = f"{R1} . k; " + opener * 40000

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -218,6 +219,27 @@ def test_the_printed_command_takes_it_off_the_list(lane: Lane) -> None:
     assert _context(lane.project, "SessionStart") == ""
     again = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=str(ROOT))
     assert again.returncode == 0 and "nothing to do" in again.stdout
+
+
+@pytest.mark.parametrize("shell", ["Bash", "PowerShell"])
+def test_the_command_windows_prints_runs_in_either_shell_tool(
+        tmp_path: Path, monkeypatch, shell: str) -> None:
+    """A quoted program path needs `&` in PowerShell, and Git Bash drops the
+    backslashes of an unquoted one: Windows gets a line for each tool."""
+    if shell == "PowerShell":
+        _need("ps1")
+    elif not shutil.which("bash"):
+        pytest.skip("bash not installed")
+    project = _project(tmp_path / "it's a test")
+    Lane(tmp_path, project, AGENT).die()
+    monkeypatch.setattr("vco_lib.remedy_shell.is_windows", lambda: True)
+    text = agent_stopped.format_records(
+        str(project), agent_stopped.open_records(str(project)), SESSION)
+    line = next(ln for ln in text.splitlines() if f"{shell}: " in ln).split(f"{shell}: ", 1)[1]
+    argv = ["bash", "-c", line] if shell == "Bash" else ["pwsh", "-NoProfile", "-Command", line]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=str(ROOT))
+    assert done.returncode == 0 and AGENT in done.stdout, done.stderr
+    assert agent_stopped.open_records(str(project)) == []
 
 
 # ── the hooks ──────────────────────────────────────────────────────────────
