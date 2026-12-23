@@ -5,8 +5,9 @@
 # a path another process can start.
 #
 # PowerShell 7 from the Microsoft Store runs from its package folder
-# (C:\Program Files\WindowsApps\Microsoft.PowerShell_...\pwsh.exe), which
-# Windows may refuse to start by that path. The Store's own way in is the alias
+# (C:\Program Files\WindowsApps\Microsoft.PowerShell_...\pwsh.exe), a
+# protected folder whose name changes with every update (starting it from there
+# worked with 7.7.1 on Windows 11, 2026-12-23). The Store's own way in is the alias
 # %LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe; without it (the user can turn
 # aliases off) Windows PowerShell 5.1, which every hook supports, runs instead.
 #

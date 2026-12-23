@@ -149,7 +149,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
   with `\` to the same name with `/`.
 - Windows: with PowerShell 7 from the Microsoft Store, VCO's scripts that restart themselves (the container start, Remote
-  Control) use the Store's own way to start it, because its program file may not be started directly.
+  Control) start it through the Store's own alias, not from its package folder, whose name changes with
+  every PowerShell update.
 - Windows: the entry about a Claude Code that is too old keeps the date it was first seen, instead of changing at each update.
 - **Windows: the check for duplicate knowledge notes reports what it finds.** It runs after every tenth edit of a note. Its
   result was read in the wrong character set, so no line was recognised and the report was never written.
