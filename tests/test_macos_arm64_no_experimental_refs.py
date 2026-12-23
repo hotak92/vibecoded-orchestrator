@@ -20,6 +20,7 @@ fresh checkout. This test enforces:
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -68,7 +69,8 @@ def _mac_candidates(machine: str) -> list[str]:
     return out.stdout.splitlines()
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="no bash on PATH")
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
+                    reason="macOS-only bash helper, no .ps1 sibling")
 def test_mac_candidates_are_the_own_arch_then_the_legacy_slot():
     """One list for start-launcher.command and post-install-launcher.sh:
     macos-arm64 before the legacy experimental_macOS slot (M-P0-2), and

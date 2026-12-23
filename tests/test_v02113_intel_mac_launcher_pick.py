@@ -28,7 +28,7 @@ _BASH = shutil.which("bash")
 
 posix_only = pytest.mark.skipif(
     os.name == "nt" or _BASH is None,
-    reason="macOS scripts; the package-manager rule below also runs on Windows",
+    reason="macOS / bash-only scripts, no .ps1 sibling: driven through POSIX shims on PATH",
 )
 
 
@@ -127,7 +127,7 @@ def _choose(tmp_path: Path, lockfiles: tuple[str, ...], tools: tuple[str, ...]
         capture_output=True, text=True, timeout=60)
 
 
-@pytest.mark.skipif(_BASH is None, reason="no bash on PATH")
+@posix_only
 @pytest.mark.parametrize("lockfiles,tools,want", [
     (("package-lock.json",), ("pnpm", "npm"), "npm"),  # the repo, with pnpm on PATH
     (("pnpm-lock.yaml",), ("pnpm", "npm"), "pnpm"),
@@ -141,7 +141,7 @@ def test_the_lockfile_picks_the_package_manager(tmp_path, lockfiles, tools, want
     assert (res.returncode, res.stdout.strip()) == (0, want), res.stderr
 
 
-@pytest.mark.skipif(_BASH is None, reason="no bash on PATH")
+@posix_only
 def test_no_usable_package_manager_names_what_is_missing(tmp_path):
     res = _choose(tmp_path, ("package-lock.json",), ("pnpm",))
     assert res.returncode == 1 and res.stdout == ""
