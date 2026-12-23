@@ -55,8 +55,10 @@ faster floor for the clean connection-refused / fully-silent-socket cases.
 Thread-abandonment caveat
 --------------------------
 When the deadline fires we cannot forcibly kill the thread (Python has no safe
-thread-cancel); it is parked in I/O-wait and unwinds when the backend answers
-or closes the socket. It holds no locks the caller needs.
+thread-cancel); it is parked in I/O-wait. Its socket is shut down
+(:func:`_hang_up`), so the read it waits in ends and the thread unwinds: a run
+against a backend that never finishes holds a thread and a socket per request in
+flight, not per request ever sent. It holds no locks the caller needs.
 
 Each POST gets its OWN daemon thread (v0.2.113), not a slot in a pool. Before,
 a pool of four served every POST: after four abandoned ones each later request
@@ -69,9 +71,42 @@ which costs microseconds against a request of milliseconds to minutes.
 from __future__ import annotations
 
 import concurrent.futures
+import socket
+import sys
 import threading
 
 import requests
+
+#: How long :func:`_hang_up` looks for the read an abandoned thread waits in.
+_HANG_UP_TRIES = 50
+_HANG_UP_PAUSE_S = 0.01
+
+
+def _hang_up(thread: threading.Thread) -> None:
+    """Shut down the socket *thread* is reading its HTTP answer from.
+
+    Every such read, of the headers or the body, plain or TLS, waits inside
+    ``socket.SocketIO.readinto``, whose frame names the socket. Neither
+    ``requests`` nor ``urllib3`` hands it out before the headers are in, and
+    closing the response from here would wait for the lock that read holds. The
+    thread is outside that call only for the moment it takes in a byte, hence
+    the few tries. A thread not found reading (still connecting or sending) is
+    ended by the timeout ``requests`` was given.
+    """
+    for _ in range(_HANG_UP_TRIES):
+        frame = sys._current_frames().get(thread.ident or 0)
+        while frame is not None:
+            reader = frame.f_locals.get("self") if frame.f_code.co_name == "readinto" else None
+            if isinstance(reader, socket.SocketIO):
+                try:
+                    reader._sock.shutdown(socket.SHUT_RDWR)  # type: ignore[attr-defined]
+                except (OSError, AttributeError):
+                    pass  # closed in this very moment
+                return
+            frame = frame.f_back
+        thread.join(_HANG_UP_PAUSE_S)
+        if not thread.is_alive():
+            return
 
 
 def bounded_post(
@@ -133,15 +168,16 @@ def bounded_post(
         except BaseException as exc:  # noqa: BLE001 — re-raised by future.result()
             future.set_exception(exc)
 
-    threading.Thread(target=_run, name="embed-bounded-post", daemon=True).start()
+    thread = threading.Thread(target=_run, name="embed-bounded-post", daemon=True)
+    thread.start()
     try:
         return future.result(timeout=timeout)
     except concurrent.futures.TimeoutError as exc:
         # The request made no forward progress within the total deadline.
-        # Abandon the in-flight socket (the daemon worker unwinds when the OS
-        # reclaims it) and surface a Timeout the adapters already handle. We do
-        # NOT call future.cancel() — the worker is mid-blocking-IO and cannot be
-        # cancelled; leaving it as a daemon is the accepted trade-off.
+        # Hang up, so the worker's read ends and it unwinds, and surface a
+        # Timeout the adapters already handle. We do NOT call future.cancel():
+        # the worker is mid-blocking-IO and cannot be cancelled.
+        _hang_up(thread)
         raise requests.Timeout(
             f"embed request to {url} exceeded total deadline of {timeout}s "
             "(no forward progress — wedged/dribbling backend); failing this "

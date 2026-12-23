@@ -28,7 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 class _Backend:
     """Answers ``/ok`` at once and dribbles any other answer until closed: one
-    body byte at a time, so ``requests``' own read timeout never fires."""
+    byte at a time, so ``requests``' own read timeout never fires (``/head``:
+    already in the headers; any other: in the body)."""
 
     def __init__(self) -> None:
         self.closed = threading.Event()
@@ -53,7 +54,9 @@ class _Backend:
                     self.ok_requests += 1
                     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                     return
-                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+                in_head = b" /head " in head.split(b"\r\n", 1)[0]
+                conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: " if in_head else
+                             b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
                 while not self.closed.wait(0.05):
                     conn.sendall(b" ")
             except OSError:
@@ -78,6 +81,21 @@ def test_a_request_is_sent_although_many_others_never_finish(backend: _Backend) 
             bounded_post(session, f"{backend.url}/embed", timeout=0.3, json={})
     assert bounded_post(session, f"{backend.url}/ok", timeout=20, json={}).status_code == 200
     assert backend.ok_requests == 1
+
+
+@pytest.mark.parametrize("path", ["/embed", "/head"])
+def test_an_abandoned_request_gives_back_its_thread_and_socket(backend: _Backend, path: str) -> None:
+    before = set(threading.enumerate())
+    session = requests.Session()
+    for _ in range(5):
+        with pytest.raises(requests.Timeout):
+            bounded_post(session, backend.url + path, timeout=0.3, json={})
+    parked = [t for t in threading.enumerate()
+              if t not in before and t.name == "embed-bounded-post"]
+    for thread in parked:
+        thread.join(timeout=10)
+    assert not any(t.is_alive() for t in parked), "the backend is still dribbling"
+    assert bounded_post(session, f"{backend.url}/ok", timeout=20, json={}).status_code == 200
 
 
 def test_a_request_that_never_finishes_does_not_keep_the_process_alive(backend: _Backend) -> None:
