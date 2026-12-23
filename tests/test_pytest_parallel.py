@@ -84,8 +84,8 @@ def test_the_windows_shards_are_a_gate_too() -> None:
     shards, gate = jobs["python-windows-shards"], jobs["python-windows"]
     assert shards["runs-on"] == "windows-latest"
     assert "continue-on-error" not in shards and shards["strategy"]["fail-fast"] is False
-    assert shards["strategy"]["matrix"]["shard"] == list(range(6))
-    assert shards["env"]["VCO_TEST_SHARD"] == "${{ matrix.shard }}/6"
+    assert shards["strategy"]["matrix"]["shard"] == list(range(8))
+    assert shards["env"]["VCO_TEST_SHARD"] == "${{ matrix.shard }}/8"
     (run,) = [s["run"] for s in shards["steps"] if s.get("name") == "pytest"]
     assert "pytest tests/ " in run and "--reruns" not in run and " -k " not in run
     assert gate["needs"] == "python-windows-shards" and gate["if"] == "${{ !cancelled() }}"

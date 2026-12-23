@@ -575,15 +575,15 @@ jobs:
     # v0.2.113: the same suite on a real Windows. tests/common/windows_shell.py gives a test's `bash` Git's bash
     # and makes its `#!` fakes startable; what a test cannot do on Windows carries a skip with its reason
     # (tests/test_v02103_win_skip_sibling_guard.py counts them). Gating, no retry, no expected failures.
-    name: Python (pytest, Windows) shard ${{ matrix.shard }}/6
+    name: Python (pytest, Windows) shard ${{ matrix.shard }}/8
     runs-on: windows-latest
     timeout-minutes: 150  # one shard was at 85 % after 90 (2026-12-23)
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
-      VCO_TEST_SHARD: ${{ matrix.shard }}/6
+      VCO_TEST_SHARD: ${{ matrix.shard }}/8
     defaults:
       run:
         shell: bash
