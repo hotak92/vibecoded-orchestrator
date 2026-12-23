@@ -54,6 +54,41 @@ pub fn parse_event_line(line: &str) -> Option<EventLine<'_>> {
     })
 }
 
+/// The phase of a "still running, silent for N seconds" report
+/// (`vco_lib/subprocess_progress.py::LiveLineTicker.idle`).
+pub const IDLE_PHASE: &str = "idle";
+
+/// `[VCO-EVENT] <token> idle <seconds> <text>`: a child of install.py is
+/// running and has printed nothing for `<seconds>`; `<text>` is its last
+/// line (or "<label> is running").
+///
+/// The text stays on line 2. The seconds are what the stall notice goes by:
+/// such a report is NOT a sign of progress — the runner being alive says
+/// nothing about its child — so the reader sets its stall clock to "last
+/// real output `silent_for` ago" instead of to "now".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleReport<'a> {
+    pub silent_for: std::time::Duration,
+    pub text: &'a str,
+}
+
+impl<'a> IdleReport<'a> {
+    /// Parse an idle report; `None` for any other event or a malformed one
+    /// (which the reader then treats as an ordinary line). MUST MATCH
+    /// `LiveLineTicker.idle` in `vco_lib/subprocess_progress.py` (parity:
+    /// `tests/test_subprocess_progress.py`). Pure.
+    pub fn parse(event: &EventLine<'a>) -> Option<Self> {
+        if event.phase != IDLE_PHASE {
+            return None;
+        }
+        let (seconds, text) = event.detail.split_once(' ').unwrap_or((event.detail, ""));
+        Some(Self {
+            silent_for: std::time::Duration::from_secs(seconds.parse::<u64>().ok()?),
+            text: text.trim(),
+        })
+    }
+}
+
 /// The step token of a download's byte report
 /// (`vco_lib/subprocess_progress.py::ByteTicker`).
 pub const DOWNLOAD_STEP: &str = "model-download";
@@ -267,6 +302,36 @@ impl InstallLines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_report_carries_the_real_silence_and_the_last_line() {
+        let line = "[VCO-EVENT] pip-install idle 630 Downloading torch-2.11.0 (2.4 GB)";
+        let event = parse_event_line(line).unwrap();
+        assert_eq!(
+            IdleReport::parse(&event),
+            Some(IdleReport {
+                silent_for: std::time::Duration::from_secs(630),
+                text: "Downloading torch-2.11.0 (2.4 GB)",
+            })
+        );
+        // Seconds alone: no text to show.
+        let bare = parse_event_line("[VCO-EVENT] pip-install idle 30").unwrap();
+        assert_eq!(IdleReport::parse(&bare).unwrap().text, "");
+    }
+
+    #[test]
+    fn only_a_well_formed_idle_event_is_an_idle_report() {
+        for line in [
+            "[VCO-EVENT] pip-install start Downloading torch",
+            "[VCO-EVENT] pip-install idle soon Downloading torch",
+            "[VCO-EVENT] pip-install idle -5 x",
+            "[VCO-EVENT] pip-install idle",
+            "[VCO-EVENT] model-download bytes 1 2 m",
+        ] {
+            let event = parse_event_line(line).unwrap();
+            assert_eq!(IdleReport::parse(&event), None, "{line}");
+        }
+    }
 
     #[test]
     fn event_lines_split_into_step_phase_and_a_detail_that_keeps_its_spaces() {

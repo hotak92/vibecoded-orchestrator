@@ -2069,7 +2069,19 @@ pub(crate) async fn run_install_py(
                 Ok(Some(line)) => {
                     buf.extend_from_slice(line.as_bytes());
                     buf.push(b'\n');
-                    // ANY stdout line is heartbeat. install.py blocks on a
+                    // The grammar's one Rust home (and its "must match the
+                    // Python producer" contract) is
+                    // `install_lines::parse_event_line`.
+                    let event = vct_launcher_core::install_lines::parse_event_line(&line);
+                    // "My child is running and has been silent for N s":
+                    // not a sign of progress. It sets the stall clock to
+                    // the child's last REAL output, so a hung pip is still
+                    // reported as stalled however long its runner keeps
+                    // reporting that it is alive.
+                    let idle = event
+                        .as_ref()
+                        .and_then(vct_launcher_core::install_lines::IdleReport::parse);
+                    // Every OTHER stdout line is heartbeat. install.py blocks on a
                     // seed child only for the inline per-file diffs (or
                     // when the whole-tree seed's detach fails); there it
                     // is silent itself and the producer is the CHILD's own
@@ -2080,31 +2092,30 @@ pub(crate) async fn run_install_py(
                     // slow but healthy re-embed from looking stalled. See
                     // the stall-watchdog block below (WP-8) for the rest.
                     if let Some(state) = watchdog_state.as_ref() {
-                        state
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .note_progress();
+                        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+                        match &idle {
+                            Some(report) => state.note_silent_for(report.silent_for),
+                            None => state.note_progress(),
+                        }
                     }
                     let Some(window) = stream_to else { continue };
-                    // The grammar's one Rust home (and its "must match the
-                    // Python producer" contract) is
-                    // `install_lines::parse_event_line`.
-                    let Some(event) = vct_launcher_core::install_lines::parse_event_line(&line)
-                    else {
+                    let Some(event) = event else {
                         continue;
                     };
                     // A download's byte report (`model-download bytes …`)
                     // is numbers: formatted here, shown as line 2.
                     let bytes = vct_launcher_core::install_lines::DownloadBytes::parse(&event);
                     let (step, phase) = (event.step, event.phase);
-                    let detail: std::borrow::Cow<'_, str> = match &bytes {
-                        Some(b) => b.line().into(),
-                        None => event.detail.into(),
+                    let detail: std::borrow::Cow<'_, str> = match (&bytes, &idle) {
+                        (Some(b), _) => b.line().into(),
+                        // The silent child's last line stays on line 2.
+                        (None, Some(report)) => report.text.into(),
+                        (None, None) => event.detail.into(),
                     };
                     // Otherwise only `start` / `ok` become progress
                     // messages — warn/error/skip stay silent here; they are
                     // already in the JSONL log + the failure path's stderr.
-                    if bytes.is_none() && phase != "start" && phase != "ok" {
+                    if bytes.is_none() && idle.is_none() && phase != "start" && phase != "ok" {
                         continue;
                     }
                     // v0.2.106: the bar follows install.py's own step
@@ -2324,9 +2335,26 @@ impl StallWatchdogState {
         }
     }
 
-    /// Any stdout line counts as progress — the heartbeat contract.
+    /// A stdout line counts as progress — the heartbeat contract. (Not an
+    /// idle report: see [`Self::note_silent_for`].)
     fn note_progress(&mut self) {
         self.last_progress = std::time::Instant::now();
+    }
+
+    /// A runner reported that its child has printed nothing for `silent`:
+    /// the child's last real output was that long ago. The clock is moved
+    /// there only when that is LATER than the progress already known —
+    /// such a report never counts as progress itself, and it never hides
+    /// progress another line showed since.
+    fn note_silent_for(&mut self, silent: std::time::Duration) {
+        self.note_silent_for_at(silent, std::time::Instant::now());
+    }
+
+    fn note_silent_for_at(&mut self, silent: std::time::Duration, now: std::time::Instant) {
+        let last_real_output = now.checked_sub(silent).unwrap_or(self.last_progress);
+        if last_real_output > self.last_progress {
+            self.last_progress = last_real_output;
+        }
     }
 
     /// Should a stall notice fire at `now`? At most one notice per stall
@@ -3139,6 +3167,54 @@ mod tests {
             st.notice_due(t0 + std::time::Duration::from_millis(330)),
             "and the window restarts from the heartbeat, not from the notice"
         );
+    }
+
+    /// A child that hangs: its runner keeps reporting "alive, silent for N s"
+    /// every 30 s. Those reports must not reset the clock — the notice
+    /// fires once the REAL silence reaches the window.
+    #[test]
+    fn idle_reports_do_not_hide_a_child_that_stopped_printing() {
+        use std::time::Duration;
+        let stall = Duration::from_secs(600);
+        let mut st = StallWatchdogState::new(stall);
+        let t0 = st.last_progress;
+        // The child's last real line arrived at t0. Reports every 30 s.
+        for n in 1..=19u64 {
+            let now = t0 + Duration::from_secs(30 * n);
+            st.note_silent_for_at(Duration::from_secs(30 * n), now);
+            assert_eq!(st.last_progress, t0, "report {n} moved the clock");
+            assert!(!st.notice_due(now), "{} s of silence", 30 * n);
+        }
+        let now = t0 + Duration::from_secs(600);
+        st.note_silent_for_at(Duration::from_secs(600), now);
+        assert!(st.notice_due(now), "ten minutes of real silence");
+    }
+
+    /// The other leg: a child that printed recently. The report places the
+    /// clock at its last real output, so no notice fires inside the window —
+    /// and a report never moves the clock BACK past progress already seen.
+    #[test]
+    fn idle_reports_place_the_clock_at_the_last_real_output() {
+        use std::time::Duration;
+        let stall = Duration::from_secs(600);
+        let mut st = StallWatchdogState::new(stall);
+        let t0 = st.last_progress;
+        // install.py itself was quiet for 9 min while its child kept
+        // printing lines that were throttled away; the child's last output
+        // was 40 s ago.
+        let now = t0 + Duration::from_secs(540);
+        st.note_silent_for_at(Duration::from_secs(40), now);
+        assert_eq!(st.last_progress, t0 + Duration::from_secs(500));
+        assert!(!st.notice_due(t0 + Duration::from_secs(700)));
+        assert!(st.notice_due(t0 + Duration::from_secs(1100)));
+        // A report claiming a longer silence than the progress already
+        // known changes nothing.
+        let known = st.last_progress;
+        st.note_silent_for_at(Duration::from_secs(3600), t0 + Duration::from_secs(1200));
+        assert_eq!(st.last_progress, known);
+        // A silence longer than the process has been up cannot underflow.
+        st.note_silent_for_at(Duration::from_secs(u64::MAX / 4), t0);
+        assert_eq!(st.last_progress, known);
     }
 
     #[tokio::test]

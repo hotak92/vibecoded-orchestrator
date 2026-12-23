@@ -16,9 +16,10 @@ Three pieces, each usable alone:
   while the child is silent. Same return value (the FULL stdout and stderr)
   and the same ``TimeoutExpired``.
 * :class:`LiveLineTicker` — turns those lines into throttled events: at most
-  one per ``min_interval``, plus a repeat of the last line every
-  ``heartbeat`` seconds while the child prints nothing (one long download is
-  one line followed by minutes of silence).
+  one per ``min_interval`` (a line held back is emitted when the interval has
+  passed, and the last one when the child ends — never dropped), plus an
+  ``idle`` report every ``heartbeat`` seconds while the child prints nothing
+  (one long download is one line followed by minutes of silence).
 * :class:`ByteTicker` — the same for a download: bytes done and the real
   total, as numbers the launcher formats (``393.2 MB / 609.5 MB``) and
   draws as a bar.
@@ -36,8 +37,16 @@ the consumer is ``launcher/src-tauri/vct-launcher-core/src/install_lines.rs``.
   byte rendering has ONE home, in Rust (``units::human_bytes``), so nothing
   here formats megabytes.
 
-Every stdout line also counts as activity for the launcher's stall notice
-(``update_pipeline.rs``: "ANY stdout line is heartbeat").
+* ``[VCO-EVENT] <token> idle <seconds> <text>`` — the child is running and
+  has printed nothing for ``<seconds>`` (``<text>`` is its last line, or
+  "<label> is running"). The launcher keeps showing the text, and sets its
+  stall clock to "last real output ``<seconds>`` ago" instead of to "now".
+
+THE STALL NOTICE. Every other stdout line counts as activity for the
+launcher's stall notice (``update_pipeline.rs``). An ``idle`` report does
+NOT: it carries how long the child has really been silent, so a child that
+hangs is still reported as "may be stalled" after the stall window — the
+runner being alive says nothing about the child making progress.
 
 These events go to stdout ONLY, never to ``install.jsonl``: one line every
 few seconds for half an hour is a progress display, not an install record.
@@ -71,6 +80,11 @@ __all__ = [
 #: ``start`` and ``ok`` (``update_pipeline.rs``, the ``phase != "start"``
 #: filter), and a line of a step that is still running is not an ``ok``.
 LIVE_PHASE = "start"
+
+#: The phase of a "still running, silent for N seconds" report. MUST MATCH
+#: ``IDLE_PHASE`` in ``launcher/src-tauri/vct-launcher-core/src/install_lines.rs``
+#: (``IdleReport::parse``; parity: ``tests/test_subprocess_progress.py``).
+IDLE_PHASE = "idle"
 
 #: Byte bound of an event's text. The consumer shows a detail only when it
 #: is under 200 bytes (``install_lines.rs::DETAIL_MAX_BYTES``) — a longer one
@@ -116,13 +130,21 @@ class LiveLineTicker:
     """Throttled ``[VCO-EVENT]`` lines from a child's output.
 
     ``feed(line)`` for each output line (any thread); ``idle()`` whenever
-    the caller notices the child is still running (any thread). The first
-    line is emitted at once; after that at most one per ``min_interval``
-    seconds — lines in between are dropped, the next due one carries
-    whatever the child prints then. While nothing new is emitted for
-    ``heartbeat`` seconds, ``idle()`` repeats the last line (or says the
-    child is running when it has printed nothing yet): the child IS alive,
-    and the launcher's stall notice counts stdout lines.
+    the caller notices the child is still running (any thread);
+    ``flush()`` when the child has ended.
+
+    The first line is emitted at once; after that at most one per
+    ``min_interval`` seconds. A line that arrives inside the interval is
+    HELD (the newest one wins) and emitted by the next ``idle()`` once the
+    interval has passed, or by ``flush()`` — so the line printed right
+    before a long silence (pip's ``Downloading torch (2.4 GB)``) is shown.
+
+    While the child prints nothing for ``heartbeat`` seconds, ``idle()``
+    emits an :data:`IDLE_PHASE` report: the seconds since the child's last
+    real output, then its last line (or "<label> is running" when it has
+    printed nothing). The reader keeps the text on screen; the seconds are
+    what its stall notice goes by, so the report never hides a child that
+    stopped making progress.
     """
 
     def __init__(
@@ -141,20 +163,28 @@ class LiveLineTicker:
         self._emit = emit
         self._clock = clock
         self._lock = threading.Lock()
-        self._last_emit: Optional[float] = None
-        self._last_text: Optional[str] = None
         self._started = clock()
+        #: When a line (or an idle report) was last emitted.
+        self._last_emit: Optional[float] = None
+        #: When the child last printed a line (blank lines do not count).
+        self._last_output: Optional[float] = None
+        self._last_text: Optional[str] = None
+        #: The newest line held back by the throttle.
+        self._held: Optional[str] = None
 
     def feed(self, raw_line: str) -> None:
         try:
-            text = short_line(raw_line)
-            if text is None:
-                return
             with self._lock:
                 now = self._clock()
+                text = short_line(raw_line)
+                if text is None:
+                    return
+                self._last_output = now
                 self._last_text = text
                 if self._last_emit is not None and now - self._last_emit < self._min_interval:
+                    self._held = text
                     return
+                self._held = None
                 self._last_emit = now
             self._emit(self._token, LIVE_PHASE, text)
         except Exception:  # noqa: BLE001 — a progress tick never fails its caller
@@ -165,10 +195,32 @@ class LiveLineTicker:
             with self._lock:
                 now = self._clock()
                 since = self._last_emit if self._last_emit is not None else self._started
-                if now - since < self._heartbeat:
+                if self._held is not None:
+                    if now - since < self._min_interval:
+                        return
+                    phase, text, self._held = LIVE_PHASE, self._held, None
+                elif now - since < self._heartbeat:
                     return
+                else:
+                    last_output = (
+                        self._last_output if self._last_output is not None else self._started
+                    )
+                    silent = max(0, int(now - last_output))
+                    phase = IDLE_PHASE
+                    text = f"{silent} {self._last_text or f'{self._label} is running'}"
                 self._last_emit = now
-                text = self._last_text or f"{self._label} is running"
+            self._emit(self._token, phase, text)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def flush(self) -> None:
+        """The child ended: emit the line still held back, if any."""
+        try:
+            with self._lock:
+                text, self._held = self._held, None
+                if text is None:
+                    return
+                self._last_emit = self._clock()
             self._emit(self._token, LIVE_PHASE, text)
         except Exception:  # noqa: BLE001
             pass
@@ -337,11 +389,15 @@ def communicate_live(
 ) -> tuple[str, str]:
     """:func:`communicate_streaming` with the child's stdout reported as
     throttled ``[VCO-EVENT] <label> start <line>`` events
-    (:class:`LiveLineTicker`): each shown line, and a repeat of the last one
-    every 30 s while the child is silent. On a terminal nothing is printed.
-    The one call ``install.py::_run_logged_subprocess`` makes."""
+    (:class:`LiveLineTicker`): each shown line, the last one always, and an
+    ``idle`` report every 30 s while the child is silent. On a terminal
+    nothing is printed. The one call ``install.py::_run_logged_subprocess``
+    makes."""
     live = LiveLineTicker(label)
-    return communicate_streaming(proc, timeout=timeout, on_line=live.feed, on_idle=live.idle)
+    try:
+        return communicate_streaming(proc, timeout=timeout, on_line=live.feed, on_idle=live.idle)
+    finally:
+        live.flush()
 
 
 def kill_and_reap(proc: "subprocess.Popen[str]", *, grace: float = 5.0) -> None:

@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-analyze and the sync of an extra code folder no longer show a finished bar, or the notice "extra path indexed",
   while the cross-reference pass is still running: during that pass the bar stays below the end and the line reads
   "Linking cross-references".
+- The "may be stalled" notice of an install or an update still appears when a step of `install.py` (a `pip install`,
+  for example) stops printing for the whole stall window (10 minutes by default). While such a step is silent the
+  overlay keeps its last line on screen, and that no longer counts as progress.
 - The second progress line no longer stops at the line before a long silence. Output is shown at most once per
   interval (two seconds for an image build and a module's setup command, half a second for the services start); a
   line printed inside that interval is now kept and shown when the interval has passed, and the last line is always

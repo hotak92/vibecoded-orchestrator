@@ -33,6 +33,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CORE_SRC = REPO_ROOT / "launcher" / "src-tauri" / "vct-launcher-core" / "src"
 UPDATE_PIPELINE = (REPO_ROOT / "launcher" / "src-tauri" / "src" / "commands"
                    / "update_pipeline.rs")
+INSTALL_LINES = (REPO_ROOT / "launcher" / "src-tauri" / "vct-launcher-core" / "src"
+                 / "install_lines.rs")
 
 
 class FakeClock:
@@ -96,13 +98,45 @@ def test_ticker_emits_the_first_line_at_once_then_one_per_interval():
     ticker, events = _ticker(clock, min_interval=3.0)
     ticker.feed("Collecting torch\n")
     clock.now += 1.0
-    ticker.feed("Downloading torch-2.11.0 (2.4 GB)\n")      # inside the interval: dropped
+    ticker.feed("Downloading torch-2.11.0 (2.4 GB)\n")      # inside the interval: held
     clock.now += 2.5
-    ticker.feed("Installing collected packages: torch\n")    # due
+    ticker.feed("Installing collected packages: torch\n")    # due: supersedes the held one
+    ticker.flush()                                            # nothing is held any more
     assert events == [
         ("pip-install", "start", "Collecting torch"),
         ("pip-install", "start", "Installing collected packages: torch"),
     ]
+
+
+def test_the_line_before_a_long_silence_is_shown_when_its_interval_passes():
+    """pip prints ``Collecting`` and ``Downloading`` a moment apart, then is
+    silent for the whole download: the Downloading line must be shown — as a
+    real line, seconds later, not half a minute later and not never."""
+    clock = FakeClock()
+    ticker, events = _ticker(clock, min_interval=3.0, heartbeat=30.0)
+    ticker.feed("Collecting torch\n")
+    clock.now += 0.01
+    ticker.feed("Downloading torch-2.11.0 (2.4 GB)\n")
+    clock.now += 0.5
+    ticker.idle()                                             # the interval still runs
+    assert events == [("pip-install", "start", "Collecting torch")]
+    clock.now += 2.5
+    ticker.idle()                                             # 3.01 s after the emit
+    assert events[-1] == ("pip-install", "start", "Downloading torch-2.11.0 (2.4 GB)")
+    ticker.idle()
+    ticker.flush()
+    assert len(events) == 2, "shown once"
+
+
+def test_the_final_line_is_always_emitted():
+    clock = FakeClock()
+    ticker, events = _ticker(clock, min_interval=3.0)
+    ticker.feed("Collecting torch\n")
+    ticker.feed("Successfully installed torch-2.11.0\n")     # the child exits right after
+    ticker.flush()
+    assert events[-1] == ("pip-install", "start", "Successfully installed torch-2.11.0")
+    ticker.flush()
+    assert len(events) == 2
 
 
 def test_ticker_ignores_blank_lines():
@@ -113,25 +147,60 @@ def test_ticker_ignores_blank_lines():
     assert events == []
 
 
-def test_ticker_repeats_the_latest_line_while_the_child_is_silent():
-    """One multi-GB download is one line, then minutes of nothing: the
-    repeat is the stdout activity the launcher's stall notice counts."""
+def _idle(event):
+    """An idle report as (seconds of real silence, text)."""
+    step, phase, detail = event
+    assert (step, phase) == ("pip-install", sp.IDLE_PHASE)
+    seconds, text = detail.split(" ", 1)
+    return int(seconds), text
+
+
+def test_a_silent_child_is_reported_idle_with_the_time_since_its_last_output():
+    """One multi-GB download is one line, then minutes of nothing. The
+    report keeps the line on screen and says how long the child has REALLY
+    been silent — it is not a fresh line, so it cannot reset a stall clock."""
     clock = FakeClock()
     ticker, events = _ticker(clock, min_interval=3.0, heartbeat=30.0)
-    ticker.feed("Collecting torch\n")
-    clock.now += 1.0
-    ticker.feed("Downloading torch-2.11.0 (2.4 GB)\n")       # throttled, but remembered
-    clock.now += 10.0
-    ticker.idle()                                             # 11 s since the emit: not yet
+    ticker.feed("Downloading torch-2.11.0 (2.4 GB)\n")
+    clock.now += 11.0
+    ticker.idle()                                             # 11 s: not yet
     assert len(events) == 1
     clock.now += 20.0
-    ticker.idle()                                             # 31 s: repeat the LATEST line
-    assert events[-1] == ("pip-install", "start", "Downloading torch-2.11.0 (2.4 GB)")
-    ticker.idle()                                             # just emitted: nothing
+    ticker.idle()                                             # 31 s of silence
+    assert _idle(events[-1]) == (31, "Downloading torch-2.11.0 (2.4 GB)")
+    ticker.idle()                                             # just reported: nothing
     assert len(events) == 2
     clock.now += 30.0
     ticker.idle()
-    assert len(events) == 3
+    # The silence keeps GROWING across reports: a hung child reaches any
+    # stall window, however many reports were sent meanwhile.
+    assert _idle(events[-1]) == (61, "Downloading torch-2.11.0 (2.4 GB)")
+    for _ in range(20):
+        clock.now += 30.0
+        ticker.idle()
+    assert _idle(events[-1])[0] == 661
+
+
+def test_real_output_restarts_the_silence_and_is_a_real_line():
+    """The other leg: a child that keeps printing is never reported idle,
+    and after a silence its next line is an ordinary ``start`` line."""
+    clock = FakeClock()
+    ticker, events = _ticker(clock, min_interval=3.0, heartbeat=30.0)
+    ticker.feed("Collecting torch\n")
+    for i in range(30):                                       # a line every 10 s for 5 min
+        clock.now += 10.0
+        ticker.feed(f"Downloading part {i}\n")
+        ticker.idle()
+    assert all(phase == "start" for _, phase, _ in events)
+    clock.now += 40.0
+    ticker.idle()
+    assert _idle(events[-1]) == (40, "Downloading part 29")
+    clock.now += 5.0
+    ticker.feed("Installing collected packages: torch\n")
+    assert events[-1] == ("pip-install", "start", "Installing collected packages: torch")
+    clock.now += 30.0
+    ticker.idle()
+    assert _idle(events[-1])[0] == 30, "counted from the new line, not from the old silence"
 
 
 def test_ticker_says_the_child_is_running_when_it_printed_nothing_yet():
@@ -141,7 +210,7 @@ def test_ticker_says_the_child_is_running_when_it_printed_nothing_yet():
     assert events == []                                       # not silent long enough
     clock.now += 30.0
     ticker.idle()
-    assert events == [("pip-install", "start", "pip-install is running")]
+    assert [_idle(e) for e in events] == [(30, "pip-install is running")]
 
 
 def test_ticker_never_raises_when_the_emitter_fails():
@@ -340,17 +409,20 @@ def test_nothing_is_printed_without_the_stream_gate(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_the_stall_notice_counts_any_stdout_line_as_activity():
-    """The contract the heartbeat relies on: the launcher's stall watchdog
-    is fed by EVERY stdout line of install.py, before any filtering."""
+def test_the_stall_notice_counts_real_lines_and_not_idle_reports():
+    """The launcher's stall watchdog is fed by every stdout line of
+    install.py EXCEPT an idle report, whose seconds of real silence set the
+    clock instead — so a hung child is still reported as stalled."""
     src = UPDATE_PIPELINE.read_text(encoding="utf-8")
     loop = src[src.index("let read_stdout = async {"):]
-    note = loop.index(".note_progress()")
-    first_filter = loop.index("parse_event_line(&line)")
-    assert note < first_filter, (
-        "note_progress() must run for every stdout line, before the "
-        "[VCO-EVENT] filter — otherwise a pip line would not reset the stall clock"
+    loop = loop[:loop.index("let Some(window) = stream_to else")]
+    assert "IdleReport::parse" in loop
+    assert ".note_silent_for(" in loop and ".note_progress()" in loop
+    assert loop.index("IdleReport::parse") < loop.index(".note_progress()"), (
+        "the idle report must be recognised before a line is counted as progress"
     )
+    lines = INSTALL_LINES.read_text(encoding="utf-8")
+    assert re.search(r'pub const IDLE_PHASE: &str = "(\w+)";', lines).group(1) == sp.IDLE_PHASE
 
 
 # ── install.py::_run_logged_subprocess ───────────────────────────────────
