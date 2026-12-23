@@ -21,7 +21,8 @@ the user's settings. This module is the ONE home for doing it properly
   "exactly the requested settings" raises :class:`JsoncEditRefused`, and the
   caller writes nothing. An edit that would have to replace a value holding
   comments, or reach deeper than one level, is refused the same way rather
-  than approximated.
+  than approximated; adding plain values at the end of such an array replaces
+  nothing and is done.
 
 Pure standard library, on purpose: ``vco_lib.config_projection`` runs where
 the venv's packages may not import, and must still be able to use it.
@@ -359,6 +360,20 @@ def _remove(text: str, where: Container, key: str) -> str:
     return _collapse_if_empty(_cut(text, cuts, (start, end)), where)
 
 
+def _append_items(text: str, toks: Sequence[Token], first: int, last: int,
+                  items: Sequence[Any]) -> str:
+    """Add ``items`` (plain values) at the end of the array at tokens ``first..last``, every
+    comment in it kept: the text goes in right after the last element (or its
+    trailing comma), where a comment that follows still follows."""
+    added = ", ".join(json.dumps(item, ensure_ascii=False) for item in items)
+    before = toks[last - 1]
+    if last - 1 == first:  # an empty array
+        return text[: before[2]] + added + text[before[2]:]
+    if _is(text, before, ","):
+        return text[: before[2]] + " " + added + "," + text[before[2]:]
+    return text[: before[2]] + ", " + added + text[before[2]:]
+
+
 def _set(text: str, where: Container, key: str, value: Any) -> str:
     toks = tokens(text)
     open_k = _container(text, toks, where)
@@ -373,6 +388,10 @@ def _set(text: str, where: Container, key: str, value: Any) -> str:
     if hits:
         _key, key_k, first, last = hits[0]
         if _has_comment(text, toks, first, last):
+            old = loads(text[toks[first][1]:toks[last][2]])
+            if (isinstance(old, list) and isinstance(value, list) and value[:len(old)] == old
+                    and not any(isinstance(item, (dict, list)) for item in value[len(old):])):
+                return _append_items(text, toks, first, last, value[len(old):])
             raise JsoncEditRefused(
                 "jsonc_comment_in_replaced_value",
                 f"the value of `{key}` holds comments that replacing it would drop",

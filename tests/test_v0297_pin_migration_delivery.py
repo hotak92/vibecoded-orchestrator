@@ -121,6 +121,8 @@ def harness(tmp_path: Path, monkeypatch) -> Harness:
     )
     # The metrics leg is not under test here and reads its own state.
     monkeypatch.setattr(mm, "_metrics_archive", lambda _event: {"ok": True, "status": "skipped"})
+    # Nor is the link-confirmation leg (tests/test_v02113_vscode_uri_handler.py).
+    monkeypatch.setattr(mm, "_uri_handler", lambda *_a: {"ok": True, "targets": []})
 
     # install.py's OWN interpreter cannot import model_router (the launcher
     # case). An in-process `from vco_lib.vscode_settings import ...` now fails

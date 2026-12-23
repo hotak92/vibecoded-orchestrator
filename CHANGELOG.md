@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   All seven (`pre-bash`, `pre-edit`, `pre-write`, `grep`, `read` and `prompt-context-inject`, `agent-brief-kg-inject`)
   now have 30 s, on Linux, macOS and Windows. The hooks still end their own work after 7 s; a fast run is as fast as
   before.
+- **Claude Code links open in VS Code without a question.** Install and update now add `anthropic.claude-code` to
+  `extensions.confirmedUriHandlerExtensionIds` in your VS Code user settings (also Insiders, VSCodium and Cursor when
+  installed). Your other entries and comments stay, and the previous file is kept as a backup. To undo it, remove the
+  entry: VCO adds it once and never puts it back.
 
 ### Fixed
 
