@@ -701,8 +701,11 @@ Windows and macOS keychain access is unchanged.
    `secret_value_to_stdout`, decided by `vco_lib/secret_read_guard.py`)
    refuses the bare resolver, `vct get`, a file of the store given to
    `cat` / `head` / `grep` / `Get-Content` / …, a dump of the hub's
-   `/env`, and python that prints `agent_secrets.get(…)`, in Bash and
-   PowerShell. It follows the value: capturing it in a variable, piping
+   `/env`, the answer of `git credential fill` or of the credential
+   helper run by hand, and python that prints `agent_secrets.get(…)`, in
+   Bash and PowerShell. Whatever receives the names of the store's files
+   (a loop, `find -exec`, `xargs`, `mapfile`, `gci | gc`) counts as
+   reading them. It follows the value: capturing it in a variable, piping
    it into a program that does not echo it, or sending it to a file or
    `/dev/null` passes; echoing the captured variable does not. The
    settings templates also deny the Read tool `~/.vct-secrets/**`; print

@@ -20,32 +20,24 @@ use tauri::{command, State};
 
 use crate::db::Db;
 use crate::secrets::{self, SecretScope};
-use vct_launcher_core::licensing::tier_rank;
 use vct_launcher_core::process::CommandExt as _;
 use vct_launcher_core::registered_modules;
 use vct_launcher_core::secrets_file_store::Presence;
 
 const MODULE_ID: &str = "vct-coordination";
 
-/// Does this machine have the coordination module? Yes when a license covers
-/// it (any active license, or the module's own), when the launcher installed
+/// Is the coordination module on this machine? Yes when the launcher installed
 /// it, or when it is present and registered with Claude Code
-/// (`registered_modules`). A read that fails counts as "no".
+/// (`registered_modules`). A license alone, the module's own included, is no
+/// module: every command of the page would fail at its first spawn. A read
+/// that fails counts as "no".
 fn has_coordination(db: &Db) -> bool {
-    let licensed = db.get_tier_cache().is_ok_and(|c| {
-        tier_rank(&c.orchestrator_tier) > tier_rank("free")
-            || c.module_licenses
-                .get(MODULE_ID)
-                .is_some_and(|m| m.get("tier").is_some())
-    });
-    let installed = || {
-        db.get_global_module_install(MODULE_ID)
-            .is_ok_and(|r| r.is_some())
-            || db
-                .list_per_project_installs_for_module(MODULE_ID)
-                .is_ok_and(|r| !r.is_empty())
-    };
-    licensed || installed() || registered_modules::is_registered(db, MODULE_ID)
+    db.get_global_module_install(MODULE_ID)
+        .is_ok_and(|r| r.is_some())
+        || db
+            .list_per_project_installs_for_module(MODULE_ID)
+            .is_ok_and(|r| !r.is_empty())
+        || registered_modules::is_registered(db, MODULE_ID)
 }
 
 /// Refuse a command of this module where the module is not there.
@@ -659,27 +651,19 @@ mod tests {
             require_coordination(&db).unwrap_err(),
             "Team coordination is coming soon."
         );
-        // A slug no server issues is not a license.
-        assert!(tier_rank("titanium") == tier_rank("free"));
+        // A license without the module, its own included: nothing to open.
+        let own = serde_json::json!({ "vct-coordination": { "tier": "active" } });
+        for tier in ["free", "pro", "mao", "enterprise", "admin"] {
+            db.set_tier_cache(tier, &own, None).unwrap();
+            assert!(require_coordination(&db).is_err(), "{tier}");
+        }
     }
 
-    /// Whoever has it keeps it: any active license, the module's own, an
-    /// install by the launcher, or a server registered with Claude Code.
+    /// Whoever has it keeps it: an install by the launcher, or a server
+    /// registered with Claude Code.
     #[test]
     fn a_machine_that_has_the_module_keeps_the_page() {
         let home = vct_launcher_core::test_env::state_dir_guard();
-        for tier in ["pro", "mao", "enterprise", "admin"] {
-            let db = Db::open_in_memory().unwrap();
-            db.set_tier_cache(tier, &serde_json::json!({}), None)
-                .unwrap();
-            assert!(has_coordination(&db), "{tier}");
-        }
-
-        let db = Db::open_in_memory().unwrap();
-        let own = serde_json::json!({ "vct-coordination": { "tier": "active" } });
-        db.set_tier_cache("free", &own, None).unwrap();
-        assert!(has_coordination(&db), "the module's own license");
-
         let db = Db::open_in_memory().unwrap();
         db.insert_project(
             "p1",

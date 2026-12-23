@@ -13,9 +13,14 @@ What reads a value (a *source*):
 
 * ``vct_secrets_resolve.sh`` / ``.ps1`` (not ``resolve-project``);
 * ``vct get``; ``vct exec … -- env`` / ``printenv`` (prints what it injects);
+* ``git credential fill`` and a credential helper run by hand
+  (``git-credential-vct get``): both answer ``password=<token>``;
 * a file of the store (``~/.vct-secrets/{shared,projects}/…``, any POSIX or
-  Windows spelling, through a variable, a ``cd`` or a loop) given to a program
-  that prints files: ``cat``, ``head``, ``grep``, ``Get-Content``, ``type``, …;
+  Windows spelling) given to a program that prints files: ``cat``, ``head``,
+  ``grep``, ``Get-Content``, ``type``, …. The NAMES of store files are followed
+  the same way, by one rule: whatever receives them (a loop or ``read``
+  variable, ``xargs``, ``find -exec``, a PowerShell pipeline or ``( … )``)
+  holds store files, and printing one of those is a read of the store;
 * an HTTP GET of the hub's ``/projects/<id>/env`` (not ``/env/presence``);
 * ``python -c`` / a python here-doc that prints ``agent_secrets.get(…)``.
 
@@ -73,7 +78,8 @@ class Finding(NamedTuple):
 #: Cheap prefilter: a command matching none of this has no source.
 MAY_READ_SECRET = re.compile(
     r"vct_secrets_resolve|\bvct\b[\"']?\s+(?:get|exec)\b|\.vct-secrets|VCT_SECRETS_DIR"
-    r"|/env\b|agent_secrets", re.IGNORECASE)
+    r"|/env\b|agent_secrets"
+    r"|(?<![\w.-])(?:git-)?credential[\w.-]*\s+(?:fill|get)\b", re.IGNORECASE)
 _ENV_WORD = re.compile(
     r"\b(?:env|printenv|set|export|declare|typeset)\b|environmentvariables", re.IGNORECASE)
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|CRED", re.IGNORECASE)
@@ -509,6 +515,9 @@ _HTTP = frozenset({"curl", "wget", "http", "https", "xh", "invoke-restmethod", "
                    "invoke-webrequest", "iwr"})
 _LIST_ENV = frozenset({"get-childitem", "gci", "dir", "ls", "get-item", "gi"})
 _LISTERS = _LIST_ENV | {"find", "fd", "echo", "printf"}
+#: PowerShell pipes file OBJECTS: these open each file they are piped.
+_PS_FILE_READERS = frozenset({"get-content", "gc", "type", "cat", "select-string", "sls"})
+_FOREACH = frozenset({"foreach-object", "foreach", "%"})
 _CHANGE_DIR = frozenset({"cd", "pushd", "chdir", "set-location", "sl", "push-location"})
 _PS_CONTROL = frozenset({"if", "elseif", "else", "while", "until", "do", "for",
                          "foreach", "switch", "try", "catch", "finally"})
@@ -519,7 +528,9 @@ _STORE = re.compile(r"(?:(?:^|.*[/=:}])\.vct-secrets|^\$\{?(?:env:)?VCT_SECRETS_
 #: What lives in the store beside the secrets.
 _STORE_NOT_SECRET = frozenset({"vct", "lib", "tests", "git-credential-vct", "audit.log",
                                "migrate-shared.sh", "readme.md", "migration.md"})
-_VAR_REF = re.compile(r"\$\{?(?:env:)?(\w+)\}?")
+#: Stands for "one of the store's files" where only their names are known.
+_STORE_FILE = "~/.vct-secrets/shared/*"
+_VAR_REF = re.compile(r"\$\{?(?:env:)?(\w+|@)\}?")
 _REDACTING_SED = re.compile(r"^s(.)[^\n]*?=\\?\(?\.[*+]")
 _JQ_NAMES_ONLY = re.compile(r"^[\s.|]*(?:keys|keys_unsorted|length|type|has\()[^,]*$")
 _DOTNET_READ = re.compile(r"::(?:ReadAll(?:Text|Lines|Bytes)|ReadLines)$", re.IGNORECASE)
@@ -571,6 +582,10 @@ class _Walk:
         self.cwd = ""
         self.depth = 0
         self.reruns = 0
+        self.powershell = False
+        #: Whether the output of a script (by ``id``) lists store files. Set by
+        #: :meth:`run`, read right after it for a script the caller holds.
+        self.lists: Dict[int, bool] = {}
 
     # ── scripts and pipelines ────────────────────────────────────────────
     def run(self, script: _Script) -> bool:
@@ -581,9 +596,29 @@ class _Walk:
         # Every statement runs (no short-circuit): each may set a variable.
         out = [self.pipeline(p) for p in script]
         self.depth -= 1
-        return any(out)
+        self.lists[id(script)] = any(paths for _carry, paths in out)
+        return any(carry for carry, _paths in out)
 
-    def pipeline(self, stages: List[_Stage]) -> bool:
+    def run_powershell(self, text: str) -> bool:
+        outer, self.powershell = self.powershell, True
+        try:
+            return self.run(_parse_powershell(text))
+        finally:
+            self.powershell = outer
+
+    def run_bash(self, text: str, params: List[_Word]) -> bool:
+        """``sh -c TEXT $0 $1 …``."""
+        outer, was_ps = dict(self.values), self.powershell
+        self.powershell = False
+        self.values.update({str(i): self.text(w) for i, w in enumerate(params[:10])})
+        self.values["@"] = next((_STORE_FILE for w in params[1:] if self.names(w)), "")
+        try:
+            return self.run(_Bash(text).parse())
+        finally:
+            self.values, self.powershell = outer, was_ps
+
+    def pipeline(self, stages: List[_Stage]) -> Tuple[bool, bool]:
+        """``(output carries a secret, output lists store files)``."""
         target = self.ps_assignment(stages[0])
         carry = paths = env = self.searching = False
         for st in stages:
@@ -592,8 +627,10 @@ class _Walk:
         self.searching = False
         if target:
             self.assign(target, carry)
-            return False
-        return carry
+            if paths:
+                self.values[target] = _STORE_FILE
+            return False, False
+        return carry, paths
 
     def ps_assignment(self, st: _Stage) -> str:
         """Strip ``$x =`` from a PowerShell statement; the variable's name."""
@@ -640,23 +677,36 @@ class _Walk:
         hit = [self.run(script) for kind, script in w.subs if kind in kinds]
         return any(hit) or any(v in self.tainted for v in w.vars)
 
-    def is_secret_file(self, w: _Word, *, recursive: bool = False) -> bool:
+    def store_kind(self, w: _Word) -> str:
+        """:func:`_store_path` of the word: variables filled in, from the
+        directory the command changed to."""
         text = re.sub(r"^(?:-\w+:|if=)", "", self.text(w))
         if text.startswith("-"):
-            return False
+            return ""
         if self.cwd and not re.match(r"[~/$]|[A-Za-z]:", text):
             text = f"{self.cwd}/{text}"
-        kind = _store_path(text)
-        return kind == "file" or (recursive and kind == "dir")
+        return _store_path(text)
+
+    def names(self, w: _Word) -> bool:
+        """Whether the word names store files, itself or through a
+        ``$(find …)`` / ``(gci …)`` in it. Its scripts must have run."""
+        return bool(self.store_kind(w)) or any(
+            self.lists.get(id(script), False) for kind, script in w.subs
+            if kind in ("cmd", "paren"))
+
+    def is_secret_file(self, w: _Word, *, recursive: bool = False) -> bool:
+        kind = self.store_kind(w)
+        return kind == "file" or (kind != "dir" or recursive) and self.names(w)
 
     # ── one command ──────────────────────────────────────────────────────
     def stage(self, st: _Stage, carry: bool, paths: bool, env: bool
               ) -> Tuple[bool, bool, bool]:
         """``(output carries a secret, output lists store paths, output is an
         environment dump)`` for a command whose input had the given three."""
-        for _fd, _op, target in st.redirs:
+        for _fd, op, target in st.redirs:
             for _kind, script in target.subs:
-                self.run(script)
+                self.run(script)  # `< <(find …)`: its output is the input
+                paths = paths or (op == "<" and self.lists[id(script)])
         if st.group is not None:
             return self.sink(st, self.run(st.group)), False, False
         first = 0
@@ -675,6 +725,8 @@ class _Walk:
             return False
         self.values[m.group(1)] = w.text[m.end():]
         self.assign(m.group(1), self.carries(w))
+        if any(self.lists[id(script)] for kind, script in w.subs if kind == "cmd"):
+            self.values[m.group(1)] = _STORE_FILE
         return True
 
     def reads_secret_stdin(self, st: _Stage) -> bool:
@@ -715,7 +767,7 @@ class _Walk:
             return False, False, False
         if words[0].subs or first in _PS_CONTROL or words[0].text.startswith(("$", "[")) \
                 or (words[0].quoted and len(words) == 1):
-            return self.ps_expression(words, first, carry)
+            return self.ps_expression(words, first, carry, paths)
         peeled = bcw.peel_to_command([w.text for w in words])
         if peeled is None:
             return False, False, False
@@ -734,27 +786,30 @@ class _Walk:
         if verb in ("read", "mapfile", "readarray"):
             secret = (carry or self.reads_secret_stdin(st)
                       or any(self.carries(w) for w in st.stdin_text))
+            paths = paths or any(self.names(w) for w in st.stdin_text)
             for w in args:
                 if secret and not w.text.startswith("-"):
                     self.assign(w.text, True)
+                if paths and not w.text.startswith("-"):
+                    self.values[w.text] = _STORE_FILE
             return False, False, False
         if verb == "cmd" and [a.text.lower() for a in args[1:]] == ["set"]:
             return False, False, True
+        if paths and (xargs or (self.powershell and verb in _PS_FILE_READERS)):
+            args = _with_file(args, append=True)
         inner = self.inner_command(verb, args, st)
         if inner is not None:
             return inner, False, False
         if verb == "vct" and args and args[0].text == "exec":
             return self.vct_exec(args[1:], st), False, False
 
-        out = self.is_source(verb, args, st, paths and xargs)
-        echoes = verb in _ECHO
         # Every argument is walked, so a `$(…)` in any of them is seen.
         in_args = [self.carries(w) for w in args]
         proc = [self.carries(w, ("proc",)) for w in args]
-        if echoes and any(in_args):
-            out = True
-        if verb in ("foreach-object", "foreach", "%") and carry:
-            self.assign("_", True)
+        out = self.is_source(verb, args, st) or (verb in _ECHO and any(in_args))
+        if verb in _FOREACH:
+            self.assign("_", carry)
+            self.values["_"] = _STORE_FILE if paths else ""
             blocks = [self.run(s) for w in args for k, s in w.subs if k == "block"]
             out = out or any(blocks)
         if verb in _FILTERS:
@@ -765,10 +820,10 @@ class _Walk:
                 if verb in ("tee", "tee-object") and any(
                         self.text(a).lower() in _TTY for a in args):
                     self.printed = self.printed or self.source
-        env = env and verb in _FILTERS | {"foreach-object", "%"}
+        env = env and verb in _FILTERS | _FOREACH
         if not env or self.hides_value(verb, args):
             self.searching = False  # `… | wc -l`, `… | sed 's/=.*/=…/'`
-        elif verb in _PATTERN_FIRST | {"where-object", "where", "?", "foreach-object", "%"}:
+        elif verb in _PATTERN_FIRST | _FOREACH | {"where-object", "where", "?"}:
             # `grep -v TOKEN` leaves the secrets out.
             excludes = verb in _GREPS and "v" in _short_flags(args)
             self.searching = self.searching or not excludes and any(
@@ -776,14 +831,21 @@ class _Walk:
         if verb in _LIST_ENV and any(
                 re.fullmatch(r"env:[\\/]?\*?", a.text, re.IGNORECASE) for a in args):
             env = True
-        out_paths = (verb in _LISTERS and any(_store_path(self.text(a)) for a in args)) or (
-            paths and verb in _FILTERS)
-        return out, out_paths, env
+        return out, self.lists_store(verb, args) or (paths and verb in _FILTERS), env
+
+    def lists_store(self, verb: str, args: List[_Word]) -> bool:
+        if verb not in _LISTERS:
+            return False
+        where = _find_roots(args) if verb == "find" else args
+        if verb not in _ECHO and all(a.text.startswith("-") for a in where):
+            return bool(self.cwd)  # `ls` in the store
+        return any(self.names(a) for a in where)
 
     def loop_variable(self, name: str, items: List[_Word]) -> None:
         self.assign(name, any([self.carries(w) for w in items]))
         self.values[name] = next(
-            (t for t in map(self.text, items) if _store_path(t)), "")
+            (t for t in map(self.text, items) if _store_path(t)),
+            _STORE_FILE if any(self.names(w) for w in items) else "")
 
     # ── commands that run another command ────────────────────────────────
     def inner_command(self, verb: str, args: List[_Word], st: _Stage) -> Optional[bool]:
@@ -792,7 +854,7 @@ class _Walk:
         if verb in _SHELLS:
             for i, a in enumerate(args):
                 if re.fullmatch(r"-[A-Za-z]*c", a.text) and i + 1 < len(args):
-                    return self.run(_Bash(args[i + 1].text).parse())
+                    return self.run_bash(args[i + 1].text, args[i + 2:])
             files = [a for a in args if not a.text.startswith("-")]
             if not files:
                 return any([self.run(_Bash(w.text).parse()) for w in st.stdin_text])
@@ -807,16 +869,15 @@ class _Walk:
             for i, a in enumerate(args):
                 flag = a.text.lower()
                 if flag in ("-command", "-c") and i + 1 < len(args):
-                    text = " ".join(w.text for w in args[i + 1:])
-                    return self.run(_parse_powershell(text))
+                    return self.run_powershell(" ".join(w.text for w in args[i + 1:]))
                 if flag in ("-file", "-f") and i + 1 < len(args):
                     return self.rerun(args[i + 1:], st)
             return False
         if verb in ("invoke-expression", "iex"):
-            return self.run(_parse_powershell(" ".join(a.text for a in args)))
+            return self.run_powershell(" ".join(a.text for a in args))
         if verb == "cmd" and args and args[0].text.lower() in ("/c", "//c", "/k"):
             if len(args) == 2:
-                return self.run(_parse_powershell(args[1].text))
+                return self.run_powershell(args[1].text)
             return self.rerun(args[1:], st)
         if _PYTHON.fullmatch(verb):
             for i, a in enumerate(args):
@@ -836,7 +897,7 @@ class _Walk:
             raise RecursionError("too many commands inside commands")
         self.reruns += 1
         try:
-            return bool(words) and self.pipeline([bare])
+            return bool(words) and self.pipeline([bare])[0]
         finally:
             self.reruns -= 1
 
@@ -862,13 +923,31 @@ class _Walk:
         return True
 
     # ── PowerShell expressions and control flow ──────────────────────────
-    def ps_expression(self, words: List[_Word], first: str, carry: bool
+    def ps_foreach(self, header: _Word) -> None:
+        """``foreach ($x in …)``: what ``$x`` holds in the block."""
+        for _kind, script in header.subs:
+            head = script[0][0].words if script else []
+            if len(head) < 3 or head[1].text.lower() != "in":
+                continue
+            name = head[0].text.lstrip("$")
+            script[0][0].words = items = head[2:]
+            secret = self.run(script)
+            self.loop_variable(name, items)
+            if secret:
+                self.assign(name, True)
+            if self.lists[id(script)]:
+                self.values[name] = _STORE_FILE
+
+    def ps_expression(self, words: List[_Word], first: str, carry: bool, paths: bool
                       ) -> Tuple[bool, bool, bool]:
         """A statement that is not a command: ``$x``, ``(…)``, ``if (…) {…}``,
         ``[Type]::Method(…)``."""
         head = words[0]
         if carry:
             self.assign("_", True)
+        if first == "foreach" and len(words) > 1:
+            self.ps_foreach(words[1])
+            words = [head, *words[2:]]
         ran = [[(kind, self.run(script)) for kind, script in w.subs] for w in words]
         blocks = any(hit for subs in ran for kind, hit in subs if kind == "block")
         if first in _PS_CONTROL:  # a condition is tested, not printed
@@ -887,10 +966,14 @@ class _Walk:
             return blocks, False, False
         value = any(hit for _k, hit in ran[0]) or (
             not head.text.startswith("[") and any(v in self.tainted for v in head.vars))
-        return blocks or value, False, False
+        return blocks or value, self.names(head), False
 
     # ── sources and filters ──────────────────────────────────────────────
-    def is_source(self, verb: str, args: List[_Word], st: _Stage, listed: bool) -> bool:
+    def is_source(self, verb: str, args: List[_Word], st: _Stage) -> bool:
+        """Its arguments' own scripts must have run (:meth:`carries`)."""
+        if _asks_git_credential(verb, args):
+            self.source = "git's credential helper"
+            return True
         if verb in ("vct_secrets_resolve.sh", "vct_secrets_resolve.ps1"):
             if len(args) < 2 or args[0].text == "resolve-project":
                 return False
@@ -908,14 +991,12 @@ class _Walk:
             return True
         if verb == "find":
             texts = [a.text for a in args]
-            for flag in ("-exec", "-execdir", "-ok"):
-                if flag in texts and any(_store_path(self.text(a)) for a in args):
-                    rest = args[texts.index(flag) + 1:]
-                    if rest and _verb(rest[0]) in _FILTERS and not self.hides_value(
-                            _verb(rest[0]), rest[1:]):
-                        self.source = "a file of the secret store"
-                        return True
-            return False
+            run = next((i for i, t in enumerate(texts)
+                        if t in ("-exec", "-execdir", "-ok", "-okdir")), None)
+            if run is None or not self.lists_store(verb, args):
+                return False
+            child = [a for a in args[run + 1:] if a.text not in (";", "+")]
+            return self.rerun(_with_file(child), st)
         if verb not in _FILTERS or verb in ("tr", "tee", "tee-object"):
             return False
         files = args
@@ -927,7 +1008,7 @@ class _Walk:
         recursive = verb in ("rg", "ag", "ack") or (
             verb in _GREPS and (re.search("[rR]", _short_flags(args)) is not None
                                 or any(a.text.startswith("--recursive") for a in args)))
-        if (listed or any([self.is_secret_file(a, recursive=recursive) for a in files])) \
+        if any(self.is_secret_file(a, recursive=recursive) for a in files) \
                 and not self.hides_value(verb, args):
             self.source = "a file of the secret store"
             return True
@@ -955,6 +1036,8 @@ class _Walk:
         texts = [a.text for a in args]
         flags = _short_flags(args)
         if verb in _GREPS:
+            if "v" in flags and any("password" in t.lower() for t in texts):
+                return True  # `git credential fill | grep -v '^password='`
             return re.search("[qcl]" if verb == "rg" else "[qclL]", flags) is not None or any(
                 re.match(r"--(?:quiet|silent|count|files-with|files-without)|-quiet$", t, re.I)
                 for t in texts)
@@ -971,6 +1054,36 @@ class _Walk:
             return any(t.startswith("-F=") or t == "=" for t in texts) and any(
                 re.fullmatch(r"\s*\{\s*print\s+\$1\s*;?\s*\}\s*", t) for t in texts)
         return False
+
+
+def _asks_git_credential(verb: str, args: List[_Word]) -> bool:
+    """``git credential fill``, ``git credential-X get``, ``git-credential-X
+    get``: what git asks a helper, and the answer holds the password."""
+    texts = [a.text for a in args]
+    if verb == "git":
+        at = next((i for i, t in enumerate(texts) if re.fullmatch(r"credential(?:-[\w-]+)?", t)), None)
+        if at is None:
+            return False
+        verb, texts = "git-" + texts[at], texts[at + 1:]
+    if verb == "git-credential":
+        return texts[:1] == ["fill"]
+    return verb.startswith("git-credential-") and "get" in texts
+
+
+def _find_roots(args: List[_Word]) -> List[_Word]:
+    """Where ``find`` looks: its arguments before the first test."""
+    first = next((i for i, a in enumerate(args)
+                  if a.text.startswith(("-", "(", "!")) and a.text not in ("-H", "-L", "-P")),
+                 len(args))
+    return args[:first]
+
+
+def _with_file(args: List[_Word], *, append: bool = False) -> List[_Word]:
+    """The arguments with a store file where ``{}`` stands, or (``append``)
+    also at the end: how ``find -exec`` and ``xargs`` hand names over."""
+    out = [_Word(a.text.replace("{}", _STORE_FILE), a.quoted, a.subs, a.vars)
+           if "{}" in a.text else a for a in args]
+    return [*out, _Word(_STORE_FILE)] if append else out
 
 
 def _all_text(w: _Word) -> List[str]:
@@ -1088,8 +1201,8 @@ def scan(cmd: str, shell: str = "bash") -> Optional[Finding]:
     if not (MAY_READ_SECRET.search(cmd) or _may_search_env(cmd)):
         return None
     walk = _Walk()
-    script = _parse_powershell(cmd) if shell == "powershell" else _Bash(cmd).parse()
-    if walk.run(script) or walk.printed:
+    prints = walk.run_powershell(cmd) if shell == "powershell" else walk.run(_Bash(cmd).parse())
+    if prints or walk.printed:
         source = walk.printed or walk.source or "a captured secret"
         return Finding(RULE_PRINT, f"This would print a stored secret into the chat (read by {source})")
     if walk.env_grep:

@@ -193,6 +193,11 @@ async fn update_orchestrator_setting_inner(
 /// never turns anything on. Both keys then leave the file, so this happens at
 /// most once: a user who turns telemetry on afterwards keeps it on.
 ///
+/// The old "Auto-update" switch (`auto_update_enabled`) is NOT carried over:
+/// its default was OFF and every save wrote it, so a saved OFF is on nearly
+/// every machine and says nothing about the user. Carrying it to
+/// `auto_check_enabled` would switch update checks off almost everywhere.
+///
 /// `master` reads (`None`) or sets (`Some`) the real switch
 /// (`vco_lib_bridge::telemetry_master`). When it fails, the keys stay and the
 /// next start tries again. Returns true when telemetry was turned off here.
@@ -1005,6 +1010,8 @@ mod tests {
                 after["mcp_servers"].is_array(),
                 "the rest of the file stays"
             );
+            // The file also held `auto_update_enabled: false`, the old default.
+            assert!(crate::commands::self_update::get_auto_check_enabled());
         }
     }
 
