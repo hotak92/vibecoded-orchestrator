@@ -36,7 +36,7 @@ import sys
 import tempfile
 import unittest
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +122,19 @@ class ResolveClaudeSessionDirTest(unittest.TestCase):
                 "fallback slug must convert '_' to '-' (the v0.2.31 bug-fix); "
                 f"got: {result.name}",
             )
+
+    def test_a_windows_workspace_is_found_without_the_hub(self) -> None:
+        """The rule was copied here for ``/ _ .`` only: ``C:\\Users\\...`` kept
+        its colon and backslashes and named no folder (v0.2.113)."""
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            want = fake_home / ".claude" / "projects" / "C--Users-Ann-My-Shop"
+            want.mkdir(parents=True)
+            with patch.object(srv, "_try_resolve_project_config", return_value=None), \
+                 patch.object(Path, "home", return_value=fake_home):
+                found = asyncio.run(srv._resolve_claude_session_dir(
+                    PureWindowsPath("C:\\Users\\Ann\\My Shop")))  # type: ignore[arg-type]
+            self.assertEqual(found, want)
 
     def test_resolve_returns_none_when_neither_hub_nor_local_dir_exists(self) -> None:
         """If both code paths produce a path that doesn't exist on disk

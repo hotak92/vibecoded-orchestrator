@@ -95,6 +95,9 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 0
 fi
 
+# jq writes CR LF on Windows: a path that ends in a CR is found nowhere.
+jq() { command jq "$@" | tr -d '\r'; }
+
 if ! curl -fsS "$WEAVIATE_URL/v1/.well-known/ready" >/dev/null 2>&1; then
     echo "[migrate-shared-kg] Weaviate not reachable at $WEAVIATE_URL; skipping." >&2
     exit 0

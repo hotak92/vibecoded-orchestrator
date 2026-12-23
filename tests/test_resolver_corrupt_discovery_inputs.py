@@ -132,6 +132,7 @@ def _run_bash_fn(
     *,
     env_extra: dict[str, str],
     state_dir: str,
+    before: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """Source the bash client library and invoke ``fn`` (``hub_port`` or
     ``hub_token``). Returns the CompletedProcess (stdout = fn's stdout,
@@ -149,7 +150,7 @@ def _run_bash_fn(
     env.update(env_extra)
     lib = _bash_library()
     try:
-        snippet = f'source "{lib}"; {fn}'
+        snippet = f'source "{lib}"; {before}{fn}'
         return subprocess.run(
             ["bash", "-c", snippet],
             env=env,
@@ -237,6 +238,19 @@ class BashCorruptDiscoveryTest(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "",
                          f"unreadable token must be empty; stdout={r.stdout!r}")
         self.assertIn(KIND_TOKEN_UNREADABLE, r.stderr, r.stderr)
+
+    def test_bash_a_file_that_passes_the_access_check_but_cannot_be_read(self) -> None:
+        """Windows: another program holds the file. ``-r`` says yes, the read
+        fails; both were taken for an empty file, without a word."""
+        broken = 'cat() { return 1; }; tr() { [ -t 0 ] || command cat >/dev/null; }; '
+        for fn, name, kind, answer in (("hub_port", "hub.port", KIND_PORT_UNREADABLE, DEFAULT_PORT),
+                                       ("hub_token", "hub.token", KIND_TOKEN_UNREADABLE, "")):
+            with self.subTest(fn):
+                state = _fresh_state_dir()
+                (Path(state) / name).write_text("7811", encoding="utf-8")
+                r = _run_bash_fn(fn, env_extra={}, state_dir=state, before=broken)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, answer), r.stderr)
+                self.assertIn(kind, r.stderr)
 
 
 # ─── PowerShell driver ──────────────────────────────────────────────────

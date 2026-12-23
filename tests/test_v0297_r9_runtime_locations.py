@@ -401,6 +401,27 @@ def test_run_spawns_a_tool_found_only_in_the_table(tmp_path, monkeypatch):
     assert str(home / "bin") in res.stdout
 
 
+def test_windows_starts_the_program_that_was_found(tmp_path, monkeypatch):
+    """v0.2.113: ``CreateProcess`` looks in System32 before PATH, so the bare
+    name started another docker than the one ``which`` had answered with."""
+    found, windows = tmp_path / "bin" / "docker.exe", tmp_path / "Windows"
+    for exe in (found, windows / "System32" / "docker.exe", tmp_path / "bin" / "podman.exe"):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"")
+    monkeypatch.setenv("SystemRoot", str(windows))
+    monkeypatch.setenv("PATH", str(found.parent))
+    monkeypatch.setattr(tsd, "os_key", lambda _system=None: "windows")
+    monkeypatch.setattr(tsd.shutil, "which", lambda name, path: (
+        str(Path(path) / f"{name}.exe") if (Path(path) / f"{name}.exe").is_file() else None))
+    started = []
+    monkeypatch.setattr(tsd.subprocess, "run", lambda args, **_kw: started.append(args[0]))
+    tsd.run(["docker", "info"])
+    tsd.run(["podman", "info"])  # nothing shadows it: started by name, as before
+    monkeypatch.setenv("PATH", str(windows / "System32"))
+    tsd.run(["docker", "info"])
+    assert started == [str(found), "podman", "docker"]
+
+
 def _real_table(monkeypatch, *, path: Path, home: Path) -> None:
     """This process sees the REAL table (not the suite's empty override),
     with a tmp HOME and a one-directory PATH."""

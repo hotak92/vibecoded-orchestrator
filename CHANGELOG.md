@@ -168,6 +168,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about two billion names there before it gives up. VCO now stops at once and names the folder.
 - Windows: a background program that cannot start because its folder is gone is reported with that folder's name.
 - Windows: the review of a commit recognises a file that is named the Git Bash way (`/c/Users/...`).
+- **A failed repair no longer costs you the launcher program.** When an install or update finds the launcher or hub binary
+  altered, git puts the right one back, and git deletes the old file first. With a full disk, or a folder an antivirus
+  guards, the new one could not be written and none was left. The old file is now kept until the new one is there.
+- **Windows: which notes an answer used is found without the launcher running.** The search for the session's transcripts
+  looked for a folder that never exists when the project path has a drive letter, so nothing was learned from them.
+- **Windows: the container program VCO finds is the one it starts.** With a second `docker.exe` in the Windows folder, VCO
+  checked one and ran the other, and could report an engine as running that was not.
+- **Windows: VCO's background commands no longer stop at a character the system's character set lacks.** At session start
+  such a character in a container message ended the hook, and its messages were lost.
+- Windows: the shared knowledge graph's schema update no longer refuses because it cannot find notes that are there.
+- `vct_project_config.sh` says so when `hub.port` or `hub.token` cannot be read because another program holds it.
 - `migrate-development-temporal-props.sh` run by hand in Git Bash handled only the last collection it found.
 - Windows: a hook run that was killed is recorded once; two hooks that looked at the same moment could both record it.
 - The session-start container hook waits for a running update also when the state folder's name has a quote or a

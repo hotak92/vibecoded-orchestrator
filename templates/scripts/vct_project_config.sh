@@ -348,16 +348,14 @@ hub_port() {
     local port_file="$state_dir/hub.port"
     if [[ -f "$port_file" ]]; then
         local p
-        # A read failure (perm-denied) leaves $p empty and `tr` writes to
-        # stderr; suppress that and detect the failure via the readability
-        # test so we can emit our own single warning instead.
-        if [[ ! -r "$port_file" ]]; then
+        # The READ decides, not `-r`: a file another program holds locked
+        # (Windows) passes `-r` and still cannot be read.
+        if ! p=$(cat -- "$port_file" 2>/dev/null); then
             _emit_port_warning "hub_port_unreadable" \
                 "hub.port is not readable; using default 7700"
             printf '7700\n'
             return 0
         fi
-        p=$(cat -- "$port_file" 2>/dev/null)
         _hub_port_value "$p" && return 0
         if [[ -n "${p//[$' \t\n\v\f\r']/}" ]]; then
             _emit_port_warning "hub_port_invalid" \
@@ -399,26 +397,26 @@ hub_token() {
         printf '%s' "$VCT_HUB_TOKEN"
         return 0
     fi
-    local state_dir="${VCT_STATE_DIR:-$HOME/.vct}"
+    local state_dir="${VCT_STATE_DIR:-$HOME/.vct}" token
     # Prefer the per-project token file when a project id is known and the
     # scoped file exists + is readable. An unreadable per-project file
     # falls through to the global token (compat), not a hard failure.
     if [[ -n "$project_id" ]]; then
         local proj_file="$state_dir/hub.token.$project_id"
-        if [[ -f "$proj_file" && -r "$proj_file" ]]; then
-            tr -d '[:space:]' < "$proj_file" 2>/dev/null
+        if [[ -f "$proj_file" ]] && token=$(cat -- "$proj_file" 2>/dev/null); then
+            printf '%s' "$token" | tr -d '[:space:]'
             return 0
         fi
     fi
     local token_file="$state_dir/hub.token"
     if [[ -f "$token_file" ]]; then
-        if [[ ! -r "$token_file" ]]; then
+        if ! token=$(cat -- "$token_file" 2>/dev/null); then
             _emit_warning "hub_token_unreadable" \
                 "hub.token is not readable; treating as no token"
             printf ''
             return 0
         fi
-        tr -d '[:space:]' < "$token_file" 2>/dev/null
+        printf '%s' "$token" | tr -d '[:space:]'
         return 0
     fi
     printf ''

@@ -230,13 +230,15 @@ def test_a_file_in_another_encoding_is_left_alone_elsewhere(tmp_path):
     assert target.read_bytes() == "# привет\n".encode("koi8-r")
 
 
-def test_a_character_the_code_page_lacks_never_ends_a_vco_lib_command():
+@pytest.mark.parametrize("errors", ["strict", "surrogateescape"])
+def test_a_character_the_code_page_lacks_never_ends_a_vco_lib_command(errors):
     """``python -m vco_lib.<module>`` on Windows with its output in a pipe: an
     arrow in a --help text ended the command. Imported any other way, vco_lib
-    leaves the streams alone."""
+    leaves the streams alone. ``surrogateescape`` is what Python itself gives a
+    piped stdout on Windows."""
     code = ("import sys\nsys.platform = 'win32'\nsys.argv = [{argv!r}]\nimport vco_lib\n"
             "print('caf\\u00e9 \\u2192 done')\n")
-    env = child_env(PYTHONIOENCODING="cp1252:strict")
+    env = child_env(PYTHONIOENCODING=f"cp1252:{errors}")
     run = subprocess.run([sys.executable, "-c", code.format(argv="-m")], env=env,
                          capture_output=True, timeout=60, check=False)
     assert run.returncode == 0, run.stderr

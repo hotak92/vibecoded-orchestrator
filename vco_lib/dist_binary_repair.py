@@ -37,7 +37,8 @@ Repair strategy
 
 For each dist path git reports as TRACKED-modified:
 
-1. **Restore** — ``git checkout HEAD -- <path>``. This is the whole fix whenever
+1. **Restore** — ``git checkout HEAD -- <path>``, with the current file kept
+   beside it until git has succeeded (:func:`_restore_one`). This is the whole fix whenever
    the file is not locked (always on POSIX; on Windows whenever no launcher
    holds it open). Cheap, atomic-per-file, and it is the same recovery shape the
    post-install docs already hand users. ``HEAD`` is named explicitly so a
@@ -63,6 +64,7 @@ Everything here is best-effort: a repair failure must never abort an install.
 
 from __future__ import annotations
 
+import filecmp
 import os
 import platform
 import subprocess
@@ -70,7 +72,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vco_lib import git_meta
-from vco_lib.atomic import atomic_write_bytes
+from vco_lib.atomic import atomic_copy_file, atomic_write_bytes
 from typing import Callable, Iterable, Optional
 
 __all__ = [
@@ -175,6 +177,39 @@ def dist_dirty_paths(install_root: Path, dist_rel_dir: str) -> list[str]:
     return out
 
 
+def _restore_one(install_root: Path, rel: str, log: LogFn) -> tuple[Optional[int], str]:
+    """``git checkout HEAD -- rel`` that never costs the user the file.
+
+    git deletes the old file before it creates the new one. Where the folder
+    lets it delete but not create (an access rule, an antivirus) or the disk is
+    full, a failed checkout left NO binary, or half of one (v0.2.113). So the
+    current file is copied beside itself first: no copy, no checkout. The copy
+    is named like an update's own backup, so a run killed in between is put
+    right by :func:`restore_missing_from_backups`.
+    """
+    target = install_root / rel
+    kept: Optional[Path] = None
+    if target.is_file():
+        kept = target.with_name(f"{target.name}{_BACKUP_MARK}{os.getpid()}")
+        try:
+            atomic_copy_file(target, kept)
+        except OSError as exc:
+            return 1, f"not tried, {rel} cannot be copied first: {exc}"
+    rc, _out, err = git_meta.run_git(
+        install_root, ["checkout", "HEAD", "--", rel], timeout=_SUBPROCESS_TIMEOUT
+    )
+    if kept is None:
+        return rc, err
+    try:
+        if rc != 0 and not (target.is_file() and filecmp.cmp(kept, target, shallow=False)):
+            os.replace(kept, target)
+        else:
+            kept.unlink()
+    except OSError as exc:
+        log("dist_repair", "warn", f"{kept} is the copy of {rel} from before the repair: {exc}")
+    return rc, err
+
+
 def restore_paths_from_head(
     install_root: Path,
     rel_paths: Iterable[str],
@@ -202,9 +237,7 @@ def restore_paths_from_head(
     restored: list[str] = []
     failed: list[str] = []
     for rel in rel_paths:
-        rc, _out, err = git_meta.run_git(
-            install_root, ["checkout", "HEAD", "--", rel], timeout=_SUBPROCESS_TIMEOUT
-        )
+        rc, err = _restore_one(install_root, rel, log)
         if rc is None:
             # run_git's own error string is already "git <args> could not
             # run: <exc>" — do not re-wrap it, that would double the prefix.

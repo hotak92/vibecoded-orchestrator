@@ -2286,18 +2286,11 @@ def update_merge_notification_block(
         context_state_path.parent.mkdir(parents=True, exist_ok=True)
         context_state_path.write_text(block, encoding="utf-8")
         return True
-    try:
-        existing = context_state_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        if sys.platform != "win32":
-            print(f"  WARNING: {context_state_path} is not UTF-8; left as it is, "
-                  "without the note about preserved files.", file=sys.stderr)
-            return False
-        # Before v0.2.113 this function wrote the block in the Windows code
-        # page, which left a file nothing else could read: repaired here,
-        # beside a copy of the original bytes.
-        shutil.copyfile(context_state_path, context_state_path.with_name(context_state_path.name + ".bak"))
-        existing = context_state_path.read_text(encoding="cp1252", errors="replace")
+    from vco_lib.merge_note import read_for_note
+
+    existing = read_for_note(context_state_path)
+    if existing is None:
+        return False
     updated = _replace_or_append_block(existing, block)
     if updated == existing:
         return False

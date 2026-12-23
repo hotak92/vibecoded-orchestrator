@@ -264,9 +264,8 @@ async def _resolve_claude_session_dir(workspace_path: Path) -> "Path | None":
     * The brief window after a launcher restart when the in-process 5 s
       discovery cache has expired but the new token hasn't been read.
 
-    The fallback path implements the FULL Claude Code slug rule (``/`` +
-    ``_`` + ``.`` → ``-``) rather than the half-rule that was inlined
-    here in v0.2.30 and earlier. That half-rule caused the 97.7%
+    The fallback path applies the same helper rather than the half-rule that
+    was inlined here in v0.2.30 and earlier. That half-rule caused the 97.7%
     orphan-citation rate documented in the v0.2.31 bug report
     (``.claude/context/plans/rl-citation-monitor-bug-report-2026-05-23.md``)
     for any workspace whose absolute path contained underscores.
@@ -296,13 +295,11 @@ async def _resolve_claude_session_dir(workspace_path: Path) -> "Path | None":
             candidate = Path(candidate_str)
             return candidate if candidate.exists() else None
 
-    # Fallback: replicate Claude Code's slug rule locally. Mirrors the
-    # canonical helper in vco_lib.project_config.claude_session_dir_for
-    # (`/` + `_` + `.` → `-`). Inlined here rather than imported so
-    # this MCP keeps working even when vco_lib fails to import (the
-    # `_HAS_PROJECT_CONFIG=False` branch above).
-    slug = str(workspace_path).replace("/", "-").replace("_", "-").replace(".", "-")
-    candidate = Path.home() / ".claude" / "projects" / slug
+    # Fallback: the one home of Claude Code's folder rule. The copy that stood
+    # here kept `\\` and `:`, so no Windows transcript was found (v0.2.113).
+    from vco_lib.project_config import claude_session_dir_for  # noqa: PLC0415
+
+    candidate = claude_session_dir_for(workspace_path)
     return candidate if candidate.exists() else None
 
 def _rl_find_all_transcripts_in_dir(slug_dir: Path) -> "list[Path]":

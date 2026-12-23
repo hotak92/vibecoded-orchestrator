@@ -236,7 +236,9 @@ def never_fail_on_a_character(streams: Iterable[str] = ("stdout", "stderr")) -> 
     _register_handler()
     for name in streams:
         stream = getattr(sys, name, None)
-        if getattr(stream, "errors", None) != "strict":
+        # `surrogateescape` is what Python gives a piped stdout on Windows; it
+        # ends the program on an arrow just as `strict` does.
+        if getattr(stream, "errors", None) not in ("strict", "surrogateescape"):
             continue  # stderr escapes already; a chosen handler stays
         try:
             stream.reconfigure(errors=ASCII_ERROR_HANDLER)  # type: ignore[union-attr]
