@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.child_env import child_env
 from vco_lib import child_process, embedding_fidelity, log_sweep, scratch_dir, wait_guard
 
 REPO = Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ def _sweep(box, **kw) -> log_sweep.LogSweepResult:
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], env=child_env())
     proc.wait()
     return proc.pid
 
@@ -261,8 +262,8 @@ def test_the_kg_failure_notice_survives_a_trim(tmp_path: Path, ext: str) -> None
         for ts in ("2026-01-01T00:00:00Z", "2099-01-01T00:00:00Z")), encoding="utf-8")
     out = subprocess.run([sys.executable, "-c", hook[start:end]], capture_output=True, text=True,
                          encoding="utf-8", timeout=60, check=True,
-                         env=dict(os.environ, KG_FAIL_JSONL=str(ledger), KG_FAIL_ROOT="",
-                                  KG_FAIL_MARKER=str(marker))).stdout
+                         env=child_env(KG_FAIL_JSONL=str(ledger), KG_FAIL_ROOT="",
+                                       KG_FAIL_MARKER=str(marker))).stdout
     assert "FAILED 1 time(s)" in out
 
 

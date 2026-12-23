@@ -521,10 +521,9 @@ class BareInterpreterSpawnGuard(unittest.TestCase):
 
     What is still allowed, and only while pinned here by its exact text:
     the bare names that are NOT programs to spawn — a language tag, a
-    process-name classifier, a path-component tuple — and the DORMANT updater
-    engine (``vct-updater/src/engine.rs``, which ``main()`` never dispatches
-    to; ``tests/test_v02102_rust_source_scan_gates.py`` pins that). Edit one
-    of those lines and this gate asks you to look again.
+    process-name classifier, a path-component tuple, a test fixture. Edit one
+    of those lines and this gate asks you to look again. (v0.2.113: the dormant
+    updater engine lost its exception; it uses the clone's own venv.)
     """
 
     #: ``(relative path, exact comment-stripped line)`` of every non-spawn
@@ -541,10 +540,12 @@ class BareInterpreterSpawnGuard(unittest.TestCase):
         # the argv ``podman exec`` runs INSIDE the module's container: never
         # a host spawn
         ("launcher/src-tauri/vct-hub/src/module_supervisor.rs", '("python3", vec!["-c", py_expr.as_str()]),'),
-        # DORMANT updater engine (see the class doc): ``vct-updater`` does
-        # not depend on the launcher core and must stay a small, static binary
-        ("launcher/src-tauri/vct-updater/src/engine.rs", '"python".to_string()'),
-        ("launcher/src-tauri/vct-updater/src/engine.rs", '"python3".to_string()'),
+        # the registration and manifest the debug-build test support writes into
+        # a test home (``registered_modules::for_tests``); nothing starts them
+        ("launcher/src-tauri/vct-launcher-core/src/registered_modules.rs",
+         '"type": "stdio", "command": "python", "args": [server.to_string_lossy()],'),
+        ("launcher/src-tauri/vct-launcher-core/src/registered_modules.rs",
+         '"runtime": { "type": "mcp_stdio", "command": "python" },'),
     }
 
     def _scan(self) -> list[tuple[str, int, str]]:
