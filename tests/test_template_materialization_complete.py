@@ -189,7 +189,7 @@ def _render_project_templates(syn: Synthetic) -> Rendered:
                 project_name="Synthetic", active_modules=active, sink=sink,
                 context=syn.context,
             )
-            out[f"{live_rel} (modules={sorted(active)})"] = (text, sink.results[str(live_rel)])
+            out[f"{live_rel} (modules={sorted(active)})"] = (text, sink.results[Path(live_rel).as_posix()])
     return out
 
 

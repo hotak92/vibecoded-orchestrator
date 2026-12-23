@@ -125,6 +125,7 @@ def test_fresh_linux_writes_a_systemd_user_unit_and_enables_it(
 ):
     home, state = sandbox
     calls = _fake_tools(monkeypatch)
+    monkeypatch.setenv("USER", "u")  # Windows has USERNAME
     spec = bs.model_gateway_spec(os_key="Linux", exec_argv=["/opt/vco/bin/gw"])
     assert bs.register(
         spec, templates_root=REPO_ROOT, system="Linux", home=home,
@@ -748,8 +749,9 @@ def test_boot_status_prints_not_installed_and_exits_2(sandbox):
     assert code == 2
 
 
-def test_boot_status_prints_disabled_and_exits_1(sandbox):
+def test_boot_status_prints_disabled_and_exits_1(sandbox, monkeypatch):
     home, _ = sandbox
+    monkeypatch.setattr(bs.platform, "system", lambda: "Linux")
     spec = bs.model_gateway_spec(os_key="Linux", exec_argv=["/gw"])
     bs.register(spec, templates_root=REPO_ROOT, system="Linux", home=home)
     out = io.StringIO()

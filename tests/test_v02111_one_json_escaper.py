@@ -80,7 +80,8 @@ def _executable(path: Path, body: str) -> Path:
 # post-bash-file-sync.sh: the kg-summary re-dispatch payload
 
 
-def test_post_bash_file_sync_payload_round_trips_a_nasty_path(tmp_path):
+@pytest.mark.parametrize("sibling", SIBLING_PARAMS)
+def test_post_bash_file_sync_payload_round_trips_a_nasty_path(tmp_path, sibling):
     """The payload the hook hands kg-summary-generator.sh is parsed there by
     ``json.loads``; a tab in a node path used to reach it raw, so the
     generator died on its own input and the node was never summarised.
@@ -94,14 +95,23 @@ def test_post_bash_file_sync_payload_round_trips_a_nasty_path(tmp_path):
 
     project = _project(tmp_path)
     summary_stdin = tmp_path / "summary-stdin.txt"
-    _executable(project / ".claude" / "hooks" / "kg-summary-generator.sh",
-                f'cat > "{summary_stdin}"\nexit 0\n')
+    if sibling == "sh":
+        _executable(project / ".claude" / "hooks" / "kg-summary-generator.sh",
+                    f'cat > "{summary_stdin}"\nexit 0\n')
+    else:
+        _need("pwsh")
+        (project / ".claude" / "hooks" / "kg-summary-generator.ps1").write_text(
+            "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)\n"
+            f"[IO.File]::WriteAllText('{summary_stdin}', [Console]::In.ReadToEnd())\n",
+            encoding="utf-8")
     # A single-quoted redirect target keeps all three characters literal.
-    name = 'nb"q\\b\tx.md'
+    # The .ps1 runs where such a name cannot exist: an accent and `&` instead.
+    name = 'nb"q\\b\tx.md' if sibling == "sh" else "nb & é.md"
     node = project / "knowledge" / name
     node.write_text("# node\n", encoding="utf-8")
 
-    result = _run_hook(project, f"cat > 'knowledge/{name}' <<'NODE'\n# node\nNODE")
+    result = _run_hook(project, f"cat > 'knowledge/{name}' <<'NODE'\n# node\nNODE",
+                       flavour=sibling)
     assert result.returncode == 0, result.stderr
 
     raw = _await(summary_stdin)
@@ -432,6 +442,8 @@ def test_post_compact_row_round_trips_nasty_project_and_trigger(tmp_path, siblin
     # Backslash is not legal in a Windows directory leaf (Split-Path treats
     # it as a separator on every host); the trigger below still covers it.
     project_leaf = NASTY_PORT_CHECK if sibling == "sh" else NASTY_PORT_CHECK.replace("\\", "")
+    if sys.platform == "win32":  # no control character or `"` in a folder name there
+        project_leaf = "l1 & 'q' é"
     project = tmp_path / ("project-" + project_leaf)
     (project / ".claude" / "state").mkdir(parents=True)
     state = tmp_path / ("state-" + sibling)
@@ -561,6 +573,9 @@ def test_route_gate_skipped_metric_round_trips_a_nasty_collection(tmp_path, sibl
 # F6: a missing escaper must be loud and must not dispatch an empty path.
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "bash .sh leg; Windows runs the .ps1 sibling: tests/test_v02111_one_json_escaper.py::"
+    "test_post_bash_file_sync_payload_round_trips_a_nasty_path[ps1]"))  # it has no escaper to miss
 def test_post_bash_file_sync_missing_json_escaper_skips_summary_dispatch(tmp_path):
     _need("bash")
     from tests.test_v0295_bash_write_sync import _project, _run_hook

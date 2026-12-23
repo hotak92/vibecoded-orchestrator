@@ -44,6 +44,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.resolver_library import resolver_library
 from tests.common.unreadable import unreadable
 
 
@@ -89,10 +90,7 @@ def _bash_library() -> str:
     ``templates/scripts/test_vct_project_config_rate_limit.sh``)."""
     src = BASH_CLIENT.read_text(encoding="utf-8")
     lines = [ln for ln in src.splitlines() if ln.strip() != 'main "$@"']
-    fd, path = tempfile.mkstemp(prefix="vct-cfg-lib-", suffix=".sh")
-    os.close(fd)
-    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path
+    return resolver_library("\n".join(lines) + "\n")
 
 
 def _ps1_library() -> str:

@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import git_bash_path
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
@@ -501,7 +502,8 @@ def _coarse_env(tmp_path: Path, delta_s: int) -> dict[str, str]:
         "esac\n", encoding="utf-8")
     shim.chmod(0o755)
     benv = tmp_path / "bashenv.sh"
-    benv.write_text("unset EPOCHREALTIME\n", encoding="utf-8")
+    benv.write_text(  # PATH too: Git Bash's starter puts its own `date` in front
+        f"unset EPOCHREALTIME\nPATH='{git_bash_path(bindir)}':$PATH\n", encoding="utf-8")
     return {"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
             "BASH_ENV": str(benv)}
 

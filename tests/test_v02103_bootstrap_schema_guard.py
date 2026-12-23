@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 
 from tests import test_v02103_bootstrap_shared_case_sibling as _cs
-from vco_lib import project_init
+from vco_lib import project_init, remedy_shell
 
 DERIVED, _FakeWeaviate = _cs.DERIVED, _cs._FakeWeaviate
 machine = _cs.machine  # the HIGH-1 tests' launcher.db + project-folder fixture
@@ -86,7 +86,7 @@ def test_a_populated_stale_project_kg_is_never_dropped_and_is_deferred(machine, 
     assert (d["collection"], d["object_count"], d["migrate_action"]) == (KG, 50, "rebuild")
     ledger = _ledger(folder)
     assert CID in ledger and "collection bootstrap found" in ledger
-    assert "migrate-collections --name 'Acme'" in ledger
+    assert f"migrate-collections --name {remedy_shell.quoted('Acme')}" in ledger
     assert f"--project-folder {str(folder)!r}" in ledger
 
 
@@ -124,7 +124,7 @@ def test_a_populated_stale_shared_kg_is_deferred_to_the_roots_ledger(machine, mo
     assert [d["collection"] for d in result["schema_deferred"]] == [DERIVED]
     root_ledger = _ledger(root)
     assert CID in root_ledger and DERIVED in root_ledger
-    assert "migrate-collections --name 'VCO'" in root_ledger
+    assert f"migrate-collections --name {remedy_shell.quoted('VCO')}" in root_ledger
     assert f"--project-folder {str(root)!r}" in root_ledger
     assert CID not in _ledger(folder)
 
@@ -160,6 +160,7 @@ def test_with_no_registered_root_the_shared_entry_names_the_class_stem(machine, 
     result = _run(monkeypatch, fake, folder)
     assert const not in fake.deleted
     ledger = _ledger(folder)
-    assert "migrate-collections --name 'VibeCodedOrchestrator' --weaviate-url 'http://weaviate.test' --json" in ledger
+    assert (f"migrate-collections --name {remedy_shell.quoted('VibeCodedOrchestrator')} "
+            f"--weaviate-url {remedy_shell.quoted('http://weaviate.test')} --json") in ledger
     assert "--project-folder" not in ledger
     assert [d["collection"] for d in result["schema_deferred"]] == [const]

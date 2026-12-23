@@ -194,6 +194,7 @@ from vco_lib import kg_prune_result
 from vco_lib import kg_reviewer_pending as _pending
 from vco_lib.kg_reviewer_model import config
 from vco_lib.knowledge_residue import content_signature_of_file_bytes
+from vco_lib.paths import msys_drive_path_to_windows
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 __all__ = [
@@ -337,6 +338,8 @@ def path_key(raw: Union[str, Path], root: Path) -> Path:
     DIRECTORY resolved — but the last component NOT, so a write naming a
     symlink stays keyed on the link (the symlink rule needs to see it)."""
     p = Path(raw)
+    if os.name == "nt":  # Git Bash's name of the same file, /c/Users/...
+        p = Path(msys_drive_path_to_windows(p.as_posix()) or p)
     p = p if p.is_absolute() else root / p
     p = Path(os.path.abspath(p))
     return Path(os.path.realpath(p.parent)) / p.name

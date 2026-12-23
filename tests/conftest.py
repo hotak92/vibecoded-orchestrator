@@ -685,6 +685,11 @@ _PINNED_LOCALHOST_KEYS: tuple[tuple[str, str], ...] = (
     ("VCT_HUB_BASE_URL", _fixture_guard.UNROUTABLE_SENTINEL_URL),
 )
 
+if sys.platform == "win32":
+    from tests.common.ports import hold_closed as _hold_closed
+
+    _SENTINEL_PORT_HELD = _hold_closed(_UNROUTABLE_PORT)
+
 if not _ALLOW_REAL_STATE:
     for _key, _value in _PINNED_LOCALHOST_KEYS:
         os.environ[_key] = _value

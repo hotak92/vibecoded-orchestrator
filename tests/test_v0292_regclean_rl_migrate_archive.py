@@ -241,7 +241,7 @@ def test_main_processes_the_file_the_override_names(
 
     assert rc == 0
     assert str(seeded) in out, out
-    assert str(Path.home()) not in out, (
+    assert str(Path.home()) not in out.replace(str(corpus), ""), (
         "the run named a path under the real home — the resolution escaped "
         "the override, which is register item 28's shape at the READ end"
     )

@@ -24,7 +24,7 @@ from __future__ import annotations
 import socket
 import unittest
 
-__all__ = ["free_port", "free_block"]
+__all__ = ["free_port", "free_block", "hold_closed"]
 
 #: Where :func:`free_block` looks for a contiguous run. Above the ephemeral
 #: ranges a developer machine hands out by default and clear of every port
@@ -38,6 +38,27 @@ def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def hold_closed(port: int) -> "socket.socket | None":
+    """Keep ``port`` refusing connections for as long as the result lives.
+
+    The suite's "nobody listens here" port is 9. On POSIX only root can listen
+    there; on Windows anybody can, and a real ``vct-hub`` a hook test had
+    started did: it answered 401 to tests that wanted a refused connection. A
+    socket that is bound and never listens refuses, and keeps others out.
+    ``None`` when the port cannot be taken (another worker holds it already).
+    """
+    held = socket.socket()
+    try:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            held.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        held.bind(("127.0.0.1", port))
+    except OSError:
+        held.close()
+        return None
+    return held
 
 
 def free_block(size: int) -> range:

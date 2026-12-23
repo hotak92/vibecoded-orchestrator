@@ -441,8 +441,8 @@ def test_doctor_reports_an_unexpected_source_and_its_exact_fix(tmp_path: Path, m
     assert "/gone/root" in findings[0].summary and "70" in findings[0].summary
     command = findings[0].command
     assert "-m vco_lib.codegraph_source_purge" in command
-    assert "--source /gone/root" in command and str(tmp_path) in command
-    assert "--source " + str(tmp_path) not in command, "never the project's own root"
+    assert "--source /gone/root" in command and tmp_path.as_posix() in command
+    assert "--source " + tmp_path.as_posix() not in command, "never the project's own root"
     # The printed command is RUNNABLE: its argv reaches the explicit purge.
     import shlex
     argv = [a.strip('"') for a in shlex.split(command, posix=os.name != "nt")]
