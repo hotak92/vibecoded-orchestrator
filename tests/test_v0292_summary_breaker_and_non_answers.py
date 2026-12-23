@@ -95,8 +95,8 @@ def sb(state_dir: Path):
 def _pin_probes(monkeypatch, mod, *, cli=False, zai=False, qwen=False,
                 ollama=False, openai=False, api=False) -> None:
     monkeypatch.setattr(mod, "cli_available", lambda: cli)
-    monkeypatch.setattr(mod, "zai_available", lambda: zai)
-    monkeypatch.setattr(mod, "qwen_available", lambda: qwen)
+    monkeypatch.setattr(mod, "_vendor_available",
+                        lambda v: {"zai": zai, "qwen": qwen}.get(v, False))
     monkeypatch.setattr(mod, "ollama_available", lambda: ollama)
     monkeypatch.setattr(mod, "openai_available", lambda: openai)
     monkeypatch.setattr(mod, "api_available", lambda: api)
@@ -272,8 +272,7 @@ class TestCrossProcessLatch:
         probed = []
         monkeypatch.setattr(second, "cli_available",
                             lambda: (probed.append(1), True)[1])
-        monkeypatch.setattr(second, "zai_available", lambda: False)
-        monkeypatch.setattr(second, "qwen_available", lambda: False)
+        monkeypatch.setattr(second, "_vendor_available", lambda _v: False)
         monkeypatch.setattr(second, "ollama_available", lambda: True)
         assert second.select_backend() == "ollama"
         assert probed == [], "cli_available() ran despite an open breaker"

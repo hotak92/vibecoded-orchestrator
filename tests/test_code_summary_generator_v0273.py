@@ -349,8 +349,7 @@ def test_summary_backends_invalid_forced_value_falls_through(monkeypatch):
     monkeypatch.setenv("KG_SUMMARY_BACKEND", "bogus")
     # Auto-detect path: pin every probe to unavailable → "skip".
     monkeypatch.setattr(sb, "cli_available", lambda: False)
-    monkeypatch.setattr(sb, "zai_available", lambda: False)
-    monkeypatch.setattr(sb, "qwen_available", lambda: False)
+    monkeypatch.setattr(sb, "_vendor_available", lambda _v: False)
     monkeypatch.setattr(sb, "ollama_available", lambda: False)
     monkeypatch.setattr(sb, "openai_available", lambda: False)
     monkeypatch.setattr(sb, "api_available", lambda: False)
@@ -379,8 +378,8 @@ def test_summary_backends_selection_order(monkeypatch):
     ]:
         sb.reset_backend_cache()
         monkeypatch.setattr(sb, "cli_available", lambda p=probes: p["cli"])
-        monkeypatch.setattr(sb, "zai_available", lambda p=probes: p["zai"])
-        monkeypatch.setattr(sb, "qwen_available", lambda p=probes: p["qwen"])
+        monkeypatch.setattr(sb, "_vendor_available",
+                            lambda v, p=probes: p.get(v, False))
         monkeypatch.setattr(sb, "ollama_available", lambda p=probes: p["ollama"])
         monkeypatch.setattr(sb, "openai_available", lambda p=probes: p["openai"])
         monkeypatch.setattr(sb, "api_available", lambda p=probes: p["api"])

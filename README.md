@@ -128,7 +128,7 @@ When you click **Add project** in the launcher GUI, the project is usable the mo
 
 1. **Code graph build** — structural analysis over the project root, populating the `CodeModule` / `CodeClass` / `CodeFunction` / `CodeAPI` / `CodeInteraction` collections.
 2. **KG sync** — walks `knowledge/**/*.md` and `docs/**/*.md` and embeds them into the per-project Weaviate collections.
-3. **KG summaries** — LLM-written node summaries consumed by `hybrid_search`'s `summary` tier (backend ladder: `claude` CLI → a z.ai / QwenCloud key if you added one → local models → OpenAI (consent-gated) → `ANTHROPIC_API_KEY` → skip; summaries backfill later as you edit nodes if no backend is available — see [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md)).
+3. **KG summaries** — LLM-written node summaries consumed by `hybrid_search`'s `summary` tier (backend ladder: `claude` CLI → a Kimi / z.ai / QwenCloud key if you added one → local models → OpenAI (consent-gated) → `ANTHROPIC_API_KEY` → skip; summaries backfill later as you edit nodes if no backend is available — see [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md)).
 
 Each task gets a status banner on the project page (`pending` / `running` / `failed`, with `Show details` and `Retry`); runs interrupted by a crash are marked failed and retryable, and retries are cheap no-ops for already-indexed content. Full walkthrough: [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md#background-tasks-the-launcher-fans-out-on-add-project).
 

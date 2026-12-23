@@ -123,8 +123,7 @@ def node_file(tmp_path: Path) -> Path:
 def _pin_probes(monkeypatch: pytest.MonkeyPatch, mod, *, cli=False,
                 ollama=False) -> None:
     monkeypatch.setattr(mod, "cli_available", lambda: cli)
-    monkeypatch.setattr(mod, "zai_available", lambda: False)
-    monkeypatch.setattr(mod, "qwen_available", lambda: False)
+    monkeypatch.setattr(mod, "_vendor_available", lambda _v: False)
     monkeypatch.setattr(mod, "ollama_available", lambda: ollama)
     monkeypatch.setattr(mod, "openai_available", lambda: False)
     monkeypatch.setattr(mod, "api_available", lambda: False)

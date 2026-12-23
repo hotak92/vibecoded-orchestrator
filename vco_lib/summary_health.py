@@ -93,6 +93,7 @@ PREFERRED_TIER = "cli"
 #: own spelling (``DeepSeek``, not ``Deepseek``). Presentation only.
 _FAMILY_LABELS = {
     "claude": "Claude", "deepseek": "DeepSeek", "glm": "GLM", "qwen": "Qwen",
+    "k3.1": "Kimi K3.1",
 }
 
 #: Prefix of the ONE summary line ``summary-recheck`` prints. MUST MATCH
@@ -251,16 +252,15 @@ def tier_display_name(tier: str) -> str:
 
     v0.2.112: the entry named the raw tier id (``'qwen'``), which a user
     meets nowhere but ``KG_SUMMARY_BACKEND``. The MODEL is never a second
-    table here: it is :func:`summary_backends.tier_model` — the one
-    tier -> model rule (``SUMMARY_TIER_MODELS`` override, else the
-    gateway's cheap rung; each other tier the constant its own call uses).
+    table here: it is :func:`summary_backends.tier_model` (the KG commit
+    reviewer's rungs; each other tier the constant its own call uses).
     The provider name is the gateway registry's own vendor display name.
     Anything unresolvable degrades to the raw id — the raw id always stays,
     because ``KG_SUMMARY_BACKEND`` takes it.
     """
     model, provider = _sb.tier_model(tier), ""
     try:
-        if tier in _sb.CLOUD_VENDOR_TIERS:
+        if tier in _sb.cloud_vendor_rungs():
             vendors = _sb._load_gateway_registry()[0]
             vendor = vendors.get(tier)
             if vendor is not None:

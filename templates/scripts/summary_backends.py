@@ -9,7 +9,7 @@ generator (``generate-code-summary.py``) does not clone ~450 lines of ladder
 logic (the M-2 "one concern, one home" extraction). Both generators are thin
 callers of this module; ``generate-kg-summary.py``'s behaviour is unchanged.
 
-Five-tier model selection (in order) — the ladder is BY DESIGN; nothing here
+Model selection (in order) — the ladder is BY DESIGN; nothing here
 is a defect finding. v0.2.103 (8b, owner order 2026-10-14) put the two cloud
 vendor tiers BETWEEN the CLI and local Ollama, so a machine with a vendor
 subscription never loads a local generation model onto a GPU the code-embed
@@ -19,39 +19,40 @@ re-index may need:
                                  effort (SUMMARY_EFFORT) — as do the two cloud tiers.
                                  v0.2.23 C10: gated by a smoke-test, not just --version,
                                  so an installed-but-unauthenticated CLI doesn't get picked.
-  2. z.ai GLM (cloud)          → v0.2.103 8b: the vendor's cheap/flash model, used
-                                 ONLY when the z.ai key resolves on this machine (the
-                                 model gateway's own VendorKeyResolver over its vendor
-                                 registry). No key → the tier is silently not
-                                 selectable (one debug line), never an error.
-  3. QwenCloud (cloud)         → v0.2.103 8b: same shape, the qwen key. QwenCloud
-                                 serves ONLY this summary fallback (owner ruling
-                                 2026-10-14) — no lane, review or other consumer
-                                 may grow on it.
-  4. Local model server       → http://localhost:11435, no extra dep beyond what
+  2. The cloud vendors         → the KG commit reviewer's OWN fallback rungs, same
+                                 order and models (owner 2026-12-23): ``[fallback]
+                                 gateway_rungs`` of vco_lib/kg_reviewer_config.toml —
+                                 Kimi K3.1 Pro, then GLM-5.4, then DeepSeek V4.1
+                                 Flash. Each is used ONLY when that vendor's key
+                                 resolves on this machine (the model gateway's own
+                                 VendorKeyResolver over its vendor registry) and the
+                                 user has not switched the provider off. No key → the
+                                 tier is silently not selectable (one debug line),
+                                 never an error.
+  3. Local model server       → http://localhost:11435, no extra dep beyond what
                                  the orchestrator already requires for embeddings.
                                  v0.2.103 8c: DEFERRED (tier reads unavailable, the
                                  caller records owed work) while a code-graph
                                  embedding walk is active or free VRAM is below the
                                  floor — the local model must not compete with the
                                  re-index for the GPU (field 2026-10-14: OOM).
-  5. OpenAI API (opt-in)       → gated twice: an OpenAI key in VCO's shared slot
+  4. OpenAI API (opt-in)       → gated twice: an OpenAI key in VCO's shared slot
                                  AND `kg_summary_openai_consent` app_state key
                                  (default false). Set via launcher Preferences → KG
                                  Summaries. Bypass via `--force-api`. Costs apply.
-  6. ANTHROPIC_API_KEY direct  → LEGACY opt-in fallback (kept by design): reached
-                                 only when the env key is set AND tiers 1-5 were
+  5. ANTHROPIC_API_KEY direct  → LEGACY opt-in fallback (kept by design): reached
+                                 only when the env key is set AND tiers 1-4 were
                                  unavailable or consent-gated. Costs $$ per call —
                                  a cost warning is logged when the tier is selected.
-  7. Silent skip               → friendly log line; the caller exits 0.
+  6. Silent skip               → friendly log line; the caller exits 0.
 
 Env overrides (shared knobs — the ``KG_SUMMARY_*`` names stay canonical for
 BOTH callers; the code generator adds a ``CODE_SUMMARY_BACKEND`` alias that
 falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
-  KG_SUMMARY_BACKEND        → force "cli" | "zai" | "qwen" | "ollama" | "api" |
-                              "openai" | "skip" (auto-detect default; "api" =
-                              Anthropic, "openai" = OpenAI, "zai"/"qwen" = the
-                              cloud vendor tiers). Unset: the launcher
+  KG_SUMMARY_BACKEND        → force "cli" | "kimi" | "zai" | "qwen" | "ollama" |
+                              "api" | "openai" | "skip" (auto-detect default;
+                              "api" = Anthropic, "openai" = OpenAI, "kimi"/
+                              "zai"/"qwen" = the cloud vendor tiers). Unset: the launcher
                               Preferences → KG Summaries backend pin
                               (app_state kg_summary_backend_override)
   KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
@@ -64,7 +65,8 @@ falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
                               qwen3.5:0.8b floor)
   KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini)
-  KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
+  KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180; the cloud
+                              vendor tiers default to 600, see VENDOR_TIMEOUT_S)
   VCO_SUMMARY_BREAKER       → "off"/"0"/"false"/"no" disables the usage-limit
                               circuit breaker entirely (kill switch)
   VCO_SUMMARY_BREAKER_COOLDOWN
@@ -231,17 +233,17 @@ ANTHROPIC_MODEL = "claude-haiku-5-5"
 #: model half of the tier's user-facing name
 #: (``vco_lib.summary_health.tier_display_name``). NOT the direct pay-per-use
 #: API tier (:data:`ANTHROPIC_MODEL`). An ALIAS on purpose (owner 2026-12-22),
-#: so it follows the newest Sonnet. The summary ladder: Sonnet -> GLM-5.3-
-#: Flash -> DeepSeek V4.1 Flash, then the local / OpenAI / API tiers.
+#: so it follows the newest Sonnet. The fallbacks after it are the KG commit
+#: reviewer's rungs (:func:`cloud_vendor_rungs`), then local / OpenAI / API.
 CLI_SUMMARY_MODEL = "sonnet"
 
 #: The reasoning effort every summary tier asks for explicitly (owner
 #: 2026-12-22): ``--effort`` on the headless CLI, ``output_config.effort`` in
 #: the cloud vendors' Anthropic-shaped payload. What a vendor then SERVES is
-#: the vendor's documented business: QwenCloud accepts ``medium`` on the
-#: DeepSeek family and maps it to ``high`` itself (a vendor-side collapse —
-#: see ``model_router/effort.py``, which rewrites nothing there); z.ai serves
-#: ``medium`` as asked on glm-5.3-flash (accepted live).
+#: the vendor's documented business: Kimi and QwenCloud's DeepSeek family
+#: accept ``medium`` and map it to ``high`` themselves, z.ai accepts it. A
+#: value a (vendor, model) pair REJECTS is translated by the gateway's own
+#: table (``model_router/effort.py``, applied in :func:`_call_vendor`).
 SUMMARY_EFFORT = "medium"
 def _resolve_ollama_model() -> str:
     """The machine's local generation model (v0.2.102 W5-D).
@@ -298,6 +300,23 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 OLLAMA_URL = os.getenv("KG_SUMMARY_OLLAMA_URL", "http://localhost:11435").rstrip("/")
 TIMEOUT = int(os.getenv("KG_SUMMARY_TIMEOUT", "180"))
+#: The cloud vendor tiers' own default (an explicit ``KG_SUMMARY_TIMEOUT``
+#: wins). Their models think before they write and Kimi K3.1 Pro writes ~31
+#: tokens/s, so a reply that used the whole :data:`VENDOR_MAX_TOKENS` takes
+#: ~530 s: a shorter limit would cut valid work.
+VENDOR_TIMEOUT_S = TIMEOUT if os.getenv("KG_SUMMARY_TIMEOUT") else 600
+#: ``max_tokens`` of a cloud vendor call. The vendors count THINKING tokens
+#: against it, and these models think (Kimi K3.1 Pro cannot switch it off):
+#: the former 350 could be spent before the first word of the summary. It is
+#: a ceiling, not a target — a one-node summary uses a few hundred — with room
+#: for a whole batch reply, and below every rung's own output limit.
+VENDOR_MAX_TOKENS = 16_384
+#: The client name the vendor tiers send. A vendor edge refuses the default
+#: library name (Kimi: HTTP 403 "error code: 1010" to ``Python-urllib``), and
+#: its terms forbid posing as another client. The gateway's rule (the ``kimi``
+#: row of ``model_router/vendors.py``) is therefore to send the real client's
+#: name and never an invented one; here VCO itself is the client, so it says so.
+VENDOR_USER_AGENT = "vibecoded-orchestrator (summaries)"
 
 # v0.2.23 C10 — OpenAI summary backend. Default model is the cheapest
 # summary-capable OpenAI model as of 2026-05-21. Users can override via
@@ -313,7 +332,7 @@ OPENAI_API_URL = "https://api.openai.com/v1/chat/completions"
 APP_STATE_KEY_OPENAI_CONSENT = "kg_summary_openai_consent"
 APP_STATE_KEY_OPENAI_MODEL = "kg_summary_openai_model"
 #: v0.2.102 W5-D: the launcher Preferences → KG Summaries backend pin
-#: ('' = auto-detect, or one of :data:`VALID_BACKENDS`). Written by the
+#: ('' = auto-detect, or one a :func:`is_valid_backend` accepts). Written by the
 #: launcher since v0.2.23 (preferences/loaders.ts — MUST MATCH); read by
 #: `_forced_backend` after the env keys.
 APP_STATE_KEY_BACKEND_OVERRIDE = "kg_summary_backend_override"
@@ -323,11 +342,6 @@ SYSTEM_PROMPT = (
     "Write concise, specific, factual summaries. No filler words, no preamble. "
     "Start directly with the content."
 )
-
-# The valid KG_SUMMARY_BACKEND / CODE_SUMMARY_BACKEND force values. v0.2.103
-# (8b) added the cloud vendor tiers "zai" and "qwen" (the model gateway's
-# registry ids) between the CLI and local Ollama.
-VALID_BACKENDS = {"cli", "zai", "qwen", "ollama", "api", "openai", "skip"}
 
 _BACKEND_CACHE: dict[str, str] = {}
 
@@ -509,6 +523,17 @@ class BackendUnavailable(RuntimeError):
         self.already_open = already_open
 
 
+class IncompleteReply(BackendUnavailable):
+    """A cloud vendor answered HTTP 200 without a complete text: no text block
+    at all (the token budget went on thinking), or a text cut at
+    ``max_tokens``.
+
+    Never a summary. :func:`call_llm` moves THIS prompt to the next tier and
+    counts an ``other`` strike, so one odd reply does not demote the vendor
+    but a run of them does.
+    """
+
+
 class NonAnswerResponse(RuntimeError):
     """The backend answered, but with a NON-ANSWER rather than a summary.
 
@@ -561,6 +586,7 @@ def reset_backend_cache() -> None:
     _CLI_FLAGS.clear()
     _EFFORT_MISSING_LOGGED.clear()
     _VENDOR_STATE.clear()
+    _VENDOR_RUNGS.clear()
     _API_KEY_MEMO.clear()
 
 
@@ -1726,22 +1752,54 @@ def call_cli(prompt: str) -> str:
 # ──────────────────────────────────────────────────────────────────────
 # Backend: cloud vendor tiers (v0.2.103 8b — z.ai GLM, then QwenCloud)
 # ──────────────────────────────────────────────────────────────────────
-#: Owner order 2026-10-14: cloud providers BEFORE local Ollama, z.ai GLM
-#: before QwenCloud. These are the model gateway's own registry ids
-#: (``model_router.vendors.VENDORS`` keys) — the tier names double as the
-#: ``KG_SUMMARY_BACKEND`` force values and breaker keys.
-#: Summary cloud tiers in fallback order. Summaries are BULK work (one call
-#: per node), so only cheap/fast models serve them (owner 2026-11-24: Claude
-#: -> GLM-flash -> DeepSeek); a slow, small-window model such as Kimi K3.1 Pro
-#: is deliberately not a summary tier. Each resolves through the gateway
-#: registry; the model comes from SUMMARY_TIER_MODELS when present, else the
-#: FALLBACK_LADDER's cheap rung for that vendor.
-CLOUD_VENDOR_TIERS: tuple[str, ...] = ("zai", "qwen")
+#: Memo of :func:`cloud_vendor_rungs` (one entry, ``"rungs"``).
+_VENDOR_RUNGS: dict = {}
 
-#: Model overrides for tiers whose summary model is NOT the gateway
-#: FALLBACK_LADDER's cheap rung: on QwenCloud the summaries run on DeepSeek
-#: V4.1 Flash 1214 (1017 until 2026-12-19), the ladder's rung there is qwen3.8-flash.
-SUMMARY_TIER_MODELS: dict[str, str] = {"qwen": "deepseek-v4.1-flash-1214"}
+
+def cloud_vendor_rungs() -> "dict[str, str]":
+    """``{vendor id: model id}`` of the cloud tiers, in fallback order.
+
+    The ONE table is the KG commit reviewer's (owner 2026-12-23: summaries
+    and the reviewer use the same model ladder) —
+    :func:`vco_lib.kg_reviewer_model.gateway_rung_models`, i.e. ``[fallback]
+    gateway_rungs`` in ``vco_lib/kg_reviewer_config.toml``. Nothing is
+    restated here: a rung added, removed or moved there changes both. The
+    keys are the model gateway's registry ids and double as the
+    ``KG_SUMMARY_BACKEND`` force values and the breaker keys.
+
+    ``vco_lib`` is imported lazily, on the first use of a cloud tier (the
+    stdlib-only import contract, see :func:`_resolve_ollama_model`); one that
+    cannot be imported is a broken install or the wrong interpreter, said once
+    on stderr, and the cloud tiers are then unavailable.
+    """
+    if "rungs" not in _VENDOR_RUNGS:
+        rungs: "dict[str, str]" = {}
+        try:
+            from vco_lib.kg_reviewer_model import gateway_rung_models
+        except ImportError as exc:
+            sys.stderr.write(
+                f"[summary_backends] vco_lib is not importable from this "
+                f"interpreter ({sys.executable}): {exc}. VCO scripts must run "
+                "under the orchestrator's own venv (the one install.py builds) "
+                "— the cloud vendor summary tiers are unavailable\n")
+        else:
+            for vendor_id, model in gateway_rung_models():
+                # A tier is keyed by its vendor: the first rung names it.
+                rungs.setdefault(vendor_id, model)
+        _VENDOR_RUNGS["rungs"] = rungs
+    return _VENDOR_RUNGS["rungs"]
+
+
+#: The force values that are not cloud vendors.
+_FIXED_BACKENDS = ("cli", "ollama", "api", "openai", "skip")
+
+
+def is_valid_backend(name: str) -> bool:
+    """True for a valid ``KG_SUMMARY_BACKEND`` / ``CODE_SUMMARY_BACKEND``
+    value: a fixed tier, or a cloud vendor of :func:`cloud_vendor_rungs`."""
+    return bool(name) and (name in _FIXED_BACKENDS
+                           or name in cloud_vendor_rungs())
+
 
 #: Resolved tier facts per vendor id (see :func:`_vendor_tier_state`), or an
 #: empty dict caching "known not selectable" so the miss is probed (and its
@@ -1750,10 +1808,9 @@ _VENDOR_STATE: dict[str, dict] = {}
 
 
 def _load_gateway_registry():
-    """``(VENDORS, FALLBACK_LADDER, DEFAULT_ANTHROPIC_VERSION, resolver)``
-    from the model gateway package, or ``None`` when it is not importable
-    here (a per-project ``.claude/scripts/`` context with no gateway on
-    ``sys.path``).
+    """``(VENDORS, DEFAULT_ANTHROPIC_VERSION, resolver)`` from the model
+    gateway package, or ``None`` when it is not importable here (a
+    per-project ``.claude/scripts/`` context with no gateway on ``sys.path``).
 
     Split out as its own function so tests can substitute a synthetic
     registry; the lazy import keeps this module importable without the
@@ -1762,11 +1819,19 @@ def _load_gateway_registry():
     from model_router.secrets import VendorKeyResolver
     from model_router.vendors import (
         DEFAULT_ANTHROPIC_VERSION,
-        FALLBACK_LADDER,
         VENDORS,
     )
 
-    return VENDORS, FALLBACK_LADDER, DEFAULT_ANTHROPIC_VERSION, VendorKeyResolver()
+    return VENDORS, DEFAULT_ANTHROPIC_VERSION, VendorKeyResolver()
+
+
+def _vendor_switched_off(vendor_id: str) -> bool:
+    """True when the user turned this provider off in the launcher (Home →
+    Model providers): the gateway then never calls it — so the reviewer never
+    does — and neither may a summary. The gateway's own reader."""
+    from model_router.provider_switch import disabled_vendors
+
+    return vendor_id in disabled_vendors()
 
 
 def _vendor_tier_state(vendor_id: str) -> "dict | None":
@@ -1776,16 +1841,12 @@ def _vendor_tier_state(vendor_id: str) -> "dict | None":
     Every vendor fact comes from the model gateway's ONE registry — never a
     second copy here: base URL and auth-header shape from the ``Vendor``
     row, the key through ``VendorKeyResolver`` over ``VENDORS`` (the same
-    resolution ``vco_lib.model_selection.vendor_key_probe`` uses), and the
-    MODEL from the gateway's own fallback ladder
-    (``model_router.vendors.FALLBACK_LADDER``): the rung that escalates TO
-    this vendor names its cheap/flash model — glm-5.3-flash for z.ai,
-    qwen3.8-flash for QwenCloud — and summaries are short, so the cheap
-    rung is the right one. No key / no gateway package / no cheap rung →
-    ``None`` after ONE debug line: a third-party user without that
-    provider simply never sees the tier, never an error. A key VALUE never
-    reaches a log line, a message or argv (only the vendor's short name
-    does).
+    resolution ``vco_lib.model_selection.vendor_key_probe`` uses). The MODEL
+    is the reviewer's rung (:func:`cloud_vendor_rungs`). No key / no gateway
+    package / provider switched off → ``None`` after ONE debug line: a
+    third-party user without that provider simply never sees the tier, never
+    an error. A key VALUE never reaches a log line, a message or argv (only
+    the vendor's short name does).
     """
     cached = _VENDOR_STATE.get(vendor_id)
     if cached is not None:
@@ -1793,21 +1854,6 @@ def _vendor_tier_state(vendor_id: str) -> "dict | None":
     state = _vendor_tier_state_uncached(vendor_id)
     _VENDOR_STATE[vendor_id] = state or {}
     return state
-
-
-def _summary_model_id(vendor_id: str, vendors: dict, ladder) -> "str | None":
-    """The summary model for *vendor_id*'s tier, or ``None``.
-
-    The ONE statement of the tier -> model rule: an explicit override
-    (``SUMMARY_TIER_MODELS``) when the vendor has no FALLBACK_LADDER rung
-    (kimi), else the ladder's cheap rung. Selection
-    (:func:`_vendor_tier_state_uncached`) and :func:`tier_model` both read
-    it here — never a second table.
-    """
-    return SUMMARY_TIER_MODELS.get(vendor_id) or next(
-        (rung.to_model_id for rung in ladder if rung.to_vendor_id == vendor_id),
-        None,
-    )
 
 
 def tier_model(tier: str) -> str:
@@ -1821,9 +1867,6 @@ def tier_model(tier: str) -> str:
     picks them. Never raises: an unnamed model must not fail a summary.
     """
     try:
-        if tier in CLOUD_VENDOR_TIERS:
-            vendors, ladder, _version, _resolver = _load_gateway_registry()
-            return _summary_model_id(tier, vendors, ladder) or ""
         if tier == "cli":
             return CLI_SUMMARY_MODEL
         if tier == "ollama":
@@ -1832,6 +1875,7 @@ def tier_model(tier: str) -> str:
             return ANTHROPIC_MODEL
         if tier == "openai":
             return _openai_model()
+        return cloud_vendor_rungs().get(tier, "")
     except Exception:  # noqa: BLE001 — a provenance field, never a failure
         pass
     return ""
@@ -1846,14 +1890,16 @@ def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
         return None
     if registry is None:  # a substituted (test) registry said "absent"
         return None
-    vendors, ladder, anthropic_version, resolver = registry
+    vendors, anthropic_version, resolver = registry
     vendor = vendors.get(vendor_id)
     if vendor is None:
         return None
-    model = _summary_model_id(vendor_id, vendors, ladder)
+    model = cloud_vendor_rungs().get(vendor_id)
     if model is None:
+        return None
+    if _vendor_switched_off(vendor_id):
         _log(f"  summary: cloud tier '{vendor_id}' not selectable "
-             "(no model override and no cheap rung in the gateway fallback ladder)")
+             "(provider switched off in the launcher)")
         return None
     try:
         key = resolver.resolve(vendor).key
@@ -1874,18 +1920,8 @@ def _vendor_tier_state_uncached(vendor_id: str) -> "dict | None":
 
 
 def _vendor_available(vendor_id: str) -> bool:
+    """The vendor's tier is selectable (its key resolves on this machine)."""
     return _vendor_tier_state(vendor_id) is not None
-
-
-def zai_available() -> bool:
-    """The z.ai GLM tier is selectable (its key resolves on this machine)."""
-    return _vendor_available("zai")
-
-
-def qwen_available() -> bool:
-    """The QwenCloud tier is selectable (its key resolves on this machine)."""
-    return _vendor_available("qwen")
-
 
 
 def _vendor_summary_model(vendor_id: str) -> str:
@@ -1903,23 +1939,28 @@ def _call_vendor(vendor_id: str, prompt: str) -> str:
     vendor fact is duplicated here. HTTP errors propagate to
     :func:`call_llm`, whose breaker classifies them (401/403 auth, 429
     rate limit, 5xx capacity) and demotes exactly like any other tier.
+    A reply without a complete text raises :class:`IncompleteReply`.
     """
     state = _vendor_tier_state(vendor_id)
     if state is None:
         raise RuntimeError(
             f"cloud tier '{vendor_id}' has no resolved key at call time"
         )
-    payload = json.dumps(
+    from model_router.effort import translate_effort
+
+    body, _changed = translate_effort(
         {
             "model": state["model"],
-            "max_tokens": 350,
+            "max_tokens": VENDOR_MAX_TOKENS,
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": prompt}],
             # v0.2.112: the effort is asked for EXPLICITLY (see
             # :data:`SUMMARY_EFFORT` for what each vendor does with it).
             "output_config": {"effort": SUMMARY_EFFORT},
-        }
-    ).encode("utf-8")
+        },
+        vendor_id, state["model"],
+    )
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         f"{state['upstream'].rstrip('/')}/v1/messages",
         data=payload,
@@ -1927,25 +1968,25 @@ def _call_vendor(vendor_id: str, prompt: str) -> str:
             "Content-Type": "application/json",
             state["auth_header"]: f"{state['auth_scheme']}{state['key']}",
             "anthropic-version": state["anthropic_version"],
+            "User-Agent": VENDOR_USER_AGENT,
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+    with urllib.request.urlopen(req, timeout=VENDOR_TIMEOUT_S) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     blocks = data.get("content", [])
     # ``type == "text"`` skips thinking/reasoning blocks a vendor may add.
-    return "".join(
+    text = "".join(
         b.get("text", "") for b in blocks if b.get("type") == "text"
     ).strip()
-
-
-def call_zai(prompt: str) -> str:
-    return _call_vendor("zai", prompt)
-
-
-def call_qwen(prompt: str) -> str:
-    return _call_vendor("qwen", prompt)
-
+    stop = str(data.get("stop_reason") or "")
+    if not text or stop == "max_tokens":
+        what = "a text cut at max_tokens" if text else "no text"
+        raise IncompleteReply(
+            vendor_id, REASON_OTHER, "",
+            f"{state['model']} returned {what} (stop_reason "
+            f"{stop or 'not stated'}) — not a summary")
+    return text
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -2664,8 +2705,13 @@ def select_backend(
     force_api: bool = False,
     env_keys: tuple[str, ...] = ("KG_SUMMARY_BACKEND",),
     label: str = "KG-summary",
+    skip: "frozenset[str]" = frozenset(),
 ) -> str:
     """Pick the best backend on first call, cache for subsequent prompts.
+
+    ``skip`` names the tiers that already failed to answer ONE prompt
+    (:class:`IncompleteReply`): the pick is for that prompt alone, so it
+    neither reads nor writes the cached choice.
 
     A tier whose circuit breaker is OPEN is skipped before its
     availability probe runs (v0.2.92 WP-Q) — that is what stops a
@@ -2675,15 +2721,16 @@ def select_backend(
     Selection order (v0.2.23 C10; cloud tiers inserted v0.2.103 8b):
       1. Forced-backend env override (``env_keys``, first non-empty; if valid).
       2. claude CLI on PATH + smoke-test passes.
-      3. z.ai GLM — only when the z.ai key resolves (the model gateway's
-         own registry + resolver); no key → skipped silently.
-      4. QwenCloud — same shape, the qwen key.
-      5. The local model server reachable at OLLAMA_URL and not VRAM-deferred (8c).
-      6. OpenAI (requires OPENAI_API_KEY AND consent — either via the
+      3. The cloud vendors, in the KG commit reviewer's order
+         (:func:`cloud_vendor_rungs`) — each only when its key resolves
+         (the model gateway's own registry + resolver); no key → skipped
+         silently.
+      4. The local model server reachable at OLLAMA_URL and not VRAM-deferred (8c).
+      5. OpenAI (requires OPENAI_API_KEY AND consent — either via the
          launcher Preferences app_state key, or via the ``force_api``
          operator flag, i.e. the caller's --force-api).
-      7. Anthropic API direct (legacy fallback, uses ANTHROPIC_API_KEY).
-      8. Skip — log a friendly line; the caller exits 0.
+      6. Anthropic API direct (legacy fallback, uses ANTHROPIC_API_KEY).
+      7. Skip — log a friendly line; the caller exits 0.
 
     When the OpenAI path is reachable in principle (key present) but
     consent has not been granted, this returns "skip" AND logs
@@ -2691,7 +2738,7 @@ def select_backend(
     --force-api" message — so the user knows there IS a backend
     available, it's just gated.
     """
-    cached = _BACKEND_CACHE.get("choice")
+    cached = None if skip else _BACKEND_CACHE.get("choice")
     if cached is not None:
         # A tier demoted since we cached it must not be handed back — the
         # cache is a cost optimisation, not a promise that the tier still
@@ -2701,7 +2748,7 @@ def select_backend(
         _BACKEND_CACHE.pop("choice", None)
 
     forced, forced_via = _forced_backend_with_source(env_keys)
-    if forced in VALID_BACKENDS:
+    if is_valid_backend(forced):
         # Consent gate still applies to forced=openai (defense-in-depth:
         # an env var alone shouldn't bypass user consent; --force-api
         # is the explicit operator override).
@@ -2730,33 +2777,34 @@ def select_backend(
         _log(f"  {label} backend: {forced} (forced via {forced_via})")
         return forced
 
+    def _usable(tier: str) -> bool:
+        return tier not in skip and _tier_selectable(tier, label)
+
+    def _choose(tier: str) -> None:
+        if not skip:
+            _BACKEND_CACHE["choice"] = tier
+
     # `_tier_selectable` is checked BEFORE each probe so a demoted CLI
     # never pays the smoke test again — the KG generator runs one
     # process per node, so that probe would otherwise fire once per node.
-    if _tier_selectable("cli", label) and cli_available():
-        _BACKEND_CACHE["choice"] = "cli"
+    if _usable("cli") and cli_available():
+        _choose("cli")
         _log(f"  {label} backend: cli (claude on PATH, smoke-test OK)")
         return "cli"
-    for vendor_id in CLOUD_VENDOR_TIERS:
-        # Resolved through the per-tier probe functions (``zai_available`` /
-        # ``qwen_available``) so a substituted or pinned probe governs
-        # selection exactly as for every other tier.
-        probe = {"zai": zai_available, "qwen": qwen_available}.get(vendor_id)
-        if probe is None:
-            continue
-        if _tier_selectable(vendor_id, label) and probe():
-            _BACKEND_CACHE["choice"] = vendor_id
+    for vendor_id in cloud_vendor_rungs():
+        if _usable(vendor_id) and _vendor_available(vendor_id):
+            _choose(vendor_id)
             _log(f"  {label} backend: {vendor_id} "
                  f"({_vendor_summary_model(vendor_id)}; subscription key)")
             return vendor_id
-    if _tier_selectable("ollama", label) and ollama_available():
-        _BACKEND_CACHE["choice"] = "ollama"
+    if _usable("ollama") and ollama_available():
+        _choose("ollama")
         _log(f"  {label} backend: ollama ({ollama_default_model()})")
         return "ollama"
     # OpenAI tier: key present AND (consent granted OR --force-api).
-    if _tier_selectable("openai", label) and openai_available():
+    if _usable("openai") and openai_available():
         if force_api or openai_consent_granted():
-            _BACKEND_CACHE["choice"] = "openai"
+            _choose("openai")
             _log(
                 f"  {label} backend: openai ({_openai_model()}) — "
                 f"costs apply per summary"
@@ -2769,18 +2817,23 @@ def select_backend(
                 "Preferences → KG Summaries to enable, or pass "
                 "--force-api. Falling through to anthropic / skip."
             )
-    if _tier_selectable("api", label) and api_available():
-        _BACKEND_CACHE["choice"] = "api"
+    if _usable("api") and api_available():
+        _choose("api")
         _log(f"  {label} backend: api (ANTHROPIC_API_KEY) — costs apply")
         return "api"
 
+    if skip:
+        # Nothing left for this ONE prompt. The tiers in ``skip`` still serve,
+        # so the "no backend available" line below (which ends the launcher's
+        # whole walk) would be false.
+        return "skip"
     _BACKEND_CACHE["choice"] = "skip"
     # The launcher matches the substring "no backend available" on stdout
     # (kg_summary.rs NO_BACKEND_MARKER) — both branches keep it. The second
     # branch exists because "install the claude CLI" is the WRONG advice for
     # a user whose CLI is installed and merely rate-limited.
     cooling = [
-        tier for tier in ("cli", *CLOUD_VENDOR_TIERS, "ollama", "openai", "api")
+        tier for tier in ("cli", *cloud_vendor_rungs(), "ollama", "openai", "api")
         if breaker_state(tier) is not None
     ]
     if cooling:
@@ -2792,7 +2845,7 @@ def select_backend(
     else:
         _log(
             f"  {label}: no backend available (no claude CLI, no cloud-vendor "
-            f"key (z.ai / QwenCloud), no local model server at {OLLAMA_URL} or VRAM-"
+            f"key ({' / '.join(cloud_vendor_rungs())}), no local model server at {OLLAMA_URL} or VRAM-"
             f"deferred, no OPENAI_API_KEY, no ANTHROPIC_API_KEY). Skipping."
         )
     return "skip"
@@ -2816,16 +2869,23 @@ def _dispatch(backend: str, prompt: str, *, response_format=None) -> str:
         )
     if backend == "cli":
         return call_cli(prompt)
-    if backend in CLOUD_VENDOR_TIERS:
-        call = {"zai": call_zai, "qwen": call_qwen}[backend]
-        return call(prompt)
     if backend == "ollama":
         return call_ollama(prompt, response_format=response_format)
     if backend == "openai":
         return call_openai(prompt)
     if backend == "api":
         return call_api(prompt)
+    if backend in cloud_vendor_rungs():
+        return _call_vendor(backend, prompt)
     raise RuntimeError("no backend available")
+
+
+def served_backend() -> str:
+    """The tier that answered the last :func:`call_llm` — what a sidecar's
+    ``backend`` / ``model`` fields record. The cached choice when no call was
+    made through it, ``"?"`` when there is none."""
+    return (_BACKEND_CACHE.get("served")
+            or _BACKEND_CACHE.get("choice") or "?")
 
 
 def call_llm(
@@ -2842,7 +2902,8 @@ def call_llm(
     A tier-level failure (usage limit, auth, sustained capacity) DEMOTES
     the tier and the next one is tried for THIS prompt, so the node still
     gets a summary. Anything unclassified propagates unchanged — the
-    breaker is not a retry loop.
+    breaker is not a retry loop. A cloud vendor's :class:`IncompleteReply`
+    also moves this prompt down, without demoting the vendor by itself.
 
     A FORCED backend is never auto-demoted: the operator named that tier,
     so substituting another model silently would be exactly the kind of
@@ -2863,11 +2924,14 @@ def call_llm(
     ``{"type": "json_object"}`` (or a ``json_schema``); the local tier sends it
     as llama-server's structured-output field. The other tiers ignore it.
     """
-    forced = _forced_backend(env_keys) in VALID_BACKENDS
+    forced = is_valid_backend(_forced_backend(env_keys))
     tried: set = set()
+    incomplete: "dict[str, IncompleteReply]" = {}
     while True:
         backend = select_backend(force_api=force_api, env_keys=env_keys,
-                                 label=label)
+                                 label=label, skip=frozenset(incomplete))
+        if backend == "skip" and incomplete:
+            raise next(reversed(incomplete.values()))
         if backend == "skip" or backend in tried:
             raise RuntimeError("no backend available")
         if backend in forbid:
@@ -2891,11 +2955,17 @@ def call_llm(
                     f"  {label}: backend '{backend}' demoted — {detail}; "
                     f"cooling down {int(cooldown_for(reason))}s"
                 )
+            if isinstance(exc, IncompleteReply) and not forced:
+                _log(f"  {label}: {exc}; trying the next backend tier for "
+                     "this item")
+                incomplete[backend] = exc
+                continue
             if forced or not demoted:
                 raise
             _log(f"  {label}: falling through to the next backend tier")
             continue
         clear_backend_trip(backend)
+        _BACKEND_CACHE["served"] = backend
         if is_non_answer(text):
             # CONTENT condition, not a tier condition: no demotion (see
             # classify_backend_failure) and NO descent to a lower tier (a

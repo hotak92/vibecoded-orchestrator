@@ -60,8 +60,8 @@ an empty scan. Properties are fetched per collection from its own schema
 (``coll.config.get()``), so a property only CodeFunction carries
 (``n_callers``) no longer fails the CodeClass scan.
 
-Backends: the shared 4-tier ladder (``summary_backends.py`` — claude CLI →
-the local model server (tier id ``ollama``) → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
+Backends: the shared ladder (``summary_backends.py`` — claude CLI → the KG
+commit reviewer's cloud rungs → the local model server (tier id ``ollama``) → OpenAI-with-consent → Anthropic API → skip). No backend → logs +
 exits 0 (sidecar untouched; the renderer keeps today's behaviour).
 ``CODE_SUMMARY_BACKEND`` forces the backend, falling back to
 ``KG_SUMMARY_BACKEND``.
@@ -767,7 +767,7 @@ def run(project: str, *, project_root: Path, max_per_run: int,
                             str(row.get("full_name") or ""))
             formats[key] = build_entry(
                 row, base, one_liner=one_liner, summary=summary,
-                backend=_sb._BACKEND_CACHE.get("choice", "?"),
+                backend=_sb.served_backend(),
                 chunk_summaries=chunk_summaries,
             )
             state.generated += 1

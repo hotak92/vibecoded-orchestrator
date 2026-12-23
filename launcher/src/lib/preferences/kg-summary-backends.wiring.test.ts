@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 VibeCoded Tools
 //
-// Wiring guard for the v0.2.103 (8b) cloud vendor tiers in the
-// Preferences → KG Summaries backend pin:
+// Wiring guard for the cloud vendor tiers in the Preferences → KG Summaries
+// backend pin:
 //
-//   * the radio group offers the two new tiers ('zai', 'qwen') between the
-//     CLI and local Ollama, each wired to saveKgSummaryOverride so picking
+//   * the radio group offers the vendors of the one ladder table
+//     (vco_lib/kg_reviewer_config.toml, parsed here) between the CLI and the
+//     local models, in the table's order, each wired to saveKgSummaryOverride so picking
 //     one writes kg_summary_backend_override through app_state_set;
 //   * the load-side allowlist accepts them (a pin stored by an older
 //     launcher or by hand must not be silently reset to Auto);
-//   * the tier names match the Python VALID_BACKENDS — the behavioural
-//     half (a 'zai'/'qwen' pin actually forces that tier) is pinned in
-//     tests/test_v02103_summary_ladder_cloud_and_vram.py.
+//   * the behavioural half (a vendor pin actually forces that tier) is
+//     pinned in tests/test_v02113_one_model_ladder.py.
 //
 // Same established AST pattern as embedding-preferences.wiring.test.ts: a
 // grep is satisfied by comments, so every assertion walks the parsed
@@ -22,7 +22,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { parse } from 'svelte/compiler';
+import { reviewerRungs } from '../test-support/reviewer-rungs';
 import { isIdent, walk } from '../test-support/wiring-ast';
+
+const VENDORS = [...new Set(reviewerRungs().map(([vendor]) => vendor))];
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -87,23 +90,20 @@ function overrideRadios(): Map<string, string> {
 }
 
 describe('v0.2.103 8b — cloud vendor tiers in the KG-summary backend pin', () => {
-  it('offers every tier the Python VALID_BACKENDS accepts, in ladder order', () => {
+  it('offers every tier of the ladder, in ladder order', () => {
+    expect(VENDORS.length).toBeGreaterThan(0);
     const radios = overrideRadios();
     expect([...radios.keys()]).toEqual([
       '',
       'cli',
-      'zai',
-      'qwen',
+      ...VENDORS,
       'ollama',
       'openai',
       'skip',
     ]);
   });
 
-  it.each([
-    ['zai', 'Z.ai GLM'],
-    ['qwen', 'QwenCloud'],
-  ])('the %s radio writes the pin through saveKgSummaryOverride', (tier) => {
+  it.each(VENDORS)('the %s radio writes the pin through saveKgSummaryOverride', (tier) => {
     const radios = overrideRadios();
     expect(radios.get(tier)).toBe(tier);
     const save = findFunction(instance, 'saveKgSummaryOverride');
@@ -124,7 +124,7 @@ describe('v0.2.103 8b — cloud vendor tiers in the KG-summary backend pin', () 
     const load = findFunction(instance, 'loadKgSummarySettings');
     expect(load, 'no loadKgSummarySettings() handler').toBeTruthy();
     const literals = stringLiterals(load);
-    for (const tier of ['', 'cli', 'zai', 'qwen', 'ollama', 'openai', 'skip']) {
+    for (const tier of ['', 'cli', ...VENDORS, 'ollama', 'openai', 'skip']) {
       expect(
         literals,
         `loadKgSummarySettings must accept '${tier}'`,

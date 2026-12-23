@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
+  K3.1 Pro, then GLM-5.4, then DeepSeek V4.1 Flash (before: GLM-5.3-Flash, then DeepSeek), then the local model, OpenAI
+  and the Anthropic API as before. Both read one table, `vco_lib/kg_reviewer_config.toml`. `KG_SUMMARY_BACKEND` and the
+  launcher's backend choice accept `kimi`. A provider switched off in the launcher is no longer called for summaries.
+- Cloud summary calls have room for models that think before they answer (16 384 output tokens, 600 s; before 350 and
+  180 s). A reply with no text, or cut at the limit, is never stored; the next backend answers for that note.
+
 ### Fixed
 
+- **Commits made while no model is available are reviewed later.** The KG commit reviewer dropped them ("not reviewed:
+  no reviewer rung available - acknowledged"). They now stay queued, and the next commit's review covers them.
+- **The KG commit reviewer no longer throws away its text on a note whose YAML header was already broken** (`tags:
+  [#a]`, an unquoted colon in the title) and wrongly says it broke it. The header must stay the same apart from
+  `updated:`, and a lock written in such a header, which was not seen before, now holds.
 - **Knowledge notes without a title get a summary.** The generator skipped them; it now uses the file name, as the search
   index does. Only a file with no text is skipped.
 - **"KG nodes with no summary" no longer counts archived notes and files without text**, which have none by design.

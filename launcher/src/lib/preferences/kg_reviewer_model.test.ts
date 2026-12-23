@@ -24,6 +24,7 @@ vi.mock('$lib/tauri', () => ({
 }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: vi.fn(async () => '0.0.0') }));
 
+import { reviewerRungs } from '../test-support/reviewer-rungs';
 import { PREF_LOADERS } from './loaders';
 import {
   kgReviewerModelHint,
@@ -53,16 +54,17 @@ describe('KG commit reviewer model', () => {
     expect(kgReviewerModelOptions({ choices: ['x'], default: 'x' })[0].value).toBe('x');
   });
 
-  it('the hint names the env override, the knowledge/-only scope and no flash fallback', () => {
+  it('the hint names the env override, the knowledge/-only scope and every fallback, in order', () => {
     const hint = kgReviewerModelHint({ env_override_key: 'VCO_KG_REVIEW_MODEL' });
     expect(hint).toContain('VCO_KG_REVIEW_MODEL');
     expect(hint).toContain('knowledge/');
-    expect(hint).toContain('never a flash model');
-    // v0.2.110: the fallback names the rungs vco_lib/kg_reviewer_config.toml
-    // declares — the GLM rung is GLM-5.4 (glm-5.3 is no longer listed by the
-    // gateway's default catalogue), in ladder order: Kimi first, then GLM.
-    expect(hint).toContain('Kimi K3.1 Pro, GLM-5.4');
-    expect(hint).not.toContain('GLM-5.3');
+    // Parity with the one table: each rung's model id, as a person reads it
+    // (a trailing build number such as -1214 is not shown).
+    const said = hint.toLowerCase().replaceAll(' ', '-');
+    const at = reviewerRungs().map(([, model]) => said.indexOf(model.replace(/-\d+$/, '')));
+    expect(at.length).toBeGreaterThan(0);
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((x, y) => x - y));
     expect(kgReviewerModelToastText('opus')).toContain('opus');
   });
 });

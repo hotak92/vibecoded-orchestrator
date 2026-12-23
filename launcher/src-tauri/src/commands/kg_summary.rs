@@ -23,8 +23,9 @@
 //!   3. Otherwise: walk `<project>/knowledge/**/*.md` and shell out to
 //!      `<venv-python> generate-kg-summary.py <file>` for each. Stream
 //!      progress to the GUI banner as we go.
-//!   4. The summariser has a built-in fallback chain (claude CLI → the local
-//!      model server, tier id `ollama` → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
+//!   4. The summariser has a built-in fallback chain (claude CLI → the KG
+//!      commit reviewer's cloud rungs → the local model server, tier id
+//!      `ollama` → OpenAI with consent → ANTHROPIC_API_KEY → silent skip). On the "silent skip" path the
 //!      script logs `KG-summary: no backend available` to stdout and
 //!      exits 0; we detect that on the FIRST node, transition the row to
 //!      `skipped` with an actionable error_message, and stop early (no

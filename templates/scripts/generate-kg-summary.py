@@ -26,24 +26,26 @@ Backend ladder (in order; one home: templates/scripts/summary_backends.py):
   1. `claude` CLI on PATH      → best quality, requires CLI install (Max sub or API key)
                                  v0.2.23 C10: gated by a smoke-test, not just --version,
                                  so an installed-but-unauthenticated CLI doesn't get picked.
-  2. z.ai GLM                  → only when the vendor key resolves through the gateway
-                                 registry (subscription — no consent gate).
-  3. QwenCloud                 → same rule as z.ai (subscription — no consent gate).
-  4. Local model server       → http://localhost:11435; skipped when the model is not
+  2. The cloud vendors         → the KG commit reviewer's rungs, in its order
+                                 (vco_lib/kg_reviewer_config.toml: Kimi, z.ai GLM,
+                                 QwenCloud); each only when the vendor key resolves
+                                 through the gateway registry (subscription — no
+                                 consent gate).
+  3. Local model server       → http://localhost:11435; skipped when the model is not
                                  pulled (never pulled at runtime); deferred while a
                                  code-graph walk runs or free VRAM is below the floor
                                  sized from the model (not applied when already loaded).
-  5. OpenAI API (opt-in)       → the ONLY consent-gated tier: `kg_summary_openai_consent`
+  4. OpenAI API (opt-in)       → the ONLY consent-gated tier: `kg_summary_openai_consent`
                                  app_state key (default false; launcher Preferences → KG
                                  Summaries). Bypass via `--force-api`. Costs apply.
-  6. ANTHROPIC_API_KEY direct  → legacy opt-in fallback. Cost warning logged.
-  7. Silent skip               → friendly log line, exits 0
+  5. ANTHROPIC_API_KEY direct  → legacy opt-in fallback. Cost warning logged.
+  6. Silent skip               → friendly log line, exits 0
 A model refusal never descends to a lower tier (owner ruling 2026-10-18):
 the node is left without a summary, flagged as refused in the sidecar, and
 the NEXT ordinary sync tries it again — the flag is a record, not a skip.
 
 Env overrides:
-  KG_SUMMARY_BACKEND        → force "cli" | "zai" | "qwen" | "ollama" | "openai" | "api" | "skip"
+  KG_SUMMARY_BACKEND        → force "cli" | "kimi" | "zai" | "qwen" | "ollama" | "openai" | "api" | "skip"
                               (auto-detect default; "api" = Anthropic, "openai" = OpenAI).
                               Unset: the launcher Preferences backend pin
   KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
@@ -56,7 +58,8 @@ Env overrides:
   KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini — cheapest
                               summary-capable model as of 2026-05-21)
-  KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
+  KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180; 600 for the
+                              cloud vendors)
 
 Flags:
   --force-api               → bypass the openai-consent gate (operator override; use
@@ -147,8 +150,8 @@ def __getattr__(name: str):
         return getattr(_sb, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-# SAME dict object as the shared module's cache (main() reads
-# _BACKEND_CACHE["choice"] for the sidecar entry's `backend` field).
+# SAME dict object as the shared module's cache (the sidecar entry's `backend`
+# field reads it through `_sb.served_backend()`).
 # Cleared on (re)import so a freshly-loaded script module starts with no
 # cached backend choice — exactly the pre-extraction semantics, where the
 # cache was a module-level dict of THIS module (the consent tests re-import
@@ -677,8 +680,8 @@ def _record_refusal(formats: dict, rel_path: str, title: str, c_hash: str,
         "refused_at": datetime.now(timezone.utc).isoformat(),
         "refusal": str(exc),
         "content_hash": c_hash,
-        "backend": _BACKEND_CACHE.get("choice", "?"),
-        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
+        "backend": _sb.served_backend(),
+        "model": _sb.tier_model(_sb.served_backend()),
     }
 
 
@@ -758,8 +761,8 @@ def _process_node_bulk(
         "summary": summary,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": c_hash,
-        "backend": _BACKEND_CACHE.get("choice", "?"),
-        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
+        "backend": _sb.served_backend(),
+        "model": _sb.tier_model(_sb.served_backend()),
     }
 
     chunks = get_chunks_from_weaviate(title, rel_path)
@@ -1076,8 +1079,8 @@ def main():
         "summary": summary,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": c_hash,
-        "backend": _BACKEND_CACHE.get("choice", "?"),
-        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
+        "backend": _sb.served_backend(),
+        "model": _sb.tier_model(_sb.served_backend()),
     }
 
     chunks = get_chunks_from_weaviate(title, rel_path)

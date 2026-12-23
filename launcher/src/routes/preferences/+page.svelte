@@ -1287,10 +1287,11 @@
   ];
   const KG_SUMMARY_DEFAULT_MODEL = 'gpt-4o-mini';
 
-  // v0.2.103: 'zai' / 'qwen' — the cloud vendor tiers the summary ladder
-  // tries between the CLI and the local models. Same names as the Python
-  // VALID_BACKENDS (templates/scripts/summary_backends.py).
-  type KgSummaryOverride = '' | 'cli' | 'zai' | 'qwen' | 'ollama' | 'openai' | 'skip';
+  // 'kimi' / 'zai' / 'qwen' — the cloud vendor tiers the summary ladder tries
+  // between the CLI and the local models: the vendors of `[fallback]
+  // gateway_rungs` in vco_lib/kg_reviewer_config.toml, in that order (locked
+  // by kg-summary-backends.wiring.test.ts, which parses the table).
+  type KgSummaryOverride = '' | 'cli' | 'kimi' | 'zai' | 'qwen' | 'ollama' | 'openai' | 'skip';
 
   // Result of the `recheck_summary_backend` Tauri command. Count fields are
   // null when the CLI's summary line did not parse.
@@ -1383,7 +1384,7 @@
         ? modelRes.value
         : KG_SUMMARY_DEFAULT_MODEL;
       const ov = (overrideRes.is_set ? (overrideRes.value ?? '') : '') as KgSummaryOverride;
-      kgSummaryOverride = (['', 'cli', 'zai', 'qwen', 'ollama', 'openai', 'skip'].includes(ov) ? ov : '') as KgSummaryOverride;
+      kgSummaryOverride = (['', 'cli', 'kimi', 'zai', 'qwen', 'ollama', 'openai', 'skip'].includes(ov) ? ov : '') as KgSummaryOverride;
       kgSummaryOllamaModel = (ollamaRes.is_set && ollamaRes.value) ? ollamaRes.value : '';
     } catch (e) {
       kgSummaryError = String(e);
@@ -3233,12 +3234,23 @@
                 <input
                   type="radio"
                   name="kg-summary-override"
+                  value="kimi"
+                  checked={kgSummaryOverride === 'kimi'}
+                  onchange={() => void saveKgSummaryOverride('kimi')}
+                  disabled={kgSummarySaving}
+                />
+                <span>Kimi Code (uses your subscription key)</span>
+              </label>
+              <label class="pr-kgsum-radio">
+                <input
+                  type="radio"
+                  name="kg-summary-override"
                   value="zai"
                   checked={kgSummaryOverride === 'zai'}
                   onchange={() => void saveKgSummaryOverride('zai')}
                   disabled={kgSummarySaving}
                 />
-                <span>Z.ai GLM (flash model; uses your subscription key)</span>
+                <span>Z.ai GLM (uses your subscription key)</span>
               </label>
               <label class="pr-kgsum-radio">
                 <input
@@ -3249,7 +3261,7 @@
                   onchange={() => void saveKgSummaryOverride('qwen')}
                   disabled={kgSummarySaving}
                 />
-                <span>QwenCloud (flash model; uses your subscription key)</span>
+                <span>QwenCloud (uses your subscription key)</span>
               </label>
               <label class="pr-kgsum-radio">
                 <input
