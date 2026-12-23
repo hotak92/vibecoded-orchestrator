@@ -14,6 +14,7 @@ use crate::commands::installer::{detect_system, find_local_repo_root};
 use crate::commands::kg_summary;
 use crate::commands::kg_sync;
 use crate::commands::project_env_settings;
+use crate::commands::project_scan::folder_key;
 use crate::db::kg_summaries::status as kg_summary_status;
 use crate::db::kg_syncs::status as kg_sync_status;
 use crate::db::models::{ModuleInstallRow, ProjectHost, ProjectRow};
@@ -367,15 +368,24 @@ pub struct CreateProjectV2Request {
 }
 
 /// Refuse a name that would give the new project the knowledge graph or code
-/// graph of another one, and say which name is free. A folder that is
-/// registered already is left to the insert below, whose error names it.
+/// graph of another one, and say which name is free. A folder registered in
+/// the same spelling is left to the insert below (the wizard answers that
+/// error with "Open existing"); in another spelling it is refused here, since
+/// the insert compares the text and would register the folder twice.
 fn refuse_taken_name(db: &Db, name: &str, folder_path: &str) -> Result<(), String> {
-    if db
-        .list_projects()?
-        .iter()
-        .any(|p| p.folder_path == folder_path)
-    {
+    let projects = db.list_projects()?;
+    if projects.iter().any(|p| p.folder_path == folder_path) {
         return Ok(());
+    }
+    let key = folder_key(Path::new(folder_path));
+    if let Some(same) = projects
+        .iter()
+        .find(|p| folder_key(Path::new(&p.folder_path)) == key)
+    {
+        return Err(format!(
+            "This folder is already a project in VCO: \"{}\" ({}).",
+            same.name, same.folder_path
+        ));
     }
     let taken = vct_launcher_core::collection_naming::TakenCollections::read(db)?;
     match taken.owner(name) {
@@ -8124,6 +8134,35 @@ mod tests {
         assert!(refuse_taken_name(&db, "other", "/b/other").is_ok());
         // The same folder again: the insert's own error is the useful one.
         assert!(refuse_taken_name(&db, "2048", "/a/2048").is_ok());
+    }
+
+    /// Another spelling of a registered folder is that folder: it is refused
+    /// by its project's name, whatever name was typed, never registered twice.
+    #[test]
+    fn a_registered_folder_is_recognised_in_another_spelling() {
+        let td = tempfile::TempDir::new().unwrap();
+        let folder = td.path().join("game");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.to_string_lossy().to_string();
+        let db = Db::open_in_memory().unwrap();
+        db.insert_project("p1", "Game", &folder, ProjectHost::Base, "game")
+            .unwrap();
+        db.insert_project("p2", "Gone", "/gone/away", ProjectHost::Base, "gone")
+            .unwrap();
+        let respelled = Path::new(&folder).join("..").join("game");
+        for name in ["Game", "Another"] {
+            for path in [format!("{folder}/"), respelled.to_string_lossy().to_string()] {
+                let err = refuse_taken_name(&db, name, &path).unwrap_err();
+                assert!(
+                    err.contains("already a project") && err.contains("\"Game\""),
+                    "{name} {path}: {err}"
+                );
+            }
+        }
+        let err = refuse_taken_name(&db, "Another", "/gone/away/").unwrap_err();
+        assert!(err.contains("\"Gone\""), "{err}");
+        let sibling = td.path().join("other").to_string_lossy().to_string();
+        assert!(refuse_taken_name(&db, "Another", &sibling).is_ok());
     }
 
     #[test]

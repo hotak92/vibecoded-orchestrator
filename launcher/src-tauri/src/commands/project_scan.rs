@@ -131,10 +131,11 @@ pub async fn scan_projects_under_root(
     .await?
 }
 
-/// One spelling per folder: canonical where it exists, and case-folded on
-/// Windows, where `C:\Code` and `c:\code` are the same folder.
-fn folder_key(path: &Path) -> String {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+/// One spelling per folder: canonical where it exists (else without a trailing
+/// separator), and case-folded on Windows, where `C:\Code` and `c:\code` are
+/// the same folder.
+pub(crate) fn folder_key(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.components().collect());
     let text = canonical.to_string_lossy();
     if cfg!(windows) {
         text.to_lowercase()
