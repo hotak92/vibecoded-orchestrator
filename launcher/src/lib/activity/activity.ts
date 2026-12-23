@@ -101,7 +101,7 @@ export function barPercent(
   return Math.min(100, Math.max(0, (d / total) * 100));
 }
 
-/** "Code graph, Transcrypt": an activity in the Recent list. */
+/** "Code graph, MyProject": an activity in the Recent list. */
 export function activityName(a: Pick<Activity, 'title' | 'subject' | 'kind'>): string {
   const title = (a.title ?? '').trim();
   const subject = (a.subject ?? '').trim();

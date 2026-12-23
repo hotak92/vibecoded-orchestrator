@@ -935,7 +935,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn spec(id: &str) -> ActivitySpec {
-        ActivitySpec::new(id, "code_graph_build", "Transcrypt", "Code graph")
+        ActivitySpec::new(id, "code_graph_build", "MyProject", "Code graph")
     }
 
     fn status_of(book: &Book, id: &str) -> Option<ActivityStatus> {
@@ -1413,7 +1413,7 @@ mod tests {
             serde_json::json!({
                 "id": "a",
                 "kind": "code_graph_build",
-                "subject": "Transcrypt",
+                "subject": "MyProject",
                 "title": "Code graph",
                 "status": "running",
                 "line1": "Indexing",

@@ -74,7 +74,7 @@ export function queueLine(st: OwedWorkStatus): string {
 
 /**
  * The running job as two lines: line 1 names the project and the step
- * ("SerataPerfetta - code graph: 410 / 3,310 files"), line 2 is what the job
+ * ("OtherProject - code graph: 410 / 3,310 files"), line 2 is what the job
  * is doing now. A bar only when the job reports a real total. `null` when
  * nothing runs (or the status could not be read).
  */

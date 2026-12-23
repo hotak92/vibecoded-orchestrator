@@ -115,8 +115,8 @@ fn cut(text: String, max: usize) -> String {
 }
 
 /// The tray tooltip, at most [`TOOLTIP_MAX_CHARS`] characters:
-///   - work in progress: `VCT: 1 running, 3 queued - Code graph Transcrypt 1,120/3,310`
-///   - else an unseen failure: `VCT: 1 failed - KG summary SerataPerfetta`
+///   - work in progress: `VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310`
+///   - else an unseen failure: `VCT: 1 failed - KG summary OtherProject`
 ///   - else an unseen warning: `VCT: 1 with a warning - Module catalog`
 ///   - else `attention`: `VCT: update available`
 ///   - else [`IDLE_TOOLTIP`].
@@ -348,15 +348,15 @@ mod tests {
         let mut book = Book::new();
         book.start(spec("cg", "VibeCoded Orchestrator", "Code graph"), 1_000);
         book.progress("cg", Progress::step("Code graph").of(1_120, 3_310));
-        book.queue(spec("kg", "SerataPerfetta", "KG sync"), 1_000);
-        book.queue(spec("ub", "Arzillibus", "Update bundle"), 1_000);
+        book.queue(spec("kg", "OtherProject", "KG sync"), 1_000);
+        book.queue(spec("ub", "ThirdProject", "Update bundle"), 1_000);
         book.queue(spec("mb", "vct-rl-reranker", "Module image build"), 1_000);
         book.snapshot(2_000)
     }
 
     fn failed_snapshot() -> ActivitySnapshot {
         let mut book = Book::new();
-        book.start(spec("ks", "SerataPerfetta", "KG summary"), 1_000);
+        book.start(spec("ks", "OtherProject", "KG summary"), 1_000);
         book.finish("ks", Some("boom".into()), 2_000);
         book.snapshot(3_000)
     }
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn an_unseen_failure_is_red_until_it_is_seen() {
         let mut book = Book::new();
-        book.start(spec("ks", "SerataPerfetta", "KG summary"), 1_000);
+        book.start(spec("ks", "OtherProject", "KG summary"), 1_000);
         book.finish("ks", Some("boom".into()), 2_000);
         assert_eq!(tray_dot(&book.snapshot(3_000), None), TrayDot::Failed);
 
@@ -463,7 +463,7 @@ mod tests {
         );
         assert_eq!(
             tray_tooltip(&failed_snapshot(), None),
-            "VCT: 1 failed - KG summary SerataPerfetta"
+            "VCT: 1 failed - KG summary OtherProject"
         );
         assert_eq!(
             tray_tooltip(&ActivitySnapshot::empty(), Some("update available")),
@@ -479,34 +479,34 @@ mod tests {
     #[test]
     fn the_tooltip_names_the_head_of_the_queue_when_nothing_runs_yet() {
         let mut book = Book::new();
-        book.queue(spec("kg", "SerataPerfetta", "KG sync"), 1);
-        book.queue(spec("ub", "Arzillibus", "Update bundle"), 2);
+        book.queue(spec("kg", "OtherProject", "KG sync"), 1);
+        book.queue(spec("ub", "ThirdProject", "Update bundle"), 2);
         assert_eq!(
             tray_tooltip(&book.snapshot(3), None),
-            "VCT: 2 queued - KG sync SerataPerfetta"
+            "VCT: 2 queued - KG sync OtherProject"
         );
     }
 
     #[test]
     fn a_counter_without_a_total_shows_no_slash() {
         let mut book = Book::new();
-        book.start(spec("cg", "Transcrypt", "Code graph"), 1);
+        book.start(spec("cg", "MyProject", "Code graph"), 1);
         book.progress("cg", Progress::step("Indexing").count(1_120));
         assert_eq!(
             tray_tooltip(&book.snapshot(2), None),
-            "VCT: 1 running - Code graph Transcrypt 1,120"
+            "VCT: 1 running - Code graph MyProject 1,120"
         );
     }
 
     #[test]
     fn work_in_progress_outranks_a_failure_in_the_tooltip_text() {
         let mut book = Book::new();
-        book.start(spec("ks", "SerataPerfetta", "KG summary"), 1_000);
+        book.start(spec("ks", "OtherProject", "KG summary"), 1_000);
         book.finish("ks", Some("boom".into()), 2_000);
-        book.start(spec("cg", "Transcrypt", "Code graph"), 3_000);
+        book.start(spec("cg", "MyProject", "Code graph"), 3_000);
         assert_eq!(
             tray_tooltip(&book.snapshot(3_000), None),
-            "VCT: 1 running - Code graph Transcrypt"
+            "VCT: 1 running - Code graph MyProject"
         );
     }
 
@@ -551,9 +551,9 @@ mod tests {
             book.start(spec("a", subject, title), 1);
             activity_name(book.get("a").unwrap())
         };
-        assert_eq!(named("Transcrypt", "Code graph"), "Code graph Transcrypt");
+        assert_eq!(named("MyProject", "Code graph"), "Code graph MyProject");
         assert_eq!(named("", "Code graph"), "Code graph");
-        assert_eq!(named("Transcrypt", " "), "Transcrypt");
+        assert_eq!(named("MyProject", " "), "MyProject");
         assert_eq!(named("", ""), "code_graph_build");
     }
 

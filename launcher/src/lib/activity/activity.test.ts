@@ -19,7 +19,7 @@ function activity(over: Partial<Activity> = {}): Activity {
   return {
     id: 'a',
     kind: 'code_graph_build',
-    subject: 'Transcrypt',
+    subject: 'MyProject',
     title: 'Code graph',
     status: 'running',
     line1: null,
@@ -95,9 +95,9 @@ describe('newerSnapshot', () => {
 
 describe('activityName', () => {
   it('joins what the activity has', () => {
-    expect(activityName(activity())).toBe('Code graph, Transcrypt');
+    expect(activityName(activity())).toBe('Code graph, MyProject');
     expect(activityName(activity({ subject: '' }))).toBe('Code graph');
-    expect(activityName(activity({ title: ' ' }))).toBe('Transcrypt');
+    expect(activityName(activity({ title: ' ' }))).toBe('MyProject');
     expect(activityName(activity({ title: '', subject: '' }))).toBe('code_graph_build');
   });
 });
