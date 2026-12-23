@@ -165,6 +165,15 @@ def _run_bash_fn(
             pass
 
 
+def _skip_if_bash_reads(path: Path) -> None:
+    """Git Bash of an administrator (every Windows CI runner) can read a file
+    that refuses Python. The failed read itself is tested on every system by
+    ``test_bash_a_file_that_passes_the_access_check_but_cannot_be_read``."""
+    if os.name == "nt" and subprocess.run(["bash", "-c", 'cat -- "$1"', "_", str(path)],
+                                          capture_output=True, timeout=60).returncode == 0:
+        raise unittest.SkipTest("this account's Git Bash reads past the refusal")
+
+
 class BashCorruptDiscoveryTest(unittest.TestCase):
     def test_bash_garbage_port_file_warns_and_defaults(self) -> None:
         state = _fresh_state_dir()
@@ -223,6 +232,7 @@ class BashCorruptDiscoveryTest(unittest.TestCase):
         pf = Path(state) / "hub.port"
         pf.write_text(VALID_PORT, encoding="utf-8")
         with unreadable(pf):
+            _skip_if_bash_reads(pf)
             r = _run_bash_fn("hub_port", env_extra={}, state_dir=state)
         self.assertEqual(r.returncode, 0, f"stderr={r.stderr!r}")
         self.assertEqual(r.stdout.strip(), DEFAULT_PORT, r.stdout)
@@ -233,6 +243,7 @@ class BashCorruptDiscoveryTest(unittest.TestCase):
         tf = Path(state) / "hub.token"
         tf.write_text("some-token", encoding="utf-8")
         with unreadable(tf):
+            _skip_if_bash_reads(tf)
             r = _run_bash_fn("hub_token", env_extra={}, state_dir=state)
         self.assertEqual(r.returncode, 0, f"stderr={r.stderr!r}")
         self.assertEqual(r.stdout.strip(), "",

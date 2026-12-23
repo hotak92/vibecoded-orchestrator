@@ -13,6 +13,7 @@ Fills coverage gaps not handled by test_install_shared_containers.py:
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -79,8 +80,8 @@ class DetectContainerRuntimeTests(unittest.TestCase):
         calls: list[str] = []
 
         def fake_run(args, *_a, **_kw):
-            calls.append(args[0])
-            if args[0] == "podman":
+            calls.append(os.path.basename(args[0]))
+            if os.path.basename(args[0]) == "podman":
                 return _make_run_fail()
             return _make_run_ok()
 
@@ -94,7 +95,7 @@ class DetectContainerRuntimeTests(unittest.TestCase):
     def test_handles_podman_oserror_gracefully(self):
         """A broken podman binary (OSError) must not crash the detector."""
         def fake_run(args, *_a, **_kw):
-            if args[0] == "podman":
+            if os.path.basename(args[0]) == "podman":
                 raise OSError("Permission denied")
             return _make_run_ok()
 
