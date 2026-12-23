@@ -109,6 +109,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
+from vco_lib.console_text import read_stdin_utf8
 from vco_lib.hooks_settings import (
     anchor_hook_command,
     hook_command_text,
@@ -2384,12 +2385,12 @@ def _match_pairs(pairs: Any, project_folder: Any = None) -> list:
 def _emit(payload: dict) -> None:
     """One JSON object on stdout and nothing else — the house machine contract
     (``stdout is a machine contract``, v0.2.84)."""
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
 
 
 def _cmd_match(_args: "argparse.Namespace") -> int:
-    raw = sys.stdin.read()
+    raw = read_stdin_utf8()
     try:
         request = json.loads(raw) if raw.strip() else None
     except ValueError as exc:

@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.windows_shell import native_path
+
 REPO = Path(__file__).resolve().parents[1]
 VENV_LIB_SH = REPO / "templates" / "hooks" / "_lib" / "resolve-vco-venv.sh"
 
@@ -53,9 +55,9 @@ def _resolve_sh(vct_venv: Path, script_dir: Path | None = None) -> str:
     env = os.environ.copy()
     env["VCT_VENV"] = str(vct_venv)
     env.pop("VCT_INSTALL_ROOT", None)
-    return subprocess.run(
+    return native_path(subprocess.run(
         [bash, "-c", script], capture_output=True, text=True, env=env, timeout=60
-    ).stdout
+    ).stdout)
 
 
 def test_a_venv_directory_is_not_accepted_as_the_interpreter(tmp_path):
@@ -133,9 +135,9 @@ def _resolve_sh_install_root(install_root: Path) -> str:
     env = os.environ.copy()
     env.pop("VCT_VENV", None)
     env["VCT_INSTALL_ROOT"] = str(install_root)
-    return subprocess.run(
+    return native_path(subprocess.run(
         [bash, "-c", script], capture_output=True, text=True, env=env, timeout=60
-    ).stdout
+    ).stdout)
 
 
 def test_the_install_root_probe_applies_the_same_is_it_a_file_rule(tmp_path):

@@ -284,7 +284,7 @@ def test_a_real_refused_connection_is_still_classified_refused():
     port = s.getsockname()[1]
     s.close()
     with pytest.raises(requests.RequestException) as ei:
-        requests.get(f"http://127.0.0.1:{port}/x", timeout=(1, 2))
+        requests.get(f"http://127.0.0.1:{port}/x", timeout=(project_config._CONNECT_TIMEOUT_SECONDS, 2))
     assert project_config._is_connection_refused(ei.value)
 
 

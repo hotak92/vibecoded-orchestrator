@@ -593,6 +593,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      # In a venv, as on every user's machine: the runner's own Python has no Scripts/python.exe, so what a test
+      # hands over as "the VCO venv" was none. Outside the checkout, which must have no .venv of its own.
+      - name: Make the venv
+        run: |
+          python -m venv "$RUNNER_TEMP/vco-venv"
+          cygpath -w "$RUNNER_TEMP/vco-venv/Scripts" >> "$GITHUB_PATH"
       - name: Install runtime + dev deps
         run: |
           python -m pip install --upgrade pip

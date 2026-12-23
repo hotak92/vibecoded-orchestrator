@@ -39,6 +39,7 @@ from pathlib import Path
 
 import pytest
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import native_path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _LIB = _REPO_ROOT / "templates" / "hooks" / "_lib"
@@ -116,7 +117,7 @@ _SH_PROBE = """
 set -u
 . "$1"
 vco_resolve_metrics_dirs
-printf '{"home":"%s","legacy":"%s","dir":"%s","migrated":%s}\\n' \\
+printf '%s\\n' \\
     "$VCO_METRICS_HOME" "$VCO_LEGACY_METRICS_DIR" "$VCO_METRICS_DIR" \\
     "$([ "$VCO_METRICS_MIGRATED" = "1" ] && echo true || echo false)"
 """
@@ -131,7 +132,9 @@ def _ask_sh(claude: Path, state: Path) -> dict:
         capture_output=True, text=True, env=env, timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+    home, legacy, used, migrated = proc.stdout.strip().splitlines()[-4:]
+    return {"home": native_path(home), "legacy": native_path(legacy), "dir": native_path(used),
+            "migrated": migrated == "true"}
 
 
 #: `pwsh -Command <string>` does NOT bind trailing argv into `$args`, so the

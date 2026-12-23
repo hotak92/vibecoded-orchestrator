@@ -1551,7 +1551,7 @@ def _cli_slot_counts(args: argparse.Namespace) -> int:
     # the report then simply omits `target_slot`.
     if getattr(args, "for_profile", None):
         result["target_slot"] = _profile_to_active_slot(args.for_profile)
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(result) + "\n")
     sys.stdout.flush()
     return 0
 
@@ -1571,8 +1571,7 @@ def _cli_enrich(args: argparse.Namespace) -> int:
         if not args.stream_progress:
             return
         line = json.dumps(
-            {"progress": pct, "message": message},
-            ensure_ascii=False,
+            {"progress": pct, "message": message}
         )
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
@@ -1598,7 +1597,7 @@ def _cli_enrich(args: argparse.Namespace) -> int:
             "error": type(exc).__name__,
             "message": str(exc),
         }
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(payload) + "\n")
         sys.stdout.flush()
         return 1
     except Exception as exc:  # noqa: BLE001
@@ -1609,11 +1608,11 @@ def _cli_enrich(args: argparse.Namespace) -> int:
             "message": str(exc),
             "unexpected": True,
         }
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(payload) + "\n")
         sys.stdout.flush()
         return 2
 
-    sys.stdout.write(json.dumps(asdict(report), ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(asdict(report)) + "\n")
     sys.stdout.flush()
     return 0
 
@@ -1643,8 +1642,7 @@ def _cli_backfill(args: argparse.Namespace) -> int:
         )
     except Exception as exc:  # noqa: BLE001 — pre-flight, reported as JSON
         sys.stdout.write(json.dumps(
-            {"error": type(exc).__name__, "message": str(exc)},
-            ensure_ascii=False) + "\n")
+            {"error": type(exc).__name__, "message": str(exc)}) + "\n")
         sys.stdout.flush()
         return 1
 
@@ -1664,7 +1662,7 @@ def _cli_backfill(args: argparse.Namespace) -> int:
                     "own model's vectors: select that model first (launcher -> "
                     "Preferences -> Embedding profile), then re-run backfill."
                 ),
-            }, ensure_ascii=False) + "\n")
+            }) + "\n")
             sys.stdout.flush()
             return 1
         report = enrich_collection_vectors(
@@ -1682,14 +1680,12 @@ def _cli_backfill(args: argparse.Namespace) -> int:
         NoEmbeddingBackendError,
     ) as exc:
         sys.stdout.write(json.dumps(
-            {"error": type(exc).__name__, "message": str(exc)},
-            ensure_ascii=False) + "\n")
+            {"error": type(exc).__name__, "message": str(exc)}) + "\n")
         sys.stdout.flush()
         return 1
     except Exception as exc:  # noqa: BLE001 — unexpected, surfaced cleanly
         sys.stdout.write(json.dumps(
-            {"error": type(exc).__name__, "message": str(exc), "unexpected": True},
-            ensure_ascii=False) + "\n")
+            {"error": type(exc).__name__, "message": str(exc), "unexpected": True}) + "\n")
         sys.stdout.flush()
         return 2
     finally:
@@ -1701,7 +1697,7 @@ def _cli_backfill(args: argparse.Namespace) -> int:
     payload = asdict(report)
     payload["slot"] = requested
     payload["kind"] = kind
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
     return 0
 

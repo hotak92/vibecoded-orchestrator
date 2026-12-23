@@ -36,6 +36,10 @@ if str(REPO_ROOT) not in sys.path:
 
 from vco_lib import bundle_settings_io, parked_hooks  # noqa: E402
 
+#: On Windows a bundle run asks the CLI its version (the hooks' exec form needs
+#: 2.1.139 or newer).
+pytestmark = pytest.mark.usefixtures("fake_claude_cli")
+
 _spec = importlib.util.spec_from_file_location(
     "install_py_v02104_replace_all", REPO_ROOT / "install.py")
 assert _spec is not None and _spec.loader is not None

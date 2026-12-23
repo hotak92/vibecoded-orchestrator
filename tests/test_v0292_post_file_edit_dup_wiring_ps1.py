@@ -32,6 +32,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -114,7 +115,7 @@ def _run_hook(exe: str, project: Path, edited: Path) -> subprocess.CompletedProc
     env = os.environ.copy()
     env["CLAUDE_PROJECT_DIR"] = str(project)
     env.pop("VCT_DISABLE_HOOKS", None)
-    env.pop("VCT_VENV", None)
+    env["VCT_VENV"] = str(Path(sys.executable).parent.parent)
     payload = {"tool_input": {"file_path": str(edited)}}
     return subprocess.run(
         [exe, *PWSH_BASE_FLAGS, "-File", str(HOOK_PS1)],

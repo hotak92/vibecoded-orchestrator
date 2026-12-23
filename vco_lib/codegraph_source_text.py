@@ -36,6 +36,7 @@ _BOMS = (
     (codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
     (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"),
 )
+_C1_CONTROL = re.compile("[\x80-\x9f]")
 _CODING_RE = re.compile(rb"^[ \t\f]*(?:#|//|--).*?coding[:=][ \t]*([-\w.]+)", re.ASCII)
 
 
@@ -101,7 +102,9 @@ def _decode(data: bytes) -> SourceText:
     encodings = [_declared_encoding(data), "mbcs" if sys.platform == "win32" else None, "cp1252"]
     for encoding in encodings:
         text = _try(data, encoding) if encoding else None
-        if text is not None:
+        # "mbcs" never refuses: a byte its code page does not have comes back as
+        # a control character.
+        if text is not None and not (encoding == "mbcs" and _C1_CONTROL.search(text)):
             return SourceText(text)
     return SourceText(data.decode("latin-1"), "unknown encoding, accented letters may be wrong")
 

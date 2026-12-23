@@ -219,6 +219,16 @@ function Test-CommandExists {
     return $null -ne $cmd
 }
 
+# Resolve-Program :: the full path PATH names for a program, else the name.
+# A process started by its bare name is looked for in System32 first, so
+# another docker.exe there ran instead of the one Test-CommandExists saw.
+function Resolve-Program {
+    param([Parameter(Mandatory=$true)][string] $Name)
+    $app = Get-Command -Name $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($app) { return $app.Source }
+    return $Name
+}
+
 # ---------------------------------------------------------------------------
 # Invoke-WithTimeout :: run a script block and kill it after $TimeoutSec.
 # Returns the script block's stdout (collected as string) and the exit
@@ -238,7 +248,7 @@ function Invoke-WithTimeout {
     $result = @{ ExitCode = -1; StdOut = ''; StdErr = ''; TimedOut = $false }
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $Executable
+        $psi.FileName = Resolve-Program $Executable
         # PS 5.1's ProcessStartInfo does not expose ArgumentList (added
         # in .NET Core 2.1+). We always build the Arguments string by
         # quoting each arg that contains whitespace. This is the lowest
@@ -1036,7 +1046,7 @@ function Invoke-ComposeWithValidatedBindHost {
     # real exit code (`&` in PS does not always preserve it cleanly
     # for native-cmd outputs containing newlines).
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $invocation.Command
+    $psi.FileName = Resolve-Program $invocation.Command
     # See Invoke-WithTimeout: PS 5.1 needs the legacy Arguments
     # string; we quote whitespace-bearing tokens by hand.
     $quoted = $finalArgs | ForEach-Object {

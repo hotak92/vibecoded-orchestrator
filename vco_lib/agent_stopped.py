@@ -279,7 +279,7 @@ def format_records(project_root: str, rows: List[Dict[str, Any]], session_id: st
         str(Path(project_root).absolute()), "--agent", *(r["agent_id"] for r in shown),
     ])
     lines.append("Once they are dealt with, take them off the list "
-                 f"(leave out the ids that are still open): {command}")
+                 f"(leave out the ids that are still open):\n{command}")
     return "\n".join(lines)
 
 

@@ -26,12 +26,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.common.child_env import child_env
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import native_path
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
@@ -150,7 +152,7 @@ def _fake_venv(tmp_path: Path) -> tuple[Path, Path]:
     scripts_py = root / ".venv" / "Scripts" / "python.exe"
     scripts_py.parent.mkdir(parents=True, exist_ok=True)
     scripts_py.write_text("# fake\n", encoding="utf-8")
-    return root, venv_py
+    return root, scripts_py if sys.platform == "win32" else venv_py
 
 
 def _lib_env(tmp_path: Path, path: str, install_root: Path | None) -> dict:
@@ -172,7 +174,7 @@ def _sh_py(lib: Path, env: dict) -> str:
     r = subprocess.run([BASH, "-c", script], capture_output=True, text=True,
                        timeout=60, env=env)
     assert r.returncode == 0, r.stderr
-    return r.stdout.strip()
+    return native_path(r.stdout.strip())
 
 
 def test_find_python_probes_venv_when_path_has_no_python(tmp_path: Path) -> None:

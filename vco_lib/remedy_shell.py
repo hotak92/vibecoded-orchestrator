@@ -122,6 +122,17 @@ def python_literal_folder(project_folder: Optional[Path]) -> str:
     return raw
 
 
+def drop_refusal(class_name: str, project_folder: str) -> str:
+    """Why a printed drop command's guard refused: the project
+    folder is gone (its settings, which may name the collection, cannot be
+    read), or one of the reasons the guard itself checks."""
+    if project_folder and not Path(project_folder).is_dir():
+        return (f"(the project folder {project_folder} does not exist, so its settings cannot be "
+                f"checked; if the project is gone for good, run this again with f=''): {class_name}")
+    return ("(live binding of a project, or a settings.json pin of this project, "
+            f"or launcher.db unreadable): {class_name}")
+
+
 def command_line(argv: "Sequence[Union[str, Path]]") -> str:
     """One printed command line from ``argv``, every part through :func:`quote`.
 
@@ -145,12 +156,13 @@ def agent_command_lines(argv: "Sequence[Union[str, Path]]") -> str:
     :func:`command_line` renders for a person's terminal. On Windows that form
     fits neither tool an agent has: Git Bash eats the backslashes of an
     unquoted ``C:\\…`` path and PowerShell does not call a quoted program
-    without ``&``. So Windows gets one line for each, labelled.
+    without ``&``. So Windows gets one line for each, under a
+    comment naming the tool: a line is copied whole.
     """
     bash = shlex.join(str(part) for part in argv)
     if not is_windows():
         return bash
-    return steps(f"Bash: {bash}", f"PowerShell: {powershell_line(argv)}")
+    return steps("# Bash tool", bash, "# PowerShell tool", powershell_line(argv))
 
 
 def steps(*commands: str) -> str:

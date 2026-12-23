@@ -43,6 +43,7 @@ vco_resolve_compose_dir "$(cd "$SCRIPT_DIR/../.." && pwd)" || true
 # Portable TCP port-open probe. /dev/tcp is bash-only and missing in dash,
 # zsh and several MSYS shells (audit F3). Falls back to a 1-second connect
 # attempt; returns 0 if open, 1 otherwise. Silent no-op if no Python.
+# 127.0.0.1, not localhost: see the .ps1 sibling.
 _port_open() {
     local port="$1"
     local timeout_s="${2:-2}"
@@ -56,7 +57,7 @@ _port_open() {
 s = socket.socket()
 s.settimeout(float(sys.argv[2]))
 try:
-    sys.exit(0 if s.connect_ex(('localhost', int(sys.argv[1]))) == 0 else 1)
+    sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)
 finally:
     s.close()" "$port" "$timeout_s" 2>/dev/null
 }

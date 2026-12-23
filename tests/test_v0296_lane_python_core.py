@@ -26,6 +26,7 @@ One file per concern, in the order the lane's brief lists them:
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -263,7 +264,8 @@ class SqliteReadOnlyUriIsQuoted(unittest.TestCase):
     :meth:`test_plain_interpolation_opens_the_wrong_file_read_write`.
     """
 
-    HOSTILE = "weird?dir#frag%20name"
+    #: A Windows name cannot hold ``?``; SQLite cuts the path at ``#`` alike.
+    HOSTILE = "weird#frag%20name" if sys.platform == "win32" else "weird?dir#frag%20name"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="vct-v0296-uri-")
@@ -289,7 +291,7 @@ class SqliteReadOnlyUriIsQuoted(unittest.TestCase):
         one, delivered over a write-capable handle on a file VCO never meant
         to touch.
         """
-        truncated = Path(str(self.db).split("?", 1)[0])
+        truncated = Path(re.split(r"[?#]", str(self.db))[0])
         self.assertFalse(truncated.exists())
         conn = sqlite3.connect(
             f"file:{self.db}?mode=ro", uri=True, timeout=2.0,

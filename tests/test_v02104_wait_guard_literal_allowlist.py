@@ -567,14 +567,23 @@ _MAX_LARGE_MS = 250.0
 def _best_ms(cmd: str, rounds: int = 7) -> float:
     import gc
 
+    # Windows counts a thread's CPU time in 15.6 ms steps: time enough calls.
+    least = 0.3 if sys.platform == "win32" else 0.0
+    calls = 1
     best = float("inf")
     gc_was_enabled = gc.isenabled()
     gc.disable()  # a collection landing inside one timed call is noise, not cost
     try:
-        for _ in range(rounds):
+        while rounds:
             start = time.thread_time()
-            literal_text_only(cmd)
-            best = min(best, (time.thread_time() - start) * 1000)
+            for _ in range(calls):
+                literal_text_only(cmd)
+            spent = time.thread_time() - start
+            if spent < least:
+                calls *= 2
+                continue
+            best = min(best, spent * 1000 / calls)
+            rounds -= 1
     finally:
         if gc_was_enabled:
             gc.enable()

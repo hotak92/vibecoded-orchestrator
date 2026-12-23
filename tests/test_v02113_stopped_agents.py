@@ -210,9 +210,8 @@ def test_one_row_per_agent_and_other_alerts_still_arrive(lane: Lane) -> None:
 
 def test_the_printed_command_takes_it_off_the_list(lane: Lane) -> None:
     lane.die()
-    command = _context(lane.project, "SessionStart").rsplit("): ", 1)[1]
-    argv = shlex.split(command, posix=sys.platform != "win32")
-    argv = [a.strip('"') for a in argv]
+    command = _context(lane.project, "SessionStart").rsplit("still open):\n", 1)[1]
+    argv = shlex.split(command.removeprefix("# Bash tool\n").splitlines()[0])
     assert argv[0] == sys.executable
     done = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=str(ROOT))
     assert done.returncode == 0 and AGENT in done.stdout, done.stderr
@@ -235,7 +234,8 @@ def test_the_command_windows_prints_runs_in_either_shell_tool(
     monkeypatch.setattr("vco_lib.remedy_shell.is_windows", lambda: True)
     text = agent_stopped.format_records(
         str(project), agent_stopped.open_records(str(project)), SESSION)
-    line = next(ln for ln in text.splitlines() if f"{shell}: " in ln).split(f"{shell}: ", 1)[1]
+    lines = text.splitlines()
+    line = lines[lines.index(f"# {shell} tool") + 1]
     argv = ["bash", "-c", line] if shell == "Bash" else ["pwsh", "-NoProfile", "-Command", line]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=str(ROOT))
     assert done.returncode == 0 and AGENT in done.stdout, done.stderr

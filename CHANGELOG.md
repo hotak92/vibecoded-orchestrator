@@ -81,11 +81,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   came up (the hook now runs the PowerShell script made for Windows), an OpenAI key could not be stored while the hub was down, and three
   fallbacks for projects without the `.ps1` scripts did nothing. One rule now finds the right bash, as Claude Code does.
 - **Windows: VCO finds the project's Claude Code transcripts.** The launcher's hub and the Python code both looked in a
-  folder with the wrong name, so the search results your answers cite could not be counted.
+  folder with the wrong name, so the search results your answers cite could not be counted. On every system the folder
+  name now follows Claude Code's own rule: characters such as `@`, `+`, `(` or an accent, and very long paths, count too.
 - **Windows: the printed commands work where you paste them.** A path was printed as `'C:\\folder'`, which `cmd.exe` does
   not accept. For the cleanup command that drops an old collection it was worse: pasted in Git Bash the path changed, and
   the check that protects a collection named in the project's settings found nothing. The check also refuses now when the
-  project folder does not exist.
+  project folder does not exist, and says so. The command that takes a stopped agent off the list stands on a line of
+  its own, for every system.
+- **Windows: names with accents survive between the launcher and its helpers.** The helpers read the launcher's text in
+  the Windows code page, so a folder such as `C:\Users\José` became another folder, and an answer with an accent could
+  not be read at all. A code file in an old encoding that holds impossible bytes is reported again, too.
+- **Windows: a launcher that is not running is no longer called busy.** Windows takes two seconds to refuse a
+  connection, the time VCO waited, so a missing hub read as "running, but did not answer". The two container checks at
+  session start had the same fault: a healthy service could look dead and be restarted.
+- **Windows: starting the containers at login uses the `docker` or `podman` found on the PATH**, not another copy in the
+  Windows folder.
 - **Windows: moving VCO to another folder no longer makes its own files look edited.** The update did not recognise the
   files written for the old folder, backed each one up and said it was changed.
 - Windows: a folder named `proc` at the top of the drive made VCO believe that every other Claude Code session was gone,

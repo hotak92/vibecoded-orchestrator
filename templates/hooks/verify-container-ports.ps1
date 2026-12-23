@@ -262,7 +262,7 @@ $verbose = ($env:VCT_PORT_WATCHDOG_VERBOSE -eq "1")
 function Test-PortHttp {
     param([int]$Port, [string]$Endpoint)
     try {
-        $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
         return $false
@@ -285,7 +285,7 @@ function Test-PortHttpKey {
     if (-not $LmKeyFile) { return $false }
     try {
         $key = (Get-Content -LiteralPath $LmKeyFile -Raw -ErrorAction Stop).Trim()
-        $resp = Invoke-WebRequest -Uri "http://localhost:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing `
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$Endpoint" -TimeoutSec 3 -UseBasicParsing `
             -Headers @{ Authorization = "Bearer $key" } -ErrorAction Stop
         return $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400
     } catch {
@@ -297,7 +297,7 @@ function Test-PortTcp {
     param([int]$Port)
     try {
         $client = New-Object System.Net.Sockets.TcpClient
-        $task = $client.ConnectAsync("localhost", $Port)
+        $task = $client.ConnectAsync("127.0.0.1", $Port)
         if ($task.Wait(3000)) {
             $client.Close()
             return $true

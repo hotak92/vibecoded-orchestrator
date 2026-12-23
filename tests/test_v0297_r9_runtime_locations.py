@@ -331,9 +331,13 @@ def test_which_prefers_path_and_falls_back_to_the_table(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(on_path))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv(tsd.ENV_OVERRIDE, "~/bin")
-    assert tsd.which("vct-r9-tool") == str(home / "bin" / "vct-r9-tool")
+
+    def found() -> Path:
+        return Path(str(tsd.which("vct-r9-tool"))).with_suffix("")  # .EXE on Windows
+
+    assert found() == home / "bin" / "vct-r9-tool"
     _stub(on_path / "vct-r9-tool")
-    assert tsd.which("vct-r9-tool") == str(on_path / "vct-r9-tool"), "PATH keeps winning"
+    assert found() == on_path / "vct-r9-tool", "PATH keeps winning"
 
 
 @posix_only

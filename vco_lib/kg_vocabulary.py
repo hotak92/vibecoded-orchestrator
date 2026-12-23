@@ -678,10 +678,13 @@ def _extend_vocabulary_locked(
             # the existing bytes. The leading "\n" terminates a last line
             # that lacks its newline AND separates the block visually when
             # the file already ends with one.
-            with open(vocab_path, "a", encoding="utf-8") as fh:
+            # The file's own line ends, not the platform's: text mode on
+            # Windows would append CR LF to an LF file.
+            eol = "\r\n" if b"\r\n" in vocab_path.read_bytes() else "\n"
+            with open(vocab_path, "a", encoding="utf-8", newline=eol) as fh:
                 fh.write("\n" + block)
         else:
-            vocab_path.write_text(block, encoding="utf-8")
+            vocab_path.write_text(block, encoding="utf-8", newline="\n")
     except OSError as exc:
         return VocabularyExtension(
             already_declared=tuple(already),

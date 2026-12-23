@@ -95,6 +95,7 @@ from vco_lib.atomic import (
     claim_owner_gone,
     portable_exclusive_lock,
 )
+from vco_lib.console_text import read_stdin_utf8
 from vco_lib.hook_agent_key import agent_state_key, sanitize_agent_id
 
 #: File prefix/suffix of a pending alert file under ``.claude/state``.
@@ -698,7 +699,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
         print(f"taken off the list: {', '.join(gone)}" if gone
               else "nothing to do: no such stopped agent is listed")
         return 0
-    raw = sys.stdin.read()
+    raw = read_stdin_utf8()
     try:
         data = json.loads(raw) if raw.strip() else {}
     except ValueError:
