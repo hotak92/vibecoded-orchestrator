@@ -14,9 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   choice for all. A project that fails is shown with its reason and the others go on; you can stop after the current one.
   Folders already in VCO and copies of VCO itself are not offered, and two folders with the same name get different
   project names, so they do not share a knowledge graph. The search only reads and does not follow links.
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Fixed
 
+- **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
+  notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
+  added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
 - **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 
