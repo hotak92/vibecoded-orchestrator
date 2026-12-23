@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Moving a project no longer leaves code search nearly empty while the new folder is being indexed.** The old folder's
+  code-graph rows were deleted as soon as the new folder had one row; they now stay until a full index of the new folder
+  has finished.
 - **VCO no longer re-creates healthy containers at every session start on macOS and Windows with podman.** There the
   containers run inside the podman machine, and the session hooks looked for their process on the host, did not find it
   and called every container dead. A container is now called dead only when podman runs on this very Linux machine and

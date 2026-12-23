@@ -235,6 +235,12 @@ def record_successful_walk(
         from vco_lib.chunker_revision import record_resync_half
 
         record_resync_half(Path(str(stamp_root)), "codegraph")
+    if not scoped and walked_root is not _LEDGER_ROOT and walked_root is not None:
+        # v0.2.113: the graph now holds every file of this folder. A moved
+        # project's old rows are deleted only after this.
+        from vco_lib.codegraph_source_purge import record_full_walk
+
+        record_full_walk(Path(str(walked_root)))
     return removed
 
 

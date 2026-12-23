@@ -303,7 +303,13 @@ def _count(rows_by_source: dict, *, unknown: bool = False):
     return _fn
 
 
-def test_a_completed_move_purges_the_old_folders_rows(tmp_path):
+@pytest.fixture
+def new_root_walked(monkeypatch):
+    """The rebuild of the new folder has completed."""
+    monkeypatch.setattr(sp, "_full_walk_completed", lambda root, primary: True)
+
+
+def test_a_completed_move_purges_the_old_folders_rows(tmp_path, new_root_walked):
     """ACT: the launcher's move ledger records that the project used to live
     at /old, so its rows are positive knowledge and get removed. RED-PROOF:
     without the moved-from leg the sweep purges nothing."""
@@ -364,7 +370,7 @@ def test_the_primary_root_is_never_a_moved_from_target(tmp_path, monkeypatch):
     assert purger.calls == []
 
 
-def test_a_new_move_sweeps_again(tmp_path):
+def test_a_new_move_sweeps_again(tmp_path, new_root_walked):
     """The stamp keys on the moved list too, so a second move is not masked
     by the first sweep's stamp."""
     _sweep(tmp_path, _cfg(moved=("/old",)), _Purger(),
@@ -381,7 +387,7 @@ def test_a_new_move_sweeps_again(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_a_windows_form_moved_source_is_purged_in_the_posix_row_form(tmp_path):
+def test_a_windows_form_moved_source_is_purged_in_the_posix_row_form(tmp_path, new_root_walked):
     """ACT: the move ledger stores the RAW ``folder_path`` (``C:\\x\\proj``
     on Windows) while code-graph rows are stamped ``source_root.as_posix()``
     (``C:/x/proj``); the sweep compares and purges in the rows' form —
@@ -561,3 +567,59 @@ def test_empty_ledger_with_nothing_detected_stays_silent(tmp_path):
     )
     assert res.returncode == 0
     assert res.stdout.strip() == ""
+
+
+# ---------------------------------------------------------------------------
+# v0.2.113 — the old folder's rows go only after a COMPLETED walk of the new one
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def moved_project(tmp_path, monkeypatch):
+    root = tmp_path / "new"
+    root.mkdir()
+    monkeypatch.setattr(cr, "primary_sources_for", lambda r: {Path(r).as_posix()})
+    purger, logs = _Purger(), []
+
+    def sweep(count):
+        sp.purge_gone_extra_paths(
+            str(root), tmp_path / "state", resolve=lambda r: _cfg(moved=("/old",)),
+            purge=purger, log=logs.append, count_rows=lambda p, s: count)
+        return purger.calls
+
+    return SimpleNamespace(root=root, sweep=sweep, logs=logs)
+
+
+def _finish_walk(root: Path, **kw) -> None:
+    from vco_lib import codegraph_deferrals
+
+    codegraph_deferrals.record_successful_walk(root, walked_root=root, **kw)
+
+
+def test_rows_of_an_unfinished_walk_do_not_release_the_old_folder(moved_project):
+    assert moved_project.sweep(37) == []
+    assert any("moved-from deferred" in line for line in moved_project.logs)
+    _finish_walk(moved_project.root, scoped=True)  # one file, or a commit range
+    assert moved_project.sweep(37) == []
+
+
+def test_a_completed_walk_releases_the_old_folder(moved_project):
+    _finish_walk(moved_project.root)
+    assert moved_project.sweep(0) == [], "the graph was dropped after the walk"
+    assert moved_project.sweep(37) == [("P", "/old")]
+
+
+def test_the_old_folders_own_record_proves_nothing_after_the_move(moved_project, tmp_path):
+    """``.claude/state`` moves with the folder."""
+    old = tmp_path / "old"
+    old.mkdir()
+    _finish_walk(old)
+    shutil.copytree(old / ".claude", moved_project.root / ".claude")
+    assert moved_project.sweep(37) == []
+
+
+def test_a_walk_of_an_extra_folder_records_nothing(tmp_path):
+    from vco_lib import codegraph_deferrals
+
+    codegraph_deferrals.record_successful_walk(tmp_path, walked_root=None)
+    assert not (tmp_path / ".claude" / "state" / "codegraph_full_walk.json").exists()

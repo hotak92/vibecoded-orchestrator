@@ -19,7 +19,7 @@ Everything here DELETES or counts rows by ``project_source`` — which root
   ``code_graph_moved_from_sources``, the ``src`` of a completed move in
   ``project_moves``). An enabled list the hub emptied on a DB error, an old
   hub, or a hub outage purges nothing; nor do a moved-from root's rows go
-  before the current folder holds rows of its own.
+  before a whole-repo walk of the current folder has completed.
 
 Split out of ``vco_lib/codegraph_resync.py`` (the file-size rule); the
 shared Weaviate plumbing (client, collection open, the tokenization-safe
@@ -57,6 +57,7 @@ __all__ = [
     "purge_explicit_sources",
     "purge_gone_extra_paths",
     "purge_rows_for_project_source",
+    "record_full_walk",
 ]
 
 
@@ -425,6 +426,10 @@ def _destination_has_rows(
     NEW rows rather than rewriting the old ones). Deleting the old rows
     before that would leave the project with an empty graph.
 
+    Rows alone prove only that a walk STARTED (each file's rows are written as
+    it is walked), so the caller also asks :func:`_full_walk_completed`; this
+    count then covers a graph dropped after that walk.
+
     TRUE only on a POSITIVE count > 0 for one of the root's own source forms.
     An undeterminable count (``None`` — Weaviate unreachable) is NOT "empty"
     and NOT "has rows": the callers' rule is "when unsure, keep the rows", so
@@ -438,6 +443,38 @@ def _destination_has_rows(
         if n is not None and int(n) > 0:
             return True
     return False
+
+
+def _full_walk_path(root: Path) -> Path:
+    return Path(root) / ".claude" / "state" / "codegraph_full_walk.json"
+
+
+def record_full_walk(root: Path) -> None:
+    """A whole-repo walk of ``root`` COMPLETED: every file of this folder is in
+    the graph. Called by ``codegraph_deferrals.record_successful_walk``, the
+    analyzer's one point past its data-loss exits.
+
+    The record names the root it is about, because ``.claude/state`` travels
+    with the folder when a project is moved: the copy that arrives at the new
+    folder still names the old one and proves nothing there. Soft-fail: a
+    missing record only delays the moved-from purge."""
+    from vco_lib.atomic import atomic_write_json
+
+    try:
+        path = _full_walk_path(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(path, {"sources": sorted(_cr.primary_sources_for(Path(root)) or ())})
+    except Exception as exc:  # noqa: BLE001 — bookkeeping never fails a walk
+        logger.warning("full-walk record not written for %s: %s", root, exc)
+
+
+def _full_walk_completed(project_root: str, primary: Iterable[str]) -> bool:
+    """Did a whole-repo walk of the project's CURRENT folder complete?"""
+    try:
+        payload = json.loads(_full_walk_path(Path(project_root)).read_text(encoding="utf-8"))
+        return bool(set(payload["sources"]) & set(primary))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def purge_gone_extra_paths(
@@ -469,9 +506,11 @@ def purge_gone_extra_paths(
     Every code-graph row is stamped with the absolute root it was walked from
     (mixed into its UUID), so after a move the old root's rows are a second,
     stale copy of the same files that nothing rewrites and ``--prune-stale``
-    may not judge. They are removed only once the project's CURRENT root
-    really holds rows (``count_rows`` > 0): a move must never empty a graph
-    that has not been rebuilt yet. ``None`` from the hub (unknown) purges
+    may not judge. They are removed only once a whole-repo walk of the
+    project's CURRENT root has COMPLETED (:func:`record_full_walk`) and that
+    root really holds rows (``count_rows`` > 0): a move must never empty a
+    graph that has not been rebuilt yet, and a rebuild still running, or one
+    that died part-way, has written some rows but not all. ``None`` from the hub (unknown) purges
     nothing, exactly like ``gone``.
 
     Cost gate: a stamp under ``state_dir`` records the (keep, gone, moved)
@@ -544,10 +583,11 @@ def purge_gone_extra_paths(
         )
     else:
         moved = {_posix_form(str(m).strip()) for m in moved_raw} - {""} - set(keep)
-        if moved and not _destination_has_rows(prefix, primary, count_rows):
+        if moved and not (_full_walk_completed(project_root, primary)
+                          and _destination_has_rows(prefix, primary, count_rows)):
             log(
-                "purge-gone: moved-from deferred — the current project folder "
-                f"holds no code-graph rows yet, so the rows stamped with "
+                "purge-gone: moved-from deferred — no full code-graph walk of "
+                f"the current project folder has completed yet, so the rows of "
                 f"{len(moved)} old folder(s) are kept until the rebuild lands "
                 "(a move must never empty a graph that has not been rebuilt)"
             )
