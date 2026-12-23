@@ -158,3 +158,14 @@ describe('RL scoring default text (v0.2.106, owner 2026-11-12)', () => {
     expect(RL_OPT_IN_EXPLAINER).toMatch(/your own choice always wins/);
   });
 });
+
+describe('the "turn RL scoring on?" offer (behaviour: rl-auto-enable.test.ts)', () => {
+  it('is asked by the mounted shell, never pushed as an event that can race it', () => {
+    const layout = readFileSync(
+      fileURLToPath(new URL('../routes/+layout.svelte', import.meta.url)),
+      'utf8',
+    );
+    expect(layout).toMatch(/scheduleStartupCheck\(\(\) =>\s*offerRlAutoEnable\(/);
+    expect(layout).not.toContain('vct-rl-auto-enable-available');
+  });
+});

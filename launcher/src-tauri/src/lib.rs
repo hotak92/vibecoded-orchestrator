@@ -3468,6 +3468,8 @@ pub fn run() {
             commands::module_enabled::module_is_global_enabled,
             commands::module_enabled::module_effective_enabled,
             commands::module_enabled::rl_events_count,
+            commands::module_enabled::rl_auto_enable_available,
+            commands::module_enabled::rl_auto_enable_dismiss,
             // v0.2.100 W5R-02: the RL scoring lock every RL scoring control renders.
             commands::module_enabled::rl_scoring_lock,
             commands::module_enabled::rl_scoring_default,
