@@ -694,7 +694,12 @@ async fn add_unchanged(install_path: &Path, paths: &[String]) -> Vec<String> {
         );
         return Vec::new();
     }
-    let after = index_entries(install_path, paths).await.unwrap_or_default();
+    let after = match index_entries(install_path, paths).await {
+        Some(after) => after,
+        // Asked twice. Without an answer every entry is put back: nothing of
+        // the user's may stay staged, and the files are only not settled.
+        None => index_entries(install_path, paths).await.unwrap_or_default(),
+    };
     let mut same = Vec::new();
     for path in paths {
         let Some(entry) = before.get(path) else {

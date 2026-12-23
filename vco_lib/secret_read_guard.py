@@ -73,7 +73,7 @@ import posixpath
 import re
 import warnings
 from dataclasses import dataclass, field
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from vco_lib import bash_command_walk as bcw
 from vco_lib import powershell_command as psc
@@ -109,7 +109,8 @@ _NOT_THE_ENV = frozenset({"-", "-i", "--ignore-environment", "--help", "--versio
 _PROC_ENVIRON = re.compile(r"/proc/[^/\s]+/(?:task/[^/\s]+/)?environ")
 #: One-liners of other interpreters that print the whole environment; a single
 #: variable (``process.env.HOME``, ``ENV["HOME"]``) or the names pass.
-_NODE_ENV = (r"(?:%s\s*[,)]|\{\s*\.\.\.%s\s*\}|Object\.(?:entries|values)\(\s*%s\s*\))"
+_NODE_ENV = (r"(?:%s\s*[,)]|\{\s*\.\.\.%s\s*\}|Object\.(?:entries|values)\(\s*%s\s*\)"
+             r"(?!\s*(?:\[|\.(?:length|map|filter|find|some|every|reduce|forEach)\b)))"
              % ((r"(?:process\.env|(?P<copy%d>[A-Za-z_$][\w$]*))",) * 3) % (1, 2, 3))
 _NODE_WRITES = re.compile(r"(?:console\.\w+|stdout\.write)\(\s*(?:JSON\.stringify\(\s*)?" + _NODE_ENV)
 _NODE_COPIES = re.compile(r"([A-Za-z_$][\w$]*)\s*=\s*(?:process\.env\s*(?:[;,\n]|$)|\{\s*\.\.\.process\.env\s*\})")
@@ -1680,6 +1681,10 @@ def _python_prints_environment(code: str) -> bool:
             return isinstance(e.value, (ast.Call, ast.ListComp, ast.GeneratorExp)) and whole(e.value)
         if isinstance(e, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
             return loops_over_all(e) and shows(e.elt, *loop_names(e.generators[0]))
+        if isinstance(e, ast.DictComp):
+            return loops_over_all(e) and shows(e.value, *loop_names(e.generators[0]))
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.BitOr):  # `os.environ | {…}`
+            return whole(e.left) or whole(e.right)
         return _py_name(e) in ("environ", "environb") or isinstance(e, ast.Name) and e.id in copies
 
     def loop_names(loop: "ast.For | ast.comprehension") -> Tuple[str, str]:
@@ -1690,7 +1695,7 @@ def _python_prints_environment(code: str) -> bool:
                                         for n in ast.walk(loop.iter))
         return names[-1], "" if alone else names[0]
 
-    def loops_over_all(e: "ast.ListComp | ast.SetComp | ast.GeneratorExp") -> bool:
+    def loops_over_all(e: "ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp") -> bool:
         """One loop over the whole environment, with nothing left out."""
         loop = e.generators[0]
         return len(e.generators) == 1 and not loop.ifs and (
@@ -1701,7 +1706,15 @@ def _python_prints_environment(code: str) -> bool:
         return any(isinstance(n, ast.Name) and n.id == value and value != key
                    or isinstance(n, ast.Subscript) and whole(n.value)
                    and isinstance(n.slice, ast.Name) and n.slice.id == key
-                   for n in ast.walk(node))
+                   for n in unreduced(node))
+
+    def unreduced(node: ast.AST) -> "Iterator[ast.AST]":
+        """The parts of an expression, without what only a measure of is used
+        (``len(v)``)."""
+        yield node
+        if not (isinstance(node, ast.Call) and _py_name(node.func) in ("len", "bool", "type", "isinstance")):
+            for child in ast.iter_child_nodes(node):
+                yield from unreduced(child)
 
     copies: set = set()
     if tree is None:

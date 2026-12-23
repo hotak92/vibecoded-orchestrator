@@ -231,7 +231,8 @@ def test_the_budget_bounds_a_hanging_hub_and_asks_it_once(kind: str, tmp_path: P
     # ("hub unreachable"); the budget leaves no room for the one retry.
     assert done.returncode == 7
     assert count[0] == 1, f"the hub was asked {count[0]} times"
-    # 1 s budget + interpreter start-up; the old ceiling was 2 x 5 s.
+    # 1 s budget + start-up (a Windows runner needed 1.5 s for it); the old
+    # ceiling was 2 x 5 s.
     assert elapsed < 4.0, elapsed
 
 
