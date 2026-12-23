@@ -1462,8 +1462,8 @@ pub async fn start_global_container_supervisor(
     // REAL BIND CONTRACT (v0.2.75 P1a — rewrote the stale "the hub binds
     // 0.0.0.0" claim that E-2/v0.2.73 had already reversed): the hub
     // binds loopback-only by DEFAULT and widens to 0.0.0.0 conditionally
-    // — via `server.rs::resolve_hub_bind_ip` — while ≥1 global
-    // (hub-consuming) module install row exists in launcher.db, or when
+    // — via `server.rs::resolve_hub_bind_ip` — while a global
+    // (hub-consuming) module is enabled and live in launcher.db, or when
     // the user sets VCT_HUB_BIND_ALL=1 (an explicit user env wins in
     // both directions). The widen is REQUIRED for this env var to be
     // usable, on every OS:

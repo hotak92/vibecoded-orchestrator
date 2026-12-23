@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
 - **An install now sees values the launcher has just saved.** `read_app_state_key` opened `launcher.db` in a mode that
   skips the database's write-ahead log, so it could return the previous value of a key; it now reads what is committed.
+- **A module that failed to install no longer opens the hub to your network.** The hub listens on all interfaces only
+  while a module whose container needs it is enabled and installed. Any leftover install entry used to be enough, also
+  one in error whose container never existed; then the hub now stays on 127.0.0.1 from its next start.
+- A module whose first start took longer than the launcher waits (its image was still being built) no longer stays marked
+  "error" after it has started, so it is started again after a reboot. Entries left that way by earlier versions are
+  corrected when the hub starts.
 
 ### Removed
 
