@@ -2278,9 +2278,14 @@ mod tests {
         plant_stale_identity_manifest(&install_root, "orchestrator");
         // Rebase absolute-looking fixture paths beneath a fresh temp dir. The
         // old install roots are therefore guaranteed absent on every host.
+        // In this system's separators, as an install there writes them.
         let rebase = |value: &str| {
             tmp.path()
-                .join(value.trim_start_matches(['/', '\\']))
+                .join(
+                    value
+                        .trim_start_matches('/')
+                        .replace('/', std::path::MAIN_SEPARATOR_STR),
+                )
                 .to_string_lossy()
                 .into_owned()
         };
@@ -2301,6 +2306,15 @@ mod tests {
         scan_stale_mcp_entries(&install_root, Some(&target))
     }
 
+    /// The reported path is the entry's own, ending in the components `rel`.
+    fn assert_stale_path(entry: &StaleMcpEntry, rel: &str) {
+        assert!(
+            Path::new(&entry.stale_path).ends_with(rel),
+            "{} does not end with {rel}",
+            entry.stale_path
+        );
+    }
+
     #[test]
     fn removed_clone_via_claude_mcp_servers_path_is_stale() {
         let stale = scan_entry(
@@ -2309,9 +2323,10 @@ mod tests {
             &[],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/claude_mcp_servers/custom_mcp/server.py"));
+        assert_stale_path(
+            &stale[0],
+            "removed-vco/claude_mcp_servers/custom_mcp/server.py",
+        );
     }
 
     #[test]
@@ -2322,9 +2337,7 @@ mod tests {
             &["/removed-vco/claude_mcp_servers/custom_mcp/server.py"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2335,9 +2348,7 @@ mod tests {
             &["-m", "claude_mcp_servers.wrappers.example_proxy"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2348,9 +2359,7 @@ mod tests {
             &["serve.py"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2371,9 +2380,7 @@ mod tests {
             &["/removed-vco/claude_mcp_servers/search_mcp/wrapper.sh"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]

@@ -3011,21 +3011,42 @@ mod cli_helper_tests {
         });
     }
 
+    /// An absolute folder on this system (`/foo` has no drive, so Windows
+    /// does not call it absolute).
+    const BIND_ROOT: &str = if cfg!(windows) {
+        r"C:\foo\bar"
+    } else {
+        "/foo/bar"
+    };
+
+    /// `[per_service_paths]` as `storage.toml` holds it.
+    fn stored_paths(body: &str) -> BTreeMap<String, String> {
+        toml::from_str::<StorageConfig>(body)
+            .unwrap()
+            .per_service_paths
+    }
+
     #[test]
     fn cli_helper_bind_persists_per_service_paths() {
         with_temp_install(|dir, root| {
             let cfg_path = dir.join("storage.toml");
+            let ollama = Path::new(BIND_ROOT).join("ollama");
+            let weaviate = Path::new(BIND_ROOT).join("weaviate");
             let bind_paths = vec![
-                ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
-                ("weaviate".to_string(), PathBuf::from("/foo/bar/weaviate")),
+                ("ollama".to_string(), ollama.clone()),
+                ("weaviate".to_string(), weaviate.clone()),
             ];
             set_storage_config_from_cli("bind", bind_paths, None).unwrap();
             assert!(cfg_path.exists());
             let body = std::fs::read_to_string(&cfg_path).unwrap();
             assert!(body.contains("mode = \"bind\""));
-            assert!(body.contains("/foo/bar/ollama"));
-            assert!(body.contains("/foo/bar/weaviate"));
-            assert!(override_body(root).contains("- /foo/bar/weaviate:/var/lib/weaviate:Z"));
+            let stored = stored_paths(&body);
+            assert_eq!(Path::new(&stored["ollama"]), ollama);
+            assert_eq!(Path::new(&stored["weaviate"]), weaviate);
+            assert!(override_body(root).contains(&format!(
+                "- {}:/var/lib/weaviate:Z",
+                yaml_path_str(&weaviate)
+            )));
         });
     }
 
@@ -3060,14 +3081,19 @@ mod cli_helper_tests {
             // strips it. Combined with a real entry the call must
             // still succeed.
             let bind_paths = vec![
-                ("foozle".to_string(), PathBuf::from("/tmp/junk")),
-                ("ollama".to_string(), PathBuf::from("/foo/bar/ollama")),
+                ("foozle".to_string(), Path::new(BIND_ROOT).join("junk")),
+                ("ollama".to_string(), Path::new(BIND_ROOT).join("ollama")),
             ];
             set_storage_config_from_cli("bind", bind_paths, None).unwrap();
             let body = std::fs::read_to_string(dir.join("storage.toml")).unwrap();
-            assert!(body.contains("/foo/bar/ollama"));
+            let stored = stored_paths(&body);
+            assert_eq!(stored.keys().collect::<Vec<_>>(), ["ollama"]);
+            assert_eq!(
+                Path::new(&stored["ollama"]),
+                Path::new(BIND_ROOT).join("ollama")
+            );
             assert!(!body.contains("foozle"));
-            assert!(!body.contains("/tmp/junk"));
+            assert!(!body.contains("junk"));
         });
     }
 
@@ -5416,7 +5442,9 @@ mod volumes_tests {
 
     #[test]
     fn validate_custom_path_rejects_nonexistent_parent() {
-        let err = validate_custom_volumes_path("/this/does/not/exist/vct").unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("missing").join("vct");
+        let err = validate_custom_volumes_path(p.to_str().unwrap()).unwrap_err();
         assert!(
             err.contains("does not exist") || err.contains("not a directory"),
             "got: {}",

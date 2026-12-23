@@ -7112,9 +7112,18 @@ mod tests {
 
         assert_eq!(
             *calls.lock().unwrap(),
-            ["recorded", "check started", "check finished", "spawn called", "spawned"]
+            [
+                "recorded",
+                "check started",
+                "check finished",
+                "spawn called",
+                "spawned"
+            ]
         );
-        assert_eq!(warnings, ["record warning", "check warning", "spawn warning"]);
+        assert_eq!(
+            warnings,
+            ["record warning", "check warning", "spawn warning"]
+        );
     }
 
     // ─── v0.2.71 Piece 5b: kg-sync spawn gate (skip-when-unchanged) ─────
@@ -8605,10 +8614,13 @@ mod tests {
         // Agents with substitutions applied.
         let coder =
             std::fs::read_to_string(proj.join(".claude").join("agents").join("coder.md")).unwrap();
-        assert!(
-            coder.contains(&fake_orch.to_string_lossy().to_string()),
-            "agent must have {{{{ORCHESTRATOR_ROOT}}}} substituted: {}",
-            coder
+        // The installer writes the resolved path: on Windows the temp folder
+        // may be spelled with an 8.3 name (`RUNNER~1`) here.
+        let resolved = dunce::canonicalize(&fake_orch).unwrap();
+        assert_eq!(
+            coder.trim_end(),
+            format!("Orchestrator at {}", resolved.display()),
+            "agent must have {{{{ORCHESTRATOR_ROOT}}}} substituted"
         );
         assert!(
             !coder.contains("{{ORCHESTRATOR_ROOT}}"),

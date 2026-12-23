@@ -589,6 +589,19 @@ async fn reconcile_and_pull(
             e
         );
     }
+    // A file saved with other line endings is no edit, but git would refuse to
+    // update over it. Before every step below that asks what is modified.
+    let settled =
+        crate::commands::git_user_editable_merge::settle_line_ending_only_changes(&install_path)
+            .await;
+    if !settled.is_empty() {
+        tracing::info!(
+            "[vct] {}: {} file(s) differed in line endings only and no longer count as modified: {}",
+            surface,
+            settled.len(),
+            settled.join(", ")
+        );
+    }
     let pre_merge_outcomes = run_pre_merge_user_editable(&install_path, &pull_branch).await;
 
     // v0.2.24 §A0 (Q1 fix): emit deferral entries BEFORE the bare
@@ -1378,9 +1391,15 @@ async fn after_success(
         ));
     }
     if !unmerged.is_empty() {
-        return Err(
-            stopped_on_conflict(install_path, surface, operation, branch, unmerged, output).await,
-        );
+        return Err(stopped_on_conflict(
+            install_path,
+            surface,
+            operation,
+            branch,
+            unmerged,
+            output,
+        )
+        .await);
     }
     Ok(settled.note())
 }
@@ -2609,6 +2628,29 @@ mod tests {
             blob_at_head(&local, "vco_lib/foo.py"),
             "def upstream(): pass\n",
             "the release's source change must be in the tree"
+        );
+    }
+
+    /// A file an editor saved with CRLF holds no edit, but git refuses to
+    /// update over it ("Your local changes ... would be overwritten"), and the
+    /// update stopped at the divergence dialog. Here a source file, which none
+    /// of the user-editable steps handles.
+    #[tokio::test]
+    async fn a_source_file_saved_with_crlf_does_not_stop_the_update() {
+        if git_missing() {
+            eprintln!("skipping: git not on PATH");
+            return;
+        }
+        let (tmp, _remote, local) = init_repo_pair();
+        let seed = tmp.path().join("seed");
+        std::fs::write(local.join("vco_lib").join("foo.py"), "def base(): pass\r\n").unwrap();
+        push_upstream_change(&seed, &local, "vco_lib/foo.py", "def upstream(): pass\n");
+
+        let outcome = reconcile_and_pull(&local, "main".to_string(), &test_ctx()).await;
+        assert!(outcome.is_ok(), "the update must land");
+        assert_eq!(
+            std::fs::read_to_string(local.join("vco_lib").join("foo.py")).unwrap(),
+            "def upstream(): pass\n"
         );
     }
 

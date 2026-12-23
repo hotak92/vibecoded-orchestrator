@@ -540,12 +540,59 @@ mod tests {
         .to_string()
     }
 
-    /// Materialise a fake `podman` script at `<tmp>/podman` that
-    /// responds to `create` / `cp` / `rm` per the behaviour-control
-    /// env vars listed above.
+    /// Materialise a fake `podman` script in `<tmp>` that responds to
+    /// `create` / `cp` / `rm` per the behaviour-control env vars listed
+    /// above: a shell script, on Windows the `.cmd` twin (`CreateProcess`
+    /// does not start a shell script: os error 193).
     ///
-    /// Returns the path to the tempdir; the caller is responsible for
-    /// prepending it to PATH and cleaning up after.
+    /// Returns the tempdir; [`fake_runtime`] names the script in it.
+    #[cfg(windows)]
+    fn install_fake_podman(tmp: &Path) -> PathBuf {
+        // CRLF: cmd.exe parses labels in LF-only files unreliably. Delayed
+        // expansion (`!VAR!`) prints the manifest without cmd reading its
+        // quotes and brackets; the redirect stands first, so a trailing digit
+        // of the text is no file descriptor.
+        let body = [
+            "@echo off",
+            "setlocal EnableDelayedExpansion",
+            "set \"mode=!FAKE_PODMAN_MODE!\"",
+            "if not defined mode set \"mode=create_ok\"",
+            "set \"cid=!FAKE_PODMAN_CID!\"",
+            "if not defined cid set \"cid=fake-cid-deadbeef\"",
+            "set \"err=!FAKE_PODMAN_CP_STDERR!\"",
+            "if \"%~1\"==\"create\" goto create",
+            "if \"%~1\"==\"cp\" goto cp",
+            "if \"%~1\"==\"rm\" exit /b 0",
+            ">&2 echo fake-podman: unsupported verb '%~1'",
+            "exit /b 2",
+            ":create",
+            "if \"!mode!\"==\"create_fail\" goto create_fail",
+            "echo !cid!",
+            "exit /b 0",
+            ":create_fail",
+            ">&2 echo fake-create-error: image pull manifest unknown",
+            "exit /b 125",
+            ":cp",
+            "if \"!mode!\"==\"cp_missing\" goto cp_missing",
+            "if \"!mode!\"==\"cp_fail_other\" goto cp_fail_other",
+            ">\"%~3\" echo !FAKE_PODMAN_MANIFEST_BODY!",
+            "exit /b 0",
+            ":cp_missing",
+            "if not defined err set \"err=Error: stat /app/vct-module.json: no such file or directory\"",
+            ">&2 echo !err!",
+            "exit /b 1",
+            ":cp_fail_other",
+            "if not defined err set \"err=Error: permission denied\"",
+            ">&2 echo !err!",
+            "exit /b 1",
+            "",
+        ]
+        .join("\r\n");
+        fs::write(tmp.join("podman.cmd"), body).expect("write fake podman");
+        tmp.to_path_buf()
+    }
+
+    #[cfg(not(windows))]
     fn install_fake_podman(tmp: &Path) -> PathBuf {
         let script = tmp.join("podman");
         let body = r#"#!/usr/bin/env bash
@@ -635,7 +682,12 @@ esac
     /// which every concurrently running test (and every child spawned by
     /// bare name) shares.
     fn fake_runtime(dir: &Path) -> String {
-        dir.join("podman").display().to_string()
+        let name = if cfg!(windows) {
+            "podman.cmd"
+        } else {
+            "podman"
+        };
+        dir.join(name).display().to_string()
     }
 
     /// Every behaviour-control env var unset — the baseline each test starts
@@ -873,16 +925,16 @@ esac
         assert!(err.contains("doesn't match expected"));
 
         // ContainerCleanup dropped at end-of-function-scope → spy file
-        // should now contain one line `podman:spy-cid-123\n`.
+        // should now contain the one line `<runtime>:spy-cid-123\n`.
         assert!(
             counter.is_file(),
             "cleanup spy file must exist after Err path"
         );
         let log = fs::read_to_string(&counter).unwrap();
-        assert!(
-            log.contains("podman:spy-cid-123"),
-            "cleanup must run even on Err — log was: {:?}",
-            log
+        assert_eq!(
+            log,
+            format!("{runtime}:spy-cid-123\n"),
+            "cleanup must run once, even on Err"
         );
     }
 

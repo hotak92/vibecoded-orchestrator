@@ -2151,6 +2151,16 @@ mod tests {
         assert!(!target.with_extension("json.bak").exists());
     }
 
+    /// `rel` under `root` as the rewrite writes it: in the separators of the
+    /// install root alone, so one command never mixes `\` and `/`.
+    fn under(root: &str, rel: &str) -> String {
+        format!(
+            "{root}{}{}",
+            std::path::MAIN_SEPARATOR,
+            rel.replace('/', std::path::MAIN_SEPARATOR_STR)
+        )
+    }
+
     #[test]
     fn removed_clone_entry_gui_rewrite_uses_current_install() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2190,12 +2200,12 @@ mod tests {
         let root = install_root.to_string_lossy().into_owned();
         // EVERY field under the stale root is spliced: the command and both
         // path arguments.
-        assert_eq!(entry["command"], format!("{root}/.venv/bin/python"));
+        assert_eq!(entry["command"], under(&root, ".venv/bin/python"));
         assert_eq!(
             entry["args"][0],
-            format!("{root}/claude_mcp_servers/custom_mcp/server.py")
+            under(&root, "claude_mcp_servers/custom_mcp/server.py")
         );
-        assert_eq!(entry["args"][2], format!("{root}/plugins/custom/plugin.py"));
+        assert_eq!(entry["args"][2], under(&root, "plugins/custom/plugin.py"));
         // LEAVE-ALONE: a non-path argument, a path outside the stale root, and
         // the rest of the entry.
         assert_eq!(entry["args"][1], "-m");
@@ -2443,10 +2453,10 @@ mod tests {
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
         let entry = &data["mcpServers"]["custom-mcp"];
-        assert_eq!(entry["command"], format!("{install_root}/.venv/bin/python"));
+        assert_eq!(entry["command"], under(&install_root, ".venv/bin/python"));
         assert_eq!(
             entry["args"][0],
-            format!("{install_root}/claude_mcp_servers/custom_mcp/server.py")
+            under(&install_root, "claude_mcp_servers/custom_mcp/server.py")
         );
         assert_eq!(entry["args"][1], format!("--root={stale_root}"));
         assert_eq!(entry["args"][2], format!("--tag={stale_root}-tools"));
@@ -2455,7 +2465,7 @@ mod tests {
         assert_eq!(entry["env"]["KEEP"], "me");
         assert_eq!(
             data["mcpServers"]["clean-mcp"]["command"],
-            format!("{install_root}/.venv/bin/python")
+            under(&install_root, ".venv/bin/python")
         );
 
         // A declined entry is neither rewritten nor inspected for leftovers.
@@ -2486,32 +2496,68 @@ mod tests {
     /// ends with the root's components is another directory.
     #[test]
     fn a_field_names_the_old_install_only_as_a_whole_path() {
-        assert!(names_stale_root("--root=C:\\old\\vco", r"C:\old\vco", "/new"));
+        assert!(names_stale_root(
+            "--root=C:\\old\\vco",
+            r"C:\old\vco",
+            "/new"
+        ));
         assert!(names_stale_root("--root=c:/OLD/VCO", r"C:\old\vco", "/new"));
-        assert!(names_stale_root(r"C:\old\vco;C:\x", r"\\?\C:\old\vco", "/new"));
+        assert!(names_stale_root(
+            r"C:\old\vco;C:\x",
+            r"\\?\C:\old\vco",
+            "/new"
+        ));
         assert!(names_stale_root(r"C:\old\vco\sub", r"C:\old\vco", "/new"));
-        assert!(!names_stale_root(r"C:\old\vco-tools", r"C:\old\vco", "/new"));
+        assert!(!names_stale_root(
+            r"C:\old\vco-tools",
+            r"C:\old\vco",
+            "/new"
+        ));
         assert!(!names_stale_root(r"C:\x\old\vco", r"C:\old\vco", "/new"));
         assert!(!names_stale_root(r"C:\old\vco.zip", r"C:\old\vco", "/new"));
         assert!(!names_stale_root("--root=/old/vco", r"C:\old\vco", "/new"));
 
         assert!(names_stale_root("--root=/old/vco", "/old/vco", "/new"));
-        assert!(names_stale_root("--root=/old/vco,other", "/old/vco", "/new"));
+        assert!(names_stale_root(
+            "--root=/old/vco,other",
+            "/old/vco",
+            "/new"
+        ));
         assert!(names_stale_root("/old/vco/.venv/lib", "/old/vco", "/new"));
-        assert!(!names_stale_root("--root=/old/vco-tools", "/old/vco", "/new"));
+        assert!(!names_stale_root(
+            "--root=/old/vco-tools",
+            "/old/vco",
+            "/new"
+        ));
         assert!(!names_stale_root("--root=/Old/vco", "/old/vco", "/new"));
         assert!(!names_stale_root("--root=/x/old/vco", "/old/vco", "/new"));
         assert!(!names_stale_root("serve.py", "/old/vco", "/new"));
         assert!(!names_stale_root("anything", "", "/new"));
         // A URL, and a one-letter flag joined to its path.
         assert!(names_stale_root("file:///old/vco/x", "/old/vco", "/new"));
-        assert!(names_stale_root("file:///C:/old/vco/x", r"C:\old\vco", r"C:\new"));
+        assert!(names_stale_root(
+            "file:///C:/old/vco/x",
+            r"C:\old\vco",
+            r"C:\new"
+        ));
         assert!(names_stale_root("-I/old/vco/include", "/old/vco", "/new"));
         assert!(!names_stale_root("x-I/old/vco/include", "/old/vco", "/new"));
         // The current install may lie inside the old one.
-        assert!(!names_stale_root("/d/vco/new/.venv", "/d/vco", "/d/vco/new"));
-        assert!(names_stale_root("/d/vco/newer/.venv", "/d/vco", "/d/vco/new"));
-        assert!(names_stale_root("/d/vco/new:/d/vco/lib", "/d/vco", "/d/vco/new"));
+        assert!(!names_stale_root(
+            "/d/vco/new/.venv",
+            "/d/vco",
+            "/d/vco/new"
+        ));
+        assert!(names_stale_root(
+            "/d/vco/newer/.venv",
+            "/d/vco",
+            "/d/vco/new"
+        ));
+        assert!(names_stale_root(
+            "/d/vco/new:/d/vco/lib",
+            "/d/vco",
+            "/d/vco/new"
+        ));
     }
 
     /// LEAVE-ALONE, whole entry: a field the ownership gate calls inside the
@@ -2575,11 +2621,11 @@ mod tests {
             vec![
                 (
                     SpliceTarget::Command,
-                    format!("{install_root}/.venv/bin/python")
+                    under(&install_root, ".venv/bin/python")
                 ),
                 (
                     SpliceTarget::Arg(2),
-                    format!("{install_root}/plugins/custom/plugin.py")
+                    under(&install_root, "plugins/custom/plugin.py")
                 )
             ]
         );
