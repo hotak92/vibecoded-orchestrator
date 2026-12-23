@@ -2846,9 +2846,9 @@ def _detect_third_party_project(install_path: Path) -> dict | None:
                 "`files`). VCO's normal manifest-driven update flow "
                 "cannot rely on it. Options: (a) restore from backup; "
                 "(b) treat as a 3rd-party project being re-adopted "
-                "(--adopt-project); (c) run --update --force to accept "
-                "VCO's bundled defaults over whatever the manifest "
-                "tracked."
+                "(--adopt-project); (c) run "
+                "--adopt-project-replace-all to accept VCO's bundled "
+                "defaults over whatever the manifest tracked."
             )
 
         # Signal 1: .claude/ exists with at least one file.

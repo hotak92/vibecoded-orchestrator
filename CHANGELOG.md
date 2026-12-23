@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the `claude` command, git output and a few hardware checks still used the Windows code page, so accents and
   arrows were garbled or the output was lost. The update's own checks now also read an install path with an accent in it
   correctly.
+- **Every `install.py` command VCO prints or documents now works.** `python install.py --update --force` was suggested in
+  four places and stopped with an error, because that option never existed. Each place now names the command that does
+  what it promises: `--desktop-icon-only` for a shortcut that opens an old launcher, and the ordinary bundle update,
+  which backs up your changed files, for a damaged bundle record. There is still no `--force`: it could only mean
+  overwriting files without a backup.
 
 ### Removed
 

@@ -361,7 +361,7 @@ Workaround:
 1. From the install root, locate both binaries: `find . -name 'vct-launcher*' -o -name 'vct-hub*'` (expect 2-4 hits).
 2. The canonical paths are `launcher/dist/<os>-<arch>/vct-launcher{,.exe}` and `launcher/dist/<os>-<arch>/vct-hub{,.exe}` (both binaries live in the same folder). Any binaries at non-canonical paths are stale.
 3. Delete the stale copies (NOT the canonical ones).
-4. Quit + relaunch the launcher. The next boot picks up the canonical binary; if it doesn't, run `python install.py --update --force` to re-stamp the launcher's recorded binary path back to the canonical one.
+4. Quit + relaunch the launcher. If the shortcut still opens the old binary, run `python install.py --desktop-icon-only` from the install root: it writes the desktop and application-menu entries again, pointing at the canonical binary.
 
 This is rare — most installs stay on the canonical paths. It happens when an earlier version's installer placed binaries in `~/bin/`, `~/.local/bin/`, or `/usr/local/bin/` and a manual upgrade left the symlinks behind.
 
