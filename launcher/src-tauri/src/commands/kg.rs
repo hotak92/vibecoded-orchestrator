@@ -42,6 +42,87 @@ pub struct KgCollectionAccess {
     pub counted_at: Option<i64>,
     pub access: String, // "read" | "write" | "none"
     pub is_shared: bool,
+    /// The registered project this collection belongs to, from launcher.db.
+    /// The shared collection carries the orchestrator root's id when it is
+    /// also the root's own notes. `None` when no project claims it.
+    pub owner_project_id: Option<String>,
+    /// "knowledge" | "docs" | "diagrams" | "shared" | "other"
+    /// ("other" = an archive binding, or a class no record places).
+    pub kind: &'static str,
+}
+
+/// Who a KG collection belongs to and what it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KgCollectionOwner {
+    project_id: Option<String>,
+    kind: &'static str,
+}
+
+/// Owner and kind of every KG collection launcher.db knows, keyed by the
+/// lower-cased class name (Weaviate class names are unique ignoring case,
+/// and it capitalises the first letter of the bound name).
+///
+/// The names are the ones [`kg_own_collections`] resolves, the same rule the
+/// access rows and the live-count scope use. First claim wins, strongest
+/// record first: the orchestrator root, then projects with a primary
+/// binding, then projects whose names can only be derived from their display
+/// name. A derived name therefore never takes a collection another project
+/// is bound to. Classes nobody claims are absent: the caller lists them as
+/// "other", without guessing from their name.
+fn kg_collection_owners(
+    db: &Db,
+    canonical_root: &str,
+) -> Result<std::collections::HashMap<String, KgCollectionOwner>, String> {
+    let mut claims = Vec::new();
+    for project in db.list_projects()? {
+        let bindings = db.list_project_kg_bindings(&project.id)?;
+        let own = kg_own_collections(db, &project.id, canonical_root);
+        let bound = bindings
+            .iter()
+            .any(|b| b.role == "primary" && !b.collection_name.trim().is_empty());
+        let strength = match (own.is_root, bound) {
+            (true, _) => 0,
+            (false, true) => 1,
+            (false, false) => 2,
+        };
+        claims.push((strength, project.id, own, bindings));
+    }
+    // Stable: equal strength keeps `list_projects` order (by name).
+    claims.sort_by_key(|c| c.0);
+
+    let mut owners = std::collections::HashMap::new();
+    let mut claim = |name: &str, project_id: Option<&str>, kind: &'static str| {
+        let key = name.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            owners.entry(key).or_insert_with(|| KgCollectionOwner {
+                project_id: project_id.map(str::to_string),
+                kind,
+            });
+        }
+    };
+    let is_canonical =
+        |name: &str| !canonical_root.is_empty() && name.trim().eq_ignore_ascii_case(canonical_root);
+    for (_, id, own, _) in &claims {
+        let notes_kind = if is_canonical(&own.primary) {
+            "shared"
+        } else {
+            "knowledge"
+        };
+        claim(&own.primary, Some(id), notes_kind);
+        claim(&own.dev, Some(id), "docs");
+        claim(&own.diagrams, Some(id), "diagrams");
+    }
+    claim(canonical_root, None, "shared");
+    for (_, id, _, bindings) in &claims {
+        for b in bindings {
+            match b.role.as_str() {
+                "shared" => claim(&b.collection_name, None, "shared"),
+                "archive" => claim(&b.collection_name, Some(id), "other"),
+                _ => {}
+            }
+        }
+    }
+    Ok(owners)
 }
 
 /// Heuristic: returns true for the codegraph entity classes —
@@ -153,12 +234,14 @@ fn kg_own_collections(
         .unwrap_or_default()
 }
 
+/// `project_id: null` = no acting project ("All projects" with nothing
+/// selected): every access is `none` and every count comes from the cache.
 #[command]
 pub async fn kg_list_collections(
-    project_id: String,
+    project_id: Option<String>,
     db: State<'_, Db>,
 ) -> Result<Vec<KgCollectionAccess>, String> {
-    kg_list_collections_inner(&project_id, db.inner()).await
+    kg_list_collections_inner(project_id.as_deref(), db.inner()).await
 }
 
 /// The command body without the Tauri `State` wrapper (v0.2.105 fix round,
@@ -166,7 +249,7 @@ pub async fn kg_list_collections(
 /// fetch, own/grants scope resolution, live+cached counts — against a fake
 /// Weaviate, so deleting the own-collections wiring turns it red.
 pub async fn kg_list_collections_inner(
-    project_id: &str,
+    project_id: Option<&str>,
     db: &Db,
 ) -> Result<Vec<KgCollectionAccess>, String> {
     let base = weaviate_url(db);
@@ -196,8 +279,10 @@ pub async fn kg_list_collections_inner(
         .cloned()
         .unwrap_or_default();
 
-    let grants: std::collections::HashMap<String, String> =
-        db.kg_list_access(project_id)?.into_iter().collect();
+    let grants: std::collections::HashMap<String, String> = match project_id {
+        Some(id) => db.kg_list_access(id)?.into_iter().collect(),
+        None => std::collections::HashMap::new(),
+    };
 
     // v0.2.49 access-matrix Phase 2 (item #7, S-1) — byte-equality
     // against the persisted canonical name from
@@ -216,7 +301,10 @@ pub async fn kg_list_collections_inner(
     // a missing project row or a DB error degrades to NO own names (the
     // classes are then served from the count cache), never to an error
     // here and never to empty-string placeholders in the scope.
-    let own = kg_own_collections(db, project_id, &canonical_root);
+    let own = project_id
+        .map(|id| kg_own_collections(db, id, &canonical_root))
+        .unwrap_or_default();
+    let owners = kg_collection_owners(db, &canonical_root)?;
 
     let mut names = Vec::with_capacity(classes.len());
     for cls in classes {
@@ -239,7 +327,12 @@ pub async fn kg_list_collections_inner(
     // v0.2.105 lazy-load counts: live Aggregate only for own/shared/
     // granted; the rest from the launcher.db count cache ("—" when
     // never counted). One home for the policy: weaviate_counts.
-    let live_scope = kg_live_count_scope(&grants, &canonical_root, &own);
+    // Without an acting project nothing is counted live, the shared one
+    // included.
+    let live_scope = match project_id {
+        Some(_) => kg_live_count_scope(&grants, &canonical_root, &own),
+        None => std::collections::HashSet::new(),
+    };
     let counts =
         vct_launcher_core::weaviate_counts::resolve_counts(db, &client, &base, &names, &live_scope)
             .await;
@@ -251,12 +344,18 @@ pub async fn kg_list_collections_inner(
             .cloned()
             .unwrap_or_else(|| "none".to_string());
         let is_shared = !canonical_root.is_empty() && name == canonical_root;
+        let (owner_project_id, kind) = match owners.get(&name.to_ascii_lowercase()) {
+            Some(o) => (o.project_id.clone(), o.kind),
+            None => (None, "other"),
+        };
         out.push(KgCollectionAccess {
             name,
             node_count: count.count.map(|n| n as u32),
             counted_at: count.counted_at,
             access,
             is_shared,
+            owner_project_id,
+            kind,
         });
     }
     // Alphabetical, shared collections first.
@@ -315,9 +414,12 @@ pub async fn refresh_collection_counts(db: State<'_, Db>) -> Result<usize, Strin
 /// per project on the codegraph dashboard, not five.
 #[derive(Debug, Serialize)]
 pub struct CodegraphProjectSummary {
-    /// Project's bare name (e.g. "MyProject", "VideoFrames"). Used as the
-    /// dashboard card heading.
+    /// The owner project's real name (e.g. "my-project"), or the prefix when
+    /// no registered project claims it. Used as the dashboard card heading.
     pub project_name: String,
+    /// The registered project this code graph belongs to (`None` = nobody
+    /// claims the prefix). Look projects up by this, never by the name.
+    pub owner_project_id: Option<String>,
     /// Sanitized prefix used for namespacing the five classes
     /// (e.g. "MyProject" → `MyProject_CodeFunction`). Empty if the project
     /// has no codegraph_binding row yet.
@@ -374,14 +476,78 @@ fn codegraph_live_count_scope<'a>(
         .collect()
 }
 
+/// A registered project and the code-graph prefix it is bound to, if any.
+struct CodegraphOwner {
+    id: String,
+    name: String,
+    bound_prefix: Option<String>,
+}
+
+fn codegraph_owners(db: &Db) -> Result<Vec<CodegraphOwner>, String> {
+    db.list_projects()?
+        .into_iter()
+        .map(|p| {
+            let bound_prefix = db
+                .get_project_codegraph_binding(&p.id)?
+                .map(|b| b.collection_prefix)
+                .filter(|prefix| !prefix.trim().is_empty());
+            Ok(CodegraphOwner {
+                id: p.id,
+                name: p.name,
+                bound_prefix,
+            })
+        })
+        .collect()
+}
+
+/// The project a code-graph prefix belongs to: the one bound to it (Weaviate
+/// capitalises class names, so a binding may differ in case), else a project
+/// WITHOUT a binding whose name gives this prefix — the prefix the analyzer
+/// writes to for it.
+fn codegraph_owner_of<'a>(
+    owners: &'a [CodegraphOwner],
+    prefix: &str,
+) -> Option<&'a CodegraphOwner> {
+    let bound = |same: fn(&str, &str) -> bool| {
+        owners
+            .iter()
+            .find(|o| o.bound_prefix.as_deref().is_some_and(|b| same(b, prefix)))
+    };
+    bound(|a, b| a == b)
+        .or_else(|| bound(|a, b| a.eq_ignore_ascii_case(b)))
+        .or_else(|| {
+            owners.iter().find(|o| {
+                o.bound_prefix.is_none()
+                    && crate::project_naming::canonical_class_prefix(&o.name)
+                        .is_ok_and(|p| p == prefix)
+            })
+        })
+}
+
+/// `project_id: null` = no acting project: every access is `none` and every
+/// count comes from the cache.
 #[command]
 pub async fn codegraph_list_projects(
-    project_id: String,
+    project_id: Option<String>,
     db: State<'_, Db>,
     include_untracked_projects: Option<bool>,
 ) -> Result<Vec<CodegraphProjectSummary>, String> {
-    let include_untracked = include_untracked_projects.unwrap_or(false);
-    let base = weaviate_url(&db);
+    codegraph_list_projects_inner(
+        project_id.as_deref(),
+        include_untracked_projects.unwrap_or(false),
+        db.inner(),
+    )
+    .await
+}
+
+/// The command body without the Tauri `State` wrapper, so the tests drive
+/// the real path against a fake Weaviate.
+pub async fn codegraph_list_projects_inner(
+    project_id: Option<&str>,
+    include_untracked: bool,
+    db: &Db,
+) -> Result<Vec<CodegraphProjectSummary>, String> {
+    let base = weaviate_url(db);
     let client = weaviate_client(&base)?;
     let schema_resp = client
         .get(format!("{}/v1/schema", &base))
@@ -425,9 +591,8 @@ pub async fn codegraph_list_projects(
 
     // Resolve access: the acting project's own codegraph is "write";
     // others depend on db.codegraph_check (returns Some("read") if
-    // granted). Resolve project name from the prefix by looking up
-    // project_codegraph_bindings — if no row, fall back to the prefix.
-    let acting = db.get_project(&project_id)?;
+    // granted).
+    let owners = codegraph_owners(db)?;
 
     // v0.2.16 (W4 / 0.11): build the set of currently-tracked prefixes
     // when filtering is requested. Includes the canonical_class_prefix
@@ -440,26 +605,18 @@ pub async fn codegraph_list_projects(
     let tracked_prefixes: std::collections::HashSet<String> = if include_untracked {
         std::collections::HashSet::new()
     } else {
-        match db.list_projects() {
-            Ok(rows) => rows
-                .into_iter()
-                .flat_map(|row| {
-                    let mut prefixes = Vec::new();
-                    // Primary signal: the project's codegraph binding row
-                    // (what new analyses write to).
-                    if let Ok(Some(b)) = db.get_project_codegraph_binding(&row.id) {
-                        prefixes.push(b.collection_prefix);
-                    }
-                    // Fallback: canonical from name (matches what
-                    // analyze_code_graph.py uses when no binding exists).
-                    if let Ok(p) = crate::project_naming::canonical_class_prefix(&row.name) {
-                        prefixes.push(p);
-                    }
-                    prefixes
-                })
-                .collect(),
-            Err(_) => std::collections::HashSet::new(),
-        }
+        owners
+            .iter()
+            .flat_map(|o| {
+                // Primary signal: the project's codegraph binding row (what
+                // new analyses write to). Fallback: canonical from name
+                // (what analyze_code_graph.py uses when no binding exists).
+                o.bound_prefix
+                    .clone()
+                    .into_iter()
+                    .chain(crate::project_naming::canonical_class_prefix(&o.name).ok())
+            })
+            .collect()
     };
 
     // Resolve per-prefix access FIRST (v0.2.105: the count pass below
@@ -471,22 +628,17 @@ pub async fn codegraph_list_projects(
         if !include_untracked && !tracked_prefixes.contains(prefix) {
             continue;
         }
-        // Find which project owns this prefix (best effort).
-        let owner_project_id = db.find_project_by_codegraph_prefix(prefix).ok().flatten();
-        let access = if let Some(ref owner_id) = owner_project_id {
-            if owner_id == &project_id {
-                "write".to_string()
-            } else {
-                db.codegraph_check(owner_id, &project_id)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "none".to_string())
-            }
-        } else {
-            // No owner row found — the prefix exists in Weaviate but the
-            // launcher DB has no record. Show as "none" so the user can
-            // see it but can't browse without explicit access.
-            "none".to_string()
+        let access = match (codegraph_owner_of(&owners, prefix), project_id) {
+            (Some(owner), Some(acting)) if owner.id == acting => "write".to_string(),
+            (Some(owner), Some(acting)) => db
+                .codegraph_check(&owner.id, acting)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "none".to_string()),
+            // No owner — the prefix exists in Weaviate but the launcher DB
+            // has no record — or no acting project. Show as "none" so the
+            // user can see it but can't browse without explicit access.
+            _ => "none".to_string(),
         };
         access_by_prefix.insert(prefix.clone(), access);
     }
@@ -502,7 +654,7 @@ pub async fn codegraph_list_projects(
     let live_scope =
         codegraph_live_count_scope(kept_classes.iter().map(String::as_str), &access_by_prefix);
     let counts = vct_launcher_core::weaviate_counts::resolve_counts(
-        &db,
+        db,
         &client,
         &base,
         &kept_classes,
@@ -523,18 +675,7 @@ pub async fn codegraph_list_projects(
             // Filtered out above (untracked) — not rendered at all.
             None => continue,
         };
-        // Resolve display name from the owner row when the owner is the
-        // acting project; otherwise show the prefix (as before).
-        let owner_project_id = db.find_project_by_codegraph_prefix(&prefix).ok().flatten();
-        let project_name = owner_project_id
-            .as_ref()
-            .and_then(|id| {
-                acting
-                    .as_ref()
-                    .filter(|p| &p.id == id)
-                    .map(|p| p.name.clone())
-            })
-            .unwrap_or_else(|| prefix.clone());
+        let owner = codegraph_owner_of(&owners, &prefix);
 
         let get = |suffix: &str| -> (Option<u32>, Option<i64>) {
             let class_name = format!("{}_{}", prefix, suffix);
@@ -553,7 +694,8 @@ pub async fn codegraph_list_projects(
         let (interaction_count, i_at) = get("CodeInteraction");
         let counted_at = [m_at, c_at, f_at, a_at, i_at].into_iter().flatten().max();
         out.push(CodegraphProjectSummary {
-            project_name,
+            project_name: owner.map_or_else(|| prefix.clone(), |o| o.name.clone()),
+            owner_project_id: owner.map(|o| o.id.clone()),
             prefix: prefix.clone(),
             module_count,
             class_count,
@@ -1969,7 +2111,7 @@ mod tests {
         )
         .unwrap();
 
-        let out = super::kg_list_collections_inner("p1", &db)
+        let out = super::kg_list_collections_inner(Some("p1"), &db)
             .await
             .expect("command");
         let by_name = |n: &str| {
@@ -1995,6 +2137,225 @@ mod tests {
             !asked.iter().any(|c| c == "Strangers_KnowledgeGraph"),
             "an out-of-scope class must never be Aggregate-queried: {asked:?}"
         );
+    }
+
+    /// An in-memory launcher.db whose Weaviate endpoint is `fake`.
+    fn db_for(fake: &FakeWeaviate) -> Db {
+        let db = Db::open_in_memory().unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO service_endpoints \
+                 (service, mode, scheme, host, port, grpc_port, source, updated_at) \
+                 VALUES ('weaviate','adopted_external','http','127.0.0.1',?1,?1,'install_probe',0)",
+                rusqlite::params![fake.port],
+            )
+            .unwrap();
+        db
+    }
+
+    fn bind_kg(db: &Db, project_id: &str, role: &str, collection: &str) {
+        db.set_project_kg_binding(
+            project_id,
+            role,
+            collection,
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+    }
+
+    fn strings(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    const KG_CLASSES: [&str; 9] = [
+        "Shared_KnowledgeGraph",
+        "Shared_Development",
+        "Shop_notes_KnowledgeGraph",
+        "Shop_notes_Development",
+        "Shop_notes_Diagrams",
+        "TravelApp_KnowledgeGraph",
+        "Old_trips_KnowledgeGraph",
+        "Leftover_KnowledgeGraph",
+        "MyShop_KnowledgeGraph",
+    ];
+
+    /// Root + "my-shop" bound to a name its own name does not give + a
+    /// project without any binding.
+    fn seed_owners(db: &Db) {
+        db.insert_project(
+            "root",
+            "orchestrator",
+            "/tmp/root",
+            ProjectHost::OrchestratorRoot,
+            "orchestrator",
+        )
+        .unwrap();
+        db.insert_project(
+            "p1",
+            "my-shop",
+            "/tmp/my-shop",
+            ProjectHost::Base,
+            "my-shop",
+        )
+        .unwrap();
+        db.insert_project(
+            "p2",
+            "Travel App",
+            "/tmp/travel-app",
+            ProjectHost::Base,
+            "travel-app",
+        )
+        .unwrap();
+        bind_kg(db, "root", "primary", "Shared_KnowledgeGraph");
+        // Lower-case on purpose: Weaviate capitalises the class.
+        bind_kg(db, "p1", "primary", "shop_notes_KnowledgeGraph");
+        bind_kg(db, "p1", "archive", "Old_trips_KnowledgeGraph");
+        db.set_orchestrator_root_kg_collection("Shared_KnowledgeGraph")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn kg_list_collections_names_owner_and_kind_from_the_records() {
+        let fake = FakeWeaviate::start(strings(&KG_CLASSES), vec![]).await;
+        let db = db_for(&fake);
+        seed_owners(&db);
+        let out = super::kg_list_collections_inner(Some("p1"), &db)
+            .await
+            .expect("command");
+        let got = |n: &str| {
+            let c = out.iter().find(|c| c.name == n).expect(n);
+            (c.owner_project_id.as_deref(), c.kind)
+        };
+        assert_eq!(got("Shop_notes_KnowledgeGraph"), (Some("p1"), "knowledge"));
+        assert_eq!(got("Shop_notes_Development"), (Some("p1"), "docs"));
+        assert_eq!(got("Shop_notes_Diagrams"), (Some("p1"), "diagrams"));
+        assert_eq!(got("Old_trips_KnowledgeGraph"), (Some("p1"), "other"));
+        // No binding: the one naming rule still places its notes.
+        assert_eq!(got("TravelApp_KnowledgeGraph"), (Some("p2"), "knowledge"));
+        // The shared notes are the root's own notes.
+        assert_eq!(got("Shared_KnowledgeGraph"), (Some("root"), "shared"));
+        assert_eq!(got("Shared_Development"), (Some("root"), "docs"));
+        // Nobody's, although the names look like a project's notes; the
+        // second one even looks like my-shop's, whose binding says otherwise.
+        assert_eq!(got("Leftover_KnowledgeGraph"), (None, "other"));
+        assert_eq!(got("MyShop_KnowledgeGraph"), (None, "other"));
+    }
+
+    #[test]
+    fn a_name_derived_claim_never_takes_a_bound_collection() {
+        let db = Db::open_in_memory().unwrap();
+        // "Aaa" sorts first and its name gives Aaa_KnowledgeGraph, but the
+        // record binds that collection to p2.
+        db.insert_project("p1", "Aaa", "/tmp/aaa", ProjectHost::Base, "aaa")
+            .unwrap();
+        db.insert_project("p2", "Zzz", "/tmp/zzz", ProjectHost::Base, "zzz")
+            .unwrap();
+        bind_kg(&db, "p2", "primary", "Aaa_KnowledgeGraph");
+        let owners = super::kg_collection_owners(&db, "").unwrap();
+        assert_eq!(
+            owners["aaa_knowledgegraph"].project_id.as_deref(),
+            Some("p2")
+        );
+    }
+
+    #[tokio::test]
+    async fn kg_list_collections_without_a_project_has_no_access_and_counts_nothing_live() {
+        let fake = FakeWeaviate::start(
+            strings(&KG_CLASSES),
+            vec![("Shared_KnowledgeGraph".to_string(), 57)],
+        )
+        .await;
+        let db = db_for(&fake);
+        seed_owners(&db);
+        db.kg_set_access("p1", "Shop_notes_KnowledgeGraph", "write")
+            .unwrap();
+        let out = super::kg_list_collections_inner(None, &db)
+            .await
+            .expect("command");
+        assert_eq!(out.len(), KG_CLASSES.len());
+        assert!(out.iter().all(|c| c.access == "none"), "{out:?}");
+        assert!(out.iter().all(|c| c.node_count.is_none()), "{out:?}");
+        // Ownership does not depend on who is asking.
+        assert!(out.iter().any(|c| c.name == "Shop_notes_KnowledgeGraph"
+            && c.owner_project_id.as_deref() == Some("p1")));
+        assert!(fake.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn codegraph_list_projects_gives_every_owner_by_id_and_real_name() {
+        let fake = FakeWeaviate::start(
+            strings(&[
+                "My_shop_CodeModule",
+                "Notes_api_CodeModule",
+                "TravelApp_CodeModule",
+                "Leftover_CodeModule",
+            ]),
+            vec![
+                ("My_shop_CodeModule".to_string(), 4),
+                ("Notes_api_CodeModule".to_string(), 9),
+            ],
+        )
+        .await;
+        let db = db_for(&fake);
+        for (id, name, slug) in [
+            ("p1", "my-shop", "my-shop"),
+            ("p2", "notes-api", "notes-api"),
+            ("p3", "Travel App", "travel-app"),
+        ] {
+            db.insert_project(id, name, &format!("/tmp/{slug}"), ProjectHost::Base, slug)
+                .unwrap();
+        }
+        for (id, prefix) in [("p1", "My_shop"), ("p2", "Notes_api")] {
+            db.set_project_codegraph_binding(
+                id,
+                prefix,
+                None,
+                None,
+                None,
+                None,
+                true,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        }
+
+        let out = super::codegraph_list_projects_inner(Some("p1"), true, &db)
+            .await
+            .expect("command");
+        let got = |prefix: &str| {
+            let s = out.iter().find(|s| s.prefix == prefix).expect(prefix);
+            (
+                s.owner_project_id.as_deref(),
+                s.project_name.as_str(),
+                s.access.as_str(),
+                s.module_count,
+            )
+        };
+        assert_eq!(got("My_shop"), (Some("p1"), "my-shop", "write", Some(4)));
+        // Another project: its real name, never the prefix.
+        assert_eq!(got("Notes_api"), (Some("p2"), "notes-api", "none", None));
+        assert_eq!(got("TravelApp"), (Some("p3"), "Travel App", "none", None));
+        assert_eq!(got("Leftover"), (None, "Leftover", "none", None));
+
+        // The default view leaves the unclaimed prefix out.
+        let tracked = super::codegraph_list_projects_inner(Some("p1"), false, &db)
+            .await
+            .expect("command");
+        assert_eq!(tracked.len(), 3);
+
+        // No acting project: same owners, no access, nothing counted live.
+        fake.asked.lock().unwrap().clear();
+        let nobody = super::codegraph_list_projects_inner(None, false, &db)
+            .await
+            .expect("command");
+        assert_eq!(nobody.len(), 3);
+        assert!(nobody
+            .iter()
+            .all(|s| s.access == "none" && s.owner_project_id.is_some()));
+        assert!(fake.asked.lock().unwrap().is_empty());
     }
 
     #[test]
