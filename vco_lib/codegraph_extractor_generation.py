@@ -213,16 +213,19 @@ logger = logging.getLogger(__name__)
 #: 0.2.113 — SELECTIVE (:data:`SELECTIVE_REWALK_BUMPS`). Same-named symbols of
 #:          one file get their own ``full_name`` (it was the uuid only, so
 #:          every reader still showed one), and Python functions nested in
-#:          functions or under ``if`` / ``try`` / ``with`` get rows. Both show
-#:          in a file's extraction, so the walk extracts every file (CPU only)
+#:          functions or under ``if`` / ``try`` / ``with`` get rows, and so do
+#:          service calls by literal URL (``client.get("https://…")``; the
+#:          ``//`` languages lost the URL as a comment). All show in a file's extraction, so the walk extracts every file (CPU only)
 #:          and writes only the files that gain something; the others keep
 #:          their unchanged-file skip. The other fixes of the release need no
 #:          rung: a file whose text is now decoded properly has a new
 #:          ``file_hash``, and one never re-walked (a non-ASCII path, a
 #:          ``.ps1`` / ``.svelte`` the catch-up dropped) has an old or no
 #:          module row, so the ordinary gate of this same walk re-extracts
-#:          them. Measured on this repository (3 356 files, 58 344 entities
-#:          before): 792 files written, 3 089 embeddings requested. Chunking,
+#:          them. Measured on this repository with a fake store (3 355 files,
+#:          104 485 rows before): 795 files written, 3 691 embeddings
+#:          requested — 3 640 new rows (578 of them or of the 51 replaced ones
+#:          are twins under their new name) — and 0 on a second walk. Chunking,
 #:          embed text and ``CODEGRAPH_EMBED_REVISION`` are unchanged.
 EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
     "0.2.92", "0.2.93", "0.2.94", "0.2.102", "0.2.105", "0.2.106", "0.2.113",
@@ -502,8 +505,8 @@ EXTRACTOR_GENERATION_RUNG_REASONS: dict[str, str] = {
     ),
     "0.2.113": (
         "gave same-named symbols of one file their own names and indexed "
-        "Python functions nested in other functions (only the files that "
-        "contain one are written again)"
+        "Python functions nested in other functions and service calls by "
+        "literal URL (only the files that contain one are written again)"
     ),
 }
 
