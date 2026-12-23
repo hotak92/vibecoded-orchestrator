@@ -98,7 +98,7 @@ jobs:
             codesign --force --deep --sign - "$path"
             codesign --verify --verbose=2 "$path"
           done
-          launcher/dist/macos-x64/vct-hub --version
+          VCT_STATE_DIR="$RUNNER_TEMP/vct-run" launcher/dist/macos-x64/vct-hub --help > /dev/null
 
       - name: Build vct-cli
         shell: bash

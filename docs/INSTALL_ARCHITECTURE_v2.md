@@ -441,9 +441,12 @@ does the launcher binary live" comes from a CI-emitted fixture:
 - The frontend-asset sanity check (is this binary a real bundled build?) is
   shared via `scripts/lib/asset-ref-count.{sh,ps1}`.
 
-The canonical macOS dist subdir is `macos-arm64/`;
+The canonical macOS dist subdir is `macos-arm64/` on Apple Silicon and
+`macos-x64/` on an Intel Mac (one shell home: `scripts/lib/launcher-arch.sh`).
+`macos-x64/` is never committed: `vco_lib/intel_mac_launcher.py` fills it from
+the release's `-macos-x64.zip` at install and update.
 `launcher/dist/experimental_macOS/` remains in the fallback candidate list
-as a legacy location only — releases populate `macos-arm64/` exclusively.
+as a legacy location only — releases never populate it.
 
 ---
 

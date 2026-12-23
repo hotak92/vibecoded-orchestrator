@@ -245,8 +245,6 @@ brew install node
 winget install OpenJS.NodeJS
 ```
 
-Then `npm install -g pnpm` (may require sudo).
-
 If a build still fails because of a wrapper that bypasses our detection, the recovery guide at [docs/INSTALL_RECOVERY.md](INSTALL_RECOVERY.md) walks Claude Code through finishing the install.
 
 ### No container runtime found
@@ -261,7 +259,7 @@ If a build still fails because of a wrapper that bypasses our detection, the rec
 
 Install step 5 starts the services with compose. `podman compose` is only a delegator: it needs `podman-compose` or `docker-compose` installed. Since v0.2.106 the installer checks this right after detecting the runtime — a fresh install stops there (before the venv) with the command for your OS, an `--update` warns, and `install.py --bootstrap` lists the blocking `compose_provider` prereq (`vco doctor` too).
 
-- **macOS**: `brew install podman-compose` (Docker Desktop ships `docker compose`).
+- **macOS**: `brew install podman-compose` (Docker Desktop ships `docker compose`). Not on an Intel Mac: see [macos-install.md](macos-install.md#intel-macs).
 - **Linux**: your distribution's `podman-compose` package (`sudo apt-get install -y podman-compose`, `sudo dnf install -y podman-compose`, …); for Docker, `docker-compose-plugin`.
 - **Windows**: `winget install --id Docker.DockerCompose` (podman compose delegates to it); Docker Desktop ships compose.
 
@@ -1033,6 +1031,7 @@ Then quit any running launcher and start the one the pull delivered:
 |---|---|
 | Linux | `launcher/dist/linux-x64/vct-launcher` |
 | macOS (Apple Silicon) | `launcher/dist/macos-arm64/vct-launcher` |
+| macOS (Intel) | `launcher/dist/macos-x64/vct-launcher` (not in git: `install.py --update` downloads it) |
 | Windows | `launcher\dist\windows-x64\vct-launcher.exe` |
 
 `--tags --force` is needed because release tags are re-pointed after the binaries are
