@@ -40,7 +40,7 @@ Why `--strict false`: schemars 0.8 emits Draft-07 with some extension keywords (
 
 ## 2. Image-presence gate — `validate-manifest-in-image.sh`
 
-POSIX shell script that asserts `/app/vct-module.json` is INSIDE the built container image. Catches the publisher mistake where the Dockerfile doesn't `COPY vct-module.json /app/` — manifest exists in the source repo but isn't shipped with the image. The launcher's post-install extract step (Agent C, L0b) would surface this as "manifest extraction failed" AFTER the user pulled, paid Pro tier, and watched their disk fill — a wretched UX to inflict.
+POSIX shell script that asserts `/app/vct-module.json` is INSIDE the built container image. Catches the publisher mistake where the Dockerfile doesn't `COPY vct-module.json /app/` — manifest exists in the source repo but isn't shipped with the image. The launcher's post-install extract step (Agent C, L0b) would surface this as "manifest extraction failed" AFTER the user pulled, paid for it, and watched their disk fill — a wretched UX to inflict.
 
 **Wiring example** (paid-module repo's `.github/workflows/release.yml`, post-`docker build`):
 
@@ -84,7 +84,7 @@ Or fetch live from the launcher repo (one-shot, no vendoring):
 This order is load-bearing but was previously enforced by nothing in code
 (E-findings §E-3). If step 2 runs before step 1 — an honest CI mis-order,
 or a silent push failure — the L0 catalog entry names an image tag that
-does not exist yet. A Pro user then installs the module, passes tier
+does not exist yet. A licensed user then installs the module, passes license
 validation, receives a valid pull token, and `podman pull` 404s/401s
 against the missing tag — **after** paying and starting the download. The
 launcher's `synthesize_install_manifest_from_l0` guard only catches an

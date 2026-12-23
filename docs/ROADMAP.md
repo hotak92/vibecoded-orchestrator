@@ -82,8 +82,7 @@ repository on an up-to-date `main` — never in the copy your own VCO install ru
   country), depending on the models the user enables.
 - The `soc2_compliance` permission name in the license validator must not read as a certification.
 - README: the hook count contradicts itself (the truth: 51 hook scripts, each with a `.sh` and a `.ps1`, 46 registered
-  in `settings.json`, the rest through the async dispatcher or unwired) and the "Tiers" section still describes a Pro
-  tier — VCO is fully free. RL wording: the reranker is used only once it proves better than plain search.
+  in `settings.json`, the rest through the async dispatcher or unwired). RL wording: the reranker is used only once it proves better than plain search.
 
 ## Open decisions (owner)
 

@@ -12,7 +12,6 @@ export interface McpServer {
   command: string;
   args: string[];
   env: Record<string, string>;
-  min_tier: string;
   port: number | null;
   configurable: boolean;
 }

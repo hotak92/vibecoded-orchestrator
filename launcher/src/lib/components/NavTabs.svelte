@@ -12,7 +12,6 @@
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
   import { license } from '$lib/stores/license';
-  import { hasProTier } from '$lib/license-gate';
   import { invoke, tauriAvailable } from '$lib/tauri';
   import { moduleUpdateCount } from '$lib/stores/modules';
   import { advancedMode } from '$lib/stores/advanced-mode';
@@ -20,7 +19,6 @@
   import {
     buildNavGroups,
     moduleUpdatesLabel,
-    navLinkFor,
     type ModuleNavItem,
     type NavItem,
   } from '$lib/nav-items';
@@ -42,13 +40,6 @@
   // cached tier string — patching it client-side reveals the links, not the
   // server-gated capabilities behind them.
   const isAdmin = $derived(($license.cache?.orchestrator_tier ?? 'free') === 'admin');
-  // `pro`, `mao`, `enterprise` and `admin` unlock the Pro-gated links; the
-  // predicate is shared with the route deny layouts (`$lib/license-gate`).
-  // This gates the LINK only: a typed URL is refused by the routes' own
-  // `routes/{coordination,hub}/+layout.svelte`, and every Tauri command those
-  // pages call re-checks the tier server-side (`dashboard::require_tier`).
-  const hasPro = $derived(hasProTier($license.cache?.orchestrator_tier));
-
   const rows = $derived(
     splitNavRows(filterNavGroups(buildNavGroups({ moduleNavItems, isAdmin }), $advancedMode)),
   );
@@ -57,22 +48,17 @@
 
 {#snippet tab(item: NavItem, primary: boolean)}
   {@const active = item.match(currentPath)}
-  {@const link = navLinkFor(item, hasPro)}
   <a
     class="tab"
     class:primary
     class:active
-    class:locked={link.locked}
     class:advanced={item.advanced === true}
-    href={link.href}
-    title={link.title}
+    href={item.href}
+    title={item.sub}
     aria-current={active ? 'page' : undefined}
   >
     <span class="tab-label">
       {item.label}
-      {#if link.locked}
-        <span class="tab-pro-badge">Pro</span>
-      {/if}
       {#if item.badge === 'moduleUpdates' && $moduleUpdateCount > 0}
         <span
           class="tab-count-badge"
@@ -267,16 +253,7 @@
     background: var(--color-teal);
   }
 
-  /* Pro-gated entries on the free tier: dimmed + Pro badge, still clickable
-     (they lead to /store) so the upgrade path is discoverable. */
-  .tab.locked {
-    opacity: 0.55;
-  }
-  .tab.locked:hover {
-    opacity: 0.85;
-  }
-
-  /* v0.2.100: module-update count (brand teal, same scale as the Pro pill). */
+  /* v0.2.100: module-update count (brand teal). */
   .tab-count-badge {
     display: inline-block;
     min-width: 16px;
@@ -289,18 +266,5 @@
     color: var(--color-teal);
     border: 1px solid rgba(0, 191, 166, 0.3);
     line-height: 1.2;
-  }
-
-  .tab-pro-badge {
-    display: inline-block;
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    padding: 1px 5px;
-    border-radius: 3px;
-    background: rgba(241, 196, 15, 0.18);
-    color: #f1c40f;
-    line-height: 1;
   }
 </style>

@@ -13,7 +13,7 @@ Authoritative writer for the Python MCPs: `launcher/src-tauri/src/mcp_registrati
 
 `~/.claude.json mcpServers` is USER-scope — every entry spawns in every project's session. The documented per-project opt-out is `~/.claude.json → projects[<absolute project path>].disabledMcpServers`, and that is the ONLY channel Claude Code honours for a user-scope server. (The settings-file keys `disabledMcpjsonServers` / `enabledMcpjsonServers` govern only servers defined in the project's own `.mcp.json`, and are ignored in an untrusted folder — they are NOT the channel.) The launcher's project Permissions tab toggle writes it from the registration module (`mcp_registration.rs::set_project_disabled_mcps`, under the same lock/atomic-write discipline as `register_mcp`), recomputing the project's full disabled set from launcher.db on every flip so a re-enable never leaves a stale opt-out.
 
-The Python MCPs run from the orchestrator install's shared venv — canonical `<install>/.venv`, with the legacy `claude_mcp_servers/.venv` accepted as a fallback (`mcp_registration.rs::resolve_venv_python`). Pro-tier MCPs are excluded from the default install — see `mcp_registration.rs:16` for the rationale.
+The Python MCPs run from the orchestrator install's shared venv — canonical `<install>/.venv`, with the legacy `claude_mcp_servers/.venv` accepted as a fallback (`mcp_registration.rs::resolve_venv_python`). The MCP servers of optional modules are not part of the default install — see `mcp_registration.rs:16` for the rationale.
 
 ### Per-project MCP rows and the convergence pass (v0.2.91)
 

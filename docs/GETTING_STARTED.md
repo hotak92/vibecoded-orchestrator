@@ -261,8 +261,8 @@ claude mcp list
 # excalidraw diagram wrapper MCPs — a legacy entry is scrubbed automatically
 # by the ordinary install/update.)
 # The local model server runs as embedding infrastructure (Weaviate vectorizer + code-embed CPU
-# fallback) — visible in `podman ps` / `docker ps`, no MCP wrapper. Pro-tier MCPs
-# are excluded from the default install.
+# fallback) — visible in `podman ps` / `docker ps`, no MCP wrapper. The MCP
+# servers of optional modules are not part of the default install.
 ```
 
 Verify the hub is up:

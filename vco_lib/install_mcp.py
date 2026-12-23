@@ -135,7 +135,7 @@ _DEFAULT_MCP_ENTRY_NAMES: tuple[str, ...] = mcp_scan_rules.default_mcp_entry_nam
 # ~/.claude.json. v0.2.83 WP-B5: sourced from ``vco_lib/mcp_scan_rules.toml``
 # ([bundled].uninstall_scrub_names). This is a DISTINCT set from
 # ``_DEFAULT_MCP_ENTRY_NAMES`` / bundled all_names by design — it carries the
-# backend ``code-embedding`` service id and the Pro-tier ``vct-coordination``
+# backend ``code-embedding`` service id and the module ``vct-coordination``
 # id whose scrub rationale differs from the registration set (see the .toml
 # header). The prior install.py copy had DRIFTED (missing
 # mermaid/excalidraw/playwright); this closes that drift.

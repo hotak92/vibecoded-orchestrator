@@ -271,8 +271,8 @@ default_disabled = []
 #   • It INCLUDES `code-embedding`, which is a backend FastAPI service, not a
 #     registered MCP entry — but if a stray code-embedding entry exists it
 #     must be scrubbed.
-#   • It INCLUDES `vct-coordination`, which is a Pro-tier MCP that is NOT in
-#     default_names (never default-registered) — but a Pro user WILL have it
+#   • It INCLUDES `vct-coordination`, which is an optional-module MCP that is NOT in
+#     default_names (never default-registered) — but a user of the module WILL have it
 #     and uninstall must remove it.
 #   • It OMITS `ollama` from being *builder-composed*, yet ollama IS scrubbed
 #     (it was a legacy default-registered MCP; a leftover entry must go).

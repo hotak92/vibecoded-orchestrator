@@ -1,10 +1,9 @@
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{command, State};
 
 use crate::db::Db;
-use crate::types::{McpServerConfig, McpSettingType, OrchestratorConfig, OrchestratorTier};
-use vct_launcher_core::licensing::tier_rank;
+use crate::services::vco_lib_bridge::TelemetryMaster;
+use crate::types::{McpServerConfig, McpSettingType, OrchestratorConfig};
 
 // ---------------------------------------------------------------------------
 // MCP secret keychain routing (P1-B, 2026-05-08)
@@ -53,136 +52,6 @@ async fn save_config(config: &OrchestratorConfig) -> Result<(), String> {
         .await
         .map_err(|e| format!("Write config: {}", e))?;
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Tier-aware error copy
-// ---------------------------------------------------------------------------
-//
-// The launcher used to hard-code "Upgrade to Pro" in three tier-gated error
-// messages. That copy lies if the feature actually requires a higher tier
-// (MAO, Enterprise) than Pro — and worse, it sends Pro users to an upsell
-// flow they've already completed. `tier_required_message` resolves the
-// label from the gate's `min_tier` so the same helper can produce
-// "requires a Pro or higher tier license." OR "requires a MAO or higher
-// tier license." without a copy-paste cluster.
-//
-// Forward-compatible: unknown tier strings flow through verbatim so a
-// new tier added in OrchestratorTier (say "Enterprise") yields a clean
-// "requires a Enterprise or higher tier license." message without
-// touching this helper. (#26 polish, v0.2.31.)
-
-/// Build a user-facing "this feature needs a higher tier" message.
-///
-/// `min_tier` is the lowercase tier slug from OrchestratorTier
-/// (free/pro/mao/enterprise/admin). `feature` is a short noun phrase
-/// describing what's gated — capitalised at start (e.g. "Auto-updates",
-/// "RL-scored retrieval").
-pub(crate) fn tier_required_message(min_tier: &str, feature: &str) -> String {
-    let tier_label = match min_tier {
-        "free" => "any", // shouldn't happen, but defensive
-        "pro" => "Pro",
-        "mao" => "MAO",
-        "enterprise" => "Enterprise",
-        "admin" => "Admin",
-        other => other, // forward-compat: unknown tier → use literal
-    };
-    format!("{feature} requires a {tier_label} or higher tier license.")
-}
-
-// ---------------------------------------------------------------------------
-// Tier & feature gating
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FeatureFlags {
-    /// Lowercase tier slug from `tier_cache.orchestrator_tier`
-    /// (`free` / `pro` / `mao` / `enterprise` / `admin`). Was the
-    /// 3-variant `OrchestratorTier` enum pre-v0.2.54; the wire shape is
-    /// unchanged for the 3 legacy values (serde already emitted the
-    /// lowercase slug) and the frontend `tierLabel`/`tierColor` helpers
-    /// pass unknown slugs through verbatim.
-    pub tier: String,
-    pub can_auto_update: bool,
-    // v0.2.106: `has_rl_retrieval` REMOVED — owner ruling 2026-11-11, "the
-    // RL reranker is no more paid". RL scoring is no tier feature; the
-    // switch is gated by the shipped scoring lock alone.
-    pub has_curated_agents: bool,
-    pub has_mao: bool,
-}
-
-/// Pure flag computation from a tier slug. Pro features unlock at
-/// rank >= pro; MAO features at rank >= mao. `enterprise`/`admin` rank
-/// above `mao` (see `licensing::tier_rank`), so they inherit every
-/// flag — mirroring `VCThelpers/license/validator.py::TIER_FEATURES`
-/// semantics (`require_tier` is a >= comparison on TIER_ORDER).
-fn feature_flags_for_tier(tier: &str) -> FeatureFlags {
-    let rank = tier_rank(tier);
-    let pro = rank >= tier_rank("pro");
-    let mao = rank >= tier_rank("mao");
-    FeatureFlags {
-        tier: tier.to_string(),
-        can_auto_update: pro,
-        has_curated_agents: pro,
-        has_mao: mao,
-    }
-}
-
-/// Resolve the current tier slug from the launcher's `tier_cache` row —
-/// the SAME source `license_get_tier` serves to the ActivationModal.
-///
-/// v0.2.54 Track H (P0-5): pre-fix, the dashboard commands derived the
-/// tier from a frontend-supplied `user_apps` list (Supabase
-/// `profiles.apps`). License-key activation never writes that list, so
-/// Pro customers saw Free gates everywhere in the dashboard. The tier
-/// cache is written by `license_refresh` / `license_activate` after a
-/// server-side `/validate-tier` round-trip and is the canonical local
-/// tier state.
-///
-/// Fail-open-to-free: a DB read error yields `"free"` (same posture as
-/// `modules::is_module_licensed_v2`) — feature gating degrades to the
-/// free tier rather than erroring the whole dashboard.
-pub(crate) fn current_tier_slug(db: &Db) -> String {
-    db.get_tier_cache()
-        .map(|row| row.orchestrator_tier)
-        .unwrap_or_else(|_| "free".to_string())
-}
-
-/// Refuse a command whose ENTIRE surface is tier-gated.
-///
-/// v0.2.91 (P2-B4 / plan decision #28). `update_orchestrator_setting`
-/// and `toggle_mcp_server` gate individual *arms* of a command whose
-/// other arms stay free; the Pro-only ROUTES (`/coordination`, `/hub`)
-/// need the whole command refused instead. Same three ingredients, one
-/// home: `current_tier_slug` (the canonical local tier state),
-/// `tier_rank` (the shared ladder — `admin` ≥ `enterprise` ≥ `mao` ≥
-/// `pro`), and `tier_required_message` (the tier-honest upsell copy).
-///
-/// Fail-closed by construction: `current_tier_slug` degrades a DB read
-/// error to `"free"` and `tier_rank` maps an unknown/attacker-supplied
-/// slug to rank 0, so both failure modes land on REFUSE.
-pub(crate) fn require_tier(db: &Db, min_tier: &str, feature: &str) -> Result<(), String> {
-    require_tier_for_slug(&current_tier_slug(db), min_tier, feature)
-}
-
-/// Testable core of `require_tier` — takes the resolved tier slug so
-/// unit tests don't need a managed `State<Db>` (same split as
-/// `update_orchestrator_setting_inner`).
-pub(crate) fn require_tier_for_slug(
-    tier: &str,
-    min_tier: &str,
-    feature: &str,
-) -> Result<(), String> {
-    if tier_rank(tier) >= tier_rank(min_tier) {
-        return Ok(());
-    }
-    Err(tier_required_message(min_tier, feature))
-}
-
-/// Get feature flags for the current cached license tier.
-#[command]
-pub fn get_feature_flags(db: State<'_, Db>) -> FeatureFlags {
-    feature_flags_for_tier(&current_tier_slug(&db))
 }
 
 // ---------------------------------------------------------------------------
@@ -265,41 +134,27 @@ pub async fn get_orchestrator_config(db: State<'_, Db>) -> Result<OrchestratorCo
     Ok(with_rl_scoring_default(&db, load_config()).await)
 }
 
-/// Update a single top-level config field.
-///
-/// Tier gating reads the cached license tier (`tier_cache`) — see
-/// `current_tier_slug` for the P0-5 rationale.
+/// Update a single top-level config field. (The automatic update check and the
+/// telemetry switches the dashboard also shows are NOT fields of this file:
+/// `self_update::set_auto_check_enabled`, `telemetry_cmd`.)
 #[command]
 pub async fn update_orchestrator_setting(
     key: String,
     value: String,
     db: State<'_, Db>,
 ) -> Result<OrchestratorConfig, String> {
-    let tier = current_tier_slug(&db);
-    update_orchestrator_setting_inner(key, value, &tier, &db).await
+    update_orchestrator_setting_inner(key, value, &db).await
 }
 
-/// Testable core of `update_orchestrator_setting` — takes the resolved
-/// tier slug so unit tests don't need a managed `State<Db>`.
+/// Testable core of `update_orchestrator_setting` (no managed `State<Db>`).
 async fn update_orchestrator_setting_inner(
     key: String,
     value: String,
-    tier: &str,
     db: &Db,
 ) -> Result<OrchestratorConfig, String> {
-    let flags = feature_flags_for_tier(tier);
     let mut config = load_config();
 
     match key.as_str() {
-        // v0.2.54 Track H: the "watermark_enabled" arm was removed along
-        // with the watermark gate (no consumer ever shipped).
-        "auto_update_enabled" => {
-            let val: bool = value.parse().map_err(|_| "Invalid bool")?;
-            if val && !flags.can_auto_update {
-                return Err(tier_required_message("pro", "Auto-updates"));
-            }
-            config.auto_update_enabled = val;
-        }
         "rl_retrieval_enabled" => {
             let val: bool = value.parse().map_err(|_| "Invalid bool")?;
             // v0.2.100 W5R-02: the shipped RL scoring lock refuses "on" first.
@@ -316,12 +171,6 @@ async fn update_orchestrator_setting_inner(
             )?;
             config.rl_retrieval_enabled = val;
         }
-        "telemetry_enabled" => {
-            config.telemetry_enabled = value.parse().map_err(|_| "Invalid bool")?;
-        }
-        "telemetry_anonymous_usage" => {
-            config.telemetry_anonymous_usage = value.parse().map_err(|_| "Invalid bool")?;
-        }
         "install_path" => {
             config.install_path = value;
         }
@@ -330,6 +179,83 @@ async fn update_orchestrator_setting_inner(
 
     save_config(&config).await?;
     Ok(with_rl_scoring_default(db, config).await)
+}
+
+// ---------------------------------------------------------------------------
+// The dead telemetry switches of v0.2.112 and earlier
+// ---------------------------------------------------------------------------
+
+/// Carry a saved OFF of the dashboard's old telemetry switches to the real
+/// one, once. Those switches wrote `telemetry_enabled` /
+/// `telemetry_anonymous_usage` into `orchestrator.json`, which nothing read: a
+/// user who turned one off meant OFF, so the master switch (`VCT_TELEMETRY`)
+/// is turned off when it is on. A saved ON was the default, not a choice, and
+/// never turns anything on. Both keys then leave the file, so this happens at
+/// most once: a user who turns telemetry on afterwards keeps it on.
+///
+/// `master` reads (`None`) or sets (`Some`) the real switch
+/// (`vco_lib_bridge::telemetry_master`). When it fails, the keys stay and the
+/// next start tries again. Returns true when telemetry was turned off here.
+pub(crate) fn honour_legacy_telemetry_off(
+    master: impl Fn(Option<bool>) -> Result<TelemetryMaster, String>,
+) -> Result<bool, String> {
+    let path = config_path();
+    if !path.exists() {
+        return Ok(false);
+    }
+    // A file that cannot be parsed is left alone (never rewritten here).
+    let parse = || -> Result<OrchestratorConfig, String> {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("read {}: {}", path.display(), e))?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse {}: {}", path.display(), e))
+    };
+    let saved = parse()?;
+    if saved.telemetry_enabled.is_none() && saved.telemetry_anonymous_usage.is_none() {
+        return Ok(false);
+    }
+    let meant_off =
+        saved.telemetry_enabled == Some(false) || saved.telemetry_anonymous_usage == Some(false);
+    let turned_off = meant_off && master(None)?.on;
+    if turned_off {
+        master(Some(false))?;
+    }
+    // Re-read: the calls above take a moment, and the page may have saved.
+    let mut config = parse()?;
+    config.telemetry_enabled = None;
+    config.telemetry_anonymous_usage = None;
+    let json = serde_json::to_string_pretty(&config).map_err(|e| format!("serialize: {}", e))?;
+    std::fs::write(&path, json).map_err(|e| format!("write {}: {}", path.display(), e))?;
+    Ok(turned_off)
+}
+
+/// Boot shell of [`honour_legacy_telemetry_off`]: the real switch, the audit
+/// row and the log line. Blocking (it may start Python): run it on the
+/// blocking pool.
+pub fn honour_legacy_telemetry_off_at_boot(db: &Db) {
+    use crate::services::vco_lib_bridge;
+    let root = vco_lib_bridge::resolve_orchestrator_root(db);
+    match honour_legacy_telemetry_off(|set| vco_lib_bridge::telemetry_master(root.as_deref(), set))
+    {
+        Ok(false) => {}
+        Ok(true) => {
+            tracing::info!(
+                "[telemetry] turned off: telemetry had been switched off in the dashboard, \
+                 whose old switch was not connected"
+            );
+            if let Err(e) = db.audit(
+                "telemetry_master_set",
+                None,
+                None,
+                &serde_json::json!({ "on": false, "via": "legacy_dashboard_switch" }),
+            ) {
+                tracing::warn!("[telemetry] audit write failed: {}", e);
+            }
+        }
+        Err(e) => tracing::warn!(
+            "[telemetry] could not carry over the old dashboard switch (next start retries): {}",
+            e
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -369,18 +295,6 @@ pub fn get_mcp_servers() -> Vec<McpServerConfig> {
 pub async fn toggle_mcp_server(
     mcp_id: String,
     enabled: bool,
-    db: State<'_, Db>,
-) -> Result<Vec<McpServerConfig>, String> {
-    let tier = current_tier_slug(&db);
-    toggle_mcp_server_inner(mcp_id, enabled, &tier).await
-}
-
-/// Testable core of `toggle_mcp_server` — takes the resolved tier slug
-/// so unit tests don't need a managed `State<Db>`.
-async fn toggle_mcp_server_inner(
-    mcp_id: String,
-    enabled: bool,
-    tier: &str,
 ) -> Result<Vec<McpServerConfig>, String> {
     let mut config = load_config();
     // Cloned up front: composing the canonical bundled entry below needs
@@ -392,14 +306,6 @@ async fn toggle_mcp_server_inner(
         .iter_mut()
         .find(|s| s.id == mcp_id)
         .ok_or_else(|| format!("MCP server '{}' not found", mcp_id))?;
-
-    // Check tier requirement
-    if enabled && !tier_meets_requirement(tier, &server.min_tier) {
-        return Err(format!(
-            "MCP '{}' requires {:?} tier or higher",
-            server.name, server.min_tier
-        ));
-    }
 
     server.enabled = enabled;
     // Snapshot the entry shape for ~/.claude.json BEFORE we drop the &mut.
@@ -557,7 +463,7 @@ pub async fn add_custom_mcp_server(
 
     config.mcp_servers.push(server);
     // v0.2.97 review F10: the step that can refuse runs first (see
-    // `toggle_mcp_server_inner`).
+    // `toggle_mcp_server`).
     apply_mcp_to_claude_settings(&config).await?;
     save_config(&config).await?;
 
@@ -613,7 +519,7 @@ pub async fn remove_mcp_server(mcp_id: String) -> Result<Vec<McpServerConfig>, S
 
     config.mcp_servers.retain(|s| s.id != mcp_id);
     // v0.2.97 review F10: the step that can refuse runs first (see
-    // `toggle_mcp_server_inner`).
+    // `toggle_mcp_server`).
     apply_mcp_to_claude_settings(&config).await?;
     save_config(&config).await?;
 
@@ -745,14 +651,6 @@ pub struct MigrationReport {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/// Compare the cached tier slug against an MCP entry's `min_tier`.
-/// Ranks via `licensing::tier_rank`, so `enterprise`/`admin` slugs
-/// (which have no `OrchestratorTier` variant) rank above `mao` instead
-/// of falling back to free.
-fn tier_meets_requirement(user_tier: &str, required: &OrchestratorTier) -> bool {
-    tier_rank(user_tier) >= tier_rank(required.as_slug())
-}
 
 /// Per-project ROUTING keys that must NEVER be emitted into the
 /// install-root `.claude/settings.json env` from the global MCP tab
@@ -1052,185 +950,96 @@ mod tests {
             .unwrap()
     }
 
-    // ─── #26 (v0.2.31): tier_required_message — tier-blind upsell copy ──
-    //
-    // These pin the helper that replaced three hardcoded "Upgrade to Pro"
-    // strings in `update_orchestrator_setting`. The launcher used to send
-    // MAO users to a Pro upsell flow they'd already completed; the helper
-    // now resolves the label from the gate's min_tier slug.
+    // ─── A-081: the dead telemetry switches ─────────────────────────────
 
-    #[test]
-    fn tier_required_message_picks_pro_label() {
-        let msg = tier_required_message("pro", "RL-scored retrieval");
-        assert_eq!(
-            msg,
-            "RL-scored retrieval requires a Pro or higher tier license."
-        );
+    fn master_state(on: bool) -> TelemetryMaster {
+        TelemetryMaster {
+            on,
+            source: "env_file".into(),
+            env_file: "/opt/vco/.env".into(),
+            action: None,
+        }
     }
 
-    #[test]
-    fn tier_required_message_picks_mao_label() {
-        let msg = tier_required_message("mao", "Multi-agent orchestration");
-        assert_eq!(
-            msg,
-            "Multi-agent orchestration requires a MAO or higher tier license."
-        );
-        // Critical sanity: no Pro upsell language leaked into a MAO-gated copy.
-        assert!(
-            !msg.contains("Pro"),
-            "MAO-gated message must not mention Pro: {msg}"
-        );
+    /// Run the carry-over against a v0.2.112 file holding the two old keys,
+    /// with the real switch at `master_on`. Returns the result, every SET the
+    /// real switch received, and the file afterwards.
+    fn carry_over(
+        telemetry: bool,
+        usage: bool,
+        master_on: bool,
+    ) -> (Result<bool, String>, Vec<bool>, serde_json::Value) {
+        let (home, _g) = setup_temp_env();
+        let path = seed_default_config(&home);
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // The fields the old launcher wrote, dead ones included.
+        file["tier"] = "free".into();
+        file["auto_update_enabled"] = false.into();
+        file["telemetry_enabled"] = telemetry.into();
+        file["telemetry_anonymous_usage"] = usage.into();
+        std::fs::write(&path, file.to_string()).unwrap();
+
+        let sets = std::cell::RefCell::new(Vec::new());
+        let result = honour_legacy_telemetry_off(|set| match set {
+            None => Ok(master_state(master_on)),
+            Some(on) => {
+                sets.borrow_mut().push(on);
+                Ok(master_state(on))
+            }
+        });
+        let after = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        (result, sets.into_inner(), after)
     }
 
-    /// Regression guard: the bug this helper fixes was MAO users seeing
-    /// "Upgrade to Pro" — a tier they already exceed. Ensure no message
-    /// produced with min_tier="mao" contains the legacy upsell phrase.
+    /// Off on either old switch meant OFF: the real switch goes off, once.
     #[test]
-    fn tier_required_message_no_upgrade_to_pro_for_mao_tier() {
-        for feature in &[
-            "Auto-updates",
-            "RL-scored retrieval",
-            "Curated agent packs",
-            "MAO orchestration",
+    fn a_saved_off_turns_the_real_telemetry_switch_off() {
+        for (telemetry, usage) in [(false, true), (true, false), (false, false)] {
+            let (result, sets, after) = carry_over(telemetry, usage, true);
+            assert_eq!(result, Ok(true), "{telemetry}/{usage}");
+            assert_eq!(sets, vec![false], "{telemetry}/{usage}");
+            assert!(after.get("telemetry_enabled").is_none(), "{after}");
+            assert!(after.get("telemetry_anonymous_usage").is_none(), "{after}");
+            assert!(
+                after["mcp_servers"].is_array(),
+                "the rest of the file stays"
+            );
+        }
+    }
+
+    /// Never anything ON: a saved ON was the default, and an OFF with the real
+    /// switch already off writes nothing.
+    #[test]
+    fn the_old_telemetry_switches_never_turn_anything_on() {
+        for (telemetry, usage, master_on) in [
+            (true, true, false),
+            (true, true, true),
+            (false, true, false),
+            (false, false, false),
         ] {
-            let msg = tier_required_message("mao", feature);
-            assert!(
-                !msg.contains("Upgrade to Pro"),
-                "MAO-gated copy regressed to legacy 'Upgrade to Pro' for {feature}: {msg}"
-            );
+            let (result, sets, after) = carry_over(telemetry, usage, master_on);
+            assert_eq!(result, Ok(false));
+            assert!(sets.is_empty(), "{telemetry}/{usage}/{master_on}: {sets:?}");
+            assert!(after.get("telemetry_enabled").is_none(), "{after}");
         }
     }
 
-    // ─── P0-5 (v0.2.54 Track H): tier-cache-driven feature flags ────────
-    //
-    // `get_feature_flags` (and the gates in `update_orchestrator_setting`
-    // / `toggle_mcp_server`) now resolve the tier from `tier_cache` —
-    // the row `license_refresh` writes after a server-side
-    // /validate-tier round-trip — instead of the frontend-supplied
-    // Supabase `profiles.apps` list, which license-key activation never
-    // populated (so Pro customers saw Free gates everywhere).
-
+    /// The real switch could not be changed: the saved OFF stays in the file
+    /// for the next start. A file without the keys never asks for the switch.
     #[test]
-    fn feature_flags_free_tier_gates_everything() {
-        let f = feature_flags_for_tier("free");
-        assert_eq!(f.tier, "free");
-        assert!(!f.can_auto_update);
-        assert!(!f.has_curated_agents);
-        assert!(!f.has_mao);
-    }
-
-    #[test]
-    fn feature_flags_pro_tier_unlocks_pro_features_not_mao() {
-        let f = feature_flags_for_tier("pro");
-        assert_eq!(f.tier, "pro");
-        assert!(f.can_auto_update);
-        assert!(f.has_curated_agents);
-        assert!(!f.has_mao, "pro must not unlock MAO features");
-    }
-
-    /// The bug this fixes: enterprise/admin slugs have no
-    /// `OrchestratorTier` variant; the legacy `from_apps` path could
-    /// never produce them, and a rank table without their arms would
-    /// gate paying top-tier customers back to Free.
-    #[test]
-    fn feature_flags_mao_enterprise_admin_are_supersets() {
-        for slug in ["mao", "enterprise", "admin"] {
-            let f = feature_flags_for_tier(slug);
-            assert_eq!(f.tier, slug);
-            assert!(f.can_auto_update, "{slug} must unlock pro features");
-            assert!(f.has_curated_agents, "{slug} must unlock pro features");
-            assert!(f.has_mao, "{slug} must unlock MAO features");
-        }
-    }
-
-    /// Unknown / attacker-supplied tier strings rank as free (no silent
-    /// escalation) — mirrors `licensing::tier_rank`'s fallthrough arm.
-    #[test]
-    fn feature_flags_unknown_tier_ranks_free() {
-        let f = feature_flags_for_tier("titanium");
-        assert!(!f.can_auto_update);
-        assert!(!f.has_mao);
-    }
-
-    #[test]
-    fn tier_meets_requirement_ranks_slug_against_min_tier() {
-        assert!(tier_meets_requirement("free", &OrchestratorTier::Free));
-        assert!(!tier_meets_requirement("free", &OrchestratorTier::Pro));
-        assert!(tier_meets_requirement("pro", &OrchestratorTier::Pro));
-        assert!(!tier_meets_requirement("pro", &OrchestratorTier::Mao));
-        // enterprise/admin outrank mao despite having no enum variant.
-        assert!(tier_meets_requirement("enterprise", &OrchestratorTier::Mao));
-        assert!(tier_meets_requirement("admin", &OrchestratorTier::Mao));
-    }
-
-    /// `current_tier_slug` reads the same `tier_cache` row
-    /// `license_get_tier` serves, and fails open to "free" on DB error.
-    #[test]
-    fn current_tier_slug_reads_tier_cache() {
-        let db = Db::open_in_memory().expect("in-memory db");
-        db.set_tier_cache("pro", &serde_json::json!({}), None)
-            .unwrap();
-        assert_eq!(current_tier_slug(&db), "pro");
-        db.set_tier_cache("admin", &serde_json::json!({}), None)
-            .unwrap();
-        assert_eq!(current_tier_slug(&db), "admin");
-    }
-
-    // ─── P2-B4 (v0.2.91, decision #28): whole-command tier gate ─────────
-
-    /// `require_tier_for_slug` is the shared refusal used by the Pro-only
-    /// ROUTE command surfaces (`commands::coordination`, the `/hub` half
-    /// of `commands::hub_proxy`). Free is refused; every tier at or above
-    /// the floor is unchanged; an unknown slug ranks 0 and is refused
-    /// (attacker-supplied tier values must not escalate).
-    #[test]
-    fn require_tier_for_slug_refuses_below_the_floor_only() {
-        let err = require_tier_for_slug("free", "pro", "Team coordination")
-            .expect_err("free tier MUST be refused a pro-gated surface");
+    fn a_failed_carry_over_is_kept_for_the_next_start() {
+        let (home, _g) = setup_temp_env();
+        let path = seed_default_config(&home);
         assert_eq!(
-            err, "Team coordination requires a Pro or higher tier license.",
-            "the refusal must carry the tier-honest upsell copy"
+            honour_legacy_telemetry_off(|_| panic!("nothing to carry over")),
+            Ok(false)
         );
-        for licensed in ["pro", "mao", "enterprise", "admin"] {
-            assert!(
-                require_tier_for_slug(licensed, "pro", "Team coordination").is_ok(),
-                "{licensed} must keep working unchanged"
-            );
-        }
-        assert!(
-            require_tier_for_slug("titanium", "pro", "Team coordination").is_err(),
-            "an unknown tier slug ranks 0 and must NOT unlock a pro gate"
-        );
-    }
-
-    /// The `State<Db>` form resolves the tier from `tier_cache`, and a
-    /// DB-less/erroring read degrades to "free" — i.e. fail-CLOSED for a
-    /// gate. Pins that the gate reads the same row the ActivationModal
-    /// and the module license gate read.
-    #[test]
-    fn require_tier_reads_the_tier_cache_row() {
-        let db = Db::open_in_memory().expect("in-memory db");
-        db.set_tier_cache("free", &serde_json::json!({}), None)
-            .unwrap();
-        assert!(require_tier(&db, "pro", "Team coordination").is_err());
-        db.set_tier_cache("pro", &serde_json::json!({}), None)
-            .unwrap();
-        assert!(require_tier(&db, "pro", "Team coordination").is_ok());
-        db.set_tier_cache("admin", &serde_json::json!({}), None)
-            .unwrap();
-        assert!(require_tier(&db, "pro", "Team coordination").is_ok());
-    }
-
-    /// Forward-compat: unknown tier slugs flow through verbatim so a new
-    /// OrchestratorTier variant (say "enterprise") works without code
-    /// changes here.
-    #[test]
-    fn tier_required_message_forward_compat_unknown_tier() {
-        let msg = tier_required_message("titanium", "Quantum dedupe");
-        assert_eq!(
-            msg,
-            "Quantum dedupe requires a titanium or higher tier license."
-        );
+        let mut config = OrchestratorConfig::default();
+        config.telemetry_enabled = Some(false);
+        std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
+        assert!(honour_legacy_telemetry_off(|_| Err("no python".into())).is_err());
+        assert_eq!(load_config().telemetry_enabled, Some(false));
     }
 
     // ─── Fix #1: toggle_mcp_server mirrors to ~/.claude.json ─────────────
@@ -1269,7 +1078,7 @@ mod tests {
         .unwrap();
 
         rt().block_on(async {
-            toggle_mcp_server_inner("weaviate-kg".to_string(), false, "free")
+            toggle_mcp_server("weaviate-kg".to_string(), false)
                 .await
                 .expect("toggle_mcp_server off");
         });
@@ -1324,7 +1133,7 @@ mod tests {
         std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
 
         rt().block_on(async {
-            toggle_mcp_server_inner("weaviate-kg".to_string(), true, "free")
+            toggle_mcp_server("weaviate-kg".to_string(), true)
                 .await
                 .expect("toggle_mcp_server on");
         });
@@ -1381,9 +1190,7 @@ mod tests {
         }
         std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
 
-        let err = rt().block_on(async {
-            toggle_mcp_server_inner("weaviate-kg".to_string(), true, "free").await
-        });
+        let err = rt().block_on(async { toggle_mcp_server("weaviate-kg".to_string(), true).await });
         let msg = err.expect_err("bundled toggle-on without venv must error");
         assert!(
             msg.contains("no venv-python"),
@@ -1435,11 +1242,7 @@ mod tests {
         std::fs::write(&settings, broken).unwrap();
         let cfg_before = std::fs::read_to_string(&cfg_path).unwrap();
 
-        let res = rt().block_on(toggle_mcp_server_inner(
-            "weaviate-kg".to_string(),
-            false,
-            "free",
-        ));
+        let res = rt().block_on(toggle_mcp_server("weaviate-kg".to_string(), false));
 
         let msg = res.expect_err("the refused settings write must fail the toggle");
         assert!(
@@ -1514,7 +1317,6 @@ mod tests {
             command: "x".to_string(),
             args: vec![],
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free,
             port: None,
             configurable: true,
             settings: settings
@@ -1575,7 +1377,6 @@ mod tests {
             command: custom_cmd.to_string(),
             args: vec!["--flag".to_string()],
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free,
             port: None,
             configurable: false,
             settings: HashMap::new(),
@@ -1584,7 +1385,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
 
         rt().block_on(async {
-            toggle_mcp_server_inner("my-custom".to_string(), true, "free")
+            toggle_mcp_server("my-custom".to_string(), true)
                 .await
                 .expect("custom toggle on");
         });
@@ -1635,7 +1436,6 @@ mod tests {
             command: "test".to_string(),
             args: vec![],
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free,
             port: None,
             configurable: true,
             settings: secret_settings,
@@ -1750,7 +1550,6 @@ mod tests {
             command: "test".to_string(),
             args: vec![],
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free,
             port: None,
             configurable: true,
             settings: mcp_settings,
@@ -1928,7 +1727,6 @@ mod tests {
             command: "legacy".to_string(),
             args: vec![],
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free,
             port: None,
             configurable: true,
             settings: secret_settings,
@@ -2119,7 +1917,7 @@ mod rl_scoring_default_tests {
     }
 
     /// v0.2.106 (owner 2026-11-12, opt-in): the shipped lock is lifted, so
-    /// the setting arm accepts "on" for every tier and the project inherits
+    /// the setting arm accepts "on" and the project inherits
     /// it; "off" turns it back off. Nothing turns it on without this write.
     #[test]
     fn the_setting_arm_turns_on_and_off_with_the_lock_lifted() {
@@ -2138,29 +1936,24 @@ mod rl_scoring_default_tests {
             "off until the user turns it on"
         );
 
-        for tier in ["free", "pro", "mao"] {
-            let cfg = rt
-                .block_on(update_orchestrator_setting_inner(
-                    "rl_retrieval_enabled".into(),
-                    "true".into(),
-                    tier,
-                    &db,
-                ))
-                .unwrap();
-            assert!(cfg.rl_retrieval_enabled, "{tier}");
-            assert_eq!(
-                db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
-                Some(true),
-                "{tier}"
-            );
-        }
+        let cfg = rt
+            .block_on(update_orchestrator_setting_inner(
+                "rl_retrieval_enabled".into(),
+                "true".into(),
+                &db,
+            ))
+            .unwrap();
+        assert!(cfg.rl_retrieval_enabled);
+        assert_eq!(
+            db.module_global_enabled(RL_RERANKER_MODULE_ID).unwrap(),
+            Some(true)
+        );
         assert!(db.rl_scoring_enabled_for_project(&pid).unwrap());
 
         let cfg = rt
             .block_on(update_orchestrator_setting_inner(
                 "rl_retrieval_enabled".into(),
                 "false".into(),
-                "pro",
                 &db,
             ))
             .unwrap();
@@ -2190,12 +1983,5 @@ mod rl_scoring_default_tests {
         assert!(!db
             .rl_scoring_enabled_with_lock(&pid, Some("locked"))
             .unwrap());
-    }
-
-    /// The free tier's flags carry no RL field at all any more.
-    #[test]
-    fn feature_flags_have_no_rl_tier_field() {
-        let json = serde_json::to_value(feature_flags_for_tier("free")).unwrap();
-        assert!(json.get("has_rl_retrieval").is_none(), "{json}");
     }
 }

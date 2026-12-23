@@ -1,25 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""v0.2.91 P2-B4 (plan decision #28) — the Pro-gated routes must enforce.
+"""Every coordination command asks whether the module is there.
 
-Pre-fix, `Sidebar.svelte`'s `proOnly` flag gated the sidebar *link* and
-nothing else, under a comment claiming otherwise:
+Coordination is not released yet: its page says "coming soon"
+(`routes/coordination/+layout.svelte`) except on a machine that already has
+the module. Hiding the page alone is not enough: a typed URL, a bookmark or
+the back button would still reach the commands, `coordination_apply_schema`
+(destructive, says its own page) included. The Rust tests in
+`commands/coordination.rs` pin what the gate DECIDES; this module pins that
+every command CALLS it, and before it reads a secret or spawns a process. A
+new `#[command]` without the gate fails here.
 
-    "Server-side gates back this client-side hint: a free user clicking a
-     proOnly link gets redirected to /store, and the underlying Tauri
-     commands the page would call also enforce tier."
-
-Both halves of that sentence were false for both routes. `/coordination`
-(five commands, including `coordination_apply_schema`, which the page's own
-copy calls destructive) and `/hub` (four commands) contained ZERO tier
-references, so a free-tier user reaching either by typed URL, bookmark or
-back-button got the complete working feature.
-
-The fix has two halves, and a unit test can only see one of them — the Rust
-tests in `commands/coordination.rs` and `commands/hub_proxy.rs` pin what the
-gate DECIDES per tier; this module pins that every command actually CALLS it
-and that each route ships its deny layout. A new `#[command]` added to either
-module without the gate fails here, which is the failure mode that produced
-the finding in the first place.
+`/hub` and everything else in the launcher is locked behind nothing: there is
+no "Pro" tier (owner ruling 2026-11-17).
 """
 
 from __future__ import annotations
@@ -34,21 +26,12 @@ from tests.common.rust_source import production_source
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER_SRC = REPO_ROOT / "launcher" / "src"
 COMMANDS = REPO_ROOT / "launcher" / "src-tauri" / "src" / "commands"
-
-# The left sidebar was replaced by the tab row (GUI redesign 2026-12-04):
-# the nav entries (with `proOnly`) live in nav-items.ts, the link gate that
-# reads them in NavTabs.svelte.
-NAV_ITEMS = LAUNCHER_SRC / "lib" / "nav-items.ts"
-NAV_TABS = LAUNCHER_SRC / "lib" / "components" / "NavTabs.svelte"
 COORDINATION_RS = COMMANDS / "coordination.rs"
 HUB_PROXY_RS = COMMANDS / "hub_proxy.rs"
-DASHBOARD_RS = COMMANDS / "dashboard.rs"
 
-# `hub_proxy.rs` also hosts the Preferences boot-autostart pair. Those are
-# NOT part of the `/hub` route surface and must stay reachable on the free
-# tier — gating them would break a free user's ability to manage the hub
-# service they actually run.
-HUB_UNGATED_BY_DESIGN = {"get_hub_boot_autostart", "set_hub_boot_autostart"}
+#: The question itself: it answers instead of refusing.
+ASKS_THE_GATE = "coordination_available"
+GATE = "require_coordination("
 
 # NIT-8: the locator must accept BOTH attribute spellings tauri commands can
 # carry (`#[command]` via `use tauri::command;`, or the unimported
@@ -96,8 +79,8 @@ def _production_source(src: str) -> str:
     1. **Test-module text must not reach a command body.** `_command_bodies_*`
        slices each command's body up to the NEXT command, so a trailing
        `#[cfg(test)] mod tests` lands inside the LAST command's slice — and
-       that module's assertions name the commands and quote `require_tier(`.
-       A gate whose whole job is "this command calls `require_tier`" would
+       that module's assertions name the commands and quote `require_coordination(`.
+       A gate whose whole job is "this command calls `require_coordination`" would
        then be satisfied by the TEST that says it should. That is the hazard
        the original `src.find("\\n#[cfg(test)]")` truncation was written for,
        and it is real.
@@ -133,83 +116,22 @@ def _command_bodies(path: Path) -> dict[str, str]:
     )
 
 
-def _pro_only_routes(sidebar_src: str) -> set[str]:
-    """Every `href` in the nav entries (nav-items.ts) marked `proOnly: true`."""
-    routes: set[str] = set()
-    for block in re.finditer(
-        r"\{\s*href:\s*'(?P<href>[^']+)'.*?\}", sidebar_src, re.DOTALL
-    ):
-        text = block.group(0)
-        if "proOnly: true" in text:
-            routes.add(block.group("href"))
-    return routes
-
-
-class ProOnlyRoutesShipADenyLayout(unittest.TestCase):
-    """Half 1 — the client deny screen, on the route itself (not the link)."""
-
-    def setUp(self) -> None:
-        self.routes = _pro_only_routes(NAV_ITEMS.read_text(encoding="utf-8"))
-
-    def test_the_pro_only_set_is_the_expected_two_routes(self) -> None:
-        # If a third proOnly route appears, it needs both halves too —
-        # this assertion is the trip-wire that makes that explicit.
-        self.assertEqual(
-            self.routes,
-            {"/coordination", "/hub"},
-            "the proOnly route set changed; give the new route a deny layout "
-            "+ server-side tier checks before updating this expectation",
-        )
-
-    def test_every_pro_only_route_has_a_gated_layout(self) -> None:
-        for href in sorted(self.routes):
-            layout = LAUNCHER_SRC / "routes" / href.lstrip("/") / "+layout.svelte"
-            self.assertTrue(
-                layout.is_file(),
-                f"{href} has no +layout.svelte — a typed URL bypasses the sidebar gate",
-            )
-            src = layout.read_text(encoding="utf-8")
-            self.assertIn(
-                "ProRouteGate",
-                src,
-                f"{layout} must render the shared deny screen",
-            )
-            self.assertRegex(
-                src,
-                r"<ProRouteGate[^>]*feature=",
-                f"{layout} must name the gated feature for the deny copy",
-            )
-
-    def test_the_deny_screen_derives_from_the_shared_predicate(self) -> None:
-        gate = LAUNCHER_SRC / "lib" / "components" / "ProRouteGate.svelte"
-        src = gate.read_text(encoding="utf-8")
-        self.assertIn("hasProTier", src)
-        self.assertIn("$lib/license-gate", src)
-        # ...and the nav tabs use the SAME predicate rather than an inline
-        # copy of the tier list (the shape that let the two drift).
-        tabs = NAV_TABS.read_text(encoding="utf-8")
-        self.assertIn("hasProTier", tabs)
-
-
-class ProOnlyCommandSurfacesReCheckTier(unittest.TestCase):
-    """Half 2 — the server-side gate, per command."""
-
-    def test_every_coordination_command_calls_the_tier_gate(self) -> None:
+class CoordinationCommandsAskFirst(unittest.TestCase):
+    def test_every_command_calls_the_gate(self) -> None:
         bodies = _command_bodies(COORDINATION_RS)
-        self.assertGreaterEqual(
-            len(bodies), 5, "expected the five coordination commands"
-        )
+        self.assertIn("has_coordination(", bodies.pop(ASKS_THE_GATE))
+        self.assertGreaterEqual(len(bodies), 5, "expected the five coordination commands")
         for name, body in sorted(bodies.items()):
             self.assertIn(
-                "require_tier(",
+                GATE,
                 body,
-                f"{name} does not re-check the orchestrator tier — a free-tier "
-                f"caller reaching /coordination by typed URL would run it",
+                f"{name} does not ask whether the module is there — a typed "
+                f"/coordination URL would run it",
             )
 
-    def test_the_destructive_apply_schema_gates_before_it_acts(self) -> None:
+    def test_the_destructive_apply_schema_asks_before_it_acts(self) -> None:
         body = _command_bodies(COORDINATION_RS)["coordination_apply_schema"]
-        gate_at = body.index("require_tier(")
+        gate_at = body.index(GATE)
         for later in ("secrets::get(", "Command::new("):
             if later in body:
                 self.assertLess(
@@ -219,51 +141,24 @@ class ProOnlyCommandSurfacesReCheckTier(unittest.TestCase):
                     "secret or spawning a process",
                 )
 
-    def test_the_hub_route_command_surface_calls_the_tier_gate(self) -> None:
+    def test_the_page_asks_the_same_question(self) -> None:
+        layout = LAUNCHER_SRC / "routes" / "coordination" / "+layout.svelte"
+        src = layout.read_text(encoding="utf-8")
+        self.assertIn("<ComingSoonGate", src)
+        self.assertIn(f"'{ASKS_THE_GATE}'", src)
+
+
+class NothingElseIsLocked(unittest.TestCase):
+    def test_the_hub_page_and_its_commands_have_no_gate(self) -> None:
+        self.assertFalse((LAUNCHER_SRC / "routes" / "hub" / "+layout.svelte").exists())
         bodies = _command_bodies(HUB_PROXY_RS)
-        route_commands = {
-            n: b for n, b in bodies.items() if n not in HUB_UNGATED_BY_DESIGN
-        }
-        self.assertEqual(
-            set(route_commands),
+        self.assertLessEqual(
             {"hub_info", "hub_list_apps", "hub_poll_messages", "hub_data_catalog"},
-            "the /hub route command surface changed",
+            set(bodies),
         )
-        for name, body in sorted(route_commands.items()):
-            self.assertIn("require_tier(", body, f"{name} does not re-check tier")
-
-    def test_the_preferences_boot_autostart_pair_stays_ungated(self) -> None:
-        # Leave-alone: the gate follows the ROUTE, not the module. These two
-        # back a free-tier Preferences toggle.
-        bodies = _command_bodies(HUB_PROXY_RS)
-        for name in sorted(HUB_UNGATED_BY_DESIGN):
-            self.assertIn(name, bodies, f"{name} disappeared from hub_proxy.rs")
-            self.assertNotIn(
-                "require_tier(",
-                bodies[name],
-                f"{name} backs the free-tier Preferences toggle and must NOT "
-                f"be tier-gated",
-            )
-
-    def test_the_gate_is_the_existing_shared_helper(self) -> None:
-        # A>B>C: one implementation, not a per-module re-derivation of the
-        # tier ladder.
-        dashboard = DASHBOARD_RS.read_text(encoding="utf-8")
-        self.assertIn("pub(crate) fn require_tier(", dashboard)
-        self.assertIn("pub(crate) fn require_tier_for_slug(", dashboard)
-        self.assertIn("tier_required_message(min_tier, feature)", dashboard)
-        for path in (COORDINATION_RS, HUB_PROXY_RS):
-            src = path.read_text(encoding="utf-8")
-            self.assertIn(
-                "use crate::commands::dashboard::require_tier;",
-                src,
-                f"{path.name} must import the shared gate, not roll its own",
-            )
-            self.assertIn(
-                'const MIN_TIER: &str = "pro";',
-                src,
-                f"{path.name}'s floor must match Sidebar's proOnly flag",
-            )
+        for name, body in sorted(bodies.items()):
+            self.assertNotIn("require_", body, f"{name} is gated")
+            self.assertNotIn("tier", body, f"{name} asks for a tier")
 
 
 class CommandLocatorSelfCheck(unittest.TestCase):
@@ -331,14 +226,14 @@ class TheProductionViewKeepsBothProperties(unittest.TestCase):
         "\n"
         "#[command]\n"
         "pub fn first_production_command() -> Result<(), String> {\n"
-        "    require_tier(MIN_TIER, \"coordination\")?;\n"
+        "    require_coordination(&db)?;\n"
         "    Ok(())\n"
         "}\n"
         "\n"
         "#[cfg(test)]\n"
         "mod helpers {\n"
         "    pub fn fixture() -> &'static str {\n"
-        "        \"require_tier( lives in this fixture string, and a { brace }\"\n"
+        "        \"require_coordination( lives in this fixture string, and a { brace }\"\n"
         "    }\n"
         "}\n"
         "\n"
@@ -349,7 +244,7 @@ class TheProductionViewKeepsBothProperties(unittest.TestCase):
     )
 
     #: The ORIGINAL hazard: a trailing test module whose assertions name the
-    #: gate. Nothing in `ungated_command` calls `require_tier`.
+    #: gate. Nothing in `ungated_command` calls `require_coordination`.
     TRAILING_TEST_MODULE = (
         "#[command]\n"
         "pub fn ungated_command() -> Result<(), String> {\n"
@@ -360,7 +255,7 @@ class TheProductionViewKeepsBothProperties(unittest.TestCase):
         "mod tests {\n"
         "    #[test]\n"
         "    fn the_command_is_gated() {\n"
-        "        assert!(SRC.contains(\"require_tier(\"));\n"
+        "        assert!(SRC.contains(\"require_coordination(\"));\n"
         "    }\n"
         "}\n"
     )
@@ -373,7 +268,7 @@ class TheProductionViewKeepsBothProperties(unittest.TestCase):
             "second_production_command",
             bodies,
             "a `#[command]` below a mid-file `#[cfg(test)]` item fell out of "
-            "the scan — an ungated Pro command there would ship unnoticed",
+            "the scan — an ungated command there would ship unnoticed",
         )
         self.assertIn("first_production_command", bodies)
 
@@ -382,7 +277,7 @@ class TheProductionViewKeepsBothProperties(unittest.TestCase):
             _production_source(self.TRAILING_TEST_MODULE)
         )
         self.assertNotIn(
-            "require_tier(",
+            "require_coordination(",
             bodies["ungated_command"],
             "the trailing test module's text landed in the command's body — "
             "the gate would be satisfied by the test that asserts it",
@@ -407,26 +302,6 @@ class TheProductionViewKeepsBothProperties(unittest.TestCase):
             "the self-check's denominator lost a command to the test gate",
         )
         self.assertEqual(_plain_command_attribute_count(src), 2)
-
-
-class SidebarClaimIsTrue(unittest.TestCase):
-    """The comment that asserted enforcement must name the real mechanism."""
-
-    def test_the_has_pro_comment_points_at_both_halves(self) -> None:
-        src = NAV_TABS.read_text(encoding="utf-8")
-        start = src.index("const hasPro")
-        # The doc comment sits directly above the derivation.
-        comment = src[max(0, start - 1400) : start]
-        self.assertIn(
-            "+layout.svelte",
-            comment,
-            "the comment must name the route deny layouts it relies on",
-        )
-        self.assertIn(
-            "require_tier",
-            comment,
-            "the comment must name the server-side gate it claims exists",
-        )
 
 
 if __name__ == "__main__":  # pragma: no cover

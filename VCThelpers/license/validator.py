@@ -86,7 +86,6 @@ TIER_FEATURES: dict[str, Tier] = {
     # "the RL reranker is no more paid": it ships in the public repository and
     # every install may use it. Its remaining gates are the RL scoring lock
     # (`vco_lib/rl_scoring_lock.toml`) and the per-project module toggle.
-    "auto_update": "pro",
     "curated_agent_packs": "pro",
     "multi_agent_orchestration": "mao",
     "soc2_compliance": "enterprise",

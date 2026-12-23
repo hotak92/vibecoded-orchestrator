@@ -8,10 +8,11 @@ How VibeCoded Orchestrator gates paid features.
 - The free tier is fully functional — knowledge graph, code graph, hooks,
   MCP servers, default agents/skills all work standalone.
 - Paid features activate when a valid key is present and the tier resolves
-  to `pro` or higher. Per `TIER_FEATURES` in `validator.py`: `pro` unlocks
-  `auto_update`, `curated_agent_packs`; `mao` adds
-  `multi_agent_orchestration`; `enterprise` adds `soc2_compliance` and
-  `priority_support`.
+  to `pro` or higher. These are internal license names, not plans of VCO
+  itself: nothing the launcher or the orchestrator ships asks for one. Per
+  `TIER_FEATURES` in `validator.py`: `pro` covers `curated_agent_packs`;
+  `mao` adds `multi_agent_orchestration`; `enterprise` adds
+  `soc2_compliance` and `priority_support`.
 
 ## Tier ladder
 
@@ -21,7 +22,7 @@ unlocks every feature of the tiers below it:
 | Tier         | Rank | Notes                                                          |
 | ------------ | ---- | -------------------------------------------------------------- |
 | `free`       | 0    | Default. No key, unknown tier values, and all failure modes.   |
-| `pro`        | 1    | LS Pro variant.                                                |
+| `pro`        | 1    | LS variant of a paid module.                                   |
 | `mao`        | 2    | LS MAO variant — multi-agent orchestration stack.              |
 | `enterprise` | 3    | LS Enterprise variant.                                         |
 | `admin`      | 4    | Server-classified only (`LS_ADMIN_VARIANT_IDS`); strict superset of `enterprise`. Never present in any public variant map. |
@@ -37,7 +38,7 @@ unlocks every feature of the tiers below it:
 | Variant → tier map                     | `launcher/supabase/functions/_shared/variant_map.ts` |
 | Lemon Squeezy product/variants         | LS dashboard (per-deployment)            |
 
-## Flow (Pro user)
+## Flow (user with a license key)
 
 1. User pays on Lemon Squeezy → receives license key (UUID) by email.
 2. Launcher prompts for the key → stores it (env var or
@@ -51,7 +52,7 @@ unlocks every feature of the tiers below it:
       `licenses/activate`, looks up the variant in `VARIANT_MAP`, and
       returns `{valid, tier, expires_at, machine_count, machine_limit}`.
 4. Orchestrator caches the result in `~/.vibecoded/license_cache.json`.
-5. Subsequent feature checks (`feature_enabled("auto_update")`) consult
+5. Subsequent feature checks (`feature_enabled("curated_agent_packs")`) consult
    the cached tier — no network call.
 
 ## Flow (free / OSS user)
@@ -78,7 +79,7 @@ unlocks every feature of the tiers below it:
 from VCThelpers.license import (
     get_tier,           # -> "free" | "pro" | "mao" | "enterprise" | "admin"
     require_tier,       # require_tier("pro") -> bool (>= comparison on TIER_ORDER)
-    feature_enabled,    # feature_enabled("auto_update") -> bool
+    feature_enabled,    # feature_enabled("curated_agent_packs") -> bool
     validate_license,   # force a fresh remote call
     license_status,     # introspection dict (no network)
 )
