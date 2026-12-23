@@ -135,7 +135,7 @@ class EffortTableIntegrityTests(unittest.TestCase):
             key for key, p in E.EFFORT_POLICIES.items()
             if p.translate or p.thinking_off_effort is not None
         }
-        self.assertEqual(rewriting, {("qwen", "glm-5.3"), ("kimi", "k3.1-pro")})
+        self.assertEqual(rewriting, {("qwen", "glm-5.3"), ("kimi", "k3.1-pro"), ("kimi", "k3.2-flash")})
         kimi = E.EFFORT_POLICIES[("kimi", "k3.1-pro")]
         self.assertFalse(set(kimi.translate) & set(E.EFFORT_VALUES))
         self.assertEqual(kimi.thinking_off_effort, "low")

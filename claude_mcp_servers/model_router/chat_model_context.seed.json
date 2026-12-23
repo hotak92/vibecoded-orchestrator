@@ -187,6 +187,15 @@
       "source": "https://www.kimi.com/code/docs/kimi-code/models.html",
       "source_note": "K3.1 Pro replaces K3 (owner ruling 2026-11-10). Window: the vendor's per-model table gives k3.1-pro up to 1048576 (read 2026-11-10), and the live /v1/models probe 2026-11-10 (owner's key) reports context_length 1048576 for k3.1-pro — so the row is 1M with the [1m] companion, like every other 1M model. PLAN CAVEAT, from the same table: K3.1 Pro is usable on Plus and above, and the 1M window is for Pro and above ('Plus 及以上可用 / Pro 及以上支持 1M 上下文'); the FAQ answers a request past the plan's window with HTTP 400 and a missing model or 1M entitlement with HTTP 403. A Plus subscriber whose sessions hit that refusal lowers this row to 262144 with window_1m false in the launcher (Preferences -> Chat model context; the export wins per row). max_output 0 = not stated (neither the docs nor the live list carry an output figure). text_only=false: the models page lists k3.1-pro's multimodal input as images and video ('图片、视频') and the live list reports supports_image_in true. Effort levels (low/high/max, default high) and the thinking-only rule live in model_router/effort.py, not here."
     },
+    "k3.2-flash": {
+      "vendor": "kimi",
+      "context_window": 1048576,
+      "max_output": 0,
+      "window_1m": true,
+      "text_only": false,
+      "source": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+      "source_note": "Offered beside K3.1 Pro (owner ruling 2026-12-23). Window: the vendor's per-model table gives k3.2-flash up to 1048576 with no higher plan named for it ('Plus and above', legacy 'Andante and above'; read 2026-12-23), and the live /v1/models probe 2026-12-23 reports context_length 1048576. If a session on your plan is refused for its length, lower this row to 262144 with window_1m false in the launcher (Preferences -> Chat model context). max_output 0 = not stated. text_only=false: image and video input (models page; live supports_image_in true). Effort levels and the thinking-only rule live in model_router/effort.py, not here."
+    },
     "claude-fable-5-1": {
       "vendor": "anthropic",
       "context_window": 1000000,

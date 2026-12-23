@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Folders already in VCO and copies of VCO itself are not offered, and two folders with the same name get different
   project names, so they do not share a knowledge graph. The search only reads and does not follow links.
 - README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+- **Kimi K3.2 Flash in the model gateway**, beside K3.1 Pro: `claude-gw/kimi/k3.2-flash[1m]`, a smaller and cheaper Kimi
+  with a 1M context and image input. It is in the model picker and in the table that tells Claude which model suits which
+  task. Agents and defaults stay on K3.1 Pro. It always reasons, so a request with thinking switched off is sent at low effort.
 - **Intel Macs, best effort.** A release now also builds the launcher, hub and updater for Intel Macs, on a real Intel
   runner, installs from that zip there, and attaches `vibecoded-orchestrator-<version>-macos-x64.zip`. Nothing else in the
   release waits for it: if that build fails, the release ships without the zip and an Intel Mac builds the launcher from
@@ -302,7 +305,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a key's value to learn that it exists.
 - **A failed "Migrate from .env" says what went wrong.** The launcher's Secrets tab hid the error and named an
   `install.py` command that migrates no secret. It now shows the real cause and what to do in the launcher.
-- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 - **Code graph: two symbols with the same name in one file are now two symbols everywhere.** Nested classes (`Config` in
   two classes), overloads and per-system variants shared one name, so search, summaries and callers showed only one of
   them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).

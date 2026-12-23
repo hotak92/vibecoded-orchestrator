@@ -420,7 +420,7 @@ class FreshVenvInstallTests(unittest.TestCase):
         # row added in v0.2.110 + the deepseek-v4.1-flash-1214 row added
         # 2026-12-19 + the Claude Opus / Sonnet 5.6 rows added 2026-12-22
         # (the installed copy must carry the SAME seed).
-        self.assertEqual(completed.stdout.strip(), "31")
+        self.assertEqual(completed.stdout.strip(), "32")
 
     def test_the_console_script_is_installed_and_executable(self) -> None:
         """A declared entry point that produces no runnable file is a promise."""

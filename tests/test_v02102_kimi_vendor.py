@@ -88,6 +88,7 @@ KIMI = VENDORS["kimi"]
 LIVE_LIST = {
     "data": [
         {"id": "k3.1-pro", "display_name": "K3.1 Pro", "context_length": 1048576},
+        {"id": "k3.2-flash", "display_name": "K3.2 Flash", "context_length": 1048576},
         {"id": "k3.1-pro-highspeed", "display_name": "K3.1 Pro Highspeed",
          "context_length": 1048576},
         {"id": "k3", "display_name": "K3", "context_length": 1048576},
@@ -120,7 +121,7 @@ class RegistryRowTests(unittest.TestCase):
 
     def test_only_k3_1_pro_is_offered(self) -> None:
         """Owner ruling 2026-11-10: "Kimi K3.1 Pro REPLACES K3 in VCO"."""
-        self.assertEqual(KIMI.verified_ids, ("k3.1-pro",))
+        self.assertEqual(KIMI.verified_ids, ("k3.1-pro", "k3.2-flash"))
         # Standard discovery: the fallback is the shipped snapshot.
         self.assertEqual(KIMI.static_ids, ())
         self.assertEqual(KIMI.bare_id_prefixes, ("k3",))
@@ -153,6 +154,8 @@ class RoutingTests(unittest.TestCase):
             ("claude-gw/kimi/k3.1-pro[1m]", "k3.1-pro"),
             ("k3.1-pro", "k3.1-pro"),
             ("k3.1-pro[1m]", "k3.1-pro"),
+            ("claude-gw/kimi/k3.2-flash[1m]", "k3.2-flash"),
+            ("k3.2-flash", "k3.2-flash"),
         ):
             with self.subTest(model=model_id):
                 decision = routing.route(model_id)
@@ -371,14 +374,14 @@ class KimiWireTests(GatewayTestBase):
         self.assertEqual(headers.get("user-agent"), CLIENT_UA)
         self.assertEqual(headers.get("x-api-key"), FAKE_VENDOR_KEY)
 
-    async def test_the_live_list_publishes_k3_1_pro_only_and_reports_the_rest(self) -> None:
+    async def test_the_live_list_publishes_the_two_offered_ids_and_reports_the_rest(self) -> None:
         self.kimi_up.models_payload = LIVE_LIST
         body = await (await self.kclient.get(
             "/v1/models", headers={**self.auth(), "User-Agent": CLIENT_UA},
         )).json()
         ids = {r["id"] for r in body["data"] if r["id"].startswith("claude-gw/kimi/")}
         # The 1M window publishes the [1m] spelling alone (one model, one row).
-        self.assertEqual(ids, {"claude-gw/kimi/k3.1-pro[1m]"})
+        self.assertEqual(ids, {"claude-gw/kimi/k3.1-pro[1m]", "claude-gw/kimi/k3.2-flash[1m]"})
         hidden = body["_vct_catalog_hidden"]
         for withheld in ("k3", "k3.1-pro-highspeed", "k3-256k",
                          "kimi-for-coding", "kimi-for-coding-highspeed"):
@@ -392,14 +395,14 @@ class KimiWireTests(GatewayTestBase):
         # The launcher's Services card renders this map verbatim.
         self.assertEqual(health["catalog_source"]["kimi"], SOURCE_LIVE)
 
-    async def test_without_a_key_the_snapshot_serves_k3_1_pro_alone(self) -> None:
+    async def test_without_a_key_the_snapshot_serves_the_two_offered_ids(self) -> None:
         client = await self.make_client(
             vendors={self.kimi.vendor_id: self.kimi},
             key_getter=lambda key, project=None: None,
         )
         body = await (await client.get("/v1/models", headers=self.auth())).json()
         ids = {r["id"] for r in body["data"] if r["id"].startswith("claude-gw/kimi/")}
-        self.assertEqual(ids, {"claude-gw/kimi/k3.1-pro[1m]"})
+        self.assertEqual(ids, {"claude-gw/kimi/k3.1-pro[1m]", "claude-gw/kimi/k3.2-flash[1m]"})
         self.assertEqual(self.kimi_up.requests, [], "no key, no fetch")
         health = await (await client.get("/health")).json()
         self.assertEqual(health["catalog_source"]["kimi"], SOURCE_STATIC)
@@ -445,7 +448,7 @@ class CatalogWindowTests(unittest.TestCase):
         empty = ContextTable(rows={}, source="test-empty", path=None)
         union, _ = self._union(empty, LIVE_LIST)
         ids = {e.id for e in union.entries if e.id.startswith(KIMI.namespace)}
-        self.assertEqual(ids, {"claude-gw/kimi/k3.1-pro[1m]"})
+        self.assertEqual(ids, {"claude-gw/kimi/k3.1-pro[1m]", "claude-gw/kimi/k3.2-flash[1m]"})
 
     def test_the_cited_seed_row_wins_over_the_live_window(self) -> None:
         """A live figure that disagrees with the cited row does not move it:
@@ -497,9 +500,10 @@ class SeedTests(unittest.TestCase):
         self.assertIn("owner ruling 2026-11-10", note)
 
     def test_no_other_kimi_row_ships(self) -> None:
-        """K3.1 Pro replaces K3 (owner ruling 2026-11-10): the k3 row is gone."""
+        """K3.1 Pro replaces K3 (owner ruling 2026-11-10): the k3 row is gone.
+        K3.2 Flash came beside K3.1 Pro (owner 2026-12-23)."""
         kimi_rows = {i for i, r in self.seed.rows.items() if r.vendor == "kimi"}
-        self.assertEqual(kimi_rows, {"k3.1-pro"})
+        self.assertEqual(kimi_rows, {"k3.1-pro", "k3.2-flash"})
 
 
 #: The vendor's own refusal of a thinking-off request, verbatim (LIVE
@@ -512,6 +516,13 @@ THINKING_OFF_400 = (
 
 
 class EffortTests(unittest.TestCase):
+    def test_k3_2_flash_has_k3_1_pros_rules(self) -> None:
+        """Live 2026-12-23: thinking off -> 400, effort low -> 200."""
+        pro, flash = (effort_policy("kimi", i) for i in ("k3.1-pro", "k3.2-flash"))
+        assert pro is not None and flash is not None
+        for field in ("accepted", "translate", "collapses", "thinking_off_effort"):
+            self.assertEqual(getattr(flash, field), getattr(pro, field), field)
+
     def test_every_client_effort_is_forwarded_untouched(self) -> None:
         """Live 2026-11-10: adaptive thinking + effort medium -> 200 with a
         thinking block. Every value Claude Code sends is accepted."""

@@ -168,6 +168,21 @@ reach_via = "kimi-implementer / kimi-reviewer"
 providers = ["kimi"]
 scores = ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"]
 
+# Kimi K3.2 Flash (v0.2.113, owner 2026-12-23: added BESIDE K3.1 Pro). Scored
+# against DeepSeek V4.1 Flash 1214, which the same published tables compare it
+# with: Code and Tools level with it (Terminal-Bench 4.1 57.1% vs 53.0% on the
+# independent index, 60.6 vs 61.1 on the vendor's), Vision 8 (MMMU-Pro 83.9,
+# Chartography 59.6 vs 24.6), Cost 8 ($1.54 vs $0.97 per index task). Every
+# published result is at max effort, hence the dagger; `*` = no own lane yet
+# (Instr 6*: the vendor itself names over-explaining and scope overreach).
+[[row]]
+id = "kimi-k3.2-flash"
+model = "Kimi K3.2 Flash"
+dagger = true
+reach_via = "claude-gw/kimi/k3.2-flash[1m]"
+providers = ["kimi"]
+scores = ["8", "6*", "6*", "6*", "7*", "8", "6*", "7*", "7*", "8", "8"]
+
 [[row]]
 id = "deepseek-v4.1-flash"
 model = "DeepSeek V4.1 Flash 1214"
@@ -298,6 +313,10 @@ text = "**GLM-5.3 as implementer** — strong on bounded lanes whose brief names
 [[note]]
 models = ["kimi-k3.1-pro"]
 text = "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude model in this set: close to Opus (measured against 5.5) on review (its findings are real and come with a mechanism), coding and debugging, and it follows detailed briefs well. Two practical limits: it is slow per token (about a third of Opus's output speed), so a long lane takes long in wall time, and when an attempt fails it can keep retrying the same thing until prompted. Give it bounded lanes or audits and put \"after two identical failures, stop and report\" in the brief. Its efforts are low / high / max (`medium` maps to high, thinking cannot be switched off), and the 1M window needs a higher Kimi Code plan (the Plus plan caps it at 256K)."
+
+[[note]]
+models = ["kimi-k3.2-flash"]
+text = "**Kimi K3.2 Flash** — a small, cheap Kimi (1M context, image input; released 2026-12-21) for bounded coding, surveys and reading images; K3.1 Pro stays the Kimi for hard work and reviews. At max effort, the only level with published results, the independent index puts it above DeepSeek V4.1 Flash 1214 (43 vs 38; Terminal-Bench 57.1% vs 53.0%) at a higher cost per task ($1.54 vs $0.97); its speed is not measured yet. The vendor names three weaknesses: it over-explains, overthinks at max, and may look at files outside the task — ask for a short answer and name the folders it may touch. Run it at `medium` like every other lane: Kimi serves that as high, its own recommendation for everyday tasks. Thinking cannot be switched off. No shipped agent pins it: pick `claude-gw/kimi/k3.2-flash[1m]` by name."
 
 [[note]]
 models = ["glm-5.3-flash"]
