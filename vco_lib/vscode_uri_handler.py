@@ -14,6 +14,8 @@ the backup, the atomic comment-keeping write — is
 settings file. The ledger records every file the id was added to, or already
 was in, and such a file is never edited again, so an entry the user removes
 stays removed. A file that could not be edited is retried by the next update.
+The ledger is kept twice, under ``<vct_root>`` and in the install root
+(:data:`COPY_REL`): with one of them lost, the other still knows the answer.
 
 Needs the install's venv (``vscode_settings`` imports ``model_router``), so
 :mod:`vco_lib.machine_migrations` runs it as ``python -m
@@ -32,6 +34,7 @@ from vco_lib import vscode_settings as vs
 EXTENSION_ID = "anthropic.claude-code"
 SETTING = "extensions.confirmedUriHandlerExtensionIds"
 LEDGER_BASENAME = "vscode-uri-handler.json"
+COPY_REL = ("state", "install", LEDGER_BASENAME)
 
 ADDED, PRESENT, REFUSED = "added", "present", "refused"
 
@@ -77,30 +80,35 @@ def _recorded(ledger: Path) -> Optional[dict[str, str]]:
         return None
 
 
-def confirm_everywhere(*, ledger: Optional[Path] = None,
+def confirm_everywhere(*, ledgers: Optional[Sequence[Path]] = None,
                        targets: Optional[Sequence[str]] = None) -> dict[str, Any]:
     """Run :func:`confirm_extension` once per detected settings file."""
-    ledger = ledger or ledger_path()
-    recorded = _recorded(ledger)
-    if recorded is None:
-        return {"ok": False, "targets": [], "message": f"{ledger} cannot be read"}
+    ledgers = ledgers or (ledger_path(), Path.cwd().joinpath(*COPY_REL))
+    recorded: dict[str, str] = {}
+    kept = [_recorded(path) for path in ledgers]
+    for path, files in zip(ledgers, kept):
+        if files is None:
+            return {"ok": False, "targets": [], "message": f"{path} cannot be read"}
+        # "added" / "present" in either copy is final; "refused" is not.
+        recorded.update({k: v for k, v in files.items() if recorded.get(k) not in (ADDED, PRESENT)})
     paths = [t.path for t in vs.detect_targets()] if targets is None else list(targets)
     todo = [p for p in paths if recorded.get(p) not in (ADDED, PRESENT)]
-    if not todo:
+    if not todo and all(files == recorded for files in kept):
         return {"ok": True, "targets": [], "message": "nothing to do"}
     # Recorded BEFORE the edit: if the record cannot be kept, a later run could
     # put back an entry the user removed.
     record = {**recorded, **{p: ADDED for p in todo}}
 
     def _save() -> None:
-        vs._write_owner_only_json(
-            ledger, {"files": record, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
-            label="VS Code link ledger", reason="uri_ledger_not_lockable")
+        for path in ledgers:
+            vs._write_owner_only_json(
+                path, {"files": record, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                label="VS Code link ledger", reason="uri_ledger_not_lockable")
 
     try:
         _save()
     except (vs.SettingsRefused, OSError) as exc:
-        return {"ok": False, "targets": [], "message": f"cannot write {ledger}: {exc}"}
+        return {"ok": False, "targets": [], "message": f"cannot write the VS Code link ledger: {exc}"}
     rows = [confirm_extension(Path(p)) for p in todo]
     record.update({row["path"]: row["status"] for row in rows})
     refused = [row for row in rows if row["status"] == REFUSED]
@@ -108,7 +116,7 @@ def confirm_everywhere(*, ledger: Optional[Path] = None,
     try:
         _save()
     except (vs.SettingsRefused, OSError) as exc:
-        message = "; ".join(filter(None, [message, f"cannot write {ledger}: {exc}"]))
+        message = "; ".join(filter(None, [message, f"cannot write the VS Code link ledger: {exc}"]))
     return {"ok": not message, "targets": rows, "message": message}
 
 
